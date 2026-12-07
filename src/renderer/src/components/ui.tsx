@@ -258,6 +258,30 @@ export function MenuItem({
   )
 }
 
+/** A group of choices where exactly one is picked. Its items are MenuRadioItem. */
+export const MenuRadioGroup = RMenu.RadioGroup
+
+/** A MenuItem for a choice: a check in the icon slot while it is the picked one, and `hint` (a count, say) at the right end. */
+export function MenuRadioItem({ children, value, hint }: { children: ReactNode; value: string; hint?: ReactNode }) {
+  return (
+    <RMenu.RadioItem
+      value={value}
+      className={cn(
+        'flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] text-text outline-none select-none',
+        'data-[disabled]:cursor-not-allowed data-[disabled]:opacity-40 data-[highlighted]:bg-hover'
+      )}
+    >
+      <span className="flex size-4 items-center justify-center text-muted [&>span]:flex [&_svg]:size-4">
+        <RMenu.ItemIndicator>
+          <Check />
+        </RMenu.ItemIndicator>
+      </span>
+      {children}
+      {hint !== undefined && <span className="ml-auto pl-4 text-[11.5px] text-faint tabular-nums">{hint}</span>}
+    </RMenu.RadioItem>
+  )
+}
+
 export function MenuSeparator() {
   return <RMenu.Separator className="my-1 h-px bg-border" />
 }

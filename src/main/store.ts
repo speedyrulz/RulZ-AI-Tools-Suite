@@ -1,8 +1,11 @@
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { cleanOrder } from '@shared/arrange'
+import { CATALOG } from '@shared/catalog'
+import { cleanSeenApps, withSeen } from '@shared/seen'
 import type { InstalledInfo, Settings } from '@shared/types'
 import { renameRetrying } from './archive'
+import { cleanWindowState } from './windowState'
 
 export function defaultSettings(): Settings {
   const local = process.env.LOCALAPPDATA ?? join(process.env.USERPROFILE ?? 'C:\\', 'AppData', 'Local')
@@ -69,7 +72,7 @@ export function writeJson(path: string, data: unknown): Promise<void> {
 }
 
 /** Reads a file, trying a few times when another program holds it open; a missing file fails at once. */
-async function readLocked(path: string): Promise<string> {
+export async function readLocked(path: string): Promise<string> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await readFile(path, 'utf8')
@@ -145,7 +148,9 @@ export class Store {
 
   constructor(
     private readonly dir: string,
-    private readonly retryMs = 10_000
+    private readonly retryMs = 10_000,
+    /** The apps of the catalog: what a missing list of seen apps is seeded with (a test passes its own). */
+    private readonly catalogIds: readonly string[] = CATALOG.map((a) => a.id)
   ) {}
 
   async init(): Promise<void> {
@@ -153,7 +158,10 @@ export class Store {
     const read = await readSettings(join(this.dir, 'settings.json'))
     this.settings = { ...defaultSettings(), ...read.settings }
     this.settingsOps = read.locked ? [] : null
-    this.cleanOrder()
+    const seeded = this.cleanSettings()
+    // Saved at once (unless the file is locked: then the replay does it), so an app that a later version adds to the
+    // catalog is recognised as new even if no setting changes in between.
+    if (seeded && !read.locked) await this.saveSettings().catch(() => undefined)
     const state = await readInstalledState(join(this.dir, 'installed.json'))
     this.installed = state.list
     this.installedOps = state.fromBackup ? [] : null
@@ -193,8 +201,10 @@ export class Store {
         // Still unreadable: the changes stay in memory, and the real file is not overwritten with defaults.
         if (read.locked) return
         this.settings = { ...defaultSettings(), ...read.settings }
+        // Cleaned before the changes are replayed: a change to a list the file lacks starts from the seeded list.
+        this.cleanSettings()
         for (const op of ops) this.settings = { ...this.settings, ...op(this.settings) }
-        this.cleanOrder()
+        this.cleanSettings()
       }
       await writeJson(file, this.settings)
       // Only once written: if the write fails, the retry replays the same changes on the file again.
@@ -237,17 +247,38 @@ export class Store {
   /** Applies a change to memory at once; `change` gets the settings it is applied to, and is replayed on the real file in locked mode. */
   private async changeSettings(change: (s: Settings) => Partial<Settings>): Promise<Settings> {
     this.settings = { ...this.settings, ...change(this.settings) }
-    this.cleanOrder()
+    this.cleanSettings()
     this.settingsOps?.push(change)
     await this.saveSettings()
     return this.settings
   }
 
-  /** installedOrder must be a list of distinct strings; anything else, and an empty list, leaves it unset. */
-  private cleanOrder(): void {
+  /**
+   * installedOrder must be a list of distinct strings; anything else, and an empty list, leaves it unset.
+   * windowState must be a usable window state; anything else leaves it unset.
+   * seenApps must be a usable list of ids (see cleanSeenApps); anything else is replaced by every app in the catalog.
+   * Returns true when seenApps was seeded.
+   */
+  private cleanSettings(): boolean {
     const order = cleanOrder(this.settings.installedOrder)
     if (order) this.settings.installedOrder = order
     else delete this.settings.installedOrder
+    const win = cleanWindowState(this.settings.windowState)
+    if (win) this.settings.windowState = win
+    else delete this.settings.windowState
+    const seen = cleanSeenApps(this.settings.seenApps, this.catalogIds)
+    this.settings.seenApps = seen.list
+    return seen.seeded
+  }
+
+  /**
+   * Adds an app to the seen ones (nothing is removed, nothing is added twice). The change is worked out from the
+   * settings it is applied to, so two marks in a row both land, also when they are replayed on the real file.
+   */
+  markSeen(id: string): Promise<void> {
+    // Not in locked mode: the list in memory is the seeded one, the file's may lack the app.
+    if (!this.settingsOps && this.settings.seenApps?.includes(id)) return Promise.resolve()
+    return this.changeSettings((s) => ({ seenApps: [...withSeen(s.seenApps ?? [], [id])] })).then(() => undefined)
   }
 
   /** Turns one launch option of an app on or off. Other apps' options and this app's others are kept. */
@@ -264,10 +295,14 @@ export class Store {
   }
 
   async setInstalled(id: string, info: InstalledInfo | null): Promise<void> {
+    // An app that is installed, by any route, is not new any more. Started before anything is awaited, so the views
+    // built after this call agree, and the installed list below is still changed in call order.
+    const seen = info ? this.markSeen(id).catch(() => undefined) : null
     if (info) this.installed[id] = info
     else delete this.installed[id]
     this.installedOps?.push({ id, info })
     await this.saveInstalled()
+    await seen
   }
 
   /** Small cached JSON (GitHub answers) kept next to the settings. */

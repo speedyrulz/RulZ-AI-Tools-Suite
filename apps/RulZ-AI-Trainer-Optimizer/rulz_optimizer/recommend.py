@@ -162,12 +162,12 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     wizard('optimizer', 'adamw8bit', 'AdamW with 8-bit state uses less memory.')
     wizard('learning_rate', 0.0002 if model_id == 'qwen_image21' else 0.0001, 'The usual LoRA learning rate; lower it if samples look burnt.')
     wizard('network_type', 'oft' if model_id == 'krea2' else 'lora', 'The wizard character recipe for this model.')
-    rank = 8 if model_id == 'qwen_image21' else 16 if model_id in ('flux2_klein', 'flux2_klein4b', 'zimage', 'minimax_h3', 'minimax_h3_image', 'p_h3_image') else 32
+    rank = 8 if model_id == 'qwen_image21' else 16 if model_id in ('flux2_klein', 'flux2_klein4b', 'zimage', 'anima', 'minimax_h3', 'minimax_h3_image', 'p_h3_image') else 32
     wizard('lora_rank', rank, 'The wizard character rank leaves room for face detail.')
     wizard('lora_alpha', float(rank), 'Alpha equal to rank keeps the adapter scale at 1.')
     if model_id not in ('wan22_14b', 'wan22_14b_i2v'):
         wizard('lora_ema', 0.98, 'Weight averaging improves likeness and reduces checkpoint swings.')
-    if model_id in ('minimax_h3', 'minimax_h3_image', 'p_h3_image', 'sdxl', 'flux2_klein', 'flux2_klein4b', 'zimage', 'wan22_5b', 'ltx2', 'ltx25'):  # not Wan 2.2 A14B: it draws inside each expert's range and ignores this
+    if model_id in ('minimax_h3', 'minimax_h3_image', 'p_h3_image', 'sdxl', 'flux2_klein', 'flux2_klein4b', 'zimage', 'anima', 'wan22_5b', 'ltx2', 'ltx25'):  # not Wan 2.2 A14B: it draws inside each expert's range and ignores this
         wizard('timestep_sampling', 'reference', 'Uses the model reference timestep schedule.')
     if model_id in ('krea2', 'qwen_image21', 'flux3_klein', 'moss_image', 'ideogram4', 'fibo2'):
         wizard('resolution_shift', True, 'Shifts the noise levels by image size, as the sampler does; 1024 px learns slowly without it.')

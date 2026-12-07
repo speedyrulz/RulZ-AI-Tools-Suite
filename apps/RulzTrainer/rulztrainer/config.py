@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 from . import capabilities as _capabilities
+from . import combined as _combined
 from . import promptcheck as _promptcheck
 from .capabilities import FRAME_KEYS, VIDEO_FAMILIES
 
@@ -30,13 +31,57 @@ MODEL_PRESETS = {
     "FLUX-2-Klein-4B": "black-forest-labs/FLUX.2-klein-4B",
     "Z-Image-Turbo": "Tongyi-MAI/Z-Image-Turbo",  # Apache 2.0, not gated
     "Z-Image": "Tongyi-MAI/Z-Image",
+    "Anima": "circlestone-labs/Anima",  # CircleStone Labs Non-Commercial License; the repo holds split single files, not a diffusers folder
+    "Anima-2.9B": "Gazingstars123/Anima-2.9B",  # community: Anima Base expanded to 40 blocks (not affiliated with CircleStone Labs)
     "MiniMax-H3-FL2VA": "MiniMaxAI/MiniMax-H3",  # one repository holds both: transformer/ (FL2VA), transformer_ref/
     "MiniMax-H3-Ref2VA": "MiniMaxAI/MiniMax-H3#ref2va",
 }
 ARCH_NAMES = ("moss_image", "fibo2", "krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b",
               "minimax_h3")
 OPTIMIZERS = ("adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel_fb", "keel3",
-              "keel3_fb", "hull", "muon", "normuon")
+              "keel3_fb", "hull", "muon", "normuon", "came", "prodigyplus")
+SCHEDULE_FREE = ("prodigyplus",)  # Prodigy + Schedule-Free (optimizers/prodigy_plus.py): finds its own rate (the learning
+#                                   rate field is a multiplier, 1.0) and trains on weights that are not the ones to
+#                                   save: saves, samples and probes use its average (trainer._averaged, schedulefree.py)
+# Its Optimizer args (prodigyplus_args), "key=value key=value" with Python literals (trainer.build_optimizer).
+# Fizgig's recipe (4 Dec 2026; its requester trained with it for a year): d0 1e-5 (the package's 1e-6 starts slowly),
+# OrthoGrad, Adam-atan2 (eps=None, which also does the job of gradient clipping) and weight decay scaled by the rate
+# (the Weight decay field, 0.01; weight_decay_by_lr is the package's default). The factored second moment,
+# Schedule-Free and stochastic rounding are the package's defaults. use_bias_correction is NOT in it: Fizgig's own run
+# (Krea 2, 312 steps) showed it holds Prodigy's rate at d0 (1e-5, against Muon's 2.8e-4), so Fizgig took it out of its
+# defaults (4 Dec 2026, 908643ab) and documents use_bias_correction=True as an opt-in warm-up.
+PRODIGYPLUS_DEFAULT_ARGS = "d0=1e-5 use_orthograd=True eps=None"
+# What the args may name: the constructor's keywords (tests check this list against it) minus the ones the trainer
+# owns: lr (the learning rate field, locked to 1.0), fused_back_pass (the trainer steps once per step) and
+# weight_decay (its own field).
+PRODIGYPLUS_KEYS = ("betas", "beta3", "weight_decay_by_lr", "d0", "d_coef", "d_limiter", "prodigy_steps",
+                    "schedulefree_c", "eps", "split_groups", "split_groups_mean", "factored", "factored_fp32",
+                    "use_bias_correction", "use_stableadamw", "use_schedulefree", "use_speed",
+                    "stochastic_rounding", "use_cautious", "use_grams", "use_adopt", "use_orthograd", "use_focus")
+_PRODIGYPLUS_OWNED = {"lr": "the learning rate field (locked to 1.0)", "weight_decay": "the Weight decay field",
+                      "fused_back_pass": "nothing the trainer sets (it steps once per step)"}
+
+
+def parse_prodigyplus_args(text: str) -> dict:
+    """prodigyplus_args as keyword arguments: "key=value" words separated by spaces, each value a Python literal (True,
+    1e-5, None, 0.9,0.99 for a pair). ValueError says which word is wrong; names it does not take are refused."""
+    import ast
+
+    out: dict = {}
+    for word in str(text or "").split():
+        key, eq, raw = word.partition("=")
+        if not eq or not key:
+            raise ValueError(f"prodigyplus_args: {word!r} is not key=value")
+        if key not in PRODIGYPLUS_KEYS:
+            what = f"is set by {_PRODIGYPLUS_OWNED[key]}" if key in _PRODIGYPLUS_OWNED else "is not an option"
+            raise ValueError(f"prodigyplus_args: {key} {what}; the options are {', '.join(PRODIGYPLUS_KEYS)}")
+        try:
+            value = ast.literal_eval(raw)
+        except (ValueError, SyntaxError):
+            raise ValueError(f"prodigyplus_args: {word!r}: the value is not a number, True, False or None "
+                             "(a pair is 0.9,0.99)") from None
+        out[key] = value
+    return out
 # Layer groups Muon's authors, Moonshot and OneTrainer keep on AdamW (embedders, modulation, text projection, final
 # layer): RulZ AI Trainer's muon / normuon orthogonalize them too and warn when they are trained.
 MUON_EDGE_TARGETS = ("embed", "modulation", "text_in")
@@ -48,6 +93,7 @@ KEEL = ("keel", "keel_fb", "keel3", "keel3_fb")  # Keel and its face-and-body ve
 KEEL_FB = ("keel_fb", "keel3_fb")  # the face-and-body versions
 KEEL_ON_A3 = ("keel3", "keel3_fb")  # Keel on Automagic 3: no sensitivity balance, no vote setting, no max lr change
 KEEL_CONSENSUS_MODES = ("auto", "sign", "magnitude")
+DELORA_REFUSED_OPTIMIZERS = {}  # optimizer -> why it is refused with network_type delora (see config.validate_delora)
 
 
 def effective_optimizer(cfg):
@@ -64,14 +110,23 @@ def effective_optimizer(cfg):
     return name, lr, None
 
 
-SELF_SETTING_RATE = AUTOMAGIC + ("hull",)  # the learning_rate field is not the rate their weights get (Hull's step is hull_rho)
+SELF_SETTING_RATE = AUTOMAGIC + ("hull",) + SCHEDULE_FREE  # the learning_rate field is not the rate their weights get
+#                                   (Hull's step is hull_rho; prodigyplus's 1.0 multiplies the rate it finds)
+ROTATION_KINDS = ("oft", "boft")  # lora.ROTATION_KINDS (config stays free of torch): rotate, add nothing
 ALPHA_LR_WARN_FACTOR = 3.0  # the alpha = rank equivalent this many times above or below the recommendation draws a warning
 
 
+ALPHA_SCALED_KINDS = ("lora", "loha", "glora")  # lora.SCALED_KINDS (config does not import lora at load)
+KIND_LABELS = {"lora": "LoRA", "loha": "LoHa", "glora": "GLoRA"}
+
+
 def alpha_scaled_lora(cfg) -> bool:
-    """Whether alpha / rank scales this run's updates: a plain LoRA (DoRA included). A full fine-tune has no adapter;
-    LoKr and OFT train at scale 1 whatever lora_alpha says (lora.py: scale = alpha / rank for kind "lora" only)."""
-    return cfg.network_type == "lora" and not cfg.finetune and cfg.lora_rank > 0
+    """Whether alpha / rank scales this run's updates: a plain LoRA, LoHa or GLoRA (DoRA included). A full fine-tune
+    has no adapter; LoKr, OFT, BOFT, DeLoRA, PSOFT and HRA train at scale 1 whatever lora_alpha says (lora.py: scale =
+    alpha / rank for lora.SCALED_KINDS only). A combined kind (OFT + LoRA, LoRA + LoKr, OFT + LoRA + LoKr) scales its
+    LoRA part by alpha / rank, but is not here on purpose: lr_alpha_scale's one rate factor would also scale the other
+    parts' rates, so it does nothing for them; OFT + LoKr has no alpha at all."""
+    return cfg.network_type in ALPHA_SCALED_KINDS and not cfg.finetune and cfg.lora_rank > 0
 
 
 def alpha_differs(cfg) -> bool:
@@ -103,7 +158,7 @@ def lr_at_alpha_rank(cfg) -> float | None:
     """The learning rate this run acts like at alpha = rank (RulZ AI Trainer's convention, scale 1):
     learning_rate x alpha / rank. LoRA's update is scaled by alpha / rank, so alpha only changes the effective rate.
     With lr_alpha_scale on (and applying) the run trains at learning_rate x rank / alpha, so it acts like
-    learning_rate itself. None where it does not apply: a fine-tune, LoKr / OFT, and an optimizer that sets its own
+    learning_rate itself. None where it does not apply: a fine-tune, LoKr / OFT / BOFT, and an optimizer that sets its own
     rate (Automagic, Keel, Hull), whose learning_rate field is not the rate the weights get."""
     name, lr, _ = effective_optimizer(cfg)  # (isolation trains an Automagic / Keel pick with AdamW at its own rate)
     if not alpha_scaled_lora(cfg) or name in SELF_SETTING_RATE:
@@ -115,8 +170,24 @@ def lr_at_alpha_rank(cfg) -> float | None:
 
 def alpha_scale_reason(cfg) -> str:
     """Why lr_alpha_scale does nothing for this config (the WebUI greys the checkbox with it), "" when it applies."""
-    if cfg.network_type != "lora" or cfg.finetune:
-        return "Only a plain LoRA has an alpha scale (a fine-tune, LoKr and OFT train at scale 1)."
+    if cfg.network_type == "oftlora":
+        return ("OFT + LoRA scales only its LoRA half by alpha / rank, and one learning rate trains both halves: "
+                "scaling it would move the rotation too (set the rotation's rate with oftlora_oft_lr_ratio instead).")
+    if _combined.is_combined(cfg.network_type):
+        name = _combined.display_name(cfg.network_type)
+        if not _combined.has_part(cfg.network_type, "lora"):
+            return f"{name} has no LoRA part, so it has no alpha scale: alpha and rank do nothing for it."
+        others = " and ".join(("the rotation" if p == "oft" else "the LoKr factors")
+                              for p in _combined.parts_of(cfg.network_type) if p != "lora")
+        rates = " and ".join(("the rotation's rate with oftlora_oft_lr_ratio" if p == "oft" else
+                              "LoKr's with combined_lokr_lr_ratio")
+                             for p in _combined.parts_of(cfg.network_type) if p != "lora")
+        return (f"{name} scales only its LoRA part by alpha / rank, and one learning rate trains all of its parts: "
+                f"scaling it would move {others} too (set {rates} instead).")
+    if cfg.network_type not in ALPHA_SCALED_KINDS or cfg.finetune:
+        return ("Only a plain LoRA, LoHa or GLoRA has an alpha scale (a fine-tune, LoKr, OFT, BOFT, DeLoRA, PSOFT and "
+                "HRA "
+                "train at scale 1).")
     if not alpha_differs(cfg):
         return "Alpha equals rank, so there is nothing to scale."
     name = effective_optimizer(cfg)[0]
@@ -129,9 +200,13 @@ def weight_noise_reason(cfg) -> str:
     """Why weight_noise does nothing for this config (the WebUI greys its controls with it), "" when it applies."""
     if cfg.finetune:
         return "A fine-tune trains the model's own weights, not a LoRA, so there is no adapter to add noise to."
-    if cfg.network_type == "oft":
-        return ("OFT trains rotation generators (skew-symmetric blocks), not plain weights, so noise is not added "
-                "to them.")
+    if cfg.network_type == "delora":
+        return ""  # A and B get the noise; lambda (one number per layer) is left alone (weightnoise.SKIPPED_PARTS)
+    if cfg.network_type in ROTATION_KINDS:
+        return (f"{cfg.network_type.upper()} trains rotation generators (skew-symmetric blocks), not plain weights, "
+                "so noise is not added to them.")
+    if cfg.network_type == "hra":
+        return "HRA trains reflection vectors, not plain weights, so noise is not added to them."
     return ""
 
 
@@ -155,7 +230,7 @@ def alpha_lr_note(cfg, recommended: float | None = None) -> tuple[str, bool] | N
             return "Scale LR to alpha = rank does nothing: alpha equals rank.", False
         return None
     rank, alpha = int(cfg.lora_rank), float(cfg.lora_alpha)
-    scale = f"LoRA alpha {alpha:g} at rank {rank} scales each update by {alpha:g}/{rank}"
+    scale = f"{KIND_LABELS.get(cfg.network_type, 'LoRA')} alpha {alpha:g} at rank {rank} scales each update by {alpha:g}/{rank}"
     eq = lr_at_alpha_rank(cfg)
     if eq is None:
         extra = " Scale LR to alpha = rank does nothing here." if getattr(cfg, "lr_alpha_scale", False) else ""
@@ -272,6 +347,11 @@ def family_named_in(text: str) -> str | None:
     # in a folder named "zimage" stays Klein
     if re.search(r"(?<![a-z0-9])z[-_ ]?image", re.split(r"[\\/]", hint.rstrip("\\/"))[-1]):
         return "zimage"
+    # circlestone-labs/Anima, anima-base-v1.0.safetensors, Gazingstars123/Anima-2.9B, anima-turbo-v1.2: the word "anima"
+    # in the last path part, not followed by a letter (animagine, animal, animate), so a name that holds another family's
+    # word before this one is not Anima
+    if re.search(r"(?<![a-z0-9])anima(?![a-z])", re.split(r"[\\/]", hint.rstrip("\\/"))[-1]):
+        return "anima"
     if any(s in hint for s in ("flux-3", "flux3", "flux_3", "flux.3")):
         return "flux3_klein"
     if any(s in hint for s in ("flux-2", "flux2", "flux_2", "flux.2")):
@@ -880,6 +960,30 @@ def resolve_zimage_variant(variant: str, name: str) -> str:
     return "turbo" if zimage_name_is_turbo(name) else "base"
 
 
+# Anima (CircleStone Labs, rulztrainer.anima): a 2B Cosmos-Predict2 DiT with an LLM adapter, Qwen3 0.6B text features and the
+# Qwen-Image VAE, trained as a LoRA on Anima Base (the model card's advice; Turbo is for previews, the community's Anima
+# 2.9B is the same family with 40 blocks, read from the file). Non-commercial licence (CircleStone Labs Non-Commercial
+# License, NVIDIA's Open Model License beneath it): a LoRA is a derivative, generated images may be used commercially.
+# Default targets are Fizgig's: the self-attention, cross-attention and MLP of every block; the LLM adapter is never a
+# target (its output is cached with the text). Full sampling is Fizgig's Base setting, 20 steps at CFG 4.5 (the card: 30-50
+# steps, CFG 4-5; the community settles on 16-20 at 4.5); Anima Turbo as the sampling model takes 10 steps at CFG 1 (the card:
+# CFG 1, 8-12 steps). Previews render on Turbo by default in Fizgig; here sample_model_path sets it.
+ARCH_NAMES += ("anima",)
+ARCH_DEFAULT_TARGETS["anima"] = _CORE_TARGETS
+ARCH_FULL_SAMPLE["anima"] = (20, 4.5)
+ANIMA_TURBO_SAMPLE = (10, 1.0)  # Anima Turbo as the sampling model: steps, CFG
+COMFY_REPOS["anima"] = "circlestone-labs/Anima"  # the repo holds the Base DiT, the text encoder and the VAE as single files
+COMFY_DIFFUSION_FILES["circlestone-labs/Anima"] = {
+    "bf16": ("circlestone-labs/Anima", "split_files/diffusion_models/anima-base-v1.0.safetensors")}
+COMFY_DIFFUSION_FILES["Gazingstars123/Anima-2.9B"] = {  # (community; its text encoder and VAE are Anima's)
+    "bf16": ("Gazingstars123/Anima-2.9B", "Anima-2.9B-preview-v1.safetensors")}
+COMFY_DIFFUSION_QUANTS["anima"] = ("bf16",)  # fp8 Anima files train badly (anima.single_file refuses them); quantized on load
+COMFY_TEXT_ENCODER_FILES["anima"] = {"bf16": "split_files/text_encoders/qwen_3_06b_base.safetensors"}
+COMFY_TEXT_ENCODER_QUANTS["anima"] = ("bf16",)
+COMFY_VAE_FILES["anima"] = "split_files/vae/qwen_image_vae.safetensors"
+COMFY_DEFAULT_QUANT["anima"] = "bf16"  # the default (int8_convrot) names no Anima file
+
+
 # SDXL (Stability AI's UNet, rulztrainer.sdxl): LoRA on the UNet only, as OneTrainer, ai-toolkit and Fizgig train it. Its
 # text encoders (CLIP-L and OpenCLIP bigG) read 77 tokens, so max_token_length is held at SDXL_TOKENS. The default
 # targets are Fizgig's: q/k/v/o of both attentions, the feed-forward in/out, and each Transformer2DModel's proj_in /
@@ -1051,6 +1155,9 @@ class TrainConfig:
     int8_matmul: bool = True  # int8/int8_convrot layers: W8A8 (int8 activations x int8 weight via torch._int_mm)
     int8_backward: str = "int8"  # int8 (default since 4.33.0: also quantizes grad_out, -13 to -18% step time on a 5090;
     #                                2026-12-02 Krea 2 likeness race: no loss seen, within noise) | bf16 (exact: grad = grad_out @ W in bf16)
+    fused_lora: bool = False  # plain LoRA on int8 W8A8 layers: its up projection added in the rescale pass and its
+    #                           input gradient in the backward GEMM (one rounding each, no extra [tokens, features]
+    #                           tensors); same result up to rounding; nothing for DoRA / LoKr / OFT or other layers
     nvfp4_matmul: bool = True  # nvfp4 layers on Blackwell GPUs (RTX 50): activations to NVFP4, FP4 tensor-core matmul
     #                            (W4A4, backward exact in bf16); off, or on older GPUs: weight dequantized to bf16
     nvfp4_backward: str = "bf16"  # native nvfp4 layers' grad_x: bf16 (exact) | fp4 (FP4 tensor cores, faster, approx.)
@@ -1065,6 +1172,8 @@ class TrainConfig:
     #   torch (PyTorch picks) | cudnn | flash | efficient | math
     sample_int8_attention: bool = False  # MiniMax-H3-Image int8 files only: samples, probes and LoRA tests render with the
     #   INT8 attention the file asks ComfyUI for (comfy-kitchen's kernel, optional package); training attention unchanged
+    sample_speed_boost: bool = False  # MiniMax-H3-Image only: the training samples' first steps (2 of 6) render at half
+    #   width and height, then grow to full size (h3/speed_boost.py); probes and LoRA tests always render at full size
 
     # --- dataset ---
     dataset_dir: str = "datasets/my_dataset"  # the dataset folder when `datasets` lists none (single-dataset configs)
@@ -1115,6 +1224,8 @@ class TrainConfig:
     reg_weight: float = 1.0  # loss weight of its pictures: 1 trains them as firmly as the subject's, lower is a lighter anchor
     reg_per_epoch: int = -1  # how many of them an epoch trains on, a different handful each epoch: -1 = as many as the
     #                          subject's pictures (half of every epoch), 0 = all of them, N = that many
+    reg_caption: str = ""  # the caption of a regularisation picture that has none (e.g. "a woman"); empty = such a
+    #                        picture is refused, as before. After Fizgig (2 Dec 2026)
 
     # --- lora ---
     lora_rank: int = 16
@@ -1154,14 +1265,21 @@ class TrainConfig:
     finetune_resume: str = ""  # a delta file to continue a fine-tune from
     finetune_anchor: float = 0.01  # a fine-tune's weights decay toward the original model's (x lr per step; 0 = off).
     #                                 Replaces weight_decay, which would shrink the model's own weights toward zero
+    finetune_step_in_backward: bool = False  # adafactor only: each layer steps in the backward pass and its gradient
+    #                                 is freed there (optimizers/adafactor_backward.py, after ai-toolkit): about 7
+    #                                 bytes per weight instead of 10, so larger windows; no max_grad_norm clip and no
+    #                                 gradient accumulation. Untested on a GPU
     lora_save_dtype: str = "bf16"  # bf16 | fp16 | fp32 for the exported LoRA files
     lora_ema: float = 0.98  # weight average (EMA) decay per image for saves, samples and probes; 0 = off (see ema.py)
+    ema_on_cpu: str = "auto"  # where the average's fp32 copy of the adapter lives: auto (system memory when it is
+    #                           256 MiB or more, or 32 MiB with block_swap) | on (system memory on a GPU run) | off
+    #                           (on the card). Same numbers; the update runs on a CPU thread while the next step trains
     save_state: bool = True  # also save optimizer/scheduler/RNG state (resumable), and the final state with it
     save_state_every: int = 0  # steps between state saves; 0 = same as save_every
     keep_states: int = 1  # rolling number of state folders to keep; 0 = keep all
     resume_state: str = ""  # path to a state_XXXXXX directory to resume training from
     # off: resuming refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, DoRA
-    # or target groups (runplan.resume_identity). On: those differences are warnings and the run still starts.
+    # BOFT stages or target groups (runplan.resume_identity). On: those differences are warnings and the run still starts.
     # A different transformer file or quantization only warns either way, so an int8 run can continue on nvfp4.
     resume_force: bool = False
     # a run that ends because GPU or system memory ran out is started again by the WebUI, at most this many times
@@ -1178,7 +1296,7 @@ class TrainConfig:
     batch_size: int = 1
     gradient_accumulation: int = 1
     learning_rate: float = 1e-4
-    optimizer: str = "adamw"  # adamw | adamw8bit | adafactor | automagic3 | automagic4 | keel (Automagic 4 for
+    optimizer: str = "adamw"  # adamw | adamw8bit | adafactor | came | automagic3 | automagic4 | keel (Automagic 4 for
     #                           character LoRAs: docs/keel-optimizer.md) | keel_fb (Keel for the face and the body
     #                           alike: the body share in the token gain, the magnitude vote in the consensus gate)
     #                           | keel3 / keel3_fb (the same two on Automagic 3's lr controller, the stabler one: its
@@ -1186,16 +1304,18 @@ class TrainConfig:
     #                           | hull | muon (orthogonalized momentum, step matched to AdamW's: AdamW's rates apply)
     #                           | normuon (muon with each row's step evened out; experimental, untested)
     weight_decay: float = 0.01
+    prodigyplus_args: str = PRODIGYPLUS_DEFAULT_ARGS  # prodigyplus only: its options as key=value words (config.py has
+    #                                                   the recipe and what may be named); ignored with other optimizers
     lr_alpha_scale: bool = False  # LoRA: take learning_rate as the rate at alpha = rank and train at learning_rate x
     #                               rank / alpha (weight decay divided by the same), so a LoRA whose alpha differs
     #                               from its rank behaves like one at alpha = rank (config.alpha_lr_factor). Off:
     #                               learning_rate is the rate the optimizer gets. No effect where the optimizer sets
-    #                               its own rate (Automagic, Keel, Hull), on a fine-tune, LoKr / OFT or alpha = rank
+    #                               its own rate (Automagic, Keel, Hull), on a fine-tune, LoKr / OFT / BOFT or alpha = rank
     weight_noise: float = 0.0  # LoRA / LoKr: after every optimizer step, add Gaussian noise of this sigma to the
     #                            adapter's own weights (weightnoise.py; ported from ai-toolkit-perceptual, whose
     #                            authors report better likeness and less overcooking on small datasets: not yet
     #                            measured here). 0 = off, 0 to 0.1; 0.0125 is the port's pick (relative). No effect
-    #                            on a fine-tune or OFT (config.weight_noise_reason)
+    #                            on a fine-tune, OFT or BOFT (config.weight_noise_reason)
     weight_noise_mode: str = "relative"  # relative: sigma x each tensor's own RMS (a zero LoRA-up gets none until it
     #                                      learns) | absolute: sigma as it is
     weight_noise_bound_norm: bool = False  # scale each tensor back to its pre-noise norm, so the noise cannot grow it
@@ -1327,6 +1447,10 @@ class TrainConfig:
     training_adapter: str = "auto"  # a LoRA on while training and off while sampling, never saved (ARCH_TRAINING_ADAPTER;
     #   Qwen-Image 2.1: Fizgig's): auto = the model family's (downloaded; the others have none), "" = none, or a path
     training_adapter_strength: float = 1.0
+    merge_loras: list[dict] = field(default_factory=list)  # LoRAs merged into the diffusion model's own weights as it
+    #   loads (before quantize-on-load), in list order: rows {"path": a .safetensors file, "strength": 1.0, "expert":
+    #   "both"} (expert "high" / "low": Wan 2.2 A14B only). In while training, sampling and probing; never part of
+    #   the saved LoRA, whose metadata names them (rulztrainer/lora_merge.py)
     zimage_variant: str = "auto"  # Z-Image only: auto (from the model's name: "turbo", not de-turbo) | base | turbo; sets
     #   the training adapter (Turbo only), the sample defaults and is_distilled
     # --- face similarity (character LoRAs) ---
@@ -1423,6 +1547,10 @@ class TrainConfig:
     face_margin: float = 0.25  # face box dilation as a fraction of its size
     region_feather_cells: int = 1  # 3x3 averaging passes on the cell map (0 = hard edges)
     region_prior_weight: float = 0.0  # background cells regularised toward the base model's prediction (0 = off)
+    background_kept: str = "all"  # all | half | quarter: background tokens sent through the model per step (the
+    #                               families in capabilities.BACKGROUND_KEPT; needs region_weights, batch 1;
+    #                               thinning.py): the person, a 2-cell ring and this share of the rest run; samples
+    #                               and probes always run every token
     # --- identity training: timesteps ---
     content_power: float = 3.0  # timestep_sampling=content/style: sigma = u^p (content) or 1 - u^p (style)
     sigma_min: float = 0.0  # training sigma range (rescaled after timestep_shift; 0..1)
@@ -1430,15 +1558,53 @@ class TrainConfig:
     # --- identity training: LoRA+ ---
     lora_plus_ratio: float = 0.0  # lr of lora_up = lr x ratio (0/1 = off, 16 = LoRA+ paper); not with automagic3/4
     network_type: str = "lora"  # lora | lokr (LyCORIS Kronecker factors: w1 up to lokr_factor square, w2 the rest) |
-    #                             oft (orthogonal fine-tuning: each layer's output channels rotated in blocks)
+    #                             oft (orthogonal fine-tuning: each layer's output channels rotated in blocks) |
+    #                             boft (butterfly OFT: oft in boft_stages stages) |
+    #                             oftlora (an OFT rotation of the layer's output and a LoRA added, trained together and
+    #                             saved as one file with rz_oft. / rz_lora. key prefixes; lora_rank, lora_alpha and the
+    #                             oft_* settings both apply; oftlora_oft_lr_ratio sets the rotation's lr) |
+    #                             oftlokr | loralokr | oftloralokr (the same over OFT + LoKr, LoRA + LoKr and OFT + LoRA +
+    #                             LoKr: nothing added is rotated; each kind uses the settings of its parts: lora_rank /
+    #                             lora_alpha, lokr_factor, oft_*; one file with rz2_ prefixes; combined.py) |
+    #                             loha (LyCORIS: Hadamard product of two rank-lora_rank pairs) | glora (LyCORIS: a change
+    #                             that scales with the layer's own weight plus a low-rank part; lycoris_kinds.py) |
+    #                             delora (PEFT's DeLoRA, delora.py: direction and strength trained apart; saved as a
+    #                             plain LoRA at scale 1, so lora_alpha does nothing) |
+    #                             psoft (an r x r orthogonal transform in each layer's top-r singular directions,
+    #                             r = lora_rank; saved as a plain LoRA of rank r; lora_alpha has no effect) |
+    #                             hra (Householder reflections: lora_rank vectors per layer, an even number; the
+    #                             saved file is a plain LoRA of the weight change; no alpha, dropout, DoRA or fine-tune)
     lokr_factor: int = 8  # LoKr: w1 is [a, b] with a, b the largest divisors of out / in <= this (8: Fizgig's default)
     oft_block_size: int = 32  # OFT: rotation block size (the largest divisor of each layer's outputs <= this)
     oft_constraint: float = 0.0  # OFT: cap on the rotation's size (COFT; the file's .alpha); 0 = none
+    # BOFT: butterfly stages (each mixes channels across twice the span of the one before; a layer without enough even
+    # blocks gets fewer); reuses oft_block_size, oft_constraint and oft_scaled_lr. Each stage costs about one OFT's
+    # step time and activation memory.
+    boft_stages: int = 2
     # OFT: an lr per block size, sqrt(31 / (block - 1)) x learning_rate, so a block of any size moves about as far per
     # step as a block of 32 (OneTrainer's Scaled OFT, as an lr factor: the saved file is unchanged). Off: one lr, and
     # bigger blocks step further (64: about 2x 16's). Experimental; not with the self-tuning optimizers or hull.
     oft_scaled_lr: bool = False
-    dora: bool = False  # DoRA on a LoRA or LoKr: the weight split into a trained magnitude and a direction
+    # OFT + LoRA (network_type oftlora): the rotation blocks' lr is learning_rate x this (x oft_scaled_lr's factor), the
+    # LoRA half's is learning_rate (LoRA+ applies to it). 1 = one rate for both. Not with the self-tuning optimizers.
+    oftlora_oft_lr_ratio: float = 1.0
+    # The combined kinds with a LoKr part (oftlokr, loralokr, oftloralokr): the LoKr tensors' lr is learning_rate x this; the
+    # LoRA part's is learning_rate (LoRA+ applies to it). 1 = one rate for them. Not with the self-tuning optimizers.
+    combined_lokr_lr_ratio: float = 1.0
+    delora_lambda: float = 15.0  # DeLoRA: lambda's start, the size of the change per layer in the column-norm-scaled
+    #                              frame (PEFT's default 15; PEFT's image benchmark trained it at lr 1e-3, 10-100x a LoRA's)
+    psoft_svd: str = "lowrank"  # PSOFT: the SVD that finds each layer's top-r basis: lowrank (seeded, fast) | full
+    psoft_svd_niter: int = 10  # PSOFT: power iterations of the lowrank SVD (more: closer to the exact top-r directions)
+    psoft_scales: bool = True  # PSOFT: trained magnitude vectors (vb, va) on the rotation, R' = diag(vb) R diag(va)
+    psoft_orthogonal: bool = True  # PSOFT: R is Cayley-orthogonal; off: a free r x r matrix (I + the trained matrix)
+    dora: bool = False  # DoRA on a LoRA, LoKr, LoHa or GLoRA: the weight split into a trained magnitude and a direction
+    # LoRA start: default (A random, B zero) | eva (A starts as the top principal directions of each layer's real inputs,
+    # found in a short pass over the data before step 1, B zero: the model is unchanged at step 0; eva.py). LoRA only.
+    lora_init: str = "default"
+    eva_batches: int = 32  # eva: the most batches the start pass reads (it stops sooner when every layer has settled)
+    eva_rho: float = 2.0  # eva: a layer may take up to round(lora_rank x this) directions; the total rank stays (1 = none moved)
+    eva_tau: float = 0.99  # eva: a layer has settled when its directions' cosine to the previous batch's reaches this
+    eva_whiten: bool = False  # eva: divide each direction by the square root of its singular value
     # --- identity training: automatic crops ---
     crop_augment: str = "none"  # none | face | face+bust: add face / bust crops of each image as extra items
     crop_augment_min_px: int = 0  # min crop side in source px; 0 = the training resolution (never upscale crops)
@@ -1701,6 +1867,20 @@ class TrainConfig:
                 out.append(f"{key}: {value} (a {named} file)")
         return out
 
+    def missing_turbo_lora_files(self) -> list[str]:
+        """The Turbo LoRA files of the user's own (turbo_lora, and turbo_lora_2 on Wan 2.2 A14B, whose Lightning LoRA is a
+        pair) that are not on this PC, as "setting: path" lines. "auto" and "" are never missing. Not a validate() rule:
+        validate() also runs where the paths are the other machine's (a config the job on a vast.ai instance reads), so
+        the WebUI's Start and Check settings call this (webui._start_training, review_issues) the way they check the
+        model files; a Send to vast.ai uploads these files from this PC, so the same check holds for it."""
+        keys = ["turbo_lora"] + (["turbo_lora_2"] if self.arch_name() in WAN22_14B_FAMILIES else [])
+        out = []
+        for key in keys:
+            value = str(getattr(self, key) or "").strip()
+            if value and value != "auto" and not Path(value).is_file():
+                out.append(f"{key}: {value}")
+        return out
+
     def trains_on_arcface(self) -> bool:
         """Something optimizes the probes' own ArcFace: the reward stage, the identity loss on its arcface backend, or
         identity alignment (it pulls the face tokens toward the photos' ArcFace embeddings)."""
@@ -1740,8 +1920,52 @@ class TrainConfig:
     @property
     def clip_norm(self) -> float:
         """The gradient norm clip in force: hull only measures the norm (a clip on factor gradients is gauge-dependent;
-        it clips per channel itself)."""
-        return 0.0 if self.optimizer.lower() == "hull" else self.max_grad_norm
+        it clips per channel itself), and none when a fine-tune steps in the backward pass (each layer has stepped
+        before the norm of all of them is known)."""
+        return 0.0 if self.optimizer.lower() == "hull" or self.steps_in_backward() else self.max_grad_norm
+
+    def steps_in_backward(self) -> bool:
+        """A fine-tune whose optimizer steps each layer inside the backward pass (finetune_step_in_backward)."""
+        return bool(self.finetune and self.finetune_step_in_backward)
+
+    def validate_delora(self) -> None:
+        """network_type delora: what it cannot be combined with (see delora.py). A race switches kinds on shared
+        wrappers: race.validate refuses a DeLoRA configuration."""
+        if not self.delora_lambda > 0:
+            raise ValueError(f"delora_lambda must be above 0 (PEFT's default is 15), got {self.delora_lambda!r}")
+        if self.dora:
+            raise ValueError("dora does not combine with delora: DeLoRA already learns a strength apart from the "
+                             "direction (turn one off)")
+        if self.finetune:
+            raise ValueError("delora is an adapter; a fine-tune trains the weights themselves (turn one off)")
+        if self.lora_plus_ratio and self.lora_plus_ratio > 1.0:
+            raise ValueError("lora_plus_ratio is a LoRA result (a higher lr for lora_up); DeLoRA has no lora_up: set "
+                             "lora_plus_ratio to 0")
+        if self.keel_face_gain > 0 and effective_optimizer(self)[0] in KEEL:
+            raise ValueError("keel_face_gain taps lora_up's gradient, which DeLoRA does not have: set it to 0")
+        if self.optimizer.lower() in DELORA_REFUSED_OPTIMIZERS:
+            raise ValueError(f"optimizer {self.optimizer} is refused with delora: "
+                             f"{DELORA_REFUSED_OPTIMIZERS[self.optimizer.lower()]}")
+
+    def validate_combined(self) -> None:
+        """A combined network_type (oftlora, oftlokr, loralokr, oftloralokr: several adapters trained together; lora.py,
+        combined.py): what it cannot be combined with. A race may hold combined rows next to lora, lokr and oft ones
+        (race.Variant switches kinds on shared layers)."""
+        kind = self.network_type
+        name = _combined.display_name(kind)
+        if self.dora:
+            if kind == "oftlora":
+                raise ValueError("dora works on a LoRA, LoKr, LoHa or GLoRA; OFT + LoRA rotates the layer's output "
+                                 "instead (turn one off)")
+            raise ValueError(f"dora works on a LoRA, LoKr, LoHa or GLoRA on its own; {name} trains several adapters "
+                             "together and has no DoRA (turn one off)")
+        if self.finetune:
+            raise ValueError(f"network_type {kind} is an adapter; a fine-tune trains the weights themselves (turn one "
+                             "off)")
+        if _combined.has_part(kind, "lora") and self.lora_rank < 1:
+            raise ValueError(f"network_type {kind} needs lora_rank of 1 or more (its LoRA part)")
+        if self.optimizer.lower() == "hull":
+            raise ValueError(f"optimizer hull trains plain LoRA pairs only: it does not run with {name}")
 
     def validate_hull(self) -> None:
         if not self.hull_rho > 0:
@@ -1757,7 +1981,10 @@ class TrainConfig:
         if self.hull_ns_iters < 1 or self.hull_damping <= 0:
             raise ValueError("hull_ns_iters must be at least 1 and hull_damping above 0")
         if self.network_type != "lora" or self.dora or self.finetune:
-            raise ValueError("optimizer hull trains LoRA pairs: no LoKr, OFT, DoRA or fine-tune")
+            raise ValueError("optimizer hull trains LoRA pairs: no LoKr, LoHa, GLoRA, OFT, BOFT, OFT + LoRA, OFT + LoKr, "
+                             "LoRA + LoKr, OFT + LoRA + LoKr, DeLoRA, PSOFT, HRA, DoRA "
+                             "or "
+                             "fine-tune")
         if self.likeness_lr_control or self.likeness_curriculum:
             raise ValueError("optimizer hull: nothing driven by a score may raise its step, so likeness_lr_control and "
                              "likeness_curriculum are refused")
@@ -1784,6 +2011,128 @@ class TrainConfig:
             if self.multi_gpu == "data_parallel" or self.race_parallel:
                 raise ValueError("hull_regions parts runs on the primary model copy only: multi_gpu data_parallel and "
                                  "race_parallel would dilute or skip its gains")
+
+    def validate_prodigyplus(self) -> None:
+        """What optimizer prodigyplus (Prodigy + Schedule-Free) cannot run with: it finds its own rate and keeps two sets
+        of weights (the ones training steps on and their average, which saves, samples and probes use), so anything that
+        averages or clips on top, moves the rate or the weights from outside, or splits its parameters is refused here
+        instead of failing or quietly breaking the run later. The WebUI sets the three it can (rate 1.0, average
+        off, clipping off) when the optimizer is picked."""
+        if self.finetune:
+            raise ValueError("optimizer prodigyplus trains a LoRA, LoKr, LoHa, GLoRA, OFT, BOFT, DeLoRA, PSOFT or HRA "
+                             "adapter, not a full fine-tune (it keeps two copies of the weights it steps; use adafactor)")
+        if self.race:
+            raise ValueError("optimizer prodigyplus cannot be raced: a race parks and swaps each configuration's "
+                             "weights, which would leave its Schedule-Free average behind (race the others, then "
+                             "train the winner's settings with prodigyplus)")
+        if abs(self.learning_rate - 1.0) > 1e-12:
+            raise ValueError("optimizer prodigyplus finds its own learning rate: set learning_rate to 1.0 (it is a "
+                             f"multiplier on the rate it finds), got {self.learning_rate:g}")
+        if self.lora_ema > 0:
+            raise ValueError("optimizer prodigyplus averages its own weights (Schedule-Free), so an EMA on top would "
+                             "average an average: set lora_ema to 0")
+        if self.max_grad_norm > 0:
+            raise ValueError("optimizer prodigyplus bounds its own steps (Adam-atan2), and clipping the gradient "
+                             "throws its rate estimate off: set max_grad_norm to 0")
+        if self.multi_gpu == "model_split":
+            raise ValueError("optimizer prodigyplus keeps its rate statistics on one device, so a model split across "
+                             "GPUs (multi_gpu model_split) fails on its first step: use off or data_parallel")
+        if self.per_image_lr or self.likeness_lr_control:
+            raise ValueError("optimizer prodigyplus finds its own rate, so per_image_lr and likeness_lr_control (which "
+                             "move the rate from outside) are refused: turn them off")
+        if ((self.lora_plus_ratio > 1.0 and (not _combined.is_combined(self.network_type)
+                                             or _combined.has_part(self.network_type, "lora")))
+                or self.oft_scaled_lr
+                or (_combined.has_part(self.network_type, "oft") and self.oftlora_oft_lr_ratio != 1.0)
+                or (_combined.has_part(self.network_type, "lokr") and self.combined_lokr_lr_ratio != 1.0)):
+            raise ValueError("optimizer prodigyplus estimates a rate for each parameter group, which would cancel "
+                             "lora_plus_ratio's, oft_scaled_lr's, oftlora_oft_lr_ratio's and combined_lokr_lr_ratio's "
+                             "different rates: set them to 0 / off / 1")
+        if self.weight_noise > 0:
+            raise ValueError("optimizer prodigyplus: weight_noise changes the weights outside the optimizer, and "
+                             "Schedule-Free's average would carry the noise: set weight_noise to 0")
+        if self.reward_steps > 0:
+            raise ValueError("optimizer prodigyplus does not take the reward stage (reward_steps): it starts from the "
+                             "averaged LoRA with an optimizer of its own; set reward_steps to 0")
+        if self.steps_in_backward():
+            raise ValueError("optimizer prodigyplus does not step in the backward pass")
+        kwargs = parse_prodigyplus_args(self.prodigyplus_args)  # (raises on a word it cannot read)
+        if self.weight_decay < 0:
+            raise ValueError("optimizer prodigyplus: weight_decay must be 0 or more")
+        if not kwargs.get("d0", 1e-5) > 0:
+            raise ValueError("prodigyplus_args: d0 must be above 0")
+        if kwargs.get("eps") is not None and not kwargs["eps"] > 0:
+            raise ValueError("prodigyplus_args: eps must be above 0, or None for Adam-atan2")
+        if kwargs.get("use_schedulefree", True) is not True:
+            raise ValueError("prodigyplus_args: use_schedulefree must stay True: saves, samples and probes use the "
+                             "Schedule-Free average (pick prodigy-style training with another optimizer instead)")
+        betas = kwargs.get("betas")
+        if betas is not None and not (isinstance(betas, (tuple, list)) and len(betas) == 2
+                                      and 0.0 < betas[0] < 1.0 and (betas[1] is None or 0.0 <= betas[1] < 1.0)):
+            raise ValueError("prodigyplus_args: betas must be two numbers, the first above 0 and both below 1 "
+                             "(betas=0.9,0.99); the average's weight divides by the first")
+        # the optimizer's own checks (beta3, schedulefree_c, d_limiter ...) now, not after the model has loaded
+        import torch
+        from .optimizers.prodigy_plus import ProdigyPlusScheduleFree
+
+        try:
+            ProdigyPlusScheduleFree([torch.zeros(1, requires_grad=True)], lr=1.0, weight_decay=self.weight_decay,
+                                    **kwargs)
+        except (ValueError, TypeError) as e:
+            raise ValueError(f"prodigyplus_args: {e}") from e
+
+    def validate_background_kept(self) -> None:
+        """background_kept (thinning.py): raises ValueError naming the setting to change and its value (nothing is
+        checked while it is all). Every refusal is a setting that reads the whole token grid or the full prediction."""
+        value = str(self.background_kept or "all")
+        if value not in ("all", "half", "quarter"):
+            raise ValueError(f"background_kept must be all, half or quarter, got {self.background_kept!r}")
+        self.background_kept = value
+        if value == "all":
+            return
+        fam = self.family()
+        why = f"background_kept {value} "
+        if fam not in _capabilities.BACKGROUND_KEPT:
+            raise ValueError(why + f"is available for {_capabilities.background_kept_names()} so far: "
+                                   "set background_kept: all")
+        checks = [
+            (not self.region_weights, "thins around the region maps' person mask and takes the region-weighted loss "
+                                      "over the kept cells: set region_weights: true"),
+            (int(self.batch_size) != 1, "draws one set of tokens per picture: set batch_size: 1 (gradient_accumulation "
+                                        "can stand in for a larger batch)"),
+            (int(self.train_frames) > 1, "is for stills: set train_frames: 1"),
+            (self.loss_type != "mse", "takes the loss over scattered cells, which the band loss cannot split into "
+                                      "frequency bands: set loss_type: mse"),
+            (bool(self.attn_localize), "leaves image tokens out of the attention it reads: set attn_localize: false"),
+            (bool(self.id_align), "leaves image tokens out of the states it reads: set id_align: false"),
+            (bool(self.body_align), "leaves image tokens out of the states it reads: set body_align: false"),
+            (effective_optimizer(self)[0] in KEEL and self.keel_face_gain > 0,
+             "leaves image tokens out of the face-token tap: set keel_face_gain: 0"),
+            (self.wants_parts(), "leaves image tokens out of Hull's region gains: set hull_regions: off"),
+            (self.id_loss_weight > 0, "predicts only the kept cells, and the identity loss decodes the whole picture: "
+                                      "set id_loss_weight: 0"),
+            (bool(self.region_watch), "takes the loss over the kept cells, and the region watch reads every cell's: "
+                                      "set region_watch: false"),
+            (bool(self.region_steer), "takes the loss over the kept cells, and region steering weights every cell: "
+                                      "set region_steer: false"),
+            (bool(str(self.region_class_weights or "").strip()),
+             "takes the loss over the kept cells, and region_class_weights weights every cell: set "
+             "region_class_weights to empty"),
+            (bool(self.element_boost), "takes the loss over the kept cells, and Element boost weights every cell: set "
+                                       "element_boost: false"),
+            (bool(self.isolation), "takes the loss over the kept cells, and Isolation's pair masks and trigger-free "
+                                   "pass weight the whole picture: set isolation: false"),
+            (bool(self.race), "is not a race setting yet (each configuration would share it): set race: false and "
+                              "run Off and the thinned run one after another"),
+            (self.multi_gpu == "data_parallel", "changes the token count every step, and data parallel steps never "
+                                                "compile a new shape: set multi_gpu: off or model_split"),
+            (bool(self.race and self.race_parallel), "changes the token count every step: set race_parallel: false"),
+            (self.has_edit_data(), "would leave the edit pairs' reference tokens unmatched: take the edit pairs out of "
+                                   "the dataset or set background_kept: all"),
+        ]
+        for bad, text in checks:
+            if bad:
+                raise ValueError(why + text)
 
     def validate_element_boost(self) -> None:
         """Element boost: raises ValueError with what to change (nothing is checked while it is off)."""
@@ -1964,6 +2313,7 @@ class TrainConfig:
 
     def validate(self) -> None:
         self.sample_int8_attention = bool(self.sample_int8_attention)
+        self.sample_speed_boost = bool(self.sample_speed_boost)
         for key in ("experiment", "experiment_arm"):  # tags only: trimmed, and short enough to read in a table
             value = str(getattr(self, key) or "").strip()
             if len(value) > 80:
@@ -1992,8 +2342,11 @@ class TrainConfig:
             raise ValueError(f"zimage_variant must be one of {', '.join(ZIMAGE_VARIANTS)}, got {self.zimage_variant!r}")
         for msg in _capabilities.violations(self.family(), self).values():
             raise ValueError(msg)  # every family's table (capabilities.py), the same one the WebUI greys out
+        self.validate_background_kept()
         if self.family() == "zimage":
             self.validate_zimage()
+        if self.family() == "anima":
+            self.validate_anima()
         if self.family() == "sdxl":
             self.validate_sdxl()
         if self.family() in ("ltx2", "ltx25"):
@@ -2004,6 +2357,8 @@ class TrainConfig:
         self.validate_h3_references()
         if self.optimizer.lower() == "hull":
             self.validate_hull()
+        if self.optimizer.lower() in SCHEDULE_FREE:
+            self.validate_prodigyplus()
         self.validate_region_actions()
         if self.body_score not in BODY_SCORES:
             raise ValueError(f"body_score must be one of {BODY_SCORES}, got {self.body_score!r}")
@@ -2038,6 +2393,8 @@ class TrainConfig:
             raise ValueError(f"caption_dropout is a share of the steps, 0 to 1, got {self.caption_dropout!r}")
         if self.int8_backward not in ("bf16", "int8"):
             raise ValueError(f"int8_backward must be bf16 or int8, got {self.int8_backward!r}")
+        if not isinstance(self.fused_lora, bool):
+            raise ValueError(f"fused_lora must be true or false, got {self.fused_lora!r}")
         if self.nvfp4_backward not in ("bf16", "fp4"):
             raise ValueError(f"nvfp4_backward must be bf16 or fp4, got {self.nvfp4_backward!r}")
         if self.nvfp4_backward_cache:  # (with nvfp4_backward bf16 it does nothing: a race's bf16 rows, their winner.yaml)
@@ -2121,10 +2478,53 @@ class TrainConfig:
             raise ValueError(f"network_type must be one of {NETWORK_KINDS}, got {self.network_type!r}")
         if self.oft_block_size < 2 or self.oft_constraint < 0:
             raise ValueError("oft_block_size must be 2 or more and oft_constraint 0 (off) or more")
-        if self.dora and self.network_type == "oft":
-            raise ValueError("dora works on a LoRA or a LoKr; OFT rotates the weights instead (turn one off)")
+        if self.boft_stages < 1:
+            raise ValueError("boft_stages must be 1 or more")
+        if not self.oftlora_oft_lr_ratio > 0:
+            raise ValueError(f"oftlora_oft_lr_ratio must be above 0 (1 = the rotation trains at the LoRA's rate), got "
+                             f"{self.oftlora_oft_lr_ratio!r}")
+        if not self.combined_lokr_lr_ratio > 0:
+            raise ValueError(f"combined_lokr_lr_ratio must be above 0 (1 = the LoKr tensors train at the LoRA's rate), "
+                             f"got {self.combined_lokr_lr_ratio!r}")
+        if _combined.is_combined(self.network_type):
+            self.validate_combined()
+        if self.network_type == "delora":
+            self.validate_delora()
+        if self.dora and self.network_type in ROTATION_KINDS:
+            raise ValueError(f"dora works on a LoRA, LoKr, LoHa or GLoRA; {self.network_type.upper()} rotates the "
+                             "weights instead (turn one off)")
+        if self.network_type == "hra":
+            if self.dora:
+                raise ValueError("dora works on a LoRA, LoKr, LoHa or GLoRA; HRA reflects the weights instead (turn one "
+                                 "off)")
+            if self.finetune:
+                raise ValueError("network_type hra is an adapter; a fine-tune trains the weights themselves")
+            if self.lora_dropout > 0:
+                raise ValueError("HRA has no dropout: set lora_dropout to 0")
+            if self.lora_rank < 2 or self.lora_rank % 2:
+                raise ValueError(f"HRA's lora_rank is its number of reflections and must be even (2 or more), "
+                                 f"got {self.lora_rank}")
+        if self.psoft_svd not in ("lowrank", "full") or self.psoft_svd_niter < 0:
+            raise ValueError("psoft_svd must be lowrank or full and psoft_svd_niter 0 or more")
+        if self.network_type == "psoft":
+            if self.dora:
+                raise ValueError("dora works on a LoRA or a LoKr; PSOFT rotates a subspace instead (turn one off)")
+            if self.lora_plus_ratio > 1:
+                raise ValueError("lora_plus_ratio raises the learning rate of a LoRA's up matrix; PSOFT has no up / down "
+                                 "pair (set lora_plus_ratio to 0)")
+            if self.finetune:
+                raise ValueError("network_type psoft is an adapter; a fine-tune trains the weights themselves "
+                                 "(turn one off)")
+            if self.keel_face_gain > 0 and effective_optimizer(self)[0] in KEEL:
+                raise ValueError("keel_face_gain reads the face tokens' share of a LoRA pair's gradient; PSOFT has no "
+                                 "such pair (set keel_face_gain to 0, or use a LoRA)")
+            if self.resume_from:
+                from .psoft import REFUSE_FILE
+
+                raise ValueError(f"resume_from: {REFUSE_FILE}; use resume_state with a state folder")
         if self.dora and self.finetune:
             raise ValueError("dora is an adapter option; a fine-tune trains the weights themselves (turn one off)")
+        self.validate_eva()
         if self.oom_retries < 0:
             raise ValueError("oom_retries must be 0 (off) or the number of automatic tries after running out of memory")
         if self.keep_checkpoints < 0:
@@ -2186,6 +2586,8 @@ class TrainConfig:
             raise ValueError(f"remote_render must be auto or off, got {self.remote_render!r}")
         if not 0.0 <= self.lora_ema < 1.0:
             raise ValueError(f"lora_ema must be 0 (off) or a decay below 1, got {self.lora_ema!r}")
+        if str(self.ema_on_cpu).lower() not in ("auto", "on", "off"):
+            raise ValueError(f"ema_on_cpu must be auto, on or off, got {self.ema_on_cpu!r}")
         if not 0.0 <= self.weight_noise <= 0.1:
             raise ValueError(f"weight_noise must be 0 (off) to 0.1, got {self.weight_noise!r}")
         if self.weight_noise_mode not in ("relative", "absolute"):
@@ -2299,6 +2701,89 @@ class TrainConfig:
             log.warning("training_adapter %s is set on Z-Image Base: the Turbo training adapters de-distill Turbo and "
                         "do not belong on Base, which trains without one; set training_adapter to auto (none for "
                         "Base) unless you mean it", adapter)
+
+    def validate_anima(self) -> None:
+        """What an Anima run refuses: a LoRA target on the LLM adapter (its output is cached with the text, so a LoRA there
+        could not work), an fp8 base file, a Turbo sampling model on Anima 2.9B (Turbo is a 28-block file: previews render on
+        2.9B itself). The settings the family cannot do are the table in capabilities.py (fine-tune, text projection,
+        text encoder quantization)."""
+        from .anima import loading as anima_loading
+        from .anima import single_file as anima_sf
+
+        bad = [t for t in (self.lora_targets or []) if re.search(r"adapter|llm", str(t), re.I)]
+        if bad:
+            raise ValueError(f"lora_targets {bad}: the LLM adapter is never a LoRA target. Its output is cached with every "
+                             "caption, so a LoRA on it would train against one context and render with another (the model "
+                             "card: the adapter degrades easily). Use the block groups (q, k, v, o, ffn_up_gate, ffn_down)")
+        path = anima_loading.local_transformer_path(self)
+        blocks = None
+        if path is not None:
+            try:
+                header = anima_sf.read_header(path)
+                anima_sf.refuse_fp8(header, path.name)
+                blocks = anima_sf.block_count_of_file(path)
+            except OSError:
+                pass  # (unreadable now: the loader says so when it reads the file)
+        if self.sample_model_path:
+            sample_file = anima_loading.sampling_transformer_file(self.sample_model_path, self.models_dir)
+            if (sample_file is None and anima_loading.named_file(self.sample_model_path) is None
+                    and re.fullmatch(r"[\w.-]+/[\w.-]+", str(self.sample_model_path).strip())):
+                raise ValueError(f"sample_model_path {self.sample_model_path!r}: an Anima sampling model is a .safetensors "
+                                 "file, a folder holding one, or a named release (circlestone-labs/Anima-Turbo, "
+                                 "circlestone-labs/Anima-Turbo-v1.2b, circlestone-labs/Anima, Gazingstars123/Anima-2.9B): "
+                                 "its LLM adapter must be read to cache the preview prompts, and another repo id is not "
+                                 "downloaded for that. Download the file and give its path")
+            sample_blocks = None
+            if sample_file is not None:
+                try:
+                    header = anima_sf.read_header(sample_file)
+                except (OSError, ValueError):
+                    header = None  # (unreadable now: the sampler says so when it loads the file)
+                if header is not None:
+                    anima_sf.refuse_fp8(header, sample_file.name)  # (an fp8 Turbo would only fail at the first preview)
+                    try:
+                        sample_blocks = anima_sf.block_count_of_file(sample_file)
+                    except (OSError, ValueError):
+                        pass
+            if sample_blocks is None:  # not on this machine yet: the name (the 2.9B has no Turbo or Turbo LoRA)
+                sample_blocks = 40 if re.search(r"2[._-]?9b", str(self.sample_model_path).lower()) else 28
+            train_blocks = blocks if blocks is not None else (
+                40 if re.search(r"2[._-]?9b", anima_loading.model_name_of_config(self).lower()) else 28)
+            if sample_blocks != train_blocks:
+                raise ValueError(f"sample_model_path {self.sample_model_path!r} has {sample_blocks} blocks and the model "
+                                 f"trained has {train_blocks}: Anima Turbo is a 28-block file, so a LoRA trained on "
+                                 "Anima 2.9B (40 blocks) cannot render on it. Previews render on 2.9B itself: clear "
+                                 "sample_model_path")
+
+    def validate_eva(self) -> None:
+        """lora_init: eva (eva.py). The eva_* settings are ignored while lora_init is default."""
+        if self.lora_init not in ("default", "eva"):
+            raise ValueError(f"lora_init must be default or eva, got {self.lora_init!r}")
+        rows = [r for r in (self.race_configs or []) if isinstance(r, dict)]
+        uses = self.lora_init == "eva" or any(r.get("lora_init") == "eva" for r in rows)
+        if not uses:
+            return
+        if self.lora_init == "eva":
+            if self.network_type != "lora":
+                raise ValueError(f"lora_init: eva starts a LoRA's matrices from the data; network_type {self.network_type!r} "
+                                 "has none (set network_type to lora, or lora_init to default)")
+            if self.finetune:
+                raise ValueError("lora_init: eva is an adapter start; a fine-tune trains the weights themselves "
+                                 "(turn one off)")
+            if self.family() in WAN22_14B_FAMILIES:
+                raise ValueError("lora_init: eva does not work on the Wan 2.2 A14B expert pair yet (its two experts "
+                                 "would each need their own pass): set lora_init to default")
+        if not 1.0 <= float(self.eva_rho) <= 8.0:
+            raise ValueError(f"eva_rho must be between 1 (no redistribution) and 8, got {self.eva_rho}")
+        if not 0.0 < float(self.eva_tau) <= 1.0:
+            raise ValueError(f"eva_tau must be above 0 and at most 1, got {self.eva_tau}")
+        if int(self.eva_batches) < 2:
+            raise ValueError(f"eva_batches must be 2 or more (a layer settles by comparing two batches), got "
+                             f"{self.eva_batches}")
+        if rows and float(self.eva_rho) != 1.0:
+            raise ValueError("a race with lora_init: eva needs eva_rho: 1.0: the rows share one pass and one rank "
+                             "each, so the rank cannot be redistributed between layers (set eva_rho: 1.0; try "
+                             "redistribution in separate runs)")
 
     def validate_wan22_14b(self) -> None:
         """Wan 2.2 A14B (T2V and I2V): which expert(s) train, how often the pair alternates, and the single files (a pair
@@ -2498,6 +2983,8 @@ class TrainConfig:
 
     def validate_finetune(self) -> None:
         """What a full fine-tune cannot combine with (finetune.py)."""
+        if self.optimizer.lower() == "came":
+            raise ValueError("optimizer came is for LoRA, LoKr, OFT and BOFT runs, not a full fine-tune (its fp32 first moment costs 4 bytes per weight, and finetune.py plans no memory for it); use adafactor")
         if self.race:
             raise ValueError("finetune and race cannot be combined (race LoRA configurations, then fine-tune the "
                              "winner's settings)")
@@ -2515,6 +3002,13 @@ class TrainConfig:
                              "match for the full checkpoint)")
         if self.finetune_rotate_epochs <= 0:
             raise ValueError("finetune_rotate_epochs must be above 0")
+        if self.finetune_step_in_backward:
+            if self.optimizer.lower() != "adafactor":
+                raise ValueError(f"finetune_step_in_backward is for optimizer adafactor, not {self.optimizer} (turn "
+                                 "it off, or train with adafactor)")
+            if int(self.gradient_accumulation) != 1:
+                raise ValueError("finetune_step_in_backward steps once per backward pass, so gradient_accumulation "
+                                 "must be 1 (raise batch_size instead, or turn it off)")
 
     def validate_schedule(self) -> None:
         """The learning-rate schedule's and Adam's numbers."""

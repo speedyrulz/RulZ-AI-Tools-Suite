@@ -55,10 +55,11 @@ apps/RulZ-AI-Trainer-Optimizer/
 ## Arch ids
 
 Exactly RulZ AI Trainer's `ARCH_NAMES`: `moss_image fibo2 krea2 qwen_image21 flux3_klein flux2_klein flux2_klein4b zimage ideogram4
-minimax_h3 p_h3_image minimax_h3_image pan2 sdxl`. `minimax_h3` covers both FL2VA and Ref2VA (`model_path`
+minimax_h3 p_h3_image minimax_h3_image pan2 sdxl anima` (and the Wan and LTX ids). `minimax_h3` covers both FL2VA and Ref2VA (`model_path`
 `MiniMaxAI/MiniMax-H3` or `MiniMaxAI/MiniMax-H3#ref2va`); a model file may define `variants` for that. `zimage` covers
 Base and Turbo the same way (variants `base` and `turbo`, which differ in `model_path`, the training adapter and the
-sample steps and CFG).
+sample steps and CFG). `anima` has variants `base` (previews on Anima Turbo), `base_previews` (previews on Base) and
+`anima_29b` (the community's 40-block model).
 
 ## Knowledge base
 

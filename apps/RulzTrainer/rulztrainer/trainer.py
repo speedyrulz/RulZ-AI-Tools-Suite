@@ -23,30 +23,42 @@ from PIL import Image
 
 from . import atomic
 from . import attention
+from . import capabilities
 from . import checkpointing as ckpt
 from . import compiling
+from . import delora as delora_mod
+from . import eva
+from . import hra as hra_mod
 from . import history
 from . import int8_attention
 from . import lora as lora_mod
+from . import lora_merge
 from . import profiling
+from . import psoft as psoft_mod
 from . import race as race_mod
+from . import sampleprompts as SP
+from . import thinning
 from .savemeta import base_model_name, kohya_training_keys, public_config, public_overrides
 from . import weightnoise
 from .trainclock import Clock
-from .ema import LoraEMA
+from .ema import LoraEMA, ema_placement
 from . import quant as Q
-from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, TrainConfig, alpha_lr_note, effective_optimizer, trained_optimizer, \
-    alpha_lr_factor, _saved_alpha_cfg, \
+from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, SCHEDULE_FREE, TrainConfig, alpha_lr_note, effective_optimizer, trained_optimizer, \
+    alpha_lr_factor, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
     keel_band_weights, keel_consensus_mode, weight_noise_reason
+from . import schedulefree
 from .config import side_to_mp
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, dropout_text_path,
                       ideogram4_caption_warning, items_for_side, load_batch,
+                      batch_loss_mask,
                       scan_dataset, scan_reg, text_cache_path, TEXT_BATCH)
 from .archs import detect_arch, get_arch
+from .h3.model import placeholder_seed, same_placeholder_noise
 from .idloss import effective_weight as idloss_weight
-from .losses import elementwise_loss
+from .losses import apply_loss_mask, elementwise_loss
 from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
+from .slowwatch import SlowWatch, counts_step, message as slow_message
 from .multigpu import (Balancer, choose_counts, clone_to, compile_count, job_order, no_recompile_stance, norm_device,
                        run_queue, stance_available, step_seconds)
 log = logging.getLogger("rulztrainer")
@@ -114,12 +126,17 @@ class RenderJob:
     # prompt's features read with them (h3/reference.py) and their row tags
     ref_images: tuple = ()
     ref_sizes: tuple = ()  # (w, h) of each reference picture as the model sees it
+    # MiniMax-H3-Image training samples only (sample_speed_boost): the first steps render at half size (h3/speed_boost.py).
+    # Probes, self-training pictures and LoRA tests never set it
+    boost: bool = False
 
     @property
     def shape_key(self):
         key = (self.width, self.height, self.cfg_scale != 1.0, self.frames, self.context_path is not None)
         if self.ref_images:  # (its own sequence length: each picture's grid)
             key = key + (tuple(self.ref_sizes) or (len(self.ref_images),),)
+        if self.boost:  # (sample_speed_boost: its first steps trace a half-size grid as well, so its own graphs)
+            key = key + ("boost",)
         return key + (True,) if self.audio else key
 
 
@@ -323,9 +340,24 @@ def _longest_text_path(items, pad_embeds) -> Path:
 
 
 def load_text_embeds(cfg: TrainConfig, prompt: str) -> torch.Tensor:
+    """The cached text features of a prompt a sample, probe or self-training render reads (never a training caption:
+    those are read through the items' own paths): from the cache of the model that renders it (Arch.sampling_text_cfg:
+    Anima Turbo's adapter is not Base's)."""
     from safetensors.torch import load_file
 
-    return load_file(str(text_cache_path(cfg, prompt)))["embeds"]
+    return load_file(str(text_cache_path(get_arch(cfg).sampling_text_cfg(cfg), prompt)))["embeds"]
+
+
+def policy_text_cfg(cfg: TrainConfig) -> TrainConfig:
+    """cfg for a render that runs on the model that trains (the reward stage's policy), not on the sampling model: with no
+    sampling model, load_text_embeds then reads the training model's text cache."""
+    if not cfg.sample_model_path:
+        return cfg
+    import copy
+
+    out = copy.copy(cfg)
+    out.sample_model_path = ""
+    return out
 
 
 def stage_key(stage) -> str:
@@ -661,11 +693,34 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
         if name == "normuon":
             log.info("normuon is experimental and untested in RulZ AI Trainer")
         return Muon(params, lr=lr, weight_decay=wd, normuon=name == "normuon")
+    if name == "adafactor" and cfg.steps_in_backward():  # the same maths, each layer stepped in the backward pass
+        from .optimizers.adafactor_backward import BackwardAdafactor
+
+        return BackwardAdafactor(params, lr=lr, weight_decay=wd)
     if name == "adafactor":
         from transformers.optimization import Adafactor
 
         return Adafactor(params, lr=lr, scale_parameter=False, relative_step=False,
                          warmup_init=False, weight_decay=wd)
+    if name == "came":  # LoRA+ groups (dicts with their own lr) pass through and keep their rates
+        from .optimizers.came import CAME
+
+        top = max([lr] + [float(g.get("lr", lr)) for g in params if isinstance(g, dict)])  # LoRA+ groups too
+        if top > 1e-4:
+            log.warning("came at learning rate %g: its steps run larger than AdamW's at the same rate (4 to 30 times on Fizgig's LoRA-shaped test), so an AdamW-sized rate can overtrain; Fizgig uses 5e-5", top)
+        log.info("came is untested on a real model in RulZ AI Trainer")
+        return CAME(params, lr=lr, weight_decay=wd)
+    if name == "prodigyplus":  # Prodigy + Schedule-Free: lr 1.0 is a multiplier on the rate it finds
+        from .optimizers.prodigy_plus import ProdigyPlusScheduleFree
+
+        if lr != 1.0:  # (validate refuses it; a race row or a direct caller is told once)
+            log.warning("prodigyplus finds its own learning rate: learning_rate %g is a multiplier on it (1.0 is the "
+                        "setting)", lr)
+        # the recipe's options, then any the args name (weight decay: the Weight decay field)
+        kw = {**parse_prodigyplus_args(PRODIGYPLUS_DEFAULT_ARGS), **parse_prodigyplus_args(cfg.prodigyplus_args)}
+        log.info("prodigyplus (Prodigy + Schedule-Free): learning rate %g x the rate it finds, weight decay %g, %s; "
+                 "saves, samples and probes use its averaged weights", lr, wd, " ".join(f"{k}={v}" for k, v in kw.items()))
+        return ProdigyPlusScheduleFree(params, lr=lr, weight_decay=wd, **kw)
     if name == "hull":
         from .optimizers.hull import Hull
 
@@ -744,7 +799,8 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
     raise ValueError(f"Unknown optimizer {cfg.optimizer}")
 
 
-def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, group_of=None) -> list[dict]:
+def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, group_of=None,
+                      oft_ratio: float | None = None, lokr_ratio: float | None = None) -> list[dict]:
     """Wan 2.2 A14B's param groups: each expert's adapter (names high.* / low.*) in groups of its own, named
     "<expert>.<group>", so nothing an optimizer keeps per group (Automagic's and Keel's adapted lr, which
     reset_lr_at_ceiling writes into every parameter of a group) is shared by the expert that trains and the idle one.
@@ -752,8 +808,12 @@ def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, gr
     layer type), LoRA+'s down / up pair, scaled OFT's block sizes otherwise. `name`: the optimizer (trained_optimizer).
     With any Automagic / Keel optimizer each group also carries "ref_domain": <expert>. Automagic 4 and Keel use it:
     their sensitivity reference is one per expert, so the idle expert's is not re-measured on, or carried into, the
-    other's steps. Automagic 3 and Keel3 have no sensitivity reference and ignore the key."""
+    other's steps. Automagic 3 and Keel3 have no sensitivity reference and ignore the key. `oft_ratio` / `lokr_ratio`
+    (default: the config's two lr ratios; _make_optimizer passes 1 for a self-tuning optimizer)."""
     from .wan22.pair import split_adapter
+
+    oft_ratio = cfg.oftlora_oft_lr_ratio if oft_ratio is None else oft_ratio
+    lokr_ratio = cfg.combined_lokr_lr_ratio if lokr_ratio is None else lokr_ratio
 
     groups = []
     for expert, sub in split_adapter(injected).items():
@@ -763,7 +823,8 @@ def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, gr
             own = [{"params": list(lora_mod.lora_parameters(sub)), "lr": lr, "name": "lora"}]
         else:
             oft_scaled = bool(cfg.oft_scaled_lr) and name not in AUTOMAGIC + ("hull",)
-            own = lora_mod.lora_param_groups(sub, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled)
+            own = lora_mod.lora_param_groups(sub, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled,
+                                             oft_ratio=oft_ratio, lokr_ratio=lokr_ratio)
         domain = {"ref_domain": expert} if name in AUTOMAGIC else {}
         groups += [{**g, "name": f"{expert}.{g['name']}", **domain} for g in own if g["params"]]
     return groups
@@ -844,6 +905,9 @@ def current_lr(optimizer, scheduler) -> float:
     """Adapted lr for self-tuning optimizers, scheduler lr otherwise."""
     if hasattr(optimizer, "get_avg_learning_rate"):
         return float(optimizer.get_avg_learning_rate())
+    if optimizer.__class__.__name__ == "ProdigyPlusScheduleFree":  # the rate it found (d) times the multiplier
+        groups = optimizer.param_groups
+        return sum(float(g["lr"]) * float(g.get("d", 1.0)) for g in groups) / max(1, len(groups))
     return float(scheduler.get_last_lr()[0])
 
 
@@ -928,7 +992,7 @@ def lr_factor(cfg: TrainConfig, step: int) -> float:
 
 def build_scheduler(cfg: TrainConfig, optimizer, offset: int = 0):
     """offset: the run's step this optimizer starts at (a fine-tune rebuilds its optimizer every window)."""
-    if effective_optimizer(cfg)[0] in AUTOMAGIC:  # self-tuning lr: no warmup/decay from outside
+    if effective_optimizer(cfg)[0] in AUTOMAGIC + SCHEDULE_FREE:  # self-tuning lr: no warmup/decay from outside
         if cfg.lr_scheduler != "constant" or cfg.lr_min_factor or cfg.warmup_fraction:
             log.info("The learning-rate schedule is ignored with %s (it adapts its own rate)",
                      effective_optimizer(cfg)[0])
@@ -1063,6 +1127,13 @@ def load_train_state(path) -> dict:
         return torch.load(pt, map_location="cpu", weights_only=False)
 
 
+def _thin_patch(trainer) -> int:
+    """background_kept: how many 16 px latent cells one image token of the run's family covers per side
+    (capabilities.BACKGROUND_KEPT, keyed by the arch's name, which cfg.model_arch is set to; 1 where a token is one
+    cell, and for a family that is not in the table)."""
+    return int(capabilities.BACKGROUND_KEPT.get(getattr(getattr(trainer, "arch", None), "name", None), 1))
+
+
 class Trainer(RaceParallelMixin):
     # maps_async / sweep_async: the probe process (probeworker.ProbeProcess) while it also reads this run's region sweeps and
     # training maps; the same object as probe_worker when probes use it too (class default: stand-ins built without
@@ -1119,7 +1190,10 @@ class Trainer(RaceParallelMixin):
         self.vae_park_rows: list | None = None
         self.kept: dict[int, list[int]] = {}  # id(model copy) -> blocks keeping their activations
         self.ema = None  # LoraEMA: the weight average saves, samples and probes use (lora_ema)
+        self.sf_optimizer = None  # a Schedule-Free optimizer (prodigyplus): its average is what saves and probes use
+        self._sf_applied = False  # its average is in the LoRA right now (_averaged does not nest)
         self.resumed_ema = None  # its state from a resumed training state
+        self.ema_placement_why = ""  # why the average is where it is (the setup log line)
         self.resumed_alignment = None
         self.resumed_id_loss = None
         self.resumed_controller = None  # the likeness controller's, from a resumed training state
@@ -1468,6 +1542,10 @@ class Trainer(RaceParallelMixin):
                                  "%.2g", counts, rcfg.face_loss_weight, rcfg.body_loss_weight,
                                  rcfg.background_loss_weight)
             self.status.update(regions=counts)
+            if thinning.share(getattr(cfg, "background_kept", "all")) is not None:
+                backend = ("SAM 3" if sam_gpu or (holder and person_fn == getattr(holder[0], "person_mask", None))
+                           else "MediaPipe's landmark hull" if person_fn is not None else "none")
+                self._log_background_kept(items, backend)
             for obj in holder:
                 unload_model(obj.model if hasattr(obj, "model") else obj)
             free_cuda()
@@ -1497,7 +1575,7 @@ class Trainer(RaceParallelMixin):
 
     def prepare_cache(self, items):
         cfg = self.cfg
-        prompts = [render_prompt(self, p, "sample") for p in cfg.sample_prompts] \
+        prompts = [render_prompt(self, p, "sample") for p in SP.texts(cfg.sample_prompts)] \
             + ([render_negative(self, "sample")] if self._samples_on() else [])
         if cfg.probe_every > 0 or self._reward_probes():
             from . import promptcheck
@@ -1523,6 +1601,13 @@ class Trainer(RaceParallelMixin):
             or any(not p.exists() for p in it.alt_text_paths)  # caption_lines: its other lines
             for it in items) or any(
             not text_cache_path(cfg, p).exists() for p in prompts)
+        # a sampling model that reads text another way than the model that trains (Anima Turbo: its LLM adapter is not
+        # Base's) renders from a cache of its own: the same prompts again, encoded by its text encoder
+        sampling_cfg = getattr(self.arch, "sampling_text_cfg", None)  # (every Arch has it; a stand-in may not)
+        scfg = sampling_cfg(cfg) if sampling_cfg is not None else cfg
+        split = scfg is not cfg and text_cache_path(scfg, "") != text_cache_path(cfg, "")
+        if split and (cfg.recache or any(not text_cache_path(scfg, p).exists() for p in prompts)):
+            need_text = True
         ref_jobs = self._setup_reference_images(cfg)  # (MiniMax H3 Ref2VA: sample prompts read with their pictures)
         if ref_jobs and (cfg.recache or any(not path.exists() for _, _, path in ref_jobs)):
             from .h3.reference import ensure_vision_weights
@@ -1578,6 +1663,20 @@ class Trainer(RaceParallelMixin):
             del te, tok
             free_cuda()
             log.info("Text encoder unloaded after caching")
+            if split:
+                self.status.update(stage="loading the sampling model's text encoder")
+                log.info("Samples and probes render on %s, whose text cache is its own (%s, not %s): encoding their "
+                         "%d prompts again with its text encoder", cfg.sample_model_path,
+                         text_cache_path(scfg, "").name.split("_", 1)[-1], text_cache_path(cfg, "").name.split("_", 1)[-1],
+                         len(prompts))
+                te2, tok2 = self.arch.get_text_encoder(scfg, self.model_dir)
+                self.status.update(stage="caching text embeddings (sampling model)")
+                cache_text([], scfg, te2, tok2, extra_prompts=prompts,
+                           progress=lambda i, n: self.status.update(step=i, total=n),
+                           encode_batch_fn=self.arch.encode_prompts)
+                unload_model(te2)
+                del te2, tok2
+                free_cuda()
         self._reference_snapshot = {}  # (the pictures are in the cache files from here on)
 
     def _extra_text_encoders(self, te, tok, items, prompts, devices, load_seconds: float) -> list[tuple]:
@@ -1639,10 +1738,64 @@ class Trainer(RaceParallelMixin):
     # about half in the community's tests (johndopamine, davidsnow1; Fizgig skips blocks 0-19 for photos)
     H3_STILL_BLOCKS = "20-49"
 
+    def _resumed_layout(self, cfg: TrainConfig) -> dict | None:
+        """The LoRA layout of the run a resume continues, {"lora_targets": [...] or None, "lora_blocks": "..."}, as
+        that run recorded it: a training state's saved settings, or a LoRA file's rulztrainer_config. Those hold the
+        layout after the trainer's own choices (a stills-only MiniMax H3 run's blocks 20-49, still_lora_targets /
+        still_lora_blocks on a run without clips); config.yaml, written before them, holds what the run started from.
+        None when nothing is recorded."""
+        saved = None
+        if cfg.resume_state:
+            cached = getattr(self, "_resume_state_cache", None)  # (_preflight_resume read the state)
+            st = cached[1] if isinstance(cached, tuple) and len(cached) == 2 else None
+            saved = st.get("config") if isinstance(st, dict) else None
+        elif cfg.resume_from:
+            saved = lora_mod.recorded_config(cfg.resume_from)
+        if not isinstance(saved, dict) or "lora_blocks" not in saved:
+            return None
+        targets = saved.get("lora_targets")
+        return {"lora_blocks": str(saved.get("lora_blocks") or "").strip(),
+                "lora_targets": [str(t) for t in targets] if isinstance(targets, (list, tuple)) else None}
+
+    def _file_blocks(self, path) -> str:
+        """MiniMax H3: the blocks a LoRA file trains, from its module names, for a file that records no settings (another
+        trainer's): "" when it covers every block, else a lora_blocks value such as "20-49"."""
+        found = {int(m.group(1)) for name in lora_mod.file_module_names(path)
+                 for m in [re.match(r"blocks_(\d+)_", name)] if m}  # (token_refiner_blocks_N: the text refiner's)
+        n = int(getattr(self.arch, "n_blocks", 0) or 50)
+        if not found or found >= set(range(n)):
+            return ""
+        return lora_mod.format_blocks(found)
+
+    def _resume_layout(self, cfg: TrainConfig) -> None:
+        """A resume keeps the blocks of the LoRA it continues. With lora_blocks empty they come from the resumed run's
+        record (_resumed_layout): config.yaml, which the out-of-memory restart and a resume set up from it read, holds
+        the empty value the run started from, not the blocks the trainer picked (MiniMax H3's 20-49 on stills,
+        still_lora_blocks without clips). Without this a training state refused to load (fewer modules than the run
+        made) and a resume_from trained fresh layers in the blocks the LoRA had left out: H3's blocks 0-19, which carry
+        its motion. A lora_blocks that is set ("all" included) stays as given."""
+        if (not (cfg.resume_from or cfg.resume_state) or (cfg.lora_blocks or "").strip() or cfg.race or self.race_rows
+                or cfg.finetune):
+            return
+        layout = self._resumed_layout(cfg)
+        if layout is not None:
+            blocks, source = layout["lora_blocks"], "as it recorded"
+        elif cfg.resume_from and not cfg.resume_state and self.arch.name == "minimax_h3":
+            try:
+                blocks, source = self._file_blocks(cfg.resume_from), "from the file's layers"
+            except Exception:  # noqa: BLE001 (an expert pair's name, or no file: loading says what is wrong)
+                return
+        else:
+            return
+        if blocks and blocks.lower() not in ("all", "*"):
+            cfg.lora_blocks = blocks
+            log.info("Resumed run: training blocks %s, the resumed LoRA's own (%s; set lora_blocks to all to train "
+                     "every block)", blocks, source)
+
     def _h3_still_blocks(self, cfg: TrainConfig, clips: list) -> None:
         """A MiniMax H3 run with no clips and no lora_blocks trains blocks 20-49 (lora_blocks "all" keeps every
-        block). Not on a resume or a race, whose LoRA layout is already set, nor with still_lora_targets / blocks
-        (the stills' layers are already chosen)."""
+        block). Not on a resume, which keeps the blocks of the LoRA it continues (_resume_layout), or a race, whose
+        LoRA layout is already set, nor with still_lora_targets / blocks (the stills' layers are already chosen)."""
         if (self.arch.name != "minimax_h3" or clips or (cfg.lora_blocks or "").strip() or cfg.resume_from
                 or cfg.resume_state or cfg.race or self.race_rows or cfg.still_masking()):
             return
@@ -1666,9 +1819,16 @@ class Trainer(RaceParallelMixin):
                      self.arch.label)
         if clips:
             return
-        if cfg.resume_from or cfg.resume_state:
-            log.warning("still_lora_targets / still_lora_blocks on a resumed run with no clips: the resumed LoRA's "
-                        "layout stays (lora_targets / lora_blocks)")
+        if cfg.resume_from or cfg.resume_state:  # the LoRA it continues keeps its layout (blocks: _resume_layout)
+            layout = self._resumed_layout(cfg)
+            if layout is not None and layout["lora_targets"] is not None:
+                cfg.lora_targets = list(layout["lora_targets"])
+                log.info("still_lora_targets / still_lora_blocks on a resumed run with no clips: the resumed LoRA's "
+                         "layout stays: %s, blocks %s", ", ".join(cfg.resolved_lora_targets()),
+                         (cfg.lora_blocks or "").strip() or "all")
+            else:
+                log.warning("still_lora_targets / still_lora_blocks on a resumed run with no clips: the resumed LoRA "
+                            "records no layout, so lora_targets / lora_blocks stay as set")
             return
         if cfg.still_lora_targets:
             cfg.lora_targets = list(cfg.still_lora_targets)
@@ -1746,11 +1906,17 @@ class Trainer(RaceParallelMixin):
             self._close_probe_worker()
             self._close_remote()
 
-    def _forward(self, model, noisy, t, embeds, mask, refs, *, edit_batch=True, audio=None):
+    def _forward(self, model, noisy, t, embeds, mask, refs, *, edit_batch=True, audio=None, keep=None):
         """The model on a batch. audio: a batch with sound's noised audio latents (a family that trains sound): the
-        model then returns (video, audio) predictions; without it, the video prediction alone."""
+        model then returns (video, audio) predictions; without it, the video prediction alone. keep: background_kept's
+        image-token indices (the families in capabilities.BACKGROUND_KEPT, thinning.py): the prediction is then
+        [1, C, 1, Kc], the kept tokens' cells (RegionBatch.keep's order)."""
         if self.cfg.has_edit_data() and edit_batch and refs is None:
             raise RuntimeError("edit batch is missing reference latents")
+        if keep is not None and audio is not None:  # (the keep call below would drop the sound without a word)
+            raise RuntimeError("background_kept cannot thin a batch with sound")
+        if keep is not None:
+            return model(noisy, t, embeds, mask, token_keep=keep, **self.arch.model_kwargs(refs))
         if getattr(self.arch, "i2v", False):  # Wan 2.2 I2V-A14B: `refs` holds the batch's first-frame condition
             if refs is None:
                 raise RuntimeError("an image-to-video batch is missing its first-frame condition")
@@ -1771,6 +1937,9 @@ class Trainer(RaceParallelMixin):
         for note in expert_pair_settings(cfg):  # Wan 2.2 A14B: the weight average and the render helper off
             log.info("%s", note)
         cfg.validate()
+        for i, row in enumerate(lora_merge.rows(cfg), 1):  # (a malformed row raises): before any download
+            if not Path(row["path"]).expanduser().is_file():
+                raise FileNotFoundError(f"merge_loras row {i}: file not found: {row['path']}")
         from .runplan import check_state_paths
 
         check_state_paths(cfg)  # (validate() lets a state not written yet pass: a queued run waits for it)
@@ -1812,11 +1981,15 @@ class Trainer(RaceParallelMixin):
         if self.arch.name == "sdxl":  # found by its folder or file only now: validate() may have guessed another family
             cfg.validate_sdxl()
             self.ts_strata = make_strata(cfg)  # (validate_sdxl may move timestep_sampling to reference)
+        # background_kept again, for the family found: validate() guesses MOSS-Image for a folder that names no family,
+        # and MOSS-Image takes it, so a model without token_keep would fail at its first step (nothing runs with all)
+        cfg.validate_background_kept()
         if self.arch.max_text_tokens and cfg.max_token_length != self.arch.max_text_tokens:
             log.info("max_token_length %d -> %d: %s's text encoders read %d tokens", cfg.max_token_length,
                      self.arch.max_text_tokens, self.arch.label, self.arch.max_text_tokens)
             cfg.max_token_length = self.arch.max_text_tokens
         log.info("Model architecture: %s", self.arch.label)
+        self._merge_preflight(cfg)  # merge_loras: refused here, before anything is cached or loaded
         attention.set_backend(cfg.attention_backend, cfg.device)
         log.info("Attention backend: %s%s", attention.backend_name(),
                  " (auto: cuDNN on a Blackwell GPU)" if cfg.attention_backend == "auto"
@@ -1847,6 +2020,7 @@ class Trainer(RaceParallelMixin):
         # held-out photos, the look filter; their batches train on the plain loss (load_batch gives them no regions)
         clips = [it for it in items if it.frames > 1]
         items = [it for it in items if it.frames <= 1]
+        self._resume_layout(cfg)
         self._still_layout(cfg, clips)
         self._h3_still_blocks(cfg, clips)
         log.info("Dataset: %d images%s in %s", len({it.image for it in items}),
@@ -1872,6 +2046,7 @@ class Trainer(RaceParallelMixin):
         self.status.update(stage="loading transformer", step=0, total=cfg.steps)
         # block swap: loaded in RAM, the swapped blocks' frozen weights stay there and the rest moves to the GPU
         model = self.arch.get_transformer(cfg, self.model_dir, device="cpu" if cfg.block_swap > 0 else None)
+        self._merge_loaded(model, "the training model")
         model.gradient_checkpointing = cfg.gradient_checkpointing  # (an expert pair passes it to both experts)
         self.pair = model if getattr(self.arch, "expert_pair", False) else None
         if self.pair is not None:
@@ -1907,7 +2082,8 @@ class Trainer(RaceParallelMixin):
                                             include_text_embedder=cfg.train_text_embedder, dropout=cfg.lora_dropout,
                                             blocks=blocks, names=self._lora_names(model, blocks),
                                             kind=cfg.network_type, factor=cfg.lokr_factor,
-                                            block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora)
+                                            block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora,
+                                            stages=cfg.boft_stages, delora_lambda=cfg.delora_lambda)
             # blocks the backward runs from (None = all); a UNet's blocks are no chain (skip connections), so the
             # backward always runs through all of them; an expert pair has no one chain of blocks (each expert is one)
             backprop = (lora_mod.backprop_blocks(model, injected, blocks)
@@ -1926,6 +2102,11 @@ class Trainer(RaceParallelMixin):
                      "LoRA before the blocks too (text fusion / projections), so the backward runs through every block")
         if not injected and not cfg.finetune:
             raise ValueError("No LoRA modules selected: check lora_targets / lora_blocks")
+        if cfg.network_type == "psoft" and injected:  # the SVD of every layer, once (a resumed state holds the basis)
+            dev = self.devices[0]
+            psoft_mod.prepare(injected, psoft_mod.settings(cfg),
+                              dev if str(dev).startswith("cuda") and torch.cuda.is_available() else "cpu",
+                              resumed=bool(cfg.resume_state))
         self._attach_training_adapter(model, log_it=True)
         if self.pair is not None:  # Wan 2.2 A14B: its own draw, and a line naming what it leaves out
             self._log_pair_sigmas(cfg)
@@ -1960,6 +2141,7 @@ class Trainer(RaceParallelMixin):
             for dev in self.devices[1:]:
                 self.status.update(stage=f"loading model replica on {dev}")
                 m = self.arch.get_transformer(cfg, self.model_dir, device=dev)
+                lora_merge.require_merged(m, cfg, f"the model replica on {dev}", self._merged_ident())
                 m.gradient_checkpointing = cfg.gradient_checkpointing
                 Q.configure_int8(m, cfg.int8_matmul, cfg.int8_backward)
                 Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward, cache=self._nvfp4_cache_on())
@@ -1967,7 +2149,8 @@ class Trainer(RaceParallelMixin):
                                            include_text_embedder=cfg.train_text_embedder, dropout=cfg.lora_dropout,
                                            blocks=blocks, names=self._lora_names(m, blocks),
                                            kind=cfg.network_type, factor=cfg.lokr_factor,
-                                           block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora)
+                                           block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora,
+                                           stages=cfg.boft_stages, delora_lambda=cfg.delora_lambda)
                 self._attach_training_adapter(m)
                 reps.append((m, inj, dev))
                 self.replicas.append((m, inj, dev))
@@ -1981,6 +2164,16 @@ class Trainer(RaceParallelMixin):
             from .multigpu import split_model
 
             split_model(model, self.devices, trained=backprop, plan=cfg.split_plan)
+        n_fused = lora_mod.configure_fused_lora(model, cfg.fused_lora)
+        for m, _, _ in self.replicas[1:]:
+            lora_mod.configure_fused_lora(m, cfg.fused_lora)
+        if cfg.fused_lora:
+            if n_fused:
+                log.info("fused_lora: the LoRA of %d int8 W8A8 layers runs inside their kernels (forward: rescale "
+                         "pass; backward: grad_x GEMM)", n_fused)
+            else:
+                log.info("fused_lora does nothing in this run: it needs a plain LoRA (not DoRA, LoKr or OFT, not a "
+                         "fine-tune) on int8 / int8_convrot layers with int8_matmul on")
         if cfg.resume_from:
             n = self._load_resume_lora(injected, cfg.resume_from)
             log.info("Resumed %d LoRA modules from %s", n, cfg.resume_from)
@@ -2002,6 +2195,7 @@ class Trainer(RaceParallelMixin):
             log.warning("checkpoint_save_attention is experimental: checkpointed blocks keep their "
                         "attention outputs, so the backward's recompute skips attention. Check the step time and peak "
                         "VRAM against a run without it")
+        self._eva_start(cfg, items, injected, model)  # lora_init: eva (eva.py): before the optimizer and any compile
         if self.ft is not None:
             params, optimizer, scheduler = self._finetune_setup(cfg, items)
         elif self.race_rows is None:
@@ -2009,10 +2203,28 @@ class Trainer(RaceParallelMixin):
             n_params = sum(p.numel() for p in params)
             log.info("%s: %d modules, %.2fM trainable params%s", lora_mod.adapter_label(
                 cfg.network_type, cfg.lora_rank, cfg.lora_alpha, cfg.lokr_factor, cfg.oft_block_size, cfg.dora,
-                cfg.oft_constraint), len(injected), n_params / 1e6,
+                cfg.oft_constraint, cfg.boft_stages, cfg.delora_lambda), len(injected), n_params / 1e6,
                 " (LoKr: w1 up to factor x factor per layer, w2 the rest)" if cfg.network_type == "lokr" else
-                " (OFT: output channels rotated in blocks)" if cfg.network_type == "oft" else "")
+                " (OFT: output channels rotated in blocks)" if cfg.network_type == "oft" else
+                " (BOFT: output channels rotated in butterfly stages)" if cfg.network_type == "boft" else
+                " (OFT + LoRA: output channels rotated in blocks, and a LoRA added; untested on real weights)"
+                if cfg.network_type == "oftlora" else
+                f" ({lora_mod.CB.display_name(cfg.network_type)}: " + " and ".join(
+                    {"oft": "output channels rotated in blocks", "lora": "a LoRA added", "lokr": "a LoKr added"}[p]
+                    for p in lora_mod.CB.parts_of(cfg.network_type)) + "; untested on real weights)"
+                if lora_mod.CB.is_combined(cfg.network_type) else
+                " (LoHa: the Hadamard product of two rank-r pairs)" if cfg.network_type == "loha" else
+                " (GLoRA: a change that scales with the layer's weight, plus a low-rank part)"
+                if cfg.network_type == "glora" else
+                " (DeLoRA: untested on real weights; saved as a plain LoRA, resumes from the state folder)"
+                if cfg.network_type == "delora" else
+                " (PSOFT: a rotation inside each layer's top-r singular directions)" if cfg.network_type == "psoft"
+                else
+                " (HRA: Householder reflections on the layer's input; untested on real weights; saved as a plain LoRA "
+                "of the weight change, resumes from the state folder)" if cfg.network_type == "hra" else "")
             optimizer, scheduler = self._make_optimizer(cfg, injected)
+            if schedulefree.is_schedule_free(optimizer):  # saves, samples and probes use its average (_averaged)
+                self.sf_optimizer = optimizer
         else:  # each configuration of the race builds its own on its first turn
             params, optimizer, scheduler = [], None, None
         step = 0
@@ -2024,16 +2236,18 @@ class Trainer(RaceParallelMixin):
         if cfg.lora_ema > 0 and self.race_rows is None and self.ft is None:
             per_step = cfg.batch_size * cfg.gradient_accumulation * len(self.replicas)
             self.ema = self._make_ema(cfg, injected)
-            if hasattr(optimizer, "bind_ema"):
-                optimizer.bind_ema(self.ema)
+            if hasattr(optimizer, "bind_ema"):  # (Hull moves the shadow with its factors: ema.shadow waits for the
+                optimizer.bind_ema(self.ema)  # update in flight, so that works with the average in system memory too)
             if self.resumed_ema is not None:
                 self.ema.load_state_dict(self.resumed_ema)
                 log.info("Weight average restored from the training state (%d images averaged)", self.ema.images)
             elif cfg.resume_state:
                 log.info("Weight average starts from the resumed weights (the state has none)")
             log.info("Weight average (EMA) of the LoRA for saves, samples and probes: decay %g per image (%.4f per "
-                     "step of %d images), %.0f MB", cfg.lora_ema, self.ema.steady_step_decay(per_step), per_step,
-                     self.ema.nbytes() / 2**20)
+                     "step of %d images), %.0f MB, kept %s", cfg.lora_ema, self.ema.steady_step_decay(per_step),
+                     per_step, self.ema.nbytes() / 2**20,
+                     f"in system memory ({self.ema_placement_why})" if self.ema.on_cpu
+                     else f"on the GPU ({self.ema_placement_why})")
         if self.balancer is not None and self.resumed_dp_counts and len(self.resumed_dp_counts) == self.balancer.n:
             self.balancer.counts, self.balancer.decided_at = list(self.resumed_dp_counts), step
             log.info("Data parallel balance from the training state: %s batches per step",
@@ -2156,8 +2370,11 @@ class Trainer(RaceParallelMixin):
             self._enter_stage(self.res_stage, step, initial=True)
             self.loss_watch = self._make_loss_watch(items, optimizer)
             self.region_watch = self._make_region_watch(items, step)
+            # (a fine-tune stepping in the backward pass has stepped before the multiplier is known: per_image_lr
+            # then weights the loss, as it does at a batch size above 1)
             true_per_image_lr = (self.loss_watch is not None and cfg.per_image_lr and cfg.batch_size == 1
-                                 and cfg.gradient_accumulation == 1 and len(self.replicas) == 1)
+                                 and cfg.gradient_accumulation == 1 and len(self.replicas) == 1
+                                 and not cfg.steps_in_backward())
             id_w = idloss_weight(cfg.id_loss_weight)
             if cfg.resume_state and self.controller is not None:
                 self._resume_controller()
@@ -2213,6 +2430,10 @@ class Trainer(RaceParallelMixin):
         lr_reader = LearningRateReader()
         step_times: list[float] = []  # seconds per optimizer step, training only (no saves, samples or probes)
         self.recent_step_times = step_times  # (sweep_split sizes a sweep from them)
+        self.slowwatch = SlowWatch()  # steps getting slower than at their fastest (slowwatch.py)
+        # background_kept (the families in capabilities.BACKGROUND_KEPT): None = all
+        thin_frac = thinning.share(getattr(cfg, "background_kept", "all"))
+        self.thin_stats = thinning.Stats(cfg.background_kept) if thin_frac is not None else None
         self._clock_begin(step, start_step)
         profile_at = profiling.requested_step()
         snapshot_at = profiling.requested_step("RULZ_MEMORY_SNAPSHOT_STEP")
@@ -2264,8 +2485,13 @@ class Trainer(RaceParallelMixin):
                 sa = sigma.view(-1, 1, 1)
                 audio_in = ((1 - sa) * a_lat + sa * a_noise).to(torch.bfloat16)
                 audio_target = a_noise - a_lat
+            audio_seed = placeholder_seed(rmodel)  # MiniMax H3: this forward's silent audio rows, for the LoRA-off pass
+            # background_kept (thinning.py): the image tokens this step runs, drawn with the batch in the main loop
+            keep = getattr(regions, "keep", None) if regions is not None else None
+            # keep: the cells the loss reads; tkeep: the tokens the model runs (the same tensor at one cell per token)
+            tkeep = getattr(regions, "token_keep", None)
             out = self._forward(rmodel, noisy_in, sigma * 1000.0, embeds, mask, refs,
-                                edit_batch=any(it.ref is not None for it in batch), audio=audio_in)
+                                edit_batch=any(it.ref is not None for it in batch), audio=audio_in, keep=tkeep)
             pred_audio = None
             if isinstance(out, tuple):
                 out, pred_audio = out
@@ -2277,7 +2503,11 @@ class Trainer(RaceParallelMixin):
                 aux = self._alignment_losses(cfg, taps, batch, regions, use_attn, use_align)
             elif use_face or use_hull:
                 taps.stop()
-            sq = elementwise_loss(cfg.loss_type, pred, target, latents, noise, sigma)
+            if keep is not None:  # the loss over the kept cells only ([B, C, 1, K], like the prediction)
+                sq = elementwise_loss(cfg.loss_type, pred, thinning.take(target, keep), thinning.take(latents, keep),
+                                      thinning.take(noise, keep), sigma)
+            else:
+                sq = elementwise_loss(cfg.loss_type, pred, target, latents, noise, sigma)
             region_obs = class_w = None
             watch = self.region_watch
             parts = [rm.parts for rm in regions.meta] if regions is not None else None
@@ -2291,12 +2521,17 @@ class Trainer(RaceParallelMixin):
                         parts, [regionwatch.merge_gains(fixed, g) for g in steered or [None] * len(batch)], sq)
             if regions is not None and cfg.region_weights:  # region-weighted loss: face > person > background (mean 1)
                 wmap = regions.weight.to(rdev)
+                if keep is not None:  # the kept cells' weights, back to mean 1 over them (Fizgig's weighted_loss)
+                    wmap = thinning.kept_weight(wmap, keep)
                 if class_w is not None:  # with steering: multiplied, then back to mean 1 per sample
                     wmap = wmap * class_w
                     wmap = wmap / wmap.mean(dim=(1, 2, 3), keepdim=True).clamp_min(1e-6)
                 sq = sq * wmap
             elif class_w is not None:
                 sq = sq * class_w
+            pair_masks = batch_loss_mask(batch)  # LoRA Isolation: a stranger's background stays out of the loss (the
+            if pair_masks is not None:  # subject's half trains whole), with or without region_weights; the DOP pass
+                sq = apply_loss_mask(sq, pair_masks)  # below is the plain preservation loss and is not masked
             if cfg.element_boost and not self.region_watch_off:  # Element boost (refused with the weightings above):
                 at = regions.batch_index if regions is not None and regions.batch_index >= 0 \
                     else (cur_step - 1) * self.boost_per_step  # (this batch's own place in the run's batches)
@@ -2304,20 +2539,22 @@ class Trainer(RaceParallelMixin):
             per = sq.mean(dim=tuple(range(1, sq.ndim)))
             base_pred = None
 
-            def lora_off_pred():
+            def lora_off_pred():  # (on the audio rows the prediction above saw)
                 lora_mod.set_multiplier(rinj, 0.0)
                 try:
-                    with torch.no_grad():
+                    with torch.no_grad(), same_placeholder_noise(rmodel, audio_seed):
                         return self._forward(rmodel, noisy_in, sigma * 1000.0, embeds, mask, refs,
-                                             edit_batch=any(it.ref is not None for it in batch)).float()
+                                             edit_batch=any(it.ref is not None for it in batch), keep=tkeep).float()
                 finally:  # an out-of-memory retry must not train with the LoRA switched off
                     lora_mod.set_multiplier(rinj, 1.0)
 
-            if (regions is not None and cfg.region_weights and cfg.region_prior_weight > 0
-                    and bool(regions.prior.any())):
+            prior_cells = None
+            if regions is not None and cfg.region_weights and cfg.region_prior_weight > 0:
+                prior_cells = regions.prior if keep is None else thinning.take(regions.prior, keep)  # (kept cells)
+            if prior_cells is not None and bool(prior_cells.any()):
                 # prior preservation: keep background cells close to what the base model (LoRA off) predicts
                 base_pred = lora_off_pred()
-                pm = regions.prior.to(rdev).float()
+                pm = prior_cells.to(rdev).float()
                 prior = ((pred - base_pred).pow(2) * pm).sum(dim=(1, 2, 3)) / (pm.sum(dim=(1, 2, 3)) * pred.shape[1]).clamp(min=1)
                 per = per + cfg.region_prior_weight * prior
             if watch is not None and watch.prior_weight > 0 and parts is not None and self.ft is None:
@@ -2395,8 +2632,18 @@ class Trainer(RaceParallelMixin):
             for job in entry[1]:
                 t0 = time.perf_counter()
                 res = work(job)  # its .item() waits for the GPU, so this is the batch's own time
-                out.append((res, time.perf_counter() - t0, job[2][0, 0].numel()))  # latent cells (all frames)
+                keep = getattr(job[7], "keep", None) if job[7] is not None else None
+                # latent cells (all frames); background_kept: the cells that ran
+                out.append((res, time.perf_counter() - t0, job[2][0, 0].numel() if keep is None else keep.numel()))
             return out
+
+        def job_elements(job) -> int:
+            """The latent elements a batch trains (SlowWatch divides the step's time by them): on a background_kept
+            batch only its kept cells ran, so a thinned step is not counted as faster per element than it is."""
+            keep = getattr(job[7], "keep", None) if job[7] is not None else None
+            if keep is None:
+                return int(getattr(job[2], "numel", lambda: 0)())
+            return int(job[2].shape[0] * job[2].shape[1] * keep.numel())
 
         def ft_rotate(at_step: int) -> None:
             """A fine-tune's next window: the trained one written back, the next one up, a fresh optimizer."""
@@ -2455,6 +2702,10 @@ class Trainer(RaceParallelMixin):
             if snap is not None:
                 snap.start()
             optimizer.zero_grad(set_to_none=True)
+            in_backward = getattr(optimizer, "in_backward", False)  # finetune_step_in_backward: its layers step in
+            if in_backward:  # the backward pass, so the step's lr factor (clean_share) is set before it
+                optimizer.lr_scale = limit_step_mult(cfg, self._clean_lr_scale(
+                    cfg, step, self.batcher, cfg.batch_size * cfg.gradient_accumulation * n_dev))
             if self.id_align_opt is not None:
                 self.id_align_opt.zero_grad(set_to_none=True)
             accum_loss = 0.0
@@ -2497,6 +2748,9 @@ class Trainer(RaceParallelMixin):
                                                     expert=(self.pair.active, self.pair.boundary)
                                                     if self.pair is not None else None)
                     noise = torch.randn(latents.shape, generator=gen)
+                    if thin_frac is not None and regions is not None:  # background_kept: its own generator, so
+                        self._draw_keep(regions, self.arch.thin_text_len(embeds, mask), thin_frac, step + 1, bk)
+                        # (`gen` is untouched)
                     audio = getattr(loaded, "audio", None)  # a batch with sound: its own noise, drawn after the video's
                     sound = (audio, torch.randn(audio.shape, generator=gen)) if audio is not None else None
                     if not audio_trains(cfg):  # audio_loss_weight 0: trained as a silent batch (the noise is still
@@ -2505,6 +2759,7 @@ class Trainer(RaceParallelMixin):
                     job = (self.replicas[r], batch, latents, embeds, mask, sigma, noise, regions, step + 1, n_total,
                            dop, refs)
                     per_rep[r].append(job if sound is None else job + (sound,))
+            step_elements = sum(job_elements(j) for jobs in per_rep for j in jobs)  # latents trained (the kept ones)
             try:
                 entries = list(enumerate(per_rep))
                 if self.dp is not None:
@@ -2534,8 +2789,10 @@ class Trainer(RaceParallelMixin):
                                 log.info("Data parallel: compilation settled, replicas now run in parallel "
                                          "(new shapes run uncompiled instead of recompiling)")
                 else:
+                    n_before = compile_count()
                     lists = [work_list(entries[0])]
-                timed = [(r, sec, tok) for r, lst in enumerate(lists) for _, sec, tok in lst]
+                    compiled_now = compile_count() != n_before  # (a compiling step is not the card's speed: slowwatch)
+                timed =[(r, sec, tok) for r, lst in enumerate(lists) for _, sec, tok in lst]
                 results = [res for lst in lists for res, _, _ in lst]
                 accum_loss += sum(r[0] for r in results)
                 step_id += [r[2] for r in results if r[2] is not None]
@@ -2591,22 +2848,28 @@ class Trainer(RaceParallelMixin):
             # fine-tune's old optimizer, and its window's fp32 weights, on the GPU through the next window's first step)
             if getattr(optimizer, "gather", None) is not None:  # Keel: the micro-batch sums join the replicas' on
                 optimizer.gather()                              # p.grad for the clip
-            grad_norm = step_grad_norm(params, cfg.clip_norm)
+            if in_backward:  # every layer has stepped already: the norm and the layers left out are its report
+                grad_norm, left_out, stepped = optimizer.step_report()
+                bad = grad_norm is None  # a layer left out (or, never seen, no layer stepped at all)
+            else:
+                grad_norm = step_grad_norm(params, cfg.clip_norm)
+                bad = bad_gradients(params, grad_norm)
             wn_stats = None  # weight_noise's norms, for the lines of this step that are logged
             saved_lrs = None
             scheduler_done = False
-            if bad_gradients(params, grad_norm):  # the step counts, but nothing of it reaches the LoRA
+            if bad:  # the step counts, but nothing of it reaches the LoRA (in the backward pass: the finite layers did)
                 if getattr(optimizer, "disarm", None) is not None:  # Keel: no step() to end its accumulation
                     optimizer.disarm()                              # (zero_grad arms it again)
                 self.bad_steps += 1
-                self._skip_bad_step(step + 1, self.bad_steps)
+                self._skip_bad_step(step + 1, self.bad_steps, (left_out, stepped) if in_backward else None)
                 if not math.isfinite(accum_loss):  # (the chart and the running average stay readable)
                     accum_loss = losses[-1] if losses else 0.0
                 phase = "stepped"
             else:
                 self.bad_steps = 0
-                step_lr_mult *= self._clean_lr_scale(  # clean_share: half the lr on the lower-share epochs
-                    cfg, step, self.batcher, cfg.batch_size * cfg.gradient_accumulation * n_dev)
+                if not in_backward:  # (in the backward pass it was optimizer.lr_scale, set before the pass)
+                    step_lr_mult *= self._clean_lr_scale(  # clean_share: half the lr on the lower-share epochs
+                        cfg, step, self.batcher, cfg.batch_size * cfg.gradient_accumulation * n_dev)
                 step_lr_mult = limit_step_mult(cfg, step_lr_mult)
                 phase = "in_step"  # (from the lr scaling on: a state saved before the restore would keep the scaled lr)
                 if step_lr_mult != 1.0:  # true per-image lr: scale this step only (the scheduler restores it)
@@ -2653,6 +2916,7 @@ class Trainer(RaceParallelMixin):
                 snap.stop()
             step_times.append(time.perf_counter() - t_step)
             self._clock_tick(step, step_times[-1], time.time() - start)  # (the clock never alters step_times)
+            self._slow_check(step, step_times[-1], step_elements, counts_step(compute_done, compiled_now))
             if self.balancer is not None:
                 if compute_done > 2 and not compiled_now:  # warm-up and compiling steps are not the GPUs' speed
                     self.balancer.observe(timed)
@@ -2953,8 +3217,9 @@ class Trainer(RaceParallelMixin):
         max_mp = max((side_to_mp(s) for s in cfg.training_sides()), default=1.0)
         reserve = cfg.finetune_reserve_gb or ft_mod.default_reserve_gb(max_mp)
         budget = ft_mod.plan_budget(free, reserve, cfg.finetune_window_gb)
-        bpp = ft_mod.BYTES_PER_PARAM.get(cfg.optimizer.lower(), 18) + (ft_mod.ANCHOR_BYTES if cfg.finetune_anchor > 0
-                                                                        else 0)
+        bpp = (ft_mod.BACKWARD_ADAFACTOR_BYTES if cfg.steps_in_backward() else
+               ft_mod.BYTES_PER_PARAM.get(cfg.optimizer.lower(), 18)) + (ft_mod.ANCHOR_BYTES if cfg.finetune_anchor > 0
+                                                                         else 0)
         if cfg.optimizer.lower() in KEEL and cfg.keel_lookahead:
             bpp += 4  # the lookahead's fp32 anchor copy
         if cfg.optimizer.lower() in KEEL and cfg.keel_consensus > 0:  # the consensus vote's buffer for the step
@@ -2967,10 +3232,18 @@ class Trainer(RaceParallelMixin):
         self.ft_pending_save = False
         self.ft_window = 0
         log.info("Fine-tune: %.2fB weights in %d layers, %d window(s) of up to %.1f GiB (free %.1f GiB, %.1f GiB kept "
-                 "for activations, %d bytes per weight with %s); each window trains %g epoch(s) = %d steps, a cycle "
+                 "for activations, %d bytes per weight with %s%s); each window trains %g epoch(s) = %d steps, a cycle "
                  "%d steps; saves extract rank %s", ft.n_params / 1e9, len(ft.slots), len(windows), budget / 2**30,
-                 free / 2**30, reserve, bpp, cfg.optimizer, cfg.finetune_rotate_epochs, self.ft_rotate_steps,
-                 self.ft_rotate_steps * len(windows), ", ".join(map(str, cfg.finetune_extract_ranks)))
+                 free / 2**30, reserve, bpp, cfg.optimizer,
+                 " stepped in the backward pass" if cfg.steps_in_backward() else "", cfg.finetune_rotate_epochs,
+                 self.ft_rotate_steps, self.ft_rotate_steps * len(windows),
+                 ", ".join(map(str, cfg.finetune_extract_ranks)))
+        if cfg.steps_in_backward():
+            log.warning("finetune_step_in_backward: each layer steps as soon as its gradient is complete and the "
+                        "gradient is freed, so max_grad_norm (%g) is not applied (Adafactor still clips each layer's "
+                        "update), and a layer whose gradient is not finite is left out of its step while the others "
+                        "step. Untested on a GPU in RulZ AI Trainer: compare a short run against plain adafactor",
+                        cfg.max_grad_norm)
         for i, names in enumerate(windows):
             log.info("  window %d: %s (%.2fB weights)", i + 1, ft_mod.describe_window(names), ft.window_params(i) / 1e9)
         if cfg.finetune_anchor > 0:
@@ -3109,7 +3382,8 @@ class Trainer(RaceParallelMixin):
         meta = {"ss_base_model": base_model_name(cfg),
                 "ss_steps": str(step), **arch_metadata(self.arch), **kohya_training_keys(cfg),
                 "rulztrainer_config": json.dumps(public_config(cfg)),
-                "rulztrainer_finetune": f"extracted at step {step}, cycle {ft.cycles}", "ss_blocks": cfg.lora_blocks or "all"}
+                "rulztrainer_finetune": f"extracted at step {step}, cycle {ft.cycles}", "ss_blocks": cfg.lora_blocks or "all",
+                **self._merge_meta()}  # (the merged LoRAs: the LoRAs and the deltas file name them)
         first = None
         t0 = time.time()
         for k, rank in enumerate(ranks):
@@ -3142,12 +3416,23 @@ class Trainer(RaceParallelMixin):
     def _averaged(self, replicas: bool = False):
         """The weight average (lora_ema) in the LoRA while saving, sampling or probing; training goes on with the raw
         weights. replicas=True hands it to the data-parallel copies too (they render samples and probes) and the raw
-        weights back afterwards. A no-op without an average, or inside another _averaged."""
-        if self.ema is None or self.ema.applied_now:
+        weights back afterwards. A no-op without an average, or inside another _averaged. The average is the EMA's
+        (lora_ema) or, with prodigyplus, Schedule-Free's (schedulefree.applied: the optimizer's eval() / train()); every
+        save, sample, probe, map, sweep and render goes through here, so each gets whichever the run has."""
+        sf = getattr(self, "sf_optimizer", None)
+        sf_in = sf is not None and not getattr(self, "_sf_applied", False)
+        ema_in = self.ema is not None and not self.ema.applied_now
+        if not sf_in and not ema_in:
             yield
             return
         try:
-            with self.ema.applied():
+            with contextlib.ExitStack() as stack:
+                if sf_in:  # (Schedule-Free's average first; an EMA, refused with it, would go on top)
+                    stack.enter_context(schedulefree.applied(sf))
+                    self._sf_applied = True
+                    stack.callback(setattr, self, "_sf_applied", False)
+                if ema_in:
+                    stack.enter_context(self.ema.applied())
                 if replicas and self.dp is not None:
                     self.dp.sync_weights()
                 yield
@@ -3163,15 +3448,20 @@ class Trainer(RaceParallelMixin):
         name = f"{cfg.job_name}{tag}.safetensors" if final else f"{cfg.job_name}{tag}_{step:06d}.safetensors"
         path = self.job_dir / name
         meta = {"ss_base_model": base_model_name(cfg),
-                "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size}.get(cfg.network_type,
-                                                                                               cfg.lora_rank)),
-                "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint}.get(cfg.network_type,
-                                                                                      cfg.lora_alpha)),
+                "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size,
+                                      "boft": cfg.oft_block_size}.get(lora_mod.meta_kind(cfg.network_type), cfg.lora_rank)),
+                "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint, "boft": cfg.oft_constraint,
+                                         "delora": float(cfg.lora_rank), "psoft": float(cfg.lora_rank),
+                                         "hra": float(cfg.lora_rank)}
+                                        .get(lora_mod.meta_kind(cfg.network_type), cfg.lora_alpha)),
+                # (delora, psoft, hra: the file is a plain LoRA at scale 1)
                 "ss_steps": str(step), **arch_metadata(self.arch),
                 **kohya_training_keys(cfg), "rulztrainer_config": json.dumps(public_config(cfg)),
                 "ss_blocks": cfg.lora_blocks or "all"}
         if self.ema is not None:
             meta["rulztrainer_ema"] = f"{cfg.lora_ema:g}"
+        if thinning.share(getattr(cfg, "background_kept", "all")) is not None:
+            meta["rulztrainer_background_kept"] = str(cfg.background_kept)
         if self.race is not None:
             v = self.race.active
             meta["rulztrainer_race"] = f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}"
@@ -3206,6 +3496,11 @@ class Trainer(RaceParallelMixin):
             shutil.rmtree(state_dir, ignore_errors=True)
         state_dir.mkdir(exist_ok=True)
         lora_mod.save_lora(injected, state_dir / "lora.safetensors", dtype=torch.float32, fmt=self.arch.lora_format)
+        # a converted kind's own tensors, since its LoRA file cannot resume it (each writes nothing for other kinds;
+        # before train_state.pt)
+        delora_mod.save_native(injected, state_dir / delora_mod.NATIVE_FILE)
+        psoft_mod.save_native(injected, state_dir / psoft_mod.NATIVE_FILE)
+        hra_mod.save_native(injected, state_dir / hra_mod.NATIVE_FILE)
         controller = getattr(self, "controller", None)
         align_state = align_opt_state = align_layer = id_loss_state = None
         try:
@@ -3229,6 +3524,7 @@ class Trainer(RaceParallelMixin):
                 "ts_strata": getattr(self, "ts_strata", None) and self.ts_strata.state_dict(),
                 "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
                 "config": self.cfg.to_dict(), "effective_optimizer": effective_optimizer(self.cfg)[0],
+                "merge_loras": self._merged_ident(),  # what the base had merged in (a resume needs the same)
                 "ema": self.ema.state_dict() if self.ema is not None else None,  # lora.safetensors: the raw weights
                 "dp_counts": self.balancer.counts if self.balancer is not None else None,
                 "controller": controller.resume_state() if controller is not None else None,
@@ -3265,7 +3561,7 @@ class Trainer(RaceParallelMixin):
     def _apply_weight_noise(self, cfg, injected, step: int, want_stats: bool, skip=()) -> dict | None:
         """weight_noise after one optimizer step of the configuration `cfg` (never called for a skipped bad step):
         noise on its LoRA / LoKr tensors, the norms when `want_stats`. The first call per configuration says in the
-        log whether the noise is on or why it is not (a fine-tune, OFT). Seeded from (the configuration's seed, step)
+        log whether the noise is on or why it is not (a fine-tune, OFT; OFT + LoRA: on its LoRA half only). Seeded from (the configuration's seed, step)
         on a generator of its own, so no other random stream moves. skip: modules this step did not train (the audio
         layers on a step without sound), left as they are."""
         if skip:
@@ -3278,10 +3574,14 @@ class Trainer(RaceParallelMixin):
             if why:
                 log.warning("weight_noise %g does nothing here: %s", cfg.weight_noise, why)
             else:
-                log.info("Weight noise on: sigma %g (%s)%s, added to the adapter weights after every optimizer step. "
+                log.info("Weight noise on: sigma %g (%s)%s, added to the adapter weights%s after every optimizer step. "
                          "Ported from ai-toolkit-perceptual; not yet measured in RulZ AI Trainer",
                          cfg.weight_noise, cfg.weight_noise_mode, ", norm bound to its pre-noise value"
-                         if cfg.weight_noise_bound_norm else "")
+                         if cfg.weight_noise_bound_norm else "",
+                         " (the LoRA half only: the rotation blocks are left alone)"
+                         if cfg.network_type == "oftlora" else
+                         " (the adder tensors only: the rotation blocks are left alone)"
+                         if lora_mod.CB.has_part(cfg.network_type, "oft") else "")
         if why or self.ft is not None:
             return None
         return weightnoise.apply_weight_noise(
@@ -3333,12 +3633,18 @@ class Trainer(RaceParallelMixin):
                 self._lr_resets_total += cur - entry[2]
                 entry[2] = cur
 
-    def _skip_bad_step(self, step: int, streak: int) -> None:
+    def _skip_bad_step(self, step: int, streak: int, partial: tuple[int, int] | None = None) -> None:
         """A step with non-finite gradients is left out (streak: how many in a row, this one included). Many in a row
         end the run (its LoRA still healthy, which run() saves), as they do a race's winner training on alone; while
-        a race is undecided it goes on, since the configuration's probes then drop it."""
+        a race is undecided it goes on, since the configuration's probes then drop it. `partial`: (layers left out,
+        layers stepped) of a fine-tune stepping in the backward pass, whose finite layers have already stepped."""
         self.skipped_steps += 1
-        log.warning("Step %d left out: its gradients are not finite; the LoRA is unchanged (%d in a row)", step, streak)
+        if partial is not None and partial[1]:
+            log.warning("Step %d: %d layer(s) left out, their gradients are not finite; the other %d stepped in the "
+                        "backward pass (%d in a row)", step, partial[0], partial[1], streak)
+        else:
+            log.warning("Step %d left out: its gradients are not finite; the LoRA is unchanged (%d in a row)", step,
+                        streak)
         self.status.update(skipped_steps=self.skipped_steps)
         if streak >= BAD_STEP_LIMIT and not self._race_running():
             raise RuntimeError(f"The gradients were not finite for {streak} steps in a row: the run is diverging. "
@@ -3419,10 +3725,62 @@ class Trainer(RaceParallelMixin):
             log.warning("torch.compile failed (%s); running without compile", e)
             return False
 
+    def _merge_preflight(self, cfg) -> None:
+        """merge_loras' checks (lora_merge.preflight: file headers only) once the family is known, before anything is
+        cached or loaded: an error stops the run; a warning is logged and shown (status merge_notice); what the model
+        will have merged into it is logged (status merged_loras)."""
+        if not lora_merge.rows(cfg):
+            return
+        problems = lora_merge.preflight(cfg, self.arch)
+        errors = [m for level, m in problems if level == "error"]
+        if errors:
+            raise ValueError("merge_loras: " + "; ".join(errors))
+        notes = [m for level, m in problems if level == "warning"]
+        for m in notes:
+            lora_merge.warn_once(m)
+        merged = lora_merge.describe(lora_merge.identity(cfg))
+        log.info("Merged into the %s as it loads (before any quantization; in while training, sampling and probing, "
+                 "never part of the saved LoRA, whose metadata names them): %s", self.arch.label, merged)
+        self.status.update(merged_loras=merged, **({"merge_notice": " ".join(notes)} if notes else {}))
+
+    def _merge_loaded(self, model, what: str) -> None:
+        """After the training model loads: refuse one loaded without the config's merge (lora_merge.require_merged),
+        and show the merge's own warnings (layers a file does not fit, text-encoder entries) in the status."""
+        lora_merge.require_merged(model, self.cfg, what)
+        self._merge_ident = lora_merge.stamp(model)  # what was merged, as it loaded: every save and later load uses it
+        notes = lora_merge.notes(model)
+        if notes:
+            old = self.status.data.get("merge_notice") or ""
+            self.status.update(merge_notice=" ".join([old] * bool(old) + [n for n in notes if n not in old]))
+
+    def _merged_ident(self) -> list[dict]:
+        """The training model's merge (its stamp, taken as it loaded: a merged file moved or replaced while the run
+        trains changes nothing saved); before the load, or for a model loaded without one, the files as they are now."""
+        got = getattr(self, "_merge_ident", None)
+        return got if got is not None else lora_merge.identity(self.cfg)
+
+    def _merge_meta(self) -> dict:
+        """lora_merge.metadata of the training model's merge (_merged_ident); {} when nothing is merged."""
+        return lora_merge.metadata(self.cfg, self._merged_ident()) if lora_merge.rows(self.cfg) else {}
+
+    def _merge_resume_check(self, cfg, saved, what: str) -> None:
+        """A training state (resume_state) or fine-tune (finetune_resume) continues only on the same merge: the same
+        files (by content), strengths and experts, in the same order (saved: what it recorded, None = nothing)."""
+        if not lora_merge.rows(cfg) and not saved:
+            return
+        now = lora_merge.identity(cfg)
+        if not lora_merge.same(saved or [], now):  # (resume_force does not apply: other base weights, not a risk)
+            raise ValueError(f"This {what} was trained on a model with other LoRAs merged into it (merge_loras: "
+                             f"{lora_merge.describe(saved or [])}; this run: {lora_merge.describe(now)}). Continue it "
+                             "with the same merge_loras list (files, strengths, experts, order), or start a new run")
+
     def _preflight_resume(self, cfg) -> None:
         """Before the model is loaded: read the training state safely and refuse one that is a different model,
         network, rank or target set, unless resume_force is on (those become warnings). A different transformer
         file or quantization only warns. The loaded dict is kept for load_state so the file is unpickled once."""
+        if getattr(cfg, "finetune", False) and getattr(cfg, "finetune_resume", "") \
+                and Path(cfg.finetune_resume).is_file():  # (its header: the merge its deltas were trained on)
+            self._merge_resume_check(cfg, lora_merge.recorded_in(cfg.finetune_resume), "fine-tune delta")
         if not getattr(cfg, "resume_state", ""):
             self._resume_state_cache = None
             return
@@ -3430,6 +3788,7 @@ class Trainer(RaceParallelMixin):
 
         st = load_train_state(cfg.resume_state)
         self._resume_state_cache = (state_cache_key(cfg.resume_state), st)
+        self._merge_resume_check(cfg, st.get("merge_loras") if isinstance(st, dict) else None, "training state")
         saved = st.get("config") if isinstance(st, dict) else None
         refusals, warnings = resume_identity(saved if isinstance(saved, dict) else {}, cfg,
                                               pulled=read_pulled_marker(state_folder(cfg.resume_state)) is not None)
@@ -3469,9 +3828,22 @@ class Trainer(RaceParallelMixin):
         state_dir = Path(path)
         if state_dir.is_file():
             state_dir = state_dir.parent
-        n = lora_mod.load_lora_weights(injected, state_dir / "lora.safetensors")
+        if getattr(self, "arch", None) is not None:  # (Anima: a state of the 2.9B's 40 blocks)
+            self.arch.check_lora_file(state_dir / "lora.safetensors", cfg=getattr(self, "cfg", None))
+        kinds = {getattr(m, "kind", "") for m in (injected.values() if hasattr(injected, "values") else ())}
+        if "psoft" in kinds:  # PSOFT: the native rotation and basis, no SVD
+            n = psoft_mod.load_native(injected, state_dir / psoft_mod.NATIVE_FILE)
+        elif "delora" in kinds:  # DeLoRA: its own file, not the LoRA's (which holds only the converted change)
+            n = delora_mod.load_native(injected, state_dir / delora_mod.NATIVE_FILE)
+        elif "hra" in kinds:
+            n = hra_mod.load_native(injected, state_dir / hra_mod.NATIVE_FILE)
+        else:
+            n = lora_mod.load_lora_weights(injected, state_dir / "lora.safetensors")
         if n != len(injected):
-            raise ValueError(f"State has {n} LoRA modules but the model has {len(injected)}; same rank/targets?")
+            raise ValueError(f"State has {n} LoRA modules but the model has {len(injected)}; same rank, targets and "
+                             "blocks (lora_targets / lora_blocks)?")
+        if getattr(self, "dp", None) is not None:
+            self.dp.sync_weights()  # Native PSOFT basis must reach replicas before their first forward.
         cached = getattr(self, "_resume_state_cache", None)
         key = state_cache_key(state_dir)
         if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == key:
@@ -3744,10 +4116,126 @@ class Trainer(RaceParallelMixin):
             return [Path(path)]
         return ckptnames.checkpoint_files(path, self._trained_experts())
 
+    def _lora_init_meta(self, cfg=None) -> dict:
+        """rulztrainer_lora_init for a file of an EVA run (eva.metadata); nothing for a default run's."""
+        meta = (eva.metadata(cfg or self.cfg, getattr(self, "eva_result", None))
+                if getattr(self, "ft", None) is None else None)
+        return {"rulztrainer_lora_init": json.dumps(meta)} if meta else {}
+
+    # ------------------------------------------------------------ lora_init: eva (eva.py)
+
+    def _eva_start(self, cfg, items, injected, model) -> None:
+        """The EVA start: a pass over the data reads each LoRA layer's inputs, and the layers start from their top
+        principal directions (eva.py). Once, after the adapter, block swap, model split and activation offload are in
+        place and before the optimizer and any compile. It leaves the run's batches, noise and random streams as they
+        would be without it. A race runs one pass for its EVA rows (their lora_down is set in _race_setup)."""
+        rows = [(n, v) for n, v, _ in self.race_rows if eva.wants_eva(v)] if self.race_rows is not None else None
+        if self.ft is not None or cfg.soup_files or cfg.noise_files:
+            return
+        if rows is None and not eva.wants_eva(cfg):
+            return
+        if rows is not None and not rows:
+            return
+        if self.pair is not None:
+            raise ValueError("lora_init: eva does not work on the Wan 2.2 A14B expert pair yet: set lora_init to default")
+        if rows is None and (cfg.resume_from or cfg.resume_state):
+            if cfg.resume_state:  # the state's LoRA has its own ranks: the layers take them before the optimizer is built
+                path = state_folder(cfg.resume_state) / "lora.safetensors"
+                resized = lora_mod.fit_ranks_to_file(injected, path)
+                log.info("lora_init eva: %d layers take the ranks of %s", resized, path)
+            log.info("lora_init eva: resuming, so the start pass is skipped (the LoRA's own weights carry on)")
+            return
+        self.status.update(stage="EVA start (reading the data)")
+        if rows is None:
+            wrappers, ranks, rho = injected, None, float(cfg.eva_rho)
+            batches, tau = int(cfg.eva_batches), float(cfg.eva_tau)
+        else:  # the union of the EVA rows' layers, each wanting the most directions any row takes there
+            ranks = {}
+            for (name, vcfg, _), (_, names) in zip(self.race_rows, self.race_layouts):
+                if eva.wants_eva(vcfg):
+                    for nm in names:
+                        ranks[nm] = max(ranks.get(nm, 0), int(vcfg.lora_rank))
+            wrappers = {nm: injected[nm] for nm in ranks if nm in injected}
+            rho = 1.0
+            batches = max(int(v.eva_batches) for _, v in rows)
+            tau = max(float(v.eva_tau) for _, v in rows)
+        pool = list(items)
+        if not pool:
+            raise ValueError("lora_init: eva has no training pictures to read")
+        devs = [d for d in self.devices if str(d).startswith("cuda")]
+        cuda = [torch.device(d).index or 0 for d in devs]
+        audio_seed = placeholder_seed(model)  # MiniMax H3's placeholder noise counter: the pass must not move it
+        run = self._eva_batches(cfg, pool, model)
+        try:
+            with torch.random.fork_rng(devices=cuda):
+                res = eva.collect(wrappers, run, rho=rho, tau=tau, max_batches=batches, seed=cfg.seed + eva.EVA_SEED_OFFSET,
+                                  devices=self.devices, ranks=ranks)
+        finally:
+            if audio_seed is not None and hasattr(model, "audio_noise_seed"):
+                model.audio_noise_seed = audio_seed
+        if rows is None:
+            stats = eva.apply_eva(res, injected, cfg.eva_whiten)
+            eva.log_result(res, stats, cfg.eva_whiten)
+            res.components.clear()  # copied into the adapters: the directions would hold device memory all run
+            res.singular.clear()
+        else:
+            eva.log_result(res, {}, False, applied=False)
+            seen = {}
+            for nm, t in list(res.components.items()):  # parked on the CPU: the rows copy from there
+                res.components[nm] = seen.setdefault(id(t), t.detach().to("cpu"))
+            seen = {}
+            for nm, t in list(res.singular.items()):
+                res.singular[nm] = seen.setdefault(id(t), t.detach().to("cpu"))
+            self.eva_race = res
+        self.eva_result = res
+        self.status.update(eva=eva.summary(res))
+
+    def _eva_batches(self, cfg, pool, model):
+        """run(i): batch i of the start pass, forwarded once with no gradient. Its batches, noise levels and noise come
+        from generators of its own (seeded cfg.seed + eva.EVA_SEED_OFFSET), a fresh timestep deck and its own batcher over
+        the subject's pictures, so the run's batch order, sigmas, noise and RNG streams are untouched."""
+        sides = cfg.training_sides()
+        if cfg.resolution_step_up:
+            pool = items_for_side(pool, sides[0])
+        seed = cfg.seed + eva.EVA_SEED_OFFSET
+        it = iter(BucketBatcher(pool, cfg.batch_size, seed))
+        rng, gen = random.Random(seed), torch.Generator("cpu").manual_seed(seed)
+        strata = TimestepStrata(self.ts_strata.n) if getattr(self, "ts_strata", None) is not None else None
+        dev = self.devices[0]
+
+        def run(i: int) -> bool:
+            batch = next(it)
+            loaded = load_batch(batch, cfg, rng)
+            latents, embeds, mask, _ = loaded
+            refs = loaded.ref_latents
+            if getattr(loaded, "condition", None) is not None:  # an image-to-video family: its first-frame condition
+                refs = loaded.condition
+            sigma, _ = draw_sigmas(cfg, latents.shape[0], gen, self.ts_logit_shift, sigma_tokens(self.arch, latents),
+                                   self.arch, None, strata)
+            noise = torch.randn(latents.shape, generator=gen)
+            audio = getattr(loaded, "audio", None)
+            audio_noise = torch.randn(audio.shape, generator=gen) if audio is not None else None
+            latents, noise = latents.to(dev, torch.float32), noise.to(dev)
+            embeds, mask, sigma = embeds.to(dev), mask.to(dev), sigma.to(dev)
+            s = sigma.view(-1, *([1] * (latents.ndim - 1)))
+            noisy_in = ((1 - s) * latents + s * noise).to(torch.bfloat16)
+            refs = refs.to(dev, noisy_in.dtype) if refs is not None else None
+            audio_in = None
+            if audio is not None and audio_trains(cfg):
+                sa = sigma.view(-1, 1, 1)
+                audio_in = ((1 - sa) * audio.to(dev, torch.float32) + sa * audio_noise.to(dev)).to(torch.bfloat16)
+            with torch.no_grad(), self._still_mask(self.replicas[0][1], batch, sound=audio_in is not None):
+                self._forward(model, noisy_in, sigma * 1000.0, embeds, mask, refs,
+                              edit_batch=any(x.ref is not None for x in batch), audio=audio_in)
+            return True
+
+        return run
+
     def _save_adapter(self, injected, path, metadata: dict, dtype) -> list[Path]:
         """save_lora, once per file: an expert pair writes each trained expert's adapter, its names as one expert's
         (ComfyUI's and the Lightning LoRA's: diffusion_model.blocks.N...), into <stem>_high_noise / _low_noise with
         its expert and the boundary in the metadata. Returns the files written."""
+        metadata = {**metadata, **self._lora_init_meta(), **self._merge_meta()}  # (merge_loras: named)
         if self.pair is None:
             lora_mod.save_lora(injected, path, metadata=metadata, dtype=dtype, fmt=self.arch.lora_format)
             return [Path(path)]
@@ -3866,7 +4354,7 @@ class Trainer(RaceParallelMixin):
         snap = reference.snapshot([p for refs in picked.values() for p in refs], cfg.sample_width, cfg.sample_height)
         out = []
         for i, refs in picked.items():
-            prompt = render_prompt(self, cfg.sample_prompts[i], "sample")
+            prompt = render_prompt(self, SP.prompt_text(cfg.sample_prompts[i]), "sample")
             keys = [snap[p][0] for p in refs]
             path = reference.reference_cache_path(cfg, prompt, keys, cfg.sample_width, cfg.sample_height)
             self.reference_jobs[i] = {"refs": list(refs), "keys": keys, "path": path,
@@ -4001,10 +4489,37 @@ class Trainer(RaceParallelMixin):
         log.info("Expert pair resumed at step %d: the %s-noise expert, %d step(s) into its stretch", step,
                  now["expert"], now["in_stretch"])
 
+    def _merge_resume_from_note(self, path) -> None:
+        """resume_from: a LoRA trained on a model with other LoRAs merged into it (its rulztrainer_merged_loras) than
+        this run merges is a warning (it continues, on other base weights)."""
+        files = [Path(path)] if Path(path).is_file() else sorted(Path(path).parent.glob(Path(path).stem + "*.safetensors"))
+        if not files:
+            return
+        saved = lora_merge.recorded_in(files[0])
+        now = self._merged_ident()
+        if saved is not None and not lora_merge.same(saved, now):
+            text = (f"resume_from {files[0].name} was trained with merge_loras {lora_merge.describe(saved)}; this run "
+                    f"merges {lora_merge.describe(now)}: it continues on other base weights")
+            log.warning("%s", text)
+            old = self.status.data.get("resume_notice") or ""
+            self.status.update(resume_notice=(old + " " + text).strip())
+
     def _load_resume_lora(self, injected, path) -> int:
         """resume_from: a LoRA file into the adapter (an expert pair: each expert's file into its own modules)."""
+        self._merge_resume_from_note(path)
+        if any(m.kind in lora_mod.CONVERTED_KINDS for m in injected.values()):
+            raise ValueError(f"resume_from {Path(str(path)).name}: a {self.cfg.network_type} run cannot continue from a "
+                             "LoRA file, which holds only the converted change, not the layers' own parameters. Use "
+                             "resume_state with a state_<step> folder (it holds adapter_native.safetensors)")
         if self.pair is None:
-            return lora_mod.load_lora_weights(injected, path)
+            self.arch.check_lora_file(path, cfg=self.cfg)  # (Anima: not a LoRA of the 2.9B's 40 blocks, none on the adapter)
+            if eva.wants_eva(self.cfg):  # an EVA LoRA has a rank per layer: the layers take the file's before it loads
+                resized = lora_mod.fit_ranks_to_file(injected, path)
+                if resized:
+                    log.info("lora_init eva: %d layers take the ranks of %s", resized, Path(str(path)).name)
+            n = lora_mod.load_lora_weights(injected, path)
+            self._check_resume_cover(injected, path, n)
+            return n
         from . import ckptnames
         from .wan22.pair import split_adapter
 
@@ -4028,6 +4543,26 @@ class Trainer(RaceParallelMixin):
                 raise ValueError(f"resume_from: {file.name} matches none of the {e}-noise expert's LoRA modules")
             loaded += n
         return loaded
+
+    @staticmethod
+    def _check_resume_cover(injected, path, loaded: int) -> None:
+        """resume_from: a file that matches none of the run's LoRA modules is refused (a LoRA of another model, or
+        another network type: the run trained from zero before, saying only "Resumed 0 LoRA modules"); one that
+        covers part of the run's modules, or holds modules the run does not make, is said in the log with how
+        many."""
+        name = Path(str(path)).name
+        if loaded == 0:
+            raise ValueError(f"resume_from: {name} matches none of this run's {len(injected)} LoRA modules (a LoRA "
+                             "for another model, or of another network type?)")
+        live = sum(1 for m in injected.values() if getattr(m, "trainable", True))
+        held = len(lora_mod.file_module_names(path))
+        if held > loaded:
+            log.warning("resume_from: %d of the %d LoRA modules in %s match no layer of this run and are left out "
+                        "(this run's lora_targets / lora_blocks are narrower than the file's)", held - loaded, held,
+                        name)
+        if live > loaded:
+            log.warning("resume_from: %d of this run's %d LoRA modules are not in %s and train from zero (this run's "
+                        "lora_targets / lora_blocks are wider than the file's)", live - loaded, live, name)
 
     # ------------------------------------------------------------ selective checkpointing
 
@@ -4222,7 +4757,8 @@ class Trainer(RaceParallelMixin):
                              after[d].get("num_ooms", 0) - counters0[d].get("num_ooms", 0)) for d in devices}
                 clear_grads()  # after the except block, so its traceback no longer holds the failed step's tensors
                 free_cuda()
-                return ckpt.verify_outcomes(searching, stats, oom, identity_loss=self.id_loss is not None)
+                return ckpt.verify_outcomes(searching, stats, oom, identity_loss=self.id_loss is not None,
+                                            thinning=thinning.share(getattr(cfg, "background_kept", "all")) is not None)
 
             if self.compiled:
                 measure(0)  # compile first: the peaks below are then the compiled blocks' own, not compilation's
@@ -4242,7 +4778,8 @@ class Trainer(RaceParallelMixin):
                 peak_one = one[d][0]
                 free, total = torch.cuda.mem_get_info(d)
                 budget = min(free + torch.cuda.memory_reserved(d), total) - ckpt.memory_margin(
-                    total, identity_loss=self.id_loss is not None)
+                    total, identity_loss=self.id_loss is not None,
+                    thinning=thinning.share(getattr(cfg, "background_kept", "all")) is not None)
                 predicted[d] = ckpt.choose_kept_blocks(n, peak_one, per_block, budget)
                 per_gpu[d] = (n, peak_one, per_block, budget, total)
             # Above the measured counts the prediction is an extrapolation, and activation_offload makes the slope
@@ -4392,6 +4929,10 @@ class Trainer(RaceParallelMixin):
         for i, ((name, vcfg, over), (_, names)) in enumerate(zip(self.race_rows, self.race_layouts)):
             v = race_mod.Variant(i, name, vcfg, over, names)
             v.init_lora(wrappers, vcfg.seed)  # the run's seed unless the row sets its own
+            if eva.wants_eva(vcfg) and getattr(self, "eva_race", None) is not None:  # lora_down: the data's directions
+                started = eva.init_variant(v, self.eva_race, bool(vcfg.eva_whiten))
+                log.info("Race configuration %s: lora_init eva, %d of %d layers start from the data's directions "
+                         "(the rest keep the default start)", name, started, len(names))
             v.state["items"] = race_mod.variant_items(items, vcfg, self.race_region_dirs.get(name))
             v.state["controller"] = LikenessController(vcfg, **self._controller_ceilings())
             n_w = v.n_weights
@@ -4461,7 +5002,7 @@ class Trainer(RaceParallelMixin):
         st["injected"] = v.master if self.race_parallel else {name: self.race.wrappers[name] for name in v.names}
         st["params"] = list(lora_mod.lora_parameters(st["injected"]))
         st["optimizer"], st["scheduler"] = self._make_optimizer(cfg, st["injected"])
-        st["ema"] = self._make_ema(cfg, st["injected"])
+        st["ema"] = self._make_ema(cfg, st["injected"], allow_cpu=False)
         if hasattr(st["optimizer"], "bind_ema"):
             st["optimizer"].bind_ema(st["ema"])
         st["rng"], st["gen"] = random.Random(cfg.seed), torch.Generator("cpu").manual_seed(cfg.seed)
@@ -4660,10 +5201,12 @@ class Trainer(RaceParallelMixin):
         sched = self.race.schedule
         finished = v.idx in sched.finished
         path = self.job_dir / f"{cfg.job_name}_{v.name}_{'final' if finished else 'dropped'}.safetensors"
-        meta = {"ss_network_dim": str({"lokr": v.factor, "oft": v.block}.get(v.kind, v.rank)),
-                "ss_network_alpha": str({"lokr": 1.0, "oft": v.constraint}.get(v.kind, v.alpha)),
+        meta = {"ss_network_dim": str({"lokr": v.factor, "oft": v.block, "boft": v.block}.get(lora_mod.meta_kind(v.kind),
+                                                                                              v.rank)),
+                "ss_network_alpha": str({"lokr": 1.0, "oft": v.constraint, "boft": v.constraint,
+                                         "hra": float(v.rank)}.get(lora_mod.meta_kind(v.kind), v.alpha)),
                 **arch_metadata(self.arch), "rulztrainer_race": f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}",
-                "ss_steps": str(v.state.get("step", 0))}
+                "ss_steps": str(v.state.get("step", 0)), **self._lora_init_meta(v.cfg), **self._merge_meta()}
         if v is self.race.active and not self.race_parallel:
             with self._averaged():
                 lora_mod.save_lora(v.state["injected"], path, metadata=meta, dtype=cfg.lora_save_dtype,
@@ -4778,8 +5321,17 @@ class Trainer(RaceParallelMixin):
         note = alpha_lr_note(cfg)
         if note is not None:
             log.info("%s", note[0])
+        # The two combined-kind lr ratios, once for every path: a self-tuning optimizer (they adapt each group's own
+        # rate) never applies them, and says so once per ratio that is not 1 on a kind that has that part.
+        oft_ratio, lokr_ratio = float(cfg.oftlora_oft_lr_ratio), float(cfg.combined_lokr_lr_ratio)
+        if name in AUTOMAGIC + ("hull",):
+            if lora_mod.CB.has_part(cfg.network_type, "oft") and oft_ratio != 1.0:
+                log.warning("oftlora_oft_lr_ratio is ignored with %s (it sets its own step sizes)", cfg.optimizer)
+            if lora_mod.CB.has_part(cfg.network_type, "lokr") and lokr_ratio != 1.0:
+                log.warning("combined_lokr_lr_ratio is ignored with %s (it sets its own step sizes)", cfg.optimizer)
+            oft_ratio = lokr_ratio = 1.0
         if getattr(self, "pair", None) is not None:  # Wan 2.2 A14B: each expert's adapter in param groups of its own
-            groups = pair_param_groups(injected, cfg, name, lr, self.arch.param_group_of)
+            groups = pair_param_groups(injected, cfg, name, lr, self.arch.param_group_of, oft_ratio, lokr_ratio)
             log.info("Expert pair: %d param groups (%s)", len(groups), ", ".join(
                 f"{g['name']} {sum(p.numel() for p in g['params']) / 1e6:.1f}M" for g in groups))
         elif name in AUTOMAGIC and cfg.automagic_groups == "by_type":
@@ -4788,17 +5340,34 @@ class Trainer(RaceParallelMixin):
                 f"{g['name']} {sum(p.numel() for p in g['params']) / 1e6:.1f}M" for g in groups))
         else:
             oft_scaled = bool(cfg.oft_scaled_lr) and name not in AUTOMAGIC + ("hull",)
-            if cfg.oft_scaled_lr and not oft_scaled and cfg.network_type == "oft":
+            combined = lora_mod.CB.is_combined(cfg.network_type)
+            has_oft, has_lokr = (lora_mod.CB.has_part(cfg.network_type, p) for p in ("oft", "lokr"))
+            if cfg.oft_scaled_lr and not oft_scaled and (cfg.network_type in lora_mod.ROTATION_KINDS or has_oft):
                 log.warning("oft_scaled_lr is ignored with %s (it sets its own step sizes)", cfg.optimizer)
-            groups = lora_mod.lora_param_groups(injected, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled)
+            groups = lora_mod.lora_param_groups(injected, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled,
+                                                oft_ratio=oft_ratio, lokr_ratio=lokr_ratio)
             named = {g["name"]: g for g in groups}
+            label = lora_mod.CB.display_name(cfg.network_type)
+            if combined and "oft" in named:
+                log.info("%s: the rotation blocks' lr = %.2e (x%g of the LoRA's %.2e)", label, named["oft"]["lr"],
+                         oft_ratio, lr)
+            if combined and "lokr" in named:
+                log.info("%s: the LoKr tensors' lr = %.2e (x%g of the base %.2e)", label, named["lokr"]["lr"],
+                         lokr_ratio, lr)
             if "lora_up" in named:
                 log.info("LoRA+: lora_up lr = %.2e (x%g), lora_down lr = %.2e", named["lora_up"]["lr"],
                          cfg.lora_plus_ratio, named["lora_down"]["lr"])
             oft_groups = [g for g in groups if g["name"].startswith("oft_b")]
             if oft_groups:
-                log.info("Scaled OFT (experimental): %s", ", ".join(
-                    f"block {g['name'][5:]} lr {g['lr']:.2e} ({len(g['params'])} layers)" for g in oft_groups))
+                if cfg.network_type == "boft":  # BOFT's blocks are grouped by their block size too
+                    log.info("Scaled BOFT (experimental): %s", ", ".join(
+                        f"block {g['name'][5:]} lr {g['lr']:.2e} ({len(g['params'])} layers)" for g in oft_groups))
+                elif combined:  # (the lr shown includes oftlora_oft_lr_ratio)
+                    log.info("Scaled %s rotation (experimental): %s", label, ", ".join(
+                        f"block {g['name'][5:]} lr {g['lr']:.2e} ({len(g['params'])} layers)" for g in oft_groups))
+                else:
+                    log.info("Scaled OFT (experimental): %s", ", ".join(
+                        f"block {g['name'][5:]} lr {g['lr']:.2e} ({len(g['params'])} layers)" for g in oft_groups))
         hull = self._hull_inputs(injected) if cfg.optimizer.lower() == "hull" else {}
         optimizer = build_optimizer(cfg, groups, pairs=lora_mod.lora_pairs(injected), **hull)
         return optimizer, build_scheduler(cfg, optimizer)
@@ -4828,11 +5397,20 @@ class Trainer(RaceParallelMixin):
                 elif rcfg.wants_parts():
                     log.warning("%sHull regions were on, but no step was gained: this ran as plain Hull", who)
 
-    def _make_ema(self, cfg, injected):
+    def _make_ema(self, cfg, injected, allow_cpu: bool = True):
+        """The weight average. Its fp32 copy goes to system memory by the ema_on_cpu rule (ema.ema_placement); a race
+        keeps every configuration's on the card (allow_cpu False: it parks them on the CPU between turns itself)."""
         if cfg.lora_ema <= 0:
             return None
         per_step = cfg.batch_size * cfg.gradient_accumulation * (1 if self.race_parallel else len(self.replicas))
-        return LoraEMA(injected, cfg.lora_ema, total_images=cfg.steps * per_step)
+        params = [p for m in injected.values() for p in m.adapter_params().values()]
+        on_cpu, why = ema_placement(cfg.ema_on_cpu, 4 * sum(p.numel() for p in params),
+                                    swaps_blocks=getattr(self, "block_swap", None) is not None,
+                                    cuda=allow_cpu and any(p.is_cuda for p in params))
+        if not allow_cpu and str(cfg.ema_on_cpu).lower() == "on":
+            why = "a race keeps its averages on the card"
+        self.ema_placement_why = why
+        return LoraEMA(injected, cfg.lora_ema, total_images=cfg.steps * per_step, on_cpu=on_cpu)
 
     def _balance(self, step: int) -> None:
         """dp_balance: take a new split of the batches when the measured speeds call for one, and once point out
@@ -4949,6 +5527,7 @@ class Trainer(RaceParallelMixin):
         for label, path, strength in (("Turbo LoRA", cfg.turbo_lora, cfg.turbo_lora_strength),
                                       ("Sampling LoRA", cfg.sample_lora, cfg.sample_lora_strength)):
             if path and path != "auto":  # auto: resolve_downloads picks the file (or none) before the model loads
+                self.arch.check_lora_file(path, model=model)
                 n = lora_mod.attach_extra_lora(model, path, strength,
                                                rename=getattr(self.arch, "lora_module_name", None),
                                                convert=getattr(self.arch, "extra_lora_converter", None))
@@ -4987,13 +5566,18 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         if self.sample_model is None:
             log.info("Loading sampling model %s (quant=%s)", cfg.sample_model_path, cfg.sample_model_quant)
-            m = self.arch.load_any_transformer(cfg.sample_model_path, "cpu", cfg.sample_model_quant, cfg.models_dir)
+            # (merge_loras merged into it too, by the training model's rules: a file that fits none of it raises a
+            # ValueError, which fails the render that asked for this model; one that fits only some of it warns)
+            m = lora_merge.load_sample(self.arch, cfg, cfg.sample_model_path, "cpu", cfg.sample_model_quant,
+                                       cfg.models_dir)
+            lora_merge.require_merged(m, cfg, "the sampling model", self._merged_ident())
             blocks = lora_mod.parse_blocks(cfg.lora_blocks, len(m.layers))
             inj = lora_mod.inject_lora(m, cfg.lora_rank, cfg.lora_alpha, cfg.lora_targets,
                                        include_text_embedder=cfg.train_text_embedder, blocks=blocks,
                                        names=self._lora_names(m, blocks), kind=cfg.network_type,
                                        factor=cfg.lokr_factor, block=cfg.oft_block_size,
-                                       constraint=cfg.oft_constraint, dora=cfg.dora)
+                                       constraint=cfg.oft_constraint, dora=cfg.dora, stages=cfg.boft_stages,
+                                       delora_lambda=cfg.delora_lambda)
             source = self.race.wrappers if self.race is not None else self.injected
             if set(inj) != set(source):
                 raise ValueError("Sampling model has different LoRA targets than the training model")
@@ -5035,9 +5619,9 @@ class Trainer(RaceParallelMixin):
         for m, _ in train_models:
             m.to("cpu")
         free_cuda()
-        base = self._get_sample_model()  # on the CPU, with the current LoRA weights
-        copies = []
-        try:
+        base, copies = None, []
+        try:  # (a sampling model that cannot load still puts the training copies back below)
+            base = self._get_sample_model()  # on the CPU, with the current LoRA weights
             for d in devices[1:]:
                 self.status.update(stage=f"copying sampling model to {d} (step {step})")
                 copies.append(clone_to(base, d))
@@ -5048,7 +5632,8 @@ class Trainer(RaceParallelMixin):
         finally:
             slots = None
             copies.clear()
-            base.to("cpu")
+            if base is not None:
+                base.to("cpu")
             self._park_vae()
             free_cuda()
             for m, d in train_models:
@@ -5089,6 +5674,8 @@ class Trainer(RaceParallelMixin):
                 board.set(_slot.device, f"{_job.label} | step {k}/{total}")
 
             clip = {"frames": job.frames} if job.frames > 1 else {}
+            if job.boost:  # (only H3 Image samples: no other family's sampler is passed the key)
+                edit = {**edit, "boost": True}
             if clip and job.audio:  # (only a family that makes sound gets such a job: LTX-2.3)
                 clip["with_audio"] = True
             lat = self.arch.sample(slot.model, pos_e, pos_m, neg_e, neg_m, width=job.width, height=job.height,
@@ -5645,12 +6232,91 @@ class Trainer(RaceParallelMixin):
             return f"{side_to_mp(side):g} MP (stage {self.res_stage + 1}/{len(self.sides)})"
         return describe_sides(self.cfg)
 
+    def _log_background_kept(self, items, backend: str) -> None:
+        """background_kept's start-of-run line: how many pictures have a person mask to thin around (read from the
+        region maps' metadata alone), and which backend made the masks built this run."""
+        from . import regions as R
+
+        cfg = self.cfg
+        n_all = n_person = 0
+        for it in items:
+            path = getattr(it, "region_path", None)
+            if path is None or getattr(it, "frames", 1) > 1:
+                continue
+            n_all += 1
+            meta = R._map_meta(path) if path.exists() else None
+            n_person += bool(meta and meta.get("has_person") == "1")
+        if n_person == 0:
+            log.warning("background_kept %s has no person masks to thin around (person masks: %s): every step runs "
+                        "every token", cfg.background_kept, backend)
+            return
+        patch = _thin_patch(self)  # (MiniMax-H3-Image / P-H3-Image: the ring is counted in their 2x2-cell tokens)
+        ring = (f"{thinning.RING}-cell ring" if patch == 1 else
+                f"{thinning.RING}-token ring, {thinning.RING * patch} cells wide: a token is {patch} x {patch} cells")
+        log.info("Background kept: %s, re-drawn every step (the person and a %s always run); %d of %d "
+                 "pictures have a person mask (person masks: %s) and are thinned, the others train whole",
+                 thinning.WORDS.get(cfg.background_kept, cfg.background_kept), ring, n_person, n_all, backend)
+
+    def _draw_keep(self, regions, text_len: int, frac: float, step: int, bk: int) -> None:
+        """background_kept: set regions.keep, this batch's kept image tokens (thinning.pick), or None when it trains
+        whole: no person mask in its region map (a face box alone, nothing found, a regularisation picture's uniform
+        map), or nothing would be left out. Drawn on the CPU maps from a generator of its own (thinning.draw_seed), so
+        the run's noise and sigmas are the same as with all, and a resume or a retried step draws the same tokens.
+
+        The picker works on the model's token grid (the family's patch factor, capabilities.BACKGROUND_KEPT):
+        regions.token_keep is the tokens the model runs, regions.keep their cells in the model's output order (the
+        same tensor at one cell per token). A cell grid that does not divide into tokens trains whole."""
+        stats = self.thin_stats
+        regions.keep = regions.token_keep = None
+        patch = _thin_patch(self)
+        whole = len(regions.meta) != 1 or not regions.meta[0].has_person
+        if not whole:  # (the maps are read only for a picture with a person mask, as before the patch factor)
+            cells = ~regions.prior[0, 0]  # the person's cells and the face box (regions.build_weight_map)
+            whole = bool(cells.shape[-2] % patch or cells.shape[-1] % patch)  # (H3 buckets are whole tokens: a guard)
+        if whole:
+            if stats is not None:
+                stats.whole += 1
+            return
+        subject = thinning.token_subject(cells, patch)  # on the token grid
+        gen = torch.Generator().manual_seed(thinning.draw_seed(self.cfg.seed, step, bk))
+        keep = thinning.pick(subject, text_len, frac, gen)
+        regions.token_keep = keep
+        regions.keep = None if keep is None else thinning.token_cells(keep, subject.shape[-1], patch)
+        total = int(subject.numel())  # (tokens: the log line's "image tokens")
+        kept = total if keep is None else int(keep.numel())
+        weight = 1.0 if keep is None else thinning.kept_weight_share(regions.weight, regions.keep)
+        if stats is not None:
+            stats.add(kept, total, float(subject.float().mean()), weight)
+            if stats.due():
+                log.info("%s", stats.line(kept, total, text_len, weight))
+
+    def _slow_check(self, step: int, seconds: float, elements: int, counts: bool) -> None:
+        """Feed a finished step to the slowdown watch; on a new level, log it and tell the status. Off for races (their
+        configurations differ in speed, and parallel lanes share one lockstep time). Never stops a run."""
+        try:
+            watch = getattr(self, "slowwatch", None)
+            if watch is None or not counts or self.race_parallel or self.race is not None:
+                return
+            level = watch.feed(seconds, elements)
+            if level is None:
+                return
+            text = slow_message(watch.seconds_now, watch.ratio)
+            log.warning(text)
+            self.status.update(slowdown={"level": level, "ratio": round(watch.ratio, 2),
+                                         "seconds": round(watch.seconds_now, 2), "step": step, "message": text})
+        except Exception as e:  # noqa: BLE001
+            log.debug("slowdown watch skipped: %s", e)
+
     def _enter_stage(self, stage: int, step: int, initial: bool = False, carry_reg: bool = True) -> None:
         """Build the batcher for a resolution stage (all resolutions at once unless resolution_step_up). carry_reg:
         the regularisation pictures go on with the pass the queue before this one was in (a rebuild of the same
         run's queue); off for a race configuration's first queue, which the queue before it is not its own."""
         cfg = self.cfg
         self.res_stage = max(0, min(stage, len(self.sides) - 1))
+        if not initial and getattr(self, "slowwatch", None) is not None:
+            self.slowwatch.reset()  # a new resolution is a new baseline: the last stage's warning goes too
+            with contextlib.suppress(Exception):
+                self.status.update(slowdown=None)
         if cfg.resolution_step_up:
             items = items_for_side(self.all_items, self.sides[self.res_stage])
             if not items:
@@ -5754,7 +6420,7 @@ class Trainer(RaceParallelMixin):
                                     getattr(self, "face_analysis", None))
             reps = next((it.repeats // max(1, it.repeat_mult) for it in items if it.dataset == d), spec.repeats)
             tag = get_arch(cfg).latent_tag
-            for png, caption in pairs:
+            for png, caption, loss_mask in pairs:
                 caption = iso.fuse(caption, rules)
                 for side in cfg.dataset_sides(spec):
                     bw, bh = bucket_size(2 * iso.PANEL, iso.PANEL, cfg, side)
@@ -5764,7 +6430,7 @@ class Trainer(RaceParallelMixin):
                                       text_path=text_cache_path(cfg, caption), category="pair", side=side,
                                       repeats=reps, dataset=d,
                                       loss_scale=cfg.isolation_pair_weight * float(spec.weight),  # x its dataset's
-                                      pair_side=iso.pair_side(caption, s.fused)))
+                                      pair_side=iso.pair_side(caption, s.fused), loss_mask=loss_mask))
                     n_pairs += 1
         n_dop = 0
         for it in items:
@@ -5772,7 +6438,7 @@ class Trainer(RaceParallelMixin):
             it.dop_caption = dc
             it.dop_text_path = text_cache_path(cfg, dc) if dc is not None else None
             n_dop += dc is not None
-        cfg.sample_prompts = [iso.fuse(p, rules) for p in cfg.sample_prompts]
+        cfg.sample_prompts = [SP.map_text(p, lambda t: iso.fuse(t, rules)) for p in cfg.sample_prompts]  # (not the flags)
         cfg.probe_face_prompt = iso.fuse(cfg.probe_face_prompt, rules)
         cfg.probe_body_prompt = iso.fuse(cfg.probe_body_prompt, rules)
         if cfg.probe_checks:  # the extra prompts of the prompt check, written out so the fused words stay in them
@@ -5875,13 +6541,15 @@ class Trainer(RaceParallelMixin):
         noisy = ((1 - s) * lat + s * noise.to(rdev, torch.float32)).to(torch.bfloat16)
         t = sigma.to(rdev) * 1000.0
         emb, mask = emb.to(rdev), mask.to(rdev)
+        audio_seed = placeholder_seed(rmodel)  # MiniMax H3: the target's silent audio rows, the prediction's too
         lora_mod.set_multiplier(rinj, 0.0)
         try:
             with torch.no_grad():
                 target = rmodel(noisy, t, emb, mask).float()
         finally:
             lora_mod.set_multiplier(rinj, 1.0)
-        pred = rmodel(noisy, t, emb, mask).float()
+        with same_placeholder_noise(rmodel, audio_seed):
+            pred = rmodel(noisy, t, emb, mask).float()
         arch = getattr(self, "arch", None)
         if arch is not None and arch.weighted_dop:  # SDXL: the facade's velocity error is not the model's own loss
             per = (pred - target).pow(2).mean(dim=tuple(range(1, pred.ndim)))  # without its weight
@@ -6468,7 +7136,7 @@ class Trainer(RaceParallelMixin):
         steps_t = cfg.reward_sample_steps or cfg.probe_steps
         dev = norm_device(self.device)
         skip = [cfg.sample_skip_layer] if self.arch.name == "moss_image" and cfg.sample_skip_layer >= 0 else None
-        neg_row = load_text_embeds(cfg, self.negative_prompt())
+        neg_row = load_text_embeds(policy_text_cfg(cfg), self.negative_prompt())  # (the policy is the model that trains)
         out_dir = self.job_dir / "reward"
         out_dir.mkdir(exist_ok=True)
         rng = random.Random(cfg.seed + 7)
@@ -6506,7 +7174,7 @@ class Trainer(RaceParallelMixin):
                 prompt = cfg.reward_prompts[(s - 1) % len(cfg.reward_prompts)]
                 size = cfg.reward_size or cfg.probe_size
                 w, h = probe_body_size(size) if RW.is_full_body(prompt) else (size, size)
-                pos_e, pos_m = self.arch.pad_embeds([load_text_embeds(cfg, prompt)] * group)
+                pos_e, pos_m = self.arch.pad_embeds([load_text_embeds(policy_text_cfg(cfg), prompt)] * group)
                 pos_e, pos_m = pos_e.to(dev), pos_m.to(dev)
                 neg_e = neg_m = None
                 if cfg.probe_cfg != 1.0:
@@ -7057,6 +7725,7 @@ class Trainer(RaceParallelMixin):
         from .lora import LoRALinear
 
         models = [m for m, _, _ in self.replicas] or [model]
+        self.arch.check_lora_file(path, model=model)
         sizes = {id(mod): (len(mod.extras), len(mod.extra_biases)) for m in models for mod in m.modules()
                  if isinstance(mod, LoRALinear)}
         diffs = {id(m): len(m.__dict__.get("_rz_param_diffs", [])) for m in models}  # the file's norm offsets too
@@ -8150,6 +8819,7 @@ class Trainer(RaceParallelMixin):
             log.info("Remote render: per-person likeness probes render here, never on a helper (v1)%s",
                      "; samples may still go to one" if samples else "")
         why = ("a race switches configurations at each probe" if self.race_rows is not None else
+               "merge_loras: a helper has no copy of the LoRAs merged into this model" if lora_merge.rows(cfg) else
                "a fine-tune has no LoRA to copy" if self.ft is not None else
                f"multi_gpu {cfg.multi_gpu} uses both GPUs already" if cfg.multi_gpu != "off" else
                "no samples or probes are due while training" if not (samples or probes) else "")
@@ -8160,15 +8830,16 @@ class Trainer(RaceParallelMixin):
         try:
             texts, negatives = [], {}
             if samples:
-                texts += [render_prompt(self, p, "sample") for p in cfg.sample_prompts]
+                texts += [render_prompt(self, p, "sample") for p in SP.texts(cfg.sample_prompts)]
                 negatives["sample"] = render_negative(self, "sample")
             if probes:
                 texts += [render_prompt(self, p, "probe") for p in (cfg.probe_face_prompt, cfg.probe_body_prompt) if p]
                 texts += [render_prompt(self, c.prompt, "probe") for c in promptcheck.extra_checks(cfg)]
                 negatives["probe"] = render_negative(self, "probe")
             embeds = {}
+            render_cfg = get_arch(cfg).sampling_text_cfg(cfg)  # (the cache of the model that renders: Anima Turbo's own)
             for t in dict.fromkeys(texts + list(negatives.values())):
-                path = text_cache_path(cfg, t)
+                path = text_cache_path(render_cfg, t)
                 if not path.is_file():
                     raise FileNotFoundError(f"no cached text embeds for {t[:40]!r}")
                 embeds[t] = path
@@ -8668,6 +9339,13 @@ class Trainer(RaceParallelMixin):
                  ", ".join(sorted({sl.device for sl in slots})))
         self._sample_finish(paths, step)
 
+    def _sample_prompts_seeds(self) -> list[tuple[str, int]]:
+        """Each sample prompt's text (without its --seed flags) and the seed it renders on: its own, else the run's
+        sample seed (+ its number with Walk seed on), as before."""
+        cfg = self.cfg
+        return [(text, SP.seed_for(i, own, cfg.sample_seed, cfg.sample_walk_seed))
+                for i, (text, own) in enumerate(SP.split_line(x) for x in cfg.sample_prompts)]
+
     def _sample_jobs(self, step: int, n_slots: int = 1) -> list:
         """The sample round's RenderJobs, one per sample prompt."""
         cfg = self.cfg
@@ -8675,28 +9353,43 @@ class Trainer(RaceParallelMixin):
         out_dir = self.job_dir / "samples"
         out_dir.mkdir(exist_ok=True)
         frames = render_frames(self, "sample")
+        boost = self._speed_boost_samples()
         starts = list(getattr(self, "start_images", None) or [])  # an I2V family: each prompt's start picture
         ends = []
         if frames > 1 and getattr(self, "keyframe_starts", None):  # MiniMax H3: each clip's first / last frame
             starts, ends = list(self.keyframe_starts), list(self.keyframe_ends)
         jobs = [RenderJob(render_prompt(self, prompt, "sample"), cfg.sample_width, cfg.sample_height,
-                          cfg.sample_steps, cfg.sample_cfg, cfg.sample_seed + (i if cfg.sample_walk_seed else 0),
+                          cfg.sample_steps, cfg.sample_cfg, seed,
                           out_dir / f"{self._image_prefix()}step{step:06d}_{i}.png",
                           f"sampling {i + 1}/{n_prompts} at step {step}" if n_slots == 1
                           else f"sample {i + 1}/{n_prompts}", frames=frames, shown=prompt,
                           audio=frames > 1 and getattr(self.arch, "trains_audio", False),
                           start_image=starts[i % len(starts)] if starts else "",
-                          end_image=ends[i % len(ends)] if ends else "",
+                          end_image=ends[i % len(ends)] if ends else "", boost=boost,
                           **self._reference_job_fields(cfg, i, prompt, frames))
-                for i, prompt in enumerate(cfg.sample_prompts)]
+                for i, (prompt, seed) in enumerate(self._sample_prompts_seeds())]
         pairs = getattr(self, "edit_pairs", None) or []
         for k, it in enumerate(pairs):  # an edit run: its first pairs, each edited from its own control picture
             i = n_prompts + k  # (numbered after the prompts: the Monitor reads step<NNNNNN>_<i>.png)
             jobs.append(RenderJob(it.caption, it.width, it.height, cfg.sample_steps, cfg.sample_cfg, cfg.sample_seed,
                                   out_dir / edit_sample_name(self._image_prefix(), step, i, it.image),
                                   f"edit sample {k + 1}/{len(pairs)} at step {step}", shown=f"edit: {it.caption}",
-                                  text_path=it.text_path, context_path=it.ref_latent_path))
+                                  text_path=it.text_path, context_path=it.ref_latent_path, boost=boost))
         return jobs
+
+    def _speed_boost_samples(self) -> bool:
+        """sample_speed_boost for this run's training samples: on only for MiniMax-H3-Image (any other family logs once
+        that it does not apply and renders as always). Probes, self-training pictures and LoRA tests never ask."""
+        cfg = self.cfg
+        if not getattr(cfg, "sample_speed_boost", False):
+            return False
+        if cfg.arch_name() != "minimax_h3_image":
+            if not getattr(self, "_speed_boost_noted", False):
+                self._speed_boost_noted = True
+                log.info("sample_speed_boost applies to MiniMax-H3-Image only (this run is %s); samples render at full size",
+                         cfg.arch_name())
+            return False
+        return True
 
     def _sample_finish(self, paths: list, step: int) -> None:
         """What follows a sample round's pictures, wherever they were rendered (on the trainer thread: the scorers are
@@ -8730,7 +9423,7 @@ class Trainer(RaceParallelMixin):
         from . import personlikeness as PL
 
         pl, cfg = self.person_likeness, self.cfg
-        return PL.score_samples(paths, step, cfg.sample_prompts, list(pl.people.values()), self.person_scorers,
+        return PL.score_samples(paths, step, SP.texts(cfg.sample_prompts), list(pl.people.values()), self.person_scorers,
                                 pl.controllers, cfg.face_weight, cfg.body_weight, self.job_dir)
 
     def _make_face_scorer(self):

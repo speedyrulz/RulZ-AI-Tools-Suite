@@ -18,7 +18,23 @@ from dataclasses import dataclass
 VIDEO_FAMILIES = ("pan2", "minimax_h3", "wan22_5b", "ltx2", "ltx25", "wan22_14b", "wan22_14b_i2v")
 # families that train edit LoRAs from control + target picture pairs (DatasetSpec.control_dir)
 EDIT_FAMILIES = ("fibo2",)
+# families whose model forward takes `token_keep` (thinning.py: background_kept half / quarter), mapped to the patch
+# factor (how many 16 px latent cells one image token of the model covers per side). A family is added only when its
+# forward honours `token_keep` (tests/test_background_kept.py guards it, tests/test_background_kept_<family>.py prove
+# it). Factor 2 (MiniMax-H3-Image, P-H3-Image: the model patchifies 2x2 cells): the trainer picks tokens and the loss
+# reads their cells (Trainer._draw_keep, thinning.token_subject / token_cells). The key is the family's arch name.
+# Only Krea 2 is measured on a GPU (README).
+BACKGROUND_KEPT = {"krea2": 1, "moss_image": 1, "fibo2": 1, "qwen_image21": 1, "flux3_klein": 1, "flux2_klein": 1,
+                   "flux2_klein4b": 1, "ideogram4": 1, "zimage": 1, "anima": 1, "minimax_h3_image": 2, "p_h3_image": 2}
 FRAME_KEYS = ("sample_frames", "probe_frames", "train_frames")
+
+
+def background_kept_names() -> str:
+    """The background_kept families as a readable list: "Krea 2", "A and B", "A, B and C"."""
+    names = [display_name(f) for f in BACKGROUND_KEPT]
+    if len(names) <= 1:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def edit_training(family: str) -> bool:
@@ -126,7 +142,8 @@ _SDXL = [
     _forbid("loss_weighting", "sigma_sqrt is a flow-matching weight with no meaning for SDXL's epsilon / "
                               "v-prediction loss; use none or min_snr", "sigma_sqrt", default="none"),
     _only("finetune", "SDXL trains a LoRA only here", False),
-    _only("network_type", "SDXL's LoRA file is kohya's plain lora_down / lora_up layout; use lora", "lora"),
+    _only("network_type", "SDXL's LoRA file is kohya's plain lora_down / lora_up layout; use lora, psoft or hra (which "
+                          "save as one)", "lora", "psoft", "hra"),
     _only("dora", "SDXL's LoRA file is kohya's plain lora_down / lora_up layout; keep DoRA off", False),
     _only("train_text_embedder", "SDXL has no text projection inside its UNet, and its text encoders are not "
                                  "trained", False),
@@ -156,7 +173,7 @@ _SDXL.append(_only("resolution_shift", "SDXL trains on the model's own timesteps
 
 # Wan 2.2 TI2V-5B (rulztrainer.wan22): everything PAN 2 trains with, checked on the port without weights (block swap
 # and the model split through model.layers / split_tail_modules, compile_blocks, int8 / nvfp4 on the blocks' linears,
-# LoRA / LoKr / OFT / DoRA and fine-tune on the block linears, the text projection with train_text_embedder, gradient
+# LoRA / LoKr / LoHa / GLoRA / OFT / BOFT / DoRA and fine-tune on the block linears, the text projection with train_text_embedder, gradient
 # checkpointing, the alignment taps on stills). Only the text length is its own: UMT5 always encodes 512 tokens, the
 # length Wan was trained with (WanPipeline's max_sequence_length), so max_token_length is not read.
 _WAN22 = [_only("max_token_length", "Wan 2.2 always encodes 512 UMT5 tokens, the length it was trained with", 1024,
@@ -263,7 +280,24 @@ _WAN22_14B = [
           ignored=True),
 ]
 
+# Anima (rulztrainer.anima): a LoRA on the blocks. Not in this release: a full fine-tune (the generic path is untested on
+# the model, and the extracted LoRA's kohya export has not been run on it), the text projection (its LLM adapter is the
+# text side, and it is never trained: its output is cached with every caption), and a quantized text encoder (the 0.6B
+# Qwen3 stays fp32, as ComfyUI runs it).
+_ANIMA = [
+    _only("finetune", "a full fine-tune is not yet supported for Anima: train a LoRA", False),
+    _only("train_text_embedder", "Anima has no text projection inside the DiT: its text side is the LLM adapter, which is "
+                                 "never trained (its output is cached with every caption)", False),
+    _only("text_encoder_quant", "Anima's 0.6B Qwen3 text encoder stays fp32 (the cached features depend on it); use auto "
+                                "or none", "auto", "none"),
+    # the file is kohya's plain lora_down / lora_up layout (lora.export_state_dict refuses the rest when it saves)
+    _only("network_type", "Anima's LoRA file is kohya's plain lora_down / lora_up layout, as sd-scripts writes it; use "
+                          "lora, psoft or hra (which save as one)", "lora", "psoft", "hra"),
+    _only("dora", "Anima's LoRA file is kohya's plain lora_down / lora_up layout; keep DoRA off", False),
+]
+
 _TABLES: dict[str, list[Rule]] = {
+    "anima": _ANIMA,
     "sdxl": _SDXL,
     "minimax_h3_image": [_only("resolution_shift", "MiniMax-H3-Image trains on its 6 sampling noise levels as drawn, "
                                                    "which no shift moves", False, ignored=True)],
@@ -308,6 +342,10 @@ _ONLY_READ_BY: list[tuple[list[Rule], tuple]] = [
             [], ignored=True),
       _only("still_lora_blocks", "only video models mix clips and stills (it picks what a batch of stills trains)",
             "", ignored=True)], VIDEO_FAMILIES),
+    # refused, not ignored: a thinned run on another family would silently train every token
+    # ({background_kept} is filled in by rules_for: the names come from archs.py, which imports this module)
+    ([_only("background_kept", "reducing the background sent through the model is built for {background_kept} so far: "
+                               "set background_kept: all", "all")], tuple(BACKGROUND_KEPT)),
 ]
 
 
@@ -321,6 +359,10 @@ def rules_for(family: str) -> dict[str, Rule]:
     if family not in VIDEO_FAMILIES:
         for key in FRAME_KEYS:
             rules[key] = _only(key, _FRAME_REASONS[key].format(video=", ".join(VIDEO_FAMILIES)), 1)
+    thin = rules.get("background_kept")
+    if thin is not None:  # the families it is built for, by name
+        rules["background_kept"] = dataclasses.replace(
+            thin, reason=thin.reason.replace("{background_kept}", background_kept_names()))
     return rules
 
 

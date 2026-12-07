@@ -1,7 +1,10 @@
 import { Loader2 } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { Toaster } from 'sonner'
-import { homeOrder, neighbors } from '@shared/arrange'
+import { arrangeHome, cleanSort, homeOrder, neighbors, type HomeSort } from '@shared/arrange'
+import { enterAction } from '@shared/search'
+import { holdRecent } from '@shared/usage'
+import { invoke } from './lib/api'
 import { InstallDialog } from './components/InstallDialog'
 import { RequirementGuide } from './components/RequirementGuide'
 import { SelfUpdateDialog } from './components/SelfUpdateDialog'
@@ -10,7 +13,7 @@ import { SettingsDialog } from './components/SettingsDialog'
 import { TopBar } from './components/TopBar'
 import { AppPage } from './pages/AppPage'
 import { HomePage } from './pages/HomePage'
-import { useApps } from './stores/apps'
+import { act, useApps } from './stores/apps'
 
 /** True while a dialog or menu is open: its own keys (Esc closes it) come first. */
 function overlayOpen(): boolean {
@@ -34,6 +37,11 @@ export function App() {
   const [query, setQuery] = useState('')
   const [installId, setInstallId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  /** Whether the search box has the keyboard focus, and which result Up / Down last moved to (by app id). */
+  const [searchFocused, setSearchFocused] = useState(false)
+  const [picked, setPicked] = useState<{ id: string; query: string } | null>(null)
+  /** Set while a launch started by Enter has not returned yet, so a second Enter does nothing. */
+  const launching = useRef(false)
   const scroller = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
   /** Where the home page was scrolled to when an app's page was opened, to come back to the same place. */
@@ -65,6 +73,8 @@ export function App() {
     (q: string): void => {
       const starting = !queryNow.current.trim() && !!q.trim()
       setQuery(q)
+      // Any change of the text forgets the result Up / Down moved to, also when the same text is typed again later.
+      setPicked(null)
       if (!q.trim()) return
       // A new search looks through every app; a filter picked after that narrows its results and stays.
       if (starting) setHomeFilter('all')
@@ -90,9 +100,88 @@ export function App() {
     opened.current = null
   }, [showing])
 
+  // The recent order is held still: a launch sends the app list again with a new time, and if the tiles followed it at
+  // once, the app just started would jump to first place between the two clicks of a double-click and the second click
+  // would start another app. It is refreshed only when the list is redrawn anyway, or when nobody is about to click in
+  // it (see the effects below).
+  const appsNow = useRef(apps)
+  appsNow.current = apps
+  const [recentHeld, setRecentHeld] = useState<string[]>([])
+  const refreshRecent = useCallback((): void => setRecentHeld((held) => holdRecent(held, appsNow.current)), [])
+
   // Previous / Next on an app's page follow the order of the home page.
   const installedOrder = useApps((s) => s.settings?.installedOrder)
-  const order = useMemo(() => homeOrder(apps, installedOrder), [apps, installedOrder])
+  const installedSort = useApps((s) => cleanSort(s.settings?.installedSort))
+  const sort = useMemo<HomeSort>(() => ({ by: installedSort, recent: recentHeld }), [installedSort, recentHeld])
+  const order = useMemo(() => homeOrder(apps, installedOrder, sort), [apps, installedOrder, sort])
+
+  // The home page's sections, worked out once here: the page draws them and the search box's keys walk through them.
+  const homeFilter = useApps((s) => s.homeFilter)
+  const sections = useMemo(() => arrangeHome(apps, homeFilter, query, installedOrder, sort), [apps, homeFilter, query, installedOrder, sort])
+  const searching = !!query.trim()
+
+  // The moments the held order catches up: the list loads, the home page comes back after an app's page, the sort is
+  // picked, the filter chip changes, a search starts or is cleared (the list is redrawn then anyway) and the Settings
+  // dialog closes (the launch history may have been cleared).
+  // Before paint, so the page that comes back is not drawn in the old order first.
+  useLayoutEffect(() => {
+    if (loaded && !showing && !settingsOpen) refreshRecent()
+  }, [loaded, showing, settingsOpen, installedSort, homeFilter, searching, refreshRecent])
+  // Or the window has been away for a second and still is: a launched app that grabs the focus between two clicks
+  // must not re-sort the list before the second click.
+  useEffect(() => {
+    let timer: number | undefined
+    const onBlur = (): void => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        if (!document.hasFocus()) refreshRecent()
+      }, 1000)
+    }
+    const onFocus = (): void => window.clearTimeout(timer)
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('focus', onFocus)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [refreshRecent])
+  const results = useMemo(() => (searching ? sections.flatMap((s) => s.views) : []), [sections, searching])
+  const resultsNow = useRef(results)
+  resultsNow.current = results
+  // The highlight: only while the search box has the focus, there is text, the home page shows and something matched.
+  // A pick only counts for the search text it was made for: new text starts at the top result again.
+  const pickedId = picked && picked.query === query ? picked.id : null
+  const highlighted =
+    searchFocused && searching && !selected && results.length ? (results.find((v) => v.app.id === pickedId) ?? results[0]) : null
+  const highlightedId = highlighted?.app.id ?? null
+  const highlightedJob = useApps((s) => (highlightedId ? s.jobs[highlightedId] : undefined))
+  const enterHint = highlighted ? enterAction(highlighted, highlightedJob) : null
+
+  const onSearchKey = (e: ReactKeyboardEvent<HTMLInputElement>): void => {
+    if (!queryNow.current.trim() || useApps.getState().selectedId) return
+    if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.nativeEvent.isComposing) return
+    const list = resultsNow.current
+    if (!list.length) return
+    const at = Math.max(0, list.findIndex((v) => v.app.id === (pickedId ?? list[0].app.id)))
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      const next = list[Math.max(0, Math.min(list.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))]
+      setPicked({ id: next.app.id, query: queryNow.current })
+      scroller.current?.querySelector(`[data-app-id="${CSS.escape(next.app.id)}"]`)?.scrollIntoView({ block: 'nearest' })
+    } else if (e.key === 'Enter' && !e.repeat) {
+      e.preventDefault()
+      // While a launch started by Enter has not returned, Enter does nothing at all.
+      if (launching.current) return
+      const view = list[at]
+      const id = view.app.id
+      if (enterAction(view, useApps.getState().jobs[id]) === 'open') return open(id)
+      launching.current = true
+      void act(() => invoke('apps:launch', id)).finally(() => {
+        launching.current = false
+      })
+    }
+  }
   const near = showing ? neighbors(order, showing) : null
   const neighbor = (which: 'previous' | 'next'): { name: string; go: () => void } | null => {
     const view = near && apps.find((a) => a.app.id === near[which])
@@ -119,6 +208,23 @@ export function App() {
       }
       if ((e.ctrlKey && !e.altKey && (key === 'k' || key === 'f')) || (key === '/' && !e.ctrlKey && !e.altKey && !typingIn(e.target))) {
         focusSearch()
+      } else if (
+        !useApps.getState().selectedId &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        !e.isComposing &&
+        e.key.length === 1 &&
+        /[\p{L}\p{N}]/u.test(e.key) &&
+        !typingIn(e.target)
+      ) {
+        // Type anywhere on the home page: the cursor goes to the search box and the browser puts this character
+        // into it (no preventDefault).
+        const input = search.current
+        if (input) {
+          input.focus()
+          input.setSelectionRange(input.value.length, input.value.length)
+        }
       } else if (e.key === 'Escape') {
         // On an app's page: back to the list, search results included. On the list: clear the search, wherever
         // the cursor is; with nothing to clear, leave the search box.
@@ -127,6 +233,7 @@ export function App() {
           back()
         } else if (queryNow.current) {
           setQuery('')
+          setPicked(null)
         } else if (e.target === search.current) {
           search.current?.blur()
         }
@@ -151,7 +258,19 @@ export function App() {
 
   return (
     <div className="flex h-full flex-col">
-      <TopBar query={query} onQuery={onQuery} onHome={back} onSettings={() => setSettingsOpen(true)} searchRef={search} />
+      <TopBar
+        query={query}
+        onQuery={onQuery}
+        onHome={back}
+        onSettings={() => setSettingsOpen(true)}
+        searchRef={search}
+        onSearchKeyDown={onSearchKey}
+        onSearchFocus={() => setSearchFocused(true)}
+        onSearchBlur={() => setSearchFocused(false)}
+      />
+      <div className="sr-only" aria-live="polite">
+        {highlighted && enterHint ? (enterHint === 'launch' ? `Enter launches ${highlighted.app.name}` : `Enter opens the page of ${highlighted.app.name}`) : ''}
+      </div>
       <div ref={scroller} data-scroller className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
         {!loaded ? (
           <div className="flex h-full items-center justify-center text-faint">
@@ -169,7 +288,16 @@ export function App() {
             focusArrow={arrow.current}
           />
         ) : (
-          <HomePage apps={apps} query={query} onQuery={onQuery} onOpen={open} onInstall={setInstallId} />
+          <HomePage
+            apps={apps}
+            sections={sections}
+            query={query}
+            onQuery={onQuery}
+            onOpen={open}
+            onInstall={setInstallId}
+            highlightId={highlightedId}
+            enterHint={enterHint}
+          />
         )}
       </div>
 

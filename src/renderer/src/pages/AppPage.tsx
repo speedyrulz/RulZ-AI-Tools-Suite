@@ -28,7 +28,8 @@ import { LogDialog } from '../components/LogDialog'
 import { PhoneAppQr } from '../components/PhoneAppQr'
 import { Readme, type ReadmeHeading } from '../components/Readme'
 import { RequirementList } from '../components/Requirements'
-import { Badge, Button, Dialog, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Switch } from '../components/ui'
+import { RemoveDialog } from '../components/RemoveDialog'
+import { Badge, Button, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Switch } from '../components/ui'
 import { invoke } from '../lib/api'
 import { cn, formatBytes, formatDate, formatVersion } from '../lib/format'
 import { act, isActive, useApps } from '../stores/apps'
@@ -209,7 +210,7 @@ export function AppPage({
             >
               <img src={view.icon} alt="" draggable={false} className="size-7 shrink-0 rounded-md border border-border bg-panel-2" />
               <span className="truncate font-[family-name:var(--font-display)] text-[14px] font-semibold">{app.name}</span>
-              <StatusBadge view={view} />
+              <StatusBadge view={view} showNew={false} />
             </button>
           )}
           <div className="flex-1" />
@@ -246,7 +247,7 @@ export function AppPage({
           <div className="min-w-[260px] flex-1">
             <div className="mb-1.5 flex flex-wrap items-center gap-2">
               <Badge>{app.category}</Badge>
-              <StatusBadge view={view} />
+              <StatusBadge view={view} showNew={false} />
             </div>
             <h1 className="font-[family-name:var(--font-display)] text-[28px] leading-tight font-bold tracking-tight">{app.name}</h1>
             <p className="mt-1 text-[15px] text-muted">{app.tagline}</p>
@@ -471,47 +472,7 @@ export function AppPage({
       </div>
 
       {logOpen && <LogDialog appId={app.id} title={`${app.name}: install log`} onClose={() => setLogOpen(false)} />}
-      {confirmRemove && installed && (
-        <Dialog
-          open
-          onOpenChange={(o) => !o && setConfirmRemove(false)}
-          title={installed.managed ? `Uninstall ${app.name}?` : `Remove ${app.name} from the launcher?`}
-          footer={
-            <>
-              <Button variant="ghost" onClick={() => setConfirmRemove(false)}>
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  setConfirmRemove(false)
-                  void act(() => invoke('apps:uninstall', app.id))
-                }}
-              >
-                {installed.managed ? 'Uninstall' : 'Remove'}
-              </Button>
-            </>
-          }
-        >
-          {installed.managed ? (
-            <div className="space-y-3 text-[13px] text-muted">
-              <p>
-                {app.install.kind === 'installer' ? 'Its uninstaller runs, then the folder ' : 'The folder '}
-                <span className="font-mono text-text">{installed.dir}</span> and everything in it moves to the Recycle Bin.
-              </p>
-              {app.install.kind === 'source' && (
-                <p className="text-warn-text">That includes anything you saved inside it, such as downloaded models or outputs.</p>
-              )}
-              <p>Its shortcuts are removed. Settings the app keeps elsewhere stay.</p>
-            </div>
-          ) : (
-            <p className="text-[13px] text-muted">
-              The launcher forgets this install. Its files in <span className="font-mono text-text">{installed.dir}</span> stay
-              where they are.
-            </p>
-          )}
-        </Dialog>
-      )}
+      {confirmRemove && <RemoveDialog view={view} onClose={() => setConfirmRemove(false)} />}
       </div>
     </>
   )

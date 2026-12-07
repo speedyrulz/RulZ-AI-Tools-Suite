@@ -12,7 +12,7 @@ describe('RulZ Music Trainer', () => {
     expect(app.branch).toBe('app/music-trainer')
     expect(app.tagPrefix).toBe('music-trainer-v')
     expect(app.folderName).toBe('RulzMusicTrainer')
-    expect(app.category).toBe('AI Training')
+    expect(app.category).toBe('Training')
     expect(app.install.kind).toBe('source')
     if (app.install.kind !== 'source') throw new Error('not a source app')
     expect(app.install.setup[0].run).toEqual(['install.bat'])

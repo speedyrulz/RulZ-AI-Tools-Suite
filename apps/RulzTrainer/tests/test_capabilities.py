@@ -53,6 +53,7 @@ SDXL_BAD = [
     ("sample_lora", "x.safetensors", {}),
     ("training_adapter", "x.safetensors", {}), ("checkpoint_keep_blocks", 3, {}),
     ("sample_frames", 4, {}), ("probe_frames", 4, {}), ("train_frames", 4, {}),
+    ("background_kept", "half", {}),
 ]
 
 

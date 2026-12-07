@@ -1,39 +1,53 @@
-import { GripVertical, LayoutGrid, List, SearchX, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { arrangeHome, homeCounts, moveInOrder, type HomeFilter } from '@shared/arrange'
-import type { AppView } from '@shared/types'
+import { ArrowUpDown, ChevronDown, GripVertical, Grid3x3, LayoutGrid, List, SearchX, X } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
+import { cleanSort, homeCounts, moveInOrder, type HomeCounts, type HomeFilter, type HomeSection } from '@shared/arrange'
+import { layoutChipRow } from '@shared/chipRow'
+import type { AppView, InstalledSort } from '@shared/types'
 import { AppCard, AppRow } from '../components/AppCard'
+import { AppTile } from '../components/AppTile'
 import { PhoneAppButton } from '../components/PhoneAppQr'
+import { Button, Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '../components/ui'
 import { cn } from '../lib/format'
 import { LOGOS } from '../lib/theme'
 import { act, useApps } from '../stores/apps'
 
 export function HomePage({
   apps,
+  sections,
   query,
   onQuery,
   onOpen,
-  onInstall
+  onInstall,
+  highlightId,
+  enterHint
 }: {
   apps: AppView[]
+  /** What to show, arranged once by the app (the search box's keys walk through the same list). */
+  sections: HomeSection[]
   query: string
   onQuery: (q: string) => void
   onOpen: (id: string) => void
   onInstall: (id: string) => void
+  /** The search result Enter would act on, and what it would do. */
+  highlightId: string | null
+  enterHint: 'launch' | 'open' | null
 }) {
   const theme = useApps((s) => s.theme)
   const filter = useApps((s) => s.homeFilter)
   const setFilter = useApps((s) => s.setHomeFilter)
-  // settings.json can be edited by hand: anything but 'list' is the cards.
-  const view = useApps((s) => (s.settings?.homeView === 'list' ? 'list' : 'grid'))
+  // settings.json can be edited by hand: anything but 'list' and 'tiles' is the cards.
+  const view = useApps((s) => (s.settings?.homeView === 'list' ? 'list' : s.settings?.homeView === 'tiles' ? 'tiles' : 'grid'))
   const updateSettings = useApps((s) => s.updateSettings)
+  const sort = useApps((s) => cleanSort(s.settings?.installedSort))
 
   const counts = useMemo(() => homeCounts(apps), [apps])
   const installedOrder = useApps((s) => s.settings?.installedOrder)
-  const sections = useMemo(() => arrangeHome(apps, filter, query, installedOrder), [apps, filter, query, installedOrder])
   const shown = sections.reduce((n, s) => n + s.views.length, 0)
   const searching = !!query.trim()
-  const Item = view === 'list' ? AppRow : AppCard
+  const Item = view === 'list' ? AppRow : view === 'tiles' ? AppTile : AppCard
+  // Dragging, and so "Reset order", belong to the saved order only.
+  const canMove = sort === 'order'
 
   // Re-arranging the installed tiles: the one being dragged and the gap (0..n) it would drop into.
   const [dragId, setDragId] = useState<string | null>(null)
@@ -46,6 +60,7 @@ export function HomePage({
   }
   // An empty list clears it (the main process drops an empty installedOrder; undefined would not survive IPC).
   const resetOrder = (): void => void act(() => updateSettings({ installedOrder: [] }))
+  const pickSort = (installedSort: InstalledSort): void => void act(() => updateSettings({ installedSort }))
   // Moving a tile re-inserts its element, which drops the focus: put it back once the new order is drawn.
   useEffect(() => {
     const id = refocus.current
@@ -78,37 +93,17 @@ export function HomePage({
         </div>
       </section>
 
-      <div className="mb-6 flex flex-wrap items-center gap-2">
-        <Chip active={filter === 'all'} count={counts.all} onClick={() => setFilter('all')}>
-          All
-        </Chip>
-        {counts.categories.map((c) => (
-          <Chip key={c.name} active={filter === `cat:${c.name}`} count={c.count} onClick={() => setFilter(`cat:${c.name}`)}>
-            {c.name}
-          </Chip>
-        ))}
-        <span className="mx-1.5 h-5 w-px bg-border-strong" aria-hidden />
-        <Chip active={filter === 'installed'} count={counts.installed} onClick={() => setFilter('installed')}>
-          Installed
-        </Chip>
-        {/* Stays while it is the picked filter, so the last update finishing doesn't leave no chip selected. */}
-        {(counts.updates > 0 || filter === 'updates') && (
-          <Chip active={filter === 'updates'} count={counts.updates} highlight onClick={() => setFilter('updates')}>
-            Updates
-          </Chip>
-        )}
-
-        <div className="flex-1" />
-
-        <div className="flex rounded-lg border border-border bg-panel p-0.5" role="group" aria-label="How the apps are listed">
-          <ViewButton label="Cards" active={view === 'grid'} onClick={() => void act(() => updateSettings({ homeView: 'grid' }))}>
-            <LayoutGrid className="size-4" />
-          </ViewButton>
-          <ViewButton label="List" active={view === 'list'} onClick={() => void act(() => updateSettings({ homeView: 'list' }))}>
-            <List className="size-4" />
-          </ViewButton>
-        </div>
-      </div>
+      <ChipRow counts={counts} filter={filter} setFilter={setFilter}>
+        <ViewButton label="Cards" active={view === 'grid'} onClick={() => void act(() => updateSettings({ homeView: 'grid' }))}>
+          <LayoutGrid className="size-4" />
+        </ViewButton>
+        <ViewButton label="Tiles" active={view === 'tiles'} onClick={() => void act(() => updateSettings({ homeView: 'tiles' }))}>
+          <Grid3x3 className="size-4" />
+        </ViewButton>
+        <ViewButton label="List" active={view === 'list'} onClick={() => void act(() => updateSettings({ homeView: 'list' }))}>
+          <List className="size-4" />
+        </ViewButton>
+      </ChipRow>
 
       {searching && shown > 0 && (
         <div className="mb-4 flex items-center gap-3 text-[13px] text-muted">
@@ -134,17 +129,23 @@ export function HomePage({
                     <span className="h-3 w-1 -skew-x-[20deg] bg-accent" /> {s.title}
                   </h2>
                   <span className="text-[13px] text-faint">{s.blurb ?? `${s.views.length} ${s.views.length === 1 ? 'app' : 'apps'}`}</span>
-                  {s.id === 'installed' && !!installedOrder?.length && <ResetOrder onClick={resetOrder} />}
+                  {s.id === 'installed' && <SortMenu sort={sort} onSort={pickSort} />}
+                  {s.id === 'installed' && canMove && !!installedOrder?.length && <ResetOrder onClick={resetOrder} />}
                 </div>
               )}
-              {!s.title && s.id === 'installed' && !!installedOrder?.length && (
-                <div className="mb-3">
-                  <ResetOrder onClick={resetOrder} />
+              {!s.title && s.id === 'installed' && !searching && (
+                <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <SortMenu sort={sort} onSort={pickSort} />
+                  {canMove && !!installedOrder?.length && <ResetOrder onClick={resetOrder} />}
                 </div>
               )}
               <div
                 className={
-                  view === 'list' ? 'flex flex-col gap-2' : 'grid grid-cols-[repeat(auto-fill,minmax(264px,1fr))] gap-4'
+                  view === 'list'
+                    ? 'flex flex-col gap-2'
+                    : view === 'tiles'
+                      ? 'grid grid-cols-[repeat(auto-fill,minmax(162px,1fr))] gap-3'
+                      : 'grid grid-cols-[repeat(auto-fill,minmax(264px,1fr))] gap-4'
                 }
               >
                 {s.views.map((v, i) => {
@@ -157,10 +158,11 @@ export function HomePage({
                       showCategory={!s.id.startsWith('cat:')}
                       onOpen={() => onOpen(id)}
                       onInstall={() => onInstall(id)}
+                      enterHint={id === highlightId ? (enterHint ?? undefined) : undefined}
                     />
                   )
                   // Only the installed tiles, and not in search results, can be moved.
-                  if (s.id !== 'installed' || searching || s.views.length < 2) return item
+                  if (s.id !== 'installed' || searching || !canMove || s.views.length < 2) return item
                   const ids = s.views.map((x) => x.app.id)
                   const stop = (): void => {
                     setDragId(null)
@@ -169,7 +171,7 @@ export function HomePage({
                   return (
                     <Movable
                       key={id}
-                      list={view === 'list'}
+                      kind={view}
                       dragging={dragId === id}
                       bar={dragId && dragId !== id ? (gap === i ? 'before' : gap === i + 1 ? 'after' : null) : null}
                       onDragStart={() => setDragId(id)}
@@ -217,6 +219,36 @@ export function HomePage({
   )
 }
 
+const SORTS: { value: InstalledSort; label: string }[] = [
+  { value: 'order', label: 'My order' },
+  { value: 'recent', label: 'Recently used' },
+  { value: 'name', label: 'Name' }
+]
+
+/** How the installed apps are ordered. Shown wherever the installed block is, not in search results. */
+function SortMenu({ sort, onSort }: { sort: InstalledSort; onSort: (sort: InstalledSort) => void }) {
+  return (
+    <Menu>
+      <MenuTrigger asChild>
+        <Button variant="ghost" size="sm" className="-my-1.5 self-center" aria-label={`Order of the installed apps: ${SORTS.find((x) => x.value === sort)?.label}`}>
+          <ArrowUpDown className="size-4" />
+          {SORTS.find((x) => x.value === sort)?.label}
+          <ChevronDown className="size-4" aria-hidden />
+        </Button>
+      </MenuTrigger>
+      <MenuContent align="start">
+        <MenuRadioGroup value={sort} onValueChange={(v) => onSort(cleanSort(v))}>
+          {SORTS.map((x) => (
+            <MenuRadioItem key={x.value} value={x.value}>
+              {x.label}
+            </MenuRadioItem>
+          ))}
+        </MenuRadioGroup>
+      </MenuContent>
+    </Menu>
+  )
+}
+
 function ResetOrder({ onClick }: { onClick: () => void }) {
   return (
     <button className="cursor-pointer text-[13px] text-link hover:underline" onClick={onClick}>
@@ -232,7 +264,7 @@ function ResetOrder({ onClick }: { onClick: () => void }) {
  * so there is no small handle to miss. Alt + arrow keys move the focused tile, for people who don't drag.
  */
 function Movable({
-  list,
+  kind,
   dragging,
   bar,
   onDragStart,
@@ -242,7 +274,7 @@ function Movable({
   onMove,
   children
 }: {
-  list: boolean
+  kind: 'grid' | 'tiles' | 'list'
   dragging: boolean
   bar: 'before' | 'after' | null
   onDragStart: () => void
@@ -257,7 +289,7 @@ function Movable({
     e.preventDefault()
     e.dataTransfer.dropEffect = 'move'
     const r = e.currentTarget.getBoundingClientRect()
-    const after = list ? e.clientY > r.top + r.height / 2 : e.clientX > r.left + r.width / 2
+    const after = kind === 'list' ? e.clientY > r.top + r.height / 2 : e.clientX > r.left + r.width / 2
     onGap(after ? 1 : 0)
   }
   const key = (e: KeyboardEvent<HTMLDivElement>): void => {
@@ -286,7 +318,7 @@ function Movable({
       }}
       onDragEnd={onDragEnd}
       onKeyDown={key}
-      className={cn('group/move relative flex flex-col [&>[data-app-id]]:flex-1', dragging && 'opacity-50')}
+      className={cn('group/move relative flex flex-col [&>[data-app-id]]:flex-1 [&>[data-tile]]:flex-1', dragging && 'opacity-50')}
     >
       {children}
       <span
@@ -295,7 +327,7 @@ function Movable({
         aria-label="Drag to re-arrange (Alt+arrow keys)"
         className={cn(
           'absolute z-10 flex size-6 items-center justify-center rounded-md text-faint opacity-0 group-focus-within/move:opacity-100 group-hover/move:opacity-100 hover:text-text',
-          list ? 'top-1/2 -left-6 -translate-y-1/2' : 'top-2 left-1/2 -translate-x-1/2'
+          kind === 'list' ? 'top-1/2 -left-6 -translate-y-1/2' : 'top-2 left-1/2 -translate-x-1/2'
         )}
       >
         <GripVertical className="size-4" />
@@ -305,8 +337,19 @@ function Movable({
           aria-hidden
           className={cn(
             'pointer-events-none absolute z-20 rounded-full bg-accent',
-            list ? 'right-0 left-0 h-0.5' : 'top-0 bottom-0 w-0.5',
-            list ? (bar === 'before' ? '-top-[5px]' : '-bottom-[5px]') : bar === 'before' ? '-left-[9px]' : '-right-[9px]'
+            kind === 'list' ? 'right-0 left-0 h-0.5' : 'top-0 bottom-0 w-0.5',
+            // Half the gap between the items (4 px in the list, 12 in the tiles, 16 between cards) and the bar's own width.
+            kind === 'list'
+              ? bar === 'before'
+                ? '-top-[5px]'
+                : '-bottom-[5px]'
+              : kind === 'tiles'
+                ? bar === 'before'
+                  ? '-left-[7px]'
+                  : '-right-[7px]'
+                : bar === 'before'
+                  ? '-left-[9px]'
+                  : '-right-[9px]'
           )}
         />
       )}
@@ -321,10 +364,34 @@ function emptyText(filter: HomeFilter, searching: boolean): string {
   return 'No apps here.'
 }
 
+const chipClass = (active: boolean, highlight?: boolean): string =>
+  cn(
+    'inline-flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-full border pr-2.5 pl-3.5 text-[13px] whitespace-nowrap transition-colors',
+    active
+      ? 'border-accent bg-accent text-white'
+      : highlight
+        ? 'border-accent/50 bg-accent-soft text-accent-text hover:border-accent'
+        : 'border-border bg-panel text-muted hover:border-border-strong hover:text-text'
+  )
+
+function Count({ active, count }: { active: boolean; count: number }) {
+  return (
+    <span
+      className={cn(
+        'min-w-5 rounded-full px-1.5 text-center text-[11.5px] leading-5 tabular-nums',
+        active ? 'bg-white/20' : 'bg-subtle'
+      )}
+    >
+      {count}
+    </span>
+  )
+}
+
 function Chip({
   active,
   count,
   highlight,
+  fixed,
   onClick,
   children
 }: {
@@ -332,32 +399,188 @@ function Chip({
   count: number
   /** Drawn in the accent color while it isn't the picked one (the Updates chip). */
   highlight?: boolean
+  /** Always in the row, never moved into More: the row measures it. */
+  fixed?: boolean
   onClick: () => void
   children: ReactNode
 }) {
   return (
-    <button
-      onClick={onClick}
-      aria-pressed={active}
-      className={cn(
-        'inline-flex h-8 cursor-pointer items-center gap-2 rounded-full border pr-2.5 pl-3.5 text-[13px] transition-colors',
-        active
-          ? 'border-accent bg-accent text-white'
-          : highlight
-            ? 'border-accent/50 bg-accent-soft text-accent-text hover:border-accent'
-            : 'border-border bg-panel text-muted hover:border-border-strong hover:text-text'
-      )}
-    >
+    <button onClick={onClick} aria-pressed={active} className={chipClass(active, highlight)} data-fixed={fixed ? '' : undefined}>
       {children}
-      <span
-        className={cn(
-          'min-w-5 rounded-full px-1.5 text-center text-[11.5px] leading-5 tabular-nums',
-          active ? 'bg-white/20' : 'bg-subtle'
-        )}
-      >
-        {count}
-      </span>
+      <Count active={active} count={count} />
     </button>
+  )
+}
+
+/**
+ * What is inside the More chip. Nothing picked inside it: "More" and a chevron. A category inside it is the picked
+ * filter: the picked look, with that category's name and count, then the chevron.
+ */
+function MoreFace({ picked }: { picked: { name: string; count: number } | null }) {
+  return (
+    <>
+      {picked ? picked.name : 'More'}
+      {picked && <Count active count={picked.count} />}
+      <ChevronDown className="size-4" aria-hidden />
+    </>
+  )
+}
+
+/**
+ * The row of filter chips: All, the categories, a divider, Installed and Updates, and the view switch (the children)
+ * at the end. It is always one line: the categories that do not fit move, from the last one back, into a More chip
+ * that opens a menu. How many fit is worked out (visibleCategoryCount) from the widths of the real chips, which are
+ * measured on an invisible copy of them; it is re-measured when the row changes width, a count changes, the Updates
+ * chip comes or goes, and when the fonts have loaded. The More chip is counted at its widest, so picking from its menu
+ * moves no category in or out of the row; the chip is drawn at its natural width, so Installed and Updates shift by
+ * the difference between "More" and the picked name.
+ */
+function ChipRow({
+  counts,
+  filter,
+  setFilter,
+  children
+}: {
+  counts: HomeCounts
+  filter: HomeFilter
+  setFilter: (f: HomeFilter) => void
+  children: ReactNode
+}) {
+  const rowRef = useRef<HTMLDivElement>(null)
+  const probeRef = useRef<HTMLDivElement>(null)
+  /** How many categories stay in the row, and whether the row has to wrap; null until the first measure (before the first paint). */
+  const [fit, setFit] = useState<{ visible: number; wrap: boolean } | null>(null)
+  const showUpdates = counts.updates > 0 || filter === 'updates'
+  // Anything that changes the width of a chip.
+  const signature = `${counts.all}|${counts.installed}|${counts.updates}|${showUpdates}|${counts.categories.map((c) => `${c.name}:${c.count}`).join(',')}`
+
+  const measure = useCallback((): void => {
+    const row = rowRef.current
+    const probe = probeRef.current
+    if (!row || !probe) return
+    const widthOf = (el: Element): number => el.getBoundingClientRect().width
+    let fixedWidth = 0
+    const fixed = row.querySelectorAll<HTMLElement>('[data-fixed]')
+    fixed.forEach((el) => {
+      // The spacer grows to fill the row: it counts as an item with a gap beside it, but takes no width.
+      if (el.dataset.fixed === 'spacer') return
+      const s = getComputedStyle(el)
+      fixedWidth += widthOf(el) + (parseFloat(s.marginLeft) || 0) + (parseFloat(s.marginRight) || 0)
+    })
+    const widths = (kind: string): number[] => [...probe.querySelectorAll(`[data-probe="${kind}"]`)].map(widthOf)
+    const next = layoutChipRow({
+        // The exact width: clientWidth is rounded to a whole pixel.
+        available: row.getBoundingClientRect().width,
+        gap: parseFloat(getComputedStyle(row).columnGap) || 8,
+        fixedWidth,
+        fixedCount: fixed.length,
+        categoryWidths: widths('cat'),
+        morePlainWidth: widths('more')[0] ?? 0,
+        moreWithWidths: widths('more-with')
+      })
+    setFit((prev) => (prev && prev.visible === next.visible && prev.wrap === next.wrap ? prev : next))
+  }, [])
+
+  // Before paint, so no frame is drawn with a wrapped or overflowing row.
+  useLayoutEffect(measure, [measure, signature])
+  useEffect(() => {
+    const row = rowRef.current
+    if (!row) return
+    // flushSync: the row changes in the same frame as the window, not one frame later.
+    const observer = new ResizeObserver(() => flushSync(measure))
+    observer.observe(row)
+    let live = true
+    // The chips are wider or narrower once the fonts are in.
+    void document.fonts.ready.then(() => {
+      if (live) measure()
+    })
+    return () => {
+      live = false
+      observer.disconnect()
+    }
+  }, [measure])
+
+  const cats = counts.categories
+  const shown = Math.min(fit?.visible ?? cats.length, cats.length)
+  // Not even All, More, Installed and the view switch fit (a zoomed page in a small window): wrap, as before the More chip.
+  const wrap = !!fit?.wrap
+  const visible = cats.slice(0, shown)
+  const hidden = cats.slice(shown)
+  const picked = hidden.find((c) => filter === `cat:${c.name}`) ?? null
+
+  return (
+    <div className="relative mb-6">
+      <div ref={rowRef} className={cn('flex items-center gap-2', wrap ? 'flex-wrap' : 'flex-nowrap')}>
+        <Chip fixed active={filter === 'all'} count={counts.all} onClick={() => setFilter('all')}>
+          All
+        </Chip>
+        {visible.map((c) => (
+          <Chip key={c.name} active={filter === `cat:${c.name}`} count={c.count} onClick={() => setFilter(`cat:${c.name}`)}>
+            {c.name}
+          </Chip>
+        ))}
+        {hidden.length > 0 && (
+          <Menu>
+            <MenuTrigger asChild>
+              <button
+                className={chipClass(!!picked)}
+                aria-label={picked ? `More categories, ${picked.name} picked` : 'More categories'}
+              >
+                <MoreFace picked={picked} />
+              </button>
+            </MenuTrigger>
+            <MenuContent>
+              <MenuRadioGroup value={picked?.name ?? ''} onValueChange={(name) => setFilter(`cat:${name}`)}>
+                {hidden.map((c) => (
+                  <MenuRadioItem key={c.name} value={c.name} hint={c.count}>
+                    {c.name}
+                  </MenuRadioItem>
+                ))}
+              </MenuRadioGroup>
+            </MenuContent>
+          </Menu>
+        )}
+        <span data-fixed="" className="mx-1.5 h-5 w-px shrink-0 bg-border-strong" aria-hidden />
+        <Chip fixed active={filter === 'installed'} count={counts.installed} onClick={() => setFilter('installed')}>
+          Installed
+        </Chip>
+        {/* Stays while it is the picked filter, so the last update finishing doesn't leave no chip selected. */}
+        {showUpdates && (
+          <Chip fixed active={filter === 'updates'} count={counts.updates} highlight onClick={() => setFilter('updates')}>
+            Updates
+          </Chip>
+        )}
+
+        <div data-fixed="spacer" className="flex-1" />
+
+        <div data-fixed="" className="flex shrink-0 rounded-lg border border-border bg-panel p-0.5" role="group" aria-label="How the apps are listed">
+          {children}
+        </div>
+      </div>
+
+      {/* An invisible copy of the chips that may move into More, to know their widths while they are not in the row. */}
+      <div
+        ref={probeRef}
+        aria-hidden
+        inert
+        className="pointer-events-none invisible absolute top-0 left-0 flex h-0 w-max gap-2 overflow-hidden"
+      >
+        {cats.map((c) => (
+          <span key={c.name} data-probe="cat" className={chipClass(false)}>
+            {c.name}
+            <Count active={false} count={c.count} />
+          </span>
+        ))}
+        <span data-probe="more" className={chipClass(false)}>
+          <MoreFace picked={null} />
+        </span>
+        {cats.map((c) => (
+          <span key={c.name} data-probe="more-with" className={chipClass(true)}>
+            <MoreFace picked={c} />
+          </span>
+        ))}
+      </div>
+    </div>
   )
 }
 

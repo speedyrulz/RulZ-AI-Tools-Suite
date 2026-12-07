@@ -5,6 +5,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
 import { CATALOG, findApp, launchEnv, SUITE_REPO } from '@shared/catalog'
 import { requirementRefLabel } from '@shared/requirements'
+import { isNewApp } from '@shared/seen'
 import type { LogLine } from '@shared/ipc'
 import type {
   AppView,
@@ -74,6 +75,11 @@ const PART_MAX_AGE_MS = 7 * 24 * 3600_000
 const LEFTOVER_MAX_AGE_MS = 3600_000
 /** How long quitting waits for cancelled jobs to stop their programs. */
 const CANCEL_WAIT_MS = 15_000
+/**
+ * A start of an app this soon after its last start is dropped: a second Enter or a double-click on Launch, before
+ * the app's window has come up, would open it twice. Later starts go through (some apps bring their window forward).
+ */
+export const LAUNCH_REPEAT_MS = 3000
 
 /** The last GitHub answers per app, with when each was fetched. Older launchers wrote `at` + bare entries. */
 interface LatestCache {
@@ -144,6 +150,8 @@ export interface AppManagerOptions {
   emitJob: (job: JobState) => void
   /** Log lines in order, batched (every 100 ms at most, and before each job update). */
   emitLog: (lines: LogLine[]) => void
+  /** The record of when each app was last started (usage.ts). Left out, nothing is recorded and no app has a time. */
+  usage?: { lastUsed(id: string): number | null; record(id: string): Promise<boolean | void>; clear(): Promise<void> }
 }
 
 function expandEnv(path: string): string {
@@ -248,6 +256,8 @@ export class AppManager {
   private jobs = new Map<string, { state: JobState; abort: AbortController; done: Promise<void> }>()
   private logs = new Map<string, string[]>()
   private running = new Map<string, ChildProcess>()
+  /** When each app was last started (`performance.now()`), to drop a repeat right after it. */
+  private startedAt = new Map<string, number>()
   /** The screenshots shipped with the launcher, by app. */
   private screenshots = new Map<string, string[]>()
   private catalog: CatalogCache | null
@@ -340,8 +350,23 @@ export class AppManager {
       latestError: latest?.error ?? null,
       updateAvailable: this.updateAvailable(app, installed, latest?.info ?? null),
       running: this.running.has(app.id),
-      job: this.jobs.get(app.id)?.state ?? null
+      job: this.jobs.get(app.id)?.state ?? null,
+      isNew: isNewApp(!!installed, app.id, this.o.store.getSettings().seenApps),
+      lastUsed: this.o.usage?.lastUsed(app.id) ?? null
     }
+  }
+
+  private isNewNow(id: string): boolean {
+    return isNewApp(!!this.o.store.getInstalled(id), id, this.o.store.getSettings().seenApps)
+  }
+
+  /** The user opened the app's page: it is not New any more. */
+  async markSeen(id: string): Promise<void> {
+    if (!findApp(id)) return
+    const was = this.isNewNow(id)
+    await this.o.store.markSeen(id)
+    // The views are sent again only when this changed what a card shows.
+    if (was !== this.isNewNow(id)) this.changed()
   }
 
   private updateAvailable(app: CatalogApp, installed: InstalledInfo | null, latest: LatestInfo | null): boolean {
@@ -1283,7 +1308,10 @@ export class AppManager {
 
   // ---------- Launch / remove ----------
 
-  /** Starts the app. `fromJob` is an install starting the app it has just finished. */
+  /**
+   * Starts the app. `fromJob` is an install starting the app it has just finished. A start within LAUNCH_REPEAT_MS
+   * of the app's last one does nothing (and reports no error): it is a second Enter or a double-click.
+   */
   async launch(appId: string, fromJob = false): Promise<void> {
     const app = this.app(appId)
     const info = this.o.store.getInstalled(appId)
@@ -1292,12 +1320,18 @@ export class AppManager {
     if (!fromJob && this.busy(appId)) throw new Error(`Wait for ${app.name} to finish installing, updating or uninstalling.`)
     if (info.needsSetup) throw new Error(`${app.name}'s setup didn't finish. Use Repair to run it again.`)
     if (!existsSync(info.launchPath)) throw new Error(`${info.launchPath} is missing. Reinstall ${app.name}.`)
+    // A clock that never goes back: a corrected system time must not hold an app back.
+    const now = performance.now()
+    const last = this.startedAt.get(appId)
+    if (last !== undefined && now - last < LAUNCH_REPEAT_MS) return
     const child = launchDetached(
       info.launchPath,
       info.launchArgs,
       info.dir,
       launchEnv(app, this.o.store.getSettings().launchOptions?.[appId])
     )
+    // From the check above to here nothing waits, so two starts sent together can't both get through.
+    this.startedAt.set(appId, now)
     // Counted as running at once: an update checking in the moment before Windows reports the start must see it.
     this.running.set(appId, child)
     const forget = (): void => {
@@ -1314,9 +1348,32 @@ export class AppManager {
       })
     } catch (e) {
       forget()
+      // A start that failed doesn't count: trying again at once must work, and show the error again. (An app that
+      // started and then closed still counts: a starter that hands over and exits is the usual case.)
+      if (this.startedAt.get(appId) === now) this.startedAt.delete(appId)
       throw e
     }
+    // Before the views go out, so they already carry the new time. The write is not waited for: a start never fails on it.
+    const written = this.o.usage?.record(appId)
     this.changed()
+    // A record that could not be read when the launcher started may be readable by now: the write then brings the
+    // older starts back, and the views go out once more so that they carry those times too.
+    void written?.then(
+      (recovered) => {
+        if (recovered === true) this.changed()
+      },
+      () => undefined
+    )
+  }
+
+  /** Forgets when each app was last started and sends the views again, also when the file could not be written. */
+  async clearUsage(): Promise<void> {
+    try {
+      await this.o.usage?.clear()
+    } finally {
+      // Memory is empty by now whatever happened to the file.
+      this.changed()
+    }
   }
 
   /** True while any app is being installed, updated or removed, or about to be. */

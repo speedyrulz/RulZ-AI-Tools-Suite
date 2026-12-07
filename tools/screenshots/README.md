@@ -35,6 +35,7 @@ harnesses still render at 100% so the images keep their sizes.
 | `make_demo_llm_chats.py` | Three made-up chats for a RulZ LLM Suite profile. |
 | `wincap.py` | ctypes helpers: find a process's windows, `PrintWindow(PW_RENDERFULLCONTENT)` a window, post key presses. |
 | `cdp_capture.mjs` | Node 22+ DevTools-protocol driver: forces a viewport size, runs a list of click/check steps and saves `Page.captureScreenshot` PNGs (`*.plan.json`; `beforeShot` runs before every capture, e.g. to remove toasts). |
+| `make_demo_launcher_profile.mjs` | A launcher profile with made-up installs, so the launcher's own pictures show no real install and can start none (below). |
 | `capture_*.py`, `capture_coding_agent.ts`, `rulz_trainer_fake_fleet.py` | Per-app harnesses (below). |
 | `build_tournament_copy.ps1` | Builds a copy of Image Tournament outside its repo (below). |
 | `finalize.py` | Re-saves reviewed PNGs from `<staging>/<id>/NN-*.png` into `catalog/<id>/screenshots/` (optimized; JPEG only if one were over 1.5 MB). |
@@ -50,19 +51,29 @@ raw captures. README pictures keep their names in `apps/<folder>/docs/screenshot
 ```bat
 npm ci
 npx electron-vite build
-mkdir R:\launcher-profile
-echo {"installRoot": "R:\\Programs\\RulZ AI Tools"} > R:\launcher-profile\settings.json
+node tools\screenshots\make_demo_launcher_profile.mjs R:\launcher-profile "R:\Programs\RulZ AI Tools" --installed rulz-trainer,image-organizer,llm-suite,coding-agent
 start "" node_modules\electron\dist\electron.exe . --user-data-dir=R:\launcher-profile --remote-debugging-port=9361 --force-device-scale-factor=1
 node tools\screenshots\cdp_capture.mjs tools\screenshots\launcher.plan.json
+rem Close the launcher. Then the Tiles view, with every app but one installed:
+node tools\screenshots\make_demo_launcher_profile.mjs R:\launcher-tiles "R:\Programs\RulZ AI Tools" --not model-merger --theme dark --view tiles
+start "" node_modules\electron\dist\electron.exe . --user-data-dir=R:\launcher-tiles --remote-debugging-port=9361 --force-device-scale-factor=1
+node tools\screenshots\cdp_capture.mjs tools\screenshots\launcher-tiles.plan.json
 ```
 
-Run from the suite's root, after the apps' catalog images are in place (the cards show them). `--user-data-dir`
-gives the launcher a blank profile, and the install folder setting makes the install dialog show an `R:\` path
-instead of one with your user name. The plan picks Dark, then captures the home page as cards and as a list, the
-Rulz Training Captioner page, its install dialog (closed with Cancel; nothing is installed) and the home page in
-light mode, at 1400x900. The Installed section is real: RulZ LLM Suite and RulZ Coding Agent installs on the PC are
-found and listed there. Run npm from PowerShell (from Git Bash its install scripts can't find node), and add
-`--force-device-scale-factor=1` on a scaled screen (it is in the command above).
+Run from the suite's root, after the apps' catalog images are in place (the cards show them).
+`make_demo_launcher_profile.mjs` writes the profile that `--user-data-dir` starts the launcher with (a new folder each
+time). Its installs are made up: empty folders under the install folder, whose program is a batch file that does
+nothing. It also lists every app as hidden from the search for installs, so the installs that are really on the PC
+are not found. The Installed section is therefore demo content, and no real app can be started during a picture
+run. That matters since Tiles view, where one click on a tile starts an installed app. The install folder makes the
+install dialog show an `R:\` path instead of one with your user name. The script imports the catalog's TypeScript
+file, which needs Node 22.18 or newer.
+
+The first plan picks Dark, then captures the home page as cards and as a list, the Rulz Training Captioner page, its
+install dialog (closed with Cancel; nothing is installed) and the home page in light mode, at 1400x900. The second
+plan captures the home page as tiles (`home-tiles.png`) and clicks nothing. The version numbers next to the phone
+apps and the apps that are not installed come from GitHub. Run npm from PowerShell (from Git Bash its install
+scripts can't find node), and add `--force-device-scale-factor=1` on a scaled screen (it is in the commands above).
 
 ## image-organizer (PySide6)
 

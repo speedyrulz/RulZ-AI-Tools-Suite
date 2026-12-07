@@ -21,7 +21,8 @@ import torch
 log = logging.getLogger("rulztrainer")
 
 GROUPS = (  # first match wins
-    ("ours", re.compile(r"^_(quant_act|rescale|rot_quant_act|nvfp4_dequant|nvfp4_quant_act|dequant\w*)_kernel")),
+    ("ours", re.compile(r"^_(quant_act|rescale|rescale_lora|rot_quant_act|nvfp4_dequant|nvfp4_quant_act|dequant\w*)"
+                        r"_kernel")),
     ("inductor", re.compile(r"^triton_(poi|red|per|tem)_")),
     ("attention", re.compile(r"flash|fmha|attention|_attn|cudnn_generated_fort_native_sdpa", re.I)),
     # (_i8_grad_mm: int8_backward's fused triton grad GEMM, quant.py; ours, but a matrix multiply)

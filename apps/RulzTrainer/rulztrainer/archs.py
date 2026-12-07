@@ -38,6 +38,7 @@ ARCH_NAMES += ("minimax_h3_image",)
 ARCH_NAMES += ("pan2",)
 ARCH_NAMES += ("sdxl",)
 ARCH_NAMES += ("zimage",)
+ARCH_NAMES += ("anima",)
 ARCH_NAMES += ("wan22_5b",)
 ARCH_NAMES += ("ltx2",)
 ARCH_NAMES += ("ltx25",)
@@ -79,7 +80,16 @@ class Arch:
 
     # ---- loading / encoding (see rulztrainer.moss.loading / rulztrainer.fibo.loading)
     def resolve_for_config(self, cfg: TrainConfig) -> Path | None: ...
-    def get_transformer(self, cfg: TrainConfig, model_dir: Path | None, device: str | None = None): ...
+    def get_transformer(self, cfg: TrainConfig, model_dir: Path | None, device: str | None = None):
+        """The frozen transformer (the family's _get_transformer) with cfg.merge_loras merged into its weights as it
+        loads, before any quantize-on-load (lora_merge.load_merged), stamped with what was merged. Every transformer
+        the trainer, its replicas, the probe worker, a check run and the intruder check load comes from here: a family
+        implements _get_transformer and never overrides this (tests/test_lora_merge.py checks that)."""
+        from . import lora_merge
+
+        return lora_merge.load_merged(self, cfg, lambda: self._get_transformer(cfg, model_dir, device))
+
+    def _get_transformer(self, cfg: TrainConfig, model_dir: Path | None, device: str | None = None): ...
     def get_vae(self, cfg: TrainConfig, model_dir: Path | None): ...
     def get_text_encoder(self, cfg: TrainConfig, model_dir: Path | None): ...
     def load_any_transformer(self, path: str, device, quant: str = "auto", models_dir: str = "models"): ...
@@ -101,6 +111,12 @@ class Arch:
         return batched(text_encoder, tokenizer, prompts, max_length)
 
     def pad_embeds(self, rows: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]: ...
+
+    def thin_text_len(self, embeds, mask) -> int:
+        """background_kept (thinning.py): how many rows that are not image tokens share the model's sequence with
+        them (one picture). The picker rounds image + these rows to a multiple of 64, so compiled blocks see few
+        shapes. It only rounds: a wrong value costs compile shapes, never correctness."""
+        return int(embeds.shape[1])
 
     def get_tokenizer(self, cfg: TrainConfig, model_dir: Path | None):
         """The text encoder's tokenizer alone (a few MB), for finding the trigger word's tokens."""
@@ -159,6 +175,22 @@ class Arch:
 
     def render_negative(self, frames: int = 1) -> str:
         return self.default_negative
+
+    def sampling_text_cfg(self, cfg: TrainConfig) -> TrainConfig:
+        """The config whose text cache the samples and probes read (text_cache_path(arch.sampling_text_cfg(cfg), prompt)):
+        the config itself, unless the model that renders them reads text another way than the model that trains (Anima:
+        the cache holds the LLM adapter's output, and a Turbo sampling model's adapter is not Base's). Captions for
+        training always use `cfg`."""
+        return cfg
+
+    def check_lora_file(self, path, model=None, cfg: TrainConfig | None = None) -> None:
+        """Refuse a LoRA file that cannot belong to this model (a file made for a model with more blocks, a layer the
+        family never trains): raises ValueError. The default accepts every file; `model` is the transformer it is going
+        onto when known, else the config's own model is read."""
+
+    def fetch_for_text_cache(self, cfg: TrainConfig) -> None:
+        """Make local whatever text_cache_path reads to name a cache file, so a path taken now is the one the renderer
+        reads once its model has loaded (Anima: the DiT files whose LLM adapter tags the cache). Default: nothing."""
 
     def distilled_sample_model(self, path: str) -> bool:
         """Does sample_model_path name a distilled (few-step, no guidance) model? By name: a turbo model."""
@@ -291,7 +323,7 @@ class MossArch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -308,6 +340,10 @@ class MossArch(Arch):
 
     def pad_embeds(self, rows):
         return self._loading.pad_embeds(rows)
+
+    def thin_text_len(self, embeds, mask) -> int:
+        # the model keeps only the masked text rows (moss/model.py:216)
+        return int(mask.sum()) if mask is not None else int(embeds.shape[1])
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .sampler import sample
@@ -397,7 +433,7 @@ class FiboArch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -416,6 +452,11 @@ class FiboArch(Arch):
 
     def pad_embeds(self, rows):
         return self._loading.pad_embeds(rows)
+
+    def thin_text_len(self, embeds, mask) -> int:
+        # embeds are [B, 6, S, D] (six text bundles, cross-attended): the sequence holds gist tokens, not the text.
+        # FIBO 2.0 makes 256 to 512 of them in steps of 64, a multiple of the picker's rounding, so 0 rounds the same
+        return 0
 
     def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
         from .fibo.sampler import sample
@@ -528,7 +569,7 @@ class Krea2Arch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -640,7 +681,7 @@ class QwenImage21Arch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -773,7 +814,7 @@ class Flux3KleinArch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -907,7 +948,7 @@ class Flux2KleinArch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -1090,7 +1131,7 @@ class Ideogram4Arch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -1244,7 +1285,7 @@ class MiniMaxH3Arch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -1387,6 +1428,12 @@ class PH3ImageArch(MiniMaxH3Arch):
     def distilled_sample_model(self, path: str) -> bool:
         return True  # the released model is the 8-step distilled one: no turbo LoRA on top
 
+    def thin_text_len(self, embeds, mask) -> int:
+        # P-H3 keeps H3's audio stream: the one-frame layout's 4 silent-audio rows sit between the text and the image
+        from .h3.model import AUDIO_CHANNELS, ONE_FRAME_AUDIO_LATENTS
+
+        return int(embeds.shape[1]) + ONE_FRAME_AUDIO_LATENTS * AUDIO_CHANNELS
+
 
 _ARCHS["p_h3_image"] = PH3ImageArch
 
@@ -1494,7 +1541,7 @@ class Pan2Arch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -1788,7 +1835,7 @@ class Wan22A14BArch(Wan22Arch):
         """(high, low), both built on the CPU, quantized per transformer_quant (wan22.loading.get_experts)."""
         return self._loading.get_experts(cfg, model_dir, device, self.name)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         """The WanExpertPair of the two experts (wan22.pair), on the CPU until the trainer activates one."""
         from .wan22.pair import WanExpertPair
 
@@ -1999,7 +2046,7 @@ class LtxArch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -2320,7 +2367,7 @@ class SdxlArch(Arch):
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device, quant=cfg.transformer_quant)
 
     def get_vae(self, cfg, model_dir):
@@ -2442,10 +2489,16 @@ class ZImageArch(Arch):
 
         self._loading = loading
 
+    def thin_text_len(self, embeds, mask) -> int:
+        # the model pads the caption's real tokens (every row without a mask) to a multiple of 32 (zimage/model.py
+        # SEQ_MULTI_OF)
+        n = int(mask.sum()) if mask is not None else int(embeds.shape[1])
+        return n + (-n) % 32
+
     def resolve_for_config(self, cfg):
         return self._loading.resolve_for_config(cfg)
 
-    def get_transformer(self, cfg, model_dir, device=None):
+    def _get_transformer(self, cfg, model_dir, device=None):
         return self._loading.get_transformer(cfg, model_dir, device)
 
     def get_vae(self, cfg, model_dir):
@@ -2528,6 +2581,198 @@ class ZImageArch(Arch):
 
 
 _ARCHS["zimage"] = ZImageArch
+
+
+class AnimaArch(Arch):
+    """Anima (CircleStone Labs): a 2B Cosmos-Predict2 DiT with an LLM adapter, Qwen3 0.6B text features and the Qwen-Image
+    VAE (rulztrainer.anima). Anima 2.9B (Gazingstars123's 40-block expansion) is this same family: the block count comes
+    from the file. The text cache holds the adapter's output context, so it is tagged by the adapter's weights, and the
+    adapter is never a LoRA target (it is baked into every cached caption). Samples and probes may render on Anima Turbo
+    (sample_model_path), whose adapter differs from Base's: sampling_text_cfg gives them a cache of their own."""
+
+    name = "anima"
+    label = "Anima"
+    modelspec = "anima"
+    lora_format = "kohya"  # lora_unet_blocks_0_self_attn_q_proj.lora_down/up + alpha, as sd-scripts writes Anima LoRAs; ComfyUI
+    #                        maps lora_unet_blocks_N_... to diffusion_model.blocks.N.... (comfy/lora.py model_lora_keys_unet)
+    n_blocks = 28  # Base and Turbo; the 2.9B preview has 40 (read from the file)
+    # q / k / v / output of both attentions and the MLP's two layers: 10 Linear layers a block (Fizgig's targets)
+    GROUPS = {
+        "q": ("self_attn.q_proj", "cross_attn.q_proj"), "k": ("self_attn.k_proj", "cross_attn.k_proj"),
+        "v": ("self_attn.v_proj", "cross_attn.v_proj"), "o": ("self_attn.output_proj", "cross_attn.output_proj"),
+        "ffn_up_gate": ("mlp.layer1",), "ffn_down": ("mlp.layer2",),
+        "modulation": ("adaln_modulation_self_attn.1", "adaln_modulation_self_attn.2",
+                       "adaln_modulation_cross_attn.1", "adaln_modulation_cross_attn.2",
+                       "adaln_modulation_mlp.1", "adaln_modulation_mlp.2"),
+    }
+    EMBED = ("x_embedder", "t_embedder", "final_layer")
+    target_groups = {"q": "attention query (self- and cross-attention)", "k": "attention key (self and cross)",
+                     "v": "attention value (self and cross)", "o": "attention out (self and cross)",
+                     "ffn_up_gate": "MLP in (layer1)", "ffn_down": "MLP out (layer2)",
+                     "modulation": "each block's three AdaLN modulation layers (not trained by default)",
+                     "embed": "patch embedder, timestep embedder and the final layer (not trained by default)"}
+    default_targets = ARCH_DEFAULT_TARGETS["anima"]
+    supports_single_files = True  # circlestone-labs/Anima split_files: DiT, Qwen3 0.6B, Qwen-Image VAE
+    default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["anima"]
+    default_negative = ("worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, "
+                        "chromatic aberration")  # the model card's recommended negative (Base samples with it; Turbo ignores it)
+    latent_tag = "_qwenvae"  # the Qwen-Image VAE exactly as Krea 2 reads it: the latent caches are shared
+    size_multiple = 16
+    max_text_tokens = 512  # the DiT's text length
+
+    def __init__(self):
+        from .anima import loading
+
+        self._loading = loading
+
+    def thin_text_len(self, embeds, mask) -> int:
+        # the text is cross-attended only: it is not in the self-attention sequence
+        return 0
+
+    def resolve_for_config(self, cfg):
+        return self._loading.resolve_for_config(cfg)
+
+    def _get_transformer(self, cfg, model_dir, device=None):
+        return self._loading.get_transformer(cfg, model_dir, device)
+
+    def get_vae(self, cfg, model_dir):
+        return self._loading.get_vae(cfg, model_dir)
+
+    def get_text_encoder(self, cfg, model_dir):
+        return self._loading.get_text_encoder(cfg, model_dir)
+
+    def load_any_transformer(self, path, device, quant="auto", models_dir="models"):
+        return self._loading.load_any_transformer(path, device, quant, models_dir)
+
+    def encode_prompt(self, text_encoder, tokenizer, prompt, max_length):
+        return self._loading.encode_prompt(text_encoder, tokenizer, prompt, max_length)
+
+    def pad_embeds(self, rows):
+        return self._loading.pad_embeds(rows)
+
+    def encode_images(self, vae, images):
+        return self._loading.encode_images(vae, images)
+
+    def decode_latents(self, vae, latents):
+        return self._loading.decode_latents(vae, latents)
+
+    def decode_latents_grad(self, vae, latents):
+        return self._loading.decode_latents_grad(vae, latents)
+
+    def grad_vae(self, vae):
+        return self._loading.grad_vae(vae)
+
+    def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
+        from .anima.sampler import sample
+
+        return sample(model, pos_e, pos_m, neg_e, neg_m, **kw)
+
+    def sample_sigmas(self, model, steps, height, width, shift):
+        from .anima.sampler import anima_sigmas, model_shift
+
+        return anima_sigmas(steps, model_shift(model))
+
+    def distilled_sample_model(self, path: str) -> bool:
+        """Anima Turbo by its name (anima-turbo-v1.2.safetensors, circlestone-labs/Anima-Turbo)."""
+        return "turbo" in re.split(r"[\\/]", str(path or "").strip().rstrip("\\/"))[-1].lower()
+
+    def lora_metadata(self):
+        # the architecture, and the licence a LoRA made from the model falls under (a derivative of it): the model card
+        # dialog (modelcard.default_options) starts from these header keys
+        return {"modelspec.architecture": self.modelspec, "license": "CircleStone Labs Non-Commercial License",
+                "license_link": "https://huggingface.co/circlestone-labs/Anima/blob/main/LICENSE.md",
+                "license_notice": "A LoRA trained on Anima is a derivative of the model: its use and sharing follow the "
+                                  "CircleStone Labs Non-Commercial License (with NVIDIA's Open Model License beneath it). "
+                                  "Images made with it may be used commercially."}
+
+    def param_group_of(self, name):
+        parts = name.split(".")
+        if {"x_embedder", "t_embedder", "final_layer"} & set(parts) or parts[-1].startswith("adaln_modulation"):
+            return "other"
+        if {"self_attn", "cross_attn"} & set(parts):
+            return "attn"
+        if "mlp" in parts:
+            return "mlp"
+        return "other"
+
+    def lora_module_names(self, model, targets, blocks, include_text_embedder=False):
+        from .lora import _is_linear_like
+
+        targets = set(targets)
+        block_set = None if blocks is None else {int(b) for b in blocks}
+        in_block = [s for t in targets for s in self.GROUPS.get(t, ())]
+        names = []
+        for name, module in model.named_modules():
+            if not _is_linear_like(module):
+                continue
+            head = name.split(".")[0]
+            if head == "blocks":  # (never llm_adapter.blocks: its head is llm_adapter, which no target reaches)
+                if block_set is not None and int(name.split(".")[1]) not in block_set:
+                    continue
+                if _match_suffix(name, in_block):
+                    names.append(name)
+            elif "embed" in targets and head in self.EMBED:
+                names.append(name)
+        return names
+
+    def compile_blocks(self, model):
+        return list(model.blocks)
+
+    def reference_sigmas(self, n, gen, tokens):
+        # Anima's training noise levels: logit-normal, unshifted (diffusion-pipe and sd-scripts: t = sigmoid(randn);
+        # Fizgig's Anima driver). The sampler's shift 3 is for sampling only
+        return torch.sigmoid(torch.randn(n, generator=gen)).clamp(0.0, 1.0)
+
+    # ---- the text cache of the sampling model
+    def sampling_text_cfg(self, cfg):
+        """A copy of cfg whose transformer file is the sampling model's (sample_model_path) when that is an Anima model:
+        the cache holds the LLM adapter's output, so the prompts of samples and probes are read from (and encoded into) the
+        cache of the adapter that renders them. Anima Turbo's adapter is not Base's. cfg itself without a sample model."""
+        if not cfg.sample_model_path:
+            return cfg
+        import copy
+
+        out = copy.copy(cfg)
+        if cfg.model_source != "files":  # the text encoder and VAE stay the repo copy's, as for training (a file name
+            out.text_encoder_file = ""   # left over from an earlier files-mode setup is not read there either)
+            out.vae_file = ""
+        out.model_source = "files"
+        out.transformer_file = str(self._loading.sampling_transformer_file(cfg.sample_model_path, cfg.models_dir)
+                                   or cfg.sample_model_path)
+        return out
+
+    def fetch_for_text_cache(self, cfg):
+        """Download the DiT files whose LLM adapter tags the text cache when they are not here yet (the model's, and a
+        named sampling model's such as circlestone-labs/Anima-Turbo): before they are, the tag is a stand-in that changes
+        once the renderer has loaded them."""
+        if self._loading.local_transformer_path(cfg) is None and cfg.model_path:
+            self._loading.resolve_for_config(cfg)
+        if cfg.sample_model_path and self._loading.sampling_transformer_file(cfg.sample_model_path, cfg.models_dir) is None:
+            named = self._loading.named_file(cfg.sample_model_path)
+            if named is not None:
+                self._loading._download(named[0], named[1], "the Anima sampling model")
+
+    # ---- LoRA files
+    def check_lora_file(self, path, model=None, cfg=None):
+        """Refuse a LoRA that reaches the LLM adapter, or that has blocks the model does not (trained on Anima 2.9B's 40
+        blocks: load it on 2.9B)."""
+        from safetensors import safe_open
+
+        try:
+            with safe_open(str(path), "pt") as f:
+                keys = list(f.keys())
+        except Exception:  # noqa: BLE001 - not a readable safetensors file: the loader says so
+            return
+        if model is not None and hasattr(model, "blocks"):
+            n = len(model.blocks)
+        else:
+            n = self._loading.block_count_of_config(cfg) if cfg is not None else self.n_blocks
+        problem = self._loading.lora_keys_problem(keys, n)
+        if problem:
+            raise ValueError(f"{Path(str(path)).name}: {problem}")
+
+
+_ARCHS["anima"] = AnimaArch
 _cache: dict[str, Arch] = {}
 
 
@@ -2569,6 +2814,9 @@ def arch_from_transformer_file(path: str) -> str | None:
             with safe_open(str(p), "pt") as f:
                 names = {k.split("diffusion_model.", 1)[-1] for k in f.keys()}
                 klein2 = _klein2_family_of_file(f)  # (9B or 4B, used if the keys say FLUX.2 Klein)
+                from .anima.single_file import looks_like_anima
+
+                looks_anima = looks_like_anima(f.keys())  # the LLM adapter + AdaLN cross-attention blocks: first
                 from .wan22.single_file import looks_like_wan
 
                 # any Wan DiT (2.1, A14B, I2V too) is read as the Wan family, so a path typed in the WebUI does not
@@ -2584,7 +2832,9 @@ def arch_from_transformer_file(path: str) -> str | None:
                     from .zimage.single_file import zimage_kind
 
                     zkind = zimage_kind({k: f.get_slice(k).get_shape() for k in f.keys()})
-            if wan:
+            if looks_anima:
+                found = "anima"
+            elif wan:
                 found = wan_family or "wan22_5b"  # (a variant nobody trains here stays the 5B's: refused by name on load)
             elif zkind == "zimage":
                 found = "zimage"

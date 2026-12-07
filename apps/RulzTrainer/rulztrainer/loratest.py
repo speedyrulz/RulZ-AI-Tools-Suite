@@ -34,7 +34,7 @@ import sys
 import threading
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -62,13 +62,65 @@ BASE_KEYS = ("model_arch", "model_source", "model_path", "transformer_file", "tr
 # ... and the shape of the LoRA slots the Renderer injects once from the first contestant's config: a file of another
 # rank or layer set would not load into them (lora.load_lora_weights raises on a rank mismatch), so that is refused
 # up front as well. Not in the contract's list: reported to the orchestrator.
-LAYOUT_KEYS = ("lora_targets", "lora_blocks", "lora_rank", "lokr_factor", "oft_block_size")
+LAYOUT_KEYS = ("lora_targets", "lora_blocks", "lora_rank", "lokr_factor", "oft_block_size", "boft_stages")
 # the settings that decide which likeness scale a run's pictures were scored on (comfyui/rulztrainer_likeness/README.md)
 SCALE_KEYS = (("face_model", "buffalo_l"), ("body_score", "appearance"), ("face_gold", "auto"))
 
 
 class SpecError(ValueError):
     """A spec the run refuses; the message is the reason that goes into status.json (it names the file or field)."""
+
+
+MERGED_KEY = "rulztrainer_merged_loras"  # lora_merge.META_KEY (not imported here: it brings torch in)
+
+
+def merge_rows(cfg: dict, what: str) -> list[tuple[str, str, float, str]]:
+    """(path, file name, strength, expert) of a run config's merge_loras rows (the LoRAs merged into its base model
+    as it loads; lora_merge.rows reads them the same way), rows without a path left out."""
+    raw = cfg.get("merge_loras") or []
+    if not isinstance(raw, list):
+        raise SpecError(f"{what}: merge_loras is not a list of {{path, strength, expert}} rows")
+    out = []
+    for r in raw:
+        if not isinstance(r, dict):
+            raise SpecError(f"{what}: a merge_loras row is not a {{path, strength, expert}} mapping: {r!r}")
+        path = str(r.get("path") or "").strip()
+        if not path:
+            continue
+        try:
+            strength = 1.0 if r.get("strength") in (None, "") else float(r["strength"])
+        except (TypeError, ValueError):
+            raise SpecError(f"{what}: merge_loras strength {r.get('strength')!r} is not a number") from None
+        out.append((path, re.split(r"[\\/]", path)[-1], strength, str(r.get("expert") or "both").strip().lower()))
+    return out
+
+
+def merge_text(sig) -> str:
+    """[(name, strength, expert)] as "a.safetensors x0.8, b.safetensors x1 (high)", or "none"."""
+    return ", ".join(f"{n} x{s:g}" + (f" ({e})" if e != "both" else "") for n, s, e in sig) or "none"
+
+
+def recorded_merges(path: Path) -> list[tuple[str, float, str]] | None:
+    """[(name, strength, expert)] of the LoRAs a saved file says were merged into its base model (its
+    rulztrainer_merged_loras), [] when it names none, None when its header cannot be read."""
+    from safetensors import safe_open
+
+    try:
+        with safe_open(str(path), framework="pt") as f:
+            raw = (f.metadata() or {}).get(MERGED_KEY)
+        data = json.loads(raw) if raw else []
+    except Exception:  # noqa: BLE001 - not readable here: the run reports it when it loads
+        return None
+    if not isinstance(data, list):
+        return None
+    out = []
+    for e in data:
+        if isinstance(e, dict):
+            try:
+                out.append((str(e.get("name") or "?"), float(e.get("strength", 1.0)), str(e.get("expert") or "both")))
+            except (TypeError, ValueError):
+                return None
+    return out
 
 
 # ---------------------------------------------------------------- small helpers
@@ -182,7 +234,13 @@ def read_config(path: Path) -> dict:
 
 
 def _cfg_get(cfg: dict, key: str):
-    """A config's value, the TrainConfig default when the file does not have it (imported only then)."""
+    """A config's value, the TrainConfig default when the file does not have it (imported only then). The network
+    type is the kind the run's file is read as: a DeLoRA, PSOFT or HRA run's file is a plain LoRA
+    (lora.plain_kind)."""
+    if key == "network_type":
+        from .lora import plain_kind
+
+        return plain_kind(str(cfg["network_type"]) if cfg.get("network_type") is not None else "lora")
     if key in cfg and cfg[key] is not None:
         return cfg[key]
     try:
@@ -201,16 +259,23 @@ def _cfg_get(cfg: dict, key: str):
     return None
 
 
+def _layout_get(cfg: dict, key: str):
+    """_cfg_get, except that boft_stages counts only for a BOFT file (no other kind's tensors depend on it)."""
+    if key == "boft_stages" and str(_cfg_get(cfg, "network_type")) != "boft":
+        return None
+    return _cfg_get(cfg, key)
+
+
 def _same(cfgs: list[tuple[str, dict]], keys, what: str) -> None:
     """Raise SpecError when the configs (id, dict) differ in any of the keys."""
     first_id, first = cfgs[0]
     for key in keys:
-        want = json.dumps(_cfg_get(first, key), sort_keys=True, default=str)
+        want = json.dumps(_layout_get(first, key), sort_keys=True, default=str)
         for cid, cfg in cfgs[1:]:
-            got = json.dumps(_cfg_get(cfg, key), sort_keys=True, default=str)
+            got = json.dumps(_layout_get(cfg, key), sort_keys=True, default=str)
             if got != want:
                 raise SpecError(f"{what}: {first_id} and {cid} differ in {key} "
-                                f"({_cfg_get(first, key)!r} against {_cfg_get(cfg, key)!r})")
+                                f"({_layout_get(first, key)!r} against {_layout_get(cfg, key)!r})")
 
 
 # ---------------------------------------------------------------- the spec
@@ -230,6 +295,7 @@ class Plan:
     devices: list[str]
     from_id: str
     total: int
+    notes: list = field(default_factory=list)  # warnings the test runs with (a file trained on other merged LoRAs)
 
     @property
     def contestants(self) -> list[dict]:
@@ -374,32 +440,64 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
                             "render single pictures only (set probe_frames to 1 in a copy of the config)")
     _same([(f["id"], f["cfg"]) for f in files], BASE_KEYS, "contestants have different base models")
     _same([(f["id"], f["cfg"]) for f in files], LAYOUT_KEYS, "contestants have different LoRA layouts")
+    # the LoRAs merged into the base model as it loads (merge_loras): one model renders every contestant, so they agree
+    # (by file name, strength and expert), and the files are on this machine (the renderer merges them as it loads)
+    merges = [(f["id"], [(n, s, e) for _, n, s, e in merge_rows(f["cfg"], f["config"])]) for f in files]
+    for cid, sig in merges[1:]:
+        if sig != merges[0][1]:
+            raise SpecError(f"contestants have different LoRAs merged into the base model (merge_loras): "
+                            f"{merges[0][0]} {merge_text(merges[0][1])} against {cid} {merge_text(sig)}")
+    for path, name, _, _ in merge_rows(files[0]["cfg"], files[0]["config"]):
+        if not Path(path).expanduser().is_file():
+            raise SpecError(f"{files[0]['config']}: merge_loras merges {name} into the base model, and the file is not "
+                            f"on this machine ({path}): put it there under that path, or test where the run trained")
+    notes = []
+    for f in files:  # a file trained on another merge than the one this test renders on
+        rec = recorded_merges(f["lora_path"])
+        if rec is not None and rec != merges[0][1]:
+            notes.append(f"{f['id']}: {Path(str(f['lora'])).name} was trained with {merge_text(rec)} merged into the "
+                         f"base model; this test renders on {merge_text(merges[0][1])}, so its pictures are not what it "
+                         "was trained to give")
 
     if len(devices) >= 2:  # renderpool's workers take a state, not a multiplier: strength is baked into LoRA / LoKr
         for f in files:
-            if str(_cfg_get(f["cfg"], "network_type")) not in ("lora", "lokr") or _cfg_get(f["cfg"], "dora"):
-                raise SpecError(f"devices: two or more GPUs can apply a strength only to plain LoRA and LoKr files "
-                                f"(OFT and DoRA need one device); {f['id']} is not one")
+            if str(_cfg_get(f["cfg"], "network_type")) not in ("lora", "lokr", "loha") or _cfg_get(f["cfg"], "dora"):
+                raise SpecError(f"devices: two or more GPUs can apply a strength only to plain LoRA, LoKr and LoHa "
+                                f"files (GLoRA, OFT + LoRA, OFT + LoKr, LoRA + LoKr, OFT + LoRA + LoKr, OFT, BOFT and DoRA need "
+                                f"one device); {f['id']} is not one")
 
     def file_kind(path: Path) -> str:
-        """"kohya" (lora_unet_ keys), "oft_dora", or "" (comfy / PEFT LoRA or LoKr): from the key names only."""
+        """"kohya" (lora_unet_ keys), "oft_dora" (OFT, BOFT, a combined file or DoRA), "glora", or "" (comfy / PEFT LoRA,
+        LoKr or LoHa): from the key names only."""
         from safetensors import safe_open
+
+        from . import lycoris_kinds as LY
+        from .combined import is_combined_key
 
         try:
             with safe_open(str(path), framework="pt") as f:
                 keys = list(f.keys())
         except Exception:  # noqa: BLE001 - not readable here: the run reports it when it loads
             return ""
-        if any(k.endswith((".oft_blocks", ".dora_scale")) for k in keys):
-            return "oft_dora"
+        if any(k.endswith((".oft_blocks", ".dora_scale")) or is_combined_key(k) for k in keys):  # (a LoRA + LoKr file has
+            return "oft_dora"  # no oft_blocks, but its prefixed keys are no plain LoRA's either)
+        if "glora" in LY.file_entries(set(keys)).values():
+            return "glora"
         return "kohya" if any(k.startswith("lora_unet_") for k in keys) else ""
 
     for sp in soups:
+        # A soup is a plain LoRA file, which DoRA slots cannot take: LoKr / LoHa ones load none of it, LoRA ones refuse
+        # its rank (an exact soup's is the sum of its files'). (dora is shared by every contestant: BASE_KEYS.)
+        if _cfg_get(by_id[sp["of"][0]]["cfg"], "dora"):
+            raise SpecError(f"soup {sp['id']}: the contestants' configs train with DoRA, whose layers cannot take a "
+                            "soup (a plain LoRA file); soup files of runs without DoRA")
         for o in sp["of"]:
             kind = file_kind(by_id[o]["lora_path"])
             if kind:
-                raise SpecError(f"soup {sp['id']}: {by_id[o]['lora']} is a {'kohya' if kind == 'kohya' else 'OFT / DoRA'}"
-                                " file, which cannot be averaged from the file alone; soup comfy or PEFT LoRA / LoKr files")
+                what = {"kohya": "kohya", "glora": "GLoRA"}.get(kind, "OFT / BOFT / combined (OFT, LoRA, LoKr) / DoRA")
+                raise SpecError(f"soup {sp['id']}: {by_id[o]['lora']} is a {what}"
+                                " file, which cannot be averaged from the file alone; soup comfy or PEFT LoRA / LoKr / "
+                                "LoHa files")
     if len(devices) >= 2:
         for f in files:
             if file_kind(f["lora_path"]) == "kohya":
@@ -413,7 +511,8 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
     if from_id not in by_id:
         raise SpecError(f"scoring.from_contestant: {from_id!r} is not a file contestant")
     return Plan(spec=spec, base=base, files=files, soups=soups, prompts=list(prompts), kinds=list(kinds),
-                seeds=list(seeds), strengths=strengths, devices=list(devices), from_id=from_id, total=total)
+                seeds=list(seeds), strengths=strengths, devices=list(devices), from_id=from_id, total=total,
+                notes=notes)
 
 
 def render_settings(plan: Plan) -> dict:
@@ -608,9 +707,69 @@ def blank_slots(injected: dict) -> None:
                     p.zero_()
 
 
+def rotation_layout(path: Path) -> tuple[str, int, int] | None:
+    """(kind, block size, stages) of an OFT, BOFT or combined file with an OFT part, read from its oft_blocks tensors (3-D:
+    OFT [n, b, b]; 4-D: BOFT [m, n, b, b]), not from any config: the largest b and (BOFT) the largest m over its layers,
+    which reproduce each layer's own shape (oft_shape / boft_shape give every layer the largest block size up to the
+    block, and the most stages up to the stages, that fit it). A combined file (OFT + LoRA, OFT + LoKr, OFT + LoRA +
+    LoKr: its keys under rz_ / rz2_ prefixes) gives its own kind, with the rotation its 3-D one. None when the file has
+    no oft_blocks; stages is 0 for OFT and the combined kinds."""
+    from safetensors import safe_open
+
+    from . import combined as CB
+
+    with safe_open(str(path), framework="pt") as f:
+        keys = list(f.keys())
+        got = CB.classify(path, keys, f.metadata() or {})  # (a malformed combined file raises its own message)
+        combined = got[0] if got else None
+        shapes = [tuple(f.get_slice(k).get_shape()) for k in keys
+                  if k.endswith(".oft_blocks") and (combined is None or CB.part_of_key(k)[1] == "oft")]
+    if not shapes:
+        return None
+    dims = {len(s) for s in shapes}
+    if combined is not None:
+        if dims != {3}:
+            raise ValueError(f"{path}: an {CB.display_name(combined)} file's oft_blocks are all 3-D ([n, b, b]), these "
+                             f"are {sorted(dims)}-D")
+        return combined, max(s[-1] for s in shapes), 0
+    if dims == {3}:
+        return "oft", max(s[-1] for s in shapes), 0
+    if dims == {4}:
+        return "boft", max(s[-1] for s in shapes), max(s[0] for s in shapes)
+    raise ValueError(f"{path}: its oft_blocks tensors are not all 3-D (OFT) or all 4-D (BOFT): {sorted(dims)}")
+
+
+def combined_layout(path: Path) -> tuple[str, dict] | None:
+    """(kind, {"block", "rank", "factor"}) of a combined file, read from its tensors' shapes (a part the kind lacks is
+    None): the block size (the largest b of its oft_blocks), the rank (the largest first dimension of its LoRA pairs) and
+    the LoKr factor (the largest side of its w1 factors, which gives every layer its own w1 again: factorization takes
+    the largest divisor up to the factor). None for a file with no combined keys."""
+    from safetensors import safe_open
+
+    from . import combined as CB
+
+    with safe_open(str(path), framework="pt") as f:
+        keys = list(f.keys())
+        got = CB.classify(path, keys, f.metadata() or {})
+        if got is None:
+            return None
+        kind = got[0]
+        block = rank = factor = None
+        for k in keys:
+            shape = tuple(f.get_slice(k).get_shape())
+            part = CB.part_of_key(k)[1]
+            if part == "oft" and k.endswith(".oft_blocks"):
+                block = max(block or 0, shape[-1])
+            elif part == "lora" and k.endswith((".lora_down.weight", ".lora_A.weight")):
+                rank = max(rank or 0, shape[0])
+            elif part == "lokr" and k.endswith(".lokr_w1"):
+                factor = max(factor or 0, *shape)
+    return kind, {"block": block, "rank": rank, "factor": factor}
+
+
 def payload_from_file(path: Path, cfg: dict, strength: float) -> bytes:
     """The bytes renderpool's workers take (what Renderer.render loads: torch.save of lora.lora_state) built from a
-    LoRA or LoKr file without a model: the layers soup.read_ingredient reads, with `strength` folded into each layer's
+    LoRA, LoKr or LoHa file without a model: the layers soup.read_ingredient reads, with `strength` folded into each layer's
     scale (a LoRA / LoKr change is linear in its scale, so this is exactly what lora.set_multiplier does to it). Used
     for two or more GPUs, where there is no model in this process to load the file into. OFT / DoRA files are refused
     (soup.read_ingredient raises); a layer the file lacks keeps whatever the worker held, so contestants of one test
@@ -648,7 +807,7 @@ class LocalRunner:
         self.payload = b""
 
     def use(self, path: Path, cfg: dict) -> None:
-        """Plain LoRA / LoKr files and soups (comfy / PEFT layouts) become a state built from the file
+        """Plain LoRA / LoKr / LoHa files and soups (comfy / PEFT layouts) become a state built from the file
         (payload_from_file) that Renderer.render's mirror_lora copies into the slots, resizing a layer whose rank
         differs: correct in any contestant order. Layers the file lacks get zeroed copies of the slots' own entries, so
         nothing of the previous contestant stays. A file that route cannot read or that maps to no slot (kohya SDXL
@@ -658,14 +817,19 @@ class LocalRunner:
         import torch
 
         from . import lora
+        from .archs import get_arch
+        from .config import TrainConfig
 
+        tc = TrainConfig.from_dict(trainer_cfg_dict(cfg))
+        get_arch(tc).check_lora_file(path, cfg=tc)  # (Anima: a LoRA of the 2.9B's 40 blocks on 28-block Base is refused)
         inj = self.renderer.injected
         if getattr(self, "pristine", None) is None:  # the slots as the Renderer built them: config rank, no weights
             self.pristine = lora.lora_state(inj)
             for entry in self.pristine.values():
                 entry["params"] = {k: torch.zeros_like(v) for k, v in entry["params"].items()}
         state = None
-        if str(_cfg_get(cfg, "network_type")) in ("lora", "lokr") and not _cfg_get(cfg, "dora"):
+        # (LoHa: its files and its soups, which are plain LoRA files, both read as LoRA / LoKr entries)
+        if str(_cfg_get(cfg, "network_type")) in ("lora", "lokr", "loha") and not _cfg_get(cfg, "dora"):
             try:
                 state = torch.load(io.BytesIO(payload_from_file(path, cfg, 1.0)), weights_only=True)
             except ValueError:  # OFT / DoRA keys or no layers: not readable without a model
@@ -681,6 +845,28 @@ class LocalRunner:
         # load_lora_weights raises on a rank mismatch and a soup may have resized the slots: back to the config's rank
         lora.mirror_lora(lora.lora_snapshots(self.pristine), inj)
         blank_slots(inj)
+        combo = combined_layout(path)
+        layout = None if combo is not None else rotation_layout(path)
+        if combo is not None:  # a combined file: the slots take its kind and its parts' sizes (block, rank, LoKr factor)
+            kind, dims = combo
+            for m in inj.values():
+                if dims["rank"]:  # (before the switch: the shapes follow the rank and the factor)
+                    m.rank = int(dims["rank"])
+                if dims["factor"]:
+                    m.factor = int(dims["factor"])
+                m.set_kind(kind, block=dims["block"] or m.block)
+        elif layout is not None:  # an OFT / BOFT file: the slots take its kind, block size and stages, not the config's
+            kind, block, stages = layout
+            for m in inj.values():
+                m.set_kind(kind, block=block, stages=stages or m.stages)
+        else:  # no rotation in the file: slots an OFT / BOFT / combined config built take this contestant's own kind
+            rotations = lora.ROTATION_KINDS + lora.CB.COMBINED_KINDS  # (a DoRA LoRA would otherwise be read into those layers)
+            want = str(_cfg_get(cfg, "network_type"))
+            if want not in rotations:
+                for m in inj.values():
+                    if m.kind in rotations:
+                        m.set_kind(want, dora=bool(_cfg_get(cfg, "dora")))
+        lora.fit_ranks_to_file(inj, path)  # (an EVA LoRA has a rank per layer; other kinds are left alone)
         if lora.load_lora_weights(inj, path) == 0:
             raise ValueError(f"{path}: none of its layers fit this model (wrong base model or layer names?)")
         self.payload = _dump(lora.lora_state(inj))
@@ -736,7 +922,14 @@ def trainer_cfg_dict(cfg: dict) -> dict:
     from .config import TrainConfig
 
     known = {f.name for f in dataclasses.fields(TrainConfig)}
-    return {k: v for k, v in cfg.items() if k in known}
+    out = {k: v for k, v in cfg.items() if k in known}
+    from .lora import CONVERTED_KINDS
+
+    if out.get("network_type") in CONVERTED_KINDS:  # DeLoRA, PSOFT, HRA: its file is a plain LoRA, the Renderer
+        # builds plain layers to read it (a PSOFT wrapper would need a basis it has no weights for)
+        out["network_type"] = "lora"
+        out["lora_alpha"] = float(out.get("lora_rank") or TrainConfig.lora_rank)
+    return out
 
 
 def make_runner(cfg: dict, devices: list[str], test_dir: Path):
@@ -762,13 +955,18 @@ def prepare_prompts(cfg: dict, prompts: list[str], device: str) -> None:
 
     tc = TrainConfig.from_dict({**trainer_cfg_dict(cfg), "device": device})
     arch = get_arch(tc)
+    if tc.sample_model_path:  # a release name (Anima's Turbo) becomes its file in the cache, as the Renderer will find it
+        from .comfy_files import resolve_downloads
+
+        tc = resolve_downloads(tc)
     # the negative Renderer.render asks for (Trainer.negative_prompt('probe') for stills): the config's, else the arch's
     wanted = list(prompts) + [tc.sample_negative or arch.default_negative]
-    if not any(not text_cache_path(tc, p).exists() for p in wanted):
+    rc = arch.sampling_text_cfg(tc)  # the renders read the cache of the model that renders them (Anima Turbo's own)
+    if not any(not text_cache_path(rc, p).exists() for p in wanted):
         return
     model_dir = arch.resolve_for_config(tc)
-    te, tok = arch.get_text_encoder(tc, model_dir)
-    cache_text([], tc, te, tok, extra_prompts=wanted, encode_batch_fn=arch.encode_prompts)
+    te, tok = arch.get_text_encoder(rc, model_dir)
+    cache_text([], rc, te, tok, extra_prompts=wanted, encode_batch_fn=arch.encode_prompts)
     unload_model(te)
     del te, tok
     free_cuda()
@@ -776,11 +974,14 @@ def prepare_prompts(cfg: dict, prompts: list[str], device: str) -> None:
 
 
 def cook_soup(paths: list[Path], out: Path, weights: list[float], cfg: dict, device: str = "cpu") -> dict:
-    """soup.make_soup on the CPU: exact (rank 0) for LoRA files, the config's rank for LoKr (not low-rank)."""
+    """soup.make_soup on the CPU: exact (rank 0) for LoRA files, the config's rank for LoKr (not low-rank), its square
+    for LoHa (a LoHa's change reaches rank r^2)."""
     from . import soup
 
     kind = str(_cfg_get(cfg, "network_type"))
     rank = 0 if kind == "lora" else int(_cfg_get(cfg, "lora_rank") or 32)
+    if kind == "loha":
+        rank = rank * rank
     out.parent.mkdir(parents=True, exist_ok=True)
     return soup.make_soup([str(p) for p in paths], out, rank=rank, weights=weights, device=device)
 
@@ -1030,6 +1231,10 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
 
     if len(plan.devices) > 1:
         pool_layer_check(plan, paths)
+    for note in plan.notes:  # (merge_loras: a file trained on other merged LoRAs than this test renders on)
+        log.warning("%s", note)
+    if plan.notes:
+        status.update(notes=list(plan.notes))
     cfg = dict(plan.files[0]["cfg"])
     settings = render_settings(plan)
     if (plan.spec.get("render") or {}).get("negative") is not None:

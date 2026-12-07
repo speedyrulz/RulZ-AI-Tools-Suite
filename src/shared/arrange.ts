@@ -1,5 +1,7 @@
 import { CATEGORIES } from './catalog'
-import type { AppView, CatalogApp } from './types'
+import { rankBySearch, searchWords } from './search'
+import type { AppView, InstalledSort } from './types'
+import { recentIds } from './usage'
 
 // How the home page lays the apps out: which ones a filter and a search leave, and the sections they go in.
 
@@ -42,18 +44,6 @@ export function homeCounts(apps: AppView[]): HomeCounts {
   }
 }
 
-function searchWords(query: string): string[] {
-  return query.toLowerCase().split(/\s+/).filter(Boolean)
-}
-
-/** Every word of the search must appear somewhere in the app's name, tagline, description, category or highlights. */
-export function matchesQuery(app: CatalogApp, query: string): boolean {
-  const words = searchWords(query)
-  if (!words.length) return true
-  const text = [app.name, app.tagline, app.description, app.category, ...app.highlights].join(' ').toLowerCase()
-  return words.every((w) => text.includes(w))
-}
-
 function matchesFilter(view: AppView, filter: HomeFilter): boolean {
   if (filter === 'all') return true
   if (filter === 'installed') return !!view.installed
@@ -75,6 +65,42 @@ function byOrder(views: AppView[], order: string[] | undefined): AppView[] {
   const at = new Map(saved.map((id, i) => [id, i]))
   const rank = (v: AppView): number => at.get(v.app.id) ?? saved.length
   return views.map((v, i) => ({ v, i })).sort((a, b) => rank(a.v) - rank(b.v) || a.i - b.i).map((x) => x.v)
+}
+
+/** Anything but 'recent' or 'name' is 'order'. */
+export function cleanSort(value: unknown): InstalledSort {
+  return value === 'recent' || value === 'name' ? value : 'order'
+}
+
+export interface HomeSort {
+  by: InstalledSort
+  /**
+   * For 'recent': app ids, most recently started first (recentIds). The home page passes a list it holds still
+   * while the page is in view, so a launch does not move tiles under the pointer. Left out: worked out from the
+   * views' lastUsed.
+   */
+  recent?: readonly string[]
+}
+
+/** The installed apps in the chosen sort. 'order' (or none) is the saved order; the other two start from it for ties. */
+function sortInstalled(views: AppView[], order: string[] | undefined, sort: HomeSort | undefined): AppView[] {
+  const saved = byOrder(views, order)
+  const by = cleanSort(sort?.by)
+  if (by === 'name') {
+    const collator = (a: AppView, b: AppView): number => a.app.name.localeCompare(b.app.name, 'en', { sensitivity: 'base', numeric: true })
+    return saved.map((v, i) => ({ v, i })).sort((a, b) => collator(a.v, b.v) || a.i - b.i).map((x) => x.v)
+  }
+  if (by === 'recent') {
+    const list = sort?.recent ?? recentIds(views.map((v) => [v.app.id, v.lastUsed] as const))
+    const at = new Map<string, number>()
+    list.forEach((id, i) => {
+      if (!at.has(id)) at.set(id, i)
+    })
+    const rank = (v: AppView): number => at.get(v.app.id) ?? list.length
+    // Never-started apps all share the last rank, so they keep the saved-order sequence.
+    return saved.map((v, i) => ({ v, i })).sort((a, b) => rank(a.v) - rank(b.v) || a.i - b.i).map((x) => x.v)
+  }
+  return saved
 }
 
 /**
@@ -101,36 +127,29 @@ export function moveInOrder(order: string[] | undefined, shownIds: string[], id:
   return result
 }
 
-/** Keeps the order, with the apps that pass the test moved to the front. */
-function first(views: AppView[], test: (v: AppView) => boolean): AppView[] {
-  return [...views.filter(test), ...views.filter((v) => !test(v))]
-}
-
 /**
  * The sections of the home page. With no filter and no search: the installed apps, then the others by category.
- * The installed apps follow the user's saved order. A category filter lists that whole category, installed apps
- * first. A search lists its matches in one block, the apps whose name matches first.
+ * The installed apps follow the user's saved order, or the sort when one is given. A category filter lists that whole category, installed apps
+ * first. A search lists its matches in one block, the best match first (see search.ts).
  */
-export function arrangeHome(apps: AppView[], filter: HomeFilter, query: string, installedOrder?: string[]): HomeSection[] {
-  const words = searchWords(query)
-  const shown = apps.filter((v) => matchesFilter(v, filter) && matchesQuery(v.app, query))
-  if (!shown.length) return []
-
-  if (words.length) {
-    const inName = (v: AppView): boolean => words.every((w) => v.app.name.toLowerCase().includes(w))
-    return [{ id: 'results', title: null, views: first(shown, inName) }]
+export function arrangeHome(apps: AppView[], filter: HomeFilter, query: string, installedOrder?: string[], sort?: HomeSort): HomeSection[] {
+  const shown = apps.filter((v) => matchesFilter(v, filter))
+  if (searchWords(query).length) {
+    const views = rankBySearch(shown, query, (v) => v.app)
+    return views.length ? [{ id: 'results', title: null, views }] : []
   }
+  if (!shown.length) return []
 
   if (filter.startsWith('cat:')) {
     const name = filter.slice(4)
     const blurb = CATEGORIES.find((c) => c.name === name)?.blurb
-    return [{ id: filter, title: name, blurb, views: [...byOrder(shown.filter((v) => v.installed), installedOrder), ...shown.filter((v) => !v.installed)] }]
+    return [{ id: filter, title: name, blurb, views: [...sortInstalled(shown.filter((v) => v.installed), installedOrder, sort), ...shown.filter((v) => !v.installed)] }]
   }
 
-  if (filter !== 'all') return [{ id: filter, title: null, views: filter === 'installed' ? byOrder(shown, installedOrder) : shown }]
+  if (filter !== 'all') return [{ id: filter, title: null, views: filter === 'installed' ? sortInstalled(shown, installedOrder, sort) : shown }]
 
   const sections: HomeSection[] = []
-  const installed = byOrder(shown.filter((v) => v.installed), installedOrder)
+  const installed = sortInstalled(shown.filter((v) => v.installed), installedOrder, sort)
   if (installed.length) sections.push({ id: 'installed', title: 'Installed', views: installed })
   for (const name of categoryOrder(shown)) {
     const views = shown.filter((v) => !v.installed && v.app.category === name)
@@ -140,8 +159,8 @@ export function arrangeHome(apps: AppView[], filter: HomeFilter, query: string, 
 }
 
 /** The app ids in the order the unfiltered home page shows them (what Previous / Next on an app's page follow). */
-export function homeOrder(apps: AppView[], installedOrder?: string[]): string[] {
-  return arrangeHome(apps, 'all', '', installedOrder).flatMap((s) => s.views.map((v) => v.app.id))
+export function homeOrder(apps: AppView[], installedOrder?: string[], sort?: HomeSort): string[] {
+  return arrangeHome(apps, 'all', '', installedOrder, sort).flatMap((s) => s.views.map((v) => v.app.id))
 }
 
 /** The ids before and after `id` in `order`, going round at the ends. Null when there is nowhere else to go. */

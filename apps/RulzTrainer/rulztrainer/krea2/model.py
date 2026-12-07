@@ -297,8 +297,13 @@ class Krea2Transformer(nn.Module):
         return torch.cat([torch.zeros(text_len, 3, device=device), image.reshape(-1, 3)])
 
     def forward(self, hidden_states: torch.Tensor, timestep, encoder_hidden_states: torch.Tensor,
-                encoder_attention_mask: torch.Tensor | None = None, skip_layers=None) -> torch.Tensor:
-        """timestep: noise level in 0..1000 (sigma * 1000). Returns the predicted velocity in the input's layout."""
+                encoder_attention_mask: torch.Tensor | None = None, skip_layers=None,
+                token_keep: torch.Tensor | None = None) -> torch.Tensor:
+        """timestep: noise level in 0..1000 (sigma * 1000). Returns the predicted velocity in the input's layout.
+
+        token_keep (background_kept, rulztrainer/thinning.py; training only, batch 1): sorted image-token indices
+        (row-major over (H/16, W/16)). Only those image tokens run, each with its own RoPE position; the text tokens
+        are untouched. The prediction is then the kept tokens' alone, as a [1, 64, 1, K] "image"."""
         skip_layers = frozenset(skip_layers or ())
         if hidden_states.ndim != 4 or hidden_states.shape[1] != self.latent_channels:
             raise ValueError(f"hidden_states must be [B, {self.latent_channels}, H/16, W/16]")
@@ -308,6 +313,12 @@ class Krea2Transformer(nn.Module):
         device = hidden_states.device
         dtype = _wdtype(self.img_in)
         text_len = encoder_hidden_states.shape[1]
+        keep = None
+        if token_keep is not None:
+            if batch != 1:
+                raise ValueError("token_keep (background_kept) runs one picture at a time: batch size 1")
+            keep = token_keep.to(device=device, dtype=torch.long).reshape(-1)
+        n_img = height * width if keep is None else keep.numel()
 
         # the pipeline passes t / 1000 in the latents' dtype; the embedding multiplies it by 1000 again in fp32
         sigma = (torch.as_tensor(timestep, device=device, dtype=torch.float32).reshape(-1).expand(batch) / 1000.0)
@@ -319,14 +330,22 @@ class Krea2Transformer(nn.Module):
             # key padding: padded text tokens are never attended to (with nothing padded, no mask at all)
             m = encoder_attention_mask.to(device=device, dtype=torch.bool)
             text_mask = m[:, None, None, :]
-            mask = torch.cat([m, m.new_ones(batch, height * width)], dim=1)[:, None, None, :]
+            mask = torch.cat([m, m.new_ones(batch, n_img)], dim=1)[:, None, None, :]
         enc = self.txt_in(self.text_fusion(encoder_hidden_states.to(device, dtype), text_mask, run=self._run))
-        x = self.img_in(hidden_states.flatten(2).transpose(1, 2).to(dtype))
+        hs = hidden_states.flatten(2).transpose(1, 2)
+        ids = self.position_ids(text_len, height, width, device)
+        if keep is not None:  # the kept image tokens, each with its own (0, h, w) position
+            hs = hs[:, keep]
+            ids = torch.cat([ids[:text_len], ids[text_len:][keep]])
+        x = self.img_in(hs.to(dtype))
         x = torch.cat([enc, x], dim=1)
-        cos, sin = rope_tables(self.position_ids(text_len, height, width, device), self.axes_dims, self.rope_theta)
+        cos, sin = rope_tables(ids, self.axes_dims, self.rope_theta)
 
         split = getattr(self, "split_devices", None)  # blocks may live on several devices (model split)
         taps = getattr(self, "_rz_taps", None)  # rulztrainer.alignment (training-only losses)
+        if taps is not None and taps.armed and keep is not None:
+            raise RuntimeError("background_kept leaves image tokens out, so the attention taps' token layout does not "
+                               "hold: the settings that read them are refused with it (config.py)")
         if taps is not None and taps.armed:
             text_valid = (encoder_attention_mask.to(device=device, dtype=torch.bool)
                           if encoder_attention_mask is not None else None)
@@ -348,4 +367,6 @@ class Krea2Transformer(nn.Module):
             if fdev is not None and x.device != fdev:
                 x = x.to(fdev)
         out = self.final_layer(x[:, text_len:], temb.to(x.device))
+        if keep is not None:
+            return out.transpose(1, 2).reshape(batch, self.latent_channels, 1, n_img).to(device)
         return out.transpose(1, 2).reshape(batch, self.latent_channels, height, width).to(device)

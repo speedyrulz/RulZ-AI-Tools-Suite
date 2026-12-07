@@ -29,6 +29,7 @@ import torch
 
 from . import race as race_mod
 from .config import AUTOMAGIC, effective_optimizer
+from .h3.model import placeholder_seed, same_placeholder_noise
 from .multigpu import SpeedMeter, job_order, split_batches, step_seconds
 
 log = logging.getLogger("rulztrainer")
@@ -46,7 +47,8 @@ def forward_backward(job):
     configuration's settings in the job). Returns (loss value, per-image multipliers, None)."""
     from . import lora as lora_mod
     from .archs import get_arch
-    from .losses import elementwise_loss
+    from .dataset import batch_loss_mask
+    from .losses import apply_loss_mask, elementwise_loss
 
     (rmodel, rinj, rdev), batch, latents, embeds, mask, sigma, noise, regions, cur_step, n_total, ctx = job[:11]
     sound = job[11] if len(job) > 11 else None  # a batch with sound (LTX-2.3): (audio latents, their noise)
@@ -62,6 +64,7 @@ def forward_backward(job):
     target = noise - latents
     noisy_in = noisy.to(torch.bfloat16)
     audio_per = None
+    audio_seed = placeholder_seed(rmodel)  # MiniMax H3: this forward's silent audio rows, for the LoRA-off pass
     if sound is not None:  # noised to the batch's sigmas with its own noise, as the single-copy step does
         a_lat, a_noise = sound[0].to(rdev, torch.float32), sound[1].to(rdev, torch.float32)
         sa = sigma.view(-1, 1, 1)
@@ -83,11 +86,14 @@ def forward_backward(job):
         class_w = regionwatch.weight_maps([rm.parts for rm in regions.meta], [fixed] * len(batch), sq) if fixed else None
         if class_w is not None:
             sq = sq * class_w
+    pair_masks = batch_loss_mask(batch)  # LoRA Isolation's pairs: the stranger's background stays out of the loss
+    if pair_masks is not None:
+        sq = apply_loss_mask(sq, pair_masks)
     per = sq.mean(dim=tuple(range(1, sq.ndim)))
     if regions is not None and cfg.region_weights and cfg.region_prior_weight > 0 and bool(regions.prior.any()):
         lora_mod.set_multiplier(rinj, 0.0)
         try:
-            with torch.no_grad():
+            with torch.no_grad(), same_placeholder_noise(rmodel, audio_seed):
                 base_pred = rmodel(noisy_in, sigma * 1000.0, embeds, mask).float()
         finally:  # an out-of-memory retry must not train with the LoRA switched off
             lora_mod.set_multiplier(rinj, 1.0)
@@ -179,7 +185,7 @@ class RaceParallelMixin:
         for a probe, a sample or a save."""
         src = {name: dict(ns.adapter_params()) for name, ns in self._rp_view(v).items()}
         tmp = SimpleNamespace(weights=src, names=v.names, kind=v.kind, rank=v.rank, alpha=v.alpha, factor=v.factor,
-                              scale=v.scale, dropout=v.dropout, block=v.block, constraint=v.constraint, dora=v.dora)
+                              scale=v.scale, dropout=v.dropout, block=v.block, stages=v.stages, constraint=v.constraint, dora=v.dora)
         race_mod.swap_in(tmp, self.race.wrappers)
         self.dp.sync_weights()
 

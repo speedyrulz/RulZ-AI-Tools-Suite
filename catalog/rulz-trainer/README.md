@@ -24,6 +24,9 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
   bf16, with the Qwen3-4B text encoder; its own model entry ([details](#flux2-klein-4b)).
 - **Z-Image** (6.15B, Tongyi-MAI, Apache 2.0, not gated): LoRAs and full fine-tunes for Base and the 8-step Turbo, with
   a training adapter for Turbo; 12 GB cards with block swap ([details](#z-image)).
+- **Anima** (2B anime and illustration model, CircleStone Labs, non-commercial licence, not gated) and the community's
+  **Anima 2.9B**: LoRAs from 8 GB cards, previews on Anima Turbo, saved in kohya's format for ComfyUI; not yet run on
+  the real model ([details](#anima)).
 - **Ideogram 4** (9.3B): LoRAs on one 16 GB card from the fp8 release, plain captions (wrapped into JSON) or
   structured JSON ones, with a character setup taken from community reports; non-commercial license
   ([details](#ideogram-4)).
@@ -83,6 +86,11 @@ out-of-memory error instead of crawling: lower the memory it needs (`block_swap`
 start it again. (From Fizgig's notes of 11 November 2026, where people went from 10-15 s a step back to about 2.5; not
 measured here.)
 
+The training log and the Monitor now warn when steps slow down: the cost of a step per latent element, compared
+with the fastest it has been in this run, at 1.6x and at 3x (each said once; a resolution step-up starts a new
+baseline). The message names this spill as the usual cause on Windows. It can also go to your notification channels
+(*A run on this PC is getting slower*, off until you tick it). Off in races. After Fizgig.
+
 **Old NVIDIA drivers.** A CUDA build of PyTorch newer than the driver supports installs without error and then sees
 no GPU. Without an index URL, both installers read the CUDA version the driver supports from `nvidia-smi`
 (`scripts/torch_index.py`) and install the newest of cu130, cu128 and cu126 it runs, never newer than their default,
@@ -98,7 +106,7 @@ pip install -r requirements.txt
 ```
 
 Requires Python 3.10+ (`install.bat` asks for 3.10 to 3.12), a CUDA build of PyTorch 2.9+, diffusers 0.41+ and
-transformers 5.3+ (Qwen3.5 support).
+transformers 5.14.1+ (`requirements.txt`; Qwen3.5 support needs 5.3 or newer).
 
 **No telemetry.** Importing RulZ AI Trainer sets `ORT_DISABLE_TELEMETRY=1` and `HF_HUB_DISABLE_TELEMETRY=1` before
 anything loads onnxruntime or Hugging Face's libraries, so the WebUI and every job it starts inherit them, and it
@@ -148,6 +156,12 @@ checkpoint thresholds, the race, block audit, resolution step-up), and marks eac
 rank 32 with the style-friendly `logsnr` timestep sampler and mirrored copies on; an object starts from the generic
 concept values (rank 16, 1e-4) with mirrored copies on, which you should turn off if the object is not symmetric (text,
 a logo). The object values are starting values, not measured; the Qwen-Image 2.1 and Klein recipes are the models' own.
+Since 4.61.0 a style trains on **CAME at a fixed 5e-5** on MOSS-Image, Anima, Qwen-Image 2.1, FLUX 3 Klein, Krea 2,
+Z-Image Turbo, SDXL, MiniMax H3 Image and MiniMax H3, after Fizgig's Style presets (on an 8-picture papercut set, Muon
+at 5e-5 learned no style on MOSS-Image in 50 epochs while CAME had it by epoch 20; on H3 Image and H3 CAME brought
+people into the style where Automagic v3 left them nearly photographic). Z-Image Base keeps Muon at 1.5e-4, where CAME
+learned no style. Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the wizard's earlier style pick),
+and **CAME has not run on a real model in RulZ AI Trainer yet**; other models keep their earlier style picks.
 **There is no automatic likeness score** (a planned automatic look score did not pass its measurement), so you pick the
 best checkpoint by eye: from the samples, on the **Test LoRAs** tab, or with **Blind compare** on **Previous Runs**.
 The Samples page then has no likeness-check controls, and the Extras page leaves out the likeness boosters and the
@@ -315,9 +329,14 @@ Put `HF_TOKEN` (needed for gated repos, such as BFL's FLUX 3 Klein and FLUX.2 Kl
 every instance and land in `/etc/environment`, where the WebUI and the training subprocess read them.
 
 **Rent an instance** from the template (one 16 GB+ GPU is enough; two GPUs enable the multi-GPU modes). On the first
-boot `provision.sh` clones the repo into `/workspace/RulzTrainer`, installs the requirements into the image's
-`/venv/main` (its torch is reused) and registers the WebUI as a supervisor service; this takes 3-5 minutes and
-shows in the Instance Portal's log viewer. Then click *Open* on the instance: the Instance Portal lists
+boot `provision.sh` fetches the trainer's branch of the repo into `/workspace/RulzTrainer` (about 14 MB; the suite's
+other apps and branches are not downloaded), installs the requirements into the image's `/venv/main` (its torch is
+reused; with `uv`, which the image ships, and with pip for whatever uv cannot install; `RULZ_NO_UV=1` uses pip alone)
+and registers the WebUI as a supervisor service. On a host that already has the image this is usually done a minute
+or two after the instance starts running. A host that first has to download the image (12 GB) needs several minutes more:
+vast.ai shows the instance as *loading* for that time, and nothing of RulZ AI Trainer runs yet. The Instance Portal's
+log viewer (`/var/log/portal/provisioning.log`) shows the install and how long each step took; the image runs a failed
+install again (three tries, then once on every restart of the instance). Then click *Open* on the instance: the Instance Portal lists
 **RulZ AI Trainer** (the WebUI, proxied by Caddy on port 7870 with the portal's token / basic auth, so it is never open
 to the internet unauthenticated), Jupyter (file browser + terminal for uploads and downloads) and the tunnel links.
 
@@ -394,7 +413,9 @@ vast.ai gives every instance for itself (start, stop and destroy of that one ins
 instance does not stop again. The queue and the switch work with no browser open.
 
 Service control on the instance: `supervisorctl status|restart rulztrainer`; its log is
-`/var/log/portal/rulztrainer.log`. `RULZ_REPO` / `RULZ_BRANCH` environment variables point the provisioning at a
+`/var/log/portal/rulztrainer.log`. The service starts the WebUI with `--strict-port`: it listens on the port the
+portal forwards to (17870), waits up to 30 seconds for it and otherwise ends with an error in that log, instead of
+moving to the next free port, where the portal would never find it. `RULZ_REPO` / `RULZ_BRANCH` environment variables point the provisioning at a
 fork or branch. `Dockerfile` builds an image with the install baked in (`FROM vastai/pytorch:cuda-12.8.1-auto`,
 same supervisor wiring) for faster instance starts: build, push and use it as the template image; the provisioning
 variable is then unnecessary.
@@ -468,7 +489,7 @@ your vast.ai account (the rent dialog can add it). Nothing of this shows on an i
   **Ignore** hides that machine from every later search (with an optional note, such as "slow download"). Favorites
   that match the filters come first; ignored machines drop out, with "N ignored · Show" to see them again and
   **Un-ignore**. **Your instances** has **Favorite** and **Ignore this machine** for a machine you already rent (the
-  instance keeps running). The **vast.ai machines** card lists both, with the date, the $/hour seen and the note. The
+  instance keeps running), and so has each Fleet card's **⋮** menu. The **vast.ai machines** card lists both, with the date, the $/hour seen and the note. The
   lists mark the machine (vast.ai's machine id), not the offer, and are shared with every RulZ app that rents on
   vast.ai: they live in `%APPDATA%\RulZ AI Tools Suite\vast-machines.json`. A machine that becomes ignored after you
   searched is refused at **Rent**.
@@ -531,7 +552,23 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   goes with it: a folder changed here since (captions fixed, pictures added), or another folder of the same name, goes
   beside the old copy as `datasets/<name>_<8 hex>` (a run there may still be reading the old one) and the run reads
   that. A start whose connection drops is not sent again when the instance has the run queued or running. A run an
-  instance refuses is offered to the others, and one refused by all is set aside with the reason.
+  instance refuses is offered to the others, and one refused by all is set aside with the reason. Model and reference
+  files named by a path on this computer (a sampling LoRA, a turbo LoRA, a model file, a soup file, a reference file
+  outside a sent folder) in the Train tab's settings, in a config file or typed under Changes (`--set`), and those
+  settings' regularisation folder, are uploaded to `models/sent/<12 hex>/<name>` (the folder to `datasets/<name>`) on
+  the instance before the run starts, and the settings read them there. They go only after you confirm the list of
+  full paths and sizes (the tab asks; `queue add` refuses with the list until you add `--upload-local-files`, and with
+  it prints the list before queuing and returns it as `uploads`). A file already there is not sent again, a file that
+  is that setting's standard download is left to the instance to download, and a file changed since the run was queued
+  is refused (queue it again). A past run's settings (*Settings from: Past run*, run again from History, `--from`)
+  were written by the instance, so they never upload files of this computer and nothing in them is looked up here: a
+  path with a drive or a network share in them is refused by its text, and you pick the file on the Train tab or type
+  it under Changes instead; any other path in them is the instance's own. A file this computer sent for that run
+  before goes along again only once you confirm the list (History's Queue again on the Fleet now asks too); a continue
+  sends its settings as they are and takes no file along. A drive, your home folder or a
+  folder holding it is never uploaded. A network path (`\\host\share\...`) is refused by its text and never looked
+  up, since asking for it would reach that host: copy the file to this computer first. A path with a drive that is not
+  on this computer is refused when the run is queued; relative paths are still read on the instance.
 - **A race split over instances.** `--split` (the tab's *Split a race over the instances*) deals a race's
   configurations over the instances, one part each. A part with one configuration trains as a plain run with that
   row's settings, a part with several as a race among them; the parts form a group that is compared by best likeness
@@ -553,7 +590,8 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   the LoRA, because it keeps the optimizer as well as the weights, and each download is traffic off the instance.
   When a state is on this computer, **Past runs** and a vast.ai row of **Previous Runs** offer three buttons.
   *Continue on this PC* fills the Train tab with this PC's model and dataset paths (check them) and the same job
-  name, and does not start training. *Continue on an instance* asks you to pick an instance, then queues the run
+  name, and does not start training; settings the instance wrote (no config kept from your own Send) that name a
+  network path are not opened. *Continue on an instance* asks you to pick an instance, then queues the run
   there from that downloaded state. *Continue on the same instance* is shown when the run was lost and its instance
   is known, and asks that instance to carry on from the state still on it. The fleet also continues a lost run on
   that same instance by itself, at most 3 times, and never after Stop, Kill or a finished run. A state downloaded
@@ -561,7 +599,11 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   cannot read it, it is not loaded. An unmarked state that cannot be read safely is also refused unless you trust
   an older state made on this PC and set `RULZ_ALLOW_UNSAFE_STATE=1` before starting. A run that saved no training
   state has nothing to download at the end; races and full fine-tunes do not download resume states. Resuming
-  refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, DoRA or target groups,
+  refuses a state trained as a different model, network, rank, LoKr factor, OFT block size, BOFT stages, DoRA, DeLoRA's
+  or HRA's
+  `adapter_native.safetensors` or target groups (a PSOFT run also its scale vectors and orthogonal setting; for
+  PSOFT those and the rank are refused again when the state loads, whatever `resume_force` says, and its SVD
+  settings may differ: the state's own basis is used),
   unless you turn on *Resume even when the model, rank or targets differ* (`resume_force`), which makes those
   warnings. The model family and target groups are checked again after automatic model detection. A different
   transformer file or quantization only warns, so a run trained int8 on an instance can
@@ -581,6 +623,10 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   way (`output/_update.log` on the instance says how it went). *Reboot the instance…* has vast.ai stop and start its
   container (`vastai reboot instance`): the disk is kept and the GPU stays yours, a run going there is killed (the
   dialog says so first), and the fleet waits up to 15 minutes for it before calling it out of reach.
+  *Favorite this machine…* and *Ignore this machine…* (new in 4.66.0) put the machine the instance runs on in the shared
+  list of favorite and ignored vast.ai machines (an optional note; the same list as the **Rent GPUs** tab, see
+  *Favorite and ignored machines*), and take it off again. The instance itself is not touched: it keeps running,
+  billing and taking queued runs. The card's title shows **Favorite machine** or **Machine ignored**.
 
 ```bash
 python scripts/vast/rulz_fleet.py instances --refresh      # find the running instances
@@ -601,7 +647,7 @@ python scripts/vast/rulz_fleet.py webui 1234 --open        # its own WebUI in th
 |---|---|
 | `instances --refresh`, `add ID`, `remove ID` | The fleet's instances. `disable` / `enable ID` stop and resume looking at one; `hold` / `accept ID` keep the queue's runs off it or let them back |
 | `status`, `metrics` | Everything in one look; the numbers a watch can read, with each instance's values now |
-| `queue`, `queue add`, `queue remove ID`, `queue move ID --delta N`, `queue pause` / `resume` / `clear` | The fleet's queue. `add` takes `--job`, `--config FILE` or `--from JOB[@INSTANCE]`, `--set KEY=VALUE`, `--preset`, `--instance ID`, `--push FOLDER`, `--split [PARTS]`, `--download KIND=RULE`, `--overwrite`. It runs the trainer's own checks on a reachable instance first (`--no-check` skips them) |
+| `queue`, `queue add`, `queue remove ID`, `queue move ID --delta N`, `queue pause` / `resume` / `clear` | The fleet's queue. `add` takes `--job`, `--config FILE` or `--from JOB[@INSTANCE]`, `--set KEY=VALUE`, `--preset`, `--instance ID`, `--push FOLDER`, `--split [PARTS]`, `--download KIND=RULE`, `--overwrite`, `--upload-local-files` (send the files of this computer the run names, after printing their paths, kinds and sizes, which the JSON answer also lists under `uploads`; without it a run that would upload any is refused with that list). It runs the trainer's own checks on a reachable instance first (`--no-check` skips them) |
 | `runs`, `run NAME`, `group NAME` | The history (`--state`, `--job`, `--instance`, `--group`); one run (`--full` with settings and loss, `--forget` drops it); a split race's parts, best first |
 | `download [KIND=RULE ...]`, `pull NAME --what KIND` | The download rules (`off`, `end`, `during`; kinds `logs`, `probes`, `samples`, `maps`, `best`, `loras`), for all runs or `--run NAME`; a download now |
 | `watch add METRIC above/below VALUE`, `watch list`, `watch remove ID` (or `all`) | Watches, with `--job PATTERN`, `--instance ID`, `--repeat`, `--note` |
@@ -863,6 +909,7 @@ the file was there):
 | FLUX.2 Klein 9B Base / distilled | BFL's [FLUX.2-klein-base-9b-fp8](https://huggingface.co/black-forest-labs/FLUX.2-klein-base-9b-fp8) and [-9b-fp8](https://huggingface.co/black-forest-labs/FLUX.2-klein-9b-fp8) (gated); bf16 in FLUX.2-klein-base-9B and -9B | fp8 8.9 GB, bf16 16.9 GB (read up to bf16, then quantized for your GPU) | [Comfy-Org/Flux-2-Klein-9B](https://huggingface.co/Comfy-Org/Flux-2-Klein-9B) Qwen3-8B fp8 mixed 8.1 GB, bf16 15.3 GB | `flux2-vae` |
 | FLUX.2 Klein 4B Base / distilled | [Comfy-Org/Flux-2-Klein-4B](https://huggingface.co/Comfy-Org/Flux-2-Klein-4B) (Apache 2.0, not gated) | bf16 7.75 GB (the only format; quantized for your GPU on load) | Qwen3-4B bf16 8.0 GB (its fp4 file is not read) | `flux2-vae` (the 9B's) |
 | Z-Image Base / Turbo | [Comfy-Org/z_image](https://huggingface.co/Comfy-Org/z_image) (`z_image_bf16`) and [Comfy-Org/z_image_turbo](https://huggingface.co/Comfy-Org/z_image_turbo) (`z_image_turbo_bf16`), Apache 2.0, not gated | bf16 12.3 GB (quantized for your GPU on load) | Qwen3-4B bf16 8 GB (`qwen_3_4b`, from Comfy-Org/z_image_turbo) | `ae` (the FLUX.1 VAE, not the FLUX.2 one) |
+| Anima Base (and Turbo for previews) | [circlestone-labs/Anima](https://huggingface.co/circlestone-labs/Anima) (`split_files/`, CircleStone Labs Non-Commercial License, not gated); Anima 2.9B: [Gazingstars123/Anima-2.9B](https://huggingface.co/Gazingstars123/Anima-2.9B) | bf16 only: Base 3.99 GB (`anima-base-v1.0`), Turbo 3.99 GB (`anima-turbo-v1.2`, previews), 2.9B 5.57 GB (quantized for your GPU on load; fp8 files are refused) | Qwen3 0.6B bf16 1.14 GB (`qwen_3_06b_base`; it runs in fp32) | `qwen_image_vae` (the Krea 2 one) |
 | FLUX 3 Klein Base / distilled | [black-forest-labs/flux-3-image-klein-comfy](https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy) (BFL's own, gated) | int8_convrot 5.8 GB, nvfp4 5.3 GB, bf16 11.1 GB (files; 5.1 / 4.8 / 9.7 GB loaded) | Qwen3-VL-4B int8_convrot 4.9 GB, bf16 8.9 GB | `flux2-vae` |
 | Ideogram 4 | [Comfy-Org/Ideogram-4](https://huggingface.co/Comfy-Org/Ideogram-4) | int8_convrot 9.6 GB, fp8_scaled 9.3 GB, nvfp4_mixed 5.5 GB (no bf16 release) | Qwen3-VL-8B: int8_convrot 9.4 GB and bf16 17.5 GB from Comfy-Org/Qwen-Image-2.1 (the same model), fp8_scaled 10.6 GB and nvfp4 6.3 GB from Comfy-Org/Ideogram-4 | `flux2-vae` |
 | MiniMax H3 FL2VA / Ref2VA | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) | pruned_int8_convrot 21.0 GB, pruned_bf16 40.2 GB, int8_convrot 34.0 GB, bf16 66.3 GB | Qwen3-VL-32B (50 layers) int8_convrot 27.1 GB, nvfp4_awq 15.7 GB, bf16 51.5 GB | `minimax_h3_video_vae_fp16` (5.2 GB) + `minimax_h3_audio_vae_fp32` (0.6 GB) |
@@ -932,7 +979,13 @@ RulZ AI Trainer reproduces the ComfyUI file bit for bit).
 Only the frozen base weights are quantized. The LoRA trains in fp32. Exported LoRAs are bf16 by default
 (`lora_save_dtype`).
 
-### int8 compute: W8A8 (`int8_matmul`, `int8_backward`)
+Quantizing on load works on row chunks of each weight (about 16M weights a chunk for int8, 4M for nvfp4), so its
+fp32 temporaries stay small. For a 16384 x 6144 Krea 2 feed-forward weight in bf16, the CPU peak above the loaded
+weight (the quantized result included) dropped from 1.15 GB to 0.27 GB for int8 / int8_convrot and from 2.3 GB to
+0.18 GB for nvfp4. On the CPU the bytes are the same as quantizing the whole weight at once. GPU peaks were not
+measured, and neither was whether the GPU rounds the int8_convrot rotation the same at every chunk size.
+
+### int8 compute: W8A8 (`int8_matmul`, `int8_backward`, `fused_lora`)
 
 int8 and int8_convrot layers do not dequantize their weight any more. With `int8_matmul: true` (the default)
 each Linear runs **W8A8**: the activations are quantized per token to int8 (symmetric, fp32 scale per row), the
@@ -1023,6 +1076,56 @@ The same kernel for the exact `bf16` backward was measured too and not used: it 
 widening the weight takes only about 5% of that backward. `RULZ_INT8_GRAD_TRITON=0` turns the fused kernel off; if it
 fails at run time, one warning is logged and the `torch._int_mm` path is used for the rest of the run.
 
+The fused kernel can also read a transposed copy of the weight (`RULZ_INT8_GRAD_KMAJOR`, `auto` by default). The
+backward sums over the weight's out features, but the stored weight is contiguous along its in features, so the int8
+tensor cores get that operand in the wrong order. RTX 30 and 40 cards (compute capability 8.x) have no 8-bit
+transposing load, so the kernel reads it one byte at a time. Compiled ahead of time for sm_89 (sm_86 is the same),
+one main-loop iteration of the first tile config (128 x 128 x 64) has 67 such byte loads and 455 instructions on the
+stored weight, and 3 and 365 on the copy; on the 128 x 128 x 128 tile, 131 -> 3 and 666 -> 426. OneTrainer measured
+the stored order about 30% slower on an RTX 4070 Ti SUPER and transposes from 1536 tokens. With `auto`, on compute
+capability 8.x and from 1536 rows per call (tokens times batch), each backward call first copies the weight with a
+tiled triton transpose and runs the kernel on the copy. The copy takes in x out bytes (about 100 MB for Krea 2's
+widest layer) and is freed when the call returns. torch's own `.t().contiguous()` was not used: it reads one byte per
+weight row in each warp. The output is bit-identical either way, because int32 sums are exact. This was checked on
+the CPU with triton's interpreter, for every tile config in both orders and for bf16, fp16 and fp32. Hopper and
+Blackwell keep the stored order. `1` copies on any GPU at any token count; `0` never copies. If the copy fails, one
+warning is logged and the stored order is used for the rest of the run; the fused kernel stays on. An out-of-memory
+error is passed on as usual. Not measured on a GPU yet: the 1536 threshold is OneTrainer's Ada figure.
+`scripts/bench_i8_grad.py --skip-int8 --skip-fp4` times both orders per Krea 2 shape and token count, copy included,
+and prints the token count from which the copy pays. The sm_120 (RTX 50) build shows the same byte loads (67 per
+iteration; 237 instructions vs 93 on the copy), so that A/B is worth running on an RTX 5090 too.
+
+On RTX 30 and RTX 40 (sm_8x), triton 3.8 and newer add a prefetch pass to GEMM loops that keeps the next step's 8-bit
+tiles in registers, one byte per register. The trainer compiles the `int8` backward kernel without that pass (only that
+kernel, only on triton 3.8+), as OneTrainer does for its own 8-bit matmul. This was checked by compiling, not on a GPU:
+with triton 3.9 for sm_86 and sm_89, 4 of the kernel's 8 autotune configs spilled registers with the pass (108 to 520
+bytes of spill stores per thread) and every config used more registers (230 to 255); without it none spill (128 to 255
+registers), which is the same code triton 3.7 made. On the k-major copy (above) the same 4 configs spill with the
+pass (188 to 696 bytes) and none without it. RTX 50 is not affected: triton does not run the pass there. The
+output is the same either way; the speed has not been measured yet. `scripts/check_triton_prefetch.py` repeats the
+compile check without a GPU, and `scripts/bench_i8_grad.py --prefetch-ab` times both on an RTX 30 / 40.
+`RULZ_TRITON_PREFETCH=1` keeps the pass. The setting is part of the kernel's cache key, so a kernel cached the other
+way is not reused.
+
+**Fused LoRA (`fused_lora`, opt-in, off by default).** A plain LoRA on a W8A8 layer otherwise runs as its own
+matmuls next to the int8 ones, and each [tokens, features] result is written, read back and added. With
+`fused_lora: true` the layer and its LoRA run as one autograd function (after OneTrainer's
+`LinearW8A8LoRAFunction`): in the forward, the LoRA's up projection `scale * (x A^T) B^T` is added inside the int8
+rescale kernel (fp32, one rounding with the bias); in the backward, the LoRA's input gradient `(g B) A` is added in the
+epilogue of the `int8` backward's grad_x kernel (with the weight in either order, above), and with the `bf16` backward as one addmm onto grad_x. For
+int8_convrot it is added before the inverse Hadamard as `(g B)(A H)`: H is symmetric and orthonormal, so this equals
+adding `(g B) A` after it, and rotating the [rank, in] weight costs nothing next to another pass over grad_x. The LoRA
+still reads the unrotated x. With `lora_dropout` the forward is fused the same way and the LoRA's input gradient goes
+back through the dropout (its mask is autograd's, so a checkpoint's recomputation draws the same one). The result is
+the unfused one up to rounding (one rounding instead of two or three; the CPU tests see at most about 1 bf16 / fp16
+step of the largest value). It applies only to `network_type: lora` without DoRA, on int8 / int8_convrot layers with
+`int8_matmul` on, bf16 or fp16 inputs on CUDA; everything else (LoKr, OFT, DoRA, nvfp4 or bf16 layers, a fine-tune,
+the sampling-only extras, Hull's gains and Keel's face tap while armed) runs the plain path, and the log says when the
+setting does nothing. It is a race key. `RULZ_FUSED_LORA_TRITON=0` turns its kernels off (the same sums then run as
+torch matmuls); if one fails at run time, one warning is logged and the torch version is used for the rest of the run.
+Untested on a GPU so far: `scripts/bench_int8.py --fused-lora` compares fused and unfused at Krea 2's layer shapes
+(ranks 16, 32 and 64). In the WebUI it is *Fused LoRA*, next to *int8 backward*.
+
 ### nvfp4 compute: native FP4 on Blackwell (`nvfp4_matmul`)
 
 nvfp4 layers multiply on the **FP4 tensor cores** of Blackwell GPUs (RTX 50, compute capability 12.x; B200 10.x)
@@ -1086,9 +1189,9 @@ ones with cosine 0.99 at sigma 0.2, 0.93-0.96 at 0.5 and 0.97-0.98 at 0.8, and a
 | **FP4** | **7.93** (-9%) | 0.0724 (every step within 0.0007) | 13.1 GB |
 
 20 steps show that training behaves the same, not what thousands of steps do with noisier gradients. Compare
-samples on your own data before using it for a final run, or race it: `int8_backward` and `nvfp4_backward` are race
-keys, so one race row with `nvfp4_backward=fp4` beside the bf16 run (and a bf16 row with its own `seed=` for the
-seed spread) shows whether FP4 keeps the likeness.
+samples on your own data before using it for a final run, or race it: `int8_backward`, `nvfp4_backward` and
+`fused_lora` are race keys, so one race row with `nvfp4_backward=fp4` beside the bf16 run (and a bf16 row with its
+own `seed=` for the seed spread) shows whether FP4 keeps the likeness.
 
 **Requantized weight from the stored codes (fp4 backward).** The weight the fp4 backward multiplies with, W^T in
 16-blocks along the output axis, is made by one fused triton kernel straight from the stored FP4 codes and block
@@ -1178,6 +1281,22 @@ it and, given a ComfyUI render of the same seed, prints the PSNR of each: run it
   18 dB from each other (same subject, shifted framing). Not compared with ComfyUI's render, not run inside a training
   run.
 
+### Speed boost in MiniMax-H3-Image samples (`sample_speed_boost`)
+
+With `sample_speed_boost: true` (Train tab, Attention kernel: "Speed boost in samples (H3 Image)"; off by default) the
+training samples of a MiniMax-H3-Image run render their first steps (2 of the usual 6) on a latent half as wide and half
+as high, then the latent is grown to full size, with fresh noise in the new fine detail, and the remaining steps run at
+full size. The early steps only settle the coarse shapes, which fit on the small grid at about a quarter of the cost.
+Only the training samples are boosted: likeness probes, self-training pictures and LoRA tests always render at full
+size, and so does every other model (the log says once that the setting does not apply). Off, a render is bit-for-bit
+what it was. The approach is SPEED ("Spectral Progressive Diffusion", Xiao, Chao, Yariv, Wetzstein, 2026), as used by
+LC Speed Boost (ComfyUI_LC123_nodes, MIT, (c) 2026 lonecatone23) and by Fizgig; the code (`rulztrainer/h3/speed_boost.py`)
+is RulZ's own, written from the maths. It has not been timed or compared with full-size samples on the real model yet:
+the CPU tests check the maths and the schedule with a stand-in model only. One known approximation: the step right
+after the grow starts between two of the model's distilled heads (about 0.94 at 6 steps), and the heads are picked as
+for any step off the grid, from the nearest grid point (as ComfyUI does), not by the exact share of the step each head
+covers.
+
 ## Settings a model cannot use
 
 Since 3.26.0, picking a model in the WebUI greys out the settings that model cannot use, on the Train tab and in the
@@ -1187,16 +1306,33 @@ and a run cannot disagree. There are two kinds:
 
 - **Refused**: the run would fail or train something other than you asked. The setting is put back to its default
   (once, with a message naming it), a choice list loses the values the model refuses (for SDXL the optimizer list has
-  no `keel_fb` or `hull`, the quantization list no `nvfp4`), and a config file that sets one stops the run at the start
-  with the reason. Today these are SDXL's (see [SDXL](#sdxl)) and clip frames above 1 on a model that is not a video
-  model (only MiniMax H3 and PAN 2 are).
+  no `keel_fb`, `keel3_fb` or `hull`, the quantization list no `nvfp4`), and a config file that sets one stops the run at the start
+  with the reason. Today these are SDXL's (see [SDXL](#sdxl)); Anima's: no full fine-tune, no text projection, no
+  quantized text encoder (see [Anima](#anima)), where LoKr, LoHa, GLoRA, OFT, DeLoRA and DoRA are refused too (the
+  LoRA file is kohya's plain layout; PSOFT and HRA save exactly that layout, so they are allowed on SDXL and Anima);
+  LTX-2.3's and LTX-2.5's (the settings that read the attention taps or the region maps, the `keel_fb`, `keel3_fb` and
+  `hull` optimizers, the identity loss, reward steps and the text projection); Wan 2.2 A14B's (the same, plus what
+  needs one model, since its two experts swap through the GPU, such as block swap, compile, a full fine-tune, two
+  GPUs, races, the async helpers, seed soups and probe noise checks); and clip frames above 1 on a model that is
+  not a video model (the video models are PAN 2, MiniMax H3, Wan 2.2 TI2V-5B, Wan 2.2 A14B text-to-video and
+  image-to-video, LTX-2.3 and LTX-2.5).
 - **Ignored**: the model never reads the setting, so it does nothing there. It is greyed out but keeps its value, so a
   switch to another model and back loses nothing. These are the sampling **Shift** and skip-layer guidance (only
   MOSS-Image reads them), SDXL's prediction and zero-terminal-SNR settings on every other model, the clip mode on a
-  model that trains on stills, and text-encoder quantization on SDXL.
+  model that trains on stills, text-encoder quantization on SDXL, the token length on Wan 2.2 and LTX (each always
+  encodes its own fixed length), `resolution_shift` on MiniMax-H3-Image, and the weight average (EMA) and render
+  helper on Wan 2.2 A14B.
 
 Configuration-race rows are not greyed out (they are free text); a row that sets a refused value is stopped by the same
 check when the race starts.
+
+Since 4.65.1, picking a model of another family on the Train tab puts the LoRA's layers back to that model's defaults:
+the *Target layers* boxes tick the new model's default groups, *Blocks to train* goes back to every block, and a video
+model's *Layers photos train* and *Blocks photos train* are emptied. Each model names its layers and numbers its blocks
+its own way, so choices made for the previous model do not carry over (before, ticks you had changed stayed, so a switch
+from MiniMax H3 to Krea 2 kept H3's ticks). A message names what was reset when it was not the old model's defaults.
+Switching between variants of one model (Krea-2-Raw and Krea-2-Turbo) keeps your ticks, and loading a config or a
+previous run brings its own.
 
 ## Training resolutions and resolution step-up
 
@@ -1239,7 +1375,12 @@ about 3 times the size of the LoRA in fp32 with Adam. Races and full fine-tunes 
 Set `resume_state` to one of those folders to continue where it stopped. Start checks it first: a folder that is not a
 complete state is refused (a folder holding states names the newest one inside), and so is a job folder that is
 itself a state. `resume_from` loads only LoRA weights from
-any exported file. A resumed run carries on with the likeness scale, best scores, patience, smoothing, learning-rate
+any exported file. A file that matches none of the run's LoRA layers (a LoRA of another model or network type) is
+refused; one that covers only part of them, or holds layers the run does not make, is named in the log with how many
+(since 4.47.0). A resumed run keeps the blocks of the LoRA it continues: with `lora_blocks` empty they come from what
+that run recorded, the state's settings or the file's metadata, so blocks the trainer picked itself (MiniMax H3's
+20-49 on stills, `still_lora_blocks` without clips) carry over to the WebUI's out-of-memory restart and to a resume
+set up from the job's `config.yaml`. A resumed run carries on with the likeness scale, best scores, patience, smoothing, learning-rate
 factor and face bias it had, and only a probe above the best files already in the job folder replaces them, even when
 those are newer than the state. A state saved by an older version has no controller: its scale and patience start
 over, and the log says so. The image order, the per-image loss watch and the identity-alignment head start fresh.
@@ -1309,7 +1450,9 @@ standard kohya `ss_*` training keys (`ss_seed`, `ss_learning_rate`, `ss_lr_sched
 `ss_max_train_steps`, `ss_batch_size_per_device`, `ss_gradient_accumulation_steps`, `ss_resolution`,
 `ss_training_comment`) and the run's settings as `rulztrainer_config`, with the private parts left out: folders and
 file paths, prompts, captions, trigger and class words, and anything named like a token, key or URL. Before 4.7.0 the
-whole config went in, so a shared file showed the folders it was trained from and its prompts.
+whole config went in, so a shared file showed the folders it was trained from and its prompts. An HRA file also
+carries `rulztrainer_network` = `lora` and `rulztrainer_trained_as` = `{"kind": "hra", "rank": r}` (see
+[HRA](#hra-network_type-hra)).
 
 ## Weight average (`lora_ema`)
 
@@ -1321,6 +1464,15 @@ accumulation or number of GPUs; it warms up over the first few hundred images an
 run. Training states keep the raw weights in `lora.safetensors` and the average beside them, so a resume continues
 both; a state without one starts the average from the resumed weights. The average costs one fp32 copy of the LoRA
 (about 0.2 GB at rank 16) and under a millisecond or two per step.
+
+**Where the average is kept (`ema_on_cpu`, since 4.61.0): `auto` (default), `on` or `off`.** With `on` the fp32 copy
+lives in system memory: after each step the weights are copied into pinned memory without waiting, and a background
+thread averages them while the next step trains, with the same numbers as on the card. `auto` does that when the copy
+is at least 256 MiB (a LoKr factor 8 on Krea 2 is about 0.8 GB), or at least 32 MiB when blocks are swapped; a rank-16
+LoRA's copy stays on the card. `off` keeps it on the card as before. A race keeps its averages on the card. The memory
+plan leaves an average kept in system memory out of the card's count (the 256 MiB rule only). Fizgig measured about
+1 GB less on a 16 GB card this way; **it has not run on a GPU in RulZ AI Trainer yet** (CPU tests only). The training
+log's weight average line says where it was kept and why.
 
 The default follows [Fizgig](https://github.com/shootthesound/Fizgig)'s measurement on MiniMax H3 (4-way A/B, 50
 epochs, same dataset and seed): decay 0.98 scored 61.5% likeness over epochs 41-50 against 56.5% without an average,
@@ -1353,8 +1505,10 @@ weight_noise_bound_norm: false  # scale each tensor back to its pre-noise norm a
   gradients get none. It has its own random generator, seeded from the run's seed and the step, so turning it on
   changes no other random draw (data order, timesteps, dropout), and a resumed run draws the same noise as an
   uninterrupted one.
-- **Where it applies.** LoRA and LoKr tensors only. DoRA's magnitude vector is left alone. It does nothing on OFT
-  (rotation generators, not plain weights) or on a full fine-tune, and the WebUI greys the controls there with the
+- **Where it applies.** LoRA, LoKr, LoHa, GLoRA and DeLoRA (its A and B, not lambda) tensors, and PSOFT's rotation.
+  DoRA's magnitude vector and PSOFT's two scale vectors are left alone. It does nothing on OFT
+  (rotation generators, not plain weights), on HRA (Householder vectors, not plain weights) or on a full fine-tune,
+  and the WebUI greys the controls there with the
   reason.
 - **Racing.** `weight_noise`, `weight_noise_mode` and `weight_noise_bound_norm` can vary per configuration in a race,
   for example `weight_noise=0` against `weight_noise=0.0125`.
@@ -1364,7 +1518,10 @@ weight_noise_bound_norm: false  # scale each tensor back to its pre-noise norm a
 
 ## Samples and monitoring
 
-`sample_seed` is the seed of the first prompt; with `sample_walk_seed` each further prompt uses seed + 1.
+`sample_seed` is the seed of the first prompt; with `sample_walk_seed` each further prompt uses seed + 1. A prompt line
+that ends in `--seed 77` (also `--seed=77` or kohya's `--d 77`) renders on seed 77 at every sample point instead, so a
+prompt with the trigger word and the same prompt without it can share a seed; the other prompts keep the seeds they had.
+Any other flag at the end of a line is dropped, and a `--` inside the sentence that no letter follows stays in the prompt.
 `sample_before_training` renders a sample set at step 0 for comparison. The log reports each prompt and the
 Monitor page shows the sampling step.
 
@@ -1484,7 +1641,7 @@ alpha = rank, about five times lower than a copied "3e-4" looks. When alpha diff
 included), the wizard's Learning rate setting and the Train tab's optimization row show what the rate acts like at
 alpha = rank, in the warning colour when that is more than 3 times above or below the recommendation for the model; the
 run's start log, the run report's Network line and the review of the run say the same. The readout changes nothing:
-defaults, saved configs and training are as before. It is left out for a full fine-tune and for LoKr and OFT (they
+defaults, saved configs and training are as before. It is left out for a full fine-tune and for LoKr, OFT, PSOFT and HRA (they
 train at scale 1 whatever alpha says). Automagic, Keel and Hull set their own rate, so the learning rate field is not
 the rate their weights get: the note says so instead of giving a number (alpha still scales their updates).
 
@@ -1497,7 +1654,7 @@ trained rate and weight decay, and the 3x warning compares the rate you entered 
 the review and the run report show the rate actually trained at. The saved config keeps the rate you entered. Resuming a run after switching it on or off moves the saved rates and weight decay to the new setting.
 
 It does nothing, and the checkbox is greyed out with the reason, for Automagic, Keel and Hull (they set their own rate),
-for a full fine-tune, LoKr and OFT, and when alpha equals rank. Under LoRA Isolation an Automagic or Keel pick trains with
+for a full fine-tune, LoKr, OFT, PSOFT and HRA, and when alpha equals rank. Under LoRA Isolation an Automagic or Keel pick trains with
 AdamW, so the scaling applies to that AdamW rate (the scaled rate is not held to the 1e-3 limit that picks AdamW's rate).
 LoRA+ multiplies the scaled rate as usual, and warm-up and schedules act on it. With Adam-type optimizers the scaling
 makes lora_up's updates match alpha = rank exactly, but lora_down starts from the same random values and so moves further
@@ -1967,8 +2124,8 @@ trains every picture model's LoRA presets on these settings since 6 Nov 2026.
   shape are orthogonalized together in batched multiplies (a LoRA's hundreds of small matrices one at a time made
   the optimizer step the slow part), at most `2^26` numbers at a time, so a full fine-tune's large matrices go a few
   at a time.
-- **Every adapter.** LoRA and LoKr factors are matrices; OFT's rotation blocks are orthogonalized one block at a
-  time; DoRA's magnitude vectors take their momentum scaled to the RMS a matrix gets (0.2 x lr). LoRA+ keeps its
+- **Every adapter.** LoRA and LoKr factors are matrices; OFT's rotation blocks (and BOFT's, [stages, blocks, b, b],
+  marked as a stack of b x b matrices on the parameter) are orthogonalized one block at a time; PSOFT's r x r rotation is one matrix and its scale vectors are treated like DoRA's magnitudes; DoRA's magnitude vectors take their momentum scaled to the RMS a matrix gets (0.2 x lr). LoRA+ keeps its
   meaning (`lora_up` steps `lora_plus_ratio` times further), the schedule, warm-up and per-image learning rate apply
   as with AdamW, and a full fine-tune can use it too (untested there; Fizgig keeps Adafactor for fine-tunes).
 - **Resume.** The state is one `momentum_buffer` per weight, as in `torch.optim.Muon`; a state of another optimizer is
@@ -1985,6 +2142,30 @@ stays Muon's. The rows run along the longer side (as in modded-nanogpt: an ortho
 already even), so a LoRA's `lora_down` is evened out per input feature and `lora_up` per output channel; a square OFT
 block stays about as it was. OneTrainer's Muon has it on by default. Costs one more fp32 number per row next to the
 momentum. Never run in a real training here: race `normuon` against `muon` and `adamw8bit` before relying on it.
+
+**CAME (`optimizer: came`, for LoRA, LoKr, OFT and DeLoRA; not yet tested on a real model in RulZ AI Trainer).** CAME
+(Luo et al. 2023, "Confidence-guided Adaptive Memory Efficient Optimization") is Adafactor's factored second moment
+plus a first moment, with each step scaled down where that first moment disagrees with the current update (the
+"confidence"). It keeps one fp32 number per weight and small row and column statistics, so its state is about
+Muon's (4 bytes per weight in the memory plan). It takes the learning rate as set, so the scheduler, warm-up and
+LoRA+ drive it as they drive AdamW. Its steps grow where the update holds steady, and on Fizgig's test they ran 4 to 30
+times larger than AdamW's at the same rate on a LoRA-shaped toy, so an AdamW-sized rate can overtrain: Fizgig uses
+5e-5, and RulZ AI Trainer warns above 1e-4. A full fine-tune refuses it (use `adafactor`). Source: the official
+implementation (github.com/yangluo7/CAME, MIT, copied unchanged into `rulztrainer/optimizers/came.py`). The Wizard
+never picks it: it is only a choice. Race it against `adamw8bit` before relying on it.
+
+### Prodigy + Schedule-Free (`optimizer: prodigyplus`)
+
+Since 4.63.0. Prodigy finds its own learning rate, and Schedule-Free replaces the schedule with an average of the
+weights, so `learning_rate` is 1.0 (a multiplier on the rate it finds; the box is locked) and the schedule and warm-up
+are ignored. Saves, samples, probes, maps and sweeps all use the averaged weights; training goes on with its own, and
+the resume state keeps those. Its options go in `prodigyplus_args` (space-separated `key=value`); the default is
+Fizgig's recipe `d0=1e-5 use_orthograd=True eps=None`, with weight decay from the Weight decay field. Bias correction
+is left out on purpose: Fizgig found it held the rate at its 1e-5 start through a whole 312-step Krea 2 run;
+`use_bias_correction=True` puts it back. Refused with it: the weight average (`lora_ema`), gradient clipping, races, a
+full fine-tune, `model_split`, per-picture and likeness lr control, LoRA+ and OFT scaled rates, weight noise, the reward
+stage and fused backward. Source: prodigy-plus-schedule-free v2.0.1 (Apache-2.0), vendored from Fizgig into
+`rulztrainer/optimizers/prodigy_plus.py`. The Wizard never picks it, and **it has not run on a real model here yet**.
 
 ## Self-tuning optimizers: Automagic 3 and 4 (`optimizer: automagic3 | automagic4`)
 
@@ -2091,7 +2272,7 @@ Every Automagic 4 setting applies; with every switch of its own off it is Automa
   reports better quality and stability on a 6-image SD 1.5 fine-tune, and that equal rates for both factors then
   suffice (LoRA+ is not needed). `keel_gauge_eps` (0.01) is the solve's floor as a fraction of the larger Gram's
   mean diagonal: `lora_up` starts at zero, so the still-small factor is scaled by about the identity until it has
-  grown. The solves run in `step()`, after gradient clipping; LoKr, OFT and a fine-tune have no pairs, so there Keel
+  grown. The solves run in `step()`, after gradient clipping; LoKr, OFT, DeLoRA, PSOFT and a fine-tune have no pairs, so there Keel
   is Automagic 4 (the log says so). Since 4.11.0 the pairs are done in batches, not one at a time: pairs of the same
   shape are stacked (at most 256 MB at once), their r x r matrices inverted together and applied with one batched
   matrix multiply, the cautious mask on the stack. Same results to rounding (5e-7 to 3e-6 relative). One pair at a
@@ -2223,6 +2404,30 @@ These levers change the training objective and data for likeness, all off by def
   1.5 / `background_loss_weight` 0.3, `face_margin`, `region_feather_cells`), normalised to mean 1 and stored as
   `<stem>_regions.safetensors`. The per-cell squared error is multiplied by it. `region_prior_weight` adds an
   optional prior-preservation term on background cells toward the base model's prediction (extra forward).
+- **Reduce the background sent through the model** (`background_kept: all | half | quarter`; Krea 2 since 4.64.0;
+  MOSS-Image, FIBO 2.0 (text-to-image LoRAs), Qwen-Image 2.1, FLUX 3 Klein, FLUX.2 Klein 9B and 4B, Ideogram 4,
+  Z-Image and Anima since 4.70.0; MiniMax-H3-Image and P-H3-Image since 4.71.0; after Fizgig's background thinning):
+  with the region-weighted loss on, each step
+  sends only some of a picture's image tokens through the model: every cell of the person mask and face box, a ring
+  2 cells wide around them, and a fresh random half or quarter of the rest of the background. Each kept token keeps
+  its own position. The loss is the region-weighted loss over the kept cells, with their weights rescaled to mean 1
+  over them, so keeping every cell gives exactly the ordinary loss. That rescaling also shifts weight toward the
+  subject: on a thinned step the background holds less of the weight sum than with all (the log's "kept weight
+  share" says how much of it the kept cells hold). Measured on Krea 2 only (RTX PRO 6000, 1 MP, 300 steps,
+  2026-12-06): half gave 25% and a quarter 35% faster steps than all (0.750, 0.562 and 0.490 s/step), with the same
+  likeness and the same peak memory, because the full-size likeness probes set the peak. The other models have not
+  run on a GPU yet: their tests show on small models that a thinned step equals a full step with the dropped tokens
+  hidden, not what it does to speed or likeness. Expect a smaller gain where the text rows are a large part of the
+  sequence (FLUX.2 Klein runs every text row, padding included). On MiniMax-H3-Image and P-H3-Image one image token
+  covers 2x2 cells (32 px): a token runs when any of its cells is the person or the face box, the ring is 2 tokens
+  (64 px) wide, the share is counted in tokens, and the loss reads the 4 cells of each kept token. Pictures without
+  a person mask (a face box alone, regularisation pictures) train whole; the log
+  counts them. Samples, likeness probes, region sweeps and the memory calibration always use every token. It needs
+  `region_weights: true` and `batch_size: 1`, and is refused with the settings that read every token or the whole
+  prediction: `isolation`, `id_loss_weight`, `attn_localize`, `id_align`, `body_align`, Keel's `keel_face_gain`,
+  `hull_regions: parts`, the region watch and steering, `region_class_weights`, `element_boost`, `loss_type: band`,
+  races and `multi_gpu: data_parallel` (`model_split` and block swap are fine). On Windows the memory plan counts
+  1 GB more (a token count that changes every step holds spare memory).
 - **Timestep emphasis**: `timestep_sampling: identity` (logit-normal mean -0.5, median sigma ~0.38),
   `content` (sigma = u^`content_power`, low-noise heavy) or `style` (mirror), plus `sigma_min` / `sigma_max`.
 - **Automatic crops** (`crop_augment: face | face+bust`): a square face crop (`crop_face_scale` x face size) and a
@@ -2675,8 +2880,10 @@ what each learned on its own fades. Untested on this trainer: compare by eye too
 
 - **What is averaged** is each layer's weight change (up @ down x alpha / rank; LoKr: kron(w1, w2)), never the
   factors: two runs can reach the same change with entirely different factors. A layer one file does not change counts
-  as zero for it. LoRA and LoKr files of the same model (ComfyUI, PEFT or LyCORIS keys); OFT and DoRA change the
-  weights through the base weights, so they cannot be averaged from the files alone.
+  as zero for it. LoRA, LoKr and LoHa files of the same model (ComfyUI, PEFT or LyCORIS keys; a LoHa is read as a
+  rank r squared LoRA; a PSOFT run's files are plain LoRA files and soup exactly at rank 0, the soup's metadata
+  does not say PSOFT); OFT, DoRA and GLoRA change the weights through the base weights, so they cannot be averaged
+  from the files alone.
 - **Rank** (`soup_rank`, 32): the average of three rank-16 LoRAs has rank up to 48. `0` saves it exactly (LoRA files
   only: the factors side by side); a rank keeps the directions the files share and drops the ones only one has (an
   SVD, the full fine-tune's extraction). A LoKr changes nearly every direction of a layer, so a low rank keeps little
@@ -2719,8 +2926,9 @@ too.
   the picture gets); a seed list; strengths from 0 to 2 (default 0.8, 1.0, 1.2). The size, steps, guidance and
   negative are the first run's sample settings, the same for every LoRA so the grid is fair. Strength scales the
   LoRA's change while rendering; 1.0 is exactly the probes' render, and no file is rewritten. At most 2000 pictures.
-- **Seed soups (optional):** average two or more of the ticked LoRA or LoKr files into one more contestant (exact for
-  LoRA files, the config's rank for LoKr; not OFT, DoRA or kohya files). The soup is saved in the test's folder.
+- **Seed soups (optional):** average two or more of the ticked LoRA, LoKr or LoHa files into one more contestant
+  (exact for LoRA files, the config's rank for LoKr, its square for LoHa; not OFT, DoRA, GLoRA or kohya files, and not
+  under a config with DoRA). The soup is saved in the test's folder.
 - **Where it runs:** this PC's GPUs (a GPU a training job uses cannot be picked, and the training queue waits while a
   test runs), or a vast.ai instance from the **Run on** list, which renders with the instance's own files and GPUs and
   is downloaded when it ends. Each test runs as its own process (`python -m rulztrainer.loratest run <folder>`), so the
@@ -2743,6 +2951,48 @@ too.
 
 The file format and the instance commands (`rulz_agent.py test-start | test-status | test-stop`, `rulz_remote.py
 pull --tests`) are in `docs/lora-test-contract.md`.
+
+## Intruder reduction (`python -m rulztrainer.intruders`, experimental, since 4.59.0)
+
+A LoRA learns its subject, but in some layers it also adds whole new directions that nothing in the base model
+resembles. The paper behind this ("LoRA vs Full Fine-tuning: An Illusion of Equivalence", Shuttleworth et al., 2024)
+calls them intruder dimensions and ties them to forgetting: the model drifts from what it knew. On a character LoRA
+that can show as training rooms and outfits leaking into probes, or full-body probes turning into portraits. This tool
+finds those directions in a finished LoRA and turns them down. Ported from PEFT 0.22.0's `reduce_intruder_dimension`
+(Apache-2.0). Not yet tested on real weights: compare by eye too.
+
+- **How it finds them:** per layer, the top `top_k` (10) directions of the base weight plus the LoRA's change are
+  compared with all of the base weight's own directions; one whose closest match has a cosine below `threshold` (0.5)
+  is an intruder. A quick low-rank pass picks the layers that get the full check (on by default; `--no-lowrank` checks
+  every layer in full, slower).
+- **What it changes:** each intruder is turned down to `lambda` of its size (0.75 by default; 0 removes it). One new
+  LoRA per lambda, next to the original: `<file>_intruders-l0.75.safetensors` (with `-k` / `-t` added when top_k or
+  threshold are not the defaults). It never overwrites a file. The change is saved exactly: a layer with k intruders
+  gets rank r + k, and layers without any are copied unchanged. (PEFT squeezes the result back to rank r, which also
+  drops part of the rest of the change.) The new file uses the original's layout (ComfyUI, PEFT, folded, comfy_ab or
+  kohya) and loads in ComfyUI like any LoRA.
+- **The cost:** PEFT warns that it "comes at a cost of task accuracy". Here that means some likeness can go with the
+  intruders. Try 0.75 first, then 0.5, and compare them with the original in Test LoRAs.
+- **What it needs:** the run's `config.yaml` next to the LoRA (or `--config`). The base model is loaded from it the
+  way the run loaded it (its quantization; `--quant` overrides), on the CPU, and each layer is checked on its own, so
+  memory is the model plus a few hundred MB. On the CPU a big model takes hours; `--device cuda:N` runs the checks on
+  a GPU, only when you pick one. If the run's base model files are no longer on this PC, the family's loader fetches
+  them again as a training run would (that can be many GB).
+- **What it refuses:** DoRA (no LoRA can hold its change), LoKr, OFT, BOFT, LoHa, GLoRA and other files that are not
+  plain LoRAs, PEFT files whose alpha is not their rank (ComfyUI and diffusers read those at different strengths), and
+  Wan 2.2 A14B LoRAs (two experts).
+- **The report:** how many directions were turned down in how many layers, the layers with the most, and the time
+  taken. The new file's metadata (`rulztrainer_intruders`) holds the same numbers.
+
+In the WebUI, the **Test LoRAs** tab's **Intruder reduction** section picks a LoRA of a run on this PC and runs the
+tool in the background (CPU by default; a GPU that a training job or a test uses cannot be picked). It shows the
+progress, and **Test in LoRA tester** fills the tester's form with the original and the new files at strength 1.0 and a
+face and a body prompt. This works for every file layout, kohya files (SDXL, Anima) included: the tester fits its
+slots to each file's ranks, so the layers with directions added load as they are.
+
+From the command line, in the trainer's folder: `python -m rulztrainer.intruders <lora> --lambda 0.75 0.5 [--top-k
+10] [--threshold 0.5] [--no-lowrank] [--device cpu|cuda:N] [--config <run>/config.yaml] [--quant <fmt>] [--status
+<file>.json]`.
 
 ## Post-hoc EMA (`scripts/posthoc_ema.py`)
 
@@ -3260,7 +3510,7 @@ saved before it existed, while their job folder is still there. *Rename* gives a
 its history file only (never the job folder). *Export spreadsheet* downloads each ticked run's likeness spreadsheet (see
 *Export spreadsheet* under the likeness probes), from the raw probe scores the history keeps for it.
 
-**Run again and settings diff.** Each new run's history file keeps all of the run's settings (runs saved before 4.13.0 get theirs from *Import old runs* while their job folder still holds that run, and vast.ai runs from the `config.yaml` the Fleet downloaded; a run whose settings were never kept has only a part of them). Tick runs and use the buttons under the table. **Open in Train tab** (one run) fills the Train tab with that run's settings under a free job name and takes you there; the notice has an Undo, and says how many settings an old run did not record (they stay at their defaults, so check the model and dataset paths). **Queue again** (one or more runs) adds each run to the queue again; leave **Seeds** empty to keep each run's seed, type `+1` to add one to it, or give a list such as `1-4` or `1, 3, 7` to queue every ticked run once per seed, named `<job>_s<seed>`. Choose **This PC** or, when a Fleet is set up, **Fleet** (the first idle instance takes each run). A run whose settings were only partly recorded is not queued, and the notice says why. **Compare settings** (two to four runs) lists only the settings that differ, one column per run; settings a run did not record are not compared.
+**Run again and settings diff.** Each new run's history file keeps all of the run's settings (runs saved before 4.13.0 get theirs from *Import old runs* while their job folder still holds that run, and vast.ai runs from the `config.yaml` the Fleet downloaded; a run whose settings were never kept has only a part of them). Tick runs and use the buttons under the table. **Open in Train tab** (one run) fills the Train tab with that run's settings under a free job name and takes you there; the notice has an Undo, and says how many settings an old run did not record (they stay at their defaults, so check the model and dataset paths). **Queue again** (one or more runs) adds each run to the queue again; leave **Seeds** empty to keep each run's seed, type `+1` to add one to it, or give a list such as `1-4` or `1, 3, 7` to queue every ticked run once per seed, named `<job>_s<seed>`. Choose **This PC** or, when a Fleet is set up, **Fleet** (the first idle instance takes each run; when a run would upload files of this computer, files it sent for that run before, it lists them with their sizes first and queues that run only on **Upload and queue**). A run whose settings were only partly recorded is not queued, and the notice says why. A vast.ai run's settings were written by the instance, so a job name in them that is a path is refused, and so is a network path (a shared folder of another computer) in any of its settings when it is queued again on This PC or opened in the Train tab (which leaves a network output folder or resume state out); a run of this computer's own is taken as it is. **Compare settings** (two to four runs) lists only the settings that differ, one column per run; settings a run did not record are not compared.
 
 **Experiments** (since 4.16.0). An experiment repeats each configuration with several training seeds, because runs of the same settings differ by several points and one run cannot tell a better setting from luck. To make one, tick runs and use **Queue again** with **Seeds** such as `1-4` and an **Experiment name**: every ticked run becomes one arm (its own arm name if it has one, else its label cut to 40 characters) with one run per seed. Or set *Experiment* and *Arm* under Advanced > Experiment on the Train tab (the same arm, a different seed for each run). Both only tag the runs; training is unchanged. The **Experiments** section, above Saved files, lists the experiments newest first. Pick the metric (combined, face, body or gold), which probes count (the second half of each run, or from a step), how they become one score per run (mean, best or final) and the baseline arm; your choices are kept per experiment. The table gives each arm's runs, mean, spread (sd) and 95% interval, the copy-limit breaches, how much of the framing was kept, where the score came from and its runs. Under it, each arm gets a verdict against the baseline: whether the gap is settled or inside the noise, and how many runs per arm would settle it. The run, not the probe seed, is the unit: the probes of one run share its LoRA, so more probes do not make the arm more certain, more runs do. **Runs with the same settings in your history** pools every saved run that has the baseline's exact settings, tagged or not, so a single new run can be read against the spread you have already seen. The chart shows every run as a dot, each arm's mean as a diamond and its interval as a line.
 
@@ -3470,7 +3720,7 @@ data"; ~20% slower steps; files ~1/64 of the weights, about 400 MB on a 12B mode
 - EMA, the configuration race (one row `network_type=lokr, lokr_factor=8` against a LoRA row trains both on the same
   layers and lets the probes pick), the sampling model and data parallel all handle it.
 
-## OFT (`network_type: oft`) and DoRA (`dora`)
+## OFT (`network_type: oft`), BOFT (`network_type: boft`) and DoRA (`dora`)
 
 Two more adapters to race against LoRA and LoKr. Both save files ComfyUI's LoRA loader applies as they were trained:
 its own weight-adapter code, run on the saved keys, reproduces the training forward to about 1e-7 (plain and int8
@@ -3489,6 +3739,24 @@ weights, with and without the OFT constraint). diffusers has no loader for eithe
   backgrounds in the probes, copy over 0.6 by step 200). At 5e-5 it held the face and was the only run that kept
   the full-body framing, second to Keel on likeness: on Qwen-Image 2.1 use about half Krea 2's lr
   ([test results](docs/experimental-test-results.md#qwen-image-21-optimizers-and-oft)).
+- **BOFT** (butterfly orthogonal fine-tuning; `network_type: boft`; since 4.62.0; **not yet tested on real weights**). OFT in
+  several stages: instead of one block-diagonal rotation, `boft_stages` (2) rotations are applied one after the other,
+  each after a shuffle of the channels, so stage k mixes channels across twice the span of stage k - 1 and the stages
+  together can move channels that one OFT's blocks never touch, with far fewer weights than one big block. Source:
+  Liu et al., "Parameter-Efficient Orthogonal Finetuning via Butterfly Factorization" (ICLR 2024); the files follow
+  LyCORIS' butterfly OFT (the same as HF PEFT's BOFT in method). It is OFT's closest relative, and OFT is the one
+  confirmed gain on Krea 2 ([test results](docs/experimental-test-results.md)), which is why it is worth a race row;
+  nobody has measured it here. Settings: `oft_block_size` (32, the largest even divisor of a layer's outputs up to it
+  that leaves the block count divisible by 2^(stages - 1); a layer that cannot have all the stages gets fewer, and one
+  log line says how many and which sizes), `oft_constraint` (the cap on the whole rotation), `oft_scaled_lr` (blocks
+  grouped by size, as for OFT) and `boft_stages`. Each stage costs about one OFT's weights, step time and activation
+  memory, so the cost grows with the stages. A layer with an odd number of outputs cannot be a BOFT layer: leave it
+  out of `lora_targets`. Keys: `<stem>.oft_blocks` [stages, blocks, size, size] (4-D) and always `<stem>.alpha` (the
+  cap, 0.0 for none: ComfyUI's BOFT adapter reads a missing alpha as an error and leaves the layer unpatched). They load
+  in ComfyUI's normal LoRA loader, which merges them into the weight exactly as trained (the tests reproduce its
+  `boft.py` merge); not in diffusers. ComfyUI's bypass loader also rotates the bias, which the merge and the training
+  forward do not: a bypass-loaded BOFT file differs there. Rank, alpha, LoRA+, DoRA, Hull, weight noise, soups and
+  post-hoc EMA do not apply, as for OFT; an OFT file does not load into a BOFT run or the reverse.
 - **DoRA** (weight-decomposed LoRA, on a LoRA or a LoKr). The merged weight is W' = (W + delta) * m / ||W + delta||
   per input column: the adapter steers the direction, and a magnitude m per input channel trains on its own (it
   starts at ||W||, so the layer is unchanged at step 0). The norm is computed every forward from the dequantized
@@ -3505,6 +3773,7 @@ weights, with and without the OFT constraint). diffusers has no loader for eithe
   same reason; as a learning-rate factor it is the same under Adam and the saved `oft_blocks` stay what ComfyUI reads.
   Layers whose outputs do not divide by `oft_block_size` get smaller blocks and so a higher rate. Ignored by the
   self-tuning optimizers and Hull. A race key.
+- PSOFT is refused in a race (run it as separate jobs).
 - In a race: rows like `network_type=oft, oft_block_size=32` or `dora=true` next to a LoKr row train on the same
   layers from the same start, and the probes pick. EMA, the sampling model, data parallel, `resume_from` and the
   race's saved files all handle both.
@@ -3520,6 +3789,300 @@ weights, with and without the OFT constraint). diffusers has no loader for eithe
   DoRA's extra time is the norm from the full (dequantized) weight in every forward and its recompute; while
   samples and probes render it is computed once per layer per round (a probe: 14-15 s, as LoKr's). ComfyUI's own
   loader (a 2026-10-20 build) read every key of the three race files above and merged them without errors.
+
+## OFT + LoRA (`network_type: oftlora`) and the other combined adapters
+
+New in 4.65.0: an OFT rotation and a plain LoRA trained together on the same layers. **Never run on real weights here: there are no
+likeness numbers yet.**
+
+- **What it trains.** For every targeted layer, the frozen layer's output y is rotated by OFT's blocks and a LoRA is added
+  on top: `out = y + m * (R - I)^T (y - bias) + m * (alpha / rank) * up(down(x))` per block of output channels, where m is the
+  strength. The
+  rotation is plain OFT's (the bias is left out of it); the LoRA is not rotated and the fused LoRA path is not used.
+- **Settings.** `network_type: oftlora` with OFT's `oft_block_size`, `oft_constraint` and `oft_scaled_lr`, and the LoRA's
+  `lora_rank`, `lora_alpha` and `lora_plus_ratio` (LoRA+ lifts only the LoRA's up matrices). New:
+  `oftlora_oft_lr_ratio` (default 1): the rotation blocks learn at `learning_rate x ratio` (times OFT's scale for
+  their block size when `oft_scaled_lr` is on). Automagic and Keel set their own rates and ignore it with a warning.
+  `lr_alpha_scale` does nothing for this kind (one rate trains both halves). Weight noise acts on the LoRA half only.
+  Races can put LoRA, OFT and OFT + LoRA rows side by side.
+- **The saved file is one safetensors file with two halves.** Every key starts with `rz_oft.` (the keys a plain OFT file
+  would hold) or `rz_lora.` (the keys a plain LoRA file would hold, in the run's `lora_format`); there are no other keys.
+  The metadata has `rulztrainer_network` = `oftlora` and `rulztrainer_oftlora_layout` = `1`. The kohya format is refused.
+- **Where it loads.** Only through the **RulZ OFT + LoRA + LoKr Loader** node (called RulZ OFT + LoRA Loader in ComfyUI-RulZnodes
+  1.17.0, which reads OFT + LoRA files) from ComfyUI-RulZnodes **1.17.0 or later**, which has
+  separate OFT and LoRA strengths; put it first after the model loader. Stock LoRA loaders load nothing from the file and
+  log "lora key not loaded" warnings (ComfyUI keeps one alpha per layer and only the last adapter, which is why the halves
+  carry prefixes). diffusers cannot load it. Checked on CPU against ComfyUI's own `load_lora` and `calculate_weight`: the
+  two halves, applied OFT first and then LoRA, give the trainer's merged weight to within 1e-6 (fp32) in the comfy,
+  folded, comfy_ab and peft layouts, with and without the constraint, at strengths 1 and 0.5.
+- **Resume, the LoRA tester and probes** read the file back exactly (a run resumes from its state folder's
+  `lora.safetensors`). The tester finds the kind by the key prefixes.
+- **Refused with OFT + LoRA** (the config or the tool says why): DoRA, kohya export, a full fine-tune, the `hull`
+  optimizer, soups, post-hoc EMA and the intruder tool (the in-training weight average, `lora_ema`, works as it does
+  for OFT and LoRA); also using the file as a sampling-only LoRA or
+  training adapter, and loading a plain LoRA or OFT file into an OFT + LoRA run or the reverse.
+- **Not tested on real weights.**
+
+### OFT + LoKr, LoRA + LoKr and OFT + LoRA + LoKr
+
+Three more combined kinds, built on the same code as OFT + LoRA (one table of parts in `combined.py`). **Never run on real
+weights: there are no likeness numbers yet.** Each trains its parts together on the same layers and saves ONE file:
+
+| `network_type` | parts | forward |
+| --- | --- | --- |
+| `oftlokr` | OFT + LoKr | `y + m (R - I)^T (y - bias) + m kron(w1, w2) x` |
+| `loralokr` | LoRA + LoKr | `y + m (alpha / rank) up(down(x)) + m kron(w1, w2) x` |
+| `oftloralokr` | OFT + LoRA + LoKr | all three parts |
+
+- **What they train.** The OFT part rotates the frozen layer's output as above; the added parts (a LoRA, a LoKr) are not
+  rotated. The LoKr part is a plain LoKr's (`lokr_factor`), always at scale 1: `alpha` and `lora_alpha` do not touch it
+  (OFT + LoKr has no LoRA part, so `lora_rank` and `lora_alpha` do nothing for it).
+- **Settings.** `network_type` with the parts' own settings: `oft_block_size`, `oft_constraint`, `oft_scaled_lr` and
+  `oftlora_oft_lr_ratio` for an OFT part; `lora_rank`, `lora_alpha` and `lora_plus_ratio` for a LoRA part; `lokr_factor` for
+  a LoKr part. New: `combined_lokr_lr_ratio` (default 1): the LoKr tensors learn at `learning_rate x ratio`, in an optimizer
+  group of their own when the ratio is not 1. Automagic, Keel and Hull set their own rates and ignore both ratios (with a
+  warning each); prodigyplus refuses a ratio other than 1. DoRA, a full fine-tune and the `hull` optimizer are refused, as
+  for OFT + LoRA; weight noise acts on the LoRA and LoKr tensors, never the rotation. The WebUI shows each setting for the
+  kinds that use it.
+- **The saved file** is one safetensors file, layout 2: every key starts with `rz2_oft.`, `rz2_lora.` or `rz2_lokr.` (the keys
+  a plain file of that part would hold, in the run's `lora_format`; no other keys). The metadata has `rulztrainer_network` =
+  the kind and `rulztrainer_oftlora_layout` = `2`. OFT + LoRA files stay layout 1 with `rz_oft.` / `rz_lora.` exactly as
+  4.65.0 wrote them, and a reader of one layout refuses the other. Readers find the kind from the key prefixes, never from the
+  metadata, and refuse an unknown prefix, keys of both layouts, a key without a prefix, a wrong set of parts or a metadata
+  layout other than 1 or 2. The kohya format is refused.
+- **Where they load.** Only through the **RulZ OFT + LoRA + LoKr Loader** node, ComfyUI-RulZnodes **1.18.0 or later** for the
+  LoKr kinds, with a strength per part (put it first after the model loader: the OFT part rotates whatever patches came
+  before it). Stock loaders load nothing from the file; diffusers cannot load it. Checked on CPU against ComfyUI's own
+  `convert_lora`, `load_lora` and `calculate_weight` (each part's prefix removed, applied OFT, then LoRA, then LoKr, at
+  strengths 1, 0.5 and 0.25): the result equals the merged weight `W' = W + m_oft (R - I)^T W + m_lora s up @ down + m_lokr
+  kron(w1, w2)` to within 1e-6 in fp32 (comfy, folded, comfy_ab and peft layouts, with and without the constraint) and the
+  Trainer's own forward at strengths 1, 1, 1 to within 1e-6; a bf16 file differs by bf16's rounding of the weight (below
+  1e-2). `load_lora` on the unstripped file patches nothing.
+- **Resume** compares the parts a kind has (rank only with a LoRA part, factor only with a LoKr part, block size only with
+  an OFT part; the constraint may change, as for OFT). The LoRA tester, probes and races (LoRA, LoKr, OFT and all four combined kinds side by side) read the
+  file back exactly.
+- **Refused:** the same list as OFT + LoRA (kohya export, soups, post-hoc EMA, the intruder tool, sampling-only or training
+  adapter use, loading a file of another kind).
+- **Not tested on real weights.**
+
+## HRA (`network_type: hra`)
+
+New in 4.60.0: another adapter to race against LoRA, LoKr and OFT. **Never run on real weights here: there are no likeness numbers
+yet.** HRA (Householder reflection adaptation; Yuan et al. 2024, "Bridging the gap between low-rank and orthogonal
+adaptation via Householder reflection adaptation") ported from Hugging Face PEFT's `tuners/hra` (Apache-2.0).
+
+- **What it trains.** `lora_rank` Householder vectors per layer (the rank must be **even**). The layer's weight
+  becomes W times a product of r reflections: an orthogonal, rotation-type change of the layer's input side, like
+  OFT's, which was the one confirmed gain on Krea 2. It starts exactly at the base model (the vectors are paired so
+  that they cancel) and keeps the weights' norms. Its parameters per layer are `in_features x r`, about half a LoRA
+  of the same rank. It trains at scale 1: `lora_alpha` is ignored. There are no other new settings. Start the
+  learning rate where OFT trains on that model (untested).
+- **Precision.** HRA computes its small projections in fp32: in bf16 the shift it subtracts from each layer's input
+  was mostly rounding noise near the start (measured: 820% error against 0.7% in fp32). At the layer's output, bf16
+  training then rounds HRA's change exactly as much as a plain LoRA's (measured equal at every size of change).
+- **The saved file is a plain LoRA.** `lora_down` / `lora_up` at rank r and alpha = rank, holding HRA's exact weight
+  change, so it loads in ComfyUI, diffusers and every other LoRA loader with no new code, unlike OFT. It is exact
+  for the base weights it trained on (the dequantized model the trainer loaded); on a base of another precision
+  (trained on int8, used on bf16) the change is very slightly off. The metadata carries `rulztrainer_network` =
+  `lora` and `rulztrainer_trained_as` = `{"kind": "hra", "rank": r}`. For SDXL and Anima the file is kohya's plain
+  LoRA layout, so HRA is allowed there (LoKr, LoHa, GLoRA and OFT are not).
+- **Resume.** An HRA run continues only from its training state folder (`state_<step>/`, which also holds
+  `adapter_native.safetensors` with the Householder vectors). Resuming from a saved LoRA file alone is refused: the
+  file holds the weight change, not the vectors.
+- **Refused with HRA** (the config says why): DoRA, LoRA dropout above 0, an odd rank or one below 2, the `hull`
+  optimizer and a full fine-tune. Weight noise is skipped with a warning (as on OFT), and `oft_scaled_lr` and
+  `lora_plus_ratio` do nothing (they act on OFT's blocks and on LoRA's up matrices).
+- **Left out: PEFT's Gram-Schmidt option (`apply_GS`).** Measured here, it does not start at the base model (the
+  step-0 change was 36% of the weight's size) and its gradient blew up.
+- Source: the paper above and PEFT's `tuners/hra`. In a race: rows like `network_type=hra, lora_rank=16` next to
+  an OFT row.
+
+## LoHa and GLoRA (`network_type: loha` / `glora`)
+
+Two more LyCORIS adapters, added as completeness options (new in 4.52.0; the Wizard shows their Rank,
+Alpha and DoRA settings since 4.62.1). **Neither has been tested on real
+weights**: the CPU tests check the math against ComfyUI's own formulas, and small saved files (both kinds, with and
+without DoRA) load in ComfyUI's own adapter code with the same weight change; nothing has trained on a real model or
+been rendered in ComfyUI yet.
+LoKr and DoRA tied a plain LoRA on Krea 2 ([test results](docs/experimental-test-results.md)), and LoHa is the same
+kind of adapter as LoKr, so do not expect a gain. Source: LyCORIS (`lycoris/modules/loha.py`, `glora.py`); PEFT has
+LoHa too. ComfyUI's weight adapters (`loha.py`, `glora.py`) read the files as saved; diffusers has no loader.
+
+- **LoHa** (Hadamard product). Two rank-r pairs multiplied element by element:
+  delta = ((w1_a @ w1_b) * (w2_a @ w2_b)) x alpha / rank, so the change can reach rank r squared with twice a LoRA's
+  weights. It uses `lora_rank` and `lora_alpha` like a LoRA. Init as LyCORIS (no scalar): w1_b and w2_b normal(0, 1),
+  w1_a normal(0, 0.1), w2_a zero, so the change is zero at step 0. The forward goes through the rank-r squared factors
+  when that is cheaper than the full [out, in] change, else builds the change; gradients reach all four factors either
+  way. Keys: `<stem>.hada_w1_a` [out, r], `.hada_w1_b` [r, in], `.hada_w2_a`, `.hada_w2_b` and `.alpha`. Tucker
+  (`hada_t1` / `hada_t2`, conv layers) is not written or read.
+- **GLoRA.** A change that scales with the layer's own weight plus a low-rank part:
+  delta = (W @ a1 @ a2 + b1 @ b2) x alpha / rank. It trains as `base(x + s a1 a2 x) + s b1 b2 x` (s = alpha / rank),
+  so the frozen layer runs on a modified input, which works on int8 / fp8 / nvfp4 layers as they are; the bias is not
+  changed. Init: a1 and b1 kaiming-uniform, a2 and b2 zero. Keys: `<stem>.a1.weight` [in, r], `.a2.weight` [r, in],
+  `.b1.weight` [out, r], `.b2.weight` [r, in] and `.alpha`. ComfyUI tells GLoRA's new and old layouts apart by shape
+  and reads a square layer as the old one when the rank equals its size, so a GLoRA rank must stay **below the smaller
+  side of every targeted layer** (a layer that cannot take it refuses the run with the module's name). Because
+  `W @ a1 @ a2` comes from the base weights, **a GLoRA file is exact for the base precision it was trained on** and
+  slightly different when ComfyUI applies it to a base of another precision.
+- Saved stems are LoKr's (`diffusion_model.<module>`, or `transformer.<module>` for the PEFT-layout families); the
+  metadata carries `rulztrainer_network: loha | glora`, `ss_network_module: lycoris.kohya` and
+  `ss_network_args: {"algo": "loha" | "glora"}` (+ `dora_wd` with DoRA). Kohya-layout families (SDXL, Anima) refuse both
+  kinds, as they refuse LoKr.
+- **DoRA** works on both (ComfyUI applies `dora_scale` to LoHa and GLoRA in `weight_decompose`, on the input axis this
+  trainer writes). Their changes are built densely for the norm, once per forward, like a LoRA's norm but without the
+  column-wise shortcut: expect the DoRA slowdown to be at least LoRA's.
+- Where they differ from LoKr: LoHa and GLoRA use rank and alpha (alpha / rank scales them; `lr_alpha_scale` applies);
+  LoRA+ and Keel's pairs do not (they go in the plain parameter group, like LoKr's); Hull refuses them. Weight noise,
+  EMA, the configuration race (`network_type=loha` / `glora` rows), the sampling model, data parallel, block swap,
+  `resume_from` and the Lora Tester (GLoRA on one device) handle them. A LoHa file can be souped and post-hoc averaged (read as a
+  rank r squared LoRA, saved as a LoRA) and used as a sampling-only `turbo_lora` / `sample_lora` or a training adapter;
+  a GLoRA file cannot
+  (its change needs the base weights), and neither can a Tucker LoHa.
+
+## DeLoRA (`network_type: delora`, experimental, untested on real weights)
+
+DeLoRA (Bini et al. 2025, "Decoupling Angles and Strength in Low-rank Adaptation") trains a LoRA's direction and its
+strength apart. Each rank component is normalized by the norms of its own A row and B column, so only its direction
+counts, and one number per layer, `delora_lambda`, bounds how large the whole change can get, scaled per input column
+by the frozen weight's column norms. The change cannot grow past that bound, so the paper expects less drift on
+prompts the training set does not cover; PEFT's own image benchmark (below) did not show that. The math follows PEFT 0.22.0's `delora` tuner (`rulztrainer/delora.py` credits it);
+the tests check the forward and the weight change against PEFT's own formula line by line.
+
+- **Settings.** `lora_rank` and `delora_lambda` (default 15, PEFT's). `lora_alpha` is ignored. Trained per layer:
+  `delora_A` [r, in] (kaiming-uniform), `delora_B` [out, r] (zeros, so the layer starts unchanged) and one
+  `delora_lambda`. The column norms come from the dequantized weight, so an int8 / fp8 base works (PEFT itself refuses
+  quantized layers). `lora_dropout` is applied to the input, as PEFT's `module_dropout` is.
+- **Learning rate.** B starts at zero and A / B are only directions, so a DeLoRA wants a much higher rate than a LoRA:
+  PEFT's benchmark used 1e-3 where its LoRA used 1e-4. Start 10 to 100 times a LoRA's.
+- **The saved file is a plain LoRA.** `<stem>.lora_down.weight` = A x column norms and `<stem>.lora_up.weight` =
+  B x its per-component scale, so up @ down is exactly the trained weight change; alpha is written equal to the rank
+  (scale 1). That holds in every format (ComfyUI, PEFT, folded, comfy_ab, kohya): any loader that reads a LoRA reads it,
+  and the metadata says `rulztrainer_network: lora` plus `rulztrainer_trained_as` (kind, rank, starting lambda). A soup
+  or post-hoc EMA made from such files does not inherit that key.
+- **Resume.** The LoRA file cannot continue a DeLoRA run (the converted factors lose lambda and the directions'
+  scales). `state_<step>/adapter_native.safetensors` next to `lora.safetensors` holds the DeLoRA tensors and the column
+  norms in fp32, and `resume_state` continues exactly from it; a state folder without that file is refused, as is
+  `resume_from` with a DeLoRA run's LoRA file alone. Pulled and sent states carry the file too.
+- **Refused.** `network_type: delora` with DoRA, a full fine-tune, LoRA+ (`lora_plus_ratio` > 1), Keel face gain
+  with a Keel optimizer, LoRA Isolation's Hull, races (a race row cannot be `delora`), and on SDXL and Anima (their
+  adapter list is LoRA only). Weight decay applies to every part, lambda included, as in PEFT; weight noise acts on A
+  and B only.
+- **Rendering.** The check run and the LoRA tester read the saved file as the plain LoRA it is. Probes, samples and
+  remote renders of a running job use the DeLoRA wrappers' exact factors (the same numbers the file holds).
+- **The change is lambda-sized from the first step.** Each component is normalized, so as soon as B has left zero (its
+  column norms only have to pass PEFT's 1e-4 floor) the weight change is about lambda x ||W||_F / sqrt(rank x in) for
+  random directions, whatever the learning rate: 0.24 x ||W|| on the CPU toy layer used here (256 in, 192 out, rank 16,
+  lambda 15), which is 0.064 x lambda, and the unit test checks that size at two very different B scales. The learning
+  rate then only turns the directions (and lambda itself, which moved by under 0.1 of its 15 in 100 steps); it does not
+  grow the change, so it is a rate of rotation, not of strength. So a lambda far above the default, or a layer with a
+  small rank and a small input size, starts far from the base; lower lambda to make the change smaller. Measured over 100 steps with Muon, NorMuon, AdamW, Adafactor, CAME, Automagic 3 and 4, Keel and Keel 3 on
+  that layer (weight decay 0.01, a rank-4 target change): the size after step 1 is the same for all of them (0.063 to
+  0.064 x lambda), except Automagic 4 and Keel, whose first step moves nothing, and it
+  drifts to 0.08 to 0.14 x lambda by step 100 as the directions align. All stayed finite.
+- **PEFT's own image benchmark** (FLUX.2 Klein base 4B, 750 steps, one run each, a DreamBooth-style "cat pillow" set):
+  DeLoRA (rank 32, lambda 15, lr 1e-3) test DINO similarity 0.539 and drift 0.461, against LoRA (lr 1e-4) 0.697 / 0.262
+  and OFT 0.708 / 0.262. Drift is (1 - the DINO cosine similarity between base and adapted images for unrelated
+  prompts) / 2, so higher means more change to unrelated prompts; DeLoRA's validation score at step 700 was 0.665, so a
+  single run is noisy. Nothing here has been run on real weights in RulZ AI Trainer.
+
+## PSOFT (network_type: psoft)
+
+**Not yet tested on real weights.**
+
+PSOFT (principal-subspace orthogonal fine-tuning) follows the [paper](https://openreview.net/forum?id=FSHrinMArK)
+and PEFT 0.22.0 (`peft/tuners/psoft`). At the start, an SVD finds each targeted layer's top-r singular directions.
+Those directions stay frozen; training learns an r x r rotation and optionally two scale vectors of r values, about
+r² + 2r trained values per layer.
+
+It is an orthogonal method like OFT, the one adapter with a confirmed gain on Krea 2 (see
+`docs/experimental-test-results.md`). PSOFT is limited to each layer's top-r directions, which may be too narrow to
+learn a new face; a live test would show it.
+
+The saved file is an exact plain LoRA of rank r that loads wherever LoRA does, including ComfyUI, PEFT and kohya.
+It is exact for the base weights it trained on and can be slightly off with another base precision. `lora_alpha` has
+no effect: the file's alpha is its rank. The `rulztrainer_trained_as` metadata records that it was trained as PSOFT.
+Continue a run only from its state folder with `resume_state`; the folder holds `adapter_native.safetensors`.
+`resume_from` a saved LoRA is refused. Races refuse PSOFT: race it as separate runs. DoRA, LoRA+ and fine-tune are
+also refused with PSOFT, and so is `keel_face_gain` with a Keel optimizer (the face-token gain reads a LoRA pair's
+gradient and PSOFT has no pair; set it to 0). Keel's gauge preconditioner has nothing to do either, so there Keel is
+Automagic's step (the log says so). Hull is refused too, as for every adapter but a plain LoRA.
+
+What works as for a LoRA: the in-run weight average (EMA) and the post-hoc average (exact, because every file's down
+matrix is the same frozen basis), weight noise (on the rotation only), samples and probes (the basis travels with the
+LoRA state to the sampling model, the probe workers, the data-parallel copies and a remote render, so no SVD runs
+there), a quantized base (its dequantized weights are used for the SVD), LoRA Isolation, the block audit, and every
+optimizer (AdamW, Adafactor, Muon, NorMuon, CAME, Automagic and Keel step the rotation in a CPU check; none has run on
+a real model). The LoRA test and seed soups treat a PSOFT file as the plain LoRA it is, next to other LoRA files of
+the same rank and layout. A remote render or a probe worker is sent the frozen basis (fp32, rank x (in + out) per
+layer) with every state, so its payload is about twice a LoRA's. The VRAM plan counts the rotation and the basis. A
+layer whose smaller side is under the rank gets that side as its rank.
+
+Every targeted layer takes an SVD at the start of a fresh run, and its total time is logged. On a busy CPU, lowrank
+took 2.6 seconds for one 3072 x 3072 layer at rank 32 and 13.5 seconds for a 12288 x 3072 layer. A 12B model with
+about 200–300 layers at rank 32 would take roughly 2–15 minutes on CPU. The trainer runs the SVD on the GPU when
+there is one; this is expected to be far faster, but has not been measured. Full SVD is exact but much slower:
+144 seconds for one 3072 x 3072 layer on CPU.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `lora_rank` | 16 | Number of singular directions per layer, capped at its smaller dimension. |
+| `psoft_svd` | `lowrank` | Fast approximate SVD; `full` finds the exact directions. |
+| `psoft_svd_niter` | 10 | Power iterations for the lowrank SVD; more improves its approximation. |
+| `psoft_scales` | `true` | Train the two scale vectors along with the rotation. |
+| `psoft_orthogonal` | `true` | Keep the rotation orthogonal with Cayley. False uses I + rot, a free matrix. |
+
+## EVA start (`lora_init: eva`, 4.54.0)
+
+A plain LoRA starts with `lora_down` (A) random and `lora_up` (B) zero. EVA (Explained Variance Adaptation,
+arXiv 2410.07170) starts A from the data instead. Before step 1 a short pass over your real training pictures
+forwards a few batches with no gradient and collects the input of every LoRA layer; an incremental PCA finds the
+directions that input varies in most, and each layer's `lora_down` starts as its top directions. `lora_up` is still
+zero, so step 0 is the base model, and the saved file is a normal LoRA that loads anywhere. The base weights are
+never touched (unlike PiSSA, which rewrites them: PRISM-LoRA measured PiSSA diverging on diffusion, FID 450-500,
+while EVA only sets A). The PCA is ported from PEFT's EVA (Apache-2.0).
+
+- **Settings.** `lora_init: default | eva` (LoRA only; refused with every other `network_type` (LoKr, OFT, LoHa,
+  GLoRA, ...), a fine-tune and the Wan 2.2 A14B expert pair; DoRA is fine). Ignored while `lora_init` is `default`: `eva_batches` (32, the most batches read; the
+  pass stops sooner when every layer has settled, and needs at least 2), `eva_rho` (2.0, 1 to 8), `eva_tau` (0.99:
+  a layer has settled when the cosine between its directions and the previous batch's reaches this) and
+  `eva_whiten` (false: divide each direction by the square root of its singular value).
+- **Rank redistribution.** With `eva_rho` above 1 a layer may take up to `round(lora_rank x eva_rho)` directions and
+  the total rank is shared out between the layers by how much variance each direction explains: the total (and so
+  about the number of weights) is the plain run's, but the ranks differ per layer. `alpha` follows each layer's rank
+  (alpha x rank / lora_rank), so every layer's scale alpha / rank is what you set. **Deliberate change from PEFT:**
+  every measured layer keeps at least rank 1 (PEFT can give a layer rank 0). `eva_rho: 1.0` keeps every layer at
+  `lora_rank` and only moves A.
+- **Shared inputs.** q, k and v read one tensor: they share one PCA and get one rank, found by tensor identity
+  (or equal content) in the first forward.
+- **Layers it could not measure** (no forward reached them, or fewer input rows than directions) keep the default
+  start at the base rank and stay out of the rank budget; the log counts and names the first few. More than half
+  unmeasured stops the run with an error. A layer measured but not settled in time starts from what it has, with a
+  warning (PEFT raises).
+- **The pass does not change training.** It has its own batches, noise and random streams (seeded `seed` plus a fixed
+  offset), so the training batches, noise levels and the random stream are the same as in a default run. It runs
+  once, after the adapter, block swap and model split are in place and before the optimizer and any compile. On
+  resume it is skipped (the LoRA's own weights carry on; a resumed EVA run takes the per-layer ranks from its file or
+  state folder, so resume an EVA LoRA with `lora_init: eva`). A default run's LoRA, config and files are byte for
+  byte what they were; an EVA file adds `rulztrainer_lora_init` (JSON: rho, whiten, tau, batches) and the PEFT
+  metadata's per-module `rank_pattern` and `alpha_pattern`. The model card gets one line.
+- **Cost.** At most `eva_batches` forwards with no gradient (the training forward without the backward: seconds to
+  a few minutes), and the pass holds one batch of layer inputs at a time (rows capped at 8192 per layer): the log
+  reports the seconds and the extra peak memory. An out-of-memory stops the run (smaller `batch_size`, a lower
+  resolution or `block_swap` leave room) rather than starting without EVA.
+- **Races.** Put `lora_init`, `eva_batches`, `eva_tau` and `eva_whiten` in a row ("LoRA start" group). One pass
+  serves every EVA row (each layer takes the most directions any row needs), and the rows must use `eva_rho: 1.0`:
+  redistribution gives per-layer ranks, which rows that share one pass cannot have (try it in separate runs). A seed
+  row (`seed`) still gets the same EVA directions: only a plain row's A is random per seed. Non-EVA rows are
+  bit-identical to a run without EVA.
+- **Files with per-layer ranks.** Saving, the LoRA tester and check run, soups, post-hoc EMA, the sampling model,
+  probes and data-parallel replicas all handle them; ComfyUI reads them as written (checked on a mixed-rank file in
+  the comfy, peft, folded, comfy_ab and kohya formats: exactly the trainer's own weight change). Post-hoc EMA without
+  a rank saves every layer at the largest rank among the inputs (a bigger file, nothing lost); give it a rank for a
+  smaller one.
+- **Not yet tested on real weights.** The evidence for EVA is from language models (the paper's main results are
+  language generation and understanding, plus image classification); nobody has published it on a diffusion
+  transformer, and this has been run only on tiny models in the tests. Treat it as an experiment: race it
+  against the default start on your own data.
 
 ## LoRA Isolation (`isolation`)
 
@@ -3538,7 +4101,9 @@ Unmeasured here. Its parts:
 1. **DOP** (Differential Output Preservation, from Ostris's AI-Toolkit). Every `dop_every` steps (2), each picture whose
    caption names a subject also trains on a freshly noised copy, with the subject swapped for its class phrase,
    held to what the model predicts there with the LoRA at 0, at `dop_weight` (2). Without the trigger the LoRA
-   learns to change nothing. The log shows the DOP loss.
+   learns to change nothing. The log shows the DOP loss. On MiniMax H3 and P-H3-Image both passes see the same
+   silent-audio rows (since 4.47.0; before, each drew its own noise, so the DOP target held a difference in the audio
+   context the LoRA could not remove; the region prior and the training maps' effect maps had the same mismatch).
 2. **Several subjects**, one per dataset, each with its own trigger (the Dataset rows' *Trigger*, or `trigger:` on a
    `datasets` entry). Two faces learned side by side teach the LoRA that a face belongs to one trigger, not to the
    class, so a second person helps; Fizgig recommends one even for a LoRA of one person. `isolation_balance` repeats
@@ -3552,9 +4117,22 @@ Unmeasured here. Its parts:
 4. **Side-by-side pairs.** Each person gets `isolation_pairs` (16) 1024 x 512 pictures: one of their photos, cropped
    around the face, next to one of 32 generated strangers (8 ethnicities, men and women, 20s to 50s;
    ShootTheSound/fizgig-multi-person-strangers, CC BY 4.0, pinned, downloaded once into `models/`), side at random,
-   captioned stranger first: `an Indian man in his 30s on the left, and gweltman on the right, two people side by
-   side, two close-up portraits`. The text encoders are causal, so words before the trigger stay clean of it. They
-   train at `isolation_pair_weight` (2) times the loss and are never flipped (left and right are in the caption).
+   captioned stranger first: `an Indian man in his 30s on the left, and gweltman on the right, a split-screen
+   diptych of two separate close-up portraits`. The text encoders are causal, so words before the trigger stay clean
+   of it. They train at `isolation_pair_weight` (2) times the loss and are never flipped (left and right are in the
+   caption). Prompt two subjects together with their fused trigger words, as before.
+
+   Since this version the pairs follow Fizgig's fix of 24-25 November 2026 (no setting, on for every Isolation run).
+   Fizgig found that LoRAs learned the old pairs as what two people together look like and drew them split down
+   the middle. The new caption ending says the halves are two separate portraits: on Anima (two characters, 80
+   epochs, 42 renders each) the second character kept her own eyes and clothes, where with the old ending she often
+   took the first's. The stranger's background is also left out of the loss: each pair has a loss mask
+   (`pair_NN-mask.png`, beside `pair_NN.png`) that is the stranger's person mask on the stranger's half and all white
+   on the subject's half, so the stranger's own background no longer trains. The mask works with or without
+   `region_weights`, and the pair's weight keeps its meaning (the mask is scaled to mean 1 per picture). The strangers
+   set is pinned to a newer revision that has the 32 masks, so it is downloaded again once (32 small files more).
+   Existing side-by-sides rebuild once at the next start, so a run continued across the update trains on the new
+   pairs from that point.
 5. **What a subject is** (*Kind*, `kind:`). A person gets the fused trigger and the pairs. An animal or thing
    (`rexodog`) gets the fused trigger only. A style keeps its trigger as written and drops it from the trigger-free
    caption, so the look appears only when called.
@@ -3612,10 +4190,19 @@ datasets, so the model's idea of that kind of thing is held in place while the s
 Regularisation dataset (November 2026). **Unmeasured**: Fizgig published no numbers for it and no run here has
 compared a LoRA with and without one, so treat it as something to try, not as a known gain.
 
+**A new dataset clears the last run's subject settings (since 4.61.0).** On the Train tab, ticking a dataset when
+none is ticked and it was not among the last picks (you replaced the folder) sets the regularisation folder and its
+settings, LoRA Isolation and its settings back to their defaults and drops face and body reference lines that are not
+inside a picked folder, with a note saying what was cleared. Adding a second folder beside a ticked one, ticking the
+same folder again, Reset, the wizard, a loaded config, a queue entry and the settings restored when the page opens
+change nothing. Ticking the new folder before unticking the old one counts as adding a subject, so nothing is cleared
+then.
+
 | Setting | Default | What it does |
 |---|---|---|
 | `reg_dir` | empty (off) | The folder, its sub-folders included. |
 | `reg_weight` | 1.0 | Loss weight of its pictures. 1 trains them as firmly as the subject's; lower makes them a lighter anchor. |
+| `reg_caption` | empty | The caption of a regularisation picture that has none (no file, an empty file, or an empty JSON caption), for a bulk folder of one kind of picture, e.g. `a woman`. Wrapped as the model's family wraps a caption read from a file. Empty keeps the stop at the start. Use no trigger word in it (the log warns once if you do). The log says how many pictures used it. After Fizgig (2 Dec 2026). |
 | `reg_per_epoch` | -1 | How many of them an epoch trains on: -1 as many as the subject's pictures (repeats and crops counted), 0 all of them, N that many. Never more than the folder holds. Each size bucket keeps the whole part of its share; the places left over are drawn again each epoch (since 4.7.0), so a bucket worth less than one picture still trains, in proportion. Before 4.7.0 such a bucket never trained. |
 
 - **The pictures.** Real pictures, not ones the model made (those teach it its own mistakes). Every picture needs a
@@ -3686,7 +4273,8 @@ loaded with and the trunk never accumulates re-quantization error.
   0 turns it off.
 - **Windows.** Planned at launch from the free VRAM after the model loads, less an activation reserve
   (`finetune_reserve_gb`, default 3 GB + 3 GB per megapixel), at 10 bytes per weight with adafactor (fp32 weight,
-  gradient, bf16 copy; 18 with adamw). A component larger than a window is cut into block ranges. `finetune_window_gb`
+  gradient, bf16 copy; 7 with `finetune_step_in_backward`, below; 18 with adamw). A component larger than a window is
+  cut into block ranges. `finetune_window_gb`
   sets the window size by hand. The log lists the plan. Each window change logs the GPU memory in use with no window
   up ("window 3 of 4 (...) from step 174, 6.8 GiB in use on the GPU"): it should be about the same at every change.
   With `finetune_window_gb` at 0 (auto) the plan is checked once, at the first window change: the trainer measures
@@ -3695,6 +4283,28 @@ loaded with and the trunk never accumulates re-quantization error.
   free at that moment less 8% of the card. The new plan is used when it has fewer windows, or when a planned window would not fit
   the measured cost; otherwise the plan stays. The log shows the measured bytes per weight, the limit, and the old and
   new window counts. A typed `finetune_window_gb` is never changed.
+- **Stepping in the backward pass** (`finetune_step_in_backward`, off; adafactor only; new in 4.49.0). Each layer is
+  stepped as soon as the backward pass has finished its gradient, and the gradient is freed there, so a window's fp32
+  gradients (4 bytes per weight) are never all on the card at once; a 2-D weight is also stepped a slice of rows at a
+  time (32M numbers a slice), so the step's own temporaries stay small. The window plan counts 7 bytes per weight
+  instead of 10, so the windows are larger and a cycle has fewer of them. That 7 is an estimate: on a CPU stand-in of
+  the fine-tune's layers (400M weights) the peak was 6.7 to 6.9 bytes per weight, against 9.1 to 10.4 for the stock
+  step; at the first window change the auto plan measures the real cost as usual. The update is the same Adafactor
+  (factored second moment, its own clip of each layer's update to RMS 1, the anchor and the lr schedule as before): a
+  CPU test matches transformers' Adafactor step for step, and a tiny fine-tune ends where a stock one with
+  `max_grad_norm: 0` does. After ai-toolkit's fused Adafactor (Ostris, MIT; commits 79e7881 and e811eda). What it
+  costs, all because each layer's step is over before the next layer's gradient exists:
+  - no `max_grad_norm` clip (the norm of all the gradients is only known once the last layer has stepped); the log
+    warns of this at launch;
+  - `gradient_accumulation` must be 1 (the config refuses more; raise `batch_size` instead);
+  - a layer whose gradient is not finite sits that step out while the others step; the log names how many, and it
+    counts toward the run's limit of steps in a row that are not finite;
+  - a step whose backward pass runs out of GPU memory part way keeps the layers it already stepped: the retry steps
+    only the others;
+  - `per_image_lr` weights each image's loss instead of scaling the step's learning rate, as at a batch size above 1.
+
+  Never run on a GPU or a real model: the measurements and tests are CPU ones. Compare a short run against plain
+  adafactor before relying on it.
 - **Fixed in 4.12.1: the last window staying on the GPU at a window change.** The train loop's learning-rate reader
   still named the old window's optimizer until the new window's first step, so the old window's fp32 weights (4 bytes
   per weight, 11.6 GiB for a 3.12B-weight window) sat beside the new window for that step, and the "in use on the
@@ -3735,6 +4345,10 @@ moved to system RAM for the duration (so RAM must hold both models; quantize the
 Samples and probes render with a turbo (step-distilled) LoRA by default: `turbo_lora: auto` downloads the model
 family's own and the sampling defaults are the ones it is made for. It is applied only while generating sample and
 probe images, never during training steps.
+
+Since 4.63.0 a Turbo LoRA file of your own (`turbo_lora`, and `turbo_lora_2` for Wan 2.2 A14B's pair) that is no longer
+on disk stops Start and shows in Check settings, naming the setting and the path, instead of failing after the model
+has loaded. A Send to vast.ai also uploads `turbo_lora_2` now (before, only the first of the pair went).
 
 | Family | Turbo LoRA | Steps | CFG | Shift |
 |---|---|---|---|---|
@@ -3779,7 +4393,8 @@ LoRA layers (`lora_down/up`, `lora_A/B`), `diff_b` bias offsets and `diff` offse
 in only while sampling) are applied; Krea 2 LoRAs may use ComfyUI's module names (`blocks.N.attn.wq`) or ours, and a
 FIBO 2.0 LoRA in ComfyUI's fused layout (Comfy-Org's Turbo LoRA) is split back into the model's own, and so is a
 Qwen-Image 2.1 LoRA on ComfyUI's fused feed-forward (`img_mlp.gate_up`, Comfy-Org's Turbo LoRA). LoKr
-(`lokr_w1` / `lokr_w2`, also stored low-rank) is applied too. LoHa, DoRA scales, Tucker LoKr (`lokr_t2`) and
+(`lokr_w1` / `lokr_w2`, also stored low-rank) and LoHa (`hada_w1_a` ... `hada_w2_b`) are applied too; GLoRA is
+refused with a message, as its change needs the base weights. DoRA scales, Tucker LoKr (`lokr_t2`), Tucker LoHa and
 full-weight diffs of linear layers cannot be applied while sampling and are named in a warning. With a turbo LoRA,
 Krea 2 samples on its distilled schedule (fixed shift, as ComfyUI does), and the log warns about guidance other than
 CFG 1.
@@ -3794,6 +4409,37 @@ MOSS-Image and FIBO is not tiled (its GroupNorm and attention see the whole imag
 levels). Previews and probes of all three decode on a bf16 copy of the fp32 VAE, made for the decode: 0.15-0.25 of an
 8-bit level from the fp32 decode (PSNR 53-56 dB), at +1.3 GB instead of +2.0 GB (Krea 2) and +2.55 GB instead of
 +3.76 GB (Flux2) at 1 MP, and 25-40% faster. Training latents are still encoded in fp32.
+
+## Merge LoRAs into the model (`merge_loras`, new in 4.68.0)
+
+Train a new LoRA on top of a model that already has other LoRAs in it (a style LoRA, a body LoRA, a distillation LoRA of
+your own) without first making a merged checkpoint.
+
+- **What it does.** Each listed LoRA is added to the model's own weights as the model loads, before it is quantized,
+  in list order, each at its own strength. Nothing is written to disk. It is on for training, for samples and for the
+  likeness probes, on this PC and on vast.ai alike, for every model family.
+- **How to use it.** Train tab, Model section, "Merge LoRAs into the model": press "Add a LoRA", pick the file, set the
+  strength (-10 to 10, default 1.0), and use the arrows to reorder or the cross to remove a row. For Wan 2.2 A14B each
+  row also picks the high-noise expert, the low-noise one or both. In a config file:
+  `merge_loras: [{path: style.safetensors, strength: 0.8}, {path: body.safetensors}]` (`expert` is `both`, `high` or
+  `low`; the last two only for Wan 2.2 A14B).
+- **What is saved.** Only the new training: the LoRA file does not hold the merged LoRAs, and its metadata names them
+  (file name, size, hash, strength). Use the new LoRA in ComfyUI with the same LoRAs loaded first at the same strengths.
+- **What is refused.** A LoRA that matches no layer of the model (a partial fit only warns; the same rule holds for a
+  separate sampling model, `sample_model_path`), OFT, BOFT, GLoRA and combined adapter files (OFT + LoRA, OFT + LoKr,
+  LoRA + LoKr, OFT + LoRA + LoKr), and Tucker-decomposed LoKr,
+  LoHa or LoCon files (none of these is a plain added weight). A file that is missing or is not a LoRA stops Start,
+  Add to queue and Send before anything loads. The parts of a LoRA for the text encoder are not merged.
+- **Resume.** Resuming a training state or a fine-tune with a different merge (other files, strengths, experts or
+  order) is refused. Files are compared by content, so a file that Send renamed on the instance still matches.
+- **vast.ai.** Send uploads the merge files with the run's other model files and points the sent config at them; a
+  file that is missing on this PC blocks the send. Remote render (samples drawn on a helper instance) is off while
+  LoRAs are merged, because the helper has no copy of them.
+- **Limits.** SDXL LoRAs that use the original SDXL layer names (`input_blocks`, `middle_block`, `output_blocks`; most
+  SDXL LoRAs made with kohya's sd-scripts) match no layer of the trainer's SDXL model and are refused. A file whose
+  metadata does not name its model family is only checked against the model when the model loads, which on vast.ai is
+  after the upload.
+- **Status.** Never run on real weights yet.
 
 ## Dataset page
 
@@ -3818,6 +4464,11 @@ dataset to open it:
   sub-folders kept; files the dataset already has are left alone.
 - The grid shows every picture with its caption, saved to the `.txt` file as you type, and the *Face ref* / *Body ref*
   ticks; *Train on this dataset* ticks the dataset for training.
+- *Delete dataset* (since 4.67.0) deletes an opened dataset that lives in `datasets/`, after a confirmation that shows
+  its images, captions and size. On Windows the folder goes to the Recycle Bin; Windows still deletes it for good when
+  it is bigger than the Recycle Bin's size limit or on a network drive. Linux, Docker and vast.ai have no Recycle Bin:
+  there it is deleted for good, and the confirmation says so. It is refused while a run (going or queued) trains on
+  the dataset. Folders added from elsewhere only have *Remove from list*, and Hugging Face zip datasets keep *Forget*.
 
 **Look consistency filter** (after Fizgig's), in the opened dataset: finds the pictures whose face drifts from the
 look you want.
@@ -4276,6 +4927,80 @@ VAE (16 channels; the FLUX.2 VAE, also called `ae.safetensors`, is refused). LoR
 in ComfyUI.** The unit tests (CPU, tiny configs) cover the port against diffusers, the key layouts, the VAE scaling, the
 text encoding, the adapter, the LoRA keys and the form's recommendations.
 
+## Anima
+
+Anima is **CircleStone Labs'** 2B anime and illustration model (made with Comfy Org; a Cosmos-Predict2 DiT
+with an LLM adapter, the Qwen3 0.6B text encoder and the Qwen-Image VAE). Pick **Anima**
+([circlestone-labs/Anima](https://huggingface.co/circlestone-labs/Anima), not gated) and train on Base: the model card says
+LoRAs should be trained on it. **Anima-2.9B** is the community's expansion of Base to 40 blocks (preview, by
+Gazingstars123, not affiliated with CircleStone Labs): the same family, read from
+[Gazingstars123/Anima-2.9B](https://huggingface.co/Gazingstars123/Anima-2.9B) (its text encoder and VAE are Anima's).
+The model reads danbooru tags or prose; the card's quality prefix is `masterpiece, best quality, score_7, safe,` and its
+negative prompt `worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic
+aberration` (the default negative for Base previews).
+
+**Licence.** Anima is under the CircleStone Labs Non-Commercial License, with NVIDIA's Open Model License beneath it:
+non-commercial use. A LoRA trained on it is a derivative under the same licence (every saved LoRA carries the licence's
+name, link and a notice in its metadata, which the model card dialog starts from), and images made with it may be used
+commercially. The wizard's card and the review say so. Anima 2.9B is a community model under the same licence.
+
+- **Files.** The `files` source takes `anima-base-v1.0.safetensors` (3.99 GB), `qwen_3_06b_base.safetensors` (1.14 GB) and
+  `qwen_image_vae.safetensors` (0.24 GB) from `circlestone-labs/Anima`: about 5.4 GB. The `hf` source reads the same three
+  files from a copy of the repo. Tokenizers (a few MB) come from `circlestone-labs/Anima-Base-v1.0-Diffusers`. The
+  2.9B's single file is 5.57 GB (about 7 GB with the text encoder and VAE). Only bf16 files are read: fp8 Anima files
+  train badly (community reports) and are refused, as is a GGUF.
+- **Previews on Anima Turbo.** The card says to generate on Turbo (`anima-turbo-v1.2.safetensors`, 3.99 GB, 10 steps at CFG
+  1, 8 to 12 per the card). The wizard sets `sample_model_path: circlestone-labs/Anima-Turbo` (downloaded, or the v1.2b
+  as `circlestone-labs/Anima-Turbo-v1.2b`, or a file of yours) and your Base LoRA is copied onto it for samples and
+  probes. Clear it to preview on Base (20 steps at CFG 4.5; Fizgig's number: the card says 30 to 50 steps at CFG 4 to 5).
+- **Why the preview text is cached separately.** The DiT does not read the Qwen3 features: an LLM adapter inside the file
+  turns them (and the caption's T5 token ids) into the context each cross-attention reads. The trainer caches that
+  adapter output, so a text cache is tagged by a fingerprint of the adapter's weights (`..._512_anima_wo_<fingerprint>`).
+  **Anima Turbo's adapter is not Base's**, so the sample and probe prompts are encoded a second time with Turbo's text
+  encoder (a short pass; a log line says so) and every render reads that cache (`Arch.sampling_text_cfg`); the training
+  captions keep Base's. Without a sampling model, or with one that has Base's adapter, nothing is cached twice. The cache
+  length is always 512 rows (`max_token_length` is set to 512 on Anima), and a DiT file that is not on the machine yet
+  gets a tag no fingerprint can equal (`_r<hash>`), so its caches are made again once the file is there.
+- **Anima 2.9B.** 40 blocks, read from the file; the Turbo checkpoint and the Turbo LoRA are 28-block files, so
+  `sample_model_path` set to Turbo with a 2.9B model is refused (*previews render on 2.9B itself*), and the wizard clears
+  it. A LoRA with blocks past the model's (a 2.9B LoRA on 28-block Base, in `resume_from`, `sample_lora` or the LoRA tester)
+  is refused with the block number: load it on 2.9B. A Base LoRA on 2.9B is not detected by its keys (its blocks are a
+  subset); the 12 added blocks sit between Base's, so it would not mean what it did.
+- **LoRA layers.** The default is Fizgig's: q, k, v and output of both the self- and the cross-attention, and the MLP's two
+  layers of every block (10 Linears a block, 280 on Base). `modulation` (the AdaLN layers) and `embed` (patch and timestep
+  embedders, the final layer) are extras and off. **The LLM adapter is never a target**: no group reaches it, a
+  `lora_targets` entry naming it is refused, and a LoRA file with adapter layers is refused (a LoRA there would train and
+  render against different contexts). A trained text projection is not offered (the adapter is the text side).
+- **File format.** LoRAs are saved in kohya's layout, as sd-scripts writes Anima LoRAs:
+  `lora_unet_blocks_0_self_attn_q_proj.lora_down.weight`, `.lora_up.weight` and `.alpha`. ComfyUI maps `lora_unet_blocks_N_...`
+  onto `diffusion_model.blocks.N....`. (`lora.py`'s kohya export and import, written for SDXL, take any module name now; a
+  model opts in with `kohya_plain_names` for sampling LoRAs.)
+- **Defaults** (Fizgig's Anima presets, whose values are the community's, not yet measured by him or here). Character and object: rank 16 with alpha 16, **Muon at 1e-4**,
+  about 50 epochs (1000 to 4000 steps), 1 MP, weight average 0.98. Style: rank 16 with **AdamW8bit at 5e-5**. Fizgig's
+  Anima Style preset uses CAME at 5e-5; no Wizard recipe uses CAME yet, so AdamW8bit stands in for it and the wizard's
+  reason says so. CAME can be picked by hand (`optimizer: came`). Training noise is logit-normal and unshifted (`timestep_sampling: reference`); the sampler's shift
+  of 3 is built in. The card's own rate is a light 2e-5 (Fizgig's Official preset: rank 32, 30 epochs).
+- **Memory.** Fizgig's peaks for a rank-16 LoRA at 1 MP with gradient checkpointing and previews, on its own code (not
+  measured on this port): Base bf16 8.9 GB, int8 7.3 GB, 4-bit 6.6 GB; Anima 2.9B 8.3, 6.0 and 5.0 GB (an L40S run). The
+  plan counts them as the weights on the GPU (bf16 4.4, int8 2.8, 4-bit 2.1 GB) plus the flat 4.5 GB step allowance, which
+  gives Fizgig's three Base figures; for the 2.9B it counts his planning figures (9.4, 7.7 and 6.9 GB: his planner puts the
+  2.9B above Anima, though his measurement was lower), as weights of 4.9, 3.2 and 2.4 GB plus the same allowance. `transformer_quant: auto` picks bf16 from 12 GB, int8 from 8 GB, else nvfp4. Only the blocks'
+  attention and MLP Linears are quantized; the modulation, embedders and adapter stay bf16. The text encoder (0.6B) runs in
+  fp32 and is unloaded after caching.
+- **Not supported.** A full fine-tune (refused: the extraction's kohya export and the generic path have not run on Anima),
+  `train_text_embedder`, LoKr, OFT and DoRA (the file is kohya's plain `lora_down` / `lora_up` layout, as for SDXL;
+  PSOFT and HRA save exactly that layout and are allowed), a
+  quantized text encoder (`text_encoder_quant` other than `auto` or `none`), the Turbo-LoRA
+  previews Fizgig has (use the Turbo checkpoint as the sampling model instead). A kohya file also
+  means the LoRA tester runs Anima LoRAs on one device and without seed soups, as for SDXL.
+- **Latents.** The Qwen-Image VAE is read exactly as for Krea 2, so the two families share their latent caches
+  (`_qwenvae`).
+
+**Not run yet: a training run on real Anima or Anima 2.9B weights, a GPU, the real Qwen3 0.6B encoder with the real
+adapters, a render on Turbo, and a trained LoRA in ComfyUI.** The unit tests (CPU, tiny configs and the released files'
+real tensor names and shapes) cover the port against reference values, the loaders' refusals, the adapter fingerprint,
+the two text caches, the LoRA keys and the form's recommendations.
+
 ## FLUX 3 Klein
 
 RulZ AI Trainer trains text-to-image LoRAs for Black Forest Labs' FLUX 3 Image Klein
@@ -4495,8 +5220,9 @@ samples and probes can be clips (`sample_frames`, `probe_frames`): see
 **Stills-only runs train blocks 20-49** (since 3.24.0): with no video clips and `lora_blocks` empty, the LoRA leaves
 blocks 0-19 out. Several trainers found that a LoRA trained on photos over all 50 blocks cut H3's motion by about half,
 and that leaving out the first 20 kept it (Fizgig does the same for photos). Set `lora_blocks: all` to train every
-block. A resumed run (`resume_from`, `resume_state`) and a race keep the layout they have. Runs with clips train every
-block as before.
+block. A resumed run (`resume_from`, `resume_state`) and a race keep the layout they have: before 4.47.0 a resume
+with `lora_blocks` still empty made all 50 blocks, so a training state refused to load (the out-of-memory restart
+included) and a `resume_from` trained new layers in blocks 0-19. Runs with clips train every block as before.
 
 **Feed-forward-only photos** (since 3.32.0). adamanthy's recipe from musubi-tuner trains photos on the feed-forward
 layers only (`include_patterns blocks.N.mlp.(fc1|fc2)`): the attention, which carries motion, is left alone, on every
@@ -4796,6 +5522,16 @@ encoder's first 11 shards (layers 0-49), the tokenizer and `vae/` (since v3.11.2
 fp32 with the weight; before, the first sample failed with "BFloat16 and Float"; checked on the real folder, nvfp4, 13.7
 GB to render at 1 MP). A folder that holds only diffusers'
 `transformer_diffusers/` and `vae_diffusers/` loads too.
+
+**Tip: a smoother VAE in ComfyUI.** [ostris/ostris_h3_image_vae](https://huggingface.co/ostris/ostris_h3_image_vae) is a
+fine-tune of the H3 Image VAE's decoder only (the encoder is the stock one), which takes the over-sharp edge off skin,
+hair and small text. Put `ostris_h3_image_vae_fp16.safetensors` in `ComfyUI/models/vae/` and pick it in the *Load VAE*
+node. Because the encoder is unchanged it works with any H3 Image LoRA, the ones trained here included. (From Fizgig's
+H3 Image guide.) In this trainer the same file can be set as `vae_file` (with `model_source: files`): that one VAE
+decodes the samples and probes, and encodes the training pictures that are not cached yet, which stays safe only
+because the encoder is the stock one. The loader refuses a file without both an encoder and a decoder. Not tried here:
+the file has not been run through this trainer, and probes scored on its smoother decode are not comparable with
+earlier runs' scores.
 
 **The w4a8 file** is ComfyUI's 4-bit format (`asym_w4a8_int8`, comfy-kitchen's `AsymW4A8Int8Layout`): each weight a
 4-bit index into a 16-level codebook, times an fp8 scale per 16 columns, which ComfyUI rounds onto an int8 grid before
@@ -5305,6 +6041,12 @@ layout (its audio rows denoised alongside and never decoded) and decoded by the 
 LoRA was distilled on video, so 8-step clip samples are what it was made for. The released H3 makes 5-15 s clips
 (121-360 frames); shorter ones are what samples can afford.
 
+**Long H3 clips** (since 4.47.0). Past about 99,900 packed rows in one forward (batch x sequence: a clip of about 14 s at
+768 x 1344, longer at smaller sizes) the value rows of H3's fused attention projection span more than 2^31 elements,
+and PyTorch's memory-efficient attention addresses them in 32-bit, so it read the wrong memory and the clip trained and
+sampled on noise (found by kohya-ss/musubi-tuner#1089 and AkaneTendo25's musubi-tuner fork). Such a forward now copies
+the value rows first; shorter ones are unchanged. Not run here on a clip that long.
+
 **MiniMax H3 clip samples on a first and last frame** (FL2VA, `sample_start_images` / `sample_end_images`; off by
 default). Give *Sample start pictures* (one path per line, by sample prompt, repeated when there are fewer) and each
 sample clip starts on that picture; *Sample end pictures* (optional, the same way) makes it end on one too. They need
@@ -5437,11 +6179,13 @@ its header, so a file named `ponyDiffusionV6XL.safetensors` or `illustrious.safe
 file that sets one stops the run at the start with a message naming the setting (since 3.26.0 both read one table,
 see [Settings a model cannot use](#settings-a-model-cannot-use)): `block_swap`, `multi_gpu: model_split`,
 `activation_offload`, `checkpoint_save_attention`, `checkpoint_keep_blocks` above 0, `attn_localize`, `id_align`, `body_align`, `training_maps`,
-the `keel_fb` and `hull` optimizers, a Keel face gain above 0, `transformer_quant` or `sample_model_quant` other than
-auto, none, int8 or int8_convrot (so `nvfp4`), `compile_model: true`,
-`loss_type` other than mse, `loss_weighting: sigma_sqrt`, `finetune`, `network_type` other than lora, `dora`,
-`train_text_embedder`, a set `sample_lora` or `training_adapter`, and video clips. Data parallel on two
-GPUs works. The other optimizers (adamw, adamw8bit, adafactor, automagic3 / 4, keel, muon, normuon) work.
+the `keel_fb`, `keel3_fb` and `hull` optimizers, a Keel face gain above 0, `transformer_quant` or `sample_model_quant`
+other than auto, none, int8 or int8_convrot (so `nvfp4`),
+`loss_type` other than mse, `loss_weighting: sigma_sqrt`, `finetune`, `network_type` other than lora, psoft or hra,
+`dora`, `train_text_embedder`, a set `sample_lora` or `training_adapter`, and video clips. Data parallel on two
+GPUs works. The other optimizers (adamw, adamw8bit, adafactor, automagic3 / 4, keel, keel3, muon, normuon, came) work.
+`compile_model` works too: it compiles the UNet's 70 transformer blocks one by one (the resnets and samplers stay
+uncompiled).
 
 **int8 UNet** (since 3.26.0). `transformer_quant: int8` or `int8_convrot` trains the LoRA on a UNet whose transformer
 blocks hold int8 weights: the plain linear layers of their attention and feed-forward (640 wide and up; under
@@ -5512,7 +6256,7 @@ ComfyUI's `custom_nodes` and load `workflows/RulzTrainer Likeness Scoring.json`;
 |---|---|
 | Gradient checkpointing | on |
 | Batch size | 1 (use gradient accumulation instead) |
-| Optimizer | `adamw8bit`, or `automagic3` / `automagic4` (self-tuning lr, ported from ai-toolkit; 1 byte of state per weight at the default polarity history; Automagic 4's step is as fast as adamw8bit's on a rank-16 LoRA, about 3x slower at rank 64 and 6x on a full fine-tune; Automagic 3's about 10x slower than Automagic 4's), or `keel` / `keel_fb` (Automagic 4 plus identity mechanisms for character LoRAs, `keel_fb` for the face and the body alike; ahead on FaceNet in races on Krea 2 and Qwen-Image 2.1, see the test results), or `keel3` / `keel3_fb` (the same on Automagic 3's lr controller; never run on a real model), or `muon` (orthogonalized momentum at AdamW's learning rates, Fizgig's default since Nov 2026; one fp32 state per weight; level with adamw8bit on Qwen-Image 2.1 at twice the step time), or `normuon` (Muon with each row's step evened out; experimental, untested) |
+| Optimizer | `adamw8bit`, or `automagic3` / `automagic4` (self-tuning lr, ported from ai-toolkit; 1 byte of state per weight at the default polarity history; Automagic 4's step is as fast as adamw8bit's on a rank-16 LoRA, about 3x slower at rank 64 and 6x on a full fine-tune; Automagic 3's about 10x slower than Automagic 4's), or `keel` / `keel_fb` (Automagic 4 plus identity mechanisms for character LoRAs, `keel_fb` for the face and the body alike; ahead on FaceNet in races on Krea 2 and Qwen-Image 2.1, see the test results), or `keel3` / `keel3_fb` (the same on Automagic 3's lr controller; never run on a real model), or `muon` (orthogonalized momentum at AdamW's learning rates, Fizgig's default since Nov 2026; one fp32 state per weight; level with adamw8bit on Qwen-Image 2.1 at twice the step time), or `normuon` (Muon with each row's step evened out; experimental, untested), or `came` (Adafactor-style factored statistics plus a confidence-guided first moment; LoRA, LoKr, OFT and DeLoRA; steps run larger than AdamW's at the same rate, so use about 5e-5; untested on a real model) |
 | Resolution | 1024 |
 | Text encoder device | `auto` (spreads over all GPUs + CPU during caching only) |
 | Max caption tokens | 512 to 1024 unless you train on very long prompts |
@@ -5837,6 +6581,7 @@ The dry run lists every setting it changes and its value before. `--set key=valu
 | `checkpoint_save_attention` | [keep attention outputs](#keep-attention-outputs-checkpoint_save_attention-experimental) | |
 | `normuon` | `optimizer: normuon` | |
 | `oft_scaled_lr` | `oft_scaled_lr` on OFT blocks of 64, with `optimizer: adamw` (the self-tuning optimizers ignore it) | |
+| `boft` | `network_type: boft` with `boft_stages: 2` (log: "BOFT block 32, 2 stages"; the step time and peak VRAM against the baseline are in the notes) | |
 | `oom_recovery` | [out-of-memory recovery](#when-something-goes-wrong): the run starts without gradient checkpointing so that it runs out of GPU memory, and the WebUI should start it again with it on | a card that holds the model without block swap |
 | `face_antelopev2` | likeness probes scored with `face_model: antelopev2` | `face_refs` in the base config |
 | `body_smplx_ratio` | `body_score: smplx_ratio` | `body_refs`, and NLF's model in `models/nlf` |
@@ -5893,7 +6638,10 @@ block swap on a card that would not need it; the peak VRAM is then held against 
 
 **On vast.ai:** `queue --fleet --vram 24` adds the runs to the [fleet](#several-instances-at-once-the-fleet)'s queue
 instead, so they go to the first instance that falls idle (`--instance ID` for one, `--push FOLDER` to send a dataset
-folder first, as `rulz_fleet.py queue add`). The base config's paths are then the instance's. Something has to look
+folder first, as `rulz_fleet.py queue add`). The base config's paths are then the instance's, except those into a
+`--push` folder; a run naming other files or folders of this computer (a reference file, a model file, the
+regularisation folder) is left out with their paths and sizes listed, until you add `--upload-local-files` to send
+them (then the list is printed before the runs are queued, and kept in the manifest). Something has to look
 after the fleet's queue (the Fleet tab, or `rulz_fleet.py daemon`). The runs' logs and records are fetched as they
 run and `report` reads them from `~/.rulz_vast/runs/<instance>/<job>`; LoRA files are not fetched, so the report
 takes the final LoRA from `status.json`'s list of saved files. Or run the check run on the instance itself (over
@@ -5981,3 +6729,7 @@ Open source under the [MIT License](LICENSE). Base models you download (the mode
 
 The RulZ name and logo are excluded from the MIT License; all rights reserved. If you fork or redistribute this
 project, remove or replace the RulZ branding. See [LOGO-NOTICE.md](LOGO-NOTICE.md).
+
+Credits: the half-size start of MiniMax-H3-Image samples (`sample_speed_boost`) follows SPEED ("Spectral Progressive
+Diffusion", Xiao, Chao, Yariv, Wetzstein, 2026) as used by LC Speed Boost (ComfyUI_LC123_nodes, MIT, (c) 2026
+lonecatone23) and Fizgig; the code is RulZ's own.

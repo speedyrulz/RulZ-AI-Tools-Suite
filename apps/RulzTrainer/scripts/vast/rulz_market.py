@@ -714,7 +714,10 @@ def _template_image(template: dict | None) -> tuple[str, float | None]:
     t = template or BUILTIN
     image = _text(t.get("image")) or BUILTIN_IMAGE
     tag = _text(t.get("tag"))
-    return (f"{image}:{tag}" if tag else image), (num(t.get("cuda")) or _tag_cuda(tag))
+    # vast.ai's CLI stores `--image name:tag` as it is given and fills the tag field as well (create_template.sh made
+    # such templates before 4.70.1): the image then has its tag already, and a second one makes no image name
+    tagged = ":" in image.rsplit("/", 1)[-1]
+    return (image if tagged or not tag else f"{image}:{tag}"), (num(t.get("cuda")) or _tag_cuda(tag))
 
 
 def _gpu_count_bounds(f: dict) -> tuple[int | None, int | None]:
@@ -1059,11 +1062,29 @@ def _env_names_and_values(raw_env) -> dict:
     return out
 
 
+_ACCOUNT_FIRST_HOSTS = ("github.com", "githubusercontent.com")  # and their subdomains: raw files, gists
+
+
+def _script_place(script: str) -> str:
+    """Where a provisioning script lives, for the `rulz` test: its URL without the account that holds it. On GitHub
+    (github.com, raw.githubusercontent.com, gists) the path starts with the account's name, and that name says nothing
+    about the script: an account called ...rulz... also holds other tools' provision.sh. What is left there is the
+    repository (or gist), branch and file. A URL on another host is returned whole."""
+    try:
+        parts = urllib.parse.urlsplit(script if "://" in script else "//" + script)
+        host = parts.hostname or ""
+    except ValueError:
+        return script
+    if not any(host == h or host.endswith("." + h) for h in _ACCOUNT_FIRST_HOSTS):
+        return script
+    return parts.path.lstrip("/").partition("/")[2]
+
+
 def _script_verdict(env: dict) -> tuple[bool, bool]:
-    """(sets RulZ Trainer up, runs the suite's current branch): RULZ_* names, or a PROVISIONING_SCRIPT with
-    `rulz` and `provision.sh` in it."""
+    """(sets RulZ Trainer up, runs the suite's current branch): RULZ_* names, or a PROVISIONING_SCRIPT named
+    `provision.sh` with `rulz` in where it lives (_script_place: not in the GitHub account's name)."""
     script = env.get("PROVISIONING_SCRIPT", "").lower()
-    rulz = any(k.startswith("RULZ_") for k in env) or ("rulz" in script and "provision.sh" in script)
+    rulz = any(k.startswith("RULZ_") for k in env) or ("rulz" in _script_place(script) and "provision.sh" in script)
     return rulz, bool(script) and TEMPLATE_BRANCH in script
 
 

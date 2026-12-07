@@ -131,7 +131,7 @@ class Hull(torch.optim.Optimizer):
         paired = {id(p) for pair in pairs for p in pair}
         if given != paired:
             raise ValueError("Hull trains LoRA pairs only: the parameters must be exactly the pairs' tensors (LoKr, "
-                             "OFT and DoRA are refused in the config)")
+                             "OFT, BOFT and DoRA are refused in the config)")
         self.pairs = pairs
         self.ref_norms = [float(x) for x in ref_norms]
         if not all(math.isfinite(x) and x > 0 for x in self.ref_norms):

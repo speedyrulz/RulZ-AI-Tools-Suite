@@ -66,6 +66,8 @@ import time
 import uuid
 from pathlib import Path
 
+from . import combined as CB
+
 ROOT = Path(__file__).resolve().parents[1]
 RECORD_FILE = ROOT / "output" / "_vram_measured.json"
 SCAN_SKIP = ("_history", "_crops", "_compare")  # folders under output/ that are not jobs
@@ -94,18 +96,27 @@ EXTRAS = {"id_loss": lambda get: float(get("id_loss_weight", 0) or 0) > 0,
           "reward": lambda get: int(get("reward_steps", 0) or 0) > 0,
           # its kept W^T copies (half a byte per nvfp4 weight) are in the step's measured memory; a run's own row takes
           # whether they were really kept from its status.json (measurement)
-          "nvfp4_backward_cache": lambda get: bool(get("nvfp4_backward_cache", False))}
+          "nvfp4_backward_cache": lambda get: bool(get("nvfp4_backward_cache", False)),
+          # background_kept: fewer tokens a step, but a changing count (Windows holds up to 1 GB more); one flag per
+          # share, so a quarter run's row never plans a half run (more tokens) or the reverse; a row from before the
+          # setting reads as all
+          "background_half": lambda get: str(get("background_kept", "all") or "all") == "half",
+          "background_quarter": lambda get: str(get("background_kept", "all") or "all") == "quarter"}
 # What must agree for a row to be comparable (find); the block swap count and the adapter are adjusted for instead
 SAME_KEYS = ("family", "side", "batch_size", "gradient_checkpointing", "frames", "video_side", "extras")
 # The adapter as the row names it: compared as a whole when a size could not be counted for either side
-ADAPTER_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "dora", "optimizer", "weight_average",
+ADAPTER_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "boft_stages", "dora", "optimizer", "weight_average",
                 "race")
 
 
-def margin_gb(card_gb: float, id_loss: bool = False) -> float:
+def margin_gb(card_gb: float, id_loss: bool = False, thinning: bool = False, platform: str | None = None) -> float:
     """GiB the trainer leaves unused below a card's size when it budgets a step (checkpointing.memory_margin, kept in
-    step with it by a test): max(1.5, 8%), plus 1.5 while the identity loss runs."""
-    return max(1.5, 0.08 * float(card_gb)) + (1.5 if id_loss else 0.0)
+    step with it by a test): max(1.5, 8%), plus 1.5 while the identity loss runs, plus 1 on Windows with
+    background_kept (platform: sys.platform when None)."""
+    import sys
+
+    extra = 1.0 if thinning and (platform or sys.platform) == "win32" else 0.0
+    return max(1.5, 0.08 * float(card_gb)) + (1.5 if id_loss else 0.0) + extra
 
 
 # ---------------------------------------------------------------- what a run's settings say about memory
@@ -155,6 +166,8 @@ def settings(cfg, overrides: dict | None = None) -> dict:
         "block_swap": max(0, int(get("block_swap", 0) or 0)),
         "network_type": kind, "lora_rank": int(get("lora_rank", 16) or 16),
         "lokr_factor": int(get("lokr_factor", 8) or 8), "oft_block_size": int(get("oft_block_size", 32) or 32),
+        # (counts only for BOFT: any other kind records the default, so the setting cannot split its rows)
+        "boft_stages": int(get("boft_stages", 2) or 2) if kind == "boft" else 2,
         "dora": bool(get("dora", False)), "optimizer": str(get("optimizer", "adamw") or "adamw"),
         "weight_average": float(get("lora_ema", 0) or 0) > 0,
         "race": bool(get("race", False) and getattr(cfg, "race_configs", None)),
@@ -167,9 +180,21 @@ def adapter_words(row: dict) -> str:
     if row.get("finetune"):
         return "fine-tune"
     kind = row.get("network_type", "lora")
-    name = (f"LoKr f{row.get('lokr_factor')}" if kind == "lokr" else f"OFT b{row.get('oft_block_size')}"
-            if kind == "oft" else f"LoRA r{row.get('lora_rank')}")
-    return name + (" DoRA" if row.get("dora") and kind != "oft" else "") + (" (race)" if row.get("race") else "")
+    if kind == "lokr":
+        name = f"LoKr f{row.get('lokr_factor')}"
+    elif kind == "oft":
+        name = f"OFT b{row.get('oft_block_size')}"
+    elif kind == "boft":
+        name = f"BOFT b{row.get('oft_block_size')} x{row.get('boft_stages', 2)}"
+    elif CB.is_combined(kind):  # each part in a few words: "OFT b32 + LoRA r16", "LoRA r16 + LoKr f8"
+        words = {"oft": f"OFT b{row.get('oft_block_size')}", "lora": f"LoRA r{row.get('lora_rank')}",
+                 "lokr": f"LoKr f{row.get('lokr_factor')}"}
+        name = " + ".join(words[p] for p in CB.parts_of(kind))
+    else:
+        names = {'loha': 'LoHa', 'glora': 'GLoRA', 'delora': 'DeLoRA', 'psoft': 'PSOFT', 'hra': 'HRA'}
+        name = f"{names.get(kind, 'LoRA')} r{row.get('lora_rank')}"
+    return name + (" DoRA" if row.get("dora") and kind not in ("oft", "boft", "delora", "psoft", "hra") + CB.COMBINED_KINDS else "") + (
+        " (race)" if row.get("race") else "")
 
 
 # ---------------------------------------------------------------- the start-of-run measurement (checkpointing)
@@ -534,12 +559,15 @@ def fit(row: dict, want: dict, *, vram: float, per_block_gb: float, max_swap: in
     a_m = float(row.get("adapter_gb") or 0.0)
     if adapter_gb > 0 and a_m > 0:
         delta = (adapter_gb - a_m) * GIB_PER_GB
-    elif all(row.get(k) == want.get(k) for k in ADAPTER_KEYS):
+    elif all((row.get(k) or 2) == (want.get(k) or 2) if k == "boft_stages" else row.get(k) == want.get(k)
+             for k in ADAPTER_KEYS):  # (a row from before BOFT has no boft_stages: the default 2)
         delta = 0.0  # not counted (an unknown family), but the same adapter
     else:
         return None
     step = float(row["step_gb"])
-    keep_free = margin_gb(vram, bool((want.get("extras") or {}).get("id_loss"))) + SPARE_GB
+    extras = want.get("extras") or {}
+    keep_free = margin_gb(vram, bool(extras.get("id_loss")),
+                          bool(extras.get("background_half") or extras.get("background_quarter"))) + SPARE_GB
     weights, inflight, sized = swapped_weights(row, per_block_gb, blocks)
 
     def needs(count: int) -> float:  # what the step is expected to need with `count` blocks swapped

@@ -61,6 +61,7 @@ class Item:
     dop_caption: str | None = None  # LoRA Isolation: the trigger-free caption of its DOP pass (None: no DOP)
     dop_text_path: Path | None = None  # its cached text features
     pair_side: str = ""  # LoRA Isolation's side-by-side pairs: the subject's panel ("left" / "right"; never mirrored)
+    loss_mask: Path | None = None  # a pair's loss mask picture (white: trains; the stranger's background is black)
     frames: int = 1  # above 1: a video clip of that many frames (category "clip", `image` is the video file)
     latent_frames: int = 1  # its latent frames (the VAE packs several frames into one)
     reg: bool = False  # a picture of the regularisation dataset (scan_reg): trains whole and plain at reg_weight
@@ -105,6 +106,12 @@ class RegionBatch:
     meta: list  # per-sample RegionMap (face cells, kps, has_person)
     text_paths: list = field(default_factory=list)  # per sample: the cached text it trained on (caption dropout too)
     batch_index: int = -1  # Element boost: batches trained before this one (-1: not set)
+    # background_kept (thinning.py): this step's kept image-token indices, set by the training loop on the batch it
+    # drew (a fresh RegionBatch per load_batch call); None: every token runs. keep: the latent cells the loss reads, in
+    # the model's output order; token_keep: the tokens the model runs. The same tensor where a token is one cell
+    # (patch factor 1); MiniMax-H3-Image / P-H3-Image: 4 cells per token (thinning.token_cells)
+    keep: torch.Tensor | None = None
+    token_keep: torch.Tensor | None = None
 
 
 def bucket_size(w: int, h: int, cfg: TrainConfig, side: int | None = None) -> tuple[int, int]:
@@ -529,7 +536,8 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
     items: list[Item] = []
     uncaptioned: list[Path] = []
     triggered: list[Path] = []
-    n_images = n_videos = 0
+    n_images = n_videos = n_fallback = 0
+    fallback = str(cfg.reg_caption or "").strip()  # for a picture with no caption of its own
     control_dirs = [(root / s.control_dir).resolve() for s in cfg.dataset_specs()
                     if s.control_dir and Path(s.path).resolve() == root.resolve()
                     and (root / s.control_dir).resolve() != root.resolve()
@@ -555,13 +563,17 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
             except ValueError:
                 pass  # not JSON after all: read as the plain caption it is
         if not raw:
-            uncaptioned.append(p)
-            continue
-        caption = read_caption(p, cfg, "")
+            if not fallback:
+                uncaptioned.append(p)
+                continue
+            caption = arch.add_trigger(fallback, "")  # as a plain caption read from a .txt file is wrapped
+            n_fallback += 1
+        else:
+            caption = read_caption(p, cfg, "")
+            if any(t in caption.lower() for t in triggers):
+                triggered.append(p)
         colour = file_colour_tag(p)
         n_images += 1
-        if any(t in caption.lower() for t in triggers):
-            triggered.append(p)
         seen: set[tuple[int, int]] = set()
         for side in sides:
             bw, bh = bucket_size(w, h, cfg, side)
@@ -578,12 +590,19 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
     if uncaptioned:
         raise ValueError(f"{len(uncaptioned)} regularisation picture(s) in {root} have no caption: {_named(uncaptioned)}. "
                          "Every regularisation picture needs a caption that describes it (and does not use the "
-                         "trigger word); caption them, or move them out of the folder")
+                         "trigger word); caption them, move them out of the folder, or set reg_caption to one caption "
+                         "for all of them, e.g. \"a woman\"")
     if not n_images:
         raise ValueError(f"No images found in the regularisation folder {root}")
     if triggered:
         log.warning("Regularisation: %d caption(s) use a trigger word of this run (%s): those pictures teach the "
                     "trigger what they show. Take the word out of their captions", len(triggered), _named(triggered))
+    if n_fallback and any(t in fallback.lower() for t in triggers):
+        log.warning("Regularisation: reg_caption (%r) uses a trigger word of this run, and %d picture(s) take it: they "
+                    "teach the trigger what they show. Take the word out of reg_caption", fallback, n_fallback)
+    if n_fallback:
+        log.info("Regularisation: %d of %d picture(s) have no caption of their own and use reg_caption: %s",
+                 n_fallback, n_images, fallback)
     if n_videos:
         log.info("Regularisation folder %s: %d video file(s) left out (its pictures only)", root, n_videos)
     return items
@@ -1083,10 +1102,16 @@ def text_cache_path(cfg: TrainConfig, prompt: str) -> Path:
         length = text_length(length)
     if arch == "wan22_5b":
         length = 512
+    if arch == "anima":  # the DiT's 512 text rows, always; the cache holds the LLM adapter's output, so it is tagged by
+        length = 512  # the adapter's weights (Anima Turbo's adapter is not Base's: anima.loading.text_cache_tag)
     if arch in ("ltx2", "ltx25"):  # always 1024 Gemma tokens (the connectors' registers need them all)
         length = 1024
     if arch == "sdxl":
         tag += _sdxl_text_tag(cfg)
+    if arch == "anima":
+        from .anima.loading import text_cache_tag
+
+        tag += text_cache_tag(cfg)
     return cfg.resolved_cache_dir() / "text" / f"{_hash(prompt)}_{length}{tag}.safetensors"
 
 
@@ -1306,6 +1331,41 @@ def bucket_key(it: Item, ref: bool | None = None) -> tuple:
     return key + (True,) if getattr(it, "has_audio", False) else key
 
 
+_LOSS_MASKS: dict = {}
+
+
+def pooled_loss_mask(path: Path, bw: int, bh: int) -> torch.Tensor:
+    """A loss mask picture fitted to the bucket exactly as the picture is (ImageOps.fit, centred) and averaged into
+    16 px cells (regions.CELL): [1, bh // 16, bw // 16] float, 0..1."""
+    from .regions import CELL
+
+    key = (str(path), path.stat().st_mtime_ns, bw, bh)
+    got = _LOSS_MASKS.get(key)
+    if got is None:
+        with Image.open(path) as im:
+            m = ImageOps.fit(im.convert("L"), (bw, bh), method=Image.Resampling.BILINEAR, centering=(0.5, 0.5))
+        t = torch.from_numpy(np.asarray(m, dtype=np.float32).copy()) / 255.0
+        got = torch.nn.functional.avg_pool2d(t[None, None], CELL)[0]
+        if len(_LOSS_MASKS) > 512:
+            _LOSS_MASKS.clear()
+        _LOSS_MASKS[key] = got
+    return got
+
+
+def batch_loss_mask(batch: list[Item]) -> torch.Tensor | None:
+    """[B, 1, h, w] loss mask of a batch (ones for an item without one), None when no item has a mask. Only
+    LoRA Isolation's side-by-side pairs have one; they have no flipped latent, so nothing here is ever mirrored."""
+    if not any(getattr(it, "loss_mask", None) for it in batch):
+        return None
+    rows = []
+    for it in batch:
+        if getattr(it, "loss_mask", None):
+            rows.append(pooled_loss_mask(it.loss_mask, it.width, it.height))
+        else:
+            rows.append(torch.ones(1, it.height // 16, it.width // 16))
+    return torch.stack(rows)
+
+
 class LoadedBatch(tuple):
     """(latents, embeds, mask, regions), with the edit batch's reference latents (ref_latents), a batch with sound's
     audio latents [B, t, 128] (audio; None for a batch without sound) and an image-to-video family's first-frame
@@ -1316,6 +1376,7 @@ class LoadedBatch(tuple):
         result.ref_latents = ref_latents
         result.audio = audio
         result.condition = condition
+        result.loss_mask = None  # [B, 1, h, w] (load_batch: LoRA Isolation's pairs), None for a batch without one
         return result
 
 
@@ -1381,5 +1442,7 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
         regions = RegionBatch(torch.stack([m.weight for m in maps]), torch.stack([m.prior for m in maps]), maps,
                               [str(p) for p in paths])
     refs = torch.stack([load_file(str(it.ref_latent_path))["latent"] for it in batch]) if batch[0].ref else None
-    return LoadedBatch((torch.stack(latents), embeds, mask, regions), refs, torch.stack(audio) if audio else None,
-                       torch.stack(conds) if conds else None)
+    out = LoadedBatch((torch.stack(latents), embeds, mask, regions), refs, torch.stack(audio) if audio else None,
+                      torch.stack(conds) if conds else None)
+    out.loss_mask = batch_loss_mask(batch)
+    return out

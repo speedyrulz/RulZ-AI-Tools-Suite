@@ -132,7 +132,11 @@ export const useApps = create<AppsState>((set, get) => ({
     }
   },
 
-  select: (id) => set({ selectedId: id }),
+  select: (id) => {
+    set({ selectedId: id })
+    // Opening an app's page is what makes it no longer new; the main process sends the views again.
+    if (id) void invoke('apps:markSeen', id).catch(() => undefined)
+  },
 
   setHomeFilter: (homeFilter) => set({ homeFilter }),
 

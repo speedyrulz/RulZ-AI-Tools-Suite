@@ -214,8 +214,13 @@ class Flux2KleinTransformer(nn.Module):
         return block(*args)
 
     def forward(self, hidden_states: torch.Tensor, timestep, encoder_hidden_states: torch.Tensor,
-                encoder_attention_mask: torch.Tensor | None = None, skip_layers=None) -> torch.Tensor:
-        """timestep: noise level in 0..1000 (sigma * 1000). Returns the predicted velocity in the input's layout."""
+                encoder_attention_mask: torch.Tensor | None = None, skip_layers=None,
+                token_keep: torch.Tensor | None = None) -> torch.Tensor:
+        """timestep: noise level in 0..1000 (sigma * 1000). Returns the predicted velocity in the input's layout.
+
+        token_keep (background_kept, rulztrainer/thinning.py; training only, batch 1): sorted image-token indices
+        (row-major over (H/16, W/16)). Only those image tokens run, each with its own RoPE position; the text tokens
+        are untouched. The prediction is then the kept tokens' alone, as a [1, C, 1, K] "image"."""
         skip_layers = frozenset(skip_layers or ())
         if hidden_states.ndim != 4 or hidden_states.shape[1] != self.latent_channels:
             raise ValueError(f"hidden_states must be [B, {self.latent_channels}, H/16, W/16]")
@@ -225,6 +230,11 @@ class Flux2KleinTransformer(nn.Module):
         device = hidden_states.device
         dtype = _wdtype(self.img_in)
         text_len = encoder_hidden_states.shape[1]
+        keep = None
+        if token_keep is not None:
+            if batch != 1:
+                raise ValueError("token_keep (background_kept) runs one picture at a time: batch size 1")
+            keep = token_keep.to(device=device, dtype=torch.long).reshape(-1)
 
         # the pipeline hands the model t / 1000 in the model's dtype, which multiplies it by 1000 in that dtype again
         t = torch.as_tensor(timestep, device=device, dtype=torch.float32).reshape(-1).expand(batch) / 1000.0
@@ -234,14 +244,23 @@ class Flux2KleinTransformer(nn.Module):
         single_mod = self.single_stream_modulation(vec)
 
         txt_cos, txt_sin = rope_tables(text_ids(text_len, device), self.axes_dims, self.rope_theta)
-        img_cos, img_sin = rope_tables(image_ids(height, width, 1.0, device), self.axes_dims, self.rope_theta)
+        img_pos = image_ids(height, width, 1.0, device)
+        if keep is not None:  # the kept image tokens, each with its own grid position
+            img_pos = img_pos[keep]
+        img_cos, img_sin = rope_tables(img_pos, self.axes_dims, self.rope_theta)
         cos, sin = torch.cat([txt_cos, img_cos]), torch.cat([txt_sin, img_sin])
 
-        img = self.img_in(hidden_states.flatten(2).transpose(1, 2).to(dtype))
+        hs = hidden_states.flatten(2).transpose(1, 2)
+        if keep is not None:
+            hs = hs[:, keep]
+        img = self.img_in(hs.to(dtype))
         txt = self.txt_in(encoder_hidden_states.to(device, dtype))
 
         split = getattr(self, "split_devices", None)  # blocks may live on several devices (model split)
         taps = getattr(self, "_rz_taps", None)  # rulztrainer.alignment (training-only losses)
+        if taps is not None and taps.armed and keep is not None:
+            raise RuntimeError("background_kept leaves image tokens out, so the attention taps' token layout does not "
+                               "hold: the settings that read them are refused with it (config.py)")
         if taps is not None and taps.armed:
             valid = None if encoder_attention_mask is None else encoder_attention_mask.to(device, dtype=torch.bool)
             taps.set_layout(0, (text_len, height * width), (0, text_len), valid)
@@ -275,4 +294,6 @@ class Flux2KleinTransformer(nn.Module):
             if fdev is not None and img.device != fdev:
                 img = img.to(fdev)
         out = self.final_layer(img, vec.to(img.device))
+        if keep is not None:
+            return out.transpose(1, 2).reshape(batch, -1, 1, keep.numel()).to(device)
         return out.transpose(1, 2).reshape(batch, -1, height, width).to(device)

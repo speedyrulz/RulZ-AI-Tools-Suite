@@ -546,19 +546,25 @@ def _hfzip():
 
 # The settings of a run's config that name a file or folder it reads (PATH_KEYS in scripts/vast/rulz_plan.py): a
 # reference file or a subfolder may lie inside a Hugging Face zip dataset's folder.
-_PATH_SETTINGS = ("dataset_dir", "reg_dir", "model_path", "transformer_file", "text_encoder_file", "vae_file",
-                  "tokenizer_path", "sample_model_path", "turbo_lora", "sample_lora", "training_adapter",
-                  "resume_from", "finetune_resume", "resume_state", "nlf_model", "sam3_model", "soup_files",
-                  "noise_files", "face_refs", "body_refs")
+_PATH_SETTINGS = ("dataset_dir", "reg_dir", "model_path", "transformer_file", "transformer_file_2", "text_encoder_file",
+                  "vae_file", "tokenizer_path", "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora",
+                  "training_adapter", "resume_from", "finetune_resume", "resume_state", "nlf_model", "sam3_model",
+                  "soup_files", "noise_files", "face_refs", "body_refs", "sample_start_images", "sample_end_images",
+                  "sample_reference_images", "merge_loras")
+_JOINED_SETTINGS = ("sample_reference_images",)  # each item: up to 2 paths separated by ";" (rulz_plan._JOINED)
 
 
-def _path_texts(value) -> list[str]:
+def _path_texts(value, joined: bool = False) -> list[str]:
+    """The paths in one setting's value: a text, or a list of texts (or of {"path": text}); joined: a text may hold
+    several separated by ";" (_JOINED_SETTINGS), each a path of its own."""
     if isinstance(value, (list, tuple)):
         out: list[str] = []
         for v in value:
-            out += _path_texts(v.get("path") if isinstance(v, dict) else v)
+            out += _path_texts(v.get("path") if isinstance(v, dict) else v, joined)
         return out
     text = str(value).strip() if isinstance(value, str) else ""
+    if joined:
+        return [t.strip() for t in text.split(";") if t.strip()]
     return [text] if text else []
 
 
@@ -572,7 +578,7 @@ def hf_config_paths(config: dict) -> list[str]:
     for row in rows:
         paths += _path_texts(row.get("datasets"))
         for key in _PATH_SETTINGS:
-            paths += _path_texts(row.get(key))
+            paths += _path_texts(row.get(key), key in _JOINED_SETTINGS)
     return paths
 
 

@@ -54,13 +54,15 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
+from . import combined as CB
+
 # what a race configuration may change, by group (the WebUI lists them); everything else is shared by the race
 RACE_KEYS: dict[str, tuple[str, ...]] = {
     "LR & optimizer": (
         "learning_rate", "optimizer", "weight_decay", "lr_alpha_scale", "lr_scheduler", "warmup_steps",
         "weight_noise", "weight_noise_mode", "weight_noise_bound_norm",
         "warmup_fraction", "lr_min_factor", "lr_cycles", "adam_beta1",
-        "adam_beta2", "adam_eps", "max_grad_norm", "lora_plus_ratio", "lora_ema", "automagic_min_lr",
+        "adam_beta2", "adam_eps", "max_grad_norm", "lora_plus_ratio", "oftlora_oft_lr_ratio", "combined_lokr_lr_ratio", "lora_ema", "automagic_min_lr",
         "automagic_max_lr", "automagic_lr_reset", "automagic_lr_reset_to", "automagic_polarity_history",
         "automagic_clip_threshold", "automagic_groups", "automagic_sensitivity_quantile", "automagic_vote",
         "automagic_max_lr_change", "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands",
@@ -85,7 +87,10 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
         "loss_watch_healthy_mult", "loss_watch_exclude_after"),
     "LoRA rank & layers": (
         "lora_rank", "lora_alpha", "lora_targets", "lora_blocks", "train_text_embedder", "lora_dropout",
-        "network_type", "lokr_factor", "oft_block_size", "oft_constraint", "oft_scaled_lr", "dora"),
+        "network_type", "lokr_factor", "oft_block_size", "oft_constraint", "oft_scaled_lr", "boft_stages", "dora"),
+    # eva: one pass over the union of the EVA rows' layers; a row's lora_down starts as the first `rank` directions
+    # (eva_rho is the run's, and must be 1.0 in a race; eva_whiten is each row's own)
+    "LoRA start": ("lora_init", "eva_batches", "eva_tau", "eva_whiten"),
     "Data & augmentation": ("caption_dropout", "flip_augment", "crop_augment", "crop_augment_weight", "look_warmup",
                             "look_warmup_start", "look_warmup_epochs"),
     # read at every step: the run needs isolation on (the pairs and DOP captions are prepared once for everyone)
@@ -96,11 +101,12 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
     "Seed": ("seed",),
     # the frozen quantized layers' backward (fp4 / int8 grad_x: faster, approximate): set on the model as a
     # configuration takes its turn
-    "Quantized backward": ("int8_backward", "nvfp4_backward"),
+    "Quantized backward": ("int8_backward", "nvfp4_backward", "fused_lora"),
 }
 ALLOWED = {k for keys in RACE_KEYS.values() for k in keys}
 # what a relay (race_follow) cannot change: the winner's weights must fit every configuration's LoRA as they are
-SHAPE_KEYS = tuple(k for k in RACE_KEYS["LoRA rank & layers"] if k != "lora_dropout")
+SHAPE_KEYS = tuple(k for k in RACE_KEYS["LoRA rank & layers"] if k != "lora_dropout")  # (oftlora_oft_lr_ratio and
+#                                                                          combined_lokr_lr_ratio, rates, sit under LR & optimizer)
 REGION_KEYS = ("face_loss_weight", "body_loss_weight", "background_loss_weight", "face_margin", "region_feather_cells",
                "hull_regions", "hull_ring_cells")
 NAME_RE = re.compile(r"[A-Za-z0-9_.+-]{1,40}")
@@ -216,6 +222,10 @@ def validate(cfg) -> None:
         raise ValueError("race needs likeness probes: set probe_every > 0 and face_refs and/or body_refs")
     if cfg.resolution_step_up:
         raise ValueError("race and resolution_step_up cannot be combined")
+    if str(cfg.network_type) == "psoft" or any(str(_value(str(r.get("network_type", "")))) == "psoft"
+                                               for r in rows if isinstance(r, dict)):
+        raise ValueError("PSOFT does not run in a race (its basis comes from a SVD of each layer, which a race's "
+                         "configurations cannot share): race PSOFT as separate runs")
     if cfg.resume_state or cfg.resume_from:
         raise ValueError("a race starts fresh: clear resume_state / resume_from (resume a raced run from its "
                          "winner's config, <job>_winner.yaml)")
@@ -270,6 +280,9 @@ def validate(cfg) -> None:
             raise ValueError(f"race configuration name '{name}' must be 1-40 letters, digits or _ . + -")
         names.append(name)
         bad = sorted(k for k in row_overrides(row) if k not in ALLOWED)
+        if "merge_loras" in bad:  # (one model under every configuration: what is merged into it is the race's)
+            raise ValueError(f"race configuration '{name}' changes merge_loras: the LoRAs merged into the model are "
+                             "the race's own, the same for every configuration (set them in the base settings)")
         if bad:
             raise ValueError(f"race configuration '{name}' changes settings a race shares: {', '.join(bad)} "
                              f"(a configuration may change: {', '.join(sorted(ALLOWED))})")
@@ -281,6 +294,13 @@ def validate(cfg) -> None:
             vcfg.validate()
         except ValueError as e:
             raise ValueError(f"race configuration '{name}': {e}") from e
+        if vcfg.network_type == "delora":  # a race parks each configuration's weights and switches kinds on shared layers
+            raise ValueError(f"race configuration '{name}': delora cannot be raced (its layers hold a fixed column "
+                             "norm buffer and save through a converted view): run it on its own")
+        if vcfg.optimizer.lower() == "prodigyplus":  # (a row's validate() has the race switch off: it is said here)
+            raise ValueError(f"race configuration '{name}': optimizer prodigyplus cannot be raced (a race parks and "
+                             "swaps each configuration's weights, which would leave its Schedule-Free average behind): "
+                             "race the others, then train the winner's settings with prodigyplus")
     drop_lowest = getattr(cfg, "race_drop_lowest", True) and not follow
     if not drop_lowest and cfg.steps % cfg.probe_every:
         raise ValueError(f"without dropping the lowest every configuration trains to the last step and is probed "
@@ -666,38 +686,52 @@ class Variant:
         self.rank, self.alpha, self.dropout = int(cfg.lora_rank), float(cfg.lora_alpha), float(cfg.lora_dropout)
         self.kind, self.factor = str(getattr(cfg, "network_type", "lora")), int(getattr(cfg, "lokr_factor", 8))
         self.block, self.constraint = int(getattr(cfg, "oft_block_size", 32)), float(getattr(cfg, "oft_constraint", 0))
-        self.dora = bool(getattr(cfg, "dora", False)) and self.kind != "oft"
+        self.stages = int(getattr(cfg, "boft_stages", 2))
+        self.dora = bool(getattr(cfg, "dora", False)) and self.kind not in ("oft", "boft", "hra") + CB.COMBINED_KINDS
+        #                                                                          (DoRA: LoRA, LoKr, LoHa and GLoRA only)
         self.weights: dict[str, dict[str, torch.Tensor]] = {}  # {module: {part: CPU fp32 tensor}} while parked
         self.started = False  # optimizer, scheduler and the rest are built on its first turn
         self.state: dict = {}  # the trainer's per-run state (optimizer, scheduler, ema, step, losses, ...)
         self.offloaded: list = []  # optimizer state tensors parked on the CPU: (param, key, device)
         self.alive = True
         self.master: dict = {}  # race_parallel: {module: view over the configuration's own Parameters} (build_master)
+        self.wrappers: dict = {}  # the trainer's shared wrappers (init_lora): a converted kind's views save through their frozen layer
 
     @property
     def scale(self) -> float:
-        return self.alpha / self.rank if self.kind == "lora" else 1.0
+        from .lora import SCALED_KINDS
+
+        return self.alpha / self.rank if self.kind in SCALED_KINDS else 1.0
 
     @property
     def label(self) -> str:
         from .lora import adapter_label
 
-        return adapter_label(self.kind, self.rank, self.alpha, self.factor, self.block, self.dora, self.constraint)
+        return adapter_label(self.kind, self.rank, self.alpha, self.factor, self.block, self.dora, self.constraint,
+                             self.stages)
 
-    def _ns(self, parts: dict, **extra) -> SimpleNamespace:
-        """A module-like view of the configuration's adapter on one layer (for save_lora and the optimizer)."""
+    def _ns(self, parts: dict, name: str | None = None, **extra) -> SimpleNamespace:
+        """A module-like view of the configuration's adapter on one layer (for save_lora and the optimizer). A kind
+        whose file is a plain LoRA of its weight change (HRA) carries the layer's frozen module as `base`."""
+        from .lora import CONVERTED_KINDS
+
+        if self.kind in CONVERTED_KINDS and name in self.wrappers:
+            extra["base"] = self.wrappers[name].base
         return SimpleNamespace(kind=self.kind, alpha=self.alpha, rank=self.rank, factor=self.factor,
-                               block=self.block, constraint=self.constraint, dora=self.dora, trainable=True,
+                               block=self.block, stages=self.stages, constraint=self.constraint, dora=self.dora,
+                               trainable=True,
                                adapter_params=lambda parts=parts: parts, **extra)
 
     def init_lora(self, wrappers: dict, seed: int) -> None:
         """Fresh adapter weights as LoRALinear.init_parts makes them (a LoRA / LoKr: the first factor
-        kaiming-uniform, the second zero; OFT: zero; DoRA's magnitude: the layer's own norm). Seeded per module name,
+        kaiming-uniform, the second zero; OFT and BOFT: zero; OFT + LoRA: both; DoRA's magnitude: the layer's own norm). Seeded per module name,
         so every configuration with the same shapes starts from the same weights."""
+        self.wrappers = wrappers
         for name in self.names:
             m = wrappers[name]
             g = torch.Generator().manual_seed((seed * 1_000_003 + zlib.crc32(name.encode())) % (2**63))
-            self.weights[name] = m.init_parts(self.kind, self.rank, self.factor, self.block, self.dora, generator=g)
+            self.weights[name] = m.init_parts(self.kind, self.rank, self.factor, self.block, self.dora, generator=g,
+                                              stages=self.stages)
 
     def view(self, use_average: bool = False) -> dict:
         """Module-like views of the parked weights (or of its weight average) for lora.save_lora."""
@@ -706,7 +740,7 @@ class Variant:
         out = {}
         for name in self.names:
             parts = {part: avg.get(f"{name}.{part}", t) for part, t in self.weights[name].items()}
-            out[name] = self._ns(parts)
+            out[name] = self._ns(parts, name)
         return out
 
     @property
@@ -717,12 +751,16 @@ class Variant:
         """race_parallel: the configuration's own trainable parameters, in place of the shared wrappers'. `weights`
         then holds the same Parameters (saving, parking and swap_in read them); `master` has module-like views that
         the optimizer, the weight average and save_lora take like the wrappers."""
+        from .lora import mark_block_stack
+
         self.master = {}
         for name in self.names:
             parts = {part: nn.Parameter(t.detach().clone().to(device)) for part, t in self.weights[name].items()}
+            if "oft_blocks" in parts:
+                mark_block_stack(parts["oft_blocks"])  # (Muon: a stack of matrices, not a convolution weight)
             self.weights[name] = parts
-            view = self._ns(parts, multiplier=1.0)
-            if self.kind == "lora":
+            view = self._ns(parts, name, multiplier=1.0)
+            if self.kind == "lora" or CB.has_part(self.kind, "lora"):  # (a combined kind's LoRA part: Keel's pairs and the groups)
                 view.lora_down, view.lora_up = (SimpleNamespace(weight=parts["lora_down"]),
                                                 SimpleNamespace(weight=parts["lora_up"]))
             self.master[name] = view
@@ -752,14 +790,16 @@ def swap_in(v: Variant, wrappers: dict) -> None:
     for name, m in wrappers.items():
         dev = m.lora_down.weight.device  # the adapter's own device (a swapped block's frozen weight is in RAM)
         if name in v.weights:
-            dora, block = getattr(v, "dora", False), getattr(v, "block", m.block)
-            if (m.kind, m.dora, m.block) != (v.kind, dora, block):
-                m.set_kind(v.kind, dora=dora, block=block)
+            dora, block, stages = getattr(v, "dora", False), getattr(v, "block", m.block), getattr(v, "stages", m.stages)
+            m.rank = v.rank  # (before a kind switch: HRA's fresh vectors are sized by the rank)
+            if (m.kind, m.dora, m.block, m.stages) != (v.kind, dora, block, stages):
+                m.set_kind(v.kind, dora=dora, block=block, stages=stages)
             params = m.adapter_params()
             for part, t in v.weights[name].items():
                 params[part].data = t.detach().to(dev)  # the same storage when already there (race_parallel)
             m.rank, m.alpha, m.factor, m.scale = v.rank, v.alpha, v.factor, v.scale
             m.constraint = getattr(v, "constraint", 0.0)
+            m.stages = stages
             p = getattr(m.dropout, "p", 0.0)
             if p != v.dropout:
                 m.dropout = _dropout_module(v.dropout)
@@ -771,12 +811,15 @@ def swap_in(v: Variant, wrappers: dict) -> None:
 
 
 def configure_backward(cfg, models) -> None:
-    """The quantized layers' backward (int8_backward, nvfp4_backward) a configuration trains with, on each model."""
+    """The quantized layers' backward (int8_backward, nvfp4_backward, fused_lora) a configuration trains with, on each
+    model."""
+    from . import lora as L
     from . import quant as Q
 
     for m in models:
         Q.configure_int8(m, cfg.int8_matmul, cfg.int8_backward)
         Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward)
+        L.configure_fused_lora(m, getattr(cfg, "fused_lora", False))
 
 
 @torch.no_grad()
@@ -913,7 +956,7 @@ def follow_leader(win: Variant, v: Variant) -> list[str]:
 
 def move_average(ema, to_cpu: bool) -> None:
     """Park a LoraEMA's shadow on the CPU, or bring it back to its weights' devices."""
-    if ema is None:
+    if ema is None or getattr(ema, "on_cpu", False):  # (an average kept in system memory has nothing to park)
         return
     ema.shadow = [s.to("cpu") if to_cpu else s.to(p.device) for s, p in zip(ema.shadow, ema.params)]
 

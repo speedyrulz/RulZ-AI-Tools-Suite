@@ -74,10 +74,16 @@ def show(data) -> None:
 
 
 def read_json(path: Path, default=None):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):  # missing, or torn mid-write
-        return default
+    for wait in (0.01, 0.02, 0.05, 0.1, 0.2, None):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except PermissionError:  # Windows: another process is replacing the file right now, gone in a moment
+            if os.name != "nt" or wait is None:
+                return default
+            time.sleep(wait)
+        except (OSError, ValueError):  # missing, or torn mid-write
+            return default
+    return default
 
 
 def read_text(path) -> str:
@@ -526,13 +532,15 @@ def cmd_files(args) -> int:
             if not re.fullmatch(r"state_\d+", folder.name) or folder.is_symlink() or not folder.is_dir():
                 continue
             state, lora = folder / "train_state.pt", folder / "lora.safetensors"
+            native = folder / "adapter_native.safetensors"  # a DeLoRA / PSOFT / HRA state's own tensors: carried
             if (state.is_file() and lora.is_file() and not state.is_symlink() and not lora.is_symlink()
                     and time.time() - state.stat().st_mtime >= 10):
-                states.append((int(folder.name[6:]), state, lora))
+                states.append((int(folder.name[6:]), state, lora, native))
         if states:
-            _, state, lora = max(states, key=lambda item: item[0])
-            state_files.update((state, lora))
-            picked += [state, lora]
+            _, state, lora, native = max(states, key=lambda item: item[0])
+            extra = [native] if native.is_file() and not native.is_symlink() else []
+            state_files.update((state, lora, *extra))
+            picked += [state, lora, *extra]
     loras = sorted(d.glob("*.safetensors"))
     if what & {"loras", "all"}:
         picked += [p for p in loras if tag is None or tag in p.name]
@@ -1429,6 +1437,19 @@ def scrub(text):
     return re.sub(r"https?://\S+", "<address>", str(text))[:300]
 
 
+def replace(src, dst):
+    """os.replace, waited out while another process has dst open: Windows refuses to replace an open file (fetch-state
+    reading the state file), and the reader lets go in a moment."""
+    for attempt in range(40):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if os.name != "nt" or attempt == 39:
+                raise
+            SLEEP(0.025)
+
+
 def open_url(url, headers=None, timeout=60):
     """GET with redirects followed by hand, each hop host-checked. Returns (response, final address)."""
     for _ in range(8):
@@ -1453,27 +1474,29 @@ class Progress:
     def __init__(self, job, size):
         self.job, self.size, self.done = job, size, 0
         self.lock, self.last, self.started = threading.Lock(), 0.0, time.time()
+        self.writing = threading.Lock()  # one writer of the state file at a time: the workers share its .tmp
 
     def add(self, n):
         with self.lock:
             self.done += n
 
     def write(self, state="running", error=None, force=False):
-        now = time.time()
-        if not force and now - self.last < 1.0:
-            return
-        self.last = now
-        data = {"dest": self.job["dest"], "state": state, "done": min(self.done, self.size), "size": self.size,
-                "pid": os.getpid(), "updated": now, "error": error,
-                "speed": round(self.done / max(1.0, now - self.started))}
-        try:
-            data["created"] = __import__("psutil").Process().create_time()
-        except Exception:
-            data["created"] = None
-        tmp = self.job["state"] + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f)
-        os.replace(tmp, self.job["state"])
+        with self.writing:
+            now = time.time()
+            if not force and now - self.last < 1.0:
+                return
+            self.last = now
+            data = {"dest": self.job["dest"], "state": state, "done": min(self.done, self.size), "size": self.size,
+                    "pid": os.getpid(), "updated": now, "error": error,
+                    "speed": round(self.done / max(1.0, now - self.started))}
+            try:
+                data["created"] = __import__("psutil").Process().create_time()
+            except Exception:
+                data["created"] = None
+            tmp = self.job["state"] + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            replace(tmp, self.job["state"])
 
 
 def sha256_file(path):
@@ -1626,7 +1649,7 @@ def run(job):
                 if os.path.exists(p):
                     os.remove(p)
             raise Failed("The checksum differs.")
-        os.replace(part, dest)
+        replace(part, dest)
         if os.path.exists(mapf):
             os.remove(mapf)
         rec = job["record"]
@@ -1634,7 +1657,7 @@ def run(job):
         with open(rec + ".tmp", "w", encoding="utf-8") as f:
             json.dump({"path": job["rel"], "size": size, "sha256": job["sha256"].lower(), "tree": False,
                        "at": round(time.time())}, f)
-        os.replace(rec + ".tmp", rec)
+        replace(rec + ".tmp", rec)
         progress.done = size
         progress.write("done", force=True)
         return "done"
@@ -1682,7 +1705,7 @@ def fetch_paths(rel: str) -> tuple[Path, Path]:
     return FETCH_DIR / f"{key}.json", FETCH_DIR / f"{key}.lock"
 
 
-def fetch_status(rel: str, size=None) -> dict:
+def fetch_status(rel: str, size=None, again: bool = True) -> dict:
     """{"dest", "state": none | starting | running | done | failed | expired | interrupted, "done", "size", "error"}."""
     rec = sent_record(rel)
     if rec and not rec.get("tree") and Path(rel).is_file() and Path(rel).stat().st_size == rec.get("size"):
@@ -1695,6 +1718,8 @@ def fetch_status(rel: str, size=None) -> dict:
     if state in ("starting", "running"):
         alive = data.get("pid") is not None and pid_running(data["pid"], data.get("created"))
         if not alive and (data.get("pid") is not None or time.time() - (data.get("updated") or 0) > 30):
+            if again:  # it may have written its last state and ended between the read above and the look for it
+                return fetch_status(rel, size, again=False)
             state = "interrupted"
     out = {"dest": rel, "state": state, "done": data.get("done") or 0, "size": data.get("size") or size}
     for key in ("error", "speed"):

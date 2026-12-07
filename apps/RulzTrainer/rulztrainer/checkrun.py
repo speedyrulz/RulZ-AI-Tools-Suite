@@ -156,6 +156,56 @@ CASES: tuple[Case, ...] = (
                  "unexercised": [[r"oft_scaled_lr is ignored with (\S+)",
                                   "oft_scaled_lr is ignored with the optimizer {0}"]]},
          note="The optimizer is set to adamw for this run: the self-tuning optimizers and hull ignore the setting."),
+    Case("boft", "BOFT, OFT in butterfly stages (network_type: boft, boft_stages: 2)",
+         overrides={"network_type": "boft", "oft_block_size": 32, "boft_stages": 2, "dora": False},
+         expect={"log": [r"BOFT block 32, 2 stages: \d+ modules, [\d.]+M trainable params \(BOFT: output channels "
+                         r"rotated in butterfly stages\)"]},
+         compare="baseline",
+         note="Each stage adds about one OFT's step time and activation memory: the step time and peak VRAM against "
+              "the baseline are in the notes. A layer with an odd number of outputs refuses the run (name it out of "
+              "lora_targets)."),
+    Case("psoft", "PSOFT (network_type: psoft) at rank 16: the SVD of every layer, then a rotation inside its basis",
+         overrides={"network_type": "psoft", "lora_rank": 16, "dora": False, "lora_plus_ratio": 0.0, "finetune": False,
+                    "resume_from": "", "optimizer": "adamw", "multi_gpu": "off"},
+         expect={"log": [r"\d+ modules, [\d.]+M trainable params \(PSOFT: a rotation inside"]},
+         compare="baseline",
+         note="Untested on real weights. The SVD of every targeted layer runs at the start (its time is in "
+              "train.log: 'PSOFT: SVD of N layers in S s'); read it beside the baseline's start-up time."),
+    Case("hra", "HRA (network_type hra): Householder reflections, saved as a plain LoRA",
+         overrides={"network_type": "hra", "lora_rank": 16, "dora": False, "lora_dropout": 0.0, "optimizer": "adamw"},
+         expect={"log": [r"HRA rank 16: \d+ modules"]},
+         compare="baseline",
+         note="Untested on real weights: the saved file should load in ComfyUI as a plain LoRA of the weight change."),
+    Case("oftlora", "OFT + LoRA (network_type oftlora): an OFT rotation and a LoRA trained together, saved as one file",
+         overrides={"network_type": "oftlora", "lora_rank": 16, "dora": False, "lora_dropout": 0.0, "optimizer": "adamw",
+                    "finetune": False, "lora_plus_ratio": 0.0},
+         expect={"log": [r"OFT \+ LoRA block \d+, rank 16, alpha [\d.]+: \d+ modules"]},
+         compare="baseline",
+         note="Untested on real weights: the saved file loads only through the RulZ OFT + LoRA + LoKr Loader node "
+              "(called RulZ OFT + LoRA Loader before ComfyUI-RulZnodes 1.18.0; 1.17.0 or later reads it); stock LoRA "
+              "loaders load nothing from it."),
+    Case("oftlokr", "OFT + LoKr (network_type oftlokr): an OFT rotation and a LoKr trained together, saved as one file",
+         overrides={"network_type": "oftlokr", "lokr_factor": 8, "dora": False, "lora_dropout": 0.0, "optimizer": "adamw",
+                    "finetune": False, "lora_plus_ratio": 0.0},
+         expect={"log": [r"OFT \+ LoKr block \d+, factor 8: \d+ modules"]},
+         compare="baseline",
+         note="Untested on real weights: the saved file loads only through the RulZ OFT + LoRA + LoKr Loader node "
+              "(ComfyUI-RulZnodes 1.18.0 or later); stock LoRA loaders load nothing from it."),
+    Case("loralokr", "LoRA + LoKr (network_type loralokr): a LoRA and a LoKr trained together, saved as one file",
+         overrides={"network_type": "loralokr", "lora_rank": 16, "lokr_factor": 8, "dora": False, "lora_dropout": 0.0,
+                    "optimizer": "adamw", "finetune": False, "lora_plus_ratio": 0.0},
+         expect={"log": [r"LoRA \+ LoKr rank 16, alpha [\d.]+, factor 8: \d+ modules"]},
+         compare="baseline",
+         note="Untested on real weights: the saved file loads only through the RulZ OFT + LoRA + LoKr Loader node "
+              "(ComfyUI-RulZnodes 1.18.0 or later); stock LoRA loaders load nothing from it."),
+    Case("oftloralokr", "OFT + LoRA + LoKr (network_type oftloralokr): a rotation, a LoRA and a LoKr trained together, "
+                        "saved as one file",
+         overrides={"network_type": "oftloralokr", "lora_rank": 16, "lokr_factor": 8, "dora": False,
+                    "lora_dropout": 0.0, "optimizer": "adamw", "finetune": False, "lora_plus_ratio": 0.0},
+         expect={"log": [r"OFT \+ LoRA \+ LoKr block \d+, rank 16, alpha [\d.]+, factor 8: \d+ modules"]},
+         compare="baseline",
+         note="Untested on real weights: the saved file loads only through the RulZ OFT + LoRA + LoKr Loader node "
+              "(ComfyUI-RulZnodes 1.18.0 or later); stock LoRA loaders load nothing from it."),
     Case("oom_recovery", "Out-of-memory recovery of a whole run (oom_retries), which the WebUI carries out",
          overrides={"gradient_checkpointing": False, "activation_offload": False, "checkpoint_save_attention": False,
                     "block_swap": 0, "oom_retries": 3,
@@ -205,6 +255,16 @@ CASES: tuple[Case, ...] = (
               "run passes on the checks every run gets (it trains, saves the LoRA and renders the 8-step sample); "
               "read train.log for the training adapter's 'matched N modules' line and the sample for whether Turbo "
               "still renders at 8 steps with the adapter off."),
+    Case("anima_turbo_previews", "A rank-16 LoRA on Anima Base with the previews rendered on Anima Turbo, the first run of "
+                                 "the Anima family on real weights (the sample prompts cached with Turbo's own LLM adapter, "
+                                 "10 steps at CFG 1)",
+         overrides={"network_type": "lora", "lora_rank": 16, "lora_alpha": 16.0, "dora": False, "finetune": False,
+                    "sample_model_path": "circlestone-labs/Anima-Turbo", "sample_steps": 10, "sample_cfg": 1.0},
+         families=("anima",),
+         note="Needs an Anima Base config (circlestone-labs/Anima, or its three single files). The run passes on the "
+              "checks every run gets (it trains, saves the LoRA and renders the 10-step sample on Turbo). Read train.log "
+              "for the two text caches (a second one for the sample prompts, tagged with Turbo's adapter) and look at "
+              "the sample: a Base LoRA should show on Turbo. Never run on the real model yet."),
     Case("wan22_5b_stills", "Wan 2.2 TI2V-5B short still-image LoRA run",
          overrides={"train_frames": 1, "sample_frames": 1, "network_type": "lora"},
          families=("wan22_5b",)),
@@ -464,14 +524,19 @@ def edit_control_check(entry: dict, folder, device: str = "cuda:0") -> dict:
         targets = [arch.encode_images(vae, pixels(t)[None].to(vdev))[0].cpu() for t, _, _ in pairs]
         controls = [arch.encode_images(vae, pixels(c)[None].to(vdev))[0].cpu() for _, c, _ in pairs]
     model = arch.get_transformer(cfg, model_dir, device=device)
+    from . import lora_merge
+
+    lora_merge.require_merged(model, cfg, "the check run's model")
     blocks = lora_mod.parse_blocks(cfg.lora_blocks, len(model.layers))
     lora_targets = cfg.lora_targets or list(arch.default_targets)  # not `targets`: those are the target latents
     injected = lora_mod.inject_lora(model, cfg.lora_rank, cfg.lora_alpha, lora_targets,
                                     include_text_embedder=cfg.train_text_embedder, blocks=blocks,
                                     names=arch.lora_module_names(model, lora_targets, blocks,
                                                                  cfg.train_text_embedder),
-                                    kind=cfg.network_type, factor=cfg.lokr_factor, block=cfg.oft_block_size,
-                                    constraint=cfg.oft_constraint, dora=cfg.dora)
+                                    kind=lora_mod.plain_kind(cfg.network_type), factor=cfg.lokr_factor,
+                                    block=cfg.oft_block_size, constraint=cfg.oft_constraint, dora=cfg.dora,
+                                    stages=cfg.boft_stages)
+    lora_mod.fit_ranks_to_file(injected, lora_path)  # (an EVA LoRA has a rank per layer)
     if lora_mod.load_lora_weights(injected, lora_path) == 0:
         raise ValueError(f"{lora_path}: none of its layers fit the model")
     model.eval()
@@ -820,19 +885,37 @@ def fleet_module():
     return rulz_fleet
 
 
-def queue_fleet(manifest: dict, fleet=None, instance=None, push=(), check: bool = True) -> dict:
+def queue_fleet(manifest: dict, fleet=None, instance=None, push=(), check: bool = True, upload: bool = False) -> dict:
     """Add the planned runs to the fleet's queue (scripts/vast/rulz_fleet.py): each goes to the first instance that
     falls idle, or to `instance`. push: folders on this computer sent to the instance first (the dataset, the
     regularisation folder). check: the trainer's own checks on a reachable instance before a run is queued; a run it
-    refuses is left out and says why (state "refused")."""
+    refuses is left out and says why (state "refused"). The configs come from the person's own base config, so the
+    files and folders of this computer they name outside `push` (a reference file, a model file, the regularisation
+    folder) may go up with the run (rulz_fleet's local="upload"), but only with `upload` (--upload-local-files): without
+    it such a run is left out (state "refused") with each path and size listed. With it the list is printed (stderr)
+    before the run is queued and kept in the manifest (the case's "uploads"), so the flag never stands for a list
+    nobody saw."""
     module = fleet_module()
     fleet = fleet or module.Fleet()
+    from .storage import human_size
+
     for entry in manifest["cases"]:
         if entry["state"] != "queued":
             continue
         try:
             made = fleet.plan(entry["job"], entry["config"], instance=instance, push=list(push),
-                              download=dict(FLEET_DOWNLOAD), label=f"check run {manifest['tag']}: {entry['name']}")
+                              download=dict(FLEET_DOWNLOAD), label=f"check run {manifest['tag']}: {entry['name']}",
+                              local="upload", take_known=True)
+            uploads = module.uploads_of(made, list(push))
+            if uploads and not upload:
+                entry.update(state="refused", reason="it would upload these from this computer: " + "; ".join(
+                    f"{u['path']} ({human_size(u['size'])})" for u in uploads)
+                    + ": add --upload-local-files to send them")
+                continue
+            if uploads:
+                print(f"{entry['job']}: uploads these from this computer to the instance when it starts:\n"
+                      + module.upload_list_text(uploads), file=sys.stderr)
+                entry["uploads"] = uploads
             if check:
                 entry["checked"] = module.check_entries(fleet, made)
             fleet.enqueue(entries=made)
@@ -1475,7 +1558,8 @@ def cmd_queue(args) -> int:
         return 1
     prepare_files(manifest)
     if args.fleet:
-        state = queue_fleet(manifest, instance=args.instance, push=args.push, check=not args.no_check)
+        state = queue_fleet(manifest, instance=args.instance, push=args.push, check=not args.no_check,
+                            upload=args.upload_local_files)
         note = ("Something is looking after the fleet's queue, so the runs go out as instances fall idle."
                 if state["looking"] else "Nothing is looking after the fleet's queue: start `python "
                 "scripts/vast/rulz_fleet.py daemon`, or open the WebUI's Fleet tab on this computer.")
@@ -1562,6 +1646,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--push", action="append", default=[], metavar="FOLDER",
                    help="--fleet: a folder on this computer to send to the instance first (the dataset)")
     p.add_argument("--no-check", action="store_true", help="--fleet: skip the instance's own check of each run")
+    p.add_argument("--upload-local-files", action="store_true",
+                   help="--fleet: upload the files and folders of this computer the runs name, after listing them")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_queue)
     p = sub.add_parser("report", help="read the finished job folders: the table, saved as Markdown and JSON")

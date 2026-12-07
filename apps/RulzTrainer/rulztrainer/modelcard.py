@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__
+from . import combined as CB
 from . import runreport
 from .savemeta import _clean, _is_path
 
@@ -246,8 +247,19 @@ def _base_model_id(value) -> str | None:
 
 def _network(header: dict, cfg: dict) -> tuple[str, str]:
     kind = str(cfg.get("network_type") or "lora").lower()
+    try:
+        trained = str(json.loads(header.get("rulztrainer_trained_as") or "{}").get("kind") or "")
+    except (TypeError, ValueError, AttributeError):
+        trained = ""
+    if kind == "delora" or trained == "delora":  # a converted kind: the file is a plain LoRA of the DeLoRA's change
+        return "lora", "LoRA (trained as DeLoRA)"
+    if kind == "psoft" or trained == "psoft":  # a converted kind: the file is a plain LoRA of rank r
+        return "lora", f"LoRA (trained as PSOFT, rank {cfg.get('lora_rank') or header.get('ss_network_dim') or '?'})"
+    if kind == "hra" or trained == "hra":  # a converted kind: the file is a plain LoRA of HRA's weight change
+        return "lora", f"LoRA (trained as HRA, rank {cfg.get('lora_rank') or header.get('ss_network_dim') or '?'})"
     dora = bool(cfg.get("dora"))
-    label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT"}.get(kind, kind)
+    label = {"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "boft": "BOFT", "loha": "LoHa", "glora": "GLoRA",
+             **CB.DISPLAY}.get(kind, kind)
     if dora and kind == "lora":
         label = "DoRA"
     return kind, label
@@ -259,7 +271,8 @@ def effective_header(header: dict, cfg_json: dict, cfg: dict) -> dict:
     is an HF repo id and the model comes from the hub."""
     h = dict(header)
     kind = str(cfg_json.get("network_type") or cfg.get("network_type") or "lora").lower()
-    size_key = {"lokr": "lokr_factor", "oft": "oft_block_size"}.get(kind, "lora_rank")
+    size_key = {"lokr": "lokr_factor", "oft": "oft_block_size", "boft": "oft_block_size"}.get(
+        "oft" if CB.is_combined(kind) and not CB.has_part(kind, "lora") else kind, "lora_rank")  # (OFT + LoKr: no rank)
 
     def put(key, value):
         if str(h.get(key) or "").strip() or value is None or isinstance(value, (bool, list, dict)):
@@ -278,7 +291,7 @@ def effective_header(header: dict, cfg_json: dict, cfg: dict) -> dict:
     put("ss_network_dim", pick(size_key))
     own = str(header.get("rulztrainer_alpha") or "")  # lora.py writes "folded into lora_B: read at alpha = rank"
     own = "same as rank" if "alpha = rank" in own else own if re.fullmatch(r"[0-9.eE+-]+", own) else ""
-    put("ss_network_alpha", own or (pick("lora_alpha") if kind == "lora" else None))
+    put("ss_network_alpha", own or (pick("lora_alpha") if kind in ("lora", "loha", "glora") or CB.has_part(kind, "lora") else None))
     put("ss_optimizer", pick("optimizer"))
     put("ss_learning_rate", pick("learning_rate"))
     put("ss_lr_scheduler", pick("lr_scheduler"))
@@ -301,19 +314,80 @@ def effective_header(header: dict, cfg_json: dict, cfg: dict) -> dict:
     return h
 
 
+def _trained_as_text(header: dict) -> str:
+    """The header's rulztrainer_trained_as (a PSOFT run's record: the file is a plain LoRA) as a sentence, "" without it."""
+    try:
+        data = json.loads(header.get("rulztrainer_trained_as") or "null")
+    except (TypeError, ValueError):
+        return ""
+    if not isinstance(data, dict) or data.get("kind") != "psoft":
+        return ""
+    note = str(data.get("note") or "").strip()
+    return (f"PSOFT (a rotation inside each layer's top {data.get('rank', '?')} singular directions), saved as a plain "
+            f"LoRA of rank {data.get('rank', '?')}" + (f"; {note}" if note else ""))
+
+
 def _settings_rows(header: dict, cfg: dict) -> list[tuple[str, str]]:
     _, net = _network(header, cfg)
     rows = [("Network", net)]
+    kind = _network(header, cfg)[0]
+    if CB.is_combined(kind):  # (rank and alpha are the LoRA part's; the rotation has a block size, the LoKr a factor)
+        block, factor = cfg.get("oft_block_size"), cfg.get("lokr_factor")
+        if CB.has_part(kind, "oft") and block:
+            rows.append(("OFT block size", str(block)))
+        if CB.has_part(kind, "lokr") and factor:
+            rows.append(("LoKr factor", str(factor)))
+    trained = _trained_as_text(header)
+    if trained:
+        rows.append(("Trained as", trained))
     pairs = (("Rank / factor", "ss_network_dim"), ("Alpha", "ss_network_alpha"), ("Optimizer", "ss_optimizer"),
              ("Learning rate", "ss_learning_rate"), ("Scheduler", "ss_lr_scheduler"), ("Steps (this file)", "ss_steps"),
              ("Max steps", "ss_max_train_steps"), ("Batch size", "ss_batch_size_per_device"),
              ("Gradient accumulation", "ss_gradient_accumulation_steps"), ("Resolution", "ss_resolution"),
              ("Seed", "ss_seed"), ("Weight average (EMA)", "rulztrainer_ema"))
     for label, key in pairs:
+        if CB.is_combined(kind) and not CB.has_part(kind, "lora") and key in ("ss_network_dim", "ss_network_alpha"):
+            continue  # (OFT + LoKr has no rank and no alpha: its dim and alpha keys hold the rotation's block and cap)
         v = str(header.get(key) or "").strip()
         if v:
             rows.append((label, v))
+    try:  # a LoRA from an EVA start says so (eva.metadata); a default one has no such key
+        start = json.loads(header.get("rulztrainer_lora_init") or "{}")
+    except (TypeError, ValueError):
+        start = {}
+    if isinstance(start, dict) and start.get("lora_init") == "eva":
+        rows.append(("LoRA start", "EVA: A started from the data's principal directions (per-layer ranks when "
+                                   f"redistributed, eva_rho {start.get('eva_rho', 1):g})"))
     return rows
+
+
+def _merged_lines(header: dict, cfg: dict) -> list[str]:
+    """The card's section on the LoRAs merged into the base model before training (rulztrainer_merged_loras): one line
+    per LoRA and strength, and that they are loaded first, at the same strengths; [] when nothing was merged."""
+    from .lora_merge import recorded
+
+    merged = recorded(header) or []
+    if not merged:
+        return []
+    out = ["## LoRAs merged into the base model", "",
+           "This LoRA was trained on the base model with these LoRAs merged into it first, in this order:", ""]
+    for e in merged:
+        sha = str(e.get("sha256") or "")[:12]
+        expert = str(e.get("expert") or "both")
+        try:
+            strength = f"{float(e.get('strength', 1.0)):g}"
+        except (TypeError, ValueError):
+            strength = "?"
+        out.append(f"- `{e.get('name') or '?'}` at strength {strength}"
+                   + (f", on the {expert}-noise expert" if expert != "both" else "")
+                   + (f" (sha256 {sha}...)" if sha else ""))
+    kind = _network(header, cfg)[0]
+    scaled = bool(header.get("rulztrainer_dora")) or kind in ("oft", "boft") or CB.has_part(kind, "oft")
+    out += ["", "Load each of them first, in that order and at the same strength, then this LoRA after them: it holds "
+                "only what training added on that model." + (
+                    " A DoRA, OFT or BOFT LoRA (as this one is) rescales or rotates the weights it is applied to, so it "
+                    "reproduces its training only that way." if scaled else ""), ""]
+    return out
 
 
 def _fmt(v) -> str:
@@ -334,11 +408,32 @@ def build_body(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores, n
         lines += [f"Base model: {arch['label']}", ""]
     if opts.trigger_word.strip():
         lines += ["## Trigger word", "", f"`{opts.trigger_word.strip()}`", ""]
-    lines += ["## How to use", "",
-              f"- ComfyUI: put `{opts.repo_file}` in `models/loras`, add a LoRA loader node after the base model, and set "
-              "the strength (1.0 is a good start).",
-              f"- diffusers: `pipe.load_lora_weights(\"<this repo>\", weight_name=\"{opts.repo_file}\")`, then generate "
-              "as you do with the base model.", ""]
+    net_kind = _network(header, cfg)[0]
+    if CB.is_combined(net_kind):  # several adapters in one file: only one ComfyUI node reads it
+        parts = CB.parts_of(net_kind)
+        names = " and ".join(CB.display_name_of_part(p) for p in parts)
+        order = ""
+        if "oft" in parts:  # the rotation acts on whatever was patched before it: right only on the weight it trained on
+            where = ('after the LoRAs listed under "LoRAs merged into the base model" below and before any other LoRA'
+                     if _merged_lines(header, cfg) else "straight after the model loader")
+            order = f", {where} (its OFT part rotates whatever patches came before it)"
+        lines += ["## How to use", "",
+                  f"- ComfyUI: put `{opts.repo_file}` in `models/loras` and load it with the {CB.NODE} node"
+                  f"{' (called RulZ OFT + LoRA Loader before 1.18.0)' if net_kind == 'oftlora' else ''} from ComfyUI-RulZnodes {CB.NODE_VERSION[net_kind]} or later{order}. It has a "
+                  f"separate strength for each part ({names}; 1.0 is a good start). "
+                  "Stock LoRA loader nodes load nothing from this file.",
+                  "- diffusers cannot load this file.", ""]
+    else:
+        lines += ["## How to use", "",
+                  f"- ComfyUI: put `{opts.repo_file}` in `models/loras`, add a LoRA loader node after the base model, and set "
+                  "the strength (1.0 is a good start).",
+                  f"- diffusers: `pipe.load_lora_weights(\"<this repo>\", weight_name=\"{opts.repo_file}\")`, then generate "
+                  "as you do with the base model.", ""]
+    lines += _merged_lines(header, cfg)
+    if "(trained as HRA" in _network(header, cfg)[1]:
+        lines += ["This file was trained as HRA (Householder reflection adaptation) and saved as a plain LoRA of HRA's "
+                  "weight change: it is exact for the base weights it was trained on and slightly off on a base of "
+                  "another precision.", ""]
     notice = str(header.get("license_notice") or "").strip()
     if notice:
         lines += ["## License notice", "", notice, ""]
@@ -424,9 +519,9 @@ def build_civitai(header: dict, cfg: dict, opts: CardOptions, arch: dict, scores
 
 # ---------------------------------------------------------------- the cleaned copy and the images
 
-HEADER_KEYS = {"format", "rulztrainer_version", "rulztrainer_network", "rulztrainer_dora", "rulztrainer_alpha",
-               "rulztrainer_ema", "rulztrainer_finetune", "rulztrainer_config", "lora_adapter_metadata", "license",
-               "license_link", "license_notice", "likeness_best"}
+HEADER_KEYS = {"format", "rulztrainer_version", "rulztrainer_network", "rulztrainer_oftlora_layout", "rulztrainer_dora", "rulztrainer_alpha",
+               "rulztrainer_ema", "rulztrainer_finetune", "rulztrainer_lora_init", "rulztrainer_config", "rulztrainer_trained_as", "lora_adapter_metadata", "license",
+               "license_link", "license_notice", "likeness_best", "rulztrainer_merged_loras"}
 
 def clean_header(header: dict, job_dir, scanner=None) -> dict:
     """A LoRA's metadata without anything personal: rulztrainer_config loses job_name and every private or path-like
@@ -447,6 +542,22 @@ def clean_header(header: dict, job_dir, scanner=None) -> dict:
             data.pop("job_name", None)
             data = _drop_hits(_clean(data), sc)
             out[k] = json.dumps(data)
+            continue
+        if k == "rulztrainer_merged_loras":  # each row's known fields; a file name that names the job or user: withheld
+            try:
+                data = json.loads(v)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(data, list):
+                continue
+            rows = []
+            for i, e in enumerate(r for r in data if isinstance(r, dict)):
+                name = Path(str(e.get("name") or "")).name
+                if not name or _is_path(name) or sc.hits(name, with_job=True):
+                    name = f"merged LoRA {i + 1}"
+                rows.append({"name": name, **{f: e[f] for f in ("bytes", "sha256", "strength", "expert") if f in e
+                                               and not sc.hits(str(e[f]), with_job=True)}})
+            out[k] = json.dumps(rows)
             continue
         v = str(v)
         if _is_path(v) or sc.hits(v, with_job=True):

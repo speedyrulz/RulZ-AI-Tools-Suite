@@ -84,6 +84,8 @@ export interface CatalogApp {
   /** Companion Android app shown as a download QR code on this app's page. */
   phoneApp?: PhoneAppId
   highlights: string[]
+  /** Extra words the search finds the app by (short names, other words for what it does), in lower case. Not shown anywhere. */
+  keywords?: string[]
 }
 
 // ---------- Runtime state ----------
@@ -165,6 +167,10 @@ export interface AppView {
   updateAvailable: boolean
   running: boolean
   job: JobState | null
+  /** New to the catalog: not installed, and not yet opened or installed by the user (see seen.ts). */
+  isNew: boolean
+  /** When the launcher last started the app (Date.now() of a start that got as far as running); null when never. */
+  lastUsed: number | null
 }
 
 export interface RequirementStatus {
@@ -234,6 +240,18 @@ export interface PhoneApp {
 
 export type ThemeName = 'dark' | 'light'
 
+/** Where the launcher's window was when it was last used. The bounds are the normal ones, not the maximized ones. */
+export interface WindowState {
+  x: number
+  y: number
+  width: number
+  height: number
+  maximized: boolean
+}
+
+/** How the installed apps are ordered on the home page. */
+export type InstalledSort = 'order' | 'recent' | 'name'
+
 export interface Settings {
   /** Unset until the user picks one on first launch (the UI is dark until then). */
   theme?: ThemeName
@@ -247,9 +265,15 @@ export interface Settings {
   /** An update the user chose "Skip" for. */
   skippedUpdate?: string
   /** How the home page lists the apps: cards with a screenshot (the default) or one compact row each. */
-  homeView?: 'grid' | 'list'
+  homeView?: 'grid' | 'tiles' | 'list'
+  /** How the installed apps are ordered on the home page. Unset or anything unknown reads as 'order'. */
+  installedSort?: InstalledSort
   /** App ids in the order the user dragged the installed tiles into; installed apps not listed follow in catalog order. */
   installedOrder?: string[]
   /** The launch options turned on, per app id (LaunchSpec.options). */
   launchOptions?: Record<string, string[]>
+  /** The window's last size and place, used at start while it is still on a screen. Written by the main process only. */
+  windowState?: WindowState
+  /** Ids of the apps the user has seen (opened the page of, or installed). An app not listed and not installed is New. Only grows; kept by the main process. */
+  seenApps?: string[]
 }

@@ -1,4 +1,4 @@
-# Copied from rulztrainer 4.9.0 apps/RulzTrainer/rulztrainer/optimizers/hull.py
+# Copied from rulztrainer 4.71.0 apps/RulzTrainer/rulztrainer/optimizers/hull.py
 """Hull: a body-identity optimizer for character LoRAs (docs/hull-optimizer.md). This file is its base rule H0 (section 4)
 and the optimizer's side of the region gains (C1 and C3, sections 5.1 and 5.3): written from scratch, not a subclass of Automagic 4, and not self-tuning: `group["lr"]` is the step rho_t from the
 trainer's scheduler. H0 reads `p.grad` in `step()` with no parameter hooks and no gather, so it runs unchanged in the
@@ -132,7 +132,7 @@ class Hull(torch.optim.Optimizer):
         paired = {id(p) for pair in pairs for p in pair}
         if given != paired:
             raise ValueError("Hull trains LoRA pairs only: the parameters must be exactly the pairs' tensors (LoKr, "
-                             "OFT and DoRA are refused in the config)")
+                             "OFT, BOFT and DoRA are refused in the config)")
         self.pairs = pairs
         self.ref_norms = [float(x) for x in ref_norms]
         if not all(math.isfinite(x) and x > 0 for x in self.ref_norms):

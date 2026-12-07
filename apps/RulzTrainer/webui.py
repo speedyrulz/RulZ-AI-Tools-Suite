@@ -32,7 +32,7 @@ from fastapi import Request
 from nicegui import app, background_tasks, run, ui
 
 from rulztrainer.archs import get_arch
-from rulztrainer.config import (AUTOMAGIC, KEEL, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES,
+from rulztrainer.config import (ANIMA_TURBO_SAMPLE, AUTOMAGIC, KEEL, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, VIDEO_DATA_PRESETS,
                                 ARCH_FULL_SAMPLE, ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, WAN_EXPERTS,
@@ -40,8 +40,10 @@ from rulztrainer.config import (AUTOMAGIC, KEEL, alpha_differs, alpha_lr_note, a
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
 from rulztrainer.train_queue import TrainQueue
+from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
 from rulztrainer import renderhelper_ctl as rulz_renderctl
+from rulztrainer import combined as CB
 from rulztrainer.dataset import skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
 from rulztrainer.pictures import to_rgb
@@ -72,11 +74,11 @@ EXTRA_TARGETS = {
                                 "recipe leaves them under-trained)"),
     "text_in": (("qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b"),
                 "the text projection that brings the text encoder's features into the model"),
-    "embed": (("fibo2", "krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "zimage"),
+    "embed": (("fibo2", "krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "zimage", "anima"),
               "image / text / timestep embedders and the final layer"),
     "mode_blocks": (("flux3_klein",), "the 5 text and 5 image per-mode blocks that run before the 28 joint ones (on by "
                                       "default: the attention / feed-forward groups apply there too)"),
-    "modulation": (("flux3_klein", "flux2_klein", "flux2_klein4b", "zimage"),
+    "modulation": (("flux3_klein", "flux2_klein", "flux2_klein4b", "zimage", "anima"),
                    "the shift / scale / gate projections of the timestep"),
     "token_refiner": (("minimax_h3",), "the 2 token-refiner blocks over the text (musubi-tuner leaves them out; the "
                                        "training adapters train them)"),
@@ -86,6 +88,7 @@ N_BLOCKS = {"moss_image": 42, "fibo2": 44, "krea2": 28, "qwen_image21": 32, "flu
 # Ideogram 4: 34 blocks; its per-block modulation, text projection and embedders are LoRA targets too
 N_BLOCKS["ideogram4"] = 34
 N_BLOCKS["zimage"] = 30  # Z-Image: 30 main blocks (the 2 noise-refiner and 2 context-refiner blocks stay resident)
+N_BLOCKS["anima"] = 28  # Anima Base and Turbo: 28 blocks (the community's Anima 2.9B has 40: family_blocks)
 for _t in ("adaln", "text_in", "embed"):
     EXTRA_TARGETS[_t] = (EXTRA_TARGETS[_t][0] + ("ideogram4",), EXTRA_TARGETS[_t][1])
 N_BLOCKS["minimax_h3"] = 50
@@ -129,6 +132,31 @@ def preset_arch(preset: str, model_path: str = "") -> str:
     """The model family behind a preset name (or a custom path / repo id)."""
     path = (model_path or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
     return TrainConfig(model_path=path).arch_name()
+
+
+def anima_29b(name: str) -> bool:
+    """Does a model path, repo id or file name say Anima 2.9B (the community's 40-block expansion)?"""
+    return bool(re.search(r"2[._-]?9b", str(name or "").lower()))
+
+
+def family_blocks(preset: str, model_path: str = "") -> int:
+    """The blocks of the model a preset (or a custom path) names: N_BLOCKS by family, and 40 for Anima 2.9B."""
+    path = (model_path or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
+    fam = TrainConfig(model_path=path).arch_name()
+    return 40 if fam == "anima" and anima_29b(path) else N_BLOCKS[fam]
+
+
+def config_blocks(cfg: TrainConfig) -> int:
+    """The blocks of the model a config trains (Anima: read from the file when it is there, else from the name)."""
+    fam = cfg.arch_name()
+    if fam != "anima":
+        return get_arch(cfg).n_blocks or 28
+    try:
+        from rulztrainer.anima.loading import block_count_of_config
+
+        return block_count_of_config(cfg)
+    except Exception:  # noqa: BLE001
+        return 40 if anima_29b(cfg.transformer_file or cfg.model_path) else 28
 
 
 # capabilities.py names TrainConfig fields; where the form's control has another name or holds a mode instead of the
@@ -332,6 +360,7 @@ _notify_cache: dict = {"stamp": None, "data": None}
 _notify_lock = threading.Lock()
 NOTIFIER = None  # rulz_notify.Notifier, created by notifier() on first use
 _FLEET_READER = None  # rulz_notify.FleetEventReader for fleet().home
+_slow_sent: dict = {"key": None}  # (job folder, level, step) of the last run_slow message sent
 _queue_empty: dict = {"was": None}  # was the queue empty on the last tick (None: not seen yet; no message at startup)
 
 
@@ -829,6 +858,9 @@ def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
     hf_block = hf_run_block(cfg)
     if hf_block:
         return hf_block
+    merge_block = merge_loras_block(cfg)
+    if merge_block:
+        return merge_block
     missing = [sp.path or "(none picked)" for sp in cfg.dataset_specs() if not sp.path or not Path(sp.path).is_dir()]
     if missing:
         return f"Dataset folder not found: {', '.join(missing)}"
@@ -842,6 +874,9 @@ def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
         for n in ("transformer_file", "text_encoder_file", "vae_file"):
             if getattr(cfg, n) and not Path(getattr(cfg, n)).is_file():
                 return f"{n} not found: {getattr(cfg, n)!r}"
+    lost = cfg.missing_turbo_lora_files()  # before the model loads: attaching it would fail after the whole load
+    if lost:
+        return f"Not started: {'; '.join(lost)} not found. Pick the file again, or set Turbo LoRA to auto or none."
     if recovery_note is None:  # out-of-memory recovery carries the same run on in its own folder
         taken = job_name_refusal(cfg, _waiting_job_names())
         if taken:
@@ -992,6 +1027,9 @@ def queue_run(cfg: TrainConfig) -> tuple[bool, str]:
     hf_block = hf_run_block(cfg, "Not queued")
     if hf_block:
         return False, hf_block
+    merge_block = merge_loras_block(cfg, "Not queued")
+    if merge_block:
+        return False, merge_block
 
     if runplan.name_in(cfg.job_name, taken):  # (on Windows `Portrait` and `portrait` are one folder)
         free = runplan.next_free_name(cfg.job_name, taken, cfg.output_dir)
@@ -1122,8 +1160,29 @@ def queue_tick() -> None:
         print(f"[queue] {done.get('job')}: {done.get('message')}", flush=True)
     if ended is not None:
         notify_post(ended)
+    slow_notify()
     if became_empty:
         notify_post({"kind": "queue_empty", "source": "local", **({"countdown": countdown} if countdown else {})})
+
+
+def slow_notify() -> None:
+    """Tell the channels once per new slowdown level of the run now going (status.json's "slowdown", written by the
+    trainer). Never raises: a message must not touch the queue or the run."""
+    try:
+        if _job_dir is None or not _running():
+            return
+        st = read_status() or {}
+        slow = st.get("slowdown")
+        if not isinstance(slow, dict) or not slow.get("level"):
+            return
+        key = (str(_job_dir), int(slow["level"]), slow.get("step"))  # (a resume or a new stage warns afresh)
+        if _slow_sent["key"] == key:
+            return
+        _slow_sent["key"] = key
+        notify_post({"kind": "run_slow", "source": "local", "job": _job_dir.name, "step": slow.get("step"),
+                     "level": slow.get("level"), "ratio": slow.get("ratio"), "seconds": slow.get("seconds")})
+    except Exception as e:  # noqa: BLE001
+        print(f"[notify] {type(e).__name__}", flush=True)
 
 
 def queue_loop() -> None:
@@ -1433,6 +1492,8 @@ def download_model(model_path: str, arch: str | None = None) -> str:
                     "a single bf16 file per expert is smaller)")
         except Exception as e:  # noqa: BLE001
             return f"Failed: {e}"
+    if arch == "anima":  # the DiT, text encoder and VAE only (the 2.9B: its DiT from its own repo)
+        from rulztrainer.anima.loading import resolve_model_dir
     if arch == "ideogram4":  # without its unconditional model (9.3 GB)
         from rulztrainer.ideogram4.loading import resolve_model_dir
     try:
@@ -2377,6 +2438,113 @@ class RaceRows:
             self.on_change()
 
 
+MERGE_EXPERTS = {"both": "Both experts", "high": "High-noise expert", "low": "Low-noise expert"}
+MERGE_LORAS_HINT = ("The LoRAs are added to the model's own weights as it loads, before it is quantized, in list "
+                    "order, each at its strength. On for training, samples and probes. Not in the saved LoRA, whose "
+                    "file names them: load them first at the same strength in ComfyUI. Refused: OFT, BOFT, OFT + "
+                    "LoRA and GLoRA files, Tucker-decomposed LoKr / LoHa / LoCon files, and a LoRA that fits no "
+                    "layer of the model; text-encoder parts are not merged. Untested on real weights.")
+
+
+def merge_loras_clean(rows, family: str | None = None, keep_empty: bool = False) -> list[dict]:
+    """The rows of the "Merge LoRAs into the model" list as TrainConfig.merge_loras holds them: {"path", "strength",
+    "expert"}. An empty path is left out (keep_empty: kept, for the editor), a missing strength is 1.0, and
+    `expert` is "both" unless the family is a Wan 2.2 A14B one (family None: left as it is)."""
+    out = []
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        path = str(r.get("path") or "").strip()
+        if not path and not keep_empty:
+            continue
+        try:
+            strength = float(r.get("strength")) if r.get("strength") is not None else 1.0
+        except (TypeError, ValueError):
+            strength = 1.0
+        expert = r.get("expert") if r.get("expert") in MERGE_EXPERTS else "both"
+        if family is not None and not is_wan22_14b_arch(family):
+            expert = "both"
+        out.append({"path": path, "strength": strength, "expert": expert})
+    return out
+
+
+class MergeLoraRows:
+    """The "Merge LoRAs into the model" list: a row per LoRA file with its strength (and, for Wan 2.2 A14B, which
+    expert it goes to), move up / down and remove buttons. .value is the merge_loras list, so the Form reads and
+    fills it like any other widget."""
+
+    def __init__(self, on_change=None):
+        self.rows: list[dict] = []  # {"el", "path", "strength", "expert"}: the row's element and its inputs
+        self.on_change = on_change
+        self.a14b = False  # the expert choice is shown for the two-expert families only
+        self.box = ui.column().classes("w-full gap-1")
+
+    @property
+    def value(self) -> list[dict]:
+        out = merge_loras_clean([{"path": r["path"].value, "strength": r["strength"].value,
+                                  "expert": r["expert"].value} for r in self.rows], keep_empty=True)
+        if not self.a14b:
+            for row in out:
+                row["expert"] = "both"
+        return out
+
+    @value.setter
+    def value(self, rows) -> None:
+        for r in self.rows:
+            r["el"].delete()
+        self.rows = []
+        for r in merge_loras_clean(rows, keep_empty=True):
+            self.add(r["path"], r["strength"], r["expert"], notify=False)
+        self.changed()
+
+    def add(self, path: str = "", strength: float = 1.0, expert: str = "both", notify: bool = True) -> None:
+        with self.box:
+            with ui.row().classes("w-full items-center gap-2 no-wrap") as row:
+                inp = path_field("LoRA file", "file", path, "w-[30rem]")
+                num = ui.number("Strength", value=strength, step=0.05, min=-10, max=10).classes("w-32")
+                sel = ui.select(MERGE_EXPERTS, value=expert, label="Expert").classes("w-44")
+                sel.visible = self.a14b
+                sel.tooltip("Wan 2.2 A14B has two experts: merge this LoRA into the high-noise one, the low-noise "
+                            "one, or both.")
+                ui.button(icon="arrow_upward", on_click=lambda _, r=row: self.move(r, -1)).props("flat round dense") \
+                    .tooltip("Merge it earlier")
+                ui.button(icon="arrow_downward", on_click=lambda _, r=row: self.move(r, 1)).props("flat round dense") \
+                    .tooltip("Merge it later")
+                ui.button(icon="close", on_click=lambda _, r=row: self.remove(r)).props("flat round dense") \
+                    .tooltip("Remove this LoRA")
+        self.rows.append({"el": row, "path": inp, "strength": num, "expert": sel})
+        if notify:
+            self.changed()
+
+    def remove(self, row) -> None:
+        for r in list(self.rows):
+            if r["el"] is row:
+                r["el"].delete()
+                self.rows.remove(r)
+        self.changed()
+
+    def move(self, row, step: int) -> None:
+        values = self.value
+        i = next((n for n, r in enumerate(self.rows) if r["el"] is row), None)
+        if i is None or not 0 <= i + step < len(values):
+            return
+        values[i], values[i + step] = values[i + step], values[i]
+        self.value = values
+
+    def set_family(self, family: str | None = None) -> None:
+        """Show the expert choice for the Wan 2.2 A14B families; any other family goes back to "both" (the config
+        check refuses an expert there). The list itself stays."""
+        self.a14b = bool(family) and is_wan22_14b_arch(family)
+        for r in self.rows:
+            r["expert"].visible = self.a14b
+            if not self.a14b:
+                r["expert"].value = "both"
+
+    def changed(self) -> None:
+        if self.on_change is not None:
+            self.on_change()
+
+
 class _NoBox:
     """Stands in for a row field a picker row does not have: an empty value."""
     value = ""
@@ -2388,11 +2556,24 @@ class DatasetPicker:
     config's `datasets` list (the ticked rows) and .selected their paths, so the Form, the wizard and the Dataset tab
     use it like any other widget."""
 
+    # what _track keeps (instance values replace these; they stand in for a picker made without __init__)
+    _now: frozenset = frozenset()
+    _run: frozenset = frozenset()
+    _gap_anchor: frozenset = frozenset()
+    user_listeners: tuple = ()
+
     def __init__(self, on_change=None):
         self.rows: dict[str, dict] = {}
         self.on_change = on_change
         self.listeners: list = []  # called when rows are added or removed (the wizard's dataset choices)
         self.tick_listeners: list = []  # called when a row is ticked or unticked or its settings change
+        # called with (the folders of the last picks, the newly picked paths) when a person's click in the browser
+        # picks a folder after none was picked and none of the last picks is picked again: a new training (see
+        # _user_ticked). Never called for a value set by the program (restore, Reset, the wizard, a loaded config)
+        self.user_listeners: list = []
+        self._now: set[str] = set()  # the keys picked as of the last change
+        self._run: set[str] = set()  # every key picked during the current (or last) run of non-empty picks
+        self._gap_anchor: set[str] = set()  # _run of the run before the one that began last (empty: none before)
         self._show_edit: bool = False
         self._show_probe: bool = False  # the per-person probe prompts: shown while LoRA Isolation is on
         self.counts: dict = {}  # path -> (images, captioned), as the last set_counts had them
@@ -2542,6 +2723,9 @@ class DatasetPicker:
             el.bind_enabled_from(use, "value")
         for el in (use, res, rep, wt, smp, trig, cls, kind, ctrl, pface, pbody):
             el.on_value_change(lambda _: self.changed())
+        # the browser's own event: the program setting the tick never sends it, a person's click does (after the
+        # element's own handler, which has already set the value and run changed())
+        use.on("update:model-value", lambda e, k=key: self._user_ticked(k, e.args), [None])
         self.rows[key] = {"path": path, "row": row, "use": use, "info": info, "res": res, "rep": rep, "trig": trig,
                           "cls": cls, "kind": kind, "wt": wt, "smp": smp, "ctrl": ctrl, "pface": pface,
                           "pbody": pbody}
@@ -2592,11 +2776,106 @@ class DatasetPicker:
         else:
             r["info"].classes(remove="rz-warn")
 
+    def _track(self) -> None:
+        """Keeps what _user_ticked needs: the picks of the current run of non-empty picks, and those of the run
+        before it. Safe to call any number of times for one change."""
+        cur = {k for k, r in self.rows.items() if r["use"].value}
+        if cur and not self._now:  # a run of picks begins: the last run's picks become the ones to compare with
+            self._gap_anchor = self._run
+            self._run = set()
+        if cur:
+            self._run |= cur
+        self._now = cur
+
+    def _user_ticked(self, key: str, new=None) -> None:
+        """A person ticked or unticked a row in the browser. Calls user_listeners when that starts a new training:
+        the row is picked, no other row is, and none of the folders picked last time (before everything was
+        unticked) is picked now. Adding a folder beside a picked one, unticking and re-ticking the same folder
+        are not a new training."""
+        row = self.rows.get(key)
+        if row is None:
+            return
+        if not (new if isinstance(new, bool) else bool(row["use"].value)):
+            return
+        if any(r["use"].value for k, r in self.rows.items() if k != key):
+            return
+        prev = set(self._gap_anchor)
+        if prev and key not in prev:
+            for fn in self.user_listeners:
+                fn(prev, self.selected)
+
     def changed(self) -> None:
+        self._track()
         for fn in self.tick_listeners:
             fn()
         if self.on_change is not None:
             self.on_change()
+
+
+SUBJECT_REG_KEYS = ("reg_dir", "reg_caption", "reg_weight", "reg_per_epoch")
+SUBJECT_ISOLATION_KEYS = ("isolation", "isolation_class", "isolation_kind", "dop_weight", "dop_every",
+                          "isolation_pairs", "isolation_pair_weight", "isolation_balance", "isolation_keep_optimizer")
+
+
+def _inside_any(path: str, folders: list[str]) -> bool:
+    """Whether `path` is one of the folders or lies inside one (slash style, case on Windows and a trailing slash
+    do not matter; a relative path is read from the working folder, as the trainer does)."""
+    def norm(p: str) -> str:
+        return os.path.normcase(os.path.abspath(os.path.expanduser(p.strip().strip('"'))))
+
+    me = norm(path)
+    for folder in folders:
+        base = norm(folder)
+        if me == base or me.startswith(base.rstrip("/\\") + os.sep):
+            return True
+    return False
+
+
+def reset_subject_settings(w: dict, picked: list[str]) -> list[str]:
+    """What a new training clears from the last run's subject: the regularisation folder and its settings, LoRA
+    Isolation and its settings (back to TrainConfig's defaults) and the face and body references that name something
+    outside every picked dataset (those inside a picked folder stay). `w` is the form's widgets. Returns what was
+    cleared, in words ([] when there was nothing to clear)."""
+    dflt = TrainConfig()
+    cleared: list[str] = []
+
+    def reset(keys) -> dict[str, bool]:
+        changed = {}
+        for k in keys:
+            el = w.get(k)
+            if el is None:
+                continue
+            cur, want = el.value, getattr(dflt, k)
+            if cur == want or (cur in (None, "") and want in (None, "")):
+                continue
+            el.value = want
+            changed[k] = True
+        return changed
+
+    reg = reset(SUBJECT_REG_KEYS)
+    if reg:
+        cleared.append("the regularisation folder" if "reg_dir" in reg else "the regularisation settings")
+    iso = reset(SUBJECT_ISOLATION_KEYS)
+    if iso:
+        cleared.append("Isolation" if "isolation" in iso else "the Isolation settings")
+    for key, name in (("face_refs", "the face references"), ("body_refs", "the body references")):
+        el = w.get(key)
+        if el is None:
+            continue
+        value = el.value
+        lines = [str(x) for x in value] if isinstance(value, (list, tuple)) else str(value or "").splitlines()
+        lines = [x for x in lines if x.strip()]
+        kept = [x for x in lines if _inside_any(x, picked)]
+        if len(kept) != len(lines):
+            el.value = kept if isinstance(value, (list, tuple)) else "\n".join(kept)
+            cleared.append(name)
+    return cleared
+
+
+def new_training_note(cleared: list[str]) -> str:
+    """The note after a new training cleared `cleared` (reset_subject_settings' answer)."""
+    words = cleared[0] if len(cleared) == 1 else ", ".join(cleared[:-1]) + " and " + cleared[-1]
+    return f"New dataset: cleared {words} from the last run."
 
 
 def add_ref_path(text: str, path: str) -> str:
@@ -2692,17 +2971,16 @@ class Form:
         return preset_arch(preset, path)
 
     def follow_family_targets(self) -> None:
-        """On a model change, tick the new family's default LoRA targets, unless the user changed the ticks from
-        the previous family's defaults (their own choice stays)."""
+        """On a model change, tick the new family's default LoRA targets and train every block. Each family names its
+        layers and numbers its blocks its own way, so ticks, a block list and the photos' layers chosen for the
+        previous model do not carry over (a notice says so when they were not that model's defaults). Variants of one
+        family (Krea 2 Raw and Turbo) keep them; a loaded config or restored page brings its own."""
         family = self.effective_family()
         if family == self.target_family:
             return
-        if not self.loading and self.ticked_targets() == set(ARCH_DEFAULT_TARGETS[self.target_family]):
-            for t in TARGETS + list(EXTRA_TARGETS):
-                if self.w.get(f"target_{t}") is not None:
-                    self.w[f"target_{t}"].value = t in ARCH_DEFAULT_TARGETS[family]
-        # the sample steps / CFG likewise: each family samples at its own (its turbo LoRA's, or full quality)
         if not self.loading:
+            self.reset_family_layers(self.target_family, family)
+            # the sample steps / CFG likewise: each family samples at its own (its turbo LoRA's, or full quality)
             self.clear_foreign_sampling_files(family)
             self.follow_family_source(self.target_family, family)
             old_turbo = self.turbo_on()
@@ -2711,6 +2989,38 @@ class Form:
             self.set_quant_options(family)
             self.apply_family_support(family, notify=True)
         self.target_family = family
+        if not self.loading:
+            self.sync_video_data_preset()  # the Training data menu shows what the reset layers now match
+
+    def reset_family_layers(self, old_family: str, new_family: str) -> list[str]:
+        """Put the LoRA's layers back to the new family's defaults: its default target ticks, every block, and no
+        separate layers or blocks for photos. Returns what differed from the old family's defaults (and so was the
+        user's own choice), which a notice names."""
+        lost = []
+        if self.ticked_targets() != set(ARCH_DEFAULT_TARGETS.get(old_family, ())):
+            lost.append("Target layers")
+        for t in TARGETS + list(EXTRA_TARGETS):
+            if self.w.get(f"target_{t}") is not None:
+                self.w[f"target_{t}"].value = t in ARCH_DEFAULT_TARGETS[new_family]
+        for key, label, empty in (("lora_blocks", "Blocks to train", ""), ("still_lora_targets", "Layers photos train", []),
+                                  ("still_lora_blocks", "Blocks photos train", "")):
+            widget = self.w.get(key)
+            if widget is None:
+                continue
+            value = widget.value
+            if key == "lora_blocks" and str(value or "").strip().lower() in ("", "all", "*"):
+                value = ""  # every block already ("all" is how a block preset says it)
+            if value:
+                lost.append(label)
+            widget.value = empty
+        if lost:
+            text = (f"{', '.join(lost)} set to {capabilities.display_name(new_family)}'s defaults: the choices made for "
+                    f"{capabilities.display_name(old_family)} do not carry over to another model")
+            try:
+                ui.notify(text, type="info", multi_line=True)
+            except Exception:  # noqa: BLE001 - no page to show it on (a test, a page that went away)
+                pass
+        return lost
 
     def follow_family_source(self, old_family: str, new_family: str) -> None:
         """HF-only families (LTX-2.5) refuse model_source="files": picking one moves model_source to Hugging Face
@@ -2997,11 +3307,12 @@ class Form:
             transformer_quant=v("transformer_quant"), text_encoder_quant=v("text_encoder_quant"),
             gradient_checkpointing=bool(v("gradient_checkpointing")),
             checkpoint_keep_blocks=int(v("checkpoint_keep_blocks")),
-            int8_matmul=bool(v("int8_matmul")), int8_backward=v("int8_backward"),
+            int8_matmul=bool(v("int8_matmul")), int8_backward=v("int8_backward"), fused_lora=bool(v("fused_lora")),
             nvfp4_matmul=bool(v("nvfp4_matmul")), nvfp4_backward=v("nvfp4_backward"),
             # (a hidden switch keeps its value: only with the FP4 backward picked, where it shows)
             nvfp4_backward_cache=bool(v("nvfp4_backward_cache")) and v("nvfp4_backward") == "fp4",
             attention_backend=v("attention_backend"), sample_int8_attention=bool(v("sample_int8_attention")),
+            sample_speed_boost=bool(v("sample_speed_boost")),
             sdxl_prediction=v("sdxl_prediction"), sdxl_zero_terminal_snr=bool(v("sdxl_zero_terminal_snr")),
             **({"zimage_variant": v("zimage_variant") or "auto"}
                if "zimage_variant" in TrainConfig.__dataclass_fields__ and "zimage_variant" in self.w else {}),
@@ -3016,14 +3327,23 @@ class Form:
             max_token_length=int(v("max_token_length")), recache=bool(v("recache")),
             lora_rank=int(v("lora_rank")), lora_alpha=float(v("lora_alpha")),
             network_type=v("network_type"), lokr_factor=int(v("lokr_factor") or 8),
+            psoft_svd=str(v("psoft_svd") or "lowrank"),
+            psoft_svd_niter=int(10 if v("psoft_svd_niter") in (None, "") else v("psoft_svd_niter")),
+            psoft_scales=bool(v("psoft_scales")), psoft_orthogonal=bool(v("psoft_orthogonal")),
             oft_block_size=int(v("oft_block_size") or 32), oft_constraint=float(v("oft_constraint") or 0.0),
+            boft_stages=int(v("boft_stages") or 2),
             oft_scaled_lr=bool(v("oft_scaled_lr")), lr_alpha_scale=bool(v("lr_alpha_scale")),
-            dora=bool(v("dora")),
+            oftlora_oft_lr_ratio=float(1.0 if v("oftlora_oft_lr_ratio") in (None, "") else v("oftlora_oft_lr_ratio")),
+            combined_lokr_lr_ratio=float(1.0 if v("combined_lokr_lr_ratio") in (None, "") else v("combined_lokr_lr_ratio")),
+            delora_lambda=float(v("delora_lambda") or 15.0), dora=bool(v("dora")), lora_init=v("lora_init") or "default",
+            eva_batches=int(v("eva_batches") or 32), eva_rho=float(v("eva_rho") or 2.0),
+            eva_tau=float(v("eva_tau") or 0.99), eva_whiten=bool(v("eva_whiten")),
             finetune=bool(v("finetune")), finetune_rotate_epochs=float(v("finetune_rotate_epochs") or 1),
             finetune_window_gb=float(v("finetune_window_gb") or 0), finetune_reserve_gb=float(v("finetune_reserve_gb") or 0),
             finetune_extract_ranks=parse_ranks(v("finetune_extract_ranks")),
             finetune_save_delta=bool(v("finetune_save_delta")), finetune_resume=s("finetune_resume"),
             finetune_anchor=num("finetune_anchor", float),
+            finetune_step_in_backward=bool(v("finetune_step_in_backward")),
             lora_targets=[t for t in TARGETS + list(EXTRA_TARGETS) if self.w.get(f"target_{t}") is not None
                           and self.w[f"target_{t}"].value],
             train_text_embedder=bool(v("train_text_embedder")), resume_from=s("resume_from"),
@@ -3032,6 +3352,7 @@ class Form:
                                             or []) if t],
             still_lora_blocks=s("still_lora_blocks") if "still_lora_blocks" in self.w else "",
             lora_save_dtype=v("lora_save_dtype"), lora_ema=num("lora_ema", float),
+            **({"ema_on_cpu": v("ema_on_cpu") or "auto"} if "ema_on_cpu" in self.w else {}),
             weight_noise=num("weight_noise", float), weight_noise_mode=v("weight_noise_mode") or "relative",
             weight_noise_bound_norm=bool(v("weight_noise_bound_norm")),
             save_state=bool(v("save_state")), resume_state=s("resume_state"),
@@ -3051,7 +3372,8 @@ class Form:
             lr_cycles=num("lr_cycles", int), adam_beta1=num("adam_beta1", float), adam_beta2=num("adam_beta2", float),
             adam_eps=num("adam_eps", float),
             max_grad_norm=float(v("max_grad_norm")), timestep_sampling=v("timestep_sampling"),
-            weight_decay=num("weight_decay", float), sample_skip_layer=num("sample_skip_layer", int),
+            weight_decay=num("weight_decay", float), prodigyplus_args=s("prodigyplus_args"),
+            sample_skip_layer=num("sample_skip_layer", int),
             automagic_min_lr=float(v("automagic_min_lr")), automagic_max_lr=float(v("automagic_max_lr")),
             automagic_lr_reset=bool(v("automagic_lr_reset")),
             automagic_lr_reset_to=num("automagic_lr_reset_to", float),
@@ -3194,12 +3516,13 @@ class Form:
             isolation_pair_weight=float(v("isolation_pair_weight")), isolation_balance=bool(v("isolation_balance")),
             isolation_keep_optimizer=bool(v("isolation_keep_optimizer")),
             reg_dir=s("reg_dir"), reg_weight=num("reg_weight", float), reg_per_epoch=num("reg_per_epoch", int),
+            reg_caption=s("reg_caption"),
             look_warmup=bool(v("look_warmup")), look_warmup_start=float(v("look_warmup_start")),
             look_warmup_epochs=float(v("look_warmup_epochs")),
             region_weights=bool(v("region_weights")), face_loss_weight=float(v("face_loss_weight")),
             body_loss_weight=float(v("body_loss_weight")), background_loss_weight=float(v("background_loss_weight")),
             face_margin=float(v("face_margin")), region_feather_cells=int(v("region_feather_cells")),
-            region_prior_weight=float(v("region_prior_weight")),
+            region_prior_weight=float(v("region_prior_weight")), background_kept=v("background_kept") or "all",
             attn_localize=bool(v("attn_localize")), attn_localize_weight=num("attn_localize_weight", float),
             attn_localize_layers=s("attn_localize_layers"), id_align=bool(v("id_align")),
             id_align_weight=num("id_align_weight", float), id_align_layer=int(v("id_align_layer")),
@@ -3226,6 +3549,8 @@ class Form:
             race_drop_drift=float(v("race_drop_drift") or 0),
             race_drop_drift_probes=int(v("race_drop_drift_probes") or 2),
             race_configs=self.w["race_configs"].value,
+            **({"merge_loras": merge_loras_clean(self.w["merge_loras"].value, family=self.effective_family())}
+               if "merge_loras" in self.w else {}),
             soup_files=([p.strip() for p in (v("soup_files") or "").splitlines() if p.strip()]
                         if soup_on else []),
             soup_rank=num("soup_rank", int), soup_strengths=s("soup_strengths") or "1.0",
@@ -4478,7 +4803,9 @@ def hint(text: str = "", warn: bool = False):
 
 ALPHA_SCALE_TIP = ("Trains at the learning rate x rank / alpha (weight decay divided by the same factor), so a LoRA "
                    "whose alpha differs from its rank acts like one at alpha = rank. Close to that, not identical, "
-                   "with Adam-type optimizers. Does nothing with Automagic, Keel or Hull, a fine-tune, LoKr, OFT, or "
+                   "with Adam-type optimizers. Does nothing with Automagic, Keel or Hull, a fine-tune, LoKr, OFT, BOFT, "
+                   "the combined kinds (OFT + LoRA, OFT + LoKr, LoRA + LoKr, OFT + LoRA + LoKr: one rate would scale their parts "
+                   "together), HRA, or "
                    "when alpha equals rank. Off: the learning rate is used as set.")
 
 
@@ -4493,8 +4820,11 @@ WEIGHT_NOISE_BOUND_TIP = ("After the noise, scales each weight tensor back to th
 
 
 def sync_weight_noise(cfg, boxes, why) -> None:
-    """Grey out the weight noise controls where it does nothing (a fine-tune, OFT) and say why in `why` (a hint)."""
+    """Grey out the weight noise controls where it does nothing (a fine-tune, OFT, BOFT, HRA) and say why in `why` (a
+    hint)."""
     reason = weight_noise_reason(cfg)
+    if not reason and cfg.network_type == "hra":
+        reason = "HRA trains Householder vectors, not plain weights, so noise is not added to them."
     for box in boxes:
         (box.disable if reason else box.enable)()
     why.text = reason
@@ -4510,6 +4840,17 @@ def sync_alpha_scale(cfg, boxes, why) -> None:
     why.visible = bool(reason)
 
 
+PRODIGYPLUS_LOCKS = {"learning_rate": 1.0, "lora_ema": 0.0, "max_grad_norm": 0.0}  # what prodigyplus needs in these boxes
+PRODIGYPLUS_NOTE = ("prodigyplus (Prodigy + Schedule-Free, vendored from prodigy-plus-schedule-free; never run on a "
+                    "real model here) finds its own learning rate, so the Learning rate box is a multiplier locked to "
+                    "1.0, and it averages its weights instead of following a schedule: saves, samples and probes use "
+                    "that average, so the weight average (EMA) and the gradient clip are off and locked, and the "
+                    "schedule and warm-up do nothing. It cannot be raced, trained on a split model or used for a "
+                    "full fine-tune, and takes neither LoRA+, per-image learning rate, likeness lr control, weight "
+                    "noise nor the reward stage. It keeps a full-precision copy of every weight (about 4.4 bytes a "
+                    "weight of optimizer state).")
+
+
 def schedule_reason(cfg) -> str:
     """Why the learning-rate schedule, warm-up and final share do nothing for this config (the Train tab greys them
     with it), "" when they act. Automagic and Keel set their own rate: build_scheduler holds the factor at 1. Hull is
@@ -4518,6 +4859,8 @@ def schedule_reason(cfg) -> str:
     name = effective_optimizer(cfg)[0]
     if name in AUTOMAGIC:
         return "Automagic and Keel set their own learning rate, so the schedule and warm-up do nothing."
+    if name in SCHEDULE_FREE:
+        return "prodigyplus finds its own learning rate and averages its weights, so the schedule and warm-up do nothing."
     return ""
 
 
@@ -5598,6 +5941,108 @@ def free_job_name(name: str, busy, output_dir, resume_state: str = "") -> str:
     return runplan.next_free_name(name, busy, output_dir)
 
 
+def network_path_text(value) -> bool:
+    """rulz_fleet.network_path's rule, here so the History tab need not load the fleet: a Windows network or device
+    path (\\\\host\\share\\x, //host/share/x, \\\\?\\..., \\\\.\\...), told by its text alone. A run's record may come
+    from an instance, which writes what it likes; such a path from it is never looked up on this computer (on Windows
+    that can reach the host over SMB and hand it the person's credentials). Judged after the surrounding spaces: the
+    Train form strips them, so " \\\\host\\share\\out" is a network path there."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return len(text) >= 2 and text[0] in "\\/" and text[1] in "\\/"
+
+
+def checked_job_name(job) -> str:
+    """A recorded run's job name, or ValueError when it is not a plain name: a network path, a name with a folder
+    separator or a drive, "." or ".." (a run's folder is <output_dir>/<job name>, so such a name would put it, and
+    free_job_name's look at it, somewhere else)."""
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    text = str(job or "")
+    if (not text.strip() or text in (".", "..") or network_path_text(text) or PureWindowsPath(text).name != text
+            or PurePosixPath(text).name != text):
+        raise ValueError(f"{text!r} is not a job name a run can use (no folders, drives or network paths): rename it "
+                         "on the Train tab")
+    return text
+
+
+def record_lookup_paths(output_dir, resume_state, instance: bool = False) -> tuple[str, str]:
+    """A recorded run's output_dir and resume_state as free_job_name may look at them: a network path is left out
+    (""), never looked up here (network_path_text). instance: the run goes to the Fleet, where the instance reads
+    them and writes its output, so this computer looks up none of them (a mapped drive is another computer's share,
+    /workspace/... the instance's own, and even a relative one may lead through a link): ("", ""), the job name is
+    then checked against this computer's own folder only."""
+    if instance:
+        return "", ""
+
+    def kept(value):
+        return "" if network_path_text(value) else value
+
+    return kept(output_dir), kept(resume_state)
+
+
+def instance_record(rec) -> bool:
+    """Whether a History record is a vast.ai run's: the Fleet filled it from what the instance wrote, so its settings
+    are that instance's text and are never trusted to name places on this computer. A run of this computer's own is
+    not (its settings are the person's, a network share included)."""
+    return isinstance(rec, dict) and isinstance(rec.get("source"), dict) and rec["source"].get("kind") == "vast"
+
+
+# Settings that name a folder the trainer reads and writes but no upload or zip-dataset guard walks (so they are not in
+# HF_RUN_PATH_KEYS / rulz_plan.PATH_KEYS): compile_cache (compiled kernels, rulztrainer/compiling.py; "auto" and
+# "off" are words, any other value a folder).
+RECORD_FOLDER_KEYS = ("compile_cache",)
+
+
+def record_network_paths(config) -> list[str]:
+    """'setting (path)' for each path a run's settings name that is a network path by its text (network_path_text):
+    every path setting (HF_RUN_PATH_KEYS: merge LoRA rows and ";"-joined items included, and RECORD_FOLDER_KEYS),
+    the datasets and their control folders, and the same in each race configuration. Looks nothing up."""
+    found: list[str] = []
+
+    def walk(row, prefix=""):
+        if not isinstance(row, dict):
+            return
+        for key in HF_RUN_PATH_KEYS + RECORD_FOLDER_KEYS:
+            found.extend(f"{prefix}{key} ({p})" for p in _hf_path_values(row.get(key), key in HF_JOINED_PATH_KEYS)
+                         if network_path_text(p))
+        datasets = row.get("datasets")
+        for i, d in enumerate(datasets if isinstance(datasets, list) else []):
+            for field in ("path", "control_dir"):
+                value = d.get(field) if isinstance(d, dict) else (d if field == "path" else None)
+                if isinstance(value, str) and network_path_text(value.strip()):
+                    found.append(f"{prefix}datasets[{i}].{field} ({value.strip()})")
+
+    if isinstance(config, dict):
+        walk(config)
+        rows = config.get("race_configs")
+        for i, row in enumerate(rows if isinstance(rows, list) else []):
+            walk(row, f"race_configs[{i}].")
+    return found
+
+
+async def fleet_again_flow(fl, job: str, config: dict, confirm, io) -> bool:
+    """Queue again on the Fleet, one run: plan it from its record (local="refuse": paths of this computer in it are
+    refused; a file this computer sent for it before goes along again as an optional upload), ask about what it
+    would upload from this computer (confirm(uploads) -> bool, only when there is any), then the instance's checks
+    and the queue, exactly the entries the person saw. io(func, *args) runs a call off the page's thread
+    (run.io_bound). True when queued, False when the person said no (nothing queued); a refusal raises."""
+    import rulz_fleet
+
+    def plan():
+        entries = fl.plan(job, config, local="refuse", take_known=True)
+        return entries, rulz_fleet.uploads_of(entries)
+
+    def commit(entries, uploads):
+        rulz_fleet.check_entries(fl, entries)
+        fl.enqueue(entries=entries)
+        return True
+
+    return bool(await fleet_queue_add_flow(lambda: io(plan), confirm,
+                                           lambda entries, uploads: io(commit, entries, uploads)))
+
+
 def continue_pc_config(record: dict, send: dict | None = None) -> dict:
     """Settings for Continue on this PC. The config as it was sent from this computer (sends.json config_in) when
     that entry is given, else the fleet record's config. resume_state is the newest pulled state folder
@@ -5616,6 +6061,20 @@ def continue_pc_config(record: dict, send: dict | None = None) -> dict:
     if job:
         data["job_name"] = job
     return data
+
+
+def continue_pc_network_paths(record: dict, send: dict | None = None) -> list[str]:
+    """record_network_paths of the settings Continue on this PC fills the form with, when they come from the Fleet's
+    record (the instance wrote them, so a network path in them is never looked up here); [] when sends.json's
+    config_in gives them (this computer wrote it). The record's resume_state is not checked when a pulled state
+    replaces it (continue_pc_config: a folder this computer downloaded). Looks nothing up."""
+    send = send if isinstance(send, dict) else None
+    config_in = send.get("config_in") if send else None
+    config = (record or {}).get("config")
+    if (isinstance(config_in, dict) and config_in) or not isinstance(config, dict):
+        return []
+    replaced = _newest_pulled(record) is not None
+    return record_network_paths({k: v for k, v in config.items() if not (replaced and k == "resume_state")})
 
 
 def send_entry_for_job(job: str) -> dict | None:
@@ -5671,9 +6130,16 @@ def continue_on_this_pc(record: dict, train_form, goto) -> None:
     if train_form is None or goto is None:
         ui.notify("The Train tab is not available from here.", type="warning")
         return
-    data = continue_pc_config(record, send_entry_for_job(str(record.get("job") or "")))
+    send = send_entry_for_job(str(record.get("job") or ""))
+    data = continue_pc_config(record, send)
     if not data:
         ui.notify("This run has no settings on record.", type="warning")
+        return
+    far = continue_pc_network_paths(record, send)
+    if far:  # (the instance wrote these settings: a network path in them is never looked up here, nor put in the form)
+        ui.notify(f"Could not open the settings: they name a network path ({'; '.join(far)}), which this computer "
+                  "never looks up for a vast.ai run's record: pick the files on the Train tab and continue from there",
+                  type="negative", multi_line=True)
         return
     before, before_base = train_form.snapshot(), copy.deepcopy(getattr(train_form, "_base", None))
 
@@ -6394,6 +6860,203 @@ def unregister_dataset(path: str, root: Path | None = None) -> None:
         _save_registry(keep, root)
 
 
+def dataset_delete_target(path, root, base=None) -> Path:
+    """The folder that Delete dataset would delete for `path` (the one place that decides what gets deleted), or a
+    ValueError saying why that folder may not be deleted. Only a real folder that is a DIRECT child of `root` (the
+    datasets folder) counts: never a link or junction, a dot name, the root itself, a folder nested deeper or one that
+    resolves elsewhere. A relative `path` is read from `base` (the WebUI folder; the current folder when None).
+    Returns the resolved path: that path, and nothing else, is what gets deleted."""
+    root = Path(root)
+    p = Path(str(path)).expanduser()
+    if not p.is_absolute():
+        p = Path(os.path.abspath(Path(base) / p if base is not None else p))
+    p = Path(os.path.abspath(p))
+    key = lambda x: os.path.normcase(str(x))  # noqa: E731
+    if not p.is_dir():
+        raise ValueError(f"{p.name or str(p)} is not a folder on this machine, so there is nothing to delete.")
+    junction = getattr(p, "is_junction", None)
+    if p.is_symlink() or (callable(junction) and junction()) \
+            or key(os.path.realpath(p)) != key(os.path.join(os.path.realpath(p.parent), p.name)):
+        raise ValueError(f"{p.name} is a link to another folder, not a dataset folder: it is never deleted from here.")
+    if not p.name or p.name.startswith("."):
+        raise ValueError(f"{p.name or str(p)} is not a dataset folder (its name starts with a dot).")
+    if key(p) == key(os.path.abspath(root)):
+        raise ValueError("That is the datasets folder itself, which is never deleted.")
+    resolved, resolved_root = p.resolve(), root.resolve()
+    if key(resolved) != key(resolved_root / p.name):
+        raise ValueError(f"{p.name} is not directly inside the datasets folder ({root}): only the datasets made there "
+                         "can be deleted. A folder added with Add a folder only leaves the list (Remove from list).")
+    return resolved
+
+
+def dataset_can_delete(path, root: Path | None = None) -> bool:
+    """True when Delete dataset is offered for this dataset: a direct sub-folder of the datasets folder that is not a
+    Hugging Face zip dataset (those have Forget). A cheap look, no folder walk."""
+    root = DATASETS_ROOT if root is None else Path(root)
+    try:
+        target = dataset_delete_target(path, root, ROOT)
+    except ValueError:
+        return False
+    return hf_source_containing(str(target), root) is None
+
+
+def _real_key(p, base=None) -> str:
+    """One spelling of a path for comparing: absolute (a relative one is read from `base`, the WebUI folder when None),
+    every link and junction resolved, case-folded where the file system is."""
+    q = Path(str(p)).expanduser()
+    if not q.is_absolute():
+        q = Path(ROOT if base is None else base) / q
+    return os.path.normcase(os.path.realpath(q)).rstrip("\\/")
+
+
+def _reads_folder(p, target, base=None) -> bool:
+    """True when `p` is the folder `target`, lies inside it, or holds it, seen through links and junctions (the
+    spellings may differ). A relative `p` is read from `base`."""
+    a, b = _real_key(p, base), _real_key(target)
+    return a == b or a.startswith(b + os.sep) or b.startswith(a + os.sep)
+
+
+def _running_run_paths() -> list[str] | None:
+    """The paths the run going on this PC reads, or None while nothing runs here. Raises when its settings cannot be
+    loaded or listed (hf_run_uses' rule, but the caller decides what that means)."""
+    reattach_job()
+    if not _running() or _job_dir is None:
+        return None
+    return hf_run_dataset_paths(TrainConfig.load(_job_dir / "config.yaml"))
+
+
+def dataset_fleet_users(path) -> list[str]:
+    """Names of the runs of the Fleet (vast.ai) that still have to read the dataset folder `path` on this PC: runs
+    waiting or starting in the Fleet's queue with the folder in their list to send, and Sends under way (before the
+    datasets step is done) whose settings read it (a relative path in a Send is read from that Send's saved root). A
+    live Send whose settings cannot be read counts as a user. Nothing when the Fleet has no state; no network."""
+    users: list[str] = []
+    try:
+        st = fleet().read()
+        entries = [*st["queue"]["waiting"], *st["queue"]["active"]]
+    except Exception:  # noqa: BLE001  (no Fleet, no state file: nothing is waiting)
+        entries = []
+    for e in entries:
+        try:
+            if any(_reads_folder(p, path) for p in e.get("push") or []):
+                users.append(str(e.get("job") or "a queued run"))
+        except Exception:  # noqa: BLE001
+            users.append(f"a Fleet queue entry whose folders cannot be read: {e.get('job') if isinstance(e, dict) else '?'}")
+    try:
+        manager = vastui.SERVICES.manager if vastui is not None else None
+        sends = list(manager._all()) if manager is not None else []
+    except Exception:  # noqa: BLE001
+        sends = []
+    for s in sends:
+        if s.get("state") not in ("going", "waiting", "running", "interrupted"):
+            continue
+        try:
+            if ((s.get("steps") or {}).get("datasets") or {}).get("state") in ("done", "skipped"):
+                continue
+        except Exception:  # noqa: BLE001  (steps unreadable: the datasets step counts as not done)
+            pass
+        try:
+            cfg = TrainConfig.from_dict(s.get("config_in") or {})
+            if any(_reads_folder(p, path, s.get("root") or None) for p in hf_run_dataset_paths(cfg)):
+                users.append(str(s.get("job") or "a send"))
+        except Exception:  # noqa: BLE001
+            users.append(f"a Send whose settings cannot be read: {s.get('job') or '?'}")
+    return users
+
+
+def dataset_delete_refusal(path, root: Path | None = None) -> str | None:
+    """Why this dataset may not be deleted right now, or None: it is not a deletable folder (dataset_delete_target),
+    it is a Hugging Face zip dataset, or a run (going, queued, or on the Fleet) still reads it."""
+    root = DATASETS_ROOT if root is None else Path(root)
+    try:
+        target = dataset_delete_target(path, root, ROOT)
+    except ValueError as e:
+        return str(e)
+    name = target.name
+    if hf_source_containing(str(target), root) is not None:
+        return f"{name} is a Hugging Face zip dataset: use Forget on its card (it can also delete the unzipped folder)."
+    try:
+        running = _running_run_paths()
+    except Exception:  # noqa: BLE001
+        return "The settings of the run going on this PC cannot be read, so it is not known whether it reads this dataset."
+    if running is not None and any(_reads_folder(p, target) for p in running):
+        return f"The run going on this PC reads {name}: stop it first."
+    try:
+        waiting = list(QUEUE.snapshot()["waiting"])
+    except Exception:  # noqa: BLE001
+        return "The run queue cannot be read, so it is not known whether a waiting run reads this dataset."
+    used: list[str] = []
+    for e in waiting:
+        try:
+            paths = hf_run_dataset_paths(TrainConfig.from_dict(e["config"]))
+        except Exception:  # noqa: BLE001
+            job = e.get("job") if isinstance(e, dict) else None
+            return (f"The queued run {job or '(no name)'} has settings that cannot be read, so it is not known "
+                    f"whether it reads {name}: remove it from the queue first.")
+        if any(_reads_folder(p, target) for p in paths):
+            used.append(str(e.get("job") or "(no name)"))
+    if used:
+        return f"{'The queued run' if len(used) == 1 else 'The queued runs'} {', '.join(used)} will read {name}: remove " \
+               f"{'it' if len(used) == 1 else 'them'} from the queue first."
+    if name.casefold() in hf_fetching(root):
+        return f"A Hugging Face zip dataset called {name} is being downloaded: wait for it to finish."
+    if _copy_count(target):
+        return f"A copy into {name} is under way (from another page, or this one): wait for it to finish."
+    users = dataset_fleet_users(target)
+    if users:
+        return f"{', '.join(users)} on the Fleet (vast.ai) still sends or reads {name} from this PC: wait or remove it first."
+    return None
+
+
+def dataset_delete_info(path) -> dict:
+    """What deleting the dataset would take: {"images", "captioned", "bytes", "files", "recycle"}. The counts are the
+    card's own (dataset_counts); bytes and files walk the whole folder, hidden files included. `recycle`: the folder
+    goes to the Recycle Bin (Windows, not on a network drive) rather than being deleted for good."""
+    counts = dataset_counts([str(path)]).get(str(path), (0, 0))
+    total = files = 0
+    resolved = Path(path).resolve()
+    for here, _, names in os.walk(resolved):
+        for n in names:
+            try:
+                total += os.lstat(os.path.join(here, n)).st_size
+                files += 1
+            except OSError:
+                pass
+    return {"images": counts[0], "captioned": counts[1], "bytes": total, "files": files,
+            "recycle": os.name == "nt" and not storage.is_network_path(resolved)}
+
+
+def delete_dataset(path, root: Path | None = None) -> bool:
+    """Delete a dataset folder of the datasets folder: to the Recycle Bin where there is one (True), else for good
+    (False). Raises ValueError with the reason when it may not be deleted (dataset_delete_refusal), OSError when the
+    delete failed. The upload tokens of pages open on it are dropped first, so no upload piece can recreate it."""
+    root = DATASETS_ROOT if root is None else Path(root)
+    target = dataset_delete_target(path, root, ROOT)
+    why = dataset_delete_refusal(path, root)
+    if why:
+        raise ValueError(why)
+    key = _real_key(target)
+    with _upload_slots_lock:  # waits for a piece being written; later pieces find their token gone
+        if _copies.get(key):
+            raise ValueError(f"A copy into {target.name} is under way (from another page, or this one): wait for it "
+                             "to finish.")
+        _deleting_folders.add(key)  # no new token or copy can use the folder from here until the move is over
+        with _upload_slots_dict_lock:  # (always big lock, then this one)
+            for token, folder in tuple(_upload_slots.items()):
+                if _same_path(folder, target):
+                    _upload_slots.pop(token, None)
+    try:
+        vast = str(ROOT / "scripts" / "vast")
+        if vast not in sys.path:
+            sys.path.insert(0, vast)
+        import rulz_fleet
+
+        return bool(rulz_fleet.move_to_recycle_bin(target))
+    finally:
+        with _upload_slots_lock:
+            _deleting_folders.discard(key)
+
+
 def known_datasets(extra=(), root: Path | None = None) -> list[str]:
     """The dataset folders to list: the sub-folders of the datasets folder (by name), then the folders added from
     elsewhere and `extra` (those a loaded config trains on), each once and only while it exists; paths inside the
@@ -6466,19 +7129,25 @@ def hf_save_password(name: str, text: str) -> str:
 # keeps them equal): any of them may point into a Hugging Face zip dataset's folder (face and body references most
 # often), so a download replacing that folder would pull the file from under the run.
 HF_RUN_PATH_KEYS = ("output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", "model_path",
-                    "transformer_file", "text_encoder_file", "vae_file", "tokenizer_path", "sample_model_path",
-                    "turbo_lora", "sample_lora", "training_adapter", "resume_from", "finetune_resume",
-                    "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs", "body_refs")
+                    "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file", "tokenizer_path",
+                    "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter",
+                    "resume_from", "finetune_resume", "resume_state", "nlf_model", "sam3_model", "soup_files",
+                    "noise_files", "face_refs", "body_refs", "sample_start_images", "sample_end_images",
+                    "sample_reference_images", "merge_loras")
+HF_JOINED_PATH_KEYS = ("sample_reference_images",)  # each item: up to 2 paths separated by ";"
 
 
-def _hf_path_values(value) -> list[str]:
-    """The paths in one setting's value: a text, or a list of texts (or of {"path": text})."""
+def _hf_path_values(value, joined: bool = False) -> list[str]:
+    """The paths in one setting's value: a text, or a list of texts (or of {"path": text}); joined: a text may hold
+    several paths separated by ";" (sample_reference_images)."""
     if isinstance(value, (list, tuple)):
         out: list[str] = []
         for v in value:
-            out += _hf_path_values(v.get("path") if isinstance(v, dict) else v)
+            out += _hf_path_values(v.get("path") if isinstance(v, dict) else v, joined)
         return out
     text = str(value or "").strip() if isinstance(value, (str, os.PathLike)) else ""
+    if joined:
+        return [t.strip() for t in text.split(";") if t.strip()]
     return [text] if text else []
 
 
@@ -6488,12 +7157,12 @@ def hf_run_dataset_paths(cfg) -> list[str]:
     datasets). A path may be a folder inside a dataset or a file in it."""
     paths = [sp.path for sp in cfg.dataset_specs() if sp.path]
     for key in HF_RUN_PATH_KEYS:
-        paths += _hf_path_values(getattr(cfg, key, None))
+        paths += _hf_path_values(getattr(cfg, key, None), key in HF_JOINED_PATH_KEYS)
     for row in getattr(cfg, "race_configs", None) or []:
         if not isinstance(row, dict):
             continue
         for key in HF_RUN_PATH_KEYS:
-            paths += _hf_path_values(row.get(key))
+            paths += _hf_path_values(row.get(key), key in HF_JOINED_PATH_KEYS)
         paths += _hf_path_values(row.get("datasets"))
     return paths
 
@@ -6613,6 +7282,28 @@ def hf_run_block(cfg, verb: str = "Not started") -> str | None:
     return hf_missing_message(gone.values(), verb) if gone else None
 
 
+def merge_loras_issues(cfg) -> list[tuple[str, str]]:
+    """The checks of the LoRAs a run merges into the model (rulztrainer.lora_merge.preflight): [(error | warning,
+    text)]. The files are on this PC even when the run is sent to vast.ai, so they are always read here. Nothing for a
+    run with no merge list."""
+    if not getattr(cfg, "merge_loras", None):
+        return []
+    from rulztrainer import lora_merge
+
+    try:
+        return [(level, text) for level, text in lora_merge.preflight(cfg, check_files=True)]
+    except ValueError as e:  # a malformed row
+        return [("error", str(e))]
+
+
+def merge_loras_block(cfg, verb: str = "Not started") -> str | None:
+    """Why a run may not start (or be queued) because of the LoRAs it merges into the model, or None."""
+    for level, text in merge_loras_issues(cfg):
+        if level == "error":
+            return f"{verb}: {text}"
+    return None
+
+
 def upload_target(dest, name: str) -> Path | None:
     """Where an uploaded file goes in a dataset folder: its own file name (a same-named file is replaced), for images,
     video clips (PAN 2 and MiniMax H3 train them) and .txt / .json captions only; None for any other kind of file.
@@ -6635,6 +7326,53 @@ UPLOAD_PART_MAX_AGE = 6 * 3600  # an unfinished upload's part file older than th
 UPLOAD_SLOTS_KEPT = 256
 _upload_slots: dict[str, str] = {}  # token -> the dataset folder a page opened (the newest last); the browser only
 # ever names the token, never a folder
+_upload_slots_dict_lock = threading.Lock()  # only guards changes to _upload_slots (short: the page's event loop takes it)
+# a piece is written, or its dataset's tokens are dropped (delete_dataset), never both; taken before
+# _upload_slots_dict_lock, never after it
+_upload_slots_lock = threading.Lock()
+
+
+_deleting_folders: set[str] = set()  # _real_key of the dataset folders being deleted now (guarded by _upload_slots_lock)
+_copies: dict[str, int] = {}  # _real_key of a dataset folder -> copies into it under way (guarded by _upload_slots_lock)
+
+
+def _copy_count(folder) -> int:
+    with _upload_slots_lock:
+        return _copies.get(_real_key(folder), 0)
+
+
+@contextmanager
+def copying_into(folder):
+    """Marks a copy into the dataset folder while it runs (any page): Delete dataset is refused meanwhile, and a copy
+    never starts into a folder that is being deleted (ValueError)."""
+    key = _real_key(folder)
+    with _upload_slots_lock:
+        if key in _deleting_folders:
+            raise ValueError("This dataset is being deleted.")
+        if _vanished_dataset(folder):  # a copy never creates a dataset (the page's picker may have outlived a delete)
+            raise ValueError("This dataset is no longer there: it was deleted.")
+        _copies[key] = _copies.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        with _upload_slots_lock:
+            _copies[key] -= 1
+            if _copies[key] <= 0:
+                del _copies[key]
+
+
+def _vanished_dataset(folder) -> bool:
+    """A folder directly in the datasets folder that is not there: a dataset exists before its page opens, so an upload
+    never creates it (that would bring back a dataset that was just deleted)."""
+    try:
+        parent = os.path.normcase(os.path.realpath(Path(folder).parent))
+        return parent == os.path.normcase(os.path.realpath(DATASETS_ROOT)) and not Path(folder).is_dir()
+    except OSError:
+        return False
+
+
+class UploadSlotGone(Exception):
+    """The upload's token was dropped (its dataset was deleted) before the piece was written."""
 
 
 class UploadOffsetError(ValueError):
@@ -6650,10 +7388,21 @@ def upload_slot(folder) -> str:
     import secrets
 
     token = secrets.token_urlsafe(18)
-    _upload_slots[token] = str(folder)
-    while len(_upload_slots) > UPLOAD_SLOTS_KEPT:
-        del _upload_slots[next(iter(_upload_slots))]
+    with _upload_slots_dict_lock:  # not the big lock: a piece being written holds that, and this runs on the event loop
+        _upload_slots[token] = str(folder)
+        while len(_upload_slots) > UPLOAD_SLOTS_KEPT:
+            del _upload_slots[next(iter(_upload_slots))]
     return token
+
+
+def write_slot_piece(token: str, folder: str, name: str, offset: int, total: int, data: bytes, tag: str):
+    """write_upload_piece while the token still names the folder, checked and written under _upload_slots_lock: a
+    delete_dataset that is dropping the folder's tokens waits for the piece, and a later piece finds its token gone
+    (UploadSlotGone), so a piece can never recreate a deleted dataset."""
+    with _upload_slots_lock:
+        if _upload_slots.get(token) != folder or _real_key(folder) in _deleting_folders or _vanished_dataset(folder):
+            raise UploadSlotGone(token)
+        return write_upload_piece(folder, name, offset, total, data, tag)
 
 
 def upload_part_path(target: Path, tag: str) -> Path:
@@ -6774,8 +7523,14 @@ async def _upload_piece(token: str, request: Request, name: str = "", offset: in
                 return JSONResponse({"error": "piece too large"}, status_code=413)
     except ClientDisconnect:  # the page went away mid-piece (a phone's connection dropped): it sends the piece again
         return JSONResponse({"error": "the piece did not arrive whole"}, status_code=408)
+    if _upload_slots.get(token) != folder:  # the dataset was deleted (its tokens dropped) while the piece came in:
+        return JSONResponse({"error": "This upload belongs to a page that is gone: reload the page and drop the files "
+                                      "again."}, status_code=404)  # writing now would recreate its folder
     try:
-        _, done = await run.io_bound(write_upload_piece, folder, name, offset, total, bytes(data), uid)
+        _, done = await run.io_bound(write_slot_piece, token, folder, name, offset, total, bytes(data), uid)
+    except UploadSlotGone:
+        return JSONResponse({"error": "This upload belongs to a page that is gone: reload the page and drop the files "
+                                      "again."}, status_code=404)
     except UploadOffsetError as e:
         return JSONResponse({"error": str(e), "have": e.have}, status_code=409)
     except ValueError as e:
@@ -6787,6 +7542,12 @@ async def _upload_piece(token: str, request: Request, name: str = "", offset: in
 
 
 def copy_into_dataset(src, dest, control_dir: str = "") -> dict:
+    """the copy below, marked as a copy into `dest` while it runs (see copying_into)."""
+    with copying_into(dest):
+        return _copy_into_dataset(src, dest, control_dir)
+
+
+def _copy_into_dataset(src, dest, control_dir: str = "") -> dict:
     """Copy the images, video clips and captions (.txt, .json) of a folder on this machine into a dataset, sub-folders included
     and kept; files the dataset already has stay as they are. Returns {"copied", "kept", "ignored"} counts (files inside
     the control folder are copied along without being counted as images)."""
@@ -7489,7 +8250,7 @@ def build_dataset_tab(f: Form):
     add images and captions (upload from this computer, or copy a folder on the machine running RulZ AI Trainer), edit
     its captions and pick references."""
     picker: DatasetPicker = f.w["datasets"]
-    state = {"page": 0, "images": [], "busy": False, "open": None, "sync": False}
+    state = {"page": 0, "images": [], "busy": False, "open": None, "sync": False, "deleting": False, "copying": False}
     class LookState:
         """The look filter's state per kind (face, body); item access reads and writes the kind being shown."""
 
@@ -7561,7 +8322,9 @@ def build_dataset_tab(f: Form):
             ui.button(icon="refresh", on_click=lambda: refresh_cards()).props("flat round dense").tooltip("Refresh")
         hint(f"New datasets go in {root_label}/ on the machine running RulZ AI Trainer. Click a dataset to add images and "
              "write captions. Tick the ones to train on with Train on this dataset, or on the Train tab (Dataset "
-             "section), where each also gets its own resolutions and repeats.")
+             "section), where each also gets its own resolutions and repeats. Delete dataset (in an opened dataset made "
+             "here) moves its folder to the Recycle Bin, or deletes it for good where the machine has none; it is "
+             "refused while a run going, waiting or on the Fleet reads it.")
         cards = ui.element("div").classes("rz-ds-grid")
 
     editor = ui.column().classes("w-full gap-3")
@@ -7579,6 +8342,9 @@ def build_dataset_tab(f: Form):
                              "dataset (sub-folders kept; files it already has are left alone)")
                 remove_btn = ui.button("Remove from list", icon="playlist_remove").props("flat") \
                     .tooltip("Takes this folder off the list; its files stay where they are")
+                delete_btn = ui.button("Delete dataset", icon="delete", color="negative").props("flat no-caps") \
+                    .tooltip("Moves this dataset's folder to the Recycle Bin (deleted for good where the machine has "
+                             "none)")
                 ui.button(icon="close", on_click=lambda: close_dataset()).props("flat round dense").tooltip("Close")
             with ui.row().classes("w-full items-center gap-2"):
                 spinner = ui.spinner(size="sm")
@@ -8267,6 +9033,7 @@ def build_dataset_tab(f: Form):
         finally:
             state["sync"] = False
         remove_btn.visible = any(_same_path(path, p) for p in registered_datasets())
+        delete_btn.visible = dataset_can_delete(path)
         drop.props["data-token"] = upload_slot(Path(path).resolve())  # uploads from here on land in this dataset
         drop.props["data-name"] = Path(path).name or path
         drop.update()
@@ -8320,6 +9087,18 @@ def build_dataset_tab(f: Form):
         await open_dataset(_relative(picked))
 
     async def copy_folder():
+        if state["open"] is None or state["copying"]:
+            return
+        if state["deleting"]:
+            ui.notify("This dataset is being deleted.", type="warning")
+            return
+        state["copying"] = True  # Delete dataset waits while a copy into this dataset can still start or run
+        try:
+            await copy_folder_now()
+        finally:
+            state["copying"] = False
+
+    async def copy_folder_now():
         if state["open"] is None:
             return
         picked = await pick_path("dir", "", native=native)
@@ -8354,11 +9133,95 @@ def build_dataset_tab(f: Form):
         await close_dataset()
         ui.notify(f"{gone} is off the list; its files are untouched")
 
+    def delete_page_busy(path: str) -> str | None:
+        """Why this page cannot let the open dataset be deleted right now (its own work on it), or None."""
+        if state["open"] is None or not _same_path(state["open"], path):
+            return None  # another dataset is open now: its work is not on this folder
+        if state["busy"] or look.shared["busy"] or chk["busy"]:
+            return "This page is still working on the dataset (listing, the look filter or Check dataset): wait for it " \
+                   "to finish."
+        if state["copying"]:
+            return "A copy into this dataset is under way: wait for it to finish."
+        return None
+
+    async def delete_dataset_click():
+        if state["open"] is None or state["deleting"]:
+            return
+        path = state["open"]  # kept: the open dataset can change while the dialog waits
+        name = Path(path).name or path
+        state["deleting"] = True
+        try:
+            why = delete_page_busy(path)
+            if why:
+                ui.notify(why, type="warning", multi_line=True)
+                return
+            info = await run.io_bound(dataset_delete_info, path)
+            why = await run.io_bound(dataset_delete_refusal, path)
+            if why:
+                ui.notify(why, type="warning", multi_line=True)
+                return
+            ticked = any(_same_path(path, p) for p in picker.selected)
+            with ui.dialog() as ddlg, ui.card().classes("w-[28rem] max-w-full"):
+                ui.label(f"Delete {name}?").classes("text-base font-medium")
+                ui.label(f"{images_text(info['images'])}, {info['captioned']} captioned, {size_text(info['bytes'])}") \
+                    .classes("rz-hint")
+                if info["recycle"]:
+                    ui.label(f"Its folder {path} goes to the Recycle Bin on the machine running RulZ AI Trainer: restore "
+                             "it from there. Windows deletes a folder for good, past the Recycle Bin, when it is bigger "
+                             "than the Recycle Bin's size limit (videos can be).").classes("rz-hint")
+                elif os.name == "nt":
+                    ui.label(f"Its folder {path} is on a network drive: Windows deletes it for good (no Recycle Bin).") \
+                        .classes("rz-hint")
+                else:
+                    ui.label(f"This machine has no Recycle Bin (Linux, Docker, vast.ai): the folder {path} is deleted "
+                             "for good.").classes("rz-hint")
+                if ticked:
+                    ui.label("It is unticked on the Train tab.").classes("rz-hint")
+                with ui.row().classes("w-full justify-end gap-2"):
+                    ui.button("Cancel", on_click=lambda: ddlg.submit(False)).props("flat")
+                    ui.button("Delete", icon="delete", color="negative", on_click=lambda: ddlg.submit(True)) \
+                        .props("flat no-caps")
+            confirmed = await ddlg
+            ddlg.delete()
+            if not confirmed:
+                return
+            why = delete_page_busy(path)  # the page may have started something while the dialog was open
+            if why:
+                ui.notify(why, type="warning", multi_line=True)
+                return
+            binned = None
+            try:
+                binned = await run.io_bound(delete_dataset, path)
+            except ValueError as e:  # a refusal that came up meanwhile (a run was queued): nothing was deleted
+                ui.notify(str(e), type="warning", multi_line=True)
+                return
+            except OSError as e:
+                if Path(path).exists():
+                    ui.notify(f"Could not delete {name}: {e}. Some files may already be gone.", type="negative",
+                              multi_line=True)
+                    if state["open"] is not None and _same_path(state["open"], path):
+                        await open_dataset(path)  # a fresh upload token: the old ones were dropped
+                    else:
+                        await refresh_cards()
+                    return
+            picker.selected = [p for p in picker.selected if not _same_path(p, path)]
+            if state["open"] is not None and _same_path(state["open"], path):
+                await close_dataset()
+            else:
+                await refresh_cards()
+            if binned and info["recycle"]:
+                ui.notify(f"{name} moved to the Recycle Bin", type="positive")
+            else:
+                ui.notify(f"{name} deleted", type="positive")
+        finally:
+            state["deleting"] = False
+
     create_btn.on_click(do_create)
     name_in.on("keydown.enter", do_create)
     add_btn.on_click(add_folder)
     copy_btn.on_click(copy_folder)
     remove_btn.on_click(remove_from_list)
+    delete_btn.on_click(delete_dataset_click)
     use_box.on_value_change(on_use)
     columns.on_value_change(lambda e: render())
     ui.timer(0.1, refresh_cards, once=True)
@@ -8709,12 +9572,13 @@ RACE_LABELS = {
     "keel_lookahead_lock": "Keel pull lowers max lr", "keel_lookahead_grace": "Keel grace probes",
     "keel_face_gain": "Keel face gain", "keel_face_gain_max": "Keel face gain limit",
     "keel_face_gain_beta": "Keel face gain EMA", "keel_body_weight": "Keel body weight",
-    "lora_ema": "Weight average", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
+    "lora_ema": "Weight average", "ema_on_cpu": "Weight average in system memory", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
     "weight_noise_bound_norm": "Weight noise norm bound", "timestep_sampling": "Timestep sampling", "resolution_shift": "Resolution shift",
     "loss_weighting": "Loss weighting",
     "loss_type": "Loss type",
     "region_weights": "Region-weighted loss", "face_loss_weight": "Face loss weight",
     "body_loss_weight": "Body loss weight", "background_loss_weight": "Background loss weight",
+    "background_kept": "Reduce the background sent through the model",
     "id_loss_weight": "Identity loss weight", "attn_localize": "Trigger attention on the subject",
     "attn_localize_weight": "Trigger attention weight", "id_align": "Identity alignment",
     "id_align_weight": "Identity alignment weight", "body_align": "Body alignment",
@@ -8741,7 +9605,12 @@ RACE_LABELS = {
     "per_image_lr": "Per-image learning rate", "lora_rank": "LoRA rank", "lora_alpha": "LoRA alpha",
     "lora_targets": "LoRA layers", "lora_blocks": "LoRA blocks", "lora_dropout": "LoRA dropout",
     "network_type": "Adapter type", "lokr_factor": "LoKr factor", "oft_block_size": "OFT block size",
-    "oft_constraint": "OFT constraint", "dora": "DoRA", "caption_dropout": "Caption dropout",
+    "psoft_svd": "PSOFT SVD", "psoft_svd_niter": "PSOFT SVD iterations", "psoft_scales": "PSOFT scale vectors",
+    "psoft_orthogonal": "PSOFT orthogonal",
+    "oft_constraint": "OFT constraint", "boft_stages": "BOFT stages", "oftlora_oft_lr_ratio": "Combined adapter rotation lr ratio", "combined_lokr_lr_ratio": "Combined adapter LoKr lr ratio",
+    "delora_lambda": "DeLoRA lambda", "dora": "DoRA",
+    "lora_init": "LoRA start", "eva_batches": "EVA batches", "eva_tau": "EVA settle tau", "eva_whiten": "EVA whiten",
+    "caption_dropout": "Caption dropout",
     "flip_augment": "Flip augment", "crop_augment": "Close-up crops", "crop_augment_weight": "Crop weight",
     "look_warmup": "Look warm-up", "selftrain": "Self-training", "selftrain_at": "Self-training at",
     "selftrain_images": "Self-training pictures", "selftrain_min_likeness": "Self-training likeness floor",
@@ -8750,6 +9619,7 @@ RACE_LABELS = {
     "dop_weight": "DOP weight (LoRA Isolation)", "dop_every": "DOP every N steps (LoRA Isolation)",
     "sdxl_prediction": "SDXL prediction", "sdxl_zero_terminal_snr": "SDXL zero terminal SNR",
     "int8_backward": "int8 backward", "nvfp4_backward": "nvfp4 backward (fp4 is faster on RTX 50)",
+    "fused_lora": "fused LoRA (int8 layers)",
 }
 
 
@@ -8890,6 +9760,18 @@ MODEL_GB["flux2_klein4b"] = {"bf16": 7.75, "int8": 4.4, "nvfp4": 2.6}
 # Z-Image (Base and Turbo, 6.15 B weights): bf16 12.3 GB. int8 6.2 GB (Fizgig). nvfp4 is an estimate (about 4.5 bits a
 # weight on the blocks, the embedders and refiners kept bf16), not measured.
 MODEL_GB["zimage"] = {"bf16": 12.3, "int8": 6.2, "nvfp4": 3.6}
+# Anima (CircleStone Labs, 2.1 B weights incl. the LLM adapter; the file is 3.99 GB bf16): the rows are the weights as they
+# sit on the GPU plus the part of Fizgig's peak that is not the flat STEP_HEADROOM_GB, so that weights + the step allowance
+# equal Fizgig's measured peaks of a rank-16 LoRA at 1 MP with previews (checkpointing): bf16 8.9 GB, int8 7.3, 4-bit 6.6.
+# Those are Fizgig's measurements on his trainer, not RulZ's. Only the blocks' attention and MLP linears are quantized (the
+# AdaLN modulation, embedders and the LLM adapter stay bf16, anima.model.FULL_PRECISION).
+MODEL_GB["anima"] = {"bf16": 4.4, "int8": 2.8, "nvfp4": 2.1}
+# Anima 2.9B (40 blocks, the file is 5.57 GB): Fizgig measured peaks of 8.3 / 6.0 / 5.0 GB on an L40S (rank 16, 1 MP,
+# previews; below Anima's, so his planner counts them at Anima's figures plus the larger DiT's share and never tighter than
+# the smaller model's: 9.4 / 7.7 / 6.9 GB). The rows here are those planning peaks less the step allowance, so a plan reads
+# his planning figures; the weights themselves are a little more than that (the file is 5.57 GB), which only makes the
+# per-block size of a block swap small.
+MODEL_GB["anima_29b"] = {"bf16": 4.9, "int8": 3.2, "nvfp4": 2.4}
 # SDXL: the UNet is 2.6 B weights, bf16 5.1 GB (about 5 here). int8 / int8_convrot quantize the linears of its
 # transformer blocks only (about 2 B of the weights; the convolutions and the rest stay bf16), so about 3.2 GB: an
 # estimate, not measured. nvfp4 is not available (capabilities.py; its 5.0 is a placeholder). The two text encoders
@@ -8928,17 +9810,35 @@ MODEL_GB["ltx25"] = {"bf16": 38.0, "int8": 19.0, "nvfp4": 11.0}
 STEP_HEADROOM_GB = 4.5  # set for the default run's adapter; a bigger one adds runplan.adapter_extra_gb on top
 H3_PLAN_FAMILIES = ("minimax_h3", "p_h3_image", "minimax_h3_image")  # planned by h3_recommendations (21 GB, 50 blocks)
 # Adapter keys of the wizard's picks that change what the adapter holds (runplan.adapter_gb reads them)
-ADAPTER_PLAN_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "dora", "optimizer", "lora_ema",
-                     "lora_targets", "lora_blocks", "train_text_embedder", "keel_lookahead", "finetune")
+ADAPTER_NAMES = {"lora": "LoRA", "loha": "LoHa", "glora": "GLoRA",
+                 **{k: CB.display_name(k) for k in CB.combined_with("lora")}}  # the adapters that use rank
+#                                                         and alpha (lora.SCALED_KINDS; combined: the LoRA half's)
+RANK_NAMES = {**ADAPTER_NAMES, "delora": "DeLoRA", "psoft": "PSOFT", "hra": "HRA"}  # the adapters with a rank
+#                                                         (DeLoRA, PSOFT and HRA have no alpha: lambda, scale 1)
+ADAPTER_PLAN_KEYS = ("network_type", "lora_rank", "lokr_factor", "oft_block_size", "boft_stages", "delora_lambda",
+                     "psoft_scales", "dora", "optimizer", "lora_ema", "lora_targets", "lora_blocks",
+                     "train_text_embedder", "keel_lookahead", "finetune")
 
 
 def adapter_extra_gb(cfg: TrainConfig, overrides: dict | None = None) -> float:
     """GB this run's adapter (and its gradients, optimizer state and weight average) holds beyond the default run's,
-    which STEP_HEADROOM_GB already covers; 0 when it cannot be counted (see rulztrainer/runplan.py)."""
+    which STEP_HEADROOM_GB already covers; 0 when it cannot be counted (see rulztrainer/runplan.py). With
+    background_kept on Windows, 1 GB more (runplan.thinning_extra_gb)."""
     try:
         from rulztrainer.runplan import adapter_extra_gb as extra
 
-        return extra(cfg, overrides)
+        got = extra(cfg, overrides)
+    except Exception:
+        got = 0.0
+    return got + thinning_extra_gb(cfg)
+
+
+def thinning_extra_gb(cfg: TrainConfig) -> float:
+    """GB the plan counts for background_kept on this PC (1 on Windows, else 0; rulztrainer/runplan.py)."""
+    try:
+        from rulztrainer.runplan import thinning_extra_gb as extra
+
+        return extra(cfg)
     except Exception:
         return 0.0
 
@@ -8961,10 +9861,25 @@ def adapter_words(cfg: TrainConfig, overrides: dict | None = None) -> str:
         return "the race's largest configuration (its adapter, gradients, optimizer state and weight average)"
     kind = get("network_type")
     name = (f"LoKr (factor {get('lokr_factor')})" if kind == "lokr" else
-            f"OFT (block {get('oft_block_size')})" if kind == "oft" else f"rank-{get('lora_rank')} LoRA")
-    name += " with DoRA" if get("dora") and kind != "oft" else ""
+            f"OFT (block {get('oft_block_size')})" if kind == "oft" else
+            f"BOFT (block {get('oft_block_size')}, {get('boft_stages')} stages)" if kind == "boft" else
+            f"OFT (block {get('oft_block_size')}) + rank-{get('lora_rank')} LoRA" if kind == "oftlora" else
+            f"OFT (block {get('oft_block_size')}) + LoKr (factor {get('lokr_factor')})" if kind == "oftlokr" else
+            f"rank-{get('lora_rank')} LoRA + LoKr (factor {get('lokr_factor')})" if kind == "loralokr" else
+            (f"OFT (block {get('oft_block_size')}) + rank-{get('lora_rank')} LoRA + LoKr "
+             f"(factor {get('lokr_factor')})") if kind == "oftloralokr" else
+            f"rank-{get('lora_rank')} {RANK_NAMES.get(kind, 'LoRA')}")
+    name += " with DoRA" if get("dora") and kind not in ("oft", "boft", "delora", "psoft", "hra") + CB.COMBINED_KINDS else ""
     average = " and weight average" if get("lora_ema") else ""
     return f"the {name}, its gradients and {get('optimizer')} state{average}"
+
+
+def model_gb_row(cfg: TrainConfig) -> dict:
+    """MODEL_GB's row for the model a config trains: its family's (Anima 2.9B has a row of its own)."""
+    fam = cfg.arch_name()
+    if fam == "anima" and config_blocks(cfg) > 28:
+        return MODEL_GB["anima_29b"]
+    return MODEL_GB.get(fam, MODEL_GB["moss_image"])
 
 
 def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: float | None, quant: str) -> str | None:
@@ -8974,7 +9889,7 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
     if fam == "sdxl":
         return "int8" if quant in ("int8", "int8_convrot") else "bf16"
     if quant == "auto":
-        if model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS):  # their float files are quantized for the memory
+        if model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "anima", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS):  # their float files are quantized for the memory
             quant = "bf16" if model_file_quant == "bf16" else "int8"
             quant = "nvfp4" if model_file_quant == "nvfp4_mixed" else quant  # Ideogram 4's 5.5 GB file
         elif vram is None:
@@ -8988,6 +9903,8 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
                      # Fizgig's measured peaks (rank 16, 1 MP, checkpointing, preview included): bf16 17.2, int8 12.3,
                      # nf4 10.1 GB -> bf16 from 22 GB, int8 from 10 GB, else nvfp4 (zimage/loading.py's auto)
                      "zimage": "bf16" if vram >= 22 else "int8" if vram >= 10 else "nvfp4",
+                     # anima/loading.py's auto: bf16 from 12 GB, int8 from 8 GB, else nvfp4 (Fizgig's peaks: 8.9 / 7.3 / 6.6 GB)
+                     "anima": "bf16" if vram >= 12 else "int8" if vram >= 8 else "nvfp4",
                      "wan22_5b": "bf16" if vram >= 20 else "int8" if vram >= 10 else "nvfp4",  # wan22/loading.py (estimates)
                      "wan22_14b": "bf16" if vram >= 40 else "int8" if vram >= 20 else "nvfp4",  # wan22/loading.py (estimates, per expert)
                      "wan22_14b_i2v": "bf16" if vram >= 40 else "int8" if vram >= 20 else "nvfp4",
@@ -9010,7 +9927,7 @@ ESTIMATED_NOTE = "; estimated (no comparable finished run of yours yet)"
 
 # Families whose `auto` quantization of a model that is quantized as it loads is known by card size (plan_quant_of)
 AUTO_QUANT_BY_CARD = ("krea2", "fibo2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "ideogram4",
-                      "sdxl", "zimage", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
+                      "sdxl", "zimage", "anima", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
 # Families whose bf16 file is quantized for the card too (h3_recommendations: "a bf16 source is quantized for the GPUs")
 QUANTIZED_FROM_BF16 = H3_PLAN_FAMILIES + ("pan2",)
 
@@ -9021,7 +9938,7 @@ def measured_quant(fam: str, model_source: str, model_file_quant: str, vram: flo
     it must not be taken for the same model. Unknown: auto on a repo of a family with no rule by card size, and
     auto on a bf16 file of a family that quantizes it for the card."""
     if quant == "auto":
-        from_file = model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
+        from_file = model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "anima", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
         if from_file and model_file_quant == "bf16" and fam in QUANTIZED_FROM_BF16:
             return None
         if not from_file and fam not in AUTO_QUANT_BY_CARD:
@@ -9056,9 +9973,9 @@ def measured_swap(cfg: TrainConfig, vram: float, quant: str, r: dict, per_block_
         resolved = measured_quant(fam, cfg.model_source, cfg.model_file_quant, vram, quant)
         if resolved is None:
             return None, True
-        blocks = get_arch(cfg).n_blocks or 28
+        blocks = config_blocks(cfg)
         if per_block_gb is None:
-            per_block_gb = MODEL_GB.get(fam, MODEL_GB["moss_image"]).get(resolved, 10.0) / blocks
+            per_block_gb = model_gb_row(cfg).get(resolved, 10.0) / blocks
         adapter = adapter_overrides(r)
         over = {**adapter, **{k: r[k][0] for k in MEASURED_PLAN_KEYS if k in r and k in WIZARD_AUTO}, **(picks or {})}
         want = measured.settings(cfg, over)
@@ -9135,8 +10052,8 @@ def block_swap_fit(cfg: TrainConfig, vram: float, quant: str,
 
     fam = cfg.arch_name()
     quant = plan_quant(cfg, vram, quant)
-    gb = MODEL_GB.get(fam, MODEL_GB["moss_image"]).get(quant, 10.0)
-    blocks = get_arch(cfg).n_blocks or 28
+    gb = model_gb_row(cfg).get(quant, 10.0)
+    blocks = config_blocks(cfg)
     extra = adapter_extra_gb(cfg) if adapter_gb is None else max(0.0, float(adapter_gb or 0.0))
     over = gb + STEP_HEADROOM_GB + extra - vram
     if over <= 0:
@@ -9242,6 +10159,25 @@ MODEL_NOTES = {
                                               "trains text-only one-frame LoRAs, and a LoRA made on one H3 checkpoint "
                                               "degrades the other (diffusers' note)."),
 }
+MODEL_NOTES["Anima"] = (
+    "Non-commercial", "CircleStone Labs' Anima (2B, with Comfy Org), an anime and illustration model: train LoRAs on "
+                      "this Base (the model card says so). Single files from circlestone-labs/Anima, about 5.4 GB in "
+                      "all: the DiT (4.0 GB), the Qwen3 0.6B text encoder (1.1 GB) and the Qwen-Image VAE (0.24 GB), "
+                      "plus the 4.0 GB Anima Turbo that previews render on (10 steps, no guidance; the card says to "
+                      "start generating on Turbo). 8 GB card and up: Fizgig's measured peaks (rank 16, 1 MP, previews) "
+                      "are 8.9 GB in bf16, 7.3 GB int8, 6.6 GB 4-bit. Reads danbooru tags or prose. CircleStone Labs "
+                      "Non-Commercial License, with NVIDIA's Open Model License beneath it: non-commercial use; a LoRA "
+                      "trained on it is a derivative under the same licence, and images made with it may be used "
+                      "commercially. LoRAs load in ComfyUI. Not yet run on the real model in RulZ AI Trainer.")
+MODEL_NOTES["Anima-2.9B"] = (
+    "Non-commercial", "Anima 2.9B (preview, a community model by Gazingstars123, not affiliated with CircleStone Labs): "
+                      "Anima Base grown from 28 to 40 blocks, with the same text encoder, VAE and licence. Its 5.6 GB "
+                      "DiT replaces Base's: about 7 GB to download in all. A LoRA trained on it loads on 2.9B (and its "
+                      "merges), not on Anima Base, and the other way round. There is no 2.9B Turbo, so previews render "
+                      "on 2.9B itself (20 steps at CFG 4.5). Fizgig measured peaks of 8.3 GB bf16, 6.0 int8 and 5.0 "
+                      "4-bit on an L40S and plans for 9.4, 7.7 and 6.9 GB; the plan here counts his planning figures. "
+                      "CircleStone Labs Non-Commercial License: non-commercial use. Not yet run on the real model in RulZ "
+                      "AI Trainer.")
 MODEL_NOTES["SDXL-Base-1.0"] = (
     "Experimental", "Stability AI's SDXL 1.0 base (2.6B UNet, two CLIP text encoders), the model most community "
                     "checkpoints (Illustrious, Pony, NoobAI) are fine-tuned from. Trains a LoRA on the UNet only, "
@@ -9344,6 +10280,22 @@ ZIMAGE_FINETUNE_LR = 5e-5
 # after Fizgig: MiniMax-H3-Image's fine-tune preset (families/minimax_image.py ft_learning_rate=5e-5, Adafactor): its pod
 # test (53-photo person set, 0.25 MP) found 3e-5 kept quality but barely moved the face by epoch 6. Untested here.
 H3_IMAGE_FINETUNE_LR = 5e-5
+# after Fizgig's Style presets: CAME at a fixed 5e-5 on these models (his test on an 8-picture papercut style set; the
+# per-family evidence is in the text below). Z-Image Base is the exception: it keeps Muon at 1.5e-4. Untested here.
+STYLE_CAME_LR = 5e-5
+STYLE_CAME_EVIDENCE = {
+    "moss_image": "on MOSS-Image Muon at 5e-5 learned no style in 50 epochs, CAME at 5e-5 had it by epoch 20",
+    "anima": "on Anima CAME had the style by epoch 10",
+    "sdxl": "on SDXL CAME had the style by epoch 20",
+    "minimax_h3_image": "on MiniMax H3 Image CAME brought people into the style by epoch 20 where Automagic v3 left "
+                        "them nearly photographic",
+    "minimax_h3": "on MiniMax H3 (video) CAME brought people into the style by epoch 20 where Automagic v3 left them "
+                  "nearly photographic",
+}
+STYLE_CAME_FAMILIES = ("moss_image", "anima", "qwen_image21", "flux3_klein", "krea2", "zimage", "sdxl",
+                       "minimax_h3_image", "minimax_h3")
+STYLE_CAME_CAVEAT = ("; Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (what this Wizard picked "
+                     "for a style before), and CAME has not run on a real model in RulZ AI Trainer yet")
 
 
 def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict], data: dict | None,
@@ -9375,6 +10327,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                             cfg.transformer_file if cfg.model_source == "files" and cfg.transformer_file
                                             else cfg.model_path) == "turbo"
     zi_note = " (Fizgig's measurement, not RulZ's)"
+    anima = cfg.arch_name() == "anima"
+    an_note = " (Fizgig's Anima preset: community values, not yet measured by him or by RulZ)"
+    anima_big = anima and config_blocks(cfg) > 28  # the community's 2.9B: no Turbo exists, previews render on itself
+    anima_turbo = anima and not anima_big and (not cfg.sample_model_path
+                                               or get_arch(cfg).distilled_sample_model(cfg.sample_model_path))
     h3_image = cfg.arch_name() == "minimax_h3_image"
     moss = cfg.arch_name() == "moss_image"
     character = goal == "character"
@@ -9440,6 +10397,14 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["transformer_quant"] = ("auto", "FLUX.2 Klein 4B (bf16 7.75 GB) picks for the memory it runs in: bf16 from "
                                           "20 GB, int8 (4.4 GB) from 10 GB, else nvfp4 (2.6 GB); estimated, not measured")
         r["text_encoder_quant"] = ("auto", "Qwen3-4B (bf16 8 GB) runs as it is from 12 GB, else int8 ConvRot (half)")
+    elif anima:
+        r["transformer_quant"] = ("auto", ("Anima 2.9B (bf16 5.6 GB; Fizgig's planning peaks 9.4 / 7.7 / 6.9 GB in bf16 / "
+                                           "int8 / 4-bit with previews, at 1 MP)" if anima_big else
+                                           "Anima (bf16 4.0 GB; Fizgig's peaks 8.9 / 7.3 / 6.6 GB in bf16 / int8 / 4-bit "
+                                           "with previews, at 1 MP)")
+                                  + " picks for the memory it runs in: bf16 from 12 GB, int8 from 8 GB, else nvfp4")
+        r["text_encoder_quant"] = ("auto", "Qwen3 0.6B (1.1 GB) runs in fp32 and is never quantized; it is unloaded "
+                                           "after the captions are cached")
     elif zimage:
         r["transformer_quant"] = ("auto", "Z-Image (bf16 12.3 GB) picks for the memory it runs in: bf16 from 24 GB "
                                           "(a 1 MP LoRA step peaked at 17.2 GB), int8 (6.2 GB; peak 12.3 GB) from 11 GB "
@@ -9582,6 +10547,10 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         steps = int(min(4000, max(1000, round(per_epoch * 200, -2))))
         r["steps"] = (steps, "BFL's FLUX 3 Klein recipe: 4000 steps for 20 images, about 200 epochs; here "
                              f"{epochs_reason(steps, per_epoch, 200, per_step)} ({n} images)")
+    if anima and n:  # Fizgig's Anima presets: 50 epochs (30 for the official preset), every epoch saved
+        steps = int(min(4000, max(1000, round(per_epoch * 50, -2))))
+        r["steps"] = (steps, "Fizgig's Anima presets train 50 epochs (his character guides aim for 1000-1500 steps on "
+                             f"20-30 images); here {epochs_reason(steps, per_epoch, 50, per_step)} ({n} images)")
     if ideo_character:  # about 200 steps per picture (repeats counted), 3000 to 8000 in all
         if n:
             r["steps"] = (int(min(8000, max(3000, round(items * 200, -2)))),
@@ -9609,11 +10578,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                            "state than AdamW")
     else:
         r["optimizer"] = ("adamw8bit", "AdamW with 8-bit state: the same results as adamw with less memory")
-        if cfg.optimizer not in AUTOMAGIC:  # it sets its own rate per layer type
+        if cfg.optimizer not in AUTOMAGIC + SCHEDULE_FREE:  # it sets its own rate per layer type
             r["learning_rate"] = (1e-4, "the usual LoRA learning rate; go lower (5e-5) if samples look burnt or noisy")
             if qwen and cfg.network_type == "lora":
-                r["learning_rate"] = ((1.5e-4, "Fizgig's Qwen-Image 2.1 style preset (rank 16)") if goal == "style" else
-                                      (2e-4, "Fizgig's Qwen-Image 2.1 person recipe, the starting value for an object too "
+                # (a style's optimizer and rate are the Style goal's CAME pick, set further down)
+                r["learning_rate"] = ((2e-4, "Fizgig's Qwen-Image 2.1 person recipe, the starting value for an object too "
                                              "(not measured on objects): rank 8 from 2e-4") if goal == "object" else
                                       (2e-4, "Fizgig's fastest-to-likeness Qwen-Image 2.1 recipe: rank 8 from 2e-4"))
             if qwen and cfg.network_type == "oft":
@@ -9661,6 +10630,16 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                 r["lora_rank"] = (rank, "Fizgig's Klein 9B full-model recipe (\"Old Reliable\"): rank 16, alpha 16"
                                   + k2_note)
             r["lora_alpha"] = (float(rank), "alpha equal to rank keeps the adapter's scale at 1")
+    if anima and not cfg.finetune:
+        if goal != "style":  # (a style's optimizer and rate are the Style goal's CAME pick, set further down)
+            r["optimizer"] = ("muon", "Fizgig trains every picture model's LoRA presets on Muon, Anima's Character preset "
+                                      "too (rank 16, 1e-4, 50 epochs): it takes AdamW's learning rate as it is" + an_note)
+            r["learning_rate"] = (1e-4, "Fizgig's Anima Character preset: community values for characters at rank 8-16 "
+                                        "are 1e-4 (the model card's light-touch 2e-5 is for style-preserving "
+                                        "training)" + an_note)
+        if cfg.network_type == "lora":
+            r["lora_rank"] = (16, "Fizgig's Anima Character and Style presets: rank 16, alpha 16" + an_note)
+            r["lora_alpha"] = (16.0, "alpha equal to rank keeps the adapter's scale at 1")
     if ideo and not cfg.finetune:
         dop = bool(cfg.isolation) and float(cfg.dop_weight or 0) > 0  # isolation trains Automagic as AdamW
         if ideo_character:
@@ -9694,7 +10673,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     if moss and not cfg.finetune and cfg.optimizer not in AUTOMAGIC:  # AdamW-style decay: a fine-tune has none
         r["weight_decay"] = (1e-4, "MOSS-Image users ran 5e-5 to 2e-4 (the trainer's default is 0.01): 1e-4 is the "
                                    "middle; community values, not compared in RulZ AI Trainer")
-    if goal == "style":
+    if anima:  # (also for a style: Fizgig's Anima Style preset trains the same timesteps as the Character one)
+        r["timestep_sampling"] = ("reference", "logit-normal timesteps, unshifted: what diffusion-pipe, sd-scripts and "
+                                               "Fizgig train Anima on (the shift of 3 is the sampler's only)")
+        r["timestep_shift"] = (1.0, "leave it at 1: this setting would be applied on top of the reference draw")
+    elif goal == "style":
         r["timestep_sampling"] = ("logsnr", "spends most steps at very high noise, where an art style is learned "
                                             "(the style-friendly sampler)")
     elif sdxl:
@@ -9794,6 +10777,13 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     elif klein2_distilled:
         r["sample_steps"] = (4, "the distilled FLUX.2 Klein (your sampling model) is a 4-step model")
         r["sample_cfg"] = (1.0, "the distilled Klein samples without guidance")
+    elif anima_turbo:
+        r["sample_steps"] = (ANIMA_TURBO_SAMPLE[0], "Anima Turbo (the previews' model) is made for 8-12 steps (the card): 10")
+        r["sample_cfg"] = (ANIMA_TURBO_SAMPLE[1], "Turbo samples without guidance (the card: CFG 1)")
+    elif anima:
+        r["sample_steps"] = (20, "the community finds 16-20 steps enough on Anima (the card: 30-50)")
+        r["sample_cfg"] = (4.5, "about 4.5: below 2 washes out, above about 7 oversaturates (Fizgig); the card says 4-5, "
+                                "with its negative prompt")
     elif zimage and zi_turbo:
         r["sample_steps"] = (8, "Z-Image Turbo is an 8-step distill (shift 3)")
         r["sample_cfg"] = (1.0, "Turbo samples without guidance")
@@ -9860,6 +10850,14 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     else:
         r["sample_steps"] = (20, "the reference MOSS-Image sampler")
         r["sample_cfg"] = (3.0, "the reference MOSS-Image guidance scale")
+    if anima_turbo:
+        r["sample_model_path"] = ("circlestone-labs/Anima-Turbo", "previews and probes render on Anima Turbo (4.0 GB, "
+                                  "downloaded), where the model card says to generate and where Fizgig renders by "
+                                  "default; your LoRA, trained on Base, is copied onto it. Its text is cached separately "
+                                  "(Turbo's adapter is not Base's). Clear it to preview on Base")
+    elif anima_big:
+        r["sample_model_path"] = ("", "Anima 2.9B has no Turbo: previews render on 2.9B itself (a 28-block Turbo cannot "
+                                      "carry a 40-block LoRA)")
     if ideo:
         r["turbo_mode"] = ("none", "community reports: Ideogram 4's turbo LoRA at CFG 1 wrecks character LoRAs, so "
                                    "previews and probes render the full 20 steps at guidance 7. The guidance pass "
@@ -9872,8 +10870,8 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                       "report). Only acts with guidance above 1, i.e. without the turbo LoRA")
     if character:
         r["probe_every"] = (25, "frequent quick checks give the best-checkpoint and early-stop decisions enough points")
-        if turbo_lora_applies(cfg) or cfg.samples_on_distilled_model():
-            r["probe_steps"] = (r["sample_steps"][0], "fast probes with the turbo model" if cfg.samples_on_distilled_model()
+        if turbo_lora_applies(cfg) or cfg.samples_on_distilled_model() or anima_turbo:
+            r["probe_steps"] = (r["sample_steps"][0], "fast probes with the turbo model" if (cfg.samples_on_distilled_model() or anima_turbo)
                                 else "fast probes with the turbo LoRA")
             r["probe_cfg"] = (1.0, "turbo models sample without guidance")
         else:
@@ -9893,8 +10891,12 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         measured, recorded = (None, False) if cfg.arch_name() in H3_PLAN_FAMILIES else measured_swap(cfg, vram, quant, r)
         extra = adapter_extra_gb(cfg, picks)
         swap, saved, tight = block_swap_fit(cfg, vram, quant, extra)
-        counted = (f" (counting {extra:.1f} GB more for {adapter_words(cfg, picks)} than a default rank-16 LoRA's)"
-                   if extra >= 0.1 else "")
+        thin = thinning_extra_gb(cfg)
+        counted = (f" (counting {extra - thin:.1f} GB more for {adapter_words(cfg, picks)} than a default rank-16 "
+                   "LoRA's" if extra - thin >= 0.1 else "")
+        if thin > 0:
+            counted += (f"{'; ' if counted else ' ('}+{thin:.0f} GB for the background left out (Windows)")
+        counted += ")" if counted else ""
         if measured is not None:
             r["block_swap"] = (measured["swap"], measured_reason(measured, vram))
         elif swap:
@@ -9912,6 +10914,25 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         ph3_recommendations(cfg, r, goal, gpus, vram, character)
     elif cfg.arch_name() == "minimax_h3_image":
         h3image_recommendations(cfg, r, goal, gpus, vram, character)
+    if goal == "style" and not cfg.finetune and cfg.arch_name() in STYLE_CAME_FAMILIES:
+        if zimage and not zi_turbo:  # Fizgig's exception: CAME at 5e-5 learned no style on Z-Image Base
+            r["optimizer"] = ("muon", "Fizgig's Z-Image Base Style preset keeps Muon: in his papercut test CAME at 5e-5 "
+                                      "learned no style on Base (its Style preset moved to CAME for the other models)"
+                              + zi_note)
+            r["learning_rate"] = (1.5e-4, "Fizgig's Z-Image Base Style preset rate, 1.5e-4 with Muon (it takes AdamW's "
+                                          "learning rate as it is)" + zi_note)
+        else:
+            why = STYLE_CAME_EVIDENCE.get(cfg.arch_name())
+            r["optimizer"] = ("came", "Fizgig's Style presets train on CAME at a fixed 5e-5 for this model"
+                              + (f" (his papercut test, 8 pictures: {why})" if why else
+                                 " (his papercut test on 8 pictures ran on MOSS-Image, Anima, SDXL and the H3 models; "
+                                 "the same preset covers this one)")
+                              + STYLE_CAME_CAVEAT)
+            r["learning_rate"] = (STYLE_CAME_LR, "Fizgig's Style preset rate, fixed at 5e-5 for CAME: its steps run "
+                                                 "larger than AdamW's at the same rate (4 to 30 times on his "
+                                                 "LoRA-shaped test), so AdamW's 1e-4 can overtrain"
+                                  + (" (the Anima model card's own light-touch rate is 2e-5)" if anima else "")
+                                  + (an_note if anima else ""))
     if wan22_14b:
         r["optimizer"] = ("adamw8bit", "AdamW8bit is ai-toolkit's documented choice for Wan 2.2 A14B. Keel is "
                                        "allowed and keeps a sensitivity reference per expert, but is untested on "
@@ -9997,8 +11018,11 @@ def h3_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: list[d
         # a pruned int8 block holds 0.387 GB; the 2 swapped blocks streaming through the GPU take room too
         # (rulztrainer.measured.INFLIGHT_BLOCKS), so the resident blocks are 2 fewer than the room holds
         swap = max(1, min(48, math.ceil(50 - resident / 0.387 - 1e-9) + 2))
-        counted = (f", counting {extra:.1f} GB more for {adapter_words(cfg, picks)} than a default rank-16 LoRA's"
-                   if extra >= 0.1 else "")
+        thin = thinning_extra_gb(cfg)  # (part of `extra`: background_kept on Windows, the two image models)
+        counted = (f", counting {extra - thin:.1f} GB more for {adapter_words(cfg, picks)} than a default rank-16 "
+                   "LoRA's" if extra - thin >= 0.1 else "")
+        if thin > 0:
+            counted += f", +{thin:.0f} GB for the background left out (Windows)"
         r["multi_gpu"] = ("off", "one GPU found")
         # a comparable finished run of the user's own beats the count (the three H3 families train at 1 MP, set below)
         measured, recorded = measured_swap(cfg, vram, r["transformer_quant"][0], r, per_block_gb=0.387, max_swap=48,
@@ -10040,10 +11064,35 @@ def extra_review_rows(cfg: TrainConfig) -> list[tuple[str, str]]:
     elif cfg.network_type == "oft":
         adapter = f"OFT, block {cfg.oft_block_size}" + (f", constraint {cfg.oft_constraint:g}"
                                                        if cfg.oft_constraint > 0 else "")
+    elif cfg.network_type == "boft":
+        adapter = f"BOFT, block {cfg.oft_block_size}, {cfg.boft_stages} stages" + (
+            f", constraint {cfg.oft_constraint:g}" if cfg.oft_constraint > 0 else "")
+    elif cfg.network_type == "oftlora":
+        adapter = (f"OFT + LoRA, block {cfg.oft_block_size}, rank {cfg.lora_rank}, alpha {cfg.lora_alpha:g}"
+                   + (f", constraint {cfg.oft_constraint:g}" if cfg.oft_constraint > 0 else "")
+                   + (f", rotation lr x{cfg.oftlora_oft_lr_ratio:g}" if cfg.oftlora_oft_lr_ratio != 1.0 else ""))
+    elif CB.is_combined(cfg.network_type) and cfg.network_type != "oftlora":
+        parts = CB.parts_of(cfg.network_type)
+        adapter = (CB.display_name(cfg.network_type)
+                   + (f", block {cfg.oft_block_size}" if "oft" in parts else "")
+                   + (f", rank {cfg.lora_rank}, alpha {cfg.lora_alpha:g}" if "lora" in parts else "")
+                   + (f", factor {cfg.lokr_factor}" if "lokr" in parts else "")
+                   + (f", constraint {cfg.oft_constraint:g}" if "oft" in parts and cfg.oft_constraint > 0 else "")
+                   + (f", rotation lr x{cfg.oftlora_oft_lr_ratio:g}"
+                      if "oft" in parts and cfg.oftlora_oft_lr_ratio != 1.0 else "")
+                   + (f", LoKr lr x{cfg.combined_lokr_lr_ratio:g}"
+                      if "lokr" in parts and cfg.combined_lokr_lr_ratio != 1.0 else ""))
+    elif cfg.network_type == "hra":
+        adapter = f"HRA, rank {cfg.lora_rank} (saves as a plain LoRA)"
     elif cfg.network_type == "lokr":
         adapter = f"LoKr, factor {cfg.lokr_factor}" + (" + DoRA" if cfg.dora else "")
+    elif cfg.network_type == "delora":
+        adapter = f"DeLoRA, rank {cfg.lora_rank}, lambda {cfg.delora_lambda:g} (saved as a plain LoRA)"
+    elif cfg.network_type == "psoft":
+        adapter = f"PSOFT, rank {cfg.lora_rank}"
     else:
-        adapter = f"LoRA, rank {cfg.lora_rank}, alpha {cfg.lora_alpha:g}" + (" + DoRA" if cfg.dora else "")
+        adapter = (f"{ADAPTER_NAMES.get(cfg.network_type, 'LoRA')}, rank {cfg.lora_rank}, alpha {cfg.lora_alpha:g}"
+                   + (" + DoRA" if cfg.dora else ""))
         if alpha_differs(cfg):  # the rate this run acts like at alpha = rank, where the optimizer takes the rate as set
             eq = lr_at_alpha_rank(cfg)
             if eq is not None:
@@ -10198,7 +11247,7 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         if low:
             out.append((f"{row_name}: " if row_name else "") + ELEMENT_BOOST_TOO_SMALL.format(mp=low))
     kind = "finetune" if cfg.finetune else "lora" if cfg.network_type == "lora" else None
-    if kind and cfg.optimizer not in AUTOMAGIC and cfg.learning_rate > 0:
+    if kind and cfg.optimizer not in AUTOMAGIC + SCHEDULE_FREE and cfg.learning_rate > 0:
         lo, hi = LR_USUAL[kind]
         if cfg.finetune and cfg.arch_name() == "zimage" and abs(cfg.learning_rate - ZIMAGE_FINETUNE_LR) < 1e-12:
             pass  # the wizard's own Z-Image fine-tune rate (Fizgig's), not a mistake
@@ -10272,6 +11321,10 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                            ("text_encoder_file", "Text encoder"), ("vae_file", "VAE")):
             if getattr(cfg, key) and not Path(getattr(cfg, key)).is_file():
                 out.append(("error", f"{label} file not found: {getattr(cfg, key)}"))
+    out += [("error" if level == "error" else "warning", text) for level, text in merge_loras_issues(cfg)]
+    for lost in cfg.missing_turbo_lora_files():  # (a Send to vast.ai uploads these from this PC too)
+        out.append(("error", f"Turbo LoRA file not found ({lost}). Pick the file again, or set Turbo LoRA to auto or "
+                             "none."))
     if "edit-turbo" in cfg.model_path.lower():
         out.append(("warning", "FIBO-2.0-edit-turbo is a distilled model. Train on FIBO-2.0-dev: its LoRAs load "
                                "onto Edit Turbo."))
@@ -10329,6 +11382,19 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
         out.append(("info", "FLUX.2 Klein 4B is Apache 2.0 and not gated (the 9B is non-commercial and gated): no "
                             "Hugging Face login is needed for its repos or for Comfy-Org/Flux-2-Klein-4B. This trains "
                             "text-to-image LoRAs, not edit LoRAs."))
+    elif cfg.arch_name() == "anima":
+        big = config_blocks(cfg) > 28
+        out.append(("info", f"{'Anima 2.9B (a community model, not affiliated with CircleStone Labs)' if big else 'Anima'} "
+                            "is under the CircleStone Labs Non-Commercial License (with NVIDIA's Open Model License "
+                            "beneath it): non-commercial use, a LoRA trained on it is a derivative under the same "
+                            "licence, images made with it may be used commercially. Not gated: no Hugging Face login is "
+                            "needed. Train on the bf16 Base file (fp8 files train badly and are refused); not yet run "
+                            "on the real model in RulZ AI Trainer: check the first samples. Captions: Anima reads "
+                            "danbooru tags (lowercase, spaces for underscores) or prose; the card's quality prefix is "
+                            "\"masterpiece, best quality, score_7, safe,\"."))
+        if cfg.sample_model_path and get_arch(cfg).distilled_sample_model(cfg.sample_model_path):
+            out.append(("info", "Previews render on Anima Turbo: their text is cached with Turbo's own LLM adapter (a "
+                                "second, short caching pass), and Turbo samples 10 steps at CFG 1."))
     elif cfg.arch_name() == "wan22_5b":
         out.append(("info", "Wan 2.2 TI2V-5B is Apache-2.0 and not gated: no Hugging Face login is needed for "
                             "Wan-AI's diffusers repo or Comfy-Org's single files. Trains text-to-video LoRAs only "
@@ -10562,33 +11628,71 @@ LIKENESS_GROUPS = ("Likeness boosters", "Compare setups")  # extras that need li
 # a key of EVIDENCE; what / tested / cost: the explanation dialog (from the README's measurements, with its numbers)
 EXPERIMENTS = [
     {"key": "network_type", "group": "Adapter and optimizer", "title": "Adapter type", "off": "lora",
-     "control": "select", "options": {"lora": "LoRA (default)", "lokr": "LoKr", "oft": "OFT"}, "evidence": "measured",
-     "short": "LoKr or OFT instead of a plain LoRA.",
+     "control": "select", "options": {"lora": "LoRA (default)", "lokr": "LoKr", "oft": "OFT", "boft": "BOFT (untested)",
+                                      "oftlora": "OFT + LoRA (untested; loads only in the RulZ OFT + LoRA + LoKr Loader node)",
+                                      "oftlokr": "OFT + LoKr (untested; loads only in the RulZ OFT + LoRA + LoKr Loader node)",
+                                      "loralokr": "LoRA + LoKr (untested; loads only in the RulZ OFT + LoRA + LoKr Loader node)",
+                                      "oftloralokr": "OFT + LoRA + LoKr (untested; loads only in the RulZ OFT + LoRA + LoKr "
+                                                     "Loader node)",
+                                      "loha": "LoHa (untested)", "glora": "GLoRA (untested)",
+                                      "psoft": "PSOFT (untested)",
+                                      "hra": "HRA (Householder, saves as a plain LoRA; untested)"},
+     "evidence": "measured",
+     "short": "LoKr, OFT, BOFT, OFT + LoRA, OFT + LoKr, LoRA + LoKr, OFT + LoRA + LoKr, LoHa, GLoRA, PSOFT or HRA instead of a plain LoRA.",
      "what": "A LoRA adds a small pair of matrices to each layer. LoKr uses a Kronecker pair instead (factor 8 by "
-             "default); OFT rotates each layer's output channels in blocks, which keeps the base model's structure.",
+             "default); OFT rotates each layer's output channels in blocks, which keeps the base model's structure. "
+             "BOFT is OFT in several butterfly stages (Butterfly stages, 2 by default): each stage mixes channels "
+             "across twice the span of the one before it. OFT + LoRA trains an OFT rotation and a LoRA together on the "
+             "same layers (the LoRA is added on top of the rotated output); OFT + LoKr, LoRA + LoKr and OFT + LoRA + LoKr "
+             "do the same with a LoKr in place of, or beside, the LoRA. "
+             "LoHa (LyCORIS) multiplies two rank-r pairs element by element, so its change can reach rank r squared; "
+             "GLoRA (LyCORIS) adds a change that scales with the layer's own weight to a low-rank part. LoHa and "
+             "GLoRA are completeness options; BOFT, LoHa and GLoRA are untested on real weights (LoKr and DoRA tied a "
+             "plain LoRA on Krea 2). PSOFT finds each layer's top singular directions once at the start and trains "
+             "only a small rotation of them; it is saved as a plain LoRA of the same rank. "
+             "HRA trains rank-many Householder reflection vectors per layer (an even rank), an orthogonal change of "
+             "the layer's input side like OFT's that starts exactly at the base model; its file is a plain LoRA.",
      "tested": "OFT is the one confirmed gain in RulZ AI Trainer's tests: 43.4 and 42.9 combined on two seeds, 14 to 15 "
                "points over its own base rows on face and body, on all 8 probe seeds, and still rising at step 2000. "
                "One small set of a generated character on Krea 2; the copy check crossed its limit once (0.59 at the "
                "last probe on one seed), so check the pictures. LoKr factor 8 tied plain here (29.5, one seed) with "
                "the lowest body score of the adapters, unlike Fizgig, who measured it as 'the highest likeness we've "
-               "ever measured, with noticeably more natural skin than standard LoRA on the same data'.",
+               "ever measured, with noticeably more natural skin than standard LoRA on the same data'. The badge and these "
+               "numbers are for OFT: BOFT is not tested yet. It is OFT's closest relative, and OFT is the one confirmed "
+               "gain here, which is the reason to try it; nobody has measured whether more stages help. PSOFT has "
+               "not been tested on real weights: its rotation is limited to each layer's top directions, which may be "
+               "too narrow to learn a new face. It saves as a plain LoRA and races refuse it (run it as a separate "
+               "job). HRA has never run on real weights here: no numbers yet. OFT + LoRA and the combined kinds with a LoKr have never run on real weights "
+               "either.",
      "cost": "OFT: about 25% slower steps on Krea 2. LoKr: about 20% slower steps and files of about 400 MB on a 12B "
              "model. Neither loads in diffusers (both load in ComfyUI). Rank, alpha and LoRA+ do not apply. OFT "
-             "cannot be souped or post-hoc averaged."},
+             "cannot be souped or post-hoc averaged. BOFT: each stage adds about one OFT's worth of step time and "
+             "activation memory (2 stages: about twice OFT's extra); it loads in ComfyUI's normal LoRA loader, not in "
+             "diffusers, and cannot be souped either. PSOFT: an SVD of every targeted layer at the start of a fresh "
+             "run (minutes on a CPU for a 12B model). HRA: its file loads everywhere (a plain LoRA, exact for the base "
+             "it trained on); a run resumes only from its state folder; DoRA, dropout, weight noise and an odd rank "
+             "are refused. The combined kinds (OFT + LoRA, OFT + LoKr, LoRA + LoKr, OFT + LoRA + LoKr): one file whose parts "
+             "only the RulZ OFT + LoRA + LoKr Loader node in ComfyUI (ComfyUI-RulZnodes 1.17.0 or later for OFT + LoRA, "
+             "1.18.0 for the LoKr kinds) reads, with the node first after the model loader; stock LoRA "
+             "loaders load nothing from it and diffusers cannot read it; DoRA, kohya export, soups, hull and a "
+             "full fine-tune are refused."},
     {"key": "dora", "group": "Adapter and optimizer", "title": "DoRA", "off": False, "control": "switch",
-     "evidence": "mixed", "when": lambda wz: wz.w["network_type"].value != "oft",
+     # (lora.DORA_KINDS, which config.validate enforces: OFT / BOFT rotate, HRA reflects, PSOFT rotates a subspace,
+     # DeLoRA learns its own strength; a test keeps this list equal to it)
+     "evidence": "mixed", "when": lambda wz: wz.w["network_type"].value in ("lora", "lokr", "loha", "glora"),
      "short": "Trains each weight's size and direction separately.",
-     "what": "Splits every layer's weight into a direction, which the LoRA or LoKr changes, and a magnitude that "
+     "what": "Splits every layer's weight into a direction, which the LoRA, LoKr, LoHa or GLoRA changes, and a magnitude that "
              "trains on its own (weight-decomposed adaptation).",
      "tested": "35.1 combined on one seed against about 31 for plain AdamW, a gap too small to count on one run (one "
                "small set on Krea 2). Speed: LoKr 8 with DoRA ran 4.9 s a step against 3.5 s without.",
      "cost": "Slower steps (about 30 to 40% on Krea 2). Saved as keys ComfyUI applies; diffusers cannot read them. "
-             "Cannot be souped. Not with OFT."},
+             "Cannot be souped. Not with OFT, BOFT, the combined kinds (OFT + LoRA ...) or HRA."},
     {"key": "optimizer", "group": "Adapter and optimizer", "title": "Optimizer", "off": "adamw8bit",
      "control": "select", "options": {"adamw8bit": "adamw8bit (default)", "adamw": "adamw", "adafactor": "adafactor",
                                       "automagic3": "automagic3", "automagic4": "automagic4", "keel": "keel",
                                       "keel_fb": "keel_fb", "keel3": "keel3 (Keel on Automagic 3)",
-                                      "keel3_fb": "keel3_fb (face and body, on Automagic 3)", "muon": "muon", "normuon": "normuon (untested)"},
+                                      "keel3_fb": "keel3_fb (face and body, on Automagic 3)", "muon": "muon", "normuon": "normuon (untested)",
+                                      "came": "came (untested)"},
      "evidence": "mixed",
      "short": "Muon or a self-tuning optimizer instead of adamw8bit.",
      "what": "adamw8bit is AdamW with its state in 8 bits (adamw keeps it in full precision; adafactor is lighter). "
@@ -10609,16 +11713,19 @@ EXPERIMENTS = [
                "for sharper fine detail by eye; a study of Muon on LoRA factors for language models found no gain "
                "over Adam. On Qwen-Image 2.1 (rank 32 at 1e-4, one run each on one set of 62 photos): keel led "
                "adamw8bit and muon by 12 to 15 combined points with the best FaceNet, but the highest copy score of "
-               "the three (0.61); muon tied adamw8bit at about twice the time a step. normuon has never run in a real "
-               "training here. keel3 and keel3_fb have never run on a real model.",
+               "the three (0.61); muon tied adamw8bit at about twice the time a step. normuon and came have never run in a real "
+               "training here (came: Adafactor's small state with a confidence-guided step; Fizgig uses 5e-5, and the Wizard's Style goal picks it on his Style presets' models, though he compared it with Muon and Automagic v3, not adamw8bit). keel3 and keel3_fb have never run on a real model.",
      "cost": "automagic4 took 1.6 s a step against automagic3's 2.2 s. The learning-rate schedule, LoRA+ and the "
              "per-image learning rate do not apply to the automagic family. Keel's consensus gate wants gradient "
              "accumulation of 2 or more. muon keeps one full-precision number per weight (less than adamw, a "
              "little more than adamw8bit) and takes AdamW's learning rate as it is; normuon the same plus one "
-             "number per row."},
+             "number per row. came keeps one full-precision number per weight plus small row and column statistics (about "
+             "muon's size) and takes the learning rate as set, but its steps grow where the update holds steady, so "
+             "they run larger than AdamW's at the same rate: start near 5e-5, as Fizgig does."},
     {"key": "oft_scaled_lr", "group": "Adapter and optimizer", "title": "Scaled OFT learning rate", "off": False,
-     "control": "switch", "evidence": "untested", "when": lambda wz: wz.w["network_type"].value == "oft",
-     "short": "Every OFT block size steps about as far as a block of 32.",
+     "control": "switch", "evidence": "untested",
+     "when": lambda wz: wz.w["network_type"].value in ("oft", "boft") + CB.combined_with("oft"),
+     "short": "Every OFT (or BOFT) block size steps about as far as a block of 32.",
      "what": "OFT rotates each layer's outputs in blocks, and at one learning rate a bigger block moves further per "
              "step (a block of 64 about twice as far as one of 16). This gives each block size its own rate, "
              "sqrt(31 / (size - 1)) times yours, so block 32 is unchanged and a race of block sizes compares the "
@@ -11100,8 +12207,13 @@ class Wizard:
     def has_body(self) -> bool:
         return self.is_character() and self.focus != "face_only"
 
-    def is_lora(self) -> bool:
-        return not self.w["finetune"].value and self.w["network_type"].value == "lora"
+    def uses_rank(self) -> bool:
+        """An adapter with a rank: LoRA, LoHa, GLoRA or DeLoRA (RANK_NAMES), not a fine-tune."""
+        return not self.w["finetune"].value and self.w["network_type"].value in RANK_NAMES
+
+    def uses_alpha(self) -> bool:
+        """An adapter with a rank and an alpha: LoRA, LoHa or GLoRA (ADAPTER_NAMES; DeLoRA has lambda instead)."""
+        return not self.w["finetune"].value and self.w["network_type"].value in ADAPTER_NAMES
 
     def schedule_review(self):
         """On the last page the review follows every change, a moment after the last one."""
@@ -11855,12 +12967,12 @@ class Wizard:
                           "higher mostly adds file size and copies the photos more easily. The recommendation below "
                           "shows your model's own for this goal. Alpha follows the rank unless you change it under "
                           "Advanced.",
-                          when=self.is_lora):
+                          when=self.uses_rank):
             rank = self.bind(ui.number("Rank", min=1, max=256, precision=0), "lora_rank").classes("w-full")
             rank.on_value_change(lambda e: self.follow_rank(e.value))
         with self.setting("lora_alpha", "LoRA alpha",
                           "Scales the LoRA's effect (alpha / rank). Equal to the rank is the safe default.",
-                          when=self.is_lora, adv=True):
+                          when=self.uses_alpha, adv=True):
             self.bind(ui.number("Alpha", min=0), "lora_alpha").classes("w-full")
         with self.setting("batch_size", "Batch size",
                           "Photos per step. Larger batches need more memory and, for LoRAs, rarely help.", adv=True):
@@ -11970,7 +13082,8 @@ class Wizard:
         with self.setting(None, "Sample prompts",
                           "One prompt per line, drawn at every sample step with a fixed seed, so the pictures compare "
                           "over time. Use your trigger word and vary the scene to see that the person, style or object "
-                          "carries over to new situations."):
+                          "carries over to new situations. End a line with --seed 77 to render that prompt on seed 77 "
+                          "every time."):
             self.bind(ui.textarea("Sample prompts (one per line)"), "sample_prompts").classes("w-full")
             ui.button("Suggest prompts", icon="lightbulb", on_click=self.suggest).props("flat")
         with self.setting("sample_every", "Preview pictures every",
@@ -12014,11 +13127,18 @@ class Wizard:
                           "Raw: Turbo needs 8 steps without guidance where Raw needs 28 or more with it. Empty = "
                           "preview on Raw.", show_if=is_krea, adv=True):
             self.bind(ui.input("Sampling model (repo id or folder)"), "sample_model_path").classes("w-full")
+        is_anima = ("model_preset", lambda p: preset_arch(p, self.w["model_path"].value) == "anima")
+        with self.setting("sample_model_path", "Preview with Anima Turbo",
+                          "Renders previews and probes on Anima Turbo (10 steps, no guidance) carrying your LoRA, while "
+                          "training stays on Base: the model card says to generate on Turbo. The prompts are cached "
+                          "again with Turbo's own LLM adapter. Empty = preview on Base (20 steps at CFG 4.5). Anima "
+                          "2.9B has no Turbo: leave it empty there.", show_if=is_anima, adv=True):
+            self.bind(ui.input("Sampling model (repo id, file or folder)"), "sample_model_path").classes("w-full")
         with self.setting("turbo_mode", "Turbo LoRA",
                           "A step-distilled LoRA used only while rendering samples and probes, never in training: "
                           "previews take seconds. The model's own is downloaded, all at CFG 1: MOSS-Image 12 steps; "
                           "Krea 2, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and SDXL (DMD2) 8; FIBO 2.0 and FLUX.2 "
-                          "Klein 9B 4. FLUX 3 Klein, FLUX.2 Klein 4B and Z-Image have none. The steps and guidance "
+                          "Klein 9B 4. FLUX 3 Klein, FLUX.2 Klein 4B, Z-Image and Anima have none (Anima previews on Turbo, set as the sampling model). The steps and guidance "
                           "below follow it. A new Ideogram 4 setup starts with none: community reports say its turbo "
                           "LoRA at CFG 1 wrecks character LoRAs.",
                           adv=True):
@@ -12473,8 +13593,12 @@ class Wizard:
             ("Resolution", ", ".join(f"{mp:g} MP" for mp in cfg.resolutions)
              + (" (datasets with their own: those)" if any(sp.resolutions for sp in cfg.dataset_specs()) else "")),
             ("Training", f"{cfg.steps} steps, batch {cfg.batch_size}, lr {cfg.learning_rate:g}, {cfg.optimizer}"
-                         + (f", LoRA rank {cfg.lora_rank} / alpha {cfg.lora_alpha:g}" if cfg.network_type == "lora"
-                            and not cfg.finetune else "")
+                         + (f", {ADAPTER_NAMES[cfg.network_type]} rank {cfg.lora_rank} / alpha {cfg.lora_alpha:g}"
+                            if cfg.network_type in ADAPTER_NAMES and not cfg.finetune else
+                            f", DeLoRA rank {cfg.lora_rank} / lambda {cfg.delora_lambda:g}"
+                            if cfg.network_type == "delora" and not cfg.finetune else
+                            f", {RANK_NAMES[cfg.network_type]} rank {cfg.lora_rank}"  # (PSOFT: a rank, no alpha)
+                            if cfg.network_type in RANK_NAMES and not cfg.finetune else "")
                          + ((f" (scaled to alpha = rank: trains at {trained_optimizer(cfg)[1]:.1e})"
                              if trained_optimizer(cfg)[1] != effective_optimizer(cfg)[1] else
                              f" (acts like lr {lr_at_alpha_rank(cfg):.1e} at alpha = rank)")
@@ -12552,8 +13676,17 @@ def history_rows(runs: list[dict]) -> list[dict]:
     for r in runs:
         cfg, probes = r.get("config") or {}, r.get("probes") or {}
         adapter = ("fine-tune" if cfg.get("finetune") else f"OFT b{cfg.get('oft_block_size', 32)}"
-                   if cfg.get("network_type") == "oft" else f"LoKr f{cfg.get('lokr_factor', 8)}"
-                   if cfg.get("network_type") == "lokr" else f"LoRA r{cfg.get('lora_rank', '?')}") \
+                   if cfg.get("network_type") == "oft" else f"BOFT b{cfg.get('oft_block_size', 32)} x{cfg.get('boft_stages', 2)}"
+                   if cfg.get("network_type") == "boft" else
+                   f"OFT b{cfg.get('oft_block_size', 32)} + LoRA r{cfg.get('lora_rank', '?')}"
+                   if cfg.get("network_type") == "oftlora" else
+                   CB.display_name(cfg.get("network_type")) + " " + "/".join(
+                       {"oft": f"b{cfg.get('oft_block_size', 32)}", "lora": f"r{cfg.get('lora_rank', '?')}",
+                        "lokr": f"f{cfg.get('lokr_factor', 8)}"}[part] for part in CB.parts_of(cfg.get("network_type")))
+                   if CB.is_combined(cfg.get("network_type")) else f"HRA r{cfg.get('lora_rank', '?')}"
+                   if cfg.get("network_type") == "hra" else f"LoKr f{cfg.get('lokr_factor', 8)}"
+                   if cfg.get("network_type") == "lokr" else
+                   f"{RANK_NAMES.get(cfg.get('network_type'), 'LoRA')} r{cfg.get('lora_rank', '?')}") \
             + (" + DoRA" if cfg.get("dora") else "")
         comb = probes.get("combined") or []
         src = r.get("source") or {}
@@ -14349,6 +15482,604 @@ def render_test_results(test_dir, *, image_url=None, on_pick=None, open_image=No
                         ui.tooltip(lt_score_text(cell))
 
 
+# ---------------------------------------------------------------- Test LoRAs tab: intruder reduction (it_*)
+# rulztrainer/intruders.py turns down the "intruder" weight directions of a finished LoRA and saves one new LoRA per
+# lambda beside it. The WebUI starts it as a background process in output/_intruders/<time>-<stem>/ (status.json is
+# the tool's, run.json and log.txt are ours) and hands the outputs to the tester. The logic is plain functions here.
+
+IT_DIR = "_intruders"
+IT_STATE_WORDS = {"checking": "Checking the file", "loading": "Loading the base model", "running": "Finding intruders",
+                  "saving": "Saving the new LoRAs", "done": "Done", "failed": "Failed", "stopped": "Stopped"}
+IT_ACTIVE_STATES = ("checking", "loading", "running", "saving")
+IT_DEFAULT_LAMBDAS = "0.75, 0.5"
+IT_REMOTE_HINT = "Set Run on to This PC to use this."
+IT_EXPLAIN = ("Turns down the new directions a LoRA learned that nothing in the base model resembles (training rooms and "
+              "outfits leaking into pictures, full-body probes turning into portraits). One new LoRA per lambda is saved "
+              "beside the original; a lower lambda turns them down harder. It can cost likeness, so compare lambda 1.0 "
+              "(the original), 0.75 and 0.5 in the tester. A big model takes hours on the CPU.")
+
+
+def _it_mod():
+    from rulztrainer import intruders
+
+    return intruders
+
+
+def it_root() -> Path:
+    """output/_intruders/ of this install: one folder per run."""
+    return ROOT / "output" / IT_DIR
+
+
+def it_parse_lambdas(text) -> list[float]:
+    """"0.75, 0.5" as [0.75, 0.5] (a repeat is dropped); ValueError (a sentence) for nothing, a non-number, or a value
+    outside 0 <= x < 1 (1.0 is the original file itself)."""
+    out: list[float] = []
+    parts = [x for x in re.split(r"[,\s;]+", str(text or "").strip()) if x]
+    if not parts:
+        raise ValueError("Lambdas: write at least one number, for example 0.75, 0.5.")
+    for part in parts:
+        try:
+            x = float(part)
+        except ValueError:
+            raise ValueError(f"Lambdas: {part!r} is not a number.") from None
+        if not math.isfinite(x):
+            raise ValueError(f"Lambdas: {part!r} is not a number.")
+        if x == 1.0:
+            raise ValueError("Lambdas: 1.0 is the original file itself. Use a number from 0 up to, not including, 1.")
+        if not 0.0 <= x < 1.0:
+            raise ValueError(f"Lambdas: {part} is outside 0 up to, not including, 1.")
+        if x not in out:
+            out.append(x)
+    return out
+
+
+def it_parse_top_k(text) -> int:
+    try:
+        n = int(str(text).strip())
+    except ValueError:
+        raise ValueError(f"Top k: {str(text).strip()!r} is not a whole number.") from None
+    if n < 1:
+        raise ValueError("Top k: at least 1.")
+    return n
+
+
+def it_parse_threshold(text) -> float:
+    try:
+        x = float(str(text).strip())
+    except ValueError:
+        raise ValueError(f"Threshold: {str(text).strip()!r} is not a number.") from None
+    if not math.isfinite(x) or not 0.0 < x <= 1.0:
+        raise ValueError("Threshold: a number above 0 and up to 1.")
+    return x
+
+
+def it_command(path, lambdas, top_k, threshold, lowrank: bool, device: str, status) -> list[str]:
+    """The command line of one run: python -m rulztrainer.intruders <file> --lambda ... ; "--no-lowrank" only when the
+    pre-filter is off."""
+    cmd = [sys.executable, "-m", "rulztrainer.intruders", str(path), "--lambda", *(f"{x:g}" for x in lambdas),
+           "--top-k", str(int(top_k)), "--threshold", f"{float(threshold):g}"]
+    if not lowrank:
+        cmd.append("--no-lowrank")
+    cmd += ["--device", str(device or "cpu"), "--status", str(status)]
+    return cmd
+
+
+def it_device_options(gpus: list[tuple[str, str]], held: dict[str, str]) -> dict[str, str]:
+    """The device select's options, {value: label} (what ui.select takes: a list would be read as the values
+    themselves): CPU first, then each GPU; one that a training job or a LoRA test holds is labelled busy, and Start
+    refuses it (it_start)."""
+    out = {"cpu": "CPU (slow)"}
+    for g, label in gpus:
+        out[g] = f"{label} (busy: {held[g]})" if g in held else label
+    return out
+
+
+def it_held_gpus(gpus: list[str], tests: Path | None = None) -> dict[str, str]:
+    """{gpu: reason} for the GPUs an intruder run must not use: the training job's (lt_current_job_gpus) and those of a
+    LoRA test that is running."""
+    held = dict(lt_current_job_gpus(gpus))
+    root = Path(tests) if tests is not None else lt_root()
+    live = lt_live_test(root)
+    if live:
+        for d in (lt_read_json(root / live / "spec.json") or {}).get("devices") or []:
+            if d in gpus:
+                held.setdefault(d, "a LoRA test uses it")
+    return held
+
+
+def it_log_tail(folder, n: int = 8) -> str:
+    try:
+        lines = Path(folder, "log.txt").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    return "\n".join(x.rstrip()[:300] for x in [x for x in lines if x.strip()][-n:])
+
+
+def it_pid_created(pid):
+    try:
+        import psutil
+
+        return psutil.Process(pid).create_time()
+    except Exception:  # noqa: BLE001  (no psutil, or the process is already gone)
+        return None
+
+
+def it_launch(folder: Path, cmd: list[str], base: Path | None = None) -> int:
+    """Start the command detached from the WebUI (a reload or a restart leaves it running), output to <folder>/log.txt,
+    and note its pid in <folder>/run.json (loratest.pid_alive reads it). Returns the pid."""
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    if sys.platform == "win32":
+        detach = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+    else:
+        detach = {"start_new_session": True}
+    with open(Path(folder) / "log.txt", "w", encoding="utf-8") as log:
+        proc = subprocess.Popen(cmd, cwd=str(base or ROOT), env=env, stdout=log, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, **detach)
+    meta = lt_read_json(Path(folder) / "run.json") or {}
+    meta.update(pid=proc.pid, pid_created=it_pid_created(proc.pid))
+    loratest.write_json(Path(folder) / "run.json", meta)
+    return proc.pid
+
+
+def it_state(folder, now: float | None = None) -> str:
+    """The state of a run folder: the tool's own final state (done, failed), else "stopped" after Stop, else the tool's
+    state while its process lives; a process that is gone without a final state means failed (the log says why)."""
+    d = Path(folder)
+    status = lt_read_json(d / "status.json") or {}
+    state = status.get("state")
+    if state in ("done", "failed"):
+        return state
+    meta = lt_read_json(d / "run.json") or {}
+    if meta.get("pid") is None:  # between making the folder and the process starting
+        try:
+            age = (time.time() if now is None else now) - (d / "run.json").stat().st_mtime
+        except OSError:
+            age = None
+        return "checking" if age is not None and age <= loratest.QUEUED_START_GAP else "failed"
+    if loratest.pid_alive(meta.get("pid"), meta.get("pid_created")):
+        return state if state in IT_ACTIVE_STATES else "checking"
+    return "stopped" if meta.get("stopped") else "failed"
+
+
+def it_latest_run(root: Path | None = None, now: float | None = None) -> Path | None:
+    """The newest run folder that is not in a final state and whose process lives (the page shows it after a reload),
+    else None."""
+    root = Path(root) if root is not None else it_root()
+    try:
+        dirs = sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True)[:20]
+    except OSError:
+        return None
+    for d in dirs:
+        if it_state(d, now) in IT_ACTIVE_STATES:
+            return d
+    return None
+
+
+def it_stop(folder) -> bool:
+    """Kill the run's process (only while the pid is still that process). True when something was stopped."""
+    d = Path(folder)
+    meta = lt_read_json(d / "run.json") or {}
+    pid = meta.get("pid")
+    if not loratest.pid_alive(pid, meta.get("pid_created")):
+        return False
+    meta["stopped"] = True
+    loratest.write_json(d / "run.json", meta)
+    try:
+        import psutil
+
+        proc = psutil.Process(pid)
+        for child in proc.children(recursive=True):
+            try:
+                child.kill()
+            except psutil.Error:
+                pass
+        proc.kill()
+    except ImportError:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+        else:
+            os.kill(pid, 15)
+    except Exception:  # noqa: BLE001  (already gone)
+        pass
+    return True
+
+
+def it_duration(seconds) -> str:
+    if not isinstance(seconds, (int, float)) or seconds < 0:
+        return ""
+    s = int(round(seconds))
+    if s >= 3600:
+        return f"{s // 3600} h {s % 3600 // 60:02d} min"
+    return f"{s // 60} min {s % 60:02d} s" if s >= 60 else f"{s} s"
+
+
+def it_status_text(state: str, status: dict | None) -> dict:
+    """What the page shows for a run: {"word", "progress" (0 to 1), "line", "eta"}."""
+    status = status or {}
+    layer, layers = status.get("layer"), status.get("layers")
+    layer = layer if isinstance(layer, int) else 0
+    layers = layers if isinstance(layers, int) else 0
+    line = ""
+    if state == "running" and layers:
+        found = status.get("directions") if isinstance(status.get("directions"), int) else 0
+        line = f"Layer {layer} of {layers}" + (f": {status['current']}" if status.get("current") else "") \
+            + f" · {found} direction{'s' if found != 1 else ''} found so far"
+    elif state in ("checking", "loading", "saving") and status.get("current"):
+        line = str(status["current"])
+    progress = 1.0 if state == "done" else (min(1.0, layer / layers) if layers and state in ("running", "saving") else 0.0)
+    return {"word": IT_STATE_WORDS.get(state, state), "progress": progress, "line": line,
+            "eta": lt_eta_text(status.get("eta_s")) if state == "running" else ""}
+
+
+def it_fail_text(status: dict | None, log_tail: str, stopped: bool = False) -> str:
+    """The error of a failed run and the last lines of its log."""
+    err = str((status or {}).get("error") or "").strip()
+    if not err and not stopped:
+        err = "The process ended before it finished."
+    return "\n".join(x for x in (err, f"Last lines of the log:\n{log_tail}" if log_tail else "") if x)
+
+
+def it_done_lines(report: dict, top: int = 5) -> list[str]:
+    """The result of a finished run, one line each: layers with intruders, directions turned down, the layers with the
+    most, the time taken, the new files."""
+    report = report or {}
+    per = report.get("per_layer") if isinstance(report.get("per_layer"), dict) else {}
+    most = sorted(((n, k) for n, k in per.items() if isinstance(k, int) and k > 0), key=lambda t: (-t[1], t[0]))[:top]
+    lines = [f"Layers with intruders: {report.get('layers_with', 0)} of {report.get('layers', 0)}",
+             f"Directions turned down: {report.get('directions', 0)}"]
+    if most:
+        lines.append("Most in: " + ", ".join(f"{n} ({k})" for n, k in most))
+    took = it_duration(report.get("seconds"))
+    if took:
+        lines.append(f"Time taken: {took}")
+    outs = [Path(str(o)).name for o in report.get("outs") or []]
+    if outs:
+        lines.append("New files: " + ", ".join(outs))
+    return lines
+
+
+def it_new_folder(path, root: Path | None = None, now: float | None = None) -> Path:
+    """A new run folder output/_intruders/<YYYYmmdd-HHMMSS>-<file stem>/ (a clash gets -2, -3, ...)."""
+    root = Path(root) if root is not None else it_root()
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(str(path)).stem).strip("._") or "lora"
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() if now is None else now))
+    root.mkdir(parents=True, exist_ok=True)
+    for i in range(1, 100):
+        d = root / (f"{stamp}-{stem[:60]}" + (f"-{i}" if i > 1 else ""))
+        try:
+            d.mkdir()
+            return d
+        except FileExistsError:
+            continue
+    raise OSError("could not make a run folder")
+
+
+def it_busy_gpus(gpus: list[str], root: Path | None = None) -> dict[str, str]:
+    """{device: reason} for the GPU a live intruder run uses (its run.json "device"; a CPU run holds none)."""
+    live = it_latest_run(root)
+    if live is None:
+        return {}
+    dev = (lt_read_json(live / "run.json") or {}).get("device")
+    return {dev: "an intruder reduction run uses it"} if isinstance(dev, str) and dev.startswith("cuda") \
+        and dev in gpus else {}
+
+
+def it_local_options(target, options) -> list[dict]:
+    """The run options the section may use: the tester's own only when its Run on is This PC (an instance's files are
+    not here), else none."""
+    return list(options or []) if target == "pc" else []
+
+
+def it_saved_outputs(folder, mod=None) -> list[str]:
+    """Names of the output files of a run folder that exist now (status.json "outs", else the run's lambdas through
+    intruders.output_path)."""
+    d = Path(folder)
+    status = lt_read_json(d / "status.json") or {}
+    meta = lt_read_json(d / "run.json") or {}
+    paths = [Path(str(o)) for o in status.get("outs") or []]
+    if not paths and meta.get("file"):
+        try:
+            mod = mod or _it_mod()
+            paths = [Path(mod.output_path(meta["file"], lam, meta.get("top_k", 10), meta.get("threshold", 0.5)))
+                     for lam in meta.get("lambdas") or []]
+        except Exception:  # noqa: BLE001
+            paths = []
+    return [p.name for p in paths if p.is_file()]
+
+
+def it_stopped_text(folder, mod=None) -> str:
+    """"Stopped. Already saved: a.safetensors" (the tool saves the lambdas one after another) or "Stopped. Nothing was
+    saved."."""
+    saved = it_saved_outputs(folder, mod)
+    return f"Stopped. Already saved: {', '.join(saved)}" if saved else "Stopped. Nothing was saved."
+
+
+def it_start(path, lambdas, top_k, threshold, lowrank: bool, device: str, held: dict[str, str],
+             root: Path | None = None, launch=None, now: float | None = None, held_fn=None) -> tuple[Path | None, str]:
+    """Check everything, make the run folder and start the process, all under the start lock (two pages cannot both
+    pass the checks). (folder, message): folder None means nothing was started and the message says why. Only one run
+    at a time; a busy GPU (held_fn() gives the busy GPUs now, else `held`), a file the tool refuses (check_file), a file
+    without its run's config and an output that already exists (output_path) are refused."""
+    root = Path(root) if root is not None else it_root()
+    with _start_lock:
+        live = it_latest_run(root, now)
+        if live is not None:
+            return None, f"Not started: a run is still going ({live.name}). Stop it or wait for it to finish."
+        busy = held_fn() if held_fn is not None else held
+        if device != "cpu" and device in busy:
+            return None, f"Not started: {device} is busy ({busy[device]}). Pick another device."
+        try:
+            mod = _it_mod()
+        except ImportError:
+            return None, "Not started: the intruder tool (rulztrainer/intruders.py) is not in this install."
+        try:
+            info = mod.check_file(path)
+            if not (info or {}).get("run_config"):
+                return None, ("Not started: no config.yaml next to this file; the base model comes from the run's "
+                              "config.")
+            for lam in lambdas:
+                out = Path(mod.output_path(path, lam, top_k, threshold))
+                if out.exists():
+                    return None, f"Not started: {out.name} already exists. Move or delete it, or use other lambdas."
+        except mod.IntruderError as e:
+            return None, f"Not started: {e}"
+        folder = it_new_folder(path, root, now)
+        loratest.write_json(folder / "run.json", {"file": str(path), "format": (info or {}).get("format"),
+                                                  "lambdas": list(lambdas), "device": device, "top_k": int(top_k),
+                                                  "threshold": float(threshold)})
+        cmd = it_command(path, lambdas, top_k, threshold, lowrank, device, folder / "status.json")
+        try:
+            (launch or it_launch)(folder, cmd)
+        except OSError as e:
+            loratest.write_json(folder / "status.json", {"state": "failed", "error": f"could not start: {e}"})
+            return folder, f"The run was saved but did not start: {e}"
+        return folder, "Started."
+
+
+def it_option_for(options: list[dict], path) -> tuple[dict, dict] | None:
+    """(run option, its file entry) for a LoRA file of a run listed in the tester, else None."""
+    try:
+        want = Path(path).resolve()
+    except OSError:
+        return None
+    for o in options or []:
+        for f_ in o.get("files") or []:
+            try:
+                if Path(f_["path"]).resolve() == want:
+                    return o, f_
+            except OSError:
+                continue
+    return None
+
+
+def it_out_label(path) -> str:
+    m = re.search(r"_intruders-l(.+?)(?:-k\d+)?(?:-t[\d.]+)?$", Path(str(path)).stem)
+    return f"lambda {m.group(1)}" if m else Path(str(path)).stem
+
+
+def it_prefill(option: dict, source: dict, outs: list, config_reader=None) -> dict:
+    """What the tester's form gets: {"error": text or None, "picks": {key: pick} (the original file, then each output of
+    the same run), "strengths": "1.0", "prompts": [{"text", "kind"}] (the first face and body presets)}. The picks are
+    the tester's own (path, config, run_id, label). Every layout goes: the tester resizes its slots to a file's ranks
+    (kohya files too, since EVA), so the outputs' rank r + k layers load. A run the tester refuses (Wan 2.2 A14B) is the
+    error."""
+    if option.get("problem"):
+        return {"error": str(option["problem"]), "picks": {}, "strengths": "1.0", "prompts": []}
+    by_path = {}
+    for f_ in option.get("files") or []:
+        by_path[Path(f_["path"]).name] = f_
+    base = option["label"]
+    picks = {str(source["path"]): {"path": source["path"], "config": option["config"], "run_id": option["run_id"],
+                                   "label": f"{base} · {source['label']} · original"}}
+    for o in outs or []:
+        name = Path(str(o)).name
+        f_ = by_path.get(name)
+        if f_ is None:
+            continue  # not in the run's folder (yet): the tester could not list it either
+        picks[str(f_["path"])] = {"path": f_["path"], "config": option["config"], "run_id": option["run_id"],
+                                  "label": f"{base} · {f_['label']} · {it_out_label(f_['path'])}"}
+    if len(picks) < 2:
+        return {"error": "The new files are not in the run's folder, so the tester cannot list them.", "picks": {},
+                "strengths": "1.0", "prompts": []}
+    trigger = subject = ""
+    try:
+        cfg = (config_reader or loratest.read_config)(option["config"])
+        trigger, subject = str(cfg.get("trigger_word") or ""), str(cfg.get("probe_subject") or "")
+    except Exception:  # noqa: BLE001  (a config that cannot be read: the presets keep their placeholders)
+        pass
+    prompts = []
+    for kind in ("face", "body"):
+        key = next(iter(probe_preset_options(kind)), None)
+        got = lt_preset_prompt(key, trigger, subject) if key else None
+        if got is not None:
+            prompts.append({"text": got[0], "kind": got[1]})
+    return {"error": None, "picks": picks, "strengths": "1.0", "prompts": prompts}
+
+
+def it_apply_prefill(st: dict, pre: dict, strengths_in, redraw) -> str | None:
+    """Put a prefill into the tester's form state (st: its picks, prompts, soups, target); redraw() redraws the form.
+    Returns a refusal text, or None when it was applied."""
+    if pre.get("error"):
+        return pre["error"]
+    if st.get("target") != "pc":
+        return "Set Run on to This PC first: these files are on this PC."
+    st["picks"].clear()
+    st["picks"].update(pre["picks"])
+    st["soups"].clear()
+    st["prompts"][:] = pre["prompts"]
+    strengths_in.value = pre["strengths"]
+    redraw()
+    return None
+
+
+def build_intruder_section(get_options, get_gpus, reload_runs, apply_prefill, is_visible=lambda: True,
+                           get_target=lambda: "pc") -> None:
+    """The collapsible "Intruder reduction" section of the Test LoRAs tab. get_options(): the tab's run options;
+    get_gpus(): [(cuda:N, label)] of this PC; reload_runs(): reload the tab's run list (so new files are listed);
+    apply_prefill(pre): it_apply_prefill into the form (returns a refusal text or None)."""
+    cur = {"folder": None, "sig": None, "runs_sig": None, "gpus_sig": None}
+    with card():
+        with ui.expansion("Intruder reduction", icon="content_cut").classes("w-full rz-section"):
+            hint(IT_EXPLAIN)
+            with ui.row().classes("items-end gap-3 w-full"):
+                run_sel = ui.select({}, label="Run").props("dense").classes("w-96")
+                file_sel = ui.select({}, label="LoRA file").props("dense").classes("w-72")
+            with ui.row().classes("items-end gap-4 w-full"):
+                lambdas_in = ui.input("Lambdas", value=IT_DEFAULT_LAMBDAS).props("dense").classes("w-48")
+                with lambdas_in:
+                    ui.tooltip("One new LoRA per lambda. 0 up to, not including, 1: lower turns the intruders down harder.")
+                topk_in = ui.input("Top k", value="10").props("dense").classes("w-24")
+                thr_in = ui.input("Threshold", value="0.5").props("dense").classes("w-28")
+                lowrank_sw = ui.switch("Low-rank pre-filter", value=True)
+                device_sel = ui.select(it_device_options([], {}), value="cpu", label="Device") \
+                    .props("dense").classes("w-80")
+            refusal = ui.label("").classes("rz-hint rz-warn")
+            with ui.row().classes("items-center gap-2"):
+                start_btn = ui.button("Start", icon="play_arrow", on_click=lambda: start()).props("unelevated")
+                stop_btn = ui.button("Stop", icon="stop", on_click=lambda: stop(), color=None) \
+                    .props("outline dense no-caps")
+            with ui.column().classes("w-full gap-2") as run_box:
+                with ui.row().classes("items-center gap-3 w-full no-wrap"):
+                    state_label = ui.label("").classes("rz-run-state")
+                    bar = ui.linear_progress(value=0, show_value=False, size="8px").props("rounded").classes("grow")
+                    eta_label = ui.label("").classes("rz-hint")
+                line_label = ui.label("").classes("rz-hint")
+                error_label = ui.label("").classes("rz-mono").style("white-space: pre-wrap")
+                result_box = ui.column().classes("w-full gap-1")
+            run_box.visible = False
+
+    def run_options() -> dict:
+        return {o["key"]: o for o in get_options() if not o["problem"] and o["files"]}
+
+    def fill_runs() -> None:
+        opts = run_options()
+        sig = [(k, len(o["files"])) for k, o in opts.items()]
+        if sig == cur["runs_sig"]:
+            return
+        cur["runs_sig"] = sig
+        run_sel.set_options({k: o["label"] for k, o in opts.items()}, value=run_sel.value if run_sel.value in opts else None)
+        fill_files()
+
+    def fill_files() -> None:
+        o = run_options().get(run_sel.value)
+        files = {str(f_["path"]): f"{f_['label']} ({f_['name']})" for f_ in (o["files"] if o else [])}
+        file_sel.set_options(files, value=file_sel.value if file_sel.value in files else (next(iter(files), None)))
+
+    run_sel.on_value_change(lambda _: fill_files())
+
+    def fill_gpus() -> None:
+        gpus = get_gpus()
+        held = it_held_gpus([g for g, _ in gpus])
+        sig = (gpus, sorted(held.items()))
+        if sig == cur["gpus_sig"]:
+            return
+        cur["gpus_sig"] = sig
+        keep = device_sel.value if device_sel.value == "cpu" or (device_sel.value in dict(gpus) and device_sel.value not in held) else "cpu"
+        device_sel.set_options(it_device_options(gpus, held), value=keep)
+
+    async def start() -> None:
+        path = file_sel.value
+        if not path:
+            ui.notify("Pick a run and a LoRA file first", type="warning")
+            return
+        try:
+            lams = it_parse_lambdas(lambdas_in.value)
+            top_k = it_parse_top_k(topk_in.value)
+            thr = it_parse_threshold(thr_in.value)
+        except ValueError as e:
+            refusal.text = str(e)
+            return
+        refusal.text = ""
+        if get_target() != "pc":
+            refusal.text = IT_REMOTE_HINT
+            return
+        start_btn.set_enabled(False)
+        folder, msg = await run.io_bound(lambda: it_start(
+            path, lams, top_k, thr, bool(lowrank_sw.value), device_sel.value or "cpu", {},
+            held_fn=lambda: it_held_gpus([g for g, _ in get_gpus()])))
+        if folder is None:
+            refusal.text = msg
+        else:
+            cur["folder"], cur["sig"] = folder, None
+            ui.notify(msg, type="positive" if msg == "Started." else "warning")
+        refresh()
+
+    def stop() -> None:
+        if cur["folder"] is not None and it_stop(cur["folder"]):
+            ui.notify(it_stopped_text(cur["folder"]), type="info")
+        refresh()
+
+    def hand_off(folder: Path, report: dict) -> None:
+        meta = lt_read_json(folder / "run.json") or {}
+        reload_runs()
+        found = it_option_for(get_options(), meta.get("file"))
+        if found is None:
+            why = "That run or file is not in the tester's list any more."
+        else:
+            why = apply_prefill(it_prefill(found[0], found[1], report.get("outs") or []))
+        if why:
+            ui.notify(why, type="warning", multi_line=True)
+        else:
+            ui.notify("The tester's form is filled: the original and the new files at strength 1.0, a face and a body "
+                      "prompt. Press its Start test when ready.", type="positive", multi_line=True)
+
+    def refresh() -> None:
+        folder = cur["folder"]
+        if folder is None:
+            folder = cur["folder"] = it_latest_run()  # a run still going after a page reload
+        state = it_state(folder) if folder is not None else None
+        live = it_latest_run() is not None
+        remote = get_target() != "pc"
+        start_btn.set_enabled(not live and not remote)
+        if remote:
+            refusal.text = IT_REMOTE_HINT
+        elif refusal.text == IT_REMOTE_HINT:
+            refusal.text = ""
+        stop_btn.visible = state in IT_ACTIVE_STATES
+        run_box.visible = state is not None
+        if state is None:
+            return
+        status = lt_read_json(folder / "status.json") or {}
+        shown = it_status_text(state, status)
+        state_label.text = f"{shown['word']}  ·  {folder.name}"
+        bar.value, eta_label.text, line_label.text = shown["progress"], shown["eta"], shown["line"]
+        bar.visible = state in IT_ACTIVE_STATES or state == "done"
+        err = ""
+        if state in ("failed", "stopped"):
+            err = it_fail_text(status, it_log_tail(folder), stopped=state == "stopped") if state == "failed" else \
+                it_stopped_text(folder)
+        error_label.text, error_label.visible = err, bool(err)
+        sig = (folder.name, state)
+        if state == "done" and sig != cur["sig"]:
+            cur["sig"] = sig
+            report = status.get("report") or {}
+            result_box.clear()
+            with result_box:
+                for text in it_done_lines(report):
+                    ui.label(text).classes("rz-hint")
+                ui.button("Test in LoRA tester", icon="science", color=None,
+                          on_click=lambda _, f=folder, r=report: hand_off(f, r)).props("outline dense no-caps")
+        elif state != "done":
+            cur["sig"] = None
+            result_box.clear()
+
+    def tick() -> None:
+        if not is_visible():
+            return
+        fill_runs()
+        fill_gpus()
+        refresh()
+
+    ui.timer(2.0, while_connected(tick))
+    ui.timer(0.3, lambda: (fill_runs(), fill_gpus(), refresh()), once=True)
+
+
+def it_local_gpus() -> list[tuple[str, str]]:
+    """This PC's GPUs as the tester lists them: [(cuda:N, "GPU N: name, 24 GB")], none when there are none."""
+    return [(f"cuda:{s['index']}", f"GPU {s['index']}: {s['name']}, {s['total'] / 1024:.0f} GB")
+            for s in gpu_stats_cached() or []]
+
+
 def build_loratest_tab(is_visible=lambda: True) -> None:
     """Test LoRAs: build a test from finished runs, start it, follow it, read its grid, export it, reopen saved ones.
     is_visible(): whether the tab is the open one (the 2 s timer rests when it is not)."""
@@ -14375,6 +16106,11 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
         ui.label("Test LoRAs").classes("rz-step-title")
         hint("Renders LoRAs from your runs on the same prompts and seeds, at several strengths, and scores every picture "
              "the way the run's probes are scored. Pick LoRA files below, set the prompts, and press Start test.")
+
+    build_intruder_section(lambda: it_local_options(st["target"], st["options"]), it_local_gpus, lambda: load_runs(True),
+                           lambda pre: it_apply_prefill(st, pre, strengths_in, lambda: (
+                               draw_runs(), draw_soups(), draw_prompts(), changed())), is_visible,
+                           lambda: st["target"])
 
     with card():
         subhead("1. LoRAs")
@@ -14762,7 +16498,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
                         cb = ui.checkbox(label, value=(g == names[0]), on_change=lambda _: changed())
                         note = ui.label("").classes("rz-hint rz-warn")
                     gpu_boxes[g], gpu_notes[g] = cb, note
-        held = {} if is_remote() else lt_current_job_gpus(names)  # an instance refuses a busy GPU itself
+        held = {} if is_remote() else {**lt_current_job_gpus(names), **it_busy_gpus(names)}  # an instance refuses a busy GPU itself
         if held != st["held"]:
             st["held"] = held
             for g, cb in gpu_boxes.items():
@@ -14864,7 +16600,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             return
         names = [g for g, _ in gpu_list()]
         start_btn.set_enabled(False)
-        tid, msg = await run.io_bound(lambda: lt_start(spec, {}, held_fn=lambda: lt_current_job_gpus(names)))
+        tid, msg = await run.io_bound(lambda: lt_start(spec, {}, held_fn=lambda: {**lt_current_job_gpus(names), **it_busy_gpus(names)}))
         ui.notify(msg, type="positive" if tid and msg.startswith("Started") else "warning")
         if tid:
             st["list_sig"] = None
@@ -15555,8 +17291,20 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             f.restore(before)
             f._base = before_base
 
+        cleared = []
         try:
             cfg, unknown = config_from_dict(data)
+            if instance_record(rec):  # (the instance wrote it: a name that is a path is refused, and a network
+                checked_job_name(cfg.job_name)  # path in it is never looked up here, nor put in the form)
+                far = [p for p in record_network_paths(data) if not p.startswith(("output_dir ", "resume_state "))]
+                if far:
+                    raise ValueError(f"its settings name a network path ({'; '.join(far)}), which this computer never "
+                                     "looks up for a vast.ai run's record: open your own run's settings, or pick the "
+                                     "file on the Train tab")
+                for key, default in (("output_dir", TrainConfig.output_dir), ("resume_state", "")):
+                    if network_path_text(getattr(cfg, key)):
+                        cleared.append(f"{key} ({getattr(cfg, key)})")
+                        setattr(cfg, key, default)
             cfg.job_name = free_job_name(cfg.job_name, busy_job_names(), cfg.output_dir, cfg.resume_state)
             f.from_config(cfg)
         except Exception as e:  # noqa: BLE001 - a config this version cannot take leaves the form as it was
@@ -15580,9 +17328,12 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                     "were left at their defaults, so check them before you start.")
         if unknown:
             msg += f" Ignored settings this version no longer has: {', '.join(unknown)}."
+        if cleared:
+            msg += (f" Left out a network path the record names (not looked at on this computer): "
+                    f"{', '.join(cleared)}; pick the folder again if the run needs it.")
         # a notice cannot carry a Python handler, so the Undo is a small card at the bottom of the window
         with ui.dialog().props("seamless position=bottom") as note, ui.card().classes("w-[40rem] max-w-full"):
-            hint(msg, warn=bool(notrec))
+            hint(msg, warn=bool(notrec or cleared))
             with ui.row().classes("w-full justify-end gap-2"):
                 ui.button("Undo", icon="undo", on_click=undo).props("flat dense")
                 ui.button("Dismiss", on_click=dismiss).props("flat dense")
@@ -15620,7 +17371,8 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             if has_fleet:
                 where = ui.radio({"pc": "This PC", "fleet": "Fleet"}, value="fleet" if vast else "pc").props("inline")
                 hint("On the Fleet the first idle instance takes each run and reads its settings there, so the "
-                     "dataset and model folders in them must exist on the instance.")
+                     "dataset and model folders in them must exist on the instance. A file this computer sent for "
+                     "the run before goes along again only after you confirm the list it asks about.")
             with ui.row().classes("w-full justify-end gap-2"):
                 ui.button("Cancel", on_click=lambda: dlg.submit(None)).props("flat")
                 ui.button("Queue", on_click=lambda: dlg.submit((seeds.value, where.value if where else "pc",
@@ -15661,22 +17413,29 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             for job, config in again_variants(rec.get("job") or str(data.get("job_name") or ""), data, seeds_text):
                 config = {**config, **tags}  # the Fleet path carries them inside the config
                 try:
+                    # a vast.ai run's record was written by the instance: its job name must be a plain name, and a
+                    # network path in it is never looked up here (SMB); a run of this computer's own is the person's
                     cfg, _ = config_from_dict(config)
-                    job = free_job_name(job, busy, cfg.output_dir, cfg.resume_state)
+                    if instance_record(rec):
+                        checked_job_name(job)
+                        far = record_network_paths(config) if fl is None else []
+                        if far:  # this PC would read and write them: refused, with what to do instead
+                            raise ValueError(f"its settings name a network path ({'; '.join(far)}), which a vast.ai "
+                                             "run queued again here never reads or writes: pick the files on the "
+                                             "Train tab and queue from there")
+                    # (on the Fleet the instance reads them, so this computer looks up none of them, and fl.plan
+                    # refuses a network path it would read)
+                    out, resume = (record_lookup_paths(cfg.output_dir, cfg.resume_state, instance=True)
+                                   if fl is not None else (cfg.output_dir, cfg.resume_state))
+                    job = free_job_name(job, busy, out, resume)
                     config = {**config, "job_name": job}
                     cfg.job_name = job
                     if fl is None:
                         ok, msg = queue_run(validated_config(cfg))
-                    else:
-                        import rulz_fleet
-
-                        def enqueue(job=job, config=config):
-                            entries = fl.plan(job, config)
-                            rulz_fleet.check_entries(fl, entries)
-                            fl.enqueue(entries=entries)
-
-                        await run.io_bound(enqueue)
+                    elif await fleet_again_flow(fl, job, config, confirm_fleet_uploads, run.io_bound):
                         ok, msg = True, ""
+                    else:  # the person said no to what it would upload from this computer: nothing queued for it
+                        ok, msg = False, "not queued: its uploads from this computer were not confirmed"
                 except (Exception, SystemExit) as e:  # noqa: BLE001 - a refusal, an unreachable instance, an invalid setting
                     ok, msg = False, str(e) or type(e).__name__
                 if ok:
@@ -16553,6 +18312,60 @@ def fleet_machine_line(inst: dict) -> str:
     return " · ".join(parts)
 
 
+FLEET_MACHINE_BADGES = {"favorite": "Favorite machine", "ignored": "Machine ignored"}
+
+
+def fleet_machine_marks(rows, ignored, favorites) -> dict[int, dict]:
+    """{instance id: {"machine_id", "mark"}} for the vast.ai instance rows (the account snapshot's) that name their
+    machine. mark: "favorite", "ignored" or "" (the shared list of favorite and ignored vast.ai machines; a machine is
+    never on both)."""
+    out = {}
+    for r in rows or []:
+        iid, mid = r.get("id"), r.get("machine_id")
+        if iid is None or not mid:
+            continue
+        out[int(iid)] = {"machine_id": mid,
+                         "mark": "ignored" if mid in ignored else "favorite" if mid in favorites else ""}
+    return out
+
+
+def fleet_machine_menu_text(mark: str) -> tuple[str, str]:
+    """A Fleet card menu's two machine items for its machine's mark: (the favorite item, the ignore item)."""
+    return ("Remove the machine's favorite" if mark == "favorite" else "Favorite this machine…",
+            "Stop ignoring this machine" if mark == "ignored" else "Ignore this machine…")
+
+
+async def fleet_mark_machine(vast, iid, kind: str, rows: list[dict], warn, io=None) -> bool:
+    """A Fleet card's "Favorite this machine…" (kind "favorite") or "Ignore this machine…" ("ignore"): the machine the
+    instance runs on goes on that shared list (vast's own dialog asks for a note and says it worked), or off it when it
+    is on it already. The instance is not touched: it keeps running, billing and taking queued runs. rows: the account
+    snapshot's instances; vast.ai is asked once when they do not name the instance's machine. warn(text) says why
+    nothing could be done. True when vast's change was asked for."""
+    io = io or run.io_bound
+    row = next((r for r in rows or [] if r.get("id") == iid and r.get("machine_id")), None)
+    if row is None:  # the account watch has not seen it yet
+        try:
+            row = await io(vast.market_instance, iid)
+        except Exception as e:  # noqa: BLE001
+            warn(vastui.sentence(e, f"vast.ai could not be asked which machine instance {iid} runs on."))
+            return False
+    mid = (row or {}).get("machine_id")
+    if not mid:
+        warn(f"vast.ai does not say which machine instance {iid} runs on"
+             + ("." if row else ": it is not on your account now."))
+        return False
+    ignored, favorites = await io(vast.machine_marks)
+    gpu = vastui.machine_gpu_text(row)
+    if kind == "favorite":
+        await (vast.unfavorite_machine(mid) if mid in favorites
+               else vast.favorite_machine(mid, gpu, row.get("host_id"), row.get("dph_total")))
+    elif mid in ignored:
+        await vast.unignore_machine(mid)
+    else:
+        await vast.ignore_machine(mid, gpu, row.get("host_id"))
+    return True
+
+
 def fleet_event_text(e: dict) -> str:
     """An event as a sentence for the Fleet tab's list."""
     kind, job, on = e.get("kind"), e.get("job"), f"instance {e.get('instance')}"
@@ -17313,16 +19126,62 @@ async def confirm_clear_queue(detail: str) -> bool:
     return bool(go)
 
 
-def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=None, *, train_form=None, goto=None):
+def fleet_upload_lines(rows: list[dict]) -> tuple[list[str], str]:
+    """The upload confirm dialog's text for rulz_fleet.uploads_of's rows: one line per file or folder (its full path
+    and size) and the total line."""
+    lines = [f"{r['path']} · {'folder, ' if r.get('kind') == 'folder' else ''}{storage.human_size(r.get('size') or 0)}"
+             for r in rows]
+    n = len(rows)
+    total = f"{n} item{'s' if n != 1 else ''}, {storage.human_size(sum(r.get('size') or 0 for r in rows))} in all"
+    return lines, total
+
+
+async def confirm_fleet_uploads(rows: list[dict]) -> bool:
+    """Ask before a run that uploads files of this computer to an instance is queued (the style of the Clear queue
+    dialog): each path in full with its size, and the total; True on Upload and queue."""
+    lines, total = fleet_upload_lines(rows)
+    with ui.dialog() as dlg, ui.card().classes("w-[40rem] max-w-full"):
+        ui.label("Upload these from this computer?").classes("text-base font-medium")
+        ui.label("The run's settings name these files and folders of this computer. They go to the instance when the "
+                 "run starts (a file it has already is not sent again).").classes("rz-hint")
+        with ui.column().classes("w-full gap-1 max-h-72 overflow-auto"):
+            for line in lines:
+                ui.label(line).classes("text-sm break-all")
+        ui.label(total).classes("text-sm font-medium")
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat")
+            ui.button("Upload and queue", icon="upload", on_click=lambda: dlg.submit(True)).props("flat")
+    go = await dlg
+    dlg.delete()
+    return bool(go)
+
+
+async def fleet_queue_add_flow(plan, confirm, commit):
+    """Add a run to the Fleet queue in three steps. plan() -> (entries, uploads) plans it and writes nothing (None:
+    it was refused and said why); confirm(uploads) -> bool asks about the files of this computer it would upload,
+    only when there are any; commit(entries, uploads) runs the instance's checks and queues exactly those entries.
+    Returns commit's answer, None when planning failed, False when the person said no (nothing queued)."""
+    planned = await plan()
+    if not planned:
+        return None
+    entries, uploads = planned
+    if uploads and not await confirm(uploads):
+        return False
+    return await commit(entries, uploads)
+
+
+def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=None, *, train_form=None, goto=None,
+                    vast=None):
     """Fleet: every vast.ai instance's run on one page, a queue whose next run goes to the first idle instance,
     the download rules, the watches, and every run on record. All of it is scripts/vast/rulz_fleet.py's Fleet;
-    this page draws its state and calls it."""
+    this page draws its state and calls it. vast: the page's vastui.VastUI (its account snapshot and the shared list
+    of favorite and ignored machines), None where there is none (on an instance)."""
     fl = fleet()
     import rulz_fleet
 
     charts = charts if charts is not None else ChartList({})  # the page's charts: fitted to the window and recoloured
     state: dict = {"shape": None, "cards": {}, "seen": {}, "dl": {}, "accept": {}, "render_wait": set(),
-                   "roots": None, "missing": None, "disk_busy": False}
+                   "roots": None, "missing": None, "disk_busy": False, "marks_at": 0.0}
 
     def cached_roots() -> list:
         """The downloads roots as the last background look found them (marker files are read off the page's thread,
@@ -17629,6 +19488,8 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
                 w["dot"] = ui.element("span").classes("rz-dot")
                 ui.label(inst.get("label") or f"Instance {iid}").classes("text-base font-medium")
                 w["gpu"] = hint("")
+                w["mark"] = ui.label("").classes("rz-badge muted")  # its machine on the favorite / ignored list
+                w["mark"].visible = False
                 ui.space()
                 w["state"] = ui.label("").classes("text-sm font-medium")
             w["error"] = ui.label("").classes("rz-banner warning")
@@ -17666,12 +19527,44 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
                     with ui.menu():
                         w["update_item"] = ui.menu_item("Update RulZ AI Trainer…")
                         w["reboot_item"] = ui.menu_item("Reboot the instance…")
+                        if vast is not None:  # the shared list every RulZ app that rents on vast.ai reads
+                            fav_text, ignore_text = fleet_machine_menu_text("")
+                            w["fav_item"] = ui.menu_item(fav_text, on_click=lambda i=iid: mark_machine(i, "favorite"))
+                            w["ignore_item"] = ui.menu_item(ignore_text,
+                                                            on_click=lambda i=iid: mark_machine(i, "ignore"))
                         ui.separator()
                         w["watch_item"] = ui.menu_item("")
                         ui.menu_item("Remove from the fleet", on_click=lambda i=iid: act(
                             fl.remove_instance, i, ok=f"Instance {i} removed; its runs stay on record"))
             make_render_controls(iid, w)
         return w
+
+    def account_instances() -> list[dict]:
+        """The vast.ai instances as the page's account watch last saw them (no call to vast.ai)."""
+        try:
+            return list(((vast.watch.snapshot().get("account") or {}).get("instances")) or [])
+        except Exception:  # noqa: BLE001 - no snapshot yet
+            return []
+
+    def paint_machine_marks(force: bool = False) -> None:
+        """Each card's machine badge and its menu's words: from the account snapshot and the shared machine list (a
+        small file), at most every 15 s unless forced."""
+        if vast is None or not state["cards"] or (not force and time.time() - state["marks_at"] < 15.0):
+            return
+        state["marks_at"] = time.time()
+        ignored, favorites = vast.machine_marks()
+        marks = fleet_machine_marks(account_instances(), ignored, favorites)
+        for iid, w in state["cards"].items():
+            mark = (marks.get(iid) or {}).get("mark", "")
+            w["mark"].text = FLEET_MACHINE_BADGES.get(mark, "")
+            w["mark"].visible = bool(mark)
+            if "fav_item" in w:
+                w["fav_item"].text, w["ignore_item"].text = fleet_machine_menu_text(mark)
+
+    async def mark_machine(iid, kind: str) -> None:
+        await fleet_mark_machine(vast, iid, kind, account_instances(),
+                                 lambda text: ui.notify(text, type="warning", multi_line=True))
+        paint_machine_marks(force=True)
 
     # ------------------------------------------- "Render on this PC" (the helper: rulztrainer.renderhelper)
     def render_pref(iid) -> dict:
@@ -17946,7 +19839,10 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
             q_push = path_field("Dataset folder to send first (optional)", "dir", "", "w-96")
         hint("The settings are read on the instance: a dataset must be in its datasets folder (name a local folder "
              "to send first and the settings' paths into it are pointed there), and model files left empty are "
-             "downloaded there.")
+             "downloaded there. Files picked on this computer (a sampling LoRA, a turbo LoRA, a model file) are "
+             "uploaded to the instance when the run starts, unless it has them already, once you confirm the list. A "
+             "past run's settings were written by the instance, so files of this computer named in them are refused, "
+             "never uploaded: type them under Changes.")
         with ui.row().classes("w-full items-center gap-3"):
             q_split = ui.switch("Split a race over the instances")
             q_parts = ui.number("Parts (0: one per instance)", value=0, min=0, max=32, precision=0).classes("w-56")
@@ -17972,11 +19868,22 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
             raise rulz_fleet.Refused("Pick a past run whose settings are on record.")
         return rec["config"], ""
 
-    def queue_plan(job: str, config: dict, sets: list[str], instance, push: list[str], split: int):
-        entries = fl.plan(job, config, sets=sets, instance=instance or None, push=push, split=split)
+    def queue_plan(job: str, config: dict, sets: list[str], instance, push: list[str], split: int, local: str):
+        """The entries and what they would upload from this computer (rulz_fleet.uploads_of); nothing written."""
+        # (take_known: a file this computer sent for an earlier run goes along again, listed for the confirm)
+        entries = fl.plan(job, config, sets=sets, instance=instance or None, push=push, split=split, local=local,
+                          take_known=True)
+        return entries, rulz_fleet.uploads_of(entries, push)
+
+    def queue_commit(entries: list[dict], uploads: list[dict]):
+        """The instance's checks, then the queue: the entries the person saw, never planned again."""
         checks = rulz_fleet.check_entries(fl, entries)
         fl.enqueue(entries=entries)
-        return [c.get("note") for c in checks if c.get("note")]
+        notes = [c.get("note") for c in checks if c.get("note")]
+        if uploads:
+            notes.append(f"uploads {len(uploads)} item{'s' if len(uploads) != 1 else ''} from this computer "
+                         f"({storage.human_size(sum(u['size'] for u in uploads))}) to the instance before it starts")
+        return notes
 
     async def queue_add():
         try:
@@ -17990,13 +19897,21 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         if q_split.value:
             split = int(q_parts.value or 0) or len([i for i in fl.read()["instances"].values()
                                                     if i.get("enabled", True) and not i.get("gone")])
+        job, sets = (q_job.value or name or "").strip(), (q_sets.value or "").split()
+        push = [q_push.value] if q_push.value else []
+        # the Train tab's settings and a config file are the person's own (uploaded once they confirm the list); a
+        # past run's were written by the instance, so paths of this computer in them are refused (Changes still go)
+        local = "refuse" if q_source.value == "run" else "upload"
         q_add.disable()
         try:
-            notes = await act(queue_plan, (q_job.value or name or "").strip(), config, (q_sets.value or "").split(),
-                              q_instance.value, [q_push.value] if q_push.value else [], split)
+            notes = await fleet_queue_add_flow(
+                lambda: act(queue_plan, job, config, sets, q_instance.value, push, split, local),
+                confirm_fleet_uploads, lambda entries, uploads: act(queue_commit, entries, uploads))
         finally:
             q_add.enable()
-        if notes is not None:
+        if notes is False:
+            ui.notify("Nothing was queued.", type="info")
+        elif notes is not None:
             ui.notify("Added to the fleet queue" + (": " + "; ".join(notes) if notes and notes is not True else ""),
                       type="positive", multi_line=True)
 
@@ -18772,11 +20687,13 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         vast_note.text = f"vast.ai could not be asked: {view.get('discover_error')}"
         vast_note.visible = bool(view.get("discover_error"))
         instances = view["instances"]
-        if changed("instances", [{k: v for k, v in i.items() if k != "age"} for i in instances]):
+        drew = changed("instances", [{k: v for k, v in i.items() if k != "age"} for i in instances])
+        if drew:
             draw_instances(view)
         else:  # only the "seen 12 s ago" moved on
             for inst in instances:
                 state["cards"][inst["id"]]["machine"].text = fleet_machine_line(inst)
+        paint_machine_marks(force=force or drew)
         if changed("queue", [view["queue"], [(i["id"], i.get("label"), i.get("gpu"), i["state"]) for i in instances]]):
             draw_queue(view)
         if changed("settings", view["settings"]):
@@ -19159,7 +21076,8 @@ def build_page(local: bool = True):
                                                           label="Model").classes("w-60") \
                                 .tooltip("The model family. With single files, pick the model the files belong to: "
                                          "anything left empty comes from it on Hugging Face, and the page's "
-                                         "model-specific settings (blocks, LoRA layers) follow it.")
+                                         "model-specific settings follow it: picking another model puts the target "
+                                         "layers and blocks back to that model's defaults.")
                             w["model_path"] = ui.input("Custom path or HF repo id", value=d.model_path) \
                                 .classes("w-96 max-w-full") \
                                 .bind_visibility_from(w["model_preset"], "value", lambda p: p == CUSTOM)
@@ -19218,7 +21136,8 @@ def build_page(local: bool = True):
                                 files_status = hint("")
                                 hint("A file left empty is downloaded on the first run, from Comfy-Org's ComfyUI repackages "
                                      "(MOSS-Image, Krea 2, FIBO 2.0, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and "
-                                     "H3-Image, Z-Image, FLUX.2 Klein 4B, Wan 2.2 TI2V-5B). Exceptions: FLUX 3 Klein comes from "
+                                     "H3-Image, Z-Image, FLUX.2 Klein 4B, Wan 2.2 TI2V-5B); Anima's (the DiT, Qwen3 0.6B and the VAE) from "
+                                     "circlestone-labs/Anima, the 2.9B's DiT from Gazingstars123/Anima-2.9B. Exceptions: FLUX 3 Klein comes from "
                                      "black-forest-labs/flux-3-image-klein-comfy (gated); FLUX.2 Klein 9B's diffusion "
                                      "file from BFL (gated), its text encoder and VAE from Comfy-Org; P-H3-Image from "
                                      "PrunaAI; LTX-2.3's all-in-one file from Lightricks/LTX-2.3 (bf16 46.1 GB) or "
@@ -19256,12 +21175,12 @@ def build_page(local: bool = True):
                                            "w-[40rem]").tooltip("Empty: downloaded. Qwen3.5-9B: MOSS-Image. Qwen3-VL-4B: "
                                                                 "Krea 2, FIBO 2.0, FLUX 3 Klein, P-H3-Image. Qwen3-VL-8B: "
                                                                 "Qwen-Image 2.1, Ideogram 4. Qwen3-8B: FLUX.2 Klein 9B. "
-                                                                "Qwen3-4B: Klein 4B, Z-Image. Qwen3-VL-32B: MiniMax H3 and "
+                                                                "Qwen3-4B: Klein 4B, Z-Image. Qwen3 0.6B: Anima. Qwen3-VL-32B: MiniMax H3 and "
                                                                 "H3-Image. UMT5-XXL: Wan 2.2 TI2V-5B. Gemma 3 12B (with "
                                                                 "tokenizer inside): LTX-2.3. SDXL: the checkpoint's own.")
                                 path_input(f, "vae_file", "VAE file (optional)", "file", "", "w-[40rem]") \
                                     .tooltip("Empty: downloaded. Flux2 VAE: FIBO 2.0, FLUX 3 Klein, both FLUX.2 Kleins, "
-                                             "Ideogram 4 (MOSS-Image: its small variant). Qwen-Image VAE: Krea 2. "
+                                             "Ideogram 4 (MOSS-Image: its small variant). Qwen-Image VAE: Krea 2, Anima. "
                                              "FLUX.1 VAE (ae.safetensors): Z-Image. Wan 2.2 VAE: PAN 2, Wan 2.2 TI2V-5B. "
                                              "Qwen-Image 2.1, MiniMax H3, H3-Image and P-H3-Image: their own. SDXL and "
                                              "LTX-2.3: the checkpoint's own (nothing is downloaded).")
@@ -19312,7 +21231,7 @@ def build_page(local: bool = True):
                              "stabilityai preset), or one all-in-one .safetensors checkpoint under Single files: the "
                              "VAE and both text encoders then come from that file unless you set them. Captions are "
                              "cut at 77 tokens (CLIP's limit). int8 / int8_convrot quantize the UNet's transformer blocks "
-                             "(not nvfp4). Block swap, model split, fine-tune, LoKr / OFT / DoRA, likeness boosters "
+                             "(not nvfp4). Block swap, model split, fine-tune, LoKr / OFT / BOFT / the combined adapters / DoRA, likeness boosters "
                              "(attention, Keel face gain, hull) and the like are greyed out with the reason, and "
                              "a loaded config that sets one has it reset.").bind_visibility_from(
                             w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "sdxl")
@@ -19496,6 +21415,13 @@ def build_page(local: bool = True):
                                              "(exact). int8: grad_out is also quantized per token and multiplied with "
                                              "the int8 weight (about 1% gradient error, saves the bf16 weight copy in "
                                              "backward).")
+                                w["fused_lora"] = ui.switch("Fused LoRA", value=d.fused_lora) \
+                                    .bind_visibility_from(w["int8_matmul"], "value", lambda x: bool(x)) \
+                                    .tooltip("Plain LoRA on int8 layers only (not DoRA, LoKr or OFT). Adds the LoRA "
+                                             "inside the int8 layer's own kernels: its up projection in the forward's "
+                                             "rescale pass, its input gradient in the backward's grad_x GEMM. Same "
+                                             "result up to rounding, a little less memory traffic per layer. Off: "
+                                             "the LoRA runs as separate matmuls. Untested on a GPU so far.")
                                 w["nvfp4_matmul"] = ui.select({True: "native FP4 (RTX 50 / Blackwell)",
                                                                False: "dequantize to bf16"},
                                                               value=d.nvfp4_matmul, label="nvfp4 layers compute") \
@@ -19546,6 +21472,14 @@ def build_page(local: bool = True):
                                              "closely. Training attention is unchanged. Without the package or on an "
                                              "unsupported GPU the log says so and normal attention runs. Not yet "
                                              "compared on a GPU here: compare before relying on it.")
+                                w["sample_speed_boost"] = ui.switch("Speed boost in samples (H3 Image)",
+                                                                    value=d.sample_speed_boost) \
+                                    .tooltip("MiniMax-H3-Image training samples: the first steps (2 of the usual 6) "
+                                             "render at half width and height, then the picture grows to full size "
+                                             "and the rest run there, so a sample renders faster. The idea is SPEED "
+                                             "(Spectral Progressive Diffusion), as in LC Speed Boost. Likeness probes "
+                                             "and LoRA tests stay at full size. Not yet timed in RulZ AI Trainer: "
+                                             "compare the pictures before relying on it.")
 
                     # ---- Dataset
                     with sections.section("Basics", "Dataset", "Images, captions and resolution", "photo_library"):
@@ -19813,60 +21747,167 @@ def build_page(local: bool = True):
                     # ---- LoRA
                     with sections.section("Basics", "LoRA", "Adapter size, layers and blocks", "hub"):
                         with fields():
-                            w["network_type"] = ui.select({"lora": "LoRA", "lokr": "LoKr", "oft": "OFT"},
+                            w["network_type"] = ui.select({"lora": "LoRA", "lokr": "LoKr", "oft": "OFT", "boft": "BOFT",
+                                                           "oftlora": "OFT + LoRA", "oftlokr": "OFT + LoKr",
+                                                           "loralokr": "LoRA + LoKr", "oftloralokr": "OFT + LoRA + LoKr",
+                                                           "loha": "LoHa", "glora": "GLoRA", "delora": "DeLoRA",
+                                                           "psoft": "PSOFT", "hra": "HRA"},
                                                           value=d.network_type, label="Adapter").classes("w-28") \
                                 .tooltip("LoRA: a rank-r pair per layer (rank, alpha). LoKr: a Kronecker pair, about "
                                          "1/64 of the weights at factor 8, which gave the highest likeness and more "
                                          "natural skin in Fizgig's tests, at ~20% slower steps. OFT: rotates each "
                                          "layer's output channels in blocks instead of adding to the weights, which "
-                                         "keeps the base model's structure. LoKr and OFT are LyCORIS files that load "
-                                         "in ComfyUI; diffusers has no loader for them. Rank, alpha and LoRA+ are "
-                                         "LoRA-only.")
+                                         "keeps the base model's structure. BOFT: OFT in butterfly stages (each mixes "
+                                         "channels across twice the span of the one before; untested). LoHa: two "
+                                         "rank-r pairs multiplied element by element (rank up to r squared; untested). "
+                                         "GLoRA: a change that scales with the layer's own weight plus a low-rank part "
+                                         "(untested; the rank must stay below every targeted layer's smaller side). "
+                                         "LoKr, OFT, BOFT, LoHa and GLoRA are LyCORIS files that load in ComfyUI; "
+                                         "diffusers has no loader for them. LoRA, LoHa and GLoRA use rank and alpha; "
+                                         "LoRA+ is LoRA-only. DeLoRA (PEFT, Bini et al. 2025): learns each rank "
+                                         "component's direction and its strength apart, the strength capped by lambda; "
+                                         "the file is a plain LoRA that every loader reads. PEFT used an lr 10-100x a "
+                                         "LoRA's (1e-3). Untested on real weights. PSOFT: trains a small rotation of "
+                                         "each layer's top-rank singular directions (found once at the start) and "
+                                         "saves as a plain LoRA of that rank; untested. HRA (PEFT, Householder "
+                                         "reflections; untested on real weights): trains rank-many reflection vectors "
+                                         "per layer, an orthogonal change of the layer's input side like OFT's, which "
+                                         "starts exactly at the base model. It saves as a plain LoRA that loads "
+                                         "anywhere; resume needs the state folder. Rank must be even; alpha, DoRA, "
+                                         "dropout and weight noise do not apply. OFT + LoRA: an OFT rotation of each "
+                                         "layer's output and a LoRA added on top, trained together (rank, alpha, LoRA+ "
+                                         "for the LoRA; block size, constraint and the rotation lr ratio for the "
+                                         "rotation), saved as ONE file that only the RulZ OFT + LoRA + LoKr Loader node "
+                                         "in ComfyUI (ComfyUI-RulZnodes 1.17.0 or later; 1.18.0 for the LoKr kinds) "
+                                         "reads; untested on real weights. OFT + LoKr, LoRA + LoKr and OFT + LoRA + "
+                                         "LoKr add a LoKr (factor, and its own lr ratio) to the same file and loader.")
                             w["lora_rank"] = ui.number("Rank", value=d.lora_rank, min=1, max=256, precision=0) \
                                 .classes("w-28") \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "lora")
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in RANK_NAMES) \
+                                .tooltip("LoRA, LoHa, GLoRA, DeLoRA and the combined kinds with a LoRA part: the rank of the pairs. HRA: the number of "
+                                         "Householder vectors per layer, which must be even.")
+                            w["delora_lambda"] = ui.number("DeLoRA lambda", value=d.delora_lambda, min=0.01,
+                                                           step=1).classes("w-36") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "delora") \
+                                .tooltip("The size of each layer's change, in the frame scaled by the base weight's "
+                                         "column norms (PEFT's default 15). Alpha does nothing for DeLoRA. PEFT "
+                                         "trained it at lr 1e-3 (10-100x a LoRA's): set the learning rate for that.")
                             w["lora_alpha"] = ui.number("Alpha", value=d.lora_alpha).classes("w-28") \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "lora") \
-                                .tooltip("Scales the LoRA's output by alpha / rank, so alpha equal to rank is a scale "
-                                         "of 1. LoKr and OFT do not use it.")
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in ADAPTER_NAMES) \
+                                .tooltip("Scales the adapter's output by alpha / rank, so alpha equal to rank is a "
+                                         "scale of 1 (LoRA, LoHa, GLoRA and the LoRA part of the combined kinds). LoKr (also as a combined part), OFT, BOFT and "
+                                         "HRA do not use it.")
                             w["oft_block_size"] = ui.number("OFT block size", value=d.oft_block_size, min=2, max=256,
                                                             precision=0).classes("w-36") \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "oft") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in ("oft", "boft") + CB.combined_with("oft")) \
                                 .tooltip("Each layer's output channels are rotated in blocks of this size (the "
                                          "largest divisor of the layer's outputs up to it). Larger blocks rotate more "
                                          "channels together: more freedom and weights (32: about as many as a rank "
                                          "16 LoRA on a square layer).")
+                            w["boft_stages"] = ui.number("Butterfly stages", value=d.boft_stages, min=1, max=16,
+                                                         precision=0).classes("w-36") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "boft") \
+                                .tooltip("BOFT: how many stages (2 by default). Each stage rotates the channels in "
+                                         "blocks after a shuffle, so stage k mixes channels across twice the span "
+                                         "of stage k - 1; each adds about one OFT's weights, step time and "
+                                         "activation memory. A layer without enough even blocks gets fewer stages "
+                                         "(logged). Untested in RulZ AI Trainer.")
                             w["oft_constraint"] = ui.number("OFT constraint (0 = off)", value=d.oft_constraint, min=0,
                                                             step=0.01).classes("w-48") \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "oft") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in ("oft", "boft") + CB.combined_with("oft")) \
                                 .tooltip("COFT: caps how far each layer may rotate away from the base model (the "
                                          "norm of its rotation generator), saved as the file's alpha, which ComfyUI "
                                          "applies the same way. 0 = no cap.")
                             w["oft_scaled_lr"] = ui.checkbox("Scaled OFT lr (experimental)", value=d.oft_scaled_lr) \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "oft") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in ("oft", "boft") + CB.combined_with("oft")) \
                                 .tooltip("An lr per block size, so every block size moves about as far per step as "
                                          "a block of 32 (OneTrainer's Scaled OFT). Off, a block of 64 steps about "
                                          "twice as far as one of 16 at the same lr, which skews a race of block "
                                          "sizes. Block 32 is unchanged. Untested in RulZ AI Trainer.")
+                            w["oftlora_oft_lr_ratio"] = ui.number("Rotation lr ratio", value=d.oftlora_oft_lr_ratio,
+                                                                  min=0.001, step=0.1).classes("w-36") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in CB.combined_with("oft")) \
+                                .tooltip("Combined adapters with an OFT part: the rotation blocks learn at the "
+                                         "learning rate x this ratio (the other parts at the learning rate itself, "
+                                         "LoRA+ included). 1 = one rate for all. Automagic, Keel and Hull ignore it.")
+                            w["combined_lokr_lr_ratio"] = ui.number("LoKr lr ratio", value=d.combined_lokr_lr_ratio,
+                                                                    min=0.001, step=0.1).classes("w-36") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in CB.combined_with("lokr")) \
+                                .tooltip("Combined adapters with a LoKr part: the LoKr tensors learn at the learning "
+                                         "rate x this ratio (the other parts at the learning rate itself). 1 = one "
+                                         "rate for all. Automagic, Keel and Hull ignore it.")
                             w["lokr_factor"] = ui.number("LoKr factor", value=d.lokr_factor, min=1, max=64,
                                                          precision=0).classes("w-32") \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "lokr") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "lokr" or CB.has_part(x, "lokr")) \
                                 .tooltip("w1 is [a, b] with a and b the largest divisors of each layer's output / "
                                          "input size that are <= the factor; w2 holds the rest. Lower = more "
                                          "capacity and bigger files (8: ~400 MB on a 12B model, 16: ~100 MB). "
                                          "Fizgig found no quality gain above 8.")
+                            w["psoft_svd"] = ui.select({"lowrank": "Fast (lowrank)", "full": "Exact (full SVD)"},
+                                                       value=d.psoft_svd, label="PSOFT SVD").classes("w-44") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "psoft") \
+                                .tooltip("How each layer's top singular directions are found, once at the start of a "
+                                         "fresh run. Fast: a seeded approximation (seconds per layer on a CPU, "
+                                         "quicker on a GPU). Exact: the true directions, but much slower (144 s for "
+                                         "one 3072 x 3072 layer on a CPU).")
+                            w["psoft_svd_niter"] = ui.number("SVD iterations", value=d.psoft_svd_niter, min=0,
+                                                             precision=0).classes("w-32") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "psoft") \
+                                .tooltip("Power iterations of the fast SVD (10 by default). More come closer to the "
+                                         "exact directions and take longer. The exact SVD ignores it.")
+                            w["psoft_scales"] = ui.checkbox("Scale vectors", value=d.psoft_scales) \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "psoft") \
+                                .tooltip("Also train two vectors of rank values per layer that scale the rotation's "
+                                         "input and output (rank^2 + 2 x rank trained numbers per layer). Off: the "
+                                         "rotation alone.")
+                            w["psoft_orthogonal"] = ui.checkbox("Keep the rotation orthogonal (Cayley)",
+                                                                value=d.psoft_orthogonal) \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "psoft") \
+                                .tooltip("Keep the rank x rank rotation orthogonal (a Cayley transform), as PSOFT's "
+                                         "paper does. Off: the layer learns a free matrix added to the identity.")
                             w["dora"] = ui.switch("DoRA", value=d.dora) \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x != "oft") \
-                                .tooltip("Weight-decomposed LoRA / LoKr: each layer's weight is split into a "
+                                .bind_visibility_from(w["network_type"], "value",
+                                                      lambda x: x not in ("oft", "boft", "delora", "psoft", "hra") + CB.COMBINED_KINDS) \
+                                .tooltip("Weight-decomposed LoRA / LoKr / LoHa / GLoRA: each layer's weight is split into a "
                                          "direction (the adapter changes it) and a magnitude per input channel that "
                                          "trains on its own. Saved as dora_scale keys that ComfyUI applies; "
                                          "diffusers cannot read them. Each step also computes the layer's norm from "
                                          "its full weight: steps about 40% slower (Krea 2).")
                             w["lora_plus_ratio"] = ui.number("LoRA+ ratio (0 = off, 16 = paper)",
                                                              value=d.lora_plus_ratio, step=1).classes("w-60") \
-                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "lora") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x in ("lora",) + CB.combined_with("lora")) \
                                 .tooltip("lora_up learns at the learning rate x this ratio, which converges faster. "
-                                         "LoRA only; Automagic, Keel and Hull ignore it.")
+                                         "LoRA (and the LoRA part of a combined adapter) only; Automagic, Keel and Hull ignore it.")
+                            w["lora_init"] = ui.select({"default": "Default", "eva": "EVA"}, value=d.lora_init,
+                                                       label="LoRA start").classes("w-32") \
+                                .bind_visibility_from(w["network_type"], "value", lambda x: x == "lora") \
+                                .tooltip("Default: lora_down random, lora_up zero. EVA (Explained Variance "
+                                         "Adaptation): a short pass over your pictures finds the main directions "
+                                         "each layer's input varies in, and lora_down starts as those (lora_up still "
+                                         "zero, so step 0 is the base model); with EVA rho above 1 the rank is also "
+                                         "shared out between the layers by how much each explains. Language-model "
+                                         "evidence only; not yet tested on real diffusion weights.")
+                            w["eva_batches"] = ui.number("EVA batches (most)", value=d.eva_batches, min=2, max=512,
+                                                         precision=0).classes("w-36") \
+                                .bind_visibility_from(w["lora_init"], "value", lambda x: x == "eva") \
+                                .tooltip("The most batches the start pass reads. It stops sooner once every layer's "
+                                         "directions have settled (EVA settle tau). Each is one forward with no "
+                                         "gradient.")
+                            w["eva_rho"] = ui.number("EVA rho (1 = no redistribution)", value=d.eva_rho, min=1, max=8,
+                                                     step=0.5).classes("w-52") \
+                                .bind_visibility_from(w["lora_init"], "value", lambda x: x == "eva") \
+                                .tooltip("A layer may take up to rank x rho directions; the total rank stays the "
+                                         "same, so the layers that explain the most variance get the rank. 1 keeps "
+                                         "every layer at the LoRA rank. A race needs 1.")
+                            w["eva_tau"] = ui.number("EVA settle tau", value=d.eva_tau, min=0.5, max=1, step=0.01) \
+                                .classes("w-36") \
+                                .bind_visibility_from(w["lora_init"], "value", lambda x: x == "eva") \
+                                .tooltip("A layer has settled when its directions from one batch to the next have "
+                                         "a cosine of at least this. Lower settles sooner, on rougher directions.")
+                            w["eva_whiten"] = ui.switch("EVA whiten", value=d.eva_whiten) \
+                                .bind_visibility_from(w["lora_init"], "value", lambda x: x == "eva") \
+                                .tooltip("Divide each direction by the square root of its singular value, so a layer's "
+                                         "directions start at equal scale instead of unit length.")
                         with fields():
                             w["finetune"] = ui.switch("Fine-tune the whole model, then extract a LoRA",
                                                       value=d.finetune).tooltip(
@@ -19903,6 +21944,15 @@ def build_page(local: bool = True):
                                          "2026), measured above an unheld fine-tune in likeness and prompt-following. "
                                          "It replaces weight decay, which would shrink the model's own weights toward "
                                          "zero. Keeps the window's original weights on the GPU (1-2 bytes each).")
+                            w["finetune_step_in_backward"] = ui.switch(
+                                "Step in the backward pass (Adafactor, less VRAM)",
+                                value=d.finetune_step_in_backward).tooltip(
+                                "Adafactor only. Each layer steps as soon as its gradient is complete and the "
+                                "gradient is freed, so a window needs about 7 bytes per weight instead of 10 and "
+                                "fewer windows make a cycle (after ai-toolkit). The update is Adafactor's own, but "
+                                "Max grad norm is not applied, gradient accumulation must be 1, and a layer whose "
+                                "gradient is not finite sits that step out while the others step. Untested on a GPU: "
+                                "compare a short run with it off.")
                             w["finetune_resume"] = ui.input("Continue from deltas (optional)",
                                                             value=d.finetune_resume).classes("w-96 max-w-full")
                         ft_fields.bind_visibility_from(w["finetune"], "value")
@@ -19941,6 +21991,13 @@ def build_page(local: bool = True):
                                                                        value=d.training_adapter_strength, step=0.05) \
                                 .classes("w-40").bind_visibility_from(w["adapter_mode"], "value",
                                                                       lambda x: x != "none")
+                        subhead("Merge LoRAs into the model")
+                        hint(MERGE_LORAS_HINT)
+                        w["merge_loras"] = MergeLoraRows()
+                        w["merge_loras"].value = d.merge_loras
+                        w["merge_loras"].set_family(f.current_family())
+                        f.family_callbacks.append(w["merge_loras"].set_family)
+                        ui.button("Add a LoRA", icon="add", on_click=lambda: w["merge_loras"].add()).props("outline")
                         subhead("Target layers")
                         with ui.row().classes("w-full items-center gap-1"):
                             for t in TARGETS:
@@ -19965,7 +22022,7 @@ def build_page(local: bool = True):
                             block_boxes: list = []
 
                             def n_blocks() -> int:
-                                return N_BLOCKS[preset_arch(w["model_preset"].value, w["model_path"].value)]
+                                return family_blocks(w["model_preset"].value, w["model_path"].value)
 
                             def blocks_from_text():
                                 from rulztrainer.lora import parse_blocks
@@ -20015,7 +22072,7 @@ def build_page(local: bool = True):
                                     if i >= min(N_BLOCKS.values()):  # blocks only some families have
                                         cb.bind_visibility_from(
                                             w["model_preset"], "value",
-                                            lambda p, i=i: i < N_BLOCKS[preset_arch(p, w["model_path"].value)])
+                                            lambda p, i=i: i < family_blocks(p, w["model_path"].value))
                                     block_boxes.append(cb)
                             w["lora_blocks"].on_value_change(lambda e: blocks_from_text())
                         with ui.column().classes("w-full gap-0").bind_visibility_from(
@@ -20063,7 +22120,7 @@ def build_page(local: bool = True):
                             w["resume_force"] = ui.checkbox(
                                 "Resume even when the model, rank or targets differ", value=d.resume_force) \
                                 .tooltip("Leave this off and a training state trained as a different model, network, "
-                                         "rank, LoKr factor, OFT block size, DoRA or target groups is refused. Turn "
+                                         "rank, LoKr factor, OFT block size, BOFT stages, DoRA or target groups is refused. Turn "
                                          "it on and those differences become warnings, and the run still starts. A "
                                          "different transformer file or quantization only warns either way.")
 
@@ -20084,8 +22141,10 @@ def build_page(local: bool = True):
                             w["optimizer"] = ui.select(list(OPTIMIZERS), value="adamw8bit", label="Optimizer") \
                                 .classes("w-40") \
                                 .tooltip("adamw and adamw8bit (8-bit state, less memory) are the standard; adafactor is "
-                                         "what a fine-tune uses. automagic3, automagic4 and the keel family tune "
-                                         "their own learning rate; hull moves each layer by a share of its own weight.")
+                                         "what a fine-tune uses; came is Adafactor-like for LoRAs (untested). automagic3, automagic4 and the keel family tune "
+                                         "their own learning rate; hull moves each layer by a share of its own weight; "
+                                         "prodigyplus (Prodigy + Schedule-Free, untested here) finds its own rate and "
+                                         "averages its weights instead of following a schedule.")
                             # a family rule can hang on the optimizer (SDXL's Keel face gain): check them again
                             w["optimizer"].on_value_change(
                                 lambda _: None if getattr(f, "family_released", False) else f.apply_family_support())
@@ -20219,6 +22278,16 @@ def build_page(local: bool = True):
                                 .bind_visibility_from(w["hull_regions"], "value", lambda x: x == "parts") \
                                 .tooltip("How much harder body cells push the update. 1 changes nothing.")
                         with ui.column().classes("w-full gap-2").bind_visibility_from(
+                                w["optimizer"], "value", lambda x: x in SCHEDULE_FREE):
+                            hint(PRODIGYPLUS_NOTE)
+                            w["prodigyplus_args"] = ui.input("Optimizer options (prodigyplus)",
+                                                             value=d.prodigyplus_args).classes("w-[40rem]") \
+                                .tooltip("key=value words, values as in Python (True, 1e-5, None, 0.9,0.99). The default "
+                                         "is Fizgig's recipe without bias correction: add use_bias_correction=True for "
+                                         "its warm-up, which on a run of a few hundred steps kept the rate at its start "
+                                         "in Fizgig's test. The Weight decay field sets weight_decay; the learning rate "
+                                         "(1.0) is locked.")
+                        with ui.column().classes("w-full gap-2").bind_visibility_from(
                                 w["optimizer"], "value", lambda x: x in AUTOMAGIC):
                             hint("Automagic tunes its own learning rate: the learning rate above is its start, and the "
                                  "schedule and warm-up are ignored. Automagic 4 also caps the step of the most "
@@ -20310,7 +22379,8 @@ def build_page(local: bool = True):
                                     .tooltip("Each LoRA pair's gradient is scaled by the other factor's r x r Gram "
                                              "(Riemannian preconditioned LoRA), so the update does not depend on "
                                              "how the delta is split between lora_down and lora_up and neither "
-                                             "factor takes it all. LoKr and OFT have no pairs: nothing happens.")
+                                             "factor takes it all. LoKr, LoHa, GLoRA, OFT, BOFT and HRA have no pairs (the LoRA part of a combined kind does): "
+                                             "nothing happens.")
                                 w["keel_gauge_eps"] = ui.number("Gauge eps", value=d.keel_gauge_eps, min=0.0001,
                                                                 max=1, step=0.01, format="%.3f").classes("w-32") \
                                     .tooltip("The preconditioner's floor as a fraction of the larger Gram's mean "
@@ -20607,8 +22677,38 @@ def build_page(local: bool = True):
                                          "over about the last 1 / (1 - decay) images (50 at 0.98); training goes on "
                                          "with the raw weights. Fizgig measured 0.98 at +5 likeness points late in a "
                                          "run with half the swing between checkpoints; 0.995 lagged behind.")
+                            if hasattr(d, "ema_on_cpu"):  # (TrainConfig's field; the choices are its own)
+                                w["ema_on_cpu"] = ui.select({"auto": "Auto", "on": "On", "off": "Off"},
+                                                            value=getattr(d, "ema_on_cpu", "auto"),
+                                                            label="Weight average in system memory").classes("w-56") \
+                                    .tooltip("Where the weight average is kept. Auto: in system memory when it is large "
+                                             "(LoKr, high rank) or blocks are swapped, which saves up to about 1 GB on "
+                                             "the card with the same numbers; On: always in system memory; Off: always "
+                                             "on the card.")
+                        prodigyplus_held: dict = {}  # what the form held before prodigyplus locked its three boxes
+
+                        def sync_prodigyplus(_=None):
+                            """prodigyplus: Learning rate 1.0, Weight average 0 and Max grad norm 0, each locked while it
+                            is the optimizer (config.validate_prodigyplus refuses any other value); leaving it puts the
+                            earlier values back, unless the box has been given another value since."""
+                            on = (w["optimizer"].value or "") in SCHEDULE_FREE
+                            if on and not prodigyplus_held:
+                                for key, locked in PRODIGYPLUS_LOCKS.items():
+                                    prodigyplus_held[key] = w[key].value
+                                    w[key].value = locked
+                                    w[key].disable()  # (the note under Optimizer says why)
+                            elif not on and prodigyplus_held:
+                                for key, locked in PRODIGYPLUS_LOCKS.items():
+                                    w[key].enable()
+                                    if w[key].value == locked and prodigyplus_held.get(key) is not None:
+                                        w[key].value = prodigyplus_held[key]
+                                prodigyplus_held.clear()
+
+                        w["optimizer"].on_value_change(sync_prodigyplus)
+                        sync_prodigyplus()
                         w["sample_prompts"] = ui.textarea("Sample prompts (one per line; empty = no samples)") \
                             .classes("w-full")
+                        hint("End a line with --seed 77 to render that prompt on seed 77 every time")
                         w["sample_start_images"] = ui.textarea(
                             "Sample start pictures (one path per line, matching sample prompts)").classes("w-full") \
                             .tooltip("Wan 2.2 I2V-A14B: the start picture for each sample prompt, by line; empty uses "
@@ -20829,6 +22929,12 @@ def build_page(local: bool = True):
                              ).bind_visibility_from(
                             w["model_preset"], "value",
                             lambda p: preset_arch(p, w["model_path"].value) == "zimage")
+                        hint("Anima: Base samples 20 steps at CFG 4.5 with the card's negative prompt; Anima Turbo, set as the "
+                             "sampling model below, takes 10 steps at CFG 1 (the sampler's shift of 3 is built in). No "
+                             "turbo LoRA applies."
+                             ).bind_visibility_from(
+                            w["model_preset"], "value",
+                            lambda p: preset_arch(p, w["model_path"].value) == "anima")
                         hint("FLUX.2 Klein 4B: no turbo LoRA exists. Base samples 50 steps at CFG 4.0 (the diffusers "
                              "Klein pipeline's defaults); the distilled "
                              "black-forest-labs/FLUX.2-klein-4B as the sampling model below takes 4 steps at CFG 1."
@@ -21059,6 +23165,22 @@ def build_page(local: bool = True):
                                 .props("outline")
                         region_info = hint("")
                         region_row = ui.row().classes("w-full gap-2")
+                        with fields():
+                            w["background_kept"] = ui.select(
+                                {"all": "Off", "half": "To half", "quarter": "To a quarter"},
+                                value=d.background_kept if d.background_kept in ("all", "half", "quarter") else "all",
+                                label="Reduce the background sent through the model (faster training)") \
+                                .classes("w-96 max-w-full").tooltip(
+                                    f"{capabilities.background_kept_names()}, with the region-weighted loss: each step "
+                                    "runs the person, a 2-cell ring "
+                                    "around them and this share of the rest of the background, re-drawn every step "
+                                    "(MiniMax-H3-Image and P-H3-Image: in their 32 px tokens, the ring 2 tokens); "
+                                    "the loss is taken over those cells. Samples and probes always use the whole "
+                                    "picture. Pictures without a person mask train whole. Batch size 1. It also "
+                                    "shifts some of the loss weight from the background to the subject. Windows "
+                                    "plans 1 GB more. Measured on Krea 2 only so far (a quarter: 35% faster steps); "
+                                    "the other models are untested on a GPU. Expect less on FLUX.2 Klein, where the "
+                                    "text rows are a large part of each step.")
                         with advanced():
                             with fields():
                                 w["face_margin"] = ui.number("Face box margin", value=d.face_margin, step=0.05) \
@@ -21453,11 +23575,17 @@ def build_page(local: bool = True):
                              "a dog), each with its own caption and without your trigger word. They train beside your "
                              "pictures at their own loss weight, so the model's idea of the kind stays broad while "
                              "the LoRA learns your subject. Every picture needs a caption: the run stops at its start "
-                             "when one has none. Sub-folders count; videos are left out. The folder must be apart "
-                             "from the dataset folders. Not with LoRA Isolation or a full fine-tune. Never run on a "
+                             "when one has none, unless you give a caption for pictures without one. Sub-folders "
+                             "count; videos are left out. The folder must be apart from the dataset folders. Not "
+                             "with LoRA Isolation or a full fine-tune. Never run on a "
                              "real model here (unit-tested only), and Fizgig published no measurements for it.")
                         with fields():
                             path_input(f, "reg_dir", "Regularisation folder (empty = off)", "dir", d.reg_dir)
+                            w["reg_caption"] = ui.input("Caption for pictures without one", value=d.reg_caption,
+                                                        placeholder="a woman").classes("w-[26rem] max-w-full") \
+                                .tooltip("For pictures without a caption file, e.g. a woman. Such a picture then "
+                                         "takes this caption instead of stopping the run. Empty = they stop the run, "
+                                         "as before. Do not use your trigger word in it.")
                             w["reg_weight"] = ui.number("Loss weight", value=d.reg_weight, min=0.01, step=0.1) \
                                 .classes("w-32").tooltip("How much a regularisation picture's loss counts against "
                                                          "one of yours (1 = the same). It does not change how often "
@@ -21469,6 +23597,16 @@ def build_page(local: bool = True):
                                          "number of passes over your pictures; 0 = the whole folder every epoch; "
                                          "N = that many. Each epoch takes the next pictures of a shuffled pass, so "
                                          "the whole folder is seen before any picture repeats.")
+
+                        def new_training(_prev, now):
+                            """A person picked a different dataset: the last run's subject settings go (a restore, a
+                            Reset, the wizard or a loaded config set the datasets without this event)."""
+                            cleared = reset_subject_settings(w, now)
+                            if cleared:
+                                ui.notify(new_training_note(cleared), type="info")
+
+                        if isinstance(w.get("datasets"), DatasetPicker):
+                            w["datasets"].user_listeners.append(new_training)
 
                     # ---- Likeness probes
                     with sections.section("Likeness", "Likeness probes & controller",
@@ -22179,8 +24317,8 @@ def build_page(local: bool = True):
                             hint("Train the same subject two or three times with different seeds (or keep a race's "
                                  "finalists: their _best files), then average what each one changes in the model and "
                                  "save it as one LoRA: the model soup of Wortsman et al. (2022). What the runs agree on, "
-                                 "likely the likeness, stays; what each learned on its own fades. LoRA and LoKr files of "
-                                 "the same model; not OFT or DoRA. The average of LoRAs that disagree is weaker than "
+                                 "likely the likeness, stays; what each learned on its own fades. LoRA, LoKr and LoHa files of "
+                                 "the same model; not GLoRA, OFT, BOFT, the combined kinds or DoRA. The average of LoRAs that disagree is weaker than "
                                  "each, so it is tried at a few strengths. Untested on this trainer: compare by eye too.")
                             w["soup_files"] = ui.textarea("LoRA files (one per line)").props("autogrow") \
                                 .classes("w-full")
@@ -22243,7 +24381,7 @@ def build_page(local: bool = True):
                                  "like (musubi-tuner's post-hoc EMA). Checkpoints of one run, in any order: they are put "
                                  "in step order by the step in each file name. If a name has none, all are ordered by "
                                  "modification time and treated as evenly spaced. Checkpoints to keep limits how far "
-                                 "back it can reach. LoRA and LoKr files; not OFT or DoRA.")
+                                 "back it can reach. LoRA, LoKr and LoHa files; not GLoRA, OFT, BOFT, the combined kinds or DoRA.")
                             ema_files = ui.textarea("Checkpoints (one per line)").props("autogrow").classes("w-full")
                             with fields():
                                 ema_mode = ui.select({"sigma_rel": "Power (EDM2)", "beta": "Decay per checkpoint"},
@@ -22378,6 +24516,8 @@ def build_page(local: bool = True):
                 error_box.visible = False
                 resume_box = ui.label("").classes("rz-banner warning")
                 resume_box.visible = False
+                slow_box = ui.label("").classes("rz-banner warning")  # steps getting slower (status "slowdown")
+                slow_box.visible = False
                 disk_box = ui.label("").classes("rz-banner warning")
                 disk_box.visible = False
                 bucket_box = ui.label("").classes("rz-banner info")
@@ -23118,6 +25258,7 @@ def build_page(local: bool = True):
                     for key in ("stage", "step", "loss", "lr", "eta"):
                         show(key, "-")
                     resume_box.visible = False
+                    slow_box.visible = False
                     return
                 step, total = st.get("step", 0), st.get("total", 0) or 0
                 eta = st.get("eta")
@@ -23161,6 +25302,9 @@ def build_page(local: bool = True):
                 notice = str(st.get("resume_notice") or "").strip()
                 resume_box.text = notice
                 resume_box.visible = bool(notice)
+                slow = st.get("slowdown") if isinstance(st.get("slowdown"), dict) else None
+                slow_box.text = str(slow.get("message") or "") if slow else ""
+                slow_box.visible = bool(slow_box.text)
                 # before the first step the run's bar moves (the Stage tile says how far the stage is), so a long
                 # setup step does not sit at a still 0%
                 setup = act is not None and step == 0 and not str(st.get("stage") or "").startswith("training")
@@ -23465,7 +25609,7 @@ def build_page(local: bool = True):
             with ui.tab_panel(tab_fleet):
                 with ui.column().classes("rz-page gap-4"):
                     build_fleet_tab(form_config, charts, vast_ui.build_sends_card if vast_ui is not None else None,
-                                    train_form=f, goto=goto)
+                                    train_form=f, goto=goto, vast=vast_ui)
 
         # ------------------------------------------------------------ Rent GPUs
         if tab_rent is not None:
@@ -23848,7 +25992,17 @@ the last likeness probe and a small chart.
 **Fleet queue**: a run added here goes to the first instance with nothing running and nothing waiting, and an
 instance that finishes takes the next one. The settings come from the Train tab, a config file or a past run; a
 local dataset folder can be sent first. **Split a race over the instances** deals a race's configurations over the
-instances, one part each; the parts are compared by best likeness under Past runs (a relay cannot be split).
+instances, one part each; the parts are compared by best likeness under Past runs (a relay cannot be split). Model and
+reference files of this computer named in the Train tab's settings, in a config file or typed under Changes (a
+sampling LoRA, a turbo LoRA, a model file), and those settings' regularisation folder, are uploaded to the instance
+when the run starts, after you confirm the list of paths and sizes; a file it already has is not sent again, and a
+file changed since you queued the run is refused. A past run's settings were written by the instance, so they never
+upload files of this computer and nothing in them is looked up here: a path with a drive in them is refused (pick the
+file on the Train tab, or type it under Changes), any other path is the instance's own. A file this computer sent for
+that run before goes along again only when you confirm the list (here, and under Previous Runs > Queue again on the
+Fleet); a continue never takes one along. A drive, the home folder or a folder holding it is never uploaded, and a
+network path (a file on a shared folder of another computer) is refused without being looked up: copy the file to
+this computer first. Relative paths are read on the instance.
 
 **Automatic downloads**: logs, probe images, sample images, training maps, the best LoRA and every LoRA each have
 their own rule: never, when the run ends, or while it runs. **Watches** raise an event when a number goes above or
@@ -23889,7 +26043,10 @@ one can kill its run.
 in through vast.ai's Instance Portal (the same token as vast.ai's Open button). Its **⋮** menu has **Update
 RulZ AI Trainer…**, which shows the installed and the newest version first, then updates the code (and the requirements
 when they changed) and restarts its WebUI; it waits while a run is going. **Reboot the instance…** has vast.ai stop
-and start its container: the disk is kept, a run going there is killed (the dialog says so first).
+and start its container: the disk is kept, a run going there is killed (the dialog says so first). **Favorite this
+machine…** and **Ignore this machine…** put the machine the instance runs on in the shared list of favorite and ignored
+vast.ai machines (the Rent GPUs tab's), or take it off again; the instance keeps running, billing and taking queued
+runs. The card's title says **Favorite machine** or **Machine ignored**.
 
 ## Wizard
 New to LoRA training? The **Wizard** tab sets up a character / person LoRA (or a style or an object) in seven short
@@ -23905,7 +26062,11 @@ that applies to anything) and *Object* (an animal, product or thing) skip the id
 face or body references, no probe prompts, and the probe-dependent extras (likeness boosters, the race) are left out.
 Sample pictures are on at every checkpoint instead. There is no automatic likeness score, so you pick the best
 checkpoint by eye: from the samples, on **Test LoRAs**, or with **Blind compare** on **Previous Runs**. Mirrored copies
-start on; turn them off if the object is not symmetric (text, a logo).
+start on; turn them off if the object is not symmetric (text, a logo). For a *Style* the Wizard picks `came` at a fixed
+5e-5 on MOSS-Image, Anima, Qwen-Image 2.1, FLUX 3 Klein, Krea 2, Z-Image Turbo, SDXL and MiniMax H3 (image and video), as
+Fizgig's Style presets do (Z-Image Base keeps `muon` at 1.5e-4). Fizgig compared `came` with Muon and Automagic v3 on an
+8-picture papercut set, not with `adamw8bit`, and `came` has not run on a real model in RulZ AI Trainer yet; the other models
+keep `adamw8bit`.
 
 ## Quick start
 1. **Datasets**: on the Dataset tab, *Create dataset*, open it and upload images with same-name `.txt` captions (or
@@ -23958,6 +26119,9 @@ new ones) and folders elsewhere added with *Add a folder*. Click one to open it.
 machine that is a plain copy; a file with the same name is replaced). *Copy from a folder* copies the images and
 captions of a folder on that machine (sub-folders kept, files the dataset already has left alone). Each picture has
 its caption and the Face ref / Body ref ticks, and *Train on this dataset* ticks it for training.
+*Delete dataset* (opened dataset, folders made in `datasets/` only) moves its folder to the Recycle Bin on Windows and deletes it for
+good where there is none (Linux, Docker, vast.ai); a Hugging Face zip dataset has *Forget* instead, and a dataset a run reads
+is refused.
 *Check dataset* (in an opened dataset, under the Look consistency filter) reads the pictures on the CPU and reports what
 hurts character LoRAs: near-identical photos (pick one to keep per group; *Move the others out* sends the rest to
 `excluded_by_look/`, and *Move all back* restores them), photos with no face, several faces, a face that is too small or
@@ -24028,13 +26192,15 @@ checkpoints; longer averages (0.995) lag behind. Training states keep both the r
 ## Sampling model
 Optionally sample with a different checkpoint than you train on (for example train on Base, preview on SFT).
 The trained LoRA is copied onto it before each sampling pass; the training model waits in system RAM meanwhile.
+Anima: the Wizard sets Anima Turbo here (its prompts are cached with Turbo's own adapter).
 
 ## Turbo LoRA
 An optional ComfyUI-format LoRA (for example an 8-step distill) applied only while generating sample images,
 never during the training step. Set *Sample steps* to match it.
 
 ## Optimizers
-`adamw8bit` is the Train tab and Wizard starting choice (AdamW with 8-bit state); a config with no optimizer uses
+`adamw8bit` is the Train tab and Wizard starting choice (AdamW with 8-bit state; the Wizard's Style goal picks `came` on
+the models listed under Style and object goals); a config with no optimizer uses
 `adamw`, which keeps full-precision state, and `adafactor` uses a smaller
 one (the fine-tune choice). `automagic3` and `automagic4` tune the learning rate themselves from the weights' update
 directions (the rate you set is the start; schedule, warm-up, LoRA+ and the per-image rate do not apply; *Automagic
@@ -24060,7 +26226,7 @@ evened out by a running mean of its size (NorMuon, OneTrainer's default Muon): r
 its own: the *Gauge preconditioner* scales each LoRA pair's gradient by the other factor's r x r Gram (Riemannian
 preconditioned LoRA), so the update does not depend on how the delta is split between `lora_down` and `lora_up`
 and neither factor takes it all (*Gauge eps* is its floor); the *Cautious mask* drops a preconditioned gradient
-element that points against the raw gradient. LoKr and OFT have no pairs, so there Keel is Automagic 4. *Paired
+element that points against the raw gradient. LoKr, OFT and BOFT have no pairs, so there Keel is Automagic 4. *Paired
 sigma* gives all of a step's micro-batches one noise level, and the *Noise bands* keep, per weight tensor, the
 gradient power seen in each band of the noise level, so a step's gradient enters at the tensor's overall scale
 whatever its band and the quiet bands (where the face forms) take steps as large as the loud ones; *Band weights*
@@ -24094,16 +26260,38 @@ no cap on the most sensitive weights and no *Vote*, *Sensitivity quantile* or *M
 the version ostris advises where Automagic 4 is unstable; its step is slower. Never run on a real model: race them
 against `keel` before relying on them.
 
-## Adapters: LoRA, LoKr, OFT and DoRA
+## Adapters: LoRA, LoKr, OFT, BOFT, LoHa, GLoRA, PSOFT, HRA and DoRA
 The *Adapter* field (Train tab, LoRA section) picks what each layer learns. **LoRA**: a rank-r pair. **LoKr**: a
 Kronecker pair (factor 8 is Fizgig's best measured likeness). **OFT**: rotates each layer's output channels in blocks
 (*OFT block size*, 32) instead of adding to the weights, which keeps the base model's structure; the OFT paper found
-better subject identity than LoRA and stable long runs. *OFT constraint* > 0 caps how far a layer rotates.
+better subject identity than LoRA and stable long runs. *OFT constraint* > 0 caps how far a layer rotates. **BOFT** (butterfly OFT, untested): OFT in *Butterfly stages*
+(2) stages, each mixing channels across twice the span of the one before; it reuses the OFT block size, constraint and
+scaled lr, and each stage costs about one OFT's step time and activation memory. Its files load in ComfyUI's normal
+LoRA loader, not in diffusers. **PSOFT** (untested on real weights): finds each layer's top-rank
+singular directions once at the start (an SVD, logged with its time) and trains only a small rank x rank rotation of
+them; it saves as a plain LoRA of that rank, runs only from a state folder (not a LoRA file) and is refused in races,
+with DoRA, LoRA+ and a fine-tune.
 *Scaled OFT lr* (experimental, untested) gives each block size its own learning rate so every size moves about as far
-per step as a block of 32 (block 32 itself unchanged). **DoRA**
-(a switch for LoRA and LoKr): a magnitude per input channel trains on its own while the adapter steers the
-direction; steps are about 30 to 40% slower on Krea 2. OFT and DoRA files load in ComfyUI exactly as trained (not in diffusers). To
+per step as a block of 32 (block 32 itself unchanged). **HRA** (Householder reflection adaptation; never run on real
+weights here, no likeness numbers yet): trains *Rank* Householder vectors per layer (the rank must be even; alpha
+is ignored), so the layer's weight becomes itself times a product of reflections: an orthogonal change of the
+input side like OFT's. It starts exactly at the base model and keeps the weights' norms. The file is a plain LoRA
+holding that exact change, so it loads in ComfyUI, diffusers and any LoRA loader (exact for the base weights it
+trained on; very slightly off on a base of another precision). A run resumes only from its state folder, not
+from the saved LoRA. DoRA, LoRA dropout and a full fine-tune are refused with HRA; weight noise is skipped. **DoRA**
+(a switch for LoRA, LoKr, LoHa and GLoRA): a magnitude per input channel trains on its own while the adapter steers the
+direction; steps are about 30 to 40% slower on Krea 2. OFT, BOFT and DoRA files load in ComfyUI exactly as trained (not in diffusers). To
 compare them, race rows such as `network_type=oft` or `dora=true` against a LoKr row.
+
+**LoHa** (LyCORIS, also in PEFT): two rank-r pairs multiplied element by element (a Hadamard product), so the change
+can reach rank r squared with only twice a LoRA's weights; it uses *Rank* and *Alpha* (alpha / rank scales it, like a
+LoRA). **GLoRA** (LyCORIS): a change that scales with the layer's own weight, W a1 a2, plus a low-rank part b1 b2, so
+the frozen layer runs on a slightly changed input; *Rank* must stay below the smaller side of every targeted layer.
+ComfyUI loads both files as they are; diffusers does not. A GLoRA file is exact for the base precision it was trained
+on (its change comes from the base weights) and slightly different on a base of another precision. Both are
+completeness options, not yet tested on real weights: LoKr and DoRA tied a plain LoRA on Krea 2, and LoHa is the same
+kind of adapter as LoKr. A LoHa file can be souped and post-hoc averaged (read as a rank r squared LoRA) and used as
+a sampling-only extra; a GLoRA file cannot (its change needs the base weights).
 
 ## Trigger attention and identity alignment
 Two training-only losses (Train tab, Region-weighted loss section; the Wizard's experimental extras). **Keep
@@ -24234,7 +26422,7 @@ their probes are not the same test then. The images are kept with the run, as sm
 `output/_history/<run id>/`, so a later run with the same job name does not replace them; *Remove from history* deletes
 them too. Runs saved before v2.4.0 get theirs from *Import old runs* while their job folder still holds that same run.
 
-**Run again and settings diff.** Each new run's history file keeps all of the run's settings (runs saved before 4.13.0 get theirs from *Import old runs* while their job folder still holds that run, and vast.ai runs from the `config.yaml` the Fleet downloaded; a run whose settings were never kept has only a part of them). Tick runs and use the buttons under the table. **Open in Train tab** (one run) fills the Train tab with that run's settings under a free job name and takes you there; the notice has an Undo, and says how many settings an old run did not record (they stay at their defaults, so check the model and dataset paths). **Queue again** (one or more runs) adds each run to the queue again; leave **Seeds** empty to keep each run's seed, type `+1` to add one to it, or give a list such as `1-4` or `1, 3, 7` to queue every ticked run once per seed, named `<job>_s<seed>`. Choose **This PC** or, when a Fleet is set up, **Fleet** (the first idle instance takes each run). A run whose settings were only partly recorded is not queued, and the notice says why. **Compare settings** (two to four runs) lists only the settings that differ, one column per run; settings a run did not record are not compared.
+**Run again and settings diff.** Each new run's history file keeps all of the run's settings (runs saved before 4.13.0 get theirs from *Import old runs* while their job folder still holds that run, and vast.ai runs from the `config.yaml` the Fleet downloaded; a run whose settings were never kept has only a part of them). Tick runs and use the buttons under the table. **Open in Train tab** (one run) fills the Train tab with that run's settings under a free job name and takes you there; the notice has an Undo, and says how many settings an old run did not record (they stay at their defaults, so check the model and dataset paths). **Queue again** (one or more runs) adds each run to the queue again; leave **Seeds** empty to keep each run's seed, type `+1` to add one to it, or give a list such as `1-4` or `1, 3, 7` to queue every ticked run once per seed, named `<job>_s<seed>`. Choose **This PC** or, when a Fleet is set up, **Fleet** (the first idle instance takes each run; when a run would upload files of this computer, files it sent for that run before, it lists them with their sizes first and queues that run only on **Upload and queue**). A run whose settings were only partly recorded is not queued, and the notice says why. A vast.ai run's settings were written by the instance, so a job name in them that is a path is refused, and so is a network path (a shared folder of another computer) in any of its settings when it is queued again on This PC or opened in the Train tab (which leaves a network output folder or resume state out); a run of this computer's own is taken as it is. **Compare settings** (two to four runs) lists only the settings that differ, one column per run; settings a run did not record are not compared.
 
 **Experiments** (since 4.16.0). An experiment repeats each configuration with several training seeds, because runs of the same settings differ by several points and one run cannot tell a better setting from luck. To make one, tick runs and use **Queue again** with **Seeds** such as `1-4` and an **Experiment name**: every ticked run becomes one arm (its own arm name if it has one, else its label cut to 40 characters) with one run per seed. Or set *Experiment* and *Arm* under Advanced > Experiment on the Train tab (the same arm, a different seed for each run). Both only tag the runs; training is unchanged. The **Experiments** section, above Saved files, lists the experiments newest first. Pick the metric (combined, face, body or gold), which probes count (the second half of each run, or from a step), how they become one score per run (mean, best or final) and the baseline arm; your choices are kept per experiment. The table gives each arm's runs, mean, spread (sd) and 95% interval, the copy-limit breaches, how much of the framing was kept, where the score came from and its runs. Under it, each arm gets a verdict against the baseline: whether the gap is settled or inside the noise, and how many runs per arm would settle it. The run, not the probe seed, is the unit: the probes of one run share its LoRA, so more probes do not make the arm more certain, more runs do. **Runs with the same settings in your history** pools every saved run that has the baseline's exact settings, tagged or not, so a single new run can be read against the spread you have already seen. The chart shows every run as a dot, each arm's mean as a diamond and its interval as a line.
 
@@ -24368,7 +26556,8 @@ so the LoRA loads onto it too. Captions can be plain `.txt` sentences or structu
 next to the image wins). The 8B transformer is quantized to int8 (W8A8) automatically on 16 GB cards; the Qwen3-VL
 text encoder (8.9 GB) fits one card for caching and is unloaded afterwards.
 
-FIBO LoRAs are saved in the diffusers / PEFT format (ComfyUI has no FIBO support yet):
+FIBO LoRAs are saved in the diffusers / PEFT format. ComfyUI runs FIBO 2.0, but its LoRA loader does not map these
+names, so use the LoRA in diffusers:
 
 ```python
 from diffusers import BriaFibo2Pipeline  # diffusers main (PR #14991)
@@ -24428,6 +26617,30 @@ pipe = Krea2Pipeline.from_pretrained("krea/Krea-2-Turbo", torch_dtype=torch.bflo
 pipe.load_lora_weights("output/<job>/<job>.safetensors")
 image = pipe("<trigger>, ...", num_inference_steps=8, guidance_scale=0.0).images[0]
 ```
+
+## Anima
+
+Pick **Anima** (CircleStone Labs' 2B anime and illustration model, `circlestone-labs/Anima`, not gated) and train on the
+Base file: the model card says LoRAs should be trained on Base. The single files are the DiT (4.0 GB), the Qwen3 0.6B
+text encoder (1.1 GB) and the Qwen-Image VAE (0.24 GB, the one Krea 2 uses), about 5.4 GB; an 8 GB card and up trains it
+(Fizgig's peaks at 1 MP with previews: 8.9 GB bf16, 7.3 GB int8, 6.6 GB 4-bit; not measured here). Anima reads danbooru
+tags or prose; the card's prefix is `masterpiece, best quality, score_7, safe,`.
+
+Previews render on **Anima Turbo** (10 steps, CFG 1), where the card says to generate: the Wizard sets
+`circlestone-labs/Anima-Turbo` as the *sampling model* (4.0 GB, downloaded) and your Base LoRA is copied onto it. Turbo's
+LLM adapter is not Base's, and the trainer caches the adapter's output with every caption, so the sample and probe prompts
+are cached a second time with Turbo's text encoder (a short pass; the training captions keep Base's). Clear the sampling
+model to preview on Base (20 steps at CFG 4.5, with the card's negative prompt).
+
+**Anima 2.9B** (Gazingstars123's preview, 40 blocks, not affiliated with CircleStone Labs) is the same family: pick
+**Anima-2.9B**. A LoRA trained on it loads on 2.9B, not on Anima Base, and the other way round: a file with more blocks
+than the model has is refused. Anima Turbo has 28 blocks, so 2.9B previews render on itself.
+
+The LLM adapter is never a LoRA target (its output is baked into the cached text). A full fine-tune, LoKr, OFT, BOFT and
+DoRA (the file is kohya's plain LoRA layout), a trained text projection and a quantized text encoder are not available. fp8 files are refused (they train badly). LoRAs are saved in
+kohya's layout (`lora_unet_blocks_0_self_attn_q_proj.lora_down.weight`, with alpha), which ComfyUI loads. Anima is under
+the CircleStone Labs Non-Commercial License (NVIDIA's Open Model License beneath it): a LoRA trained on it is a
+derivative under the same licence, and images made with it may be used commercially. Not yet run on the real model.
 
 ## Qwen-Image 2.1
 
@@ -24803,17 +27016,6 @@ restrictions; saved LoRAs carry the licence text in their metadata.
 """
 
 
-def _free_port(host: str, start: int, tries: int = 10) -> int:
-    for port in range(start, start + tries):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind((host, port))
-                return port
-            except OSError:
-                print(f"Port {port} is busy, trying {port + 1}...")
-    raise SystemExit(f"No free port in range {start}-{start + tries - 1}")
-
-
 def _tailscale_exe() -> str | None:
     exe = shutil.which("tailscale")
     if exe is None and sys.platform == "win32":
@@ -24890,8 +27092,11 @@ if __name__ in {"__main__", "__mp_main__"}:
     ap.add_argument("--tailscale", action="store_true", default=os.environ.get("RULZ_TAILSCALE") == "1",
                     help="also serve the UI over HTTPS to your Tailscale devices (tailscale serve); "
                          "RULZ_TAILSCALE=1 does the same")
+    ap.add_argument("--strict-port", action="store_true",
+                    help="listen on --port or not at all (wait for it, then end with an error) instead of moving to "
+                         "the next free port: for a WebUI behind a reverse proxy, such as vast.ai's Instance Portal")
     a = ap.parse_args()
-    port = _free_port(a.host, a.port)
+    port = _free_port(a.host, a.port, strict=a.strict_port)
     setup_theme()
     if a.tailscale:
         try:

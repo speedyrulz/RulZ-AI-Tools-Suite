@@ -145,6 +145,9 @@ def install_state(model: nn.Module, state: dict, quant: str, dtype=torch.bfloat1
             return w
         return _qw_to(w, "cpu") if isinstance(w, Q.QuantWeight) else w.to("cpu")
 
+    from .. import lora_merge
+
+    merge = lora_merge.install_plan(model)  # the LoRAs merge_loras merges into this model as it loads (else None)
     n_quant = 0
     handled: set[str] = set()
     for name, module in list(model.named_modules()):
@@ -156,12 +159,21 @@ def install_state(model: nn.Module, state: dict, quant: str, dtype=torch.bfloat1
         w = state.pop(wkey)
         b = state.pop(bkey, None)
         handled.add(name)
+        converted = False  # a quantized layer merged: install gave it the format below already (quantized once)
+        if merge is not None and merge.wants(name):  # merged in fp32 before the layer is quantized below
+            src = w
+            w, b = merge.install(name, w, b, quant, dtype, not isinstance(w, Q.QuantWeight) and quant not in (
+                "auto", "none") and Q.can_quantize(w, quant, min_dim) and (quant_filter is None or quant_filter(name)),
+                on_work, from_work)
+            converted = isinstance(src, Q.QuantWeight) and w is not src
         target = None
-        if isinstance(w, Q.QuantWeight):
+        if converted:
+            pass
+        elif isinstance(w, Q.QuantWeight):
             target = w.fmt if quant == "auto" else quant
             if target != w.fmt:
                 w = on_work(w)
-                w = w.dequantize(torch.float32) if target == "none" else Q.quantize_weight(w.dequantize(torch.float32), target)
+                w = w.dequantize(torch.float32) if target == "none" else Q.requantize(w, target)
                 w = from_work(w.to(dtype) if target == "none" else w)
         elif quant not in ("auto", "none") and Q.can_quantize(w, quant, min_dim)                 and (quant_filter is None or quant_filter(name)):
             w = from_work(Q.quantize_weight(on_work(w), quant))

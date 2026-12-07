@@ -14,7 +14,8 @@ These are estimates from counting tensors, not measurements:
   reference one (none is known to be trained here) would be counted at the reference shapes.
 - The adapter is fp32 (lora.LoRALinear): 4 bytes of weight and 4 of gradient per parameter, plus the optimizer's
   per-parameter state (OPTIMIZER_STATE_BYTES, read from each optimizer's code) and 4 for the weight average's fp32
-  shadow on the same device (ema.LoraEMA) when lora_ema is on.
+  shadow on the same device (ema.LoraEMA) when lora_ema is on, unless the average is kept in system memory (the
+  ema_on_cpu setting; ema.ema_placement is the rule the trainer uses too): then it leaves the count.
 - Activations, the frozen weights and the DoRA norm's working memory are not counted here.
 Anything that cannot be counted (an unknown family, a model class that fails to build) gives 0, so the plan stays as
 it was.
@@ -31,6 +32,8 @@ import importlib
 import os
 import re
 from pathlib import Path
+
+from . import combined as CB
 
 
 # what an edit run (a dataset with control_dir) sets for itself before it is checked: the likeness probes and
@@ -181,6 +184,7 @@ FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo"
                 "p_h3_image": ("h3", "MiniMaxH3Transformer"), "minimax_h3_image": ("h3", "MiniMaxH3Transformer"),
                 "pan2": ("pan2", "PAN2Transformer"), "sdxl": ("sdxl", "SdxlUNet"),
                 "zimage": ("zimage", "ZImageTransformer"), "wan22_5b": ("wan22", "Wan22Transformer"),
+                "anima": ("anima", "AnimaTransformer"),  # (the 28-block model; the 2.9B's 40 blocks count as 28: the flat allowance)
                 "ltx2": ("ltx2", "LtxTransformer"),
                 "ltx25": ("ltx2", "LtxTransformer", LTX25_CONFIG),
                 # Wan 2.2 A14B: one expert's class (an adapter per trained expert: expert_count)
@@ -197,7 +201,11 @@ FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo"
 #   keel / keel_fb / keel3 / keel3_fb with keel_lookahead: plus an fp32 anchor copy of the weights                             +4
 #   hull       fp32 momentum "m" per element (per-channel "v" left out)                                     4
 #   muon / normuon: fp32 momentum buffer (normuon's per-row second moment left out)                         4
-OPTIMIZER_STATE_BYTES = {"adamw": 8.0, "adamw8bit": 2.0, "adafactor": 0.0, "hull": 4.0, "muon": 4.0, "normuon": 4.0}
+#   came       fp32 first moment per element (the factored row / column statistics, a vanishing share, left out) 4
+#   prodigyplus Schedule-Free's fp32 z per element, a factored second moment (row / column, a vanishing share) and
+#              Prodigy's bf16 start point and running sum on every 11th element (2 x 2 / 11)                    4.4
+OPTIMIZER_STATE_BYTES = {"adamw": 8.0, "adamw8bit": 2.0, "adafactor": 0.0, "hull": 4.0, "muon": 4.0, "normuon": 4.0,
+                         "came": 4.0, "prodigyplus": 4.4}
 _AUTOMAGIC = ("automagic3", "automagic4", "keel", "keel_fb", "keel3", "keel3_fb")
 WEIGHT_BYTES, GRAD_BYTES, EMA_BYTES = 4.0, 4.0, 4.0  # fp32 adapter weight, its gradient, the average's fp32 shadow
 
@@ -221,11 +229,17 @@ def bytes_per_param(optimizer: str, ema: bool, polarity_history: int = 8, lookah
 
 
 def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, block: int = 32,
-                   dora: bool = False) -> int:
+                   dora: bool = False, stages: int = 2, psoft_scales: bool = True) -> int:
     """Trainable parameters of an adapter over Linears of (out, in) shapes, as lora.LoRALinear.adapter_shapes builds
     them: LoRA rank * (in + out); LoKr the two Kronecker factors a*b + c*d (a, b the largest divisors of out / in up
-    to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); DoRA adds a
-    magnitude per input on LoRA and LoKr."""
+    to the factor); OFT out * block size (the block size the largest divisor of out up to `block`); OFT + LoRA that
+    plus the LoRA's rank * (in + out); the other combined kinds the sum of their parts (OFT + LoKr, LoRA + LoKr, OFT + LoRA
+    + LoKr: each part counted as its plain kind is, a part the kind lacks not at all); BOFT m * out * b
+    per layer (m stages and block size b as boft.boft_shape gives them for that layer: m * n * b * b); LoHa two LoRA
+    pairs, 2 * rank * (in + out); GLoRA rank * 2 * in + rank * (in + out); PSOFT r * r (the rotation) + 2 r (the
+    magnitude vectors, with psoft_scales) at r = the rank clamped to the layer's smaller side; HRA in * rank (its
+    Householder vectors); DoRA adds a magnitude per input on LoRA, LoKr, LoHa and GLoRA."""
+    from .boft import boft_shape
     from .lora import factorization
 
     total = 0
@@ -237,11 +251,54 @@ def adapter_params(shapes, kind: str = "lora", rank: int = 16, factor: int = 8, 
         elif kind == "oft":
             size, _ = factorization(out_f, block)
             total += out_f * size
-        else:
+        elif kind == "boft":
+            try:
+                m, _n, size = boft_shape(out_f, block, stages)
+            except ValueError:  # an odd output size: the run refuses the layer when it injects; no count for it here
+                continue
+            total += m * out_f * size
+        elif CB.is_combined(kind):  # each part's tensors: the rotation's blocks, the LoRA pair, the Kronecker factors
+            if CB.has_part(kind, "oft"):
+                size, _ = factorization(out_f, block)
+                total += out_f * size
+            if CB.has_part(kind, "lora"):
+                total += int(rank) * (in_f + out_f)
+            if CB.has_part(kind, "lokr"):
+                a, c = factorization(out_f, factor)
+                b, d = factorization(in_f, factor)
+                total += a * b + c * d
+        elif kind == "loha":
+            total += 2 * int(rank) * (in_f + out_f)
+        elif kind == "glora":
+            total += int(rank) * 2 * in_f + int(rank) * (in_f + out_f)
+        elif kind == "delora":  # A [r, in], B [out, r] and lambda
+            total += int(rank) * (in_f + out_f) + 1
+        elif kind == "psoft":
+            r = psoft_rank(rank, in_f, out_f)
+            total += r * r + (2 * r if psoft_scales else 0)
+        elif kind == "hra":
+            total += in_f * int(rank)
+        elif kind == "lora":
             total += int(rank) * (in_f + out_f)
-        if dora and kind in ("lora", "lokr"):
+        else:
+            raise ValueError(f"unknown network_type {kind!r}")
+        if dora and kind not in ("oft", "boft", "hra") + CB.COMBINED_KINDS:
             total += in_f
     return total
+
+
+PSOFT_BASIS_BYTES = 4.0  # psoft.set_basis keeps the frozen basis in fp32
+
+
+def psoft_rank(rank: int, in_f: int, out_f: int) -> int:
+    """The rank a PSOFT layer gets (psoft.clamp_rank, without importing torch here)."""
+    return max(1, min(int(rank), int(in_f), int(out_f)))
+
+
+def psoft_basis_gb(shapes, rank: int) -> float:
+    """GB of PSOFT's frozen SVD basis, A [r, in] and B [out, r] per layer in fp32, on the adapter's device. It has no
+    gradient and no optimizer state, so adapter_params does not count it."""
+    return sum(psoft_rank(rank, i, o) * (i + o) for o, i in shapes) * PSOFT_BASIS_BYTES / 1e9
 
 
 @functools.lru_cache(maxsize=64)
@@ -282,13 +339,13 @@ def adapter_gb(cfg, overrides: dict | None = None) -> float:
         except Exception:  # rows the race itself will refuse: count the form's adapter
             rows = []
         if rows:
-            return max(_adapter_gb(row_cfg, {k: v for k, v in o.items() if k not in over})
+            return max(_adapter_gb(row_cfg, {k: v for k, v in o.items() if k not in over}, race=True)
                        for _, row_cfg, over in rows)
     return _adapter_gb(cfg, o)
 
 
-def _adapter_gb(cfg, o: dict) -> float:
-    """adapter_gb for one configuration."""
+def _adapter_gb(cfg, o: dict, race: bool = False) -> float:
+    """adapter_gb for one configuration (race: one of a race's, whose average the trainer keeps on the card)."""
 
     def get(key, default=None):
         return o[key] if key in o else getattr(cfg, key, default)
@@ -307,15 +364,29 @@ def _adapter_gb(cfg, o: dict) -> float:
         return 0.0
     kind = str(get("network_type", "lora") or "lora")
     n = adapter_params(shapes, kind, int(get("lora_rank", 16) or 16), int(get("lokr_factor", 8) or 8),
-                       int(get("oft_block_size", 32) or 32), bool(get("dora", False)))
-    n *= expert_count(fam, get("wan_experts", "both"))  # (both experts' adapters stay on the GPU)
+                       int(get("oft_block_size", 32) or 32), bool(get("dora", False)),
+                       int(get("boft_stages", 2) or 2), bool(get("psoft_scales", True)))
+    experts = expert_count(fam, get("wan_experts", "both"))
+    n *= experts  # (both experts' adapters stay on the GPU)
     opt = str(get("optimizer", "adamw") or "adamw").lower()
     if (get("isolation", False) and float(get("dop_weight", 0) or 0) > 0 and opt in _AUTOMAGIC
             and not get("isolation_keep_optimizer", False)):
         opt = "adamw"  # (config.effective_optimizer: isolation trains an Automagic pick with AdamW)
-    per = bytes_per_param(opt, float(get("lora_ema", 0) or 0) > 0,
-                          int(get("automagic_polarity_history", 8) or 8), bool(get("keel_lookahead", False)))
-    return n * per / 1e9
+    ema = float(get("lora_ema", 0) or 0) > 0
+    if ema and not race:  # (a race's averages stay on the card: trainer._make_ema allow_cpu=False)
+        from .ema import ema_placement
+
+        # The plan is for a CUDA card. It applies the 256 MiB rule only, not the trainer's 32 MiB one for runs that
+        # swap blocks: the plan that chooses block_swap counts with it still 0, and a run recorded with swapping
+        # (measured.py compares adapter sizes) must count like the form it is compared with. So a swapping run's
+        # average may sit in system memory where the plan counted it on the card: the plan only overstates.
+        on_cpu, _ = ema_placement(str(get("ema_on_cpu", "auto") or "auto"), n * EMA_BYTES, swaps_blocks=False,
+                                  cuda=True)
+        ema = not on_cpu
+    per = bytes_per_param(opt, ema, int(get("automagic_polarity_history", 8) or 8),
+                          bool(get("keel_lookahead", False)))
+    basis = psoft_basis_gb(shapes, int(get("lora_rank", 16) or 16)) * experts if kind == "psoft" else 0.0
+    return n * per / 1e9 + basis
 
 
 def base_adapter_gb(family: str) -> float:
@@ -328,6 +399,18 @@ def base_adapter_gb(family: str) -> float:
         return 0.0
     return (adapter_params(shapes, "lora", BASE_RANK) * expert_count(family)
             * bytes_per_param(BASE_OPTIMIZER, BASE_EMA) / 1e9)
+
+
+def thinning_extra_gb(cfg, platform: str | None = None) -> float:
+    """GB the memory plan counts on top for background_kept (thinning.py) on Windows: a token count that changes every
+    step leaves spare memory in the allocator (Fizgig's quant.thinning_extra_gb, measured up to 1 GB on Krea 2). 0
+    with all, or on another platform. platform: sys.platform when None (the plan is for this PC's GPUs)."""
+    import sys
+
+    value = cfg.get("background_kept", "all") if isinstance(cfg, dict) else getattr(cfg, "background_kept", "all")
+    if str(value or "all") == "all":
+        return 0.0
+    return 1.0 if (platform or sys.platform) == "win32" else 0.0
 
 
 def adapter_extra_gb(cfg, overrides: dict | None = None) -> float:
@@ -375,6 +458,18 @@ def check_state_paths(cfg, must_exist: bool = True) -> None:
     if state.is_file():
         state = state.parent
     if is_state(state):
+        if (getattr(cfg, "network_type", "") == "delora"
+                and not (state / "adapter_native.safetensors").is_file()):  # (a DeLoRA run's own tensors)
+            raise ValueError(f"Resume folder {state} has no adapter_native.safetensors: a DeLoRA run resumes from the "
+                             "state folder's native file (copy the whole folder), not from lora.safetensors, which "
+                             "holds only the converted change.")
+        if getattr(cfg, "network_type", "") == "psoft" and not (state / "adapter_native.safetensors").is_file():
+            raise ValueError(f"Resume folder {state} was not saved by a PSOFT run (it has no adapter_native.safetensors): "
+                             "PSOFT continues only from a state folder that holds its rotation and basis")
+        if getattr(cfg, "network_type", "") == "hra" and not (state / "adapter_native.safetensors").is_file():
+            raise ValueError(f"Resume folder {state} has no adapter_native.safetensors: an HRA run resumes from the "
+                             "state folder's native file (copy the whole folder), not from lora.safetensors, which "
+                             "holds only the converted change.")
         return
     children = [p for p in state.glob("state_*") if is_state(p)] if state.is_dir() else []
     if children:
@@ -391,9 +486,13 @@ _RESUME_REFUSE = (
     ("lora_rank", "rank"),
     ("lokr_factor", "LoKr factor"),
     ("oft_block_size", "OFT block size"),
+    ("boft_stages", "BOFT stages"),
     ("dora", "DoRA"),
     ("targets", "target groups"),
 )
+# PSOFT's settings a state must share when the run is PSOFT (only then compared: other runs do not read them). Its SVD
+# settings may differ: a resumed run uses the state's own basis (psoft.load_native keeps the state's SVD settings)
+_RESUME_PSOFT = (("psoft_scales", "PSOFT magnitude vectors"), ("psoft_orthogonal", "PSOFT orthogonal"))
 # A different file or quantization is a warning: a run trained int8 on an instance may continue here on nvfp4.
 _RESUME_QUANT = (
     ("transformer_quant", "quantization"),
@@ -589,7 +688,7 @@ def expert_source_problems(saved: dict | None, current: dict, experts=("high", "
 def resume_identity(saved, current, force: bool = False, arch_only: bool = False, pulled: bool = False) -> tuple[list[str], list[str]]:
     """(refusals, warnings) for resuming `current` from a state's saved config.
 
-    Refuse when the resolved model, network type, rank, LoKr factor, OFT block size, DoRA or resolved target
+    Refuse when the resolved model, network type, rank, LoKr factor, OFT block size, BOFT stages (BOFT runs), DoRA or resolved target
     groups differ. For an auto current architecture, skip model and target checks because its family is not yet
     detected. Warn when the transformer file (its name, path or size) or a quantization differs. `force`
     or current.resume_force turns the refusals into warnings. An empty saved config is refused for pulled states
@@ -622,18 +721,32 @@ def resume_identity(saved, current, force: bool = False, arch_only: bool = False
     if str(saved_cfg.network_type) != str(current_cfg.network_type):
         refusals.append(f"the state was trained with network type {saved_cfg.network_type}, "
                         f"this run uses {current_cfg.network_type}")
-    if int(saved_cfg.lora_rank) != int(current_cfg.lora_rank):
+    # The LoKr combined kinds (oftlokr, loralokr, oftloralokr) are compared by their parts: the rank only with a LoRA part,
+    # the LoKr factor with a LoKr part, the OFT block size with an OFT part (a setting a kind does not use does not stop
+    # its resume). Every other kind (OFT + LoRA included) compares rank, factor and block size as before.
+    by_parts = str(current_cfg.network_type) in CB.COMBINED_KINDS and str(current_cfg.network_type) != "oftlora"
+    kind = str(current_cfg.network_type)
+    if (not by_parts or CB.has_part(kind, "lora")) and int(saved_cfg.lora_rank) != int(current_cfg.lora_rank):
         refusals.append(f"the state was trained with rank {int(saved_cfg.lora_rank)}, "
                         f"this run uses rank {int(current_cfg.lora_rank)}")
-    if int(saved_cfg.lokr_factor) != int(current_cfg.lokr_factor):
+    if (not by_parts or CB.has_part(kind, "lokr")) and int(saved_cfg.lokr_factor) != int(current_cfg.lokr_factor):
         refusals.append(f"the state was trained with LoKr factor {int(saved_cfg.lokr_factor)}, "
                         f"this run uses LoKr factor {int(current_cfg.lokr_factor)}")
-    if int(saved_cfg.oft_block_size) != int(current_cfg.oft_block_size):
+    if (not by_parts or CB.has_part(kind, "oft")) and int(saved_cfg.oft_block_size) != int(current_cfg.oft_block_size):
         refusals.append(f"the state was trained with OFT block size {int(saved_cfg.oft_block_size)}, "
                         f"this run uses OFT block size {int(current_cfg.oft_block_size)}")
+    if (current_cfg.network_type == "boft" and saved_cfg.network_type == "boft"
+            and int(saved_cfg.boft_stages) != int(current_cfg.boft_stages)):
+        refusals.append(f"the state was trained with {int(saved_cfg.boft_stages)} BOFT stages, "
+                        f"this run uses {int(current_cfg.boft_stages)}")
     if bool(saved_cfg.dora) != bool(current_cfg.dora):
         refusals.append(f"the state was trained with DoRA {'on' if saved_cfg.dora else 'off'}, "
                         f"this run has DoRA {'on' if current_cfg.dora else 'off'}")
+    if str(current_cfg.network_type) == "psoft":
+        for key, label in _RESUME_PSOFT:
+            old, new = getattr(saved_cfg, key), getattr(current_cfg, key)
+            if old != new:
+                refusals.append(f"the state was trained with {label} {old}, this run uses {label} {new}")
     warnings = []
     for key, label in _RESUME_QUANT:
         old, new = str(getattr(saved_cfg, key) or "").strip(), str(getattr(current_cfg, key) or "").strip()

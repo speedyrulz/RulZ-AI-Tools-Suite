@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { arrangeHome, categoryOrder, cleanOrder, homeCounts, homeOrder, matchesQuery, moveInOrder, neighbors } from '@shared/arrange'
+import { arrangeHome, categoryOrder, cleanOrder, cleanSort, homeCounts, homeOrder, moveInOrder, neighbors } from '@shared/arrange'
 import { CATALOG, CATEGORIES } from '@shared/catalog'
+import { rankBySearch, searchScore } from '@shared/search'
 import type { AppView, InstalledInfo } from '@shared/types'
 
 const INSTALLED: InstalledInfo = {
@@ -28,7 +29,9 @@ function views(installed: string[] = [], updates: string[] = []): AppView[] {
     latestError: null,
     updateAvailable: updates.includes(app.id),
     running: false,
-    job: null
+    job: null,
+    isNew: false,
+    lastUsed: null
   }))
 }
 
@@ -103,18 +106,29 @@ describe('arrangeHome', () => {
     expect(arrangeHome(views(), 'updates', '')).toEqual([])
   })
 
-  it('a search lists its matches in one block, apps whose name matches first', () => {
-    const [section, ...more] = arrangeHome(views(['llm-suite']), 'all', 'image')
+  it('a search lists its matches in one block, best match first', () => {
+    const all = views(['llm-suite'])
+    const [section, ...more] = arrangeHome(all, 'all', 'image')
     expect(more).toEqual([])
+    expect(section.id).toBe('results')
     expect(section.title).toBeNull()
-    const inName = section.views.map((v) => v.app.name.toLowerCase().includes('image'))
+    // The order is the search module's ranking, whatever is installed.
+    expect(ids(section.views)).toEqual(ids(rankBySearch(all, 'image', (v) => v.app)))
+    const scores = section.views.map((v) => searchScore(v.app, 'image')!)
+    expect(scores).toEqual([...scores].sort((a, b) => a - b))
     // Both kinds are there (Rulz Training Captioner only has "image" in its text), and every name match comes first.
+    const inName = section.views.map((v) => v.app.name.toLowerCase().includes('image'))
     expect(inName).toContain(true)
     expect(inName).toContain(false)
     expect(inName.lastIndexOf(true)).toBeLessThan(inName.indexOf(false))
     expect(ids(section.views)).toContain('image-grid')
     expect(ids(section.views)).toContain('training-captioner')
     expect(arrangeHome(views(), 'all', 'no such app anywhere')).toEqual([])
+  })
+
+  it('a search ignores the saved order and the sections, and a blank search is no search', () => {
+    expect(ids(arrangeHome(views(), 'all', 'lora').flatMap((s) => s.views)).slice(0, 3)).toEqual(['rulz-trainer', 'music-trainer', 'llm-trainer'])
+    expect(arrangeHome(views(), 'all', '   ').length).toBeGreaterThan(1)
   })
 
   it('a search and a filter both apply', () => {
@@ -168,26 +182,6 @@ describe('neighbors', () => {
     expect(neighbors(['a'], 'a')).toBeNull()
     expect(neighbors([], 'a')).toBeNull()
     expect(neighbors(['a', 'b'], 'z')).toBeNull()
-  })
-})
-
-describe('matchesQuery', () => {
-  const trainer = CATALOG.find((a) => a.id === 'rulz-trainer')!
-
-  it('needs every word, in any order and any case, anywhere in the app text', () => {
-    expect(matchesQuery(trainer, '')).toBe(true)
-    expect(matchesQuery(trainer, '   ')).toBe(true)
-    expect(matchesQuery(trainer, 'LORA')).toBe(true)
-    expect(matchesQuery(trainer, 'wizard lora')).toBe(true)
-    expect(matchesQuery(trainer, 'lora spreadsheet')).toBe(false)
-    // The category and the highlights count too.
-    expect(matchesQuery(trainer, 'ai training')).toBe(true)
-    expect(matchesQuery(trainer, 'fleet')).toBe(true)
-    // Tabs and runs of spaces separate words like one space does.
-    expect(matchesQuery(trainer, '  wizard \t  lora  ')).toBe(true)
-    // A word that is only in the tagline.
-    expect(trainer.description).not.toContain('guided')
-    expect(matchesQuery(trainer, 'guided')).toBe(true)
   })
 })
 
@@ -258,5 +252,94 @@ describe('cleanOrder', () => {
     expect(cleanOrder(['a', 1])).toBeUndefined()
     expect(cleanOrder({ 0: 'a' })).toBeUndefined()
     expect(cleanOrder(null)).toBeUndefined()
+  })
+})
+
+describe('cleanSort', () => {
+  it("keeps 'recent' and 'name' and reads everything else as 'order'", () => {
+    expect(cleanSort('recent')).toBe('recent')
+    expect(cleanSort('name')).toBe('name')
+    expect(cleanSort('order')).toBe('order')
+    for (const bad of [undefined, null, 5, 'Recent', '', {}, ['name']]) expect(cleanSort(bad)).toBe('order')
+  })
+})
+
+describe('the sort of the installed apps', () => {
+  const [a, b, c, d] = CATALOG.slice(0, 4).map((x) => x.id)
+  const NAMES: Record<string, string> = { [a]: 'Zebra', [b]: 'apple 10', [c]: 'Apple 9', [d]: 'Mango' }
+  /** Four installed apps with known names and times, the rest of the catalog not installed. */
+  function sample(times: Record<string, number | null> = {}): AppView[] {
+    return views([a, b, c, d]).map((v) =>
+      NAMES[v.app.id] ? { ...v, app: { ...v.app, name: NAMES[v.app.id] }, lastUsed: times[v.app.id] ?? null } : v
+    )
+  }
+  const installedIds = (sections: ReturnType<typeof arrangeHome>): string[] => ids(sections.find((s) => s.id === 'installed')?.views ?? [])
+
+  it("'order' and no sort are the same, and are the saved order", () => {
+    const apps = sample({ [a]: 5 })
+    const saved = [d, c, b, a]
+    expect(arrangeHome(apps, 'all', '', saved, { by: 'order' })).toEqual(arrangeHome(apps, 'all', '', saved))
+    expect(arrangeHome(apps, 'all', '', saved, { by: 'bogus' as never })).toEqual(arrangeHome(apps, 'all', '', saved))
+    expect(installedIds(arrangeHome(apps, 'all', '', saved, { by: 'order' }))).toEqual(saved)
+  })
+
+  it("'name' orders by name, ignoring case and counting digits as numbers", () => {
+    const sections = arrangeHome(sample(), 'all', '', undefined, { by: 'name' })
+    expect(installedIds(sections)).toEqual([c, b, d, a])
+  })
+
+  it("'name' keeps the saved order for equal names", () => {
+    const apps = sample().map((v) => ({ ...v, app: { ...v.app, name: 'Same' } }))
+    expect(installedIds(arrangeHome(apps, 'all', '', [c, a, d, b], { by: 'name' }))).toEqual([c, a, d, b])
+  })
+
+  it("'recent' puts the latest start first and the never-started after, in saved order", () => {
+    const apps = sample({ [b]: 100, [d]: 300 })
+    expect(installedIds(arrangeHome(apps, 'all', '', [c, a, b, d], { by: 'recent' }))).toEqual([d, b, c, a])
+    // No saved order: the order the apps came in.
+    expect(installedIds(arrangeHome(apps, 'all', '', undefined, { by: 'recent' }))).toEqual([d, b, a, c])
+  })
+
+  it("'recent' follows a given list instead of lastUsed, and ignores ids that are not installed", () => {
+    const apps = sample({ [b]: 100, [d]: 300 })
+    const outside = CATALOG[CATALOG.length - 1].id
+    const sort = { by: 'recent' as const, recent: [outside, a, d] }
+    expect(installedIds(arrangeHome(apps, 'all', '', undefined, sort))).toEqual([a, d, b, c])
+    // An empty list holds everything still: no app has moved.
+    expect(installedIds(arrangeHome(apps, 'all', '', [d, c, b, a], { by: 'recent', recent: [] }))).toEqual([d, c, b, a])
+  })
+
+  it('applies in the Installed filter and in the installed part of a category filter', () => {
+    const apps = sample({ [b]: 100, [d]: 300 })
+    const sort = { by: 'recent' as const }
+    expect(ids(arrangeHome(apps, 'installed', '', undefined, sort)[0].views)).toEqual([d, b, a, c])
+    const category = apps.find((v) => v.app.id === a)!.app.category
+    const inCategory = arrangeHome(apps, `cat:${category}`, '', undefined, { by: 'name' })[0].views
+    const installedPart = ids(inCategory.filter((v) => v.installed))
+    expect(installedPart).toEqual(ids(inCategory).slice(0, installedPart.length))
+    const names = inCategory.filter((v) => v.installed).map((v) => v.app.name)
+    expect(names).toEqual([...names].sort((x, y) => x.localeCompare(y, 'en', { sensitivity: 'base', numeric: true })))
+  })
+
+  it('leaves the apps that are not installed, and the Updates filter, as they were', () => {
+    const apps = sample({ [b]: 100 })
+    const plain = arrangeHome(apps, 'all', '')
+    const sorted = arrangeHome(apps, 'all', '', undefined, { by: 'name' })
+    expect(sorted.filter((s) => s.id !== 'installed')).toEqual(plain.filter((s) => s.id !== 'installed'))
+    expect(arrangeHome(apps, 'updates', '', undefined, { by: 'name' })).toEqual(arrangeHome(apps, 'updates', ''))
+  })
+
+  it('does not touch a search, which stays ranked by the match', () => {
+    const apps = sample({ [b]: 100 })
+    const word = CATALOG[0].name.split(' ').pop()!
+    expect(arrangeHome(apps, 'all', word, undefined, { by: 'name' })).toEqual(arrangeHome(apps, 'all', word))
+    expect(arrangeHome(apps, 'all', word, undefined, { by: 'recent' })).toEqual(arrangeHome(apps, 'all', word))
+  })
+
+  it('homeOrder follows the sort', () => {
+    const apps = sample({ [b]: 100, [d]: 300 })
+    expect(homeOrder(apps, undefined, { by: 'recent' }).slice(0, 4)).toEqual([d, b, a, c])
+    expect(homeOrder(apps, undefined, { by: 'name' }).slice(0, 4)).toEqual([c, b, d, a])
+    expect(homeOrder(apps, [d, c, b, a])).toEqual(homeOrder(apps, [d, c, b, a], { by: 'order' }))
   })
 })
