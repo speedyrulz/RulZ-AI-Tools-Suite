@@ -240,6 +240,9 @@ and the minutes per task. Before you start:
 - The GGUF adapter must be in the models folder RulZ LLM Suite reads (**Copy GGUF to folder** on the Export page), and
   the base model must be one of its models on this PC.
 - Only one batch run can go on in RulZ LLM Suite at a time. **Stop** ends the run under way.
+- Both runs use the context length from the model's load settings in RulZ LLM Suite. A practice task takes many tool
+  rounds, and a try that fills the context ends as **Cut off** or without an answer: in a test, an 8B model with a
+  16,384-token context ran out on an easy task after about 15 rounds. Give the model more context if it fits your cards.
 
 A try whose reply was cut off at the token limit (status `cutoff` in RulZ LLM Suite) counts as a failed try in both
 runs, like a wrong answer or a run out of time; errors and stopped tries do not count and make the runs not comparable.

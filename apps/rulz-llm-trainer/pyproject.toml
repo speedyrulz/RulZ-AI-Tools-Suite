@@ -1,6 +1,6 @@
 [project]
 name = "rulz-llm-trainer"
-version = "0.2.1"
+version = "0.3.0"
 description = "RulZ LLM Trainer: LLM fine-tuning on one or two 16 GB cards"
 requires-python = ">=3.12"
 
