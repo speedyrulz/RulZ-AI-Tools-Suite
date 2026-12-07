@@ -61,7 +61,7 @@ def instance_view(hooks: Hooks) -> dict | None:
 
 def run_view(hooks: Hooks, run_id: Callable[[Any], str | None], now: float | None = None) -> dict:
     """The run pill: the job webui looks after (JOB), with the classic run strip's rules (webui.pill_tick)."""
-    job_dir, running = jobs.current(hooks.job)  # one job's folder and process, never a mix of two (a start swaps them)
+    job_dir, running = jobs.current(hooks.job)  # folder and process read together (a start swaps them one at a time)
     st = jobs.read_status(job_dir)
     st = st if isinstance(st, dict) else {}
     shown = job_dir is not None and (running or bool(st))
