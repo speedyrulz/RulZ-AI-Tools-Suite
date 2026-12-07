@@ -2404,15 +2404,21 @@ These levers change the training objective and data for likeness, all off by def
   1.5 / `background_loss_weight` 0.3, `face_margin`, `region_feather_cells`), normalised to mean 1 and stored as
   `<stem>_regions.safetensors`. The per-cell squared error is multiplied by it. `region_prior_weight` adds an
   optional prior-preservation term on background cells toward the base model's prediction (extra forward).
-- **Reduce the background sent through the model** (`background_kept: all | half | quarter`, Krea 2 only, since
-  4.64.0; after Fizgig's background thinning): with the region-weighted loss on, each step sends only some of a
-  picture's image tokens through the model: every cell of the person mask and face box, a ring 2 cells wide around
-  them, and a fresh random half or quarter of the rest of the background. Each kept token keeps its own position.
-  The loss is the region-weighted loss over the kept cells, with their weights rescaled to mean 1 over them, so
-  keeping every cell gives exactly the ordinary loss. That rescaling also shifts weight toward the subject: on a
-  thinned step the background holds less of the weight sum than with all (the log's "kept weight share" says how
-  much of it the kept cells hold). Fizgig measured 24-30% faster steps at 1 MP with a quarter; on Krea 2 here it is
-  not yet measured. Pictures without a person mask (a face box alone, regularisation pictures) train whole; the log
+- **Reduce the background sent through the model** (`background_kept: all | half | quarter`; Krea 2 since 4.64.0;
+  MOSS-Image, FIBO 2.0 (text-to-image LoRAs), Qwen-Image 2.1, FLUX 3 Klein, FLUX.2 Klein 9B and 4B, Ideogram 4,
+  Z-Image and Anima since 4.70.0; after Fizgig's background thinning): with the region-weighted loss on, each step
+  sends only some of a picture's image tokens through the model: every cell of the person mask and face box, a ring
+  2 cells wide around them, and a fresh random half or quarter of the rest of the background. Each kept token keeps
+  its own position. The loss is the region-weighted loss over the kept cells, with their weights rescaled to mean 1
+  over them, so keeping every cell gives exactly the ordinary loss. That rescaling also shifts weight toward the
+  subject: on a thinned step the background holds less of the weight sum than with all (the log's "kept weight
+  share" says how much of it the kept cells hold). Measured on Krea 2 only (RTX PRO 6000, 1 MP, 300 steps,
+  2026-12-06): half gave 25% and a quarter 35% faster steps than all (0.750, 0.562 and 0.490 s/step), with the same
+  likeness and the same peak memory, because the full-size likeness probes set the peak. The other models have not
+  run on a GPU yet: their tests show on small models that a thinned step equals a full step with the dropped tokens
+  hidden, not what it does to speed or likeness. Expect a smaller gain where the text rows are a large part of the
+  sequence (FLUX.2 Klein runs every text row, padding included). Pictures without a person mask (a face box alone,
+  regularisation pictures) train whole; the log
   counts them. Samples, likeness probes, region sweeps and the memory calibration always use every token. It needs
   `region_weights: true` and `batch_size: 1`, and is refused with the settings that read every token or the whole
   prediction: `isolation`, `id_loss_weight`, `attn_localize`, `id_align`, `body_align`, Keel's `keel_face_gain`,
