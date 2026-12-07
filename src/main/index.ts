@@ -1,19 +1,32 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, nativeTheme, net, protocol, screen, shell } from 'electron'
-import { existsSync } from 'node:fs'
+import { app, BrowserWindow, dialog, globalShortcut, nativeTheme, net, protocol, screen, shell } from 'electron'
+import { existsSync, writeFileSync } from 'node:fs'
+import { cleanAccelerator } from '@shared/accelerator'
 import { findApp } from '@shared/catalog'
-import { cleanLaunchData, parseLaunchArg, type LaunchData } from '@shared/launchRequest'
-import type { ThemeName } from '@shared/types'
+import {
+  cleanLaunchData,
+  isTrayData,
+  parseLaunchArg,
+  parseTrayArg,
+  trayStart,
+  type LaunchData,
+  type TrayData
+} from '@shared/launchRequest'
+import type { Settings, ThemeName } from '@shared/types'
 import { AppManager } from './apps'
 import { setFetch } from './github'
 import { broadcast, handle } from './ipc'
 import { hasUserDataDir, JumpList, jumpListArgsPrefix, jumpListItem, jumpListMode } from './jumpList'
 import { LaunchRequests } from './launchRequests'
 import { latestPhoneApp } from './phoneApp'
+import { QuickBox } from './quickBox'
+import { HOTKEY_TAKEN, QuickKey } from './quickKey'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
 import { Store } from './store'
+import { closeDecision, hotkeyAllowed, loginItemPlan, systemMode } from './tray'
+import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
 import { cleanWindowState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
 
@@ -21,17 +34,26 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 // Started from the taskbar's jump list (--rulz-launch=<app>): start that app without a window (see launchRequests.ts).
 const launchAtStart = parseLaunchArg(process.argv)
+// Started at sign-in (--rulz-tray): stay in the tray without a window, if the tray is on (decided in main()).
+const trayArg = parseTrayArg(process.argv)
 
 // A second copy hands over to the first (see 'second-instance') and does nothing else. The app to start goes as
 // additionalData: Chromium adds and reorders switches in the argv the first copy receives.
 const primary = launchAtStart
   ? app.requestSingleInstanceLock({ launch: launchAtStart } satisfies LaunchData)
-  : app.requestSingleInstanceLock()
+  : trayArg
+    ? app.requestSingleInstanceLock({ tray: true } satisfies TrayData)
+    : app.requestSingleInstanceLock()
 if (!primary) app.quit()
 
 // Listening from the start: a jump list click that arrives while this copy is still starting is held until it is ready.
+// A second copy from the login item while this one runs already asks for nothing.
 const requests = new LaunchRequests()
-if (primary) app.on('second-instance', (_e, _argv, _cwd, data) => requests.request(cleanLaunchData(data)))
+if (primary) {
+  app.on('second-instance', (_e, _argv, _cwd, data) => {
+    if (!isTrayData(data)) requests.request(cleanLaunchData(data))
+  })
+}
 
 // rulz://catalog/<app>/... serves the screenshots, icons and README copies shipped with the launcher.
 protocol.registerSchemesAsPrivileged([
@@ -129,6 +151,12 @@ async function main(): Promise<void> {
   const usage = new UsageStore(join(userData, 'usage.json'))
   await usage.init()
   let jumpList: JumpList | null = null
+  let trayIcon: TrayIcon | null = null
+  /** The views changed (or the saved order): the jump list and the tray menu follow, each after a short wait. */
+  const viewsChanged = (): void => {
+    jumpList?.schedule()
+    trayIcon?.schedule()
+  }
   const apps = new AppManager({
     store,
     usage,
@@ -140,8 +168,8 @@ async function main(): Promise<void> {
     iconsDir: join(userData, 'icons'),
     emitApps: (list) => {
       broadcast('apps:changed', list)
-      // A start, install, uninstall or cleared history changes what the jump list holds.
-      jumpList?.schedule()
+      // A start, install, uninstall or cleared history changes what the jump list and the tray menu hold.
+      viewsChanged()
     },
     emitJob: (job) => broadcast('job:update', job),
     emitLog: (lines) => broadcast('job:log', lines)
@@ -196,18 +224,166 @@ async function main(): Promise<void> {
     return net.fetch(pathToFileURL(file).toString()).catch(() => new Response('Not found', { status: 404 }))
   })
 
+  // ---- Tray, Start with Windows, quick-launch shortcut ----
+  // All three are off by default; with them off nothing here is made, and the launcher quits and closes as before.
+
+  /** Set on the quit that went through (before-quit not stopped), and when Windows ends the session. */
+  let realQuit = false
+  /** Windows is shutting down or signing out: nothing may hold that up (no questions, no hiding). */
+  let sessionEnding = false
+  const endSession = (): void => {
+    sessionEnding = true
+    realQuit = true
+  }
+  const trayActive = (): boolean => !!trayIcon?.active
+  // The login item and the global shortcut belong to the installed launcher on its own profile; any other run (dev, a
+  // test's --user-data-dir) writes what it would set to a preview file instead.
+  const sysMode = systemMode(jumpMode.mode)
+  const log = (message: string): void => console.warn(message)
+
+  // Saves the window's place; there is none while the launcher only starts an app from the jump list or sits in the tray.
+  let tracker: { flush(): Promise<void> } | null = null
+  /** Set once the window has shown itself (it focuses itself then; bringing it forward before would show it blank). */
+  let windowShown = false
+
+  /** Hides the main window (tray on). The tracker skips its save when the close is stopped, so it is saved here. */
+  const hideMain = (): void => {
+    const win = mainWindow
+    if (!win || win.isDestroyed()) return
+    void tracker?.flush()
+    win.hide()
+  }
+
+  const applyLoginItem = (): void => {
+    // Maybe the owner's real profile, but not the installed launcher's normal start: nothing at all.
+    if (sysMode === 'off') return
+    const s = store.getSettings()
+    const plan = loginItemPlan({ trayMode: s.trayMode, startWithWindows: s.startWithWindows })
+    try {
+      // Never a dev or test copy at sign-in: only the installed launcher on its normal profile.
+      if (sysMode === 'real') app.setLoginItemSettings({ openAtLogin: plan.openAtLogin, args: plan.args })
+      else writeFileSync(join(userData, 'login-item-preview.json'), JSON.stringify({ ...plan, path: process.execPath }, null, 2), 'utf8')
+    } catch (e) {
+      log(`Login item not set: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  // Once at start too, so turning it off sticks even if the last change never reached Windows. Not while settings.json
+  // could not be read: the settings in memory are then defaults, and would take the owner's Start with Windows away.
+  if (!store.settingsLocked) applyLoginItem()
+
+  // Updates are looked for every 6 hours while the launcher sits in the tray (if the start-up check is on).
+  const TRAY_CHECK_MS = 6 * 60 * 60 * 1000
+  let trayCheckTimer: ReturnType<typeof setInterval> | null = null
+  const stopTrayCheck = (): void => {
+    if (trayCheckTimer) clearInterval(trayCheckTimer)
+    trayCheckTimer = null
+  }
+
+  /** Makes the tray icon if the setting is on. False when the setting is off or the icon could not be made. */
+  const ensureTray = (): boolean => {
+    if (store.getSettings().trayMode !== true) return false
+    if (trayIcon?.active) return true
+    const icon = new TrayIcon({
+      // Packaged: the icon file copied next to the catalog (electron-builder extraResources); dev: build/icon.ico.
+      iconPath: app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(__dirname, '../../build/icon.ico'),
+      source: () => ({ views: apps.views(), installedOrder: store.getSettings().installedOrder, removed: jumpList?.removedIds() ?? [] }),
+      onOpen: () => requests.openFromOutside(),
+      onStart: (id) => requests.startFromOutside(id),
+      onCheck: () => void apps.refreshLatest(true).catch((e: unknown) => log(`Update check failed: ${String(e)}`)),
+      // The quit asks first while an install runs (confirmQuit, without a hidden window as its parent).
+      onQuit: () => app.quit(),
+      log
+    })
+    if (!icon.create()) return false
+    trayIcon = icon
+    stopTrayCheck()
+    trayCheckTimer = setInterval(() => {
+      if (store.getSettings().checkUpdatesOnStart) void apps.refreshLatest(false).catch(() => undefined)
+    }, TRAY_CHECK_MS)
+    return true
+  }
+  const removeTray = (): void => {
+    stopTrayCheck()
+    trayIcon?.destroy()
+    trayIcon = null
+  }
+
+  const quickBox = new QuickBox({
+    isDev,
+    theme: () => store.getSettings().theme ?? 'dark',
+    realQuit: () => realQuit,
+    sessionEnding: endSession,
+    keepOnBlur: process.env.RULZ_QUICK_KEEP_ON_BLUR === '1'
+  })
+  const quickKey = new QuickKey({
+    allowed: hotkeyAllowed(jumpMode.mode, process.env.RULZ_TEST_HOTKEY),
+    register: (accelerator, onPress) => globalShortcut.register(accelerator, onPress),
+    unregister: (accelerator) => globalShortcut.unregister(accelerator),
+    onPress: () => quickBox.toggle(),
+    previewFile: sysMode === 'off' ? null : join(userData, 'hotkey-preview.json'),
+    log
+  })
+
+  /** Once, for a window start and a tray start alike (not for a headless start from the jump list until it opens the window). */
+  const interactive = (): void => {
+    // Newer READMEs and screenshots follow their own setting (the update check runs this too, sharing the request).
+    void apps.detectInstalls().then(() => {
+      if (store.getSettings().checkUpdatesOnStart) void apps.refreshLatest(false)
+      else void apps.syncCatalog(false)
+    })
+    ensureTray()
+    quickKey.start(store.getSettings().quickLaunchKey ?? null)
+  }
+
   // ---- IPC ----
   handle('app:info', () => ({ version: app.getVersion(), userData, platform: process.platform }))
   handle('settings:get', () => store.getSettings())
   handle('settings:launchOption', (appId, optionId, on) => store.setLaunchOption(appId, optionId, on))
-  handle('settings:update', async (patch) => {
-    const next = await store.updateSettings(patch)
+  /** What a saved settings change sets in motion. */
+  const afterSettings = (patch: Partial<Settings>, next: Settings): Settings => {
     if (patch.theme) applyTheme(mainWindow, patch.theme)
     if ('liveReadme' in patch) apps.settingsChanged()
-    // "My apps" in the jump list follows the saved order.
-    if ('installedOrder' in patch) jumpList?.schedule()
+    // "My apps" in the jump list and the tray menu follows the saved order.
+    if ('installedOrder' in patch) viewsChanged()
+    if ('trayMode' in patch) {
+      if (next.trayMode) ensureTray()
+      else removeTray()
+    }
+    if ('trayMode' in patch || 'startWithWindows' in patch) applyLoginItem()
     return next
+  }
+  handle('settings:update', async (patch) => {
+    if ('quickLaunchKey' in patch) {
+      const raw = patch.quickLaunchKey
+      const key = raw === null || raw === undefined ? null : cleanAccelerator(raw)
+      // The dialog only sends combinations that pass the same check; a hand-made call gets this.
+      if (raw !== null && raw !== undefined && !key) throw new Error('That key combination is not one the launcher can use.')
+      // Registered first: a combination another program has is not saved, and the old one stays.
+      const before = store.getSettings().quickLaunchKey ?? null
+      if (!quickKey.change(key)) throw new Error(HOTKEY_TAKEN)
+      patch = { ...patch, quickLaunchKey: key }
+      try {
+        const saved = await store.updateSettings(patch)
+        return afterSettings(patch, saved)
+      } catch (e) {
+        // Not saved: the shortcut goes back to the saved one, so the key that works is the one in settings.json.
+        quickKey.change(before)
+        throw e
+      }
+    }
+    return afterSettings(patch, await store.updateSettings(patch))
   })
+  handle('quick:status', () => ({ error: quickKey.error() }))
+  handle('quick:launch', (id) => {
+    quickBox.hide()
+    requests.startFromOutside(id)
+  })
+  handle('quick:open', (id) => {
+    quickBox.hide()
+    requests.showApp(id)
+  })
+  handle('quick:hide', () => quickBox.hide())
+  handle('quick:resize', (height) => quickBox.resize(height))
   handle('dialog:pickFolder', async ({ title, defaultPath }) => {
     const r = await dialog.showOpenDialog(mainWindow!, { title, defaultPath, properties: ['openDirectory', 'createDirectory'] })
     return r.canceled ? null : (r.filePaths[0] ?? null)
@@ -229,10 +405,23 @@ async function main(): Promise<void> {
   handle('apps:update', (id) => apps.update(id))
   handle('apps:repair', (id) => apps.repair(id))
   handle('apps:cancel', (id) => apps.cancel(id))
+  /** Close-on-launch's wait after the Launch button (800 ms). */
+  let launchCloseTimer: ReturnType<typeof setTimeout> | null = null
   handle('apps:launch', async (id) => {
     await apps.launch(id)
-    // The app runs on its own, so the launcher can go. Not while an install is still running: quitting would cancel it.
-    if (store.getSettings().closeOnLaunch && !apps.hasActiveJobs()) setTimeout(() => app.quit(), 800)
+    // The app runs on its own, so the launcher can go (to the tray, when it is on). Not while an install is still
+    // running: quitting would cancel it. Only the Launch button: starts from the tray, the quick box or the jump list don't.
+    if (store.getSettings().closeOnLaunch && !apps.hasActiveJobs()) {
+      // One at a time, and called off when the window is brought back in the meantime (see showWindow).
+      if (launchCloseTimer) clearTimeout(launchCloseTimer)
+      launchCloseTimer = setTimeout(() => {
+        launchCloseTimer = null
+        // Looked at again: an install started (or the setting turned off) in the meantime keeps the launcher as it is.
+        if (!store.getSettings().closeOnLaunch || apps.hasActiveJobs()) return
+        if (trayActive()) hideMain()
+        else app.quit()
+      }, 800)
+    }
   })
   handle('usage:clear', () => {
     // Apps taken off the jump list come back with a cleared history. First, so the list rebuilt after it has them.
@@ -283,8 +472,20 @@ async function main(): Promise<void> {
   // Quitting mid-install would leave pip, git or a setup program running on their own, with a half-made install
   // behind; ask first, and cancel the jobs properly when the answer is to quit.
   let quitting = false
+  /** "Cancel install and quit" was chosen and the jobs are still being stopped: a further quit waits for that. */
+  let cancelling = false
+  /** The question is open: a second quit (the tray's Quit again) must not open a second one on top. */
+  let asking = false
   const confirmQuit = (): boolean => {
     if (quitting || !apps.hasActiveJobs()) return true
+    // Windows is shutting down or signing out: never hold it up with a question. The jobs end with the session.
+    if (sessionEnding) {
+      quitting = true
+      void apps.cancelAll().catch(() => undefined)
+      return true
+    }
+    // The quit comes by itself once the jobs are stopped (below); quitting now would leave them running half-stopped.
+    if (cancelling || asking) return false
     const names = apps.activeJobNames()
     const options: Electron.MessageBoxSyncOptions = {
       type: 'warning',
@@ -296,21 +497,35 @@ async function main(): Promise<void> {
       cancelId: 0,
       noLink: true
     }
-    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
-    const choice = win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)
+    // A hidden or minimized window (the tray's Quit) makes a poor parent: the question would not be seen. Then it
+    // stands alone.
+    const win = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() ? mainWindow : null
+    let choice = 0
+    asking = true
+    try {
+      choice = win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)
+    } finally {
+      asking = false
+    }
     if (choice !== 1) return false
-    quitting = true
-    void apps.cancelAll().finally(() => app.quit())
+    cancelling = true
+    void apps.cancelAll().finally(() => {
+      cancelling = false
+      quitting = true
+      app.quit()
+    })
     return false
   }
+  // Every quit comes here: the window closed with the tray off, the tray's Quit, close-on-launch, the headless start's
+  // quit, the launcher's own update. The pass that goes through is the real quit: windows close instead of hiding.
   app.on('before-quit', (e) => {
-    if (!confirmQuit()) e.preventDefault()
+    if (!confirmQuit()) {
+      e.preventDefault()
+      return
+    }
+    realQuit = true
+    requests.markQuitting()
   })
-
-  // Saves the window's place; there is none while the launcher only starts an app from the jump list.
-  let tracker: { flush(): Promise<void> } | null = null
-  /** Set once the window has shown itself (it focuses itself then; bringing it forward before would show it blank). */
-  let windowShown = false
 
   /** The window and everything that comes with it. Once: every path that shows the launcher comes here. */
   const openWindow = (): void => {
@@ -324,14 +539,22 @@ async function main(): Promise<void> {
     win.once('ready-to-show', () => {
       windowShown = true
     })
-    void apps.detectInstalls().then(() => {
-      if (store.getSettings().checkUpdatesOnStart) void apps.refreshLatest(false)
-      // Newer READMEs and screenshots follow their own setting (the update check runs this too, sharing the request).
-      else void apps.syncCatalog(false)
-    })
+    // (The start-up work, finding installs and the update check, runs in `interactive`, once.)
     win.on('close', (e) => {
+      // With the tray: hidden, and nothing is asked (nothing is quitting). Without it, or on the real quit: as before.
+      if (closeDecision({ trayActive: trayActive(), realQuit }) === 'hide') {
+        e.preventDefault()
+        hideMain()
+        return
+      }
       if (!confirmQuit()) e.preventDefault()
     })
+    // Closed for real (the tray off, or a real quit): the quick-launch box goes too, so no window keeps a launcher
+    // without its main window running. In 'closed', not 'close': the question above may still keep the window.
+    win.on('closed', () => quickBox.destroy())
+    // Only the session that really ends: query-session-end can be followed by the user cancelling the shut-down, with
+    // no event to say so, and the launcher would then quit on the next close instead of hiding. Neither is stopped.
+    win.on('session-end', endSession)
     // After the close listener above, so its preventDefault is visible to the tracker's own close listener.
     tracker = trackWindowState(
       win,
@@ -344,6 +567,16 @@ async function main(): Promise<void> {
   // A start just made must be in Recently used even when the launcher quits right after it (headless, close-on-launch
   // or a plain close): the waiting jump list update is made now, before the wait below.
   app.on('will-quit', () => jumpList?.flush())
+  // The shortcut, the tray icon and its timer go with the launcher.
+  app.on('will-quit', () => {
+    quickKey.stop()
+    try {
+      globalShortcut.unregisterAll()
+    } catch {
+      // Nothing registered.
+    }
+    removeTray()
+  })
   // The one wait at quit: the last window state gets up to 2 seconds to reach the disk, then the quit goes through.
   // It must stay bounded: a process that never exits keeps the single-instance lock.
   // A further quit during the wait (the close-on-launch timer, say) is held until it is over. The exit is app.exit(0),
@@ -363,10 +596,18 @@ async function main(): Promise<void> {
       () => app.exit(0)
     )
   )
-  app.on('window-all-closed', () => app.quit())
+  // With the tray, closing windows never ends the launcher (Alt+F4 on the quick box of a tray start has no main window
+  // to fall back on); only a quit does. A quit that went through (or an ended session) still ends here.
+  app.on('window-all-closed', () => {
+    if (!trayActive() || realQuit) app.quit()
+  })
 
-  // A normal start opens the window. A start from the jump list starts its app without one (see launchRequests.ts),
-  // and the requests of second copies held since the start are handled now.
+  // A normal start opens the window. A start from the jump list starts its app without one, and one from the login
+  // item stays in the tray (see launchRequests.ts); the requests of second copies held since the start are handled now.
+  // The tray start needs the tray icon first: without it, it is a normal start.
+  const asksTray = trayArg && !launchAtStart
+  const trayMode = store.getSettings().trayMode
+  const resident = trayStart({ trayArg: asksTray, trayMode, trayOk: asksTray && trayMode === true && ensureTray() })
   requests.start(
     {
       launch: (id) => apps.launch(id),
@@ -375,9 +616,15 @@ async function main(): Promise<void> {
       showWindow: () => {
         const win = mainWindow
         if (!win || win.isDestroyed() || !windowShown) return
+        // Brought back: a close-on-launch still waiting must not hide or quit it now.
+        if (launchCloseTimer) clearTimeout(launchCloseTimer)
+        launchCloseTimer = null
+        // Hidden by the tray: shown again.
+        if (!win.isVisible()) win.show()
         if (win.isMinimized()) win.restore()
         win.focus()
       },
+      interactive,
       sendOpenApp: (request) => broadcast('launcher:openApp', request),
       quit: () => app.quit(),
       fail: (e) => {
@@ -386,7 +633,8 @@ async function main(): Promise<void> {
       },
       log: (e) => console.warn(e)
     },
-    launchAtStart
+    launchAtStart,
+    resident
   )
 }
 

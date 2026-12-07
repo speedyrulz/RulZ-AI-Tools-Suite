@@ -25,9 +25,35 @@ export function parseLaunchArg(argv: readonly string[]): string | null {
   return value === undefined ? null : cleanAppId(value)
 }
 
+/** The login item's switch: start in the tray without a window (only while the tray is on, see trayStart). */
+export const TRAY_FLAG = '--rulz-tray'
+
+/** True when a command line has `--rulz-tray` anywhere (a dev run has `electron.exe . --rulz-tray`; others may follow). */
+export function parseTrayArg(argv: readonly string[]): boolean {
+  return argv.some((a) => typeof a === 'string' && a.toLowerCase() === TRAY_FLAG)
+}
+
+/**
+ * Whether this start stays in the tray without a window: `--rulz-tray` was given, the tray setting is on and the
+ * tray icon was made. Otherwise it is a normal start with a window: never a windowless launcher without a tray icon.
+ */
+export function trayStart(o: { trayArg: boolean; trayMode: boolean | undefined; trayOk: boolean }): boolean {
+  return o.trayArg && o.trayMode === true && o.trayOk
+}
+
 /** What a second copy hands to the first through the single-instance lock. */
 export interface LaunchData {
   launch: string
+}
+
+/** What a second copy started with `--rulz-tray` hands over: nothing to do (the launcher is running already). */
+export interface TrayData {
+  tray: true
+}
+
+/** True for the data of a second copy started with `--rulz-tray` (and no app to start). */
+export function isTrayData(data: unknown): boolean {
+  return !!data && typeof data === 'object' && !Array.isArray(data) && (data as Record<string, unknown>).tray === true
 }
 
 /** The app id in the data a second copy sent (`{ launch: id }`), or null for a plain open or anything else. */
@@ -46,7 +72,10 @@ export function launchIdInArgs(args: unknown): string | null {
   return parseLaunchArg(args.split(/\s+/).map((a) => a.replace(/^"+|"+$/g, '')))
 }
 
-/** A start the launcher refused, shown on that app's page with the refusal. */
+/**
+ * A start the launcher refused, shown on that app's page with the refusal. An empty message only opens the page (the
+ * quick-launch box opens an app that needs its page, not a refusal).
+ */
 export interface OpenAppRequest {
   appId: string
   message: string

@@ -297,4 +297,10 @@ export interface Settings {
   windowState?: WindowState
   /** Ids of the apps the user has seen (opened the page of, or installed). An app not listed and not installed is New. Only grows; kept by the main process. */
   seenApps?: string[]
+  /** Closing the window hides it; the launcher stays in the tray with a menu. Unset reads as off. */
+  trayMode?: boolean
+  /** Starts the launcher in the tray at sign-in (a login item). Only while trayMode is on. */
+  startWithWindows?: boolean
+  /** The global shortcut that opens the quick-launch box (an Electron accelerator, see accelerator.ts), or null. */
+  quickLaunchKey?: string | null
 }

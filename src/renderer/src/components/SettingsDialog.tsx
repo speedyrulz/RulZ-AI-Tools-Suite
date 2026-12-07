@@ -1,7 +1,9 @@
 import { FolderOpen } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { acceleratorFromKey, acceleratorLabel } from '@shared/accelerator'
 import type { AppInfo } from '@shared/ipc'
-import { invoke } from '../lib/api'
+import { TRAY_MEMORY_MB } from '@shared/tray'
+import { errorMessage, invoke } from '../lib/api'
 import { act, useApps } from '../stores/apps'
 import { RequirementList } from './Requirements'
 import { ThemeCard } from './ThemeChooser'
@@ -76,11 +78,26 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             onChange={(v) => void act(() => update({ checkUpdatesOnStart: v }))}
           />
           <Toggle
-            label="Close the launcher when an app is opened"
+            label={settings.trayMode ? 'Hide the launcher when an app is opened' : 'Close the launcher when an app is opened'}
             hint="Applies to the Launch button; stays open while something is installing"
             checked={settings.closeOnLaunch}
             onChange={(v) => void act(() => update({ closeOnLaunch: v }))}
           />
+          <Toggle
+            label="Keep the launcher in the tray"
+            hint={`Closing the window keeps the launcher running next to the clock, where its menu starts your apps. Uses about ${TRAY_MEMORY_MB} MB of memory while it runs.`}
+            checked={settings.trayMode === true}
+            onChange={(v) => void act(() => update({ trayMode: v }))}
+          />
+          {settings.trayMode === true && (
+            <Toggle
+              label="Start with Windows"
+              hint="Starts the launcher in the tray when you sign in, so the quick-launch shortcut works right away."
+              checked={settings.startWithWindows === true}
+              onChange={(v) => void act(() => update({ startWithWindows: v }))}
+            />
+          )}
+          <ShortcutField value={settings.quickLaunchKey ?? null} onSave={(key) => update({ quickLaunchKey: key })} />
           <Toggle
             label="Get the latest READMEs and screenshots from GitHub"
             hint="Changed ones are downloaded and kept, so no launcher update is needed. Off: show the copies that came with the launcher"
@@ -110,6 +127,69 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         )}
       </div>
     </Dialog>
+  )
+}
+
+/**
+ * The quick-launch shortcut: press the combination in the field to set it. A lone modifier waits for the rest; Esc and
+ * Tab without a modifier keep their meaning (close the dialog, move on). An error from saving (another program has
+ * the combination) or from start-up (the saved one could not be registered) shows under it.
+ */
+function ShortcutField({ value, onSave }: { value: string | null; onSave: (key: string | null) => Promise<void> }) {
+  const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    void invoke('quick:status').then(
+      (s) => setError(s.error),
+      () => undefined
+    )
+  }, [])
+
+  const save = (key: string | null): void => {
+    setSaving(true)
+    setError(null)
+    void onSave(key)
+      .catch((e: unknown) => setError(errorMessage(e)))
+      .finally(() => setSaving(false))
+  }
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>): void => {
+    const plain = !e.ctrlKey && !e.altKey && !e.metaKey
+    if (plain && (e.key === 'Escape' || e.key === 'Tab')) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (saving || e.repeat) return
+    const r = acceleratorFromKey(e)
+    // The saved one again only after it failed (another try at registering it).
+    if (r.kind !== 'ok' || (r.accelerator === value && !error)) return
+    save(r.accelerator)
+  }
+
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <div className="text-sm">Quick-launch shortcut</div>
+          <div className="text-xs text-faint">Opens a search box from any program: type, then press Enter to start the app. Suggested: Ctrl+Alt+Space</div>
+        </div>
+        <div className="flex shrink-0 gap-2">
+          <input
+            readOnly
+            value={value ? acceleratorLabel(value) : ''}
+            onKeyDown={onKeyDown}
+            placeholder="Press a key combination"
+            aria-label="Quick-launch shortcut"
+            spellCheck={false}
+            className="h-9 w-[190px] rounded-lg border border-border bg-panel-2 px-3 text-[13px] caret-transparent outline-none placeholder:text-faint focus:border-accent"
+          />
+          <Button disabled={!value || saving} onClick={() => save(null)}>
+            Clear
+          </Button>
+        </div>
+      </div>
+      {error && <p className="mt-1.5 text-xs text-danger-text">{error}</p>}
+    </div>
   )
 }
 

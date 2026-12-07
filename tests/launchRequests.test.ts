@@ -320,3 +320,145 @@ describe('second copy into an open window', () => {
     expect(f.calls).toEqual(['launch bad-a', 'openWindow', 'launch bad-b', 'showWindow', 'sendOpenApp bad-b: bad-b refused'])
   })
 })
+
+describe('resident (started in the tray)', () => {
+  function resident(): { f: Fake; r: LaunchRequests; interactive: string[] } {
+    const f = fake()
+    const interactive: string[] = []
+    f.deps.interactive = () => interactive.push('interactive')
+    const r = new LaunchRequests()
+    r.start(f.deps, null, true)
+    return { f, r, interactive }
+  }
+
+  it('opens no window, runs the start-up work once and never quits by itself', async () => {
+    const { f, r, interactive } = resident()
+    await tick()
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS * 3)
+    expect(f.calls).toEqual([])
+    expect(r.state).toBe('resident')
+    expect(interactive).toEqual(['interactive'])
+  })
+
+  it('a plain open opens the window once; the start-up work does not run again', async () => {
+    const { f, r, interactive } = resident()
+    r.openFromOutside()
+    expect(f.calls).toEqual(['openWindow'])
+    expect(r.state).toBe('window')
+    r.openFromOutside()
+    expect(f.calls).toEqual(['openWindow', 'showWindow'])
+    expect(interactive).toEqual(['interactive'])
+  })
+
+  it('a start (tray menu, quick box, second copy) starts the app, stays resident and never quits', async () => {
+    const { f, r } = resident()
+    r.startFromOutside('app-a')
+    r.request('app-b')
+    await tick()
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS * 3)
+    expect(f.calls).toEqual(['launch app-a', 'launch app-b'])
+    expect(r.state).toBe('resident')
+  })
+
+  it('a refusal opens the window with the refusal waiting for the page', async () => {
+    const { f, r } = resident()
+    r.startFromOutside('bad-a')
+    await tick()
+    expect(f.calls).toEqual(['launch bad-a', 'openWindow'])
+    expect(r.takePending()).toEqual([{ appId: 'bad-a', message: 'bad-a refused' }])
+  })
+
+  it("the quick box's open opens the window on that app's page, with no message", () => {
+    const { f, r } = resident()
+    r.showApp('app-a')
+    expect(f.calls).toEqual(['openWindow'])
+    expect(r.takePending()).toEqual([{ appId: 'app-a', message: '' }])
+  })
+
+  it('a slow start does not open the window (no 10 s limit)', async () => {
+    const { f, r } = resident()
+    f.hold.add('app-a')
+    r.startFromOutside('app-a')
+    await vi.advanceTimersByTimeAsync(HEADLESS_LIMIT_MS * 3)
+    expect(f.calls).toEqual(['launch app-a'])
+  })
+
+  it('requests after the quit went through are dropped (no window opens during the wait at quit)', async () => {
+    const { f, r } = resident()
+    r.markQuitting()
+    r.openFromOutside()
+    r.startFromOutside('app-a')
+    r.showApp('app-a')
+    await tick()
+    expect(f.calls).toEqual([])
+    expect(r.state).toBe('quitting')
+  })
+
+  it('a start from the jump list wins over the tray flag', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.start(f.deps, 'app-a', true)
+    expect(r.state).toBe('headless')
+  })
+})
+
+describe('starts from the tray and the quick box with the window up', () => {
+  it('a start leaves the window as it is (hidden or not); a refusal shows it on that page', async () => {
+    const f = fake()
+    const interactive: string[] = []
+    f.deps.interactive = () => interactive.push('interactive')
+    const r = new LaunchRequests()
+    r.start(f.deps, null)
+    expect(interactive).toEqual(['interactive'])
+    r.takePending()
+    f.calls.length = 0
+    r.startFromOutside('app-a')
+    await tick()
+    expect(f.calls).toEqual(['launch app-a'])
+    r.startFromOutside('bad-a')
+    await tick()
+    expect(f.calls).toEqual(['launch app-a', 'launch bad-a', 'showWindow', 'sendOpenApp bad-a: bad-a refused'])
+    r.showApp('app-b')
+    expect(f.calls.slice(-2)).toEqual(['showWindow', 'sendOpenApp app-b: '])
+  })
+
+  it('requests are dropped only once the quit went through', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.start(f.deps, null)
+    f.calls.length = 0
+    r.startFromOutside('app-a')
+    await tick()
+    expect(f.calls).toEqual(['launch app-a'])
+    r.markQuitting()
+    r.startFromOutside('app-b')
+    r.openFromOutside()
+    await tick()
+    expect(f.calls).toEqual(['launch app-a'])
+  })
+
+  it('a headless start that opens the window runs the start-up work then, once', async () => {
+    const f = fake()
+    const interactive: string[] = []
+    f.deps.interactive = () => interactive.push('interactive')
+    const r = new LaunchRequests()
+    r.start(f.deps, 'app-a')
+    await tick()
+    expect(interactive).toEqual([])
+    r.request(null)
+    expect(interactive).toEqual(['interactive'])
+    r.request(null)
+    expect(interactive).toEqual(['interactive'])
+  })
+
+  it('a failing start-up step does not stop the window', () => {
+    const f = fake()
+    f.deps.interactive = () => {
+      throw new Error('no tray')
+    }
+    const r = new LaunchRequests()
+    r.start(f.deps, null)
+    expect(f.calls).toEqual(['openWindow'])
+    expect(r.state).toBe('window')
+  })
+})

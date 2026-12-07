@@ -1,5 +1,6 @@
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { cleanAccelerator } from '@shared/accelerator'
 import { cleanOrder } from '@shared/arrange'
 import { CATALOG } from '@shared/catalog'
 import { cleanSeenApps, withSeen } from '@shared/seen'
@@ -139,6 +140,11 @@ export class Store {
    * read. Nothing is written before that.
    */
   private settingsOps: Array<(s: Settings) => Partial<Settings>> | null = null
+
+  /** settings.json could not be read at start-up: the settings in memory are defaults, not the owner's. */
+  get settingsLocked(): boolean {
+    return this.settingsOps !== null
+  }
   /** Likewise while the installed list in memory is the stale .bak (installed.json was locked). */
   private installedOps: Array<{ id: string; info: InstalledInfo | null }> | null = null
   /** One chain per file, so only one re-read, rebase or write runs at a time. */
@@ -257,9 +263,16 @@ export class Store {
    * installedOrder must be a list of distinct strings; anything else, and an empty list, leaves it unset.
    * windowState must be a usable window state; anything else leaves it unset.
    * seenApps must be a usable list of ids (see cleanSeenApps); anything else is replaced by every app in the catalog.
+   * trayMode and startWithWindows, when present, must be booleans (anything else is off); startWithWindows is off
+   * whenever trayMode is not on. quickLaunchKey, when present, must be a usable key combination (anything else is
+   * none: null). Absent ones stay absent.
    * Returns true when seenApps was seeded.
    */
   private cleanSettings(): boolean {
+    const s = this.settings
+    if ('trayMode' in s && typeof s.trayMode !== 'boolean') s.trayMode = false
+    if ('startWithWindows' in s && (typeof s.startWithWindows !== 'boolean' || s.trayMode !== true)) s.startWithWindows = false
+    if ('quickLaunchKey' in s) s.quickLaunchKey = cleanAccelerator(s.quickLaunchKey)
     const order = cleanOrder(this.settings.installedOrder)
     if (order) this.settings.installedOrder = order
     else delete this.settings.installedOrder

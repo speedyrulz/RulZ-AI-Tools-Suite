@@ -52,6 +52,17 @@ can't start (it was uninstalled, its setup didn't finish or its files are missin
 page and says why. Starts from this list count as Recently used. An app you remove from the list in Windows stays off
 it until you clear that history in Settings.
 
+Three settings, all off at first, keep the launcher close at hand:
+
+- **Keep the launcher in the tray**: closing the window keeps the launcher running next to the clock (about 180 MB
+  of memory). Its menu has the same Recently used and My apps as the taskbar list, plus Open launcher, Check for
+  updates and Quit; the tooltip says how many updates there are, and it looks for them every 6 hours (when the update check at start is on). Quit asks
+  first while something is being installed. "Close the launcher when an app is opened" then hides it instead.
+- **Start with Windows** (with the tray on): the launcher starts in the tray when you sign in.
+- **Quick-launch shortcut**: press a key combination (Ctrl+Alt+Space is suggested) from any program to open a small
+  search box. Type, then press Enter to start the app; Esc closes the box. If another program already uses the
+  combination, Settings says so.
+
 ## The apps
 
 Each name opens the app's source folder; **Guide** opens its guide in the wiki.

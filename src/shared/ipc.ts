@@ -11,7 +11,8 @@ import type {
   RequirementId,
   RequirementStatus,
   Settings,
-  ShortcutOptions
+  ShortcutOptions,
+  ThemeName
 } from './types'
 
 export interface AppInfo {
@@ -71,6 +72,16 @@ export interface IpcInvoke {
   'requirements:check': (reloadPath?: boolean) => RequirementStatus[]
   /** Installs a requirement with winget; resolves when winget exits. */
   'requirements:install': (id: RequirementId) => RequirementStatus[]
+
+  /** The quick-launch box starts an app (never with close-on-launch) and hides. */
+  'quick:launch': (appId: string) => void
+  /** The quick-launch box opens the launcher on an app's page and hides. */
+  'quick:open': (appId: string) => void
+  'quick:hide': () => void
+  /** The box's height in px (the window follows it). */
+  'quick:resize': (height: number) => void
+  /** Why the saved quick-launch shortcut is not working (registering it failed at start-up), or null. */
+  'quick:status': () => { error: string | null }
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */
@@ -82,6 +93,8 @@ export interface IpcEvents {
   'job:log': LogLine[]
   /** A start from the taskbar's jump list was refused: open that app's page and show why. */
   'launcher:openApp': OpenAppRequest
+  /** The quick-launch box is being shown: start again from an empty search (sent to the box only). */
+  'quick:shown': { theme: ThemeName }
 }
 
 export type InvokeChannel = keyof IpcInvoke
