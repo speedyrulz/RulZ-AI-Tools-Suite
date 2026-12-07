@@ -23170,7 +23170,8 @@ def build_page(local: bool = True):
                                 .classes("w-96 max-w-full").tooltip(
                                     f"{capabilities.background_kept_names()}, with the region-weighted loss: each step "
                                     "runs the person, a 2-cell ring "
-                                    "around them and this share of the rest of the background, re-drawn every step; "
+                                    "around them and this share of the rest of the background, re-drawn every step "
+                                    "(MiniMax-H3-Image and P-H3-Image: in their 32 px tokens, the ring 2 tokens); "
                                     "the loss is taken over those cells. Samples and probes always use the whole "
                                     "picture. Pictures without a person mask train whole. Batch size 1. It also "
                                     "shifts some of the loss weight from the background to the subject. Windows "
