@@ -1759,8 +1759,11 @@ class TrainConfig:
     race_drop_lowest: bool = True  # after each round the lowest-scoring configuration leaves
     race_drop_confidence: float = 0.0  # > 0 (0.9): the lowest leaves only when a paired test on the shared probe
     #                                    seeds puts it below the leader with this confidence (race.py)
-    race_max_close_rounds: int = 3  # with race_drop_confidence: rounds in a row too close to call before the lowest
-    #                                 leaves anyway
+    race_drop_margin: float = 7.5  # the lowest leaves only when its smoothed combined score is at least this many
+    #                                points below the round leader's (0 = any gap); identical settings drift apart by
+    #                                training noise alone, up to 7 points mid-run in a test race (race.py)
+    race_max_close_rounds: int = 3  # with race_drop_margin or race_drop_confidence: rounds in a row too close to call
+    #                                 before the lowest leaves anyway
     race_patience_drop: bool = False  # a configuration leaves after race_patience probes of its own without
     #                                   improvement; the winner is the best score anyone reached
     race_patience: int = 3
@@ -2234,6 +2237,8 @@ class TrainConfig:
             raise ValueError("likeness_best_min_kept must be 0 (off) to 1")
         if not 0.0 <= self.race_drop_drift <= 1.0:
             raise ValueError("race_drop_drift must be 0 (off) to 1")
+        if float(self.race_drop_margin) < 0:
+            raise ValueError("race_drop_margin must be 0 (off) or more points, such as 7.5")
         if int(self.race_drop_drift_probes) < 1:
             raise ValueError("race_drop_drift_probes must be 1 or more")
         _promptcheck.normalize_checks(self.probe_checks, self.trigger_word, _promptcheck.subject_of(self))

@@ -3506,6 +3506,7 @@ class Form:
             race_pick=bool(v("race_pick")) and bool(v("race_follow")),
             race_pick_minutes=num("race_pick_minutes", float),
             race_drop_confidence=float(v("race_drop_confidence") or 0) if v("race_paired") else 0.0,
+            race_drop_margin=num("race_drop_margin", float),
             race_max_close_rounds=num("race_max_close_rounds", int),
             race_drop_drift=float(v("race_drop_drift") or 0),
             race_drop_drift_probes=int(v("race_drop_drift_probes") or 2),
@@ -9627,9 +9628,13 @@ def race_review_line(cfg: TrainConfig) -> str:
     if cfg.race_drop_lowest:
         rules.append("the lowest leaves after each round" + (f" (after {cfg.race_warmup_probes} warm-up rounds)"
                                                              if cfg.race_warmup_probes else "")
-                     + (f" when a paired test on the probe seeds puts it below the leader with "
-                        f"{cfg.race_drop_confidence:.0%} confidence (else after {cfg.race_max_close_rounds} rounds "
-                        f"too close to call)" if cfg.race_drop_confidence > 0 else ""))
+                     + (f" when it is at least {cfg.race_drop_margin:g} points behind the leader"
+                        if cfg.race_drop_margin > 0 else "")
+                     + ((" and" if cfg.race_drop_margin > 0 else " when")
+                        + f" a paired test on the probe seeds puts it below the leader with "
+                          f"{cfg.race_drop_confidence:.0%} confidence" if cfg.race_drop_confidence > 0 else "")
+                     + (f" (else after {cfg.race_max_close_rounds} rounds too close to call)"
+                        if cfg.race_drop_margin > 0 or cfg.race_drop_confidence > 0 else ""))
     else:
         rules.append("nobody is dropped for being behind")
     if cfg.race_patience_drop:
@@ -13324,17 +13329,25 @@ class Wizard:
         with self.setting(None, "Drop the lowest racer after each round",
                           "Every racer trains until its next probe, then the next one does; after a round the one with "
                           "the lowest likeness score leaves. Fast and cheap, but a racer that learns slowly and would "
-                          "end higher can be cut early. Off: every racer can train all the steps (the steps must be a "
-                          "multiple of the probe interval)."):
+                          "end higher can be cut early. Racers less than the smallest gap below apart can be the same "
+                          "setting: training noise alone moves identical racers apart. Off: every racer can train all "
+                          "the steps (the steps must be a multiple of the probe interval)."):
             self.bind(ui.switch("Drop the lowest after each round"), "race_drop_lowest")
         with self.setting(None, "Warm-up probe rounds",
                           "Rounds before the first racer is dropped: everyone gets a few probes to get going. 1-2 is "
                           "plenty.", show_if=("race_drop_lowest", bool)):
             self.bind(ui.number("Warm-up rounds", min=0, precision=0), "race_warmup_probes").classes("w-full")
+        with self.setting(None, "Smallest gap to drop (points, 0 = any gap)",
+                          "The lowest racer leaves only when its smoothed likeness score is at least this many points "
+                          "below the leader's. Identical settings trained twice were up to 7 points apart mid-run in a "
+                          "test race, so a smaller gap can be noise; a closer round drops nobody until the close-call "
+                          "limit.", show_if=("race_drop_lowest", bool)):
+            self.bind(ui.number("Points", min=0, step=0.5), "race_drop_margin").classes("w-full")
         with self.setting(None, "Drop only when the probe seeds agree",
-                          "The racers are probed on the same seeds, so each seed compares them like for like. On: the "
-                          "lowest leaves only when its seeds put it below the round's leader with the confidence below "
-                          "(0.9 is a good start); a round too close to call drops nobody. Use 2 or more probe seeds.",
+                          "An extra check on top of the gap. The racers are probed on the same seeds, so each seed "
+                          "compares them like for like. On: the lowest also needs its seeds to agree, with the "
+                          "confidence below (0.9 is a good start), that it is below the round's leader. The seeds "
+                          "cannot see training noise, which the gap covers. Use 2 or more probe seeds.",
                           show_if=("race_drop_lowest", bool), adv=True):
             self.bind(ui.switch("Drop only when the seeds agree"), "race_paired")
         with self.setting(None, "Confidence", "How sure the paired test must be that the lowest racer is behind.",
@@ -24086,14 +24099,23 @@ def build_page(local: bool = True):
                             w["race_warmup_probes"] = ui.number("Warm-up probe rounds (nobody is dropped)",
                                                                 value=d.race_warmup_probes, min=0, precision=0) \
                                 .classes("w-72")
+                            w["race_drop_margin"] = ui.number("Smallest gap to drop (points, 0 = any gap)",
+                                                              value=d.race_drop_margin, min=0, step=0.5) \
+                                .classes("w-72").tooltip(
+                                "The lowest leaves only when its smoothed likeness score is at least this many "
+                                "points below the leader's. Identical settings trained twice were up to 7 points "
+                                "apart mid-run in a test race, so a smaller gap can be noise; closer rounds drop "
+                                "nobody until the close-call limit.")
                         with fields():
                             w["race_paired"] = ui.switch("Drop only when the probe seeds agree",
                                                          value=d.race_drop_confidence > 0) \
-                                .tooltip("The racers are probed on the same seeds, so each seed compares them like for "
-                                         "like. On: the lowest leaves only when a paired test over its seeds (and "
-                                         "those of the rounds since the last drop) puts it below the round's leader "
-                                         "with this confidence; a round too close to call drops nobody. Use 2+ probe "
-                                         "seeds. Off: the lowest smoothed score leaves, however small the gap.")
+                                .tooltip("An extra check on top of the smallest gap. The racers are probed on the "
+                                         "same seeds, so each seed compares them like for like. On: the lowest also "
+                                         "needs a paired test over its seeds (and those of the rounds since the last "
+                                         "drop) to put it below the round's leader with this confidence. It checks "
+                                         "that the seeds agree on the gap; the seeds cannot see training noise, "
+                                         "which the gap covers. A round too close to call drops nobody. Use 2+ "
+                                         "probe seeds.")
                             w["race_drop_confidence"] = ui.number("Confidence", value=d.race_drop_confidence or 0.9,
                                                                   min=0.5, max=0.99, step=0.05, precision=2) \
                                 .classes("w-32")
@@ -24157,14 +24179,20 @@ def build_page(local: bool = True):
                             paired_on = not relay and bool(w["race_drop_lowest"].value)
                             w["race_paired"].set_visibility(paired_on)
                             w["race_drop_confidence"].set_visibility(paired_on and bool(w["race_paired"].value))
-                            w["race_max_close_rounds"].set_visibility(paired_on and bool(w["race_paired"].value))
+                            # an emptied box starts the race with the default margin (the form's num()), so it is on
+                            margin_box = w["race_drop_margin"].value
+                            margin_on = paired_on and float(TrainConfig.__dataclass_fields__["race_drop_margin"].default
+                                                            if margin_box in (None, "") else margin_box) > 0
+                            w["race_drop_margin"].set_visibility(paired_on)
+                            w["race_max_close_rounds"].set_visibility(
+                                paired_on and (margin_on or bool(w["race_paired"].value)))
                             w["race_patience_drop"].set_visibility(not relay)
                             w["race_patience"].set_visibility(not relay and bool(w["race_patience_drop"].value))
                             w["race_patience_rising"].set_visibility(not relay
                                                                      and bool(w["race_patience_drop"].value))
 
                         for key in ("race_follow", "race_drop_lowest", "race_patience_drop", "race_paired",
-                                    "race_drop_drift", "race_pick"):
+                                    "race_drop_drift", "race_pick", "race_drop_margin"):
                             w[key].on_value_change(race_rules_visible)
                         race_rules_visible()
 

@@ -125,6 +125,13 @@ python webui.py --port 7870
 
 Open http://127.0.0.1:7870.
 
+**The new UI (preview, since 4.72.0).** A new web UI is being built beside this one, at http://127.0.0.1:7870/app/. So
+far it has only its frame: the top bar with the five places (Train, Runs, Compare, Datasets, GPUs, all still empty),
+the live run pill and the light/dark switch. Everything still happens in the classic UI at `/`, which works exactly as
+before. The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
+Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
+(comma-separated). Its rules for developers are in [docs/new-ui-contract.md](docs/new-ui-contract.md).
+
 New to LoRA training? Start on the **Wizard** tab. It sets up a character / person LoRA (or, since 4.19.0, a style or an
 object) in seven short pages:
 
@@ -3310,10 +3317,11 @@ same seeds for every file, and writes `noise/noise.json`:
 - **rho**: how alike two files score on the same seed. Probes on shared seeds are paired, so what matters when two are
   compared is the spread of their per-seed differences, **sd_diff** = sigma x sqrt(2 (1 - rho)), smaller than the
   scores' own spread when rho is above 0 (with one file there is no rho, and sd_diff is taken as sigma x 1.41);
-- **seeds_needed**: the probe seeds a paired test needs to tell a 3, 5 or 8 point gap apart (one-sided, 90%
-  confidence, 80% power);
+- **seeds_needed**: the probe seeds a probe needs to tell two of these LoRA files apart at a 3, 5 or 8 point gap
+  (one-sided, 90% confidence, 80% power). Comparing settings, as a race does, adds training noise that more probe
+  seeds do not lower (see `race_drop_margin`);
 - **suggested_noise_band**: a `likeness_noise_band` for the run's `probe_seeds` and `probe_ema` (one standard deviation
-  of the change between two smoothed probes when nothing changed).
+  of the change between two smoothed probes of one run when nothing changed).
 
 It uses the run's model, references and probe settings; each seed costs a face and a body render per file. The WebUI's
 **Probe noise check** section (Train tab) takes the files and runs it on Start. `python -m rulztrainer.likeness_stats
@@ -3332,9 +3340,16 @@ face boxes and the body scorer's pose landmarks, and sorts the render into one o
 
 | Frame | What the render shows |
 | --- | --- |
-| `headshot` | a close face: the largest face is at least 34% of the picture's height |
+| `headshot` | a close face: the largest face is at least 34% of the picture's height, with at most one face height of picture below its chin |
 | `full` | the body at least down to the hips (both hips in the picture), with a face of at most 24% of the height |
 | `upper` | in between: waist-up, bust |
+
+A big face with more than one face height of picture below the chin is `upper` (since 4.73.0): a headshot prompt that
+comes back chest-up has the chest in frame. Measured on a race's face probes ("a close-up headshot"), the space below
+the chin was 0.30 to 0.95 face heights on every head-and-shoulders render and 1.01 to 1.73 on every chest-up one, and
+the base model's headshots of 111 earlier runs on a dozen model families never went over 0.76. Before 4.73.0 the
+face's size alone decided, so chest-up renders still counted as headshots. The space below the chin is kept per
+render in `likeness.jsonl` (`prompt_check`, `below`). The dataset check counts photos by the same rule.
 
 `full` does not ask for the feet. The models draw a "full body" prompt from head to thigh as often as from head to
 toe, and knees and ankles come and go with the pose, so they would report drift where the framing has not changed. A
@@ -3577,16 +3592,31 @@ own steps, so the race costs extra steps: with N configurations, W warm-up round
 P x (W x N + N(N+1)/2 - 1) steps of racing before the winner continues alone (10 configurations, 2 warm-up rounds, a
 probe every 100 steps and 3000 steps: about 9300 steps in all, 3.1x one run; the WebUI shows the total).
 
-**Drop only when the seeds agree (`race_drop_confidence`).** Every configuration is probed on the same seeds, so
-each seed compares two of them like for like. With `race_drop_confidence: 0.9` the round's lowest leaves only when a
-one-sided paired t-test on its per-seed scores (the combined, normalized, unsmoothed ones) puts it below the round's
-leader with 90% confidence. The test pools the rounds since the last drop (after the warm-up, at most the last 4), so a
-round too close to call drops nobody and the next one adds its seeds to the evidence. After `race_max_close_rounds` (3)
-such rounds in a row, or once the lowest has trained `steps` of its own, it leaves anyway, so the race still ends; the
-log says which (`b is out (lowest, below a by 4.2 points over 6 paired seeds, p 0.03)` or `too close to call ...`).
-With 1 probe seed the test needs 3 rounds of evidence; 2 or more `probe_seeds` decide sooner. 0 (the default) drops
-the lowest smoothed score however small the gap. A close call costs a round of every remaining configuration's steps,
-which the step estimate does not count.
+**A smallest gap to drop (`race_drop_margin`, default 7.5).** The round's lowest leaves only when its smoothed
+combined score is at least this many points below the round leader's; 0 drops the lowest however small the gap. The
+reason is training noise: in a test race of two identical rows (same initialisation, image order and noise; 8 probe
+seeds, run on two seeds), the rows' smoothed scores were up to 7.0 points apart in the middle of the run and 1.3 to 2.1
+points apart at the end, with nothing different between them. Two identical rows on one recipe is a small sample, and
+with more rows the gap between the best and the worst of equal rows is larger, so 7.5 is a floor, not a guarantee. A
+round whose gap is too small drops nobody; after `race_max_close_rounds` (3) such rounds in a row, or once the lowest
+has trained `steps` of its own, it leaves anyway so the race still ends. A round in which someone else leaves (drift,
+patience, by hand) starts the row of close calls again. The log says which
+(`b is out (lowest, 9.1 points below a)` or `too close to call: b is 4.2 points below a, needs a gap of 7.5 points`),
+and the race report carries a `noise_note` with the same warning. Saved configs without the setting get 7.5. A close
+call costs a round of every remaining configuration's steps, which the step estimate does not count. The margin does
+not tell equal rows apart: replayed on that test race, one of the two identical rows still leaves after 3 close calls
+(in the fourth round after the warm-up: round 4 without one, round 6 after 2 warm-up rounds), logged as too close to
+call rather than as worse. Raise
+`race_max_close_rounds` to keep close rows longer, at the cost of their steps.
+
+**Also drop only when the seeds agree (`race_drop_confidence`).** An extra check on top of the margin. Every
+configuration is probed on the same seeds, so each seed compares two of them like for like. With
+`race_drop_confidence: 0.9` the lowest also needs a one-sided paired t-test on its per-seed scores (the combined,
+normalized, unsmoothed ones) to put it below the round's leader with 90% confidence, pooling the rounds since the last
+drop (after the warm-up, at most the last 4). It checks that the probe seeds agree on the gap; the seeds move together
+with training noise, so they cannot see it, and the margin covers that. A round that fails either check is too close to
+call, with the same `race_max_close_rounds` limit. With 1 probe seed the test needs 3 rounds of evidence; 2 or more
+`probe_seeds` decide sooner. 0 (the default) turns the test off.
 
 **A configuration that leaves the prompt (`race_drop_drift`, experimental).** With the
 [prompt check](#probe-prompt-presets-and-the-prompt-check) reading the probes, `race_drop_drift: 0.5` drops a
@@ -4516,8 +4546,10 @@ It runs on the CPU (no GPU), reads every picture once and reports in plain sente
   size, with a face under 48 px, or with the face cut off by the frame, the largest face's size as a share of the
   picture, and the spread of head poses. The pose is a rough guess from the five face keypoints: frontal up to 20
   degrees of turn, profile from 60, three-quarter between.
-- **Framing.** Headshot, waist-up and full body per photo, by the prompt check's rules (face height share, hips in the
-  frame from the pose model), so a set of close-ups is not asked for full-body probes.
+- **Framing.** Headshot, waist-up and full body per photo, by the prompt check's rules (face height share, the space
+  below the chin, hips in the frame from the pose model), so a set of close-ups is not asked for full-body probes.
+  Since 4.73.0 a close chest-up photo counts as waist-up, not headshot, so a set with few true headshots says so:
+  its headshot probes tend to drift to chest-up.
 - **Resolution.** The photos that would be upscaled by more than 1.25x in area at the largest of the Train tab's
   *Training resolutions* (1 MP when none is picked), and how many aspect buckets the set makes.
 - **Warnings** come first: for example "38 of 40 photos are frontal: add three-quarter and profile views", or "Only 1 of
