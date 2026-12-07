@@ -714,7 +714,10 @@ def _template_image(template: dict | None) -> tuple[str, float | None]:
     t = template or BUILTIN
     image = _text(t.get("image")) or BUILTIN_IMAGE
     tag = _text(t.get("tag"))
-    return (f"{image}:{tag}" if tag else image), (num(t.get("cuda")) or _tag_cuda(tag))
+    # vast.ai's CLI stores `--image name:tag` as it is given and fills the tag field as well (create_template.sh made
+    # such templates before 4.70.1): the image then has its tag already, and a second one makes no image name
+    tagged = ":" in image.rsplit("/", 1)[-1]
+    return (image if tagged or not tag else f"{image}:{tag}"), (num(t.get("cuda")) or _tag_cuda(tag))
 
 
 def _gpu_count_bounds(f: dict) -> tuple[int | None, int | None]:
