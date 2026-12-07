@@ -21,7 +21,8 @@ export interface ChipRowSizes {
  * How many of the leading categories stay in the row: the largest number for which the whole row fits.
  * When all of them stay there is no More chip. Otherwise the More chip is counted at the widest it may have to be (the
  * plain one, or the one showing any one of the hidden categories), so the answer does not depend on which category is
- * picked and nothing in the row moves when the user picks from the menu. 0 when not even that fits.
+ * picked: no category enters or leaves the row when the user picks from the menu. (The chip itself is drawn at its
+ * natural width, so the chips after it shift by the difference.) 0 when not even that fits.
  */
 export function visibleCategoryCount(s: ChipRowSizes): number {
   return layoutChipRow(s).visible

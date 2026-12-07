@@ -377,7 +377,8 @@ function MoreFace({ picked }: { picked: { name: string; count: number } | null }
  * that opens a menu. How many fit is worked out (visibleCategoryCount) from the widths of the real chips, which are
  * measured on an invisible copy of them; it is re-measured when the row changes width, a count changes, the Updates
  * chip comes or goes, and when the fonts have loaded. The More chip is counted at its widest, so picking from its menu
- * moves nothing.
+ * moves no category in or out of the row; the chip is drawn at its natural width, so Installed and Updates shift by
+ * the difference between "More" and the picked name.
  */
 function ChipRow({
   counts,
