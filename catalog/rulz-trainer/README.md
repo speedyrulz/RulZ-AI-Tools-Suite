@@ -3605,7 +3605,8 @@ patience, by hand) starts the row of close calls again. The log says which
 and the race report carries a `noise_note` with the same warning. Saved configs without the setting get 7.5. A close
 call costs a round of every remaining configuration's steps, which the step estimate does not count. The margin does
 not tell equal rows apart: replayed on that test race, one of the two identical rows still leaves after 3 close calls
-(at round 4, or 3 rounds after the warm-up), logged as too close to call rather than as worse. Raise
+(in the fourth round after the warm-up: round 4 without one, round 6 after 2 warm-up rounds), logged as too close to
+call rather than as worse. Raise
 `race_max_close_rounds` to keep close rows longer, at the cost of their steps.
 
 **Also drop only when the seeds agree (`race_drop_confidence`).** An extra check on top of the margin. Every
