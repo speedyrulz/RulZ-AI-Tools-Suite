@@ -162,8 +162,9 @@ def test_the_state_reads_the_cards_once_and_again_on_request(monkeypatch):
 
 def test_two_card_modes_are_disabled_with_the_reason_when_fewer_than_two_cards_are_visible():
     labels, disabled, reason = train_page.mode_choices_state(1)
-    assert disabled == {"two_copies", "split"} and "one card" in reason
+    assert disabled == {"two_copies", "split", "train_helper"} and "one card" in reason
     assert labels["one"] == "One card" and "needs two cards" in labels["two_copies"]
+    assert "needs two cards" in labels["train_helper"]
     assert "no card" in train_page.mode_choices_state(0)[2]
     labels, disabled, reason = train_page.mode_choices_state(2)
     assert disabled == set() and reason == "" and labels == runconfig.GPU_MODE_CHOICES
@@ -421,10 +422,10 @@ async def test_train_page_disables_the_two_card_modes_with_one_card(env):
     st.gpus = CARDS[:1]
     async with simulate() as user:
         await user.open("/train")
-        await user.should_see("Two copies and Split model need two GPUs; this PC shows one card.")
+        await user.should_see("Two copies, Split model and Train + helper need two GPUs; this PC shows one card.")
         mode = [e for e in user.find(kind=ui.select).elements if e.props.get("label") == "Mode"][0]
         disabled = {o["value"] for o in mode.props["options"] if o.get("disable")}
-        assert len(disabled) == 2 and len(mode.props["options"]) == 3
+        assert len(disabled) == 3 and len(mode.props["options"]) == 4
         labels = [o["label"] for o in mode.props["options"]]
         assert labels[0] == "One card" and all("needs two cards" in lab for lab in labels[1:])
 

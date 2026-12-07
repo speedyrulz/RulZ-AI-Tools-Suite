@@ -8,7 +8,8 @@ files are read: no model weights are loaded and no GPU is touched. The trainer u
     tokenizer = load_tokenizer(cfg.model)
     build = build_data(cfg, tokenizer)          # rulzllm.data.DatasetBuild
     summary(build)                              # the short form status.json and --check carry
-    step_shape(lengths, 32768, "two_copies")    # samples per step, from the real step plan (the data check adds it)
+    step_shape(lengths, 32768, "two_copies")    # samples per step, from the real step plan (the data check adds it;
+                                                # "train_helper" counts as one training card)
 """
 from __future__ import annotations
 
@@ -46,6 +47,8 @@ def step_shape(lengths: list[int], tokens_per_step: int, mode: str, *, seed: int
 
     from rulzllm.data.batching import step_plan
 
+    if mode == "train_helper":  # Train + helper trains on one card; the second card only evaluates (rulzllm.helper)
+        mode = "one"
     samples = [SimpleNamespace(input_ids=range(int(n))) for n in lengths]
     steps = step_plan(samples, tokens_per_step=int(tokens_per_step), seed=int(seed), epoch=0) if samples else []
     one = sum(1 for s in steps if len(s) == 1)

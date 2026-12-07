@@ -288,7 +288,8 @@ Discover/downloads, RAG and a CLI are planned.
     the model name, so a base model and its fine-tune can be told apart. Each task is a normal recorded practice session in its own chat. A tool call that
     would ask for approval is refused instead of waiting (the model is told why and carries on); the form warns when a
     tool every session starts with, such as `rea__open_binary`, still asks, with an **Always allow** button. A task
-    still calling tools at the round limit or the time limit is graded as failed. **Stop after this task** and
+    still calling tools at the round limit or the time limit is graded as failed, and so is one whose reply with a tool
+    call was cut off at the token limit (the context was full, or the reply limit was reached; shown as **Cut off**; it counts in the score like the other two). **Stop after this task** and
     **Stop now** end a run; the play button on its row runs the tasks not run yet. **Batch runs** lists every run:
     solved tries out of the tries that ran to an end (errors and tasks you stopped are not counted), median tool rounds
     and time of the solved ones, a score per task family, and each task's result, rounds, time and largest prompt, with
@@ -328,6 +329,25 @@ Discover/downloads, RAG and a CLI are planned.
     fresh work folder and returns its path and prompt; `POST /v1/re/practice/{task}/grade` with `target` and `text`
     checks the reply's `ANSWER:` line and returns `answer`, `passed` and `expected`. Session descriptions also take
     `kind` and `practice`. RulZ Coding Agent 0.18.0 and its phone app use these to show and start RE tasks.
+  - **Task sets and batch runs over the API** (0.49.0): other apps, such as RulZ LLM Trainer, can score a model with and
+    without a LoRA adapter on the same practice tasks. `GET /v1/re/sets` lists the kit's task sets (id, label, number of
+    tasks, families, seed, created). `POST /v1/re/sets` with `label`, `perFamily` and optionally `families` and `seed`
+    starts generating a new set and returns an id; `GET /v1/re/sets/{id}` shows its progress, and the new set's id when
+    it is done. `POST /v1/re/batches` with `label`, `setId`, `modelId`, `adapters` (a list of `{name, scale}`) and
+    `options` (`family`, `maxTasks`, `attempts`, `minutesPerTask`, `skills`) starts a batch run of a model on this PC
+    and returns its id; it waits while the model loads, and a caller that gives up before the run starts leaves no run
+    behind. `GET /v1/re/batches` lists recent runs and `GET /v1/re/batches/{id}` returns one run with its status, the
+    adapters, model, context length, tool-round limit, set, options, a summary (solved, scored, rate, per family) and
+    every try's result, so two runs can be paired task by task. `POST /v1/re/batches/{id}/stop` with `mode` `after`
+    (the default: after the task under way) or `now` stops a run.
+    The `adapters` are a per-run override: they are used for that run only and are never saved in the model's
+    settings. Names must be one of the model's own adapter choices (`adapter_choices`), never a path, at most 4, each
+    with a strength within the allowed range. If the model is loaded with other adapters it is reloaded with these
+    (`[]` means none), and when the run ends the model is unloaded if what is loaded differs from its saved settings.
+    One batch run at a time; a second start is refused until the first ends. "Only tasks this model has not solved" is
+    always off for API runs, so a base-model run and an adapter run on one model see the same tasks. The routes are
+    refused for a request with an `Origin` header or a foreign `Host`, so a web page cannot start them, and a POST is
+    refused with a 403 when the server listens on the network (LAN bind) without an API key. Bodies must be JSON.
 - **Dark and light themes** — dark is the default; the first launch asks which look you want ("Choose your look").
   Switch any time with the sun/moon button in the top bar or in Settings ▸ Appearance (Dark, Light or System).
 - **System tray** — optional minimize-to-tray and close-to-tray (Settings ▸ Appearance), so loaded models and the API

@@ -103,6 +103,32 @@ def test_gpus_config():
     config.from_dict({**base, "gpus": {"mode": "two_copies", "devices": [0, 1]}, "memory": {"block_swap": 2}})
 
 
+def test_eval_config_and_train_helper():
+    """eval (M4): probes and preference pairs, outside training_hash (the 0.1.0 hash stays); gpus.mode train_helper
+    needs two cards."""
+    from rulzllm import config
+
+    base = {"output_dir": "x", "model": {"path": "m"}, "data": {"sources": ["a"]}}
+    cfg = config.from_dict(base)
+    e = cfg.eval
+    assert (e.probes, e.probe_every, e.max_new_tokens, e.pairs, e.pairs_every) == ("", 1, 256, [], 0)
+    pinned = "ec7a43b584cecf8ce65d361df8cf69556bdee2a9f801a40fc4b89e9c9a3a532a"
+    full = config.from_dict({**base, "eval": {"probes": "p.jsonl", "probe_every": 2, "max_new_tokens": 128,
+                                              "pairs": ["pairs.jsonl"], "pairs_every": 10},
+                             "gpus": {"mode": "train_helper", "devices": [0, 1]}})
+    assert config.training_hash(cfg) == config.training_hash(full) == pinned
+    assert config.to_dict(full)["eval"]["pairs"] == ["pairs.jsonl"]
+    for ev, msg in (({"probe_every": 0}, "probe_every"), ({"max_new_tokens": 0}, "max_new_tokens"),
+                    ({"max_new_tokens": 9000}, "max_new_tokens"), ({"pairs": "p.jsonl"}, "eval.pairs"),
+                    ({"pairs": [""]}, "eval.pairs"), ({"pairs_every": -1}, "pairs_every"),
+                    ({"probes": 3}, "eval.probes"), ({"probe_every": True}, "probe_every"),
+                    ({"temperature": 1}, "unknown key eval.temperature")):
+        with pytest.raises(config.ConfigError, match=msg):
+            config.from_dict({**base, "eval": ev})
+    with pytest.raises(config.ConfigError, match="needs two cards"):
+        config.from_dict({**base, "gpus": {"mode": "train_helper", "devices": [0]}})
+
+
 def test_two_copies_warning():
     from rulzllm import config
 

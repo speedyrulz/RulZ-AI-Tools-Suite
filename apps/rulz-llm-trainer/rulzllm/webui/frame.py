@@ -16,8 +16,8 @@ from .jobs import ACTIVE_STATES, display_state
 from .theme import LOGO_DARK, LOGO_LIGHT, PageLook, button
 
 PAGES = (("Data", "dataset", "/data", "data"), ("Train", "tune", "/train", "train"),
-         ("Monitor", "insights", "/monitor", "monitor"), ("Export", "inventory_2", "/export", "export"),
-         ("Settings", "settings", "/settings", "settings"))
+         ("Monitor", "insights", "/monitor", "monitor"), ("Compare", "compare", "/compare", "compare"),
+         ("Export", "inventory_2", "/export", "export"), ("Settings", "settings", "/settings", "settings"))
 
 # state -> (word, icon, tone). Status is always a word plus an icon, never colour alone.
 STATUS = {

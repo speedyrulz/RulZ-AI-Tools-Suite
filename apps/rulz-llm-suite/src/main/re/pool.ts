@@ -81,7 +81,12 @@ export interface PoolDeps {
    * loaded or with its defaults). Rejects with a sentence; never rents or starts anything. `keep` (a run with several
    * models): the run's models prepared before this one, which a load here must never unload, whatever "unload the previous model" says.
    */
-  prepareHosts(target: BatchTarget, modelId: string, load: { parallel: number; contextLength: number } | null, keep?: string[]): Promise<PoolHost[]>
+  prepareHosts(target: BatchTarget, modelId: string, load: { parallel: number; contextLength: number } | null, keep?: string[], adapters?: { name: string; scale: number }[]): Promise<PoolHost[]>
+  /**
+   * An API run that overrode the model's adapters has ended (or failed after loading): unload the model when what it has
+   * loaded differs from its saved settings, so nothing stays loaded that the settings do not describe.
+   */
+  settleAdapters?(modelId: string): Promise<void>
   /** A model of the library: its name and where it runs; undefined when it is not there (any more). */
   modelInfo?(modelId: string): { name: string; kind: 'local' | 'remote' | 'cloud' } | undefined
   /** Marks the host's instance (and rental) as in use by the run; call the result to release it. */
@@ -194,6 +199,11 @@ export class PracticePool {
     return this.stopMode
   }
 
+  /** True while a run is starting (its model loading). */
+  get isStarting(): boolean {
+    return this.starting
+  }
+
   /** True while a run is starting or running. */
   get busy(): boolean {
     return this.starting || this.settling || !this.runEnded
@@ -234,10 +244,16 @@ export class PracticePool {
     const target = cleanTarget(req.target)
     const modelIds = [req.modelId, ...more.map((m) => m.modelId)]
     if (multi) this.checkModels(target, modelIds.map((id) => ({ modelId: id, modelName: '' })))
+    // An API run's adapters are a per-run override (one model, this PC only); [] means none.
+    const override = req.api && !multi ? req.api.adapters.map((a) => ({ name: a.name, scale: a.scale })) : undefined
+    if (req.api && multi) throw new Error('A run started over the API uses one model.')
     this.starting = true
     const holds: (() => void)[] = []
+    // Set when the model is about to be loaded with the override: from then on a failure (the load itself, or a check of
+    // what came up) may leave it loaded with adapters the settings do not describe.
+    let loaded = false
     try {
-      const byModel = multi ? await this.prepareModels(target, modelIds, holds) : [await this.prepare(target, req.modelId)]
+      const byModel = multi ? await this.prepareModels(target, modelIds, holds) : [await this.prepare(target, req.modelId, undefined, false, override, () => (loaded = true))]
       // The app began closing while the model loaded: nothing is acquired and no run begins.
       if (this.disposed) throw new Error('RulZ LLM Suite is closing.')
       const hosts = byModel.flat()
@@ -257,9 +273,14 @@ export class PracticePool {
         target,
         hosts: hosts.map((h) => ({ label: h.hostLabel, dollarsPerHour: hostDollars(h) })),
         ...(batchAdapters(first.adapters) ? { adapters: batchAdapters(first.adapters) } : {}),
-        ...(multi ? { models: byModel.map((hs, i) => runModel(modelIds[i], hs[0])), split } : {})
+        ...(multi ? { models: byModel.map((hs, i) => runModel(modelIds[i], hs[0])), split } : {}),
+        ...(req.api ? { source: 'api' as const, setId: req.api.setId.slice(0, 40) } : {})
       }
       return this.begin(run, target, hosts, 0)
+    } catch (e) {
+      // The override was applied (the model is loaded with it) but the run never began: nothing else will settle it.
+      if (loaded && override) await this.settleOverride(req.modelId)
+      throw e
     } finally {
       // begin() is synchronous and has acquired the hosts by now (or failed): the preparation holds can go.
       for (const r of holds) r()
@@ -272,6 +293,8 @@ export class PracticePool {
     // Before the first await: a second resume (or a start) must find the pool taken.
     this.starting = true
     const holds: (() => void)[] = []
+    // Set once the model is loaded with an API run's adapters: a failure after that must settle the model.
+    let applied: string | null = null
     try {
       const saved = await this.deps.store.get(runId)
       if (!saved) throw new Error('That batch run is gone.')
@@ -307,7 +330,9 @@ export class PracticePool {
         }
         return this.begin(run, target, hosts, saved.cost ?? 0)
       }
-      const hosts = await this.prepare(target, saved.modelId)
+      // A run started over the API had its adapters set as an override: load them again (none = plain), the same way.
+      const override = saved.source === 'api' ? (saved.adapters ?? []) : undefined
+      const hosts = await this.prepare(target, saved.modelId, undefined, false, override, () => (applied = saved.modelId))
       if (this.disposed) throw new Error('RulZ LLM Suite is closing.')
       // Results already recorded were made with the run's adapters; resuming with others would mix them.
       if (!sameBatchAdapters(saved.adapters, hosts[0].adapters)) {
@@ -327,6 +352,9 @@ export class PracticePool {
         contextLength: hosts[0].contextLength
       }
       return this.begin(run, target, hosts, saved.cost ?? 0)
+    } catch (e) {
+      if (applied) await this.settleOverride(applied)
+      throw e
     } finally {
       for (const r of holds) r()
       this.starting = false
@@ -373,7 +401,7 @@ export class PracticePool {
   }
 
   /** Makes the model ready on the target's hosts and checks they agree. */
-  private async prepare(target: BatchTarget, modelId: string, keep?: string[], busyChecked = false): Promise<PoolHost[]> {
+  private async prepare(target: BatchTarget, modelId: string, keep?: string[], busyChecked = false, adapters?: { name: string; scale: number }[], onLoading?: () => void): Promise<PoolHost[]> {
     if (!busyChecked) {
       const why = this.deps.busy(target.hosts)
       if (why) throw new Error(why)
@@ -381,7 +409,13 @@ export class PracticePool {
     const n = target.sessionsPerHost
     const load =
       n === 1 && target.contextPerSession === null ? null : { parallel: n, contextLength: (target.contextPerSession ?? RE_MIN_CONTEXT) * n }
-    const hosts = keep ? await this.deps.prepareHosts(target, modelId, load, keep) : await this.deps.prepareHosts(target, modelId, load)
+    // The override is passed only when there is one, so hosts prepared for a window run are asked as before.
+    if (adapters) onLoading?.()
+    const hosts = adapters
+      ? await this.deps.prepareHosts(target, modelId, load, keep, adapters)
+      : keep
+        ? await this.deps.prepareHosts(target, modelId, load, keep)
+        : await this.deps.prepareHosts(target, modelId, load)
     if (!hosts.length) throw new Error('No model is ready to run the tasks.')
     for (const h of hosts) {
       if (!sameBatchAdapters(hosts[0].adapters, h.adapters)) {
@@ -669,22 +703,42 @@ export class PracticePool {
     this.run = ended
     const rentalIds = [...new Set(lanes.flatMap((l) => (l.host.rentalId !== undefined && !l.host.cloud ? [l.host.rentalId] : [])))]
     const stopAfter = ended.target?.stopRentalsAfter === true
-    // The run is over before its last save is written, so the window never sees it still running.
-    this.runEnded = true
-    this.stopMode = null
-    this.emit()
     try {
-      await this.writeRun()
-    } finally {
-      for (const l of lanes) {
-        if (!l.ended) this.laneEnded(l)
+      // The run is over before its last save is written, so the window never sees it still running.
+      this.runEnded = true
+      this.stopMode = null
+      this.emit()
+      try {
+        await this.writeRun()
+      } finally {
+        for (const l of lanes) {
+          if (!l.ended) this.laneEnded(l)
+        }
       }
+      try {
+        this.deps.onEnded(ended, stopAfter ? rentalIds : [])
+      } catch (e) {
+        this.deps.warn?.(`After the run: ${errorText(e)}`)
+      }
+    } finally {
+      // An API run's adapters were an override: what is loaded must not outlive the run unless the settings describe it,
+      // whatever went wrong while the run was being closed.
+      if (ended.source === 'api' && ended.modelId) await this.settleOverride(ended.modelId)
     }
+  }
+
+  /** Asks the wiring to unload the model when its loaded adapters differ from its saved settings; never throws. */
+  private async settleOverride(modelId: string): Promise<void> {
     try {
-      this.deps.onEnded(ended, stopAfter ? rentalIds : [])
+      await this.deps.settleAdapters?.(modelId)
     } catch (e) {
-      this.deps.warn?.(`After the run: ${errorText(e)}`)
+      this.deps.warn?.(`After the run, the model's adapters could not be settled: ${errorText(e)}`)
     }
+  }
+
+  /** The run in progress, or the last one that ran in this session (live: the saved copy is written at most once a second). */
+  get lastRun(): BatchRun | null {
+    return this.run
   }
 
   // ---------- stopping ----------

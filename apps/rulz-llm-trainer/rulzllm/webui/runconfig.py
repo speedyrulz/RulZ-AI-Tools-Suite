@@ -29,12 +29,15 @@ LONG_SESSION_CHOICES = {"cut": "Cut at the last answer that fits", "drop": "Drop
                         "middle": "Drop middle turns (loses context)"}
 LOSS_CHOICES = {"liger": "Liger (fused, fastest)", "chunked": "Chunked (fallback)"}
 KIND_CHOICES = {k: k for k in rcfg.SOURCE_KINDS}
-GPU_MODE_CHOICES = {"one": "One card", "two_copies": "Two copies", "split": "Split model"}
+GPU_MODE_CHOICES = {"one": "One card", "two_copies": "Two copies", "split": "Split model",
+                    "train_helper": "Train + helper"}
 GPU_MODE_NOTES = {
     "one": "One card trains the whole model.",
     "two_copies": "Each card holds the whole model and trains its share of every step.",
     "split": "The model is divided over the two cards, so a model too big for one card can train; the cards take "
              "turns, so a step is about as slow as one card running every layer.",
+    "train_helper": "The training card trains the whole model while the helper card answers probes and scores "
+                    "preference pairs at checkpoints.",
 }
 BALANCE_CHOICES = {"auto": "Auto (more samples to the faster card)", "even": "Even (equal shares)"}
 
@@ -77,9 +80,11 @@ FIELD_OF = {
     "memory.ce_chunk": "ce_chunk", "memory.vram_limit_gb": "vram_limit_gb",
     "gpus.mode": "gpu_mode", "gpus.devices": "gpu_second", "gpus.balance": "gpu_balance",
     "gpus.split_plan": "gpu_split_plan",
+    "eval.probes": "eval_probes", "eval.probe_every": "eval_probe_every", "eval.max_new_tokens": "eval_max_new_tokens",
+    "eval.pairs": "eval_pairs", "eval.pairs_every": "eval_pairs_every",
     "export.gguf": "export_gguf", "export.logits_check": "logits_check", "export.llama_cpp_dir": None,
 }
-_KEY_RE = re.compile(r"\b((?:model|data|lora|train|memory|export|gpus)\.[a-z_]+(?:\[\d+\])?(?:\.[a-z_]+)?|output_dir|name)\b")
+_KEY_RE = re.compile(r"\b((?:model|data|lora|train|memory|export|gpus|eval)\.[a-z_]+(?:\[\d+\])?(?:\.[a-z_]+)?|output_dir|name)\b")
 
 
 def problem_field(message: str) -> str | None:
@@ -129,6 +134,9 @@ def form_defaults(output_root: str = "", name: str = "") -> dict[str, Any]:
         "export_gguf": d.export.gguf, "logits_check": d.export.logits_check,
         "gpu_mode": d.gpus.mode, "gpu_primary": d.gpus.devices[0], "gpu_second": None, "gpu_balance": d.gpus.balance,
         "gpu_split_plan": d.gpus.split_plan,
+        "eval_probes": d.eval.probes, "eval_probe_every": d.eval.probe_every,
+        "eval_max_new_tokens": d.eval.max_new_tokens, "eval_pairs": list(d.eval.pairs),
+        "eval_pairs_every": d.eval.pairs_every,
     }
 
 
@@ -161,6 +169,19 @@ def _num(form: dict, key: str, label: str, *, integer: bool = False, optional: b
 
 def _list(text: Any) -> list[str]:
     return [p.strip() for p in re.split(r"[,\n;]", str(text or "")) if p.strip()]
+
+
+def _path_list(value: Any) -> list[str]:
+    """A list of file paths from either a list of strings (or dicts with `path`) or newline-separated text."""
+    if isinstance(value, (list, tuple)):
+        out = []
+        for item in value:
+            p = item.get("path") if isinstance(item, dict) else item
+            text = str(p or "").strip()
+            if text:
+                out.append(text)
+        return out
+    return [line.strip() for line in str(value or "").splitlines() if line.strip()]
 
 
 def _gpus_raw(form: dict[str, Any]) -> dict[str, Any]:
@@ -231,6 +252,13 @@ def to_raw(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | No
             "vram_limit_gb": limit,
         },
         "export": export,
+        "eval": {
+            "probes": str(form.get("eval_probes") or "").strip(),
+            "probe_every": _num(form, "eval_probe_every", "Probe every", integer=True),
+            "max_new_tokens": _num(form, "eval_max_new_tokens", "Max answer tokens", integer=True),
+            "pairs": _path_list(form.get("eval_pairs")),
+            "pairs_every": _num(form, "eval_pairs_every", "Pairs every", integer=True),
+        },
     }
 
 
@@ -245,6 +273,24 @@ def build(form: dict[str, Any], job_dir: str | Path, *, llama_cpp_dir: str | Non
     except rcfg.ConfigError as e:
         return ConfigResult(raw=raw, problem=ConfigProblem(str(e), problem_field(str(e))))
     return ConfigResult(raw=raw, cfg=cfg)
+
+
+def eval_file_problem(form: dict[str, Any], cwd: str | Path | None = None) -> ConfigProblem | None:
+    """The first evaluation file the trainer would refuse before it starts (`eval.probes` or one of `eval.pairs` is not a
+    file: it raises ProbeFileError / PairsError before the run folder is touched), as a problem naming the form field.
+    A relative path is looked for where the trainer runs (`cwd`) as well. None when every named file is there."""
+    def there(name: str) -> bool:
+        path = Path(name)
+        return path.is_file() or (not path.is_absolute() and cwd is not None and (Path(cwd) / path).is_file())
+
+    probes = str(form.get("eval_probes") or "").strip()
+    if probes and not there(probes):
+        return ConfigProblem(f"The probes file {probes} is not a file. Pick it again or clear the field.", "eval_probes")
+    for name in _path_list(form.get("eval_pairs")):
+        if not there(name):
+            return ConfigProblem(f"The preference pairs file {name} is not a file. Pick it again or remove it.",
+                                 "eval_pairs")
+    return None
 
 
 def to_yaml(raw: dict) -> str:
@@ -281,6 +327,9 @@ def form_from_dict(raw: dict, output_root: str = "") -> dict[str, Any]:
     g = cfg.gpus
     form.update(gpu_mode=g.mode, gpu_primary=g.devices[0], gpu_second=g.devices[1] if len(g.devices) > 1 else None,
                 gpu_balance=g.balance, gpu_split_plan=g.split_plan)
+    ev = cfg.eval
+    form.update(eval_probes=ev.probes, eval_probe_every=ev.probe_every, eval_max_new_tokens=ev.max_new_tokens,
+                eval_pairs=list(ev.pairs), eval_pairs_every=ev.pairs_every)
     return form
 
 
@@ -293,5 +342,5 @@ def check_config_text(form: dict[str, Any], work_dir: str | Path, *, llama_cpp_d
 
 
 __all__ = ["BALANCE_CHOICES", "BASE_FORMAT_CHOICES", "ConfigProblem", "ConfigResult", "DEFAULT_VRAM_LIMIT_GB", "FIELD_OF", "FormError",
-           "GPU_MODE_CHOICES", "GPU_MODE_NOTES", "VRAM_LIMIT_NOTE", "build", "check_config_text", "form_defaults", "form_from_dict", "problem_field",
+           "GPU_MODE_CHOICES", "GPU_MODE_NOTES", "VRAM_LIMIT_NOTE", "build", "check_config_text", "eval_file_problem", "form_defaults", "form_from_dict", "problem_field",
            "to_raw", "to_yaml"]

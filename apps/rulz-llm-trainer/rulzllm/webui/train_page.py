@@ -11,7 +11,9 @@ The fit planner has two parts:
 """
 from __future__ import annotations
 
+import json
 import time
+from pathlib import Path
 from typing import Any
 
 from nicegui import run, ui
@@ -23,13 +25,83 @@ from .data_page import show_problem, step_shape_lines, step_shape_of
 from .frame import frame, notify_error, notify_ok
 from .jobs import (check_dir, job_name_error, job_taken, safe_job_name, suggest_free_name, tail_lines)
 from .theme import button
-from .widgets import bound_fields, card, folder_input, page_title
+from .widgets import bound_fields, card, file_input, folder_input, page_title
 
 DATA_FIELDS = {"sources", "max_tokens", "long_sessions", "held_out_every", "held_out_ids", "text_window",
                "text_overlap"}
 FIT_LOG_LINES = 10
-TWO_CARD_MODES = ("two_copies", "split")
+TWO_CARD_MODES = ("two_copies", "split", "train_helper")
 PLAN_CAPTION = "An estimate; Check fit on the GPU measures it."
+
+
+def parse_inline_probes(text: str) -> list[dict[str, Any]]:
+    """Parse lines from the inline probe editor: each non-empty line is either a JSON object with `prompt` or
+    `messages`, or a plain prompt string turned into `{"id": "p<N>", "prompt": <line>}`."""
+    rows: list[dict[str, Any]] = []
+    for line_no, raw in enumerate((text or "").splitlines(), start=1):
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("{"):
+            try:
+                obj = json.loads(line)
+            except ValueError as e:
+                raise ValueError(f"Line {line_no} is not valid JSON: {e}") from None
+            if not isinstance(obj, dict) or (not obj.get("prompt") and not obj.get("messages")):
+                raise ValueError(f"Line {line_no} must be a JSON object with 'prompt' or 'messages'.")
+            if not obj.get("id"):
+                obj["id"] = f"p{len(rows) + 1}"
+            rows.append(obj)
+        else:
+            rows.append({"id": f"p{len(rows) + 1}", "prompt": line})
+    return rows
+
+
+def probes_body(probes: list[dict[str, Any]]) -> bytes:
+    """The bytes of a probes JSONL file."""
+    return "".join(json.dumps(p, ensure_ascii=False) + "\n" for p in probes).encode("utf-8")
+
+
+def probes_save_path(output_root: str | Path, run_name: str, body: bytes) -> Path:
+    """Where the inline probe editor writes its JSONL file: `<output_root>/_probes/<run>-<8 hex of the content's
+    sha256>.jsonl` (outside the run folder, so it never marks it as non-empty before Start training checks
+    `job_taken`). The name follows the content: a file another run (or an earlier save) uses is never overwritten, and
+    the same text gives the same file."""
+    import hashlib
+
+    folder = Path(output_root) / "_probes"
+    digest = hashlib.sha256(body).hexdigest()
+    for n in (8, 16, 64):  # a clash of 8 hex digits with other content is as good as impossible; widen if it happens
+        path = folder / f"{safe_job_name(run_name)}-{digest[:n]}.jsonl"
+        if not path.exists() or path.read_bytes() == body:
+            return path
+    return path
+
+
+def write_probes_file(path: str | Path, probes: list[dict[str, Any]]) -> Path:
+    """Write `probes` as UTF-8 JSONL to `path`, unless a file of the same content is already there; a file with other
+    content is never replaced (FileExistsError)."""
+    dest = Path(path)
+    body = probes_body(probes)
+    if dest.exists():
+        if dest.read_bytes() == body:
+            return dest
+        raise FileExistsError(f"{dest} already holds other probes")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(body)
+    return dest
+
+
+def two_card_problem(mode: Any, n_cards: int, loaded: bool) -> runconfig.ConfigProblem | None:
+    """A saved two-card mode (Two copies, Split model, Train + helper) cannot start when the card list has been read and
+    shows fewer than two cards (as the mode picker already says). While the list is still loading, or was never read,
+    nothing is refused: the trainer's own check says it."""
+    if loaded and mode in TWO_CARD_MODES and n_cards < 2:
+        seen = "no card" if n_cards == 0 else "one card"
+        return runconfig.ConfigProblem(
+            f"{runconfig.GPU_MODE_CHOICES.get(str(mode), mode)} needs two GPUs; this PC shows {seen}. Pick One card.",
+            "gpu_mode")
+    return None
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -125,7 +197,7 @@ def mode_choices_state(n_cards: int, loaded: bool = True) -> tuple[dict[str, str
     for key in TWO_CARD_MODES:
         labels[key] += " (needs two cards)"
     seen = "no card" if n_cards == 0 else "one card"
-    return labels, set(TWO_CARD_MODES), f"Two copies and Split model need two GPUs; this PC shows {seen}."
+    return labels, set(TWO_CARD_MODES), f"Two copies, Split model and Train + helper need two GPUs; this PC shows {seen}."
 
 
 def picker_options(cards: list[dict[str, Any]], wanted: list[Any], loaded: bool = True) -> dict[int, str]:
@@ -570,8 +642,116 @@ def build() -> None:
                     text("Split plan", "gpu_split_plan", "Empty: split by each card's free memory. Format: "
                                                           "cuda:0=0-17;cuda:1=18-39", mono=True)
             plan_col.bind_visibility_from(form, "gpu_mode", backward=lambda v: v == "split")
+            helper_cards_note = ui.label(
+                "Primary card is the training card; Second card is the helper card."
+            ).classes("rz-hint")
+            helper_cards_note.bind_visibility_from(form, "gpu_mode", backward=lambda v: v == "train_helper")
+            helper_idle_note = ui.label(
+                "Nothing to evaluate yet: set a probes file or preference pairs files in the Evaluation card below, or "
+                "the second card idles and no helper starts."
+            ).classes("text-sm rz-warn").mark("helper-idle-note")
+            helper_idle_note.set_visibility(False)
             mode_text = ui.label("").classes("text-sm")
             hint_box = ui.column().classes("w-full gap-1")
+
+        with card("Evaluation", "fact_check", "Probes and preference pairs measured during training; never changes "
+                                               "what a step computes."):
+            probes_el = file_input("Probes file (optional)", str(form.get("eval_probes") or ""),
+                                   title="Choose a probes JSONL file",
+                                   hint="JSONL with {id, prompt} or {id, messages}. Answered by the base model once, "
+                                        "then at checkpoints.")
+            probes_el.on_value_change(lambda e: (form.__setitem__("eval_probes", e.value), fill_hint()))
+            registry["eval_probes"] = probes_el
+            with ui.expansion("Write probes here", icon="edit_note").classes("w-full"):
+                probes_editor = ui.textarea(
+                    "Prompts (one per line, or JSONL rows)",
+                    placeholder="Explain what a stack frame is.\nSummarize the difference between a process and a thread.",
+                ).props("outlined dense rows=4").classes("w-full rulz-mono").mark("inline-probes-editor")
+                with ui.row().classes("items-center gap-3"):
+                    save_probes_btn = button("Save probes file", icon="save").mark("save-probes-btn")
+                    probes_save_note = ui.label("").classes("rz-hint rulz-mono")
+
+                def save_inline_probes() -> None:
+                    try:
+                        rows = parse_inline_probes(probes_editor.value or "")
+                    except ValueError as e:
+                        notify_error(e)
+                        return
+                    if not rows:
+                        notify_error("Enter at least one prompt first.")
+                        return
+                    dest = probes_save_path(st.output_root(), str(form.get("name") or "run"), probes_body(rows))
+                    try:
+                        write_probes_file(dest, rows)
+                    except OSError as e:
+                        notify_error(f"Could not save probes: {e}")
+                        return
+                    form["eval_probes"] = str(dest)
+                    probes_el.set_value(str(dest))
+                    probes_save_note.set_text(f"Saved {len(rows)} probes to {dest}")
+                    notify_ok(f"Saved {len(rows)} probes.")
+
+                save_probes_btn.on_click(save_inline_probes)
+
+            with ui.row().classes("w-full gap-3 items-start"):
+                with ui.column().classes("w-56"):
+                    number("Probe every (checkpoints)", "eval_probe_every", minimum=1, integer=True,
+                           hint="Answer probes at every Nth checkpoint.")
+                with ui.column().classes("w-56"):
+                    number("Max answer tokens", "eval_max_new_tokens", minimum=1, maximum=8192, integer=True,
+                           hint="Default answer length per probe.")
+
+            ui.label("Preference pairs files (optional)").classes("text-sm font-medium")
+            ui.label("LLM Suite Writing pairs.jsonl files ({prompt, chosen, rejected, meta}).").classes("rz-hint")
+            if not isinstance(form.get("eval_pairs"), list):
+                form["eval_pairs"] = runconfig._path_list(form.get("eval_pairs"))  # noqa: SLF001
+            pairs_box = ui.column().classes("w-full gap-2")
+
+            def render_pairs() -> None:
+                pairs_box.clear()
+                pairs = form.get("eval_pairs") or []
+                with pairs_box:
+                    for idx, val in enumerate(pairs):
+                        with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                            with ui.column().classes("flex-1 min-w-0"):
+                                p_el = file_input(f"Pairs file {idx + 1}", str(val),
+                                                  title="Choose a pairs.jsonl file")
+                                p_el.on_value_change(lambda e, i=idx: _set_pair(i, e.value))
+                            button("Remove", icon="close", on_click=lambda _=None, i=idx: _remove_pair(i))
+
+            def _set_pair(idx: int, value: Any) -> None:
+                pairs = list(form.get("eval_pairs") or [])
+                if 0 <= idx < len(pairs):
+                    pairs[idx] = str(value or "")
+                    form["eval_pairs"] = pairs
+                    fill_hint()
+
+            def _add_pair() -> None:
+                pairs = list(form.get("eval_pairs") or [])
+                pairs.append("")
+                form["eval_pairs"] = pairs
+                render_pairs()
+                fill_hint()
+
+            def _remove_pair(idx: int) -> None:
+                pairs = list(form.get("eval_pairs") or [])
+                if 0 <= idx < len(pairs):
+                    pairs.pop(idx)
+                    form["eval_pairs"] = pairs
+                    render_pairs()
+                    fill_hint()
+
+            render_pairs()
+            with ui.row().classes("w-full items-center gap-3"):
+                button("Add pairs file", icon="add", on_click=_add_pair).mark("add-pairs-btn")
+            with ui.column().classes("w-64"):
+                number("Preference pairs every (steps)", "eval_pairs_every", minimum=0, integer=True,
+                       hint="0 measures preference accuracy at the held-out loss steps.")
+            helper_pairs_note = ui.label(
+                "In Train + helper mode, preference pairs run on the helper card at checkpoints only "
+                "(Preference pairs every is ignored)."
+            ).classes("rz-hint")
+            helper_pairs_note.bind_visibility_from(form, "gpu_mode", backward=lambda v: v == "train_helper")
 
         with card("Export", "inventory_2", "Runs at the end of training. The PEFT folder is always written."):
             switch("Also write the GGUF adapter (for LLM Suite and llama.cpp)", "export_gguf")
@@ -608,6 +788,9 @@ def build() -> None:
         def fill_hint() -> None:
             """The mode's one-line description and, for Two copies, the samples-per-step lines."""
             mode_text.set_text(runconfig.GPU_MODE_NOTES.get(str(form.get("gpu_mode")), ""))
+            helper_idle_note.set_visibility(form.get("gpu_mode") == "train_helper"
+                                            and not str(form.get("eval_probes") or "").strip()
+                                            and not runconfig._path_list(form.get("eval_pairs")))  # noqa: SLF001
             hint = samples_hint(form, step_shape_of(st.prep.result()) if st.prep.current_job_dir() else None)
             key = repr(hint)
             if shown.get("hint") == key:
@@ -670,9 +853,14 @@ def build() -> None:
                                                      f"Use another name, for example {free}.", "name"), registry)
                 form["name"] = free
                 return
+            problem = two_card_problem(form.get("gpu_mode"), len(st.gpus), st.gpus_loaded)
+            if problem is not None:
+                show_problem(problem, registry)
+                return
             res = runconfig.build(form, job_dir, llama_cpp_dir=st.settings.effective_llama_cpp_dir())
-            if res.problem is not None:
-                show_problem(problem_note(res.problem), registry)
+            problem = res.problem or runconfig.eval_file_problem(form, st.jobs.cwd)
+            if problem is not None:
+                show_problem(problem_note(problem), registry)
                 return
             show_problem(None, registry)
             try:

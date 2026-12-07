@@ -165,6 +165,7 @@ describe('reading a finished session', () => {
   it('tells limits, stops and errors apart', () => {
     const c = conv({ practice: { taskId: 'x', family: 'f', tier: 't' } }, [{ error: 'context is full' }])
     expect(itemResult(c, 'rounds')).toEqual({ status: 'rounds' })
+    expect(itemResult(c, 'cutoff')).toEqual({ status: 'cutoff' })
     expect(itemResult(c, 'stopped')).toEqual({ status: 'stopped' })
     expect(itemResult(c, 'stopped', { timedOut: true })).toEqual({ status: 'timeout' })
     expect(itemResult(null, null, { timedOut: true })).toEqual({ status: 'timeout' })
@@ -237,7 +238,7 @@ describe('adapters of a run and the host of a task', () => {
 
 describe('scoring a run', () => {
   it('leaves errors and stops out of the score', () => {
-    expect(['solved', 'wrong', 'no-answer', 'rounds', 'timeout'].every((s) => isScored(s as BatchItem['status']))).toBe(true)
+    expect(['solved', 'wrong', 'no-answer', 'rounds', 'timeout', 'cutoff'].every((s) => isScored(s as BatchItem['status']))).toBe(true)
     expect(['pending', 'running', 'error', 'stopped'].some((s) => isScored(s as BatchItem['status']))).toBe(false)
     const s = summarize(
       makeRun([

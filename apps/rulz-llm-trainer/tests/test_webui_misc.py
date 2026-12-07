@@ -134,7 +134,8 @@ def test_picker_lists_folders_and_the_wanted_files(tmp_path):
 
 
 def test_every_page_module_imports_without_the_trainers_heavy_parts():
-    code = ("import sys\nfrom rulzllm.webui import app, data_page, export_page, monitor_page, settings_page, train_page\n"
+    code = ("import sys\nfrom rulzllm.webui import (app, compare_page, data_page, export_page, monitor_page, "
+            "settings_page, taskscores_page, train_page, votes)\n"
             "assert 'torch' not in sys.modules, 'the WebUI process must not import torch'\nprint('ok')")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, cwd=str(APP),
                          env={**__import__("os").environ, "CUDA_VISIBLE_DEVICES": "-1"})
@@ -142,7 +143,7 @@ def test_every_page_module_imports_without_the_trainers_heavy_parts():
 
 
 def test_no_vast_fleet_or_audio_leftovers_in_the_webui():
-    bad = re.compile(r"vast|fleet|rulzmusic|RULZMUSIC|audio|probe|waveform", re.I)
+    bad = re.compile(r"vast|fleet|rulzmusic|RULZMUSIC|audio|waveform", re.I)
     for f in (APP / "rulzllm" / "webui").glob("*.py"):
         if f.name == "theme.py":  # copied unchanged: its CSS still has the audio player rules
             continue

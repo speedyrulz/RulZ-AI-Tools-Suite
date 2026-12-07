@@ -68,6 +68,11 @@ export interface BatchStartRequest {
   moreModels?: { modelId: string; solved: string[] }[]
   /** With `moreModels`: 'all' every model runs every task, 'share' one list for all. Default 'all'. */
   split?: BatchSplit
+  /**
+   * Set only by the API's batch route, never by the window (cleanStartRequest does not read it): a run for the task set
+   * `setId` whose adapters are exactly `adapters` (a per-run override, [] = none; never saved to the model's settings).
+   */
+  api?: { setId: string; adapters: { name: string; scale: number }[] }
 }
 
 export interface AppInfo {

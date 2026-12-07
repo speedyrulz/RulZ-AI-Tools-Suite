@@ -22,7 +22,7 @@ SOURCE_KINDS = ("auto", "re", "chat", "sharegpt", "alpaca", "writing", "text")
 LONG_SESSIONS = ("cut", "drop", "middle")
 SCHEDULES = ("cosine", "linear", "constant")
 LOSSES = ("liger", "chunked")
-GPU_MODES = ("one", "two_copies", "split")
+GPU_MODES = ("one", "two_copies", "split", "train_helper")
 GPU_BALANCE = ("auto", "even")
 
 
@@ -109,12 +109,27 @@ class GpusConfig:
     CUDA_DEVICE_ORDER=PCI_BUS_ID, so they are torch's too); devices[0] is the primary card. one: one card, one model
     copy. two_copies: a whole model copy on each of two cards, each training its share of every step's samples (by
     measured tokens/s with balance auto, equal shares with even). split: one model whose decoder layers are divided
-    over two cards (split_plan "cuda:0=0-17;cuda:1=18-39", or by free memory when empty). Outside training_hash: every
-    mode trains the same samples with the same N per step."""
+    over two cards (split_plan "cuda:0=0-17;cuda:1=18-39", or by free memory when empty). train_helper (M4): devices[0]
+    trains as one card, devices[1] runs the evaluation helper (probes and preference pairs at each checkpoint).
+    Outside training_hash: every mode trains the same samples with the same N per step."""
     mode: str = "one"
     devices: list[int] = field(default_factory=lambda: [0])
     balance: str = "auto"
     split_plan: str = ""
+
+
+@dataclass
+class EvalConfig:
+    """What the run measures besides the held-out loss (M4 contract section 1). probes: a JSONL file of fixed prompts
+    ({"id", "messages" or "prompt", "max_new_tokens"?, "tools"?}) answered with greedy decoding by the base once and
+    then at every probe_every-th checkpoint; pairs: preference pairs files (LLM Suite Writing pairs.jsonl rows {prompt,
+    chosen, rejected, meta}) scored as preference accuracy every pairs_every steps (0 = with the held-out loss).
+    Outside training_hash: evaluation never changes what a step computes."""
+    probes: str = ""
+    probe_every: int = 1
+    max_new_tokens: int = 256
+    pairs: list[str] = field(default_factory=list)
+    pairs_every: int = 0
 
 
 @dataclass
@@ -128,6 +143,7 @@ class RunConfig:
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
     gpus: GpusConfig = field(default_factory=GpusConfig)
+    eval: EvalConfig = field(default_factory=EvalConfig)
 
 
 def _build(cls, raw: Any, where: str):
@@ -160,7 +176,7 @@ def _build(cls, raw: Any, where: str):
 _NESTED = {
     (RunConfig, "model"): ModelConfig, (RunConfig, "data"): DataConfig, (RunConfig, "lora"): LoraConfig,
     (RunConfig, "train"): TrainConfig, (RunConfig, "memory"): MemoryConfig, (RunConfig, "export"): ExportConfig,
-    (RunConfig, "gpus"): GpusConfig, (DataConfig, "held_out"): HeldOutConfig,
+    (RunConfig, "gpus"): GpusConfig, (RunConfig, "eval"): EvalConfig, (DataConfig, "held_out"): HeldOutConfig,
 }
 
 
@@ -222,6 +238,16 @@ def _check(cfg: RunConfig) -> None:
     need(not g.split_plan.strip() or g.mode == "split", "gpus.split_plan is only used with gpus.mode split")
     need(not (g.mode == "split" and int(cfg.memory.block_swap) > 0),
          "gpus.mode split does not combine with memory.block_swap yet (planned for M5): set block_swap 0")
+    e = cfg.eval
+    need(isinstance(e.probes, str), "eval.probes must be a file path (text) or empty")
+    need(isinstance(e.probe_every, int) and not isinstance(e.probe_every, bool) and e.probe_every >= 1,
+         "eval.probe_every must be 1 or more (every Nth checkpoint)")
+    need(isinstance(e.max_new_tokens, int) and not isinstance(e.max_new_tokens, bool) and 1 <= e.max_new_tokens <= 8192,
+         "eval.max_new_tokens must be from 1 to 8192")
+    need(isinstance(e.pairs, list) and all(isinstance(p, str) and p for p in e.pairs),
+         "eval.pairs must be a list of pairs.jsonl file paths")
+    need(isinstance(e.pairs_every, int) and not isinstance(e.pairs_every, bool) and e.pairs_every >= 0,
+         "eval.pairs_every must be 0 (with the held-out loss) or more")
 
 
 def two_copies_warning(cfg: RunConfig) -> str | None:
@@ -262,7 +288,7 @@ def to_dict(cfg: RunConfig) -> dict:
 # gpus (M3) is out as a whole: one card, two copies and a split model train the same samples with the same N per step
 # (only the float summation order differs), so a resume may change the mode or the cards; leaving it out keeps every
 # 0.1.0 config's hash as it was (tests/test_scaffold.py pins one).
-_NOT_TRAINING = {"name", "output_dir", "export", "gpus", ("train", "eval_every"), ("train", "save_every"),
+_NOT_TRAINING = {"name", "output_dir", "export", "gpus", "eval",("train", "eval_every"), ("train", "save_every"),
                  ("train", "keep_checkpoints"), ("model", "prepared_dir"), ("model", "path"), ("model", "revision"),
                  ("memory", "block_swap"), ("memory", "keep_blocks"), ("memory", "activation_offload"),
                  ("memory", "tile_mlp"), ("memory", "vram_limit_gb")}

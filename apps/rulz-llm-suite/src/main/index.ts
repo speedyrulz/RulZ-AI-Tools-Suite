@@ -33,6 +33,8 @@ import { PdfWorkerReader } from './pdf/reader'
 import { readPdfAttachment } from './pdf/tool'
 import { API_RE_PREFIX, CLONE_FILE_TOOLS, extractAnswer, PRACTICE_HIDDEN_TOOLS, SKILL_TOOL } from '@shared/re'
 import { BatchStore } from './re/batches'
+import { loadWithOverride, settleAdapters } from './re/adapterOverride'
+import { ReBatchService } from './re/batchApi'
 import { PracticePool, type PoolHost } from './re/pool'
 import { SkillLibrary } from './re/skills'
 import { poolHandlers } from './re/poolIpc'
@@ -364,6 +366,27 @@ async function main(): Promise<void> {
     store: benchStore
   })
 
+  // Task sets and batch runs for other apps (/v1/re/sets, /v1/re/batches). pool and setGenerator come later in this
+  // function; they are only used when a call comes in.
+  const batchApi = new ReBatchService({
+    kitDir: () => settings.get().re.kitDir,
+    practice: (kitDir) => listPractice(kitDir),
+    generator: {
+      get running() {
+        return setGenerator.running
+      },
+      listFamilies: (kitDir) => setGenerator.listFamilies(kitDir),
+      generate: (kitDir, req, onProgress) => setGenerator.generate(kitDir, req, (p) => { onProgress(p); broadcast('re:generateProgress', p) })
+    },
+    get pool() {
+      return pool
+    },
+    store: batches,
+    models: () => catalog.list(),
+    adapters: () => library.listAdapters(),
+    changed: () => broadcast('re:changed', undefined),
+    uid: () => randomUUID()
+  })
   const apiServer = new ApiServer({
     instances,
     getModels: () => catalog.list(),
@@ -385,6 +408,7 @@ async function main(): Promise<void> {
       takeGate: (holder) => modelGate.take(holder)
     },
     re: {
+      batches: batchApi,
       enabled: () => settings.get().re.recordApi,
       record: (id, round) => {
         const dir = apiRe(id)
@@ -766,7 +790,7 @@ async function main(): Promise<void> {
       const m = catalog.get(id)
       return m ? { name: m.name, kind: m.cloud ? 'cloud' : m.remote ? 'remote' : 'local' } : undefined
     },
-    prepareHosts: (target, modelId, load, keep) =>
+    prepareHosts: (target, modelId, load, keep, adapters) =>
       Promise.all(
         target.hosts.map(async (h): Promise<PoolHost> => {
           const model = catalog.get(modelId)
@@ -781,6 +805,15 @@ async function main(): Promise<void> {
           if (h.kind === 'local') {
             if (model.remote) throw new Error(`${model.name} runs on a vast.ai rental, not on this PC.`)
             const opts = keep ? { keep } : undefined
+            if (adapters) {
+              // An API run's adapters: a per-run override, never saved (see loadWithOverride).
+              const inst = await loadWithOverride(model, adapters, load, {
+                load: (config) => instances.load(modelId, config, undefined, undefined, opts),
+                base: () => getDefaults(modelId, 're'),
+                adapters: () => library.listAdapters()
+              })
+              return poolHost(inst, 0)
+            }
             const inst = load
               ? await instances.load(modelId, { ...getDefaults(modelId, 're'), ...load }, undefined, undefined, opts)
               : (instances.readyFor(modelId) ?? (await instances.ensure(modelId, 're', opts)).instance)
@@ -798,6 +831,16 @@ async function main(): Promise<void> {
           }
         })
       ),
+    // After an API run: nothing stays loaded with the run's adapters unless the model's saved settings describe them.
+    settleAdapters: (modelId) =>
+      settleAdapters(modelId, {
+        loaded: (id) => instances.list().filter((i) => i.modelId === id && isLocalInstance(i) && i.status !== 'stopping'),
+        saved: (id) => batchAdapters(resolveAdapters(getDefaults(id, 're').adapters ?? [], (a) => library.getAdapter(a)).loaded) ?? [],
+        unload: async (instanceId) => {
+          apiServer.forget(instanceId)
+          await instances.unload(instanceId)
+        }
+      }).then(() => undefined),
     useHost: (instanceId) => instances.acquire(instanceId, 'window', 'batch run'),
     servers: () => mcp.status(),
     openScope: (opts) => mcp.openScope(opts),

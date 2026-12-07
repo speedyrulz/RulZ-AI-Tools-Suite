@@ -7,10 +7,12 @@
     python webui_fake_trainer.py <job dir> fit               write fit.json (what --fit-check --out writes)
     python webui_fake_trainer.py <job dir> plan              print log lines, then one JSON object (rulzllm.fitplan)
     python webui_fake_trainer.py <job dir> export            write an export folder (peft, gguf, logits_check.json)
+    python webui_fake_trainer.py <job dir> taskscores        write <job>/taskscores/ts-fake.json
 
 The environment variable FAKE_SHAPE picks the cards a run, a fit check, a plan and a data report describe:
-"one" (one card: status.json has a `cards` list of one row), "two_copies", "split", or unset / "old" (what 0.1.0
-wrote: no `gpus`, `cards`, `mode`, `per_card` or `step_shape`).
+"one" (one card: status.json has a `cards` list of one row), "two_copies", "split", "train_helper" (M4: probes,
+preference, helper.json and taskscores), or unset / "old" (what 0.1.0 wrote: no `gpus`, `cards`, `mode`, `per_card`
+or `step_shape`).
 """
 import json
 import os
@@ -52,8 +54,94 @@ def gpu_fields():
             r["predicted_seconds"] = None
         return {**top, "gpus": {"mode": "split", "balance": None, "devices": devices}, "cards": rows,
                 "kept_blocks": 2}
+    if SHAPE == "train_helper":
+        return {**top, "gpus": {"mode": "train_helper", "balance": None, "devices": devices[:1],
+                                "helper_device": "cuda:1"},
+                "cards": [card(0, "primary", None, 16384, 1, 27.5, 0.0, 1, 12.6)],
+                "probes": {"done_steps": [0, 10], "last_step": 10, "count": 2, "seconds": 14.2, "refused": 0},
+                "preference": [[0, 0.5, 0.05, 16], [5, 0.6875, 0.32, 16], [10, 0.8125, 0.61, 16]],
+                "preference_per_token": [[0, 0.5, 0.004], [5, 0.625, 0.01], [10, 0.75, 0.02]],
+                "preference_info": {"files": [], "read": 16, "scored": 16, "refused": {}, "evaluation_only": True},
+                "probe_info": None, "eval_seconds": 0.0, "eval_errors": [],
+                "helper": {**helper_json(), "process": {"pid": 4242, "running": True, "exit_code": None},
+                           "result": None}}
     return {**top, "gpus": {"mode": "one", "balance": None, "devices": devices[:1]},
             "cards": [card(0, "primary", None, 16384, 1, 27.5, 0.0, 1, 12.6)]}
+
+
+def write_m4_eval_files(target_dir):
+    """Write M4 evaluation files in the shapes the real code writes (rulzllm.evals, rulzllm.helper, rulzllm.taskscores;
+    tests/test_webui_real_m4.py feeds the pages the real files themselves): probe rows without the prompt (the prompts are
+    in the probes file config.yaml names), helper.json, and a taskscores comparison."""
+    import hashlib
+
+    probes_in = target_dir / "eval-probes.jsonl"
+    probes_in.write_text(
+        json.dumps({"id": "p1", "prompt": "Explain a stack frame."}) + "\n"
+        + json.dumps({"id": "p2", "messages": [{"role": "user", "content": "What is a calling convention?"}]}) + "\n",
+        encoding="utf-8")
+    if not (target_dir / "config.yaml").exists():  # (a run the WebUI started has its own, with the same key)
+        (target_dir / "config.yaml").write_text(
+            json.dumps({"name": job.name, "eval": {"probes": str(probes_in)}}), encoding="utf-8")
+    probes_dir = target_dir / "probes"
+    probes_dir.mkdir(parents=True, exist_ok=True)
+    (probes_dir / "manifest.json").write_text(json.dumps({
+        "probes_sha256": hashlib.sha256(probes_in.read_bytes() + b"\x00").hexdigest(), "max_new_tokens": 256}),
+        encoding="utf-8")
+    for step, ans1, ans2 in (
+        (0, "Base answer for probe 1.", "Base answer for probe 2."),
+        (10, "Trained step-10 answer for probe 1.", "Trained step-10 answer for probe 2."),
+    ):
+        rows = [
+            {"id": "p1", "step": step, "text": ans1, "tokens": 24, "seconds": 1.2, "finish": "stop", "prompt_tokens": 14},
+            {"id": "p2", "step": step, "text": ans2, "tokens": 30, "seconds": 1.5, "finish": "length",
+             "prompt_tokens": 16},
+        ]
+        (probes_dir / f"step-{step}.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8"
+        )
+    (target_dir / "helper.json").write_text(json.dumps(helper_json()), encoding="utf-8")
+    write_fake_taskscores(target_dir)
+
+
+def helper_json():
+    """What rulzllm.helper writes to helper.json (and the trainer mirrors into status.json `helper`)."""
+    return {"version": 1, "state": "idle", "pid": 4242, "device": "cuda:1", "dtype": "bfloat16", "started": time.time() - 60,
+            "updated": time.time(), "parent_pid": 4000, "model": {"family": "qwen3", "base_format": "int8", "layers": 36},
+            "current": None, "done": [10], "skipped": [{"step": 5, "why": "fell behind: skipped to the newest checkpoint, "
+                                                                             "step-10"}],
+            "errors": [], "evaluating_seconds": 14.2,
+            "probes": {"done_steps": [0, 10], "last_step": 10, "count": 2, "seconds": 14.2, "refused": 0},
+            "preference": [[0, 0.5, 0.05, 16], [10, 0.8125, 0.61, 16]], "preference_info": None,
+            "stop": {"requested": None, "reason": None}, "error": None}
+
+
+def write_fake_taskscores(target_dir):
+    """A finished comparison in the shape of `python -m rulzllm.taskscores`'s file (rates are fractions, perFamily is a
+    dict, `comparable` is a bool once final)."""
+    ts_dir = target_dir / "taskscores"
+    ts_dir.mkdir(parents=True, exist_ok=True)
+
+    def arm(run_id, label, adapters, solved, per):
+        return {"id": run_id, "label": label, "status": "done", "stopReason": None, "modelId": "Q/qwen3-8b-q8_0.gguf",
+                "modelName": "qwen3-8b-q8_0", "adapters": adapters, "contextLength": 16384, "maxToolRounds": 80,
+                "setId": "set-re-1", "options": {"attempts": 1}, "items": {"total": 6, "finished": 6},
+                "summary": {"solved": solved, "scored": 6, "rate": solved / 6, "total": 6, "finished": 6,
+                            "perFamily": {f: {"solved": n, "scored": 3, "rate": n / 3} for f, n in per.items()}},
+                "tasks": []}
+    now = time.time()
+    data = {
+        "id": "ts-fake-001", "created": now, "updated": now, "status": "done", "error": None, "set_id": "set-re-1",
+        "set": {"id": "set-re-1", "label": "RE fresh seed 42", "count": 6, "seed": 42}, "phase": "done",
+        "active_batch_id": None, "adapter_name": "run-step10-lora-f32", "comparable": True, "refusal_reason": None,
+        "model": {"id": "Q/qwen3-8b-q8_0.gguf", "name": "qwen3-8b-q8_0"},
+        "pairs": {"paired": 6, "counts": {"both": 3, "neither": 1, "adapter_only": 2, "base_only": 0, "unpaired": 0},
+                  "tasks": []},
+        "base": arm("batch-base-101", "Base", [], 3, {"crackme": 2, "patching": 1}),
+        "adapter": arm("batch-lora-102", "Base + adapter", [{"name": "run-step10-lora-f32", "scale": 1.0}], 5,
+                       {"crackme": 3, "patching": 2}),
+    }
+    (ts_dir / "ts-fake-001.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
 def write(state, step, steps=10, **extra):
@@ -74,11 +162,15 @@ def checkpoint(step):
 
 if mode == "quick":
     checkpoint(10)
+    if SHAPE == "train_helper":
+        write_m4_eval_files(job)
     write("done", 10)
 elif mode == "wait":
     start = 4 if resumed else 0
     if resumed:
         print("resumed from the checkpoint", flush=True)
+    if SHAPE == "train_helper":
+        write_m4_eval_files(job)
     write("training", start + 3, resumed_from=start or None)
     for _ in range(600):
         if (job / "STOP").exists():
@@ -157,3 +249,7 @@ elif mode == "export":
     (job / "run-step10-lora-f32.gguf").write_bytes(b"GGUF" + b"\0" * 64)
     (job / "logits_check.json").write_text(json.dumps({"passed": True, "gap": 2.2e-4, "G": 2.1e-4, "effect": 2.7,
                                                        "gap_limit": 4.2e-4, "effect_min": 2.1e-2}), encoding="utf-8")
+elif mode == "taskscores":
+    # job may be <run>/taskscores/run-... or <run> itself
+    target = job.parent.parent if job.parent.name == "taskscores" else job
+    write_fake_taskscores(target)
