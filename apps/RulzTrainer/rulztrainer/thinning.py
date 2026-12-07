@@ -2,19 +2,20 @@
 
 Each training step on a picture with a person mask sends only some of its image tokens through the DiT: every subject
 cell (the region map's person cells and dilated face box, `~RegionMap.prior`), a ring RING cells wide around them, and
-a fresh random share of the rest of the background. Each kept token keeps its own RoPE position (the model gathers its
-position row with it: krea2/model.py `token_keep`). The loss is the region-weighted loss over the kept cells only, with
-the weights renormalised to mean 1 over those cells (Fizgig's `weighted_loss`), so keeping every token is exactly the
-ordinary region-weighted loss. A side effect worth knowing: the background holds less of the weight sum on a thinned
-step, so the subject's share of the loss goes up (`kept_weight_share` is logged so a likeness change can be told apart
-from that reweighting).
+a fresh random share of the rest of the background. The model families in capabilities.BACKGROUND_KEPT gather the kept
+tokens in their forward (`token_keep`, as krea2/model.py does), each kept token keeping its own position. The loss is
+the region-weighted loss over the kept cells only, with the weights renormalised to mean 1 over those cells (Fizgig's
+`weighted_loss`), so keeping every token is exactly the ordinary region-weighted loss. A side effect worth knowing: the
+background holds less of the weight sum on a thinned step, so the subject's share of the loss goes up
+(`kept_weight_share` is logged so a likeness change can be told apart from that reweighting).
 
-The region map's 16 px cell is Krea 2's token (its patchified latents are [B, 64, H/16, W/16]), so the subject grid is
-the token grid as it is: no pooling. The kept count is rounded so image + text tokens make a multiple of ROUND
-(ROUND_SMALL for a picture under SMALL tokens), so torch.compile sees few shapes.
+The region map's 16 px cell is one token in these families (Krea 2's patchified latents are [B, 64, H/16, W/16]), so
+the subject grid is the token grid as it is: no pooling. The kept count is rounded so the image tokens and the other
+rows of the model's sequence (Arch.thin_text_len: the text, where the model runs it with the image) make a multiple of
+ROUND (ROUND_SMALL for a picture under SMALL tokens), so torch.compile sees few shapes.
 
-Krea 2 only, batch 1, Off by default (config.py validate_background_kept). Samples, probes, region sweeps, EVA's start
-pass and the checkpoint calibration always run every token."""
+Only the families in capabilities.BACKGROUND_KEPT, batch 1, Off by default (config.py validate_background_kept).
+Samples, probes, region sweeps, EVA's start pass and the checkpoint calibration always run every token."""
 from __future__ import annotations
 
 import torch
