@@ -2413,13 +2413,17 @@ These levers change the training objective and data for likeness, all off by def
   its own position. The loss is the region-weighted loss over the kept cells, with their weights rescaled to mean 1
   over them, so keeping every cell gives exactly the ordinary loss. That rescaling also shifts weight toward the
   subject: on a thinned step the background holds less of the weight sum than with all (the log's "kept weight
-  share" says how much of it the kept cells hold). Measured on Krea 2 only (RTX PRO 6000, 1 MP, 300 steps,
-  2026-12-06): half gave 25% and a quarter 35% faster steps than all (0.750, 0.562 and 0.490 s/step), with the same
-  likeness and the same peak memory, because the full-size likeness probes set the peak. The other models have not
-  run on a GPU yet: their tests show on small models that a thinned step equals a full step with the dropped tokens
-  hidden, not what it does to speed or likeness. Expect a smaller gain where the text rows are a large part of the
-  sequence (FLUX.2 Klein runs every text row, padding included). On MiniMax-H3-Image and P-H3-Image one image token
-  covers 2x2 cells (32 px): a token runs when any of its cells is the person or the face box, the ring is 2 tokens
+  share" says how much of it the kept cells hold). Measured on a rented RTX PRO 6000 (1 MP, 300 steps, the same 62
+  pictures, the Wizard's model settings with one optimizer, learning rate and schedule for all): on Krea 2
+  (2026-12-06) half gave 25% and a quarter 35% faster steps than all (0.750, 0.562 and 0.490 s/step). A quarter
+  against all on 2026-12-07: MOSS-Image 36% faster, FLUX.2 Klein 9B and 4B 34%, Z-Image, FIBO 2.0 and Ideogram 4
+  33%, FLUX 3 Klein 32%, Qwen-Image 2.1 30%, MiniMax-H3-Image and P-H3-Image 21% (their 2x2-cell tokens and wider
+  ring keep about 78% of the tokens, the others about 69%). The peak memory stayed the same, because the full-size
+  likeness probes set the peak. Likeness showed no consistent change, from one run per setting: at step 300 the
+  average over the 4 probe seeds was higher with a quarter on six models and lower on three, each difference under
+  1.5 standard errors of the seeds' spread (Ideogram 4 gained no likeness in either run). Anima has not run on a GPU
+  yet: its tests show on small models that a thinned step equals a full step with the dropped tokens hidden, not
+  what it does to speed or likeness. On MiniMax-H3-Image and P-H3-Image one image token covers 2x2 cells (32 px): a token runs when any of its cells is the person or the face box, the ring is 2 tokens
   (64 px) wide, the share is counted in tokens, and the loss reads the 4 cells of each kept token. Pictures without
   a person mask (a face box alone, regularisation pictures) train whole; the log
   counts them. Samples, likeness probes, region sweeps and the memory calibration always use every token. It needs
