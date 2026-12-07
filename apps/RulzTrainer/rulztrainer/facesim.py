@@ -121,12 +121,38 @@ def combine(face, body, face_weight: float, body_weight: float):
     return sum(v * w for v, w in parts) / sum(w for _, w in parts)
 
 
+def onnxruntime_builds() -> dict[str, str]:
+    """The onnxruntime builds installed ({"onnxruntime": version, "onnxruntime-gpu": version}). Both at once overwrite
+    each other's files (one package folder): insightface 1.0 and later pull the CPU one in beside onnxruntime-gpu."""
+    from importlib import metadata
+
+    found = {}
+    for name in ("onnxruntime", "onnxruntime-gpu"):
+        try:
+            found[name] = metadata.version(name)
+        except Exception:  # noqa: BLE001  (not installed, or unreadable metadata)
+            continue
+    return found
+
+
+def mixed_onnxruntime_hint() -> str:
+    """What to do when both onnxruntime builds are installed, or "" when they are not."""
+    builds = onnxruntime_builds()
+    if len(builds) < 2:
+        return ""
+    return (f"both onnxruntime {builds['onnxruntime']} (CPU, which insightface asks for) and onnxruntime-gpu "
+            f"{builds['onnxruntime-gpu']} are installed and overwrite each other's files: run the installer again "
+            f"(install.sh / install.bat), or python scripts/fix_onnxruntime.py in the trainer's folder and Python")
+
+
 def available() -> tuple[bool, str]:
     try:
         import insightface  # noqa: F401
         import onnxruntime  # noqa: F401
-    except ImportError as e:
-        return False, f"face scoring needs 'insightface' and 'onnxruntime-gpu' (pip install): {e}"
+    except Exception as e:  # noqa: BLE001  (a broken install raises more than ImportError)
+        hint = mixed_onnxruntime_hint()
+        return False, (f"face scoring needs 'insightface' and 'onnxruntime-gpu' (pip install): {e}"
+                       + (f"; {hint}" if hint else ""))
     return True, ""
 
 
@@ -218,6 +244,9 @@ class FaceScorer:
         ok, msg = available()
         if not ok:
             raise RuntimeError(msg)
+        hint = mixed_onnxruntime_hint()
+        if hint:  # it imported (one build's files won throughout): the GPU provider may be gone all the same
+            log.warning("Face scoring: %s", hint)
         from . import onnxruntime_telemetry_off
 
         onnxruntime_telemetry_off()  # the Windows builds' switch (the Linux ones read the package's variable)

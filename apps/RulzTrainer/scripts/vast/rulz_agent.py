@@ -51,7 +51,8 @@ DEFAULT_BRANCH = "app/rulz-trainer"  # rebuilt from the suite's apps/RulzTrainer
 UPDATE_STATE = OUTPUT / "_update.json"  # output/ is git-ignored: an update leaves both alone
 UPDATE_LOG = OUTPUT / "_update.log"
 UPDATE_LOCK = OUTPUT / "_update.lock"  # held while an update (or its check) runs: two at once would mix their files
-INSTALL_FILES = ("requirements.txt", "install.sh")  # a change in one of these runs install.sh again
+# a change in one of these runs install.sh again
+INSTALL_FILES = ("requirements.txt", "install.sh", "scripts/fix_onnxruntime.py")
 # the WebUI's supervisor service, as provision.sh and the Dockerfile install it: copied again when it changed
 SUPERVISOR_FILES = (("scripts/vast/rulztrainer.sh", "/opt/supervisor-scripts/rulztrainer.sh", 0o755),
                     ("scripts/vast/rulztrainer.conf", "/etc/supervisor/conf.d/rulztrainer.conf", 0o644))

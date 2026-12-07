@@ -64,13 +64,22 @@ if errorlevel 1 goto :fail
 echo.
 echo Installing requirements ...
 "%PY%" -m pip install -r requirements.txt
-if not errorlevel 1 goto :check_cuda
+if not errorlevel 1 goto :onnxruntime
 echo.
 echo [WARN] Some optional packages failed to install (insightface needs a C++ compiler on some setups).
 echo        Installing the core requirements only; face/body similarity scoring will be unavailable.
 findstr /v /i "insightface onnxruntime mediapipe" requirements.txt > "%TEMP%\rulz-core-req.txt"
 "%PY%" -m pip install -r "%TEMP%\rulz-core-req.txt"
 if errorlevel 1 goto :fail
+
+:onnxruntime
+rem insightface 1.0 and later ask for the CPU onnxruntime beside requirements.txt's onnxruntime-gpu: both write the
+rem same onnxruntime folder, the import then fails and face scoring is off. The GPU build is kept alone, after every
+rem install (each one brings the CPU build back), which also repairs an install made before this check.
+echo.
+echo Checking onnxruntime ...
+"%PY%" scripts\fix_onnxruntime.py
+if errorlevel 1 echo [WARN] onnxruntime does not import: face scoring will be unavailable. See the lines above.
 
 :check_cuda
 echo.
