@@ -545,6 +545,67 @@ def test_the_service_says_when_the_install_is_missing(tmp_path):
     assert not service.log.exists()  # no python was started in some other folder
 
 
+# ---------------------------------------------------------------- create_template.sh
+
+TEMPLATE_VARIABLES = ("NAME", "IMAGE", "DISK", "REPO", "BRANCH", "MODEL_BUCKET", "PROVISION_URL", "SEARCH", "PRINT")
+
+
+def template_arguments(tmp: Path, **env: str) -> list[str]:
+    """What create_template.sh hands to the vast.ai CLI, one argument per entry (a stand-in vastai writes them down)."""
+    program(tmp / "bin" / "vastai", 'printf "%s\\n" "$@" > "$RULZ_TEST_LOG"\n')
+    log = tmp / "vastai.arguments"
+    full = {**os.environ, "RULZ_TEST_LOG": str(log), "PATH": f"{tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", **env}
+    for name in TEMPLATE_VARIABLES:
+        if name not in env:
+            full.pop(name, None)
+    r = subprocess.run(["bash", str(VAST / "create_template.sh")], capture_output=True, text=True, env=full, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return lines(log)
+
+
+def after(arguments: list[str], flag: str) -> str:
+    return arguments[arguments.index(flag) + 1]
+
+
+@scripts
+def test_the_template_gets_its_image_and_its_tag_in_separate_fields(tmp_path):
+    """Given to the CLI as one (`--image vastai/pytorch:cuda-12.8.1-auto`), the template held the tag twice: in the
+    image and in the tag field. RulZ AI Trainer reads the two fields as vast.ai's web editor writes them."""
+    arguments = template_arguments(tmp_path)
+    assert arguments[:4] == ["create", "template", "--name", "RulzTrainer"]
+    assert after(arguments, "--image") == "vastai/pytorch" and after(arguments, "--image_tag") == "cuda-12.8.1-auto"
+    env = after(arguments, "--env")
+    assert ("-e PROVISIONING_SCRIPT=https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/app/rulz-trainer/"
+            "scripts/vast/provision.sh ") in env
+    assert "-p 7870:7870 " in env and "localhost:7870:17870:/:RulzTrainer|" in env and "RULZ_MODEL_BUCKET" not in env
+    assert after(arguments, "--disk_space") == "120" and "disk_space>=120" in after(arguments, "--search_params")
+    assert after(arguments, "--onstart-cmd") == "/opt/instance-tools/bin/entrypoint.sh"
+
+
+@scripts
+def test_an_image_without_a_tag_and_a_registry_with_a_port_are_left_whole(tmp_path):
+    arguments = template_arguments(tmp_path, IMAGE="me/trainer")
+    assert after(arguments, "--image") == "me/trainer" and "--image_tag" not in arguments
+    arguments = template_arguments(tmp_path, IMAGE="localhost:5000/me/trainer")
+    assert after(arguments, "--image") == "localhost:5000/me/trainer" and "--image_tag" not in arguments
+    arguments = template_arguments(tmp_path, IMAGE="localhost:5000/me/trainer:v2", NAME="Mine", DISK="200",
+                                   MODEL_BUCKET="someone/a-bucket")
+    assert after(arguments, "--image") == "localhost:5000/me/trainer" and after(arguments, "--image_tag") == "v2"
+    assert after(arguments, "--name") == "Mine" and after(arguments, "--disk_space") == "200"
+    assert "disk_space>=200" in after(arguments, "--search_params")
+    assert after(arguments, "--env").endswith(" -e RULZ_MODEL_BUCKET=someone/a-bucket")
+
+
+@scripts
+def test_print_only_shows_the_command_and_needs_no_cli(tmp_path):
+    r = subprocess.run(["bash", str(VAST / "create_template.sh")], capture_output=True, text=True, timeout=60,
+                       env={**{k: v for k, v in os.environ.items() if k not in TEMPLATE_VARIABLES},
+                            "PRINT": "1", "PATH": f"/usr/bin{os.pathsep}/bin"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.startswith("vastai create template --name RulzTrainer --image vastai/pytorch "
+                               "--image_tag cuda-12.8.1-auto --env ")
+
+
 @scripts
 @pytest.mark.parametrize("script", [REPO / "install.sh", *sorted(VAST.glob("*.sh"))], ids=lambda p: p.name)
 def test_the_scripts_parse_and_have_unix_line_endings(script):
