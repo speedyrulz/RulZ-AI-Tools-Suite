@@ -134,6 +134,15 @@ export interface LatestInfo {
   date: string | null
   downloadSize: number | null
   url: string | null
+  /**
+   * Release apps: one line per release from the one after the installed version to the newest, newest first, at most
+   * five (see releaseNotes.ts). Omitted when no release has any notes, and in entries saved by older launchers.
+   */
+  notes?: { version: string; line: string }[]
+  /** How many more releases than `notes` lists lie between the installed version and the newest. */
+  moreNotes?: number
+  /** The installed version (`''` for none) the notes were picked for; they are shown only while it is still installed. */
+  notesFor?: string
 }
 
 export type JobPhase =

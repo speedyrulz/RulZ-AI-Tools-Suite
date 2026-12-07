@@ -9,6 +9,7 @@ import { AppCard, AppRow } from '../components/AppCard'
 import { AppTile } from '../components/AppTile'
 import { PhoneAppButton } from '../components/PhoneAppQr'
 import { StartHere } from '../components/StartHere'
+import { UpdateRow } from '../components/UpdateRow'
 import { Button, Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '../components/ui'
 import { cn } from '../lib/format'
 import { LOGOS } from '../lib/theme'
@@ -51,7 +52,9 @@ export function HomePage({
   const installedOrder = useApps((s) => s.settings?.installedOrder)
   const shown = sections.reduce((n, s) => n + s.views.length, 0)
   const searching = !!query.trim()
-  const Item = view === 'list' ? AppRow : view === 'tiles' ? AppTile : AppCard
+  // The Updates filter lists the apps as rows with their release notes, whatever view is chosen.
+  const updatesList = filter === 'updates'
+  const Item = updatesList ? UpdateRow : view === 'list' ? AppRow : view === 'tiles' ? AppTile : AppCard
   // Dragging, and so "Reset order", belong to the saved order only.
   const canMove = sort === 'order'
 
@@ -149,7 +152,7 @@ export function HomePage({
               )}
               <div
                 className={
-                  view === 'list'
+                  updatesList || view === 'list'
                     ? 'flex flex-col gap-2'
                     : view === 'tiles'
                       ? 'grid grid-cols-[repeat(auto-fill,minmax(162px,1fr))] gap-3'

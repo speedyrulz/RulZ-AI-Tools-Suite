@@ -29,13 +29,35 @@ describe('mergeLatest', () => {
 
 describe('readLatestCache', () => {
   it('reads the per-app format', () => {
-    const m = readLatestCache({ entries: { a: { info: info('v1'), at: 5 } } })
+    const m = readLatestCache({ v: 2, entries: { a: { info: info('v1'), at: 5 } } })
     expect(m.get('a')).toMatchObject({ info: { version: 'v1' }, at: 5 })
   })
 
   it("reads the older launcher's format (one time for every app)", () => {
-    const m = readLatestCache({ at: 7, entries: { a: info('v1'), b: info('v2') } })
+    const m = readLatestCache({ v: 2, at: 7, entries: { a: info('v1'), b: info('v2') } })
     expect(m.get('b')).toMatchObject({ info: { version: 'v2' }, at: 7 })
+  })
+
+  it('shows entries saved before release notes were kept, but counts them as old so the next check asks again', () => {
+    const m = readLatestCache({ entries: { a: { info: info('v1'), at: 5 } } })
+    expect(m.get('a')).toMatchObject({ info: { version: 'v1' }, at: 0 })
+    expect(m.get('a')?.info?.notes).toBeUndefined()
+    expect(readLatestCache({ at: 7, entries: { b: info('v2') } }).get('b')).toMatchObject({ at: 0 })
+  })
+
+  it('keeps saved release notes, and drops malformed ones', () => {
+    const good = { ...info('v2'), notes: [{ version: 'v2', line: 'Faster' }, { version: 'v1.9', line: '' }], moreNotes: 3 }
+    const m = readLatestCache({ v: 2, entries: { a: { info: good, at: 5 }, b: { info: { ...info('v2'), notes: 'x', moreNotes: -1 } as never, at: 5 } } })
+    expect(m.get('a')?.info).toMatchObject({ notes: good.notes, moreNotes: 3 })
+    expect(m.get('b')?.info?.notes).toBeUndefined()
+    expect(m.get('b')?.info?.moreNotes).toBeUndefined()
+  })
+
+  it('keeps and cleans notesFor', () => {
+    const base = { ...info('v2'), notes: [{ version: 'v2', line: 'x' }] }
+    const m = readLatestCache({ v: 2, entries: { a: { info: { ...base, notesFor: 'v1' }, at: 5 }, b: { info: { ...base, notesFor: 7 } as never, at: 5 } } })
+    expect(m.get('a')?.info?.notesFor).toBe('v1')
+    expect(m.get('b')?.info?.notesFor).toBeUndefined()
   })
 
   it('copes with no cache', () => {
