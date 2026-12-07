@@ -476,6 +476,7 @@ def test_install_sh_builds_llama_perplexity_best_effort(tmp_path):
     out = run()
     assert "already built" in out and "needs llama.cpp" not in out
     dest.write_text("not a program", encoding="ascii")  # anything else at the destination is left alone
+    dest.chmod(0o644)  # (on Linux the file keeps the mode the build gave it; bash on Windows reads the content)
     out = run()
     assert "is there but is not an executable file: left as it is" in out and "needs llama.cpp" in out
     assert dest.read_text() == "not a program" and "Building" not in out
