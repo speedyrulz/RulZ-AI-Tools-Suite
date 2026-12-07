@@ -135,6 +135,12 @@ describe('reload guard', () => {
     expect(reloadOnce(5, null, () => { n += 1 })).toBe(false)
     expect(n).toBe(0)
   })
+  it('does not reload when the last time cannot be read, even if it could be written', () => {
+    let n = 0
+    const s = { getItem: () => { throw new Error('blocked') }, setItem: () => undefined }
+    expect(reloadOnce(5, s, () => { n += 1 })).toBe(false)
+    expect(n).toBe(0)
+  })
 })
 
 describe('store helpers', () => {
