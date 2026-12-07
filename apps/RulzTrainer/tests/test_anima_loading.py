@@ -185,6 +185,32 @@ def test_fingerprint_is_cached_by_path_size_and_mtime(tmp_path, monkeypatch):
     assert SF.adapter_fingerprint(path) == SF.adapter_fingerprint(other) != first
 
 
+def test_fingerprint_reads_a_hugging_face_cache_link(tmp_path, monkeypatch):
+    """The Hugging Face cache keeps the file as blobs/<sha256> (no .safetensors ending) and the snapshot's
+    anima-base-v1.0.safetensors as a link to it: on a rented Linux machine the fingerprint refused the blob's name, so
+    both Anima runs stopped before training (2026-12-07). The link and the blob share one cache entry."""
+    blob = _write(tmp_path, "blob.safetensors", _tiny_model())
+    blobs = tmp_path / "blobs"
+    blobs.mkdir()
+    target = blobs / "4382bf9d5d21eb34262f5136ea9c6de49b3209b71a6fc9581e20460934dcddec"
+    blob.rename(target)
+    link = tmp_path / "snapshots" / "1bb9a04f" / "anima-base-v1.0.safetensors"
+    link.parent.mkdir(parents=True)
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("this account cannot make symbolic links (Windows without Developer Mode)")
+    want = SF.adapter_fingerprint(_write(tmp_path, "plain.safetensors", _tiny_model()))
+    calls = []
+    real = SF._read_header
+    monkeypatch.setattr(SF, "_read_header", lambda p: (calls.append(p), real(p))[1])
+    assert SF.adapter_fingerprint(link) == want
+    assert SF.adapter_fingerprint(link) == want and len(calls) == 1
+    assert set(SF.load_adapter_state(link)) and SF.is_anima_file(link)
+    with pytest.raises(ValueError, match="not a .safetensors"):
+        SF.read_header(target)  # the blob under its own name is still refused
+
+
 def test_fingerprint_of_a_file_without_an_adapter(tmp_path):
     path = tmp_path / "x.safetensors"
     save_file({"net.blocks.0.mlp.layer1.weight": torch.zeros(2, 2)}, str(path))

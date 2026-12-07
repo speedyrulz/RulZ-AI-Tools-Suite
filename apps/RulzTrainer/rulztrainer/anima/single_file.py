@@ -108,10 +108,11 @@ def adapter_fingerprint(path: str | Path) -> str:
     """SHA-256 over the stored bytes of every `llm_adapter.*` tensor, in sorted stripped-name order, each preceded by its
     name, dtype and shape (read from the file through the header's offsets, never loaded into torch); the first 12 hex
     characters. The same for a file and a copy under another prefix with the same adapter bytes. Cached in memory by
-    (resolved path, size, mtime_ns)."""
-    p = Path(path).resolve()
+    (resolved path, size, mtime_ns). The file is checked and read under the name it was given: a Hugging Face cache
+    entry is a link to blobs/<sha256>, a name without the .safetensors ending the check asks for."""
+    p = Path(path)
     st = p.stat()
-    key = (str(p), st.st_size, st.st_mtime_ns)
+    key = (str(p.resolve()), st.st_size, st.st_mtime_ns)
     if key in _FP_CACHE:
         return _FP_CACHE[key]
     header, base = _read_header(p)
