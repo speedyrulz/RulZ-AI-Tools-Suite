@@ -62,6 +62,20 @@ def _train_tokenizer():
     return fast
 
 
+def pytest_terminal_summary(terminalreporter):
+    """One line saying what the numeric tests ran on, with -q too. fp32 results depend on the CPU's instruction set
+    (torch, MKL and oneDNN pick their kernels by it) and CI's runners are not all alike: see TOL in
+    test_model_memory.py. A failing comparison can then be matched to the CPU it ran on."""
+    torch = sys.modules.get("torch")
+    if torch is None:  # no test of this run imported it
+        return
+    import platform
+
+    terminalreporter.write_line(
+        f"torch {torch.__version__}, {torch.get_num_threads()} threads, CPU capability "
+        f"{torch.backends.cpu.get_cpu_capability()}, {platform.processor() or platform.machine()}")
+
+
 @pytest.fixture(scope="session")
 def tiny_tokenizer():
     return _train_tokenizer()
