@@ -278,6 +278,24 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pytest -q tests
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # The new UI's front end (web/): its typecheck and unit tests. Its built files are committed, and
+      # tests/test_web_build.py above fails when they were not rebuilt after a change to web/.
+      - if: env.APP == 'rulz-trainer'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/RulzTrainer/web/package-lock.json
+      - if: env.APP == 'rulz-trainer'
+        name: Run the RulZ AI Trainer front-end tests
+        working-directory: ${{ env.DIR }}/web
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run typecheck
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # HF Manager's tests need no network, token or vast.ai instance.
       - if: env.APP == 'music-trainer'
         name: Run the RulZ Music Trainer tests on CPU

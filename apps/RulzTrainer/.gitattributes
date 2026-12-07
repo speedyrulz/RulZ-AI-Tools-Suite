@@ -5,3 +5,4 @@
 *.yaml text eol=lf
 *.md text eol=lf
 Dockerfile text eol=lf
+web/dist/** -text

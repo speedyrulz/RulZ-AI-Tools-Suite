@@ -125,6 +125,13 @@ python webui.py --port 7870
 
 Open http://127.0.0.1:7870.
 
+**The new UI (preview, since 4.72.0).** A new web UI is being built beside this one, at http://127.0.0.1:7870/app/. So
+far it has only its frame: the top bar with the five places (Train, Runs, Compare, Datasets, GPUs, all still empty),
+the live run pill and the light/dark switch. Everything still happens in the classic UI at `/`, which works exactly as
+before. The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
+Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
+(comma-separated). Its rules for developers are in [docs/new-ui-contract.md](docs/new-ui-contract.md).
+
 New to LoRA training? Start on the **Wizard** tab. It sets up a character / person LoRA (or, since 4.19.0, a style or an
 object) in seven short pages:
 

@@ -1,0 +1,148 @@
+import { useSyncExternalStore } from 'react'
+import { AppState, EMPTY_STATE } from './types'
+import { LiveClient, SocketLike, liveUrl } from './live'
+import { reloadOnce } from './reloadGuard'
+
+export interface Snapshot {
+  state: AppState | null
+  loaded: boolean
+  /** The live socket has said hello and not closed since. */
+  connected: boolean
+  /** A connection was lost (a close after the page had one, or a failed attempt): the values are old. */
+  dropped: boolean
+  /** The last GET /api/v1/state failed. */
+  error: boolean
+  /** The live connection ended for good (token or origin refused and no reload possible): show "Reload the page". */
+  fatal: boolean
+}
+
+let snap: Snapshot = { state: null, loaded: false, connected: false, dropped: false, error: false, fatal: false }
+const listeners = new Set<() => void>()
+
+function set(next: Partial<Snapshot>): void {
+  snap = { ...snap, ...next }
+  listeners.forEach((l) => l())
+}
+
+export function applyEvent(state: AppState | null, topic: string, data: unknown): AppState | null {
+  if (!data || typeof data !== 'object') return state
+  const d = data as Partial<AppState>
+  const base = state ?? EMPTY_STATE
+  if (topic === 'current') return { ...base, run: d.run ?? null, queue: d.queue ?? null, autostop: d.autostop ?? null }
+  if (topic === 'machine') return { ...base, machine: d.machine ?? null, credit: d.credit ?? null }
+  return state
+}
+
+export function readToken(): string {
+  const t = document.querySelector('meta[name="rulz-token"]')?.getAttribute('content') ?? ''
+  return t === '__RULZ_TOKEN__' ? '' : t
+}
+
+/**
+ * Reload for a new token, at most once per 30 s. Blocked session storage means the guard cannot remember a
+ * reload, so no reload is made at all (a loop could not be stopped): the caller shows "Reload the page" instead.
+ * Returns true when a reload was started.
+ */
+function reloadForToken(): boolean {
+  let store: Storage | null = null
+  try {
+    store = sessionStorage
+  } catch {
+    store = null
+  }
+  return reloadOnce(Date.now(), store, () => location.reload())
+}
+
+const seen = new Set<string>()
+
+/** The first /api/v1/state answer, with whatever a live event already delivered kept (it is newer). */
+export function mergeLoaded(loaded: AppState, live: AppState | null, topics: Set<string>): AppState {
+  if (!live) return loaded
+  let out = loaded
+  if (topics.has('current')) out = { ...out, run: live.run, queue: live.queue, autostop: live.autostop }
+  if (topics.has('machine')) out = { ...out, machine: live.machine, credit: live.credit }
+  return out
+}
+
+let client: LiveClient | null = null
+let retry: ReturnType<typeof setTimeout> | null = null
+export const STATE_RETRY_MS = 5000
+
+/** The connection is over for good: the banner, and nothing keeps trying behind it. */
+function giveUp(): void {
+  set({ fatal: true })
+  client?.stop()
+  if (retry != null) clearTimeout(retry)
+  retry = null
+}
+
+function fetchState(token: string): void {
+  fetch('/api/v1/state', { headers: { 'X-RulZ-Token': token }, cache: 'no-store' })
+    .then(async (r) => {
+      if (r.status === 401) {
+        if (!reloadForToken()) giveUp()
+        throw new Error('token')
+      }
+      if (!r.ok) throw new Error(String(r.status))
+      return (await r.json()) as AppState
+    })
+    .then((s) => set({ state: mergeLoaded(s, snap.state, seen), loaded: true, error: false }))
+    .catch((e: unknown) => {
+      set({ loaded: true, error: true })
+      // Failed while the socket is up (its hello came first): the next hello may be far away, so try again here,
+      // else version and instance stay empty. Not after a 401 (a reload or the banner deals with that).
+      if (e instanceof Error && e.message === 'token') return
+      if (retry == null && snap.connected && !snap.fatal) {
+        retry = setTimeout(() => {
+          retry = null
+          if (snap.error && snap.connected && !snap.fatal) fetchState(token)
+        }, STATE_RETRY_MS)
+      }
+    })
+}
+
+let started = false
+
+export function startData(): void {
+  if (started) return
+  started = true
+  const token = readToken()
+  fetchState(token)
+
+  client = new LiveClient({
+    url: liveUrl(location),
+    token,
+    topics: ['current', 'machine'],
+    createSocket: (url) => new WebSocket(url) as unknown as SocketLike,
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (h) => clearTimeout(h as number),
+    onEvent: (topic, data) => {
+      seen.add(topic)
+      set({ state: applyEvent(snap.state, topic, data) })
+    },
+    onConnection: (connected) => {
+      if (connected) {
+        set({ connected: true, dropped: false })
+        if (snap.error) fetchState(token) // the first GET failed: version and instance would stay empty
+      } else {
+        set({ connected: false, dropped: true })
+      }
+    },
+    onFatal: (code) => {
+      // 4401: the token is unknown, so a reload gets a new one (guarded). 4403 (origin) is not fixed by a reload.
+      if (code === 4401 && reloadForToken()) return
+      giveUp()
+    }
+  })
+  client.start()
+}
+
+export function useSnapshot(): Snapshot {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l)
+      return () => listeners.delete(l)
+    },
+    () => snap
+  )
+}

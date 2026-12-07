@@ -1,0 +1,3 @@
+node_modules
+# the root .gitignore ignores dist/; the build output of the new UI is committed
+!dist/
