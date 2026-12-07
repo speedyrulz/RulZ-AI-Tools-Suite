@@ -1,5 +1,6 @@
 """rulzllm.model.memory / seam / tiled: per-layer checkpointing, kept layers, tiled MLP and block swap give the
-plain model's gradients; SeamBlockSwap.remove() leaves nothing behind; shrink_kept_blocks; calibrate. CPU, fp32."""
+plain model's gradients; SeamBlockSwap.remove() leaves nothing behind; shrink_kept_blocks; calibrate. CPU, fp32;
+float64 where a tiled model is compared with the plain one (see TOL)."""
 from __future__ import annotations
 
 import pytest
@@ -7,17 +8,33 @@ import torch
 
 from test_model_common import Info, load_tiny, lora_cfg, memory_cfg, model_dir, randomize, tiny_model  # noqa: F401
 
-TOL = 1e-5  # largest gradient difference, relative to the tensor's largest gradient (fp32; tiling changes the
-#            matmul row counts, so the last bits may differ; plain checkpointing is bit-identical)
+# Plain checkpointing and block swap redo the same operations: their gradients are bit-identical (== 0.0 below, fp32).
+# Tiling changes the row counts of the matmuls, so the BLAS rounds their sums differently and the rest of the model
+# grows that difference. In fp32 it is not one number: the same in every run on one machine, it depends on the
+# kernels MKL picks for the CPU's instruction set and, with all but the AVX-512 ones, on the thread count (the
+# Qwen3.6 MoE test: 3.2e-6 with the AVX-512 kernels, 2.1e-6 to 5.1e-5 with the AVX2 and SSE4.2 ones; the dense tests
+# 2.1e-7 to 2.1e-6). CI's Windows runners evidently differ in that: against 1e-5 the MoE test failed with the
+# identical 2.202149721618631e-05 in two runs and passed in the others. fp32 cannot carry a tolerance that tight
+# anyway: measured against float64, the fp32 gradients of these models are themselves only good to about 1e-5
+# (dense) and 1e-4 (MoE). So a tiled model is compared with the plain one in float64 (model and LoRA factors), where
+# the same rounding is at most 1.4e-15 (60 seeds x AVX-512 / AVX2 / SSE4.2 kernels, both models): TOL sits between
+# that and anything a real difference would give, on every CPU.
+TOL = 1e-9  # float64: largest gradient difference, relative to the tensor's largest gradient
+# fp32 is still run where float64 cannot be: the experts of Qwen3.6's MoE block go through torch's grouped matmul,
+# which has no float64 kernel. TOL32 is set from what was measured there, over the same seeds and kernels: at most
+# 5.5e-5 in the gradients (2.2e-5 in the two CI runs above) and 2.0e-7 in the loss.
+TOL32 = 1e-3  # fp32 gradients, same measure as TOL
+TOL32_LOSS = 1e-5  # fp32 loss, relative
 SEQ = 40  # longer than the tile below: the MLP really runs in slices
 TILE = 16
 
 
-def _model_with_lora(model_dir, raw=None):
+def _model_with_lora(model_dir, raw=None, dtype=torch.float32):
     from rulzllm.model import inject_lora
 
-    loaded = load_tiny(model_dir, "bf16")
+    loaded = load_tiny(model_dir, "bf16", dtype=dtype)
     ls = inject_lora(loaded.model, lora_cfg(rank=4, alpha=8.0), loaded.info)
+    loaded.model.to(dtype)  # the LoRA factors too: inject_lora makes them fp32 whatever the base is
     if raw is None:
         randomize(ls, seed=5)
     else:
@@ -50,14 +67,24 @@ def _batch(vocab):
     return ids, labels
 
 
-@pytest.fixture
-def reference(model_dir):
-    """Loss and LoRA gradients of the plain model (no seam, no tiling) and the LoRA factors used."""
-    loaded, ls = _model_with_lora(model_dir)
+def _reference(model_dir, dtype):
+    loaded, ls = _model_with_lora(model_dir, dtype=dtype)
     ids, labels = _batch(loaded.info.vocab)
     loss, grads = _step(loaded, ls, ids, labels)
-    assert all(float(g.abs().max()) > 0 for g in grads.values())
+    assert all(g.dtype == dtype and float(g.abs().max()) > 0 for g in grads.values())
     return {"raw": ls.raw_state(), "loss": loss, "grads": grads, "ids": ids, "labels": labels}
+
+
+@pytest.fixture
+def reference(model_dir):
+    """Loss and LoRA gradients of the plain model (no seam, no tiling) and the LoRA factors used. fp32."""
+    return _reference(model_dir, torch.float32)
+
+
+@pytest.fixture
+def reference64(model_dir):
+    """The same model, batch and LoRA factors in float64: what a tiled model is compared with (see TOL)."""
+    return _reference(model_dir, torch.float64)
 
 
 def test_seam_checkpoint_gives_identical_gradients(model_dir, reference):
@@ -74,24 +101,27 @@ def test_seam_checkpoint_gives_identical_gradients(model_dir, reference):
 
 
 @pytest.mark.parametrize("keep", [0, 1, 2])
-def test_tiled_mlp_and_kept_layers_same_gradients(model_dir, reference, keep):
+def test_tiled_mlp_and_kept_layers_same_gradients(model_dir, reference64, keep):
     from rulzllm.model import apply_memory
     from rulzllm.model.tiled import is_tiled
 
-    loaded, ls = _model_with_lora(model_dir, reference["raw"])
+    ref = reference64
+    loaded, ls = _model_with_lora(model_dir, ref["raw"], torch.float64)
     state = apply_memory(loaded.model, memory_cfg(tile_mlp=TILE, keep_blocks=keep), loaded.info)
     assert state.kept == keep and state.tiled == [0, 1]
     assert all(is_tiled(layer.mlp) for layer in state.seam.layers)
-    loss, grads = _step(loaded, ls, reference["ids"], reference["labels"])
+    loss, grads = _step(loaded, ls, ref["ids"], ref["labels"])
     assert state.seam.runs == {i: (1 if i >= 2 - keep else 2) for i in range(2)}
     assert all(layer.mlp._rz_slices == 3 for layer in state.seam.layers)  # 40 tokens in tiles of 16
-    assert abs(loss - reference["loss"]) <= TOL * abs(reference["loss"])
-    assert _max_rel(reference["grads"], grads) <= TOL
+    assert abs(loss - ref["loss"]) <= TOL * abs(ref["loss"])
+    assert _max_rel(ref["grads"], grads) <= TOL
 
 
 def test_tiled_moe_block_with_a_batch_of_two(tiny_tokenizer):
     """Qwen3.6's sparse MoE block flattens its input with .view(-1, H): with two rows, a sequence slice is a strided
-    view, so the tiles must be made contiguous. Same loss and LoRA gradients as untiled."""
+    view, so the tiles must be made contiguous. Same loss and LoRA gradients as untiled: to rounding in float64 (the
+    experts as transformers' plain loop, "eager": the grouped matmul it uses by default has no float64 kernel), and
+    within the measured fp32 bound through that grouped matmul, which is what trains."""
     from rulzllm.model import apply_memory, hidden_states, inject_lora, loss_sum
 
     from test_model_common import tiny_qwen36
@@ -100,24 +130,36 @@ def test_tiled_moe_block_with_a_batch_of_two(tiny_tokenizer):
     g = torch.Generator().manual_seed(4)
     ids = torch.randint(0, vocab, (2, 10), generator=g)
 
-    def run(model, ls):
-        model.train()
-        loss, n = loss_sum(model, Info(), hidden_states(model, ids), ids, loss="chunked", chunk=16)
+    def run(dtype, experts=None, raw=None, tile=0):
+        m = tiny_qwen36(vocab, moe=True)
+        if experts is not None:
+            m.set_experts_implementation(experts)
+        ls = inject_lora(m, lora_cfg(rank=4, alpha=8.0), Info())
+        m.to(dtype)  # the LoRA factors too
+        if raw is None:
+            randomize(ls, seed=5)
+        else:
+            ls.load_raw(raw)
+        if tile:
+            apply_memory(m, memory_cfg(tile_mlp=tile), Info(vocab=vocab))
+        m.train()
+        loss, n = loss_sum(m, Info(), hidden_states(m, ids), ids, loss="chunked", chunk=16)
         (loss / n).backward()
-        return float(loss.detach()), {k: p.grad.detach().clone() for k, p in ls.named_parameters()}
+        grads = {k: p.grad.detach().clone() for k, p in ls.named_parameters()}
+        assert all(v.dtype == dtype for v in grads.values())
+        if tile:
+            assert all(layer.mlp._rz_slices == 3 for layer in m.model.layers)  # 10 tokens in tiles of 4
+        return float(loss.detach()), grads, ls.raw_state()
 
-    ref = tiny_qwen36(vocab, moe=True)
-    lr = inject_lora(ref, lora_cfg(rank=4, alpha=8.0), Info())
-    randomize(lr, seed=5)
-    loss0, g0 = run(ref, lr)
-    m = tiny_qwen36(vocab, moe=True)
-    lm = inject_lora(m, lora_cfg(rank=4, alpha=8.0), Info())
-    lm.load_raw(lr.raw_state())
-    apply_memory(m, memory_cfg(tile_mlp=4), Info(vocab=vocab))
-    loss1, g1 = run(m, lm)
-    assert all(layer.mlp._rz_slices == 3 for layer in m.model.layers)  # 10 tokens in tiles of 4
+    loss0, g0, raw = run(torch.float64, "eager")
+    loss1, g1, _ = run(torch.float64, "eager", raw, tile=4)
     assert abs(loss1 - loss0) <= TOL * abs(loss0)
     assert _max_rel(g0, g1) <= TOL
+
+    loss0, g0, raw = run(torch.float32)
+    loss1, g1, _ = run(torch.float32, raw=raw, tile=4)
+    assert abs(loss1 - loss0) <= TOL32_LOSS * abs(loss0)
+    assert _max_rel(g0, g1) <= TOL32
 
 
 def test_eval_under_no_grad_bypasses_the_seam(model_dir, reference):
@@ -206,7 +248,7 @@ def test_block_swap_streams_weights_into_the_recomputation(model_dir, reference,
     assert _max_rel(reference["grads"], grads) == 0.0
 
 
-def test_activation_offload_hooks_wrap_each_layer_checkpoint(model_dir, reference):
+def test_activation_offload_hooks_wrap_each_layer_checkpoint(model_dir, reference64):
     """ActivationOffload is CUDA-only; a recording stand-in installed where checkpointed() puts the real one shows
     that each checkpointed layer's saved input (the hidden states) goes through it, and only that."""
     from rulzllm.model import apply_memory
@@ -224,13 +266,14 @@ def test_activation_offload_hooks_wrap_each_layer_checkpoint(model_dir, referenc
             self.packed.append(tuple(t.shape))
             return t
 
-    loaded, ls = _model_with_lora(model_dir, reference["raw"])
+    ref = reference64  # the MLPs are tiled
+    loaded, ls = _model_with_lora(model_dir, ref["raw"], torch.float64)
     state = apply_memory(loaded.model, memory_cfg(keep_blocks=1, tile_mlp=TILE), loaded.info)
     rec = RecordingOffload()
     state.owner.activation_offload = rec
-    _, grads = _step(loaded, ls, reference["ids"], reference["labels"])
+    _, grads = _step(loaded, ls, ref["ids"], ref["labels"])
     assert rec.packed == [(1, SEQ, 64)]  # layer 0's input only (layer 1 keeps its activations)
-    assert _max_rel(reference["grads"], grads) <= TOL
+    assert _max_rel(ref["grads"], grads) <= TOL
 
 
 def test_block_swap_layers_stay_in_ram_at_load(model_dir):
