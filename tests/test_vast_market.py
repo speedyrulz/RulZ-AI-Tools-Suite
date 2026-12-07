@@ -354,6 +354,19 @@ def test_template_sets_the_cuda_and_image():
     assert b["cuda_max_good"] == {"gte": 12.4} and b["image_tag"] == {"eq": "vastai/pytorch:cuda-12.4.1-auto"}
 
 
+def test_a_template_whose_image_already_has_its_tag_gets_no_second_one():
+    """vast.ai's CLI stores `--image name:tag` as it is given and fills the tag field as well, and
+    create_template.sh made such templates before 4.70.1: the search asked for hosts that can run
+    "vastai/pytorch:cuda-12.4.1-auto:cuda-12.4.1-auto", which is no image."""
+    template = {"image": "vastai/pytorch:cuda-12.4.1-auto", "tag": "cuda-12.4.1-auto"}
+    b = mk.search_body(mk.default_filters(), template)
+    assert b["image_tag"] == {"eq": "vastai/pytorch:cuda-12.4.1-auto"} and b["cuda_max_good"] == {"gte": 12.4}
+    # a registry's port is not a tag
+    b = mk.search_body(mk.default_filters(), {"image": "localhost:5000/me/trainer", "tag": "v2"})
+    assert b["image_tag"] == {"eq": "localhost:5000/me/trainer:v2"}
+    assert mk.search_body(mk.default_filters(), {"image": "me/trainer", "tag": ""})["image_tag"] == {"eq": "me/trainer"}
+
+
 @pytest.mark.parametrize("sort,order", [("auto", ["score", "desc"]), ("dlperf", ["dlperf", "desc"]),
                                         ("price_up", ["dph_total", "asc"]), ("price_down", ["dph_total", "desc"]),
                                         ("tflops", ["total_flops", "desc"]), ("vram", ["gpu_total_ram", "desc"]),

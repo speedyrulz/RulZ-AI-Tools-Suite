@@ -16,6 +16,13 @@ set -eo pipefail
 
 NAME="${NAME:-RulzTrainer}"
 IMAGE="${IMAGE:-vastai/pytorch:cuda-12.8.1-auto}"
+# vast.ai keeps an image and its tag in two fields. Given as one, the template got the tag in both (the image
+# "vastai/pytorch:cuda-12.8.1-auto" with the tag "cuda-12.8.1-auto") and had to be saved again in the web editor.
+IMAGE_REPO="${IMAGE}"
+IMAGE_TAG=""
+case "${IMAGE##*/}" in  # a colon in the last part is the tag's; one before it is a registry's port
+    *:*) IMAGE_REPO="${IMAGE%:*}"; IMAGE_TAG="${IMAGE##*:}" ;;
+esac
 DISK="${DISK:-120}"
 REPO="${REPO:-https://github.com/speedyrulz/RulZ-AI-Tools-Suite}"
 BRANCH="${BRANCH:-app/rulz-trainer}"  # RulzTrainer on its own, split from the suite's apps/RulzTrainer
@@ -26,9 +33,9 @@ ENV_OPTS="-p 1111:1111 -p 7870:7870 -p 8080:8080 -p 22:22 -e OPEN_BUTTON_PORT=11
 [ -n "${MODEL_BUCKET}" ] && ENV_OPTS="${ENV_OPTS} -e RULZ_MODEL_BUCKET=${MODEL_BUCKET}"
 ONSTART="/opt/instance-tools/bin/entrypoint.sh"
 SEARCH="${SEARCH:-gpu_ram>=16 num_gpus=1 disk_space>=${DISK} inet_down>=200 cuda_max_good>=12.8 rented=False}"
-README_TEXT="RulZ AI Trainer: MOSS-Image LoRA trainer with a WebUI. First boot installs the trainer (3-5 min, watch the provisioning log in the Instance Portal); then open RulZ AI Trainer from the portal. Set HF_TOKEN in your account environment variables for gated models. Datasets: upload on the Dataset tab or with Jupyter into /workspace/RulzTrainer/datasets; results are in /workspace/RulzTrainer/output."
+README_TEXT="RulZ AI Trainer: MOSS-Image LoRA trainer with a WebUI. First boot installs the trainer (a minute or two once the instance runs; the provisioning log in the Instance Portal shows it); then open RulZ AI Trainer from the portal. Set HF_TOKEN in your account environment variables for gated models. Datasets: upload on the Dataset tab or with Jupyter into /workspace/RulzTrainer/datasets; results are in /workspace/RulzTrainer/output."
 
-cmd=(vastai create template --name "$NAME" --image "$IMAGE"
+cmd=(vastai create template --name "$NAME" --image "$IMAGE_REPO" ${IMAGE_TAG:+--image_tag "$IMAGE_TAG"}
      --env "$ENV_OPTS"
      --onstart-cmd "$ONSTART"
      --search_params "$SEARCH"
