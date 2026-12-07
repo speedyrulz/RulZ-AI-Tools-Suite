@@ -1428,6 +1428,12 @@ class PH3ImageArch(MiniMaxH3Arch):
     def distilled_sample_model(self, path: str) -> bool:
         return True  # the released model is the 8-step distilled one: no turbo LoRA on top
 
+    def thin_text_len(self, embeds, mask) -> int:
+        # P-H3 keeps H3's audio stream: the one-frame layout's 4 silent-audio rows sit between the text and the image
+        from .h3.model import AUDIO_CHANNELS, ONE_FRAME_AUDIO_LATENTS
+
+        return int(embeds.shape[1]) + ONE_FRAME_AUDIO_LATENTS * AUDIO_CHANNELS
+
 
 _ARCHS["p_h3_image"] = PH3ImageArch
 

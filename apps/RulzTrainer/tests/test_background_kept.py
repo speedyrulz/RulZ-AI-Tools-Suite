@@ -232,10 +232,11 @@ def test_a_subset_is_the_weighted_mean_over_the_kept_cells():
 def test_the_trainer_uses_the_helpers():
     src = (ROOT / "rulztrainer" / "trainer.py").read_text(encoding="utf-8")
     assert 'keep = getattr(regions, "keep", None) if regions is not None else None' in src
-    assert "audio=audio_in, keep=keep)" in src
+    assert "audio=audio_in, keep=tkeep)" in src
+    assert 'tkeep = getattr(regions, "token_keep", None)' in src  # the model runs the tokens, the loss reads cells
     assert "sq = elementwise_loss(cfg.loss_type, pred, thinning.take(target, keep)" in src
     assert "wmap = thinning.kept_weight(wmap, keep)" in src
-    assert "edit_batch=any(it.ref is not None for it in batch), keep=keep).float()" in src  # the LoRA-off pass
+    assert "edit_batch=any(it.ref is not None for it in batch), keep=tkeep).float()" in src  # the LoRA-off pass
     assert "prior_cells = regions.prior if keep is None else thinning.take(regions.prior, keep)" in src
     assert "self._draw_keep(regions, self.arch.thin_text_len(embeds, mask), thin_frac, step + 1, bk)" in src
     assert "step_elements = sum(job_elements(j) for jobs in per_rep for j in jobs)" in src
@@ -297,6 +298,13 @@ def test_the_start_line_counts_pictures_with_a_person_mask(tmp_path, caplog):
     with caplog.at_level("INFO", logger="rulztrainer"):
         Trainer._log_background_kept(fake, items, "SAM 3")
     assert "2 of 3 pictures have a person mask (person masks: SAM 3)" in caplog.text
+    assert "a 2-cell ring always run" in caplog.text
+    caplog.clear()
+    fake.arch = SimpleNamespace(name="p_h3_image")  # 2x2-cell tokens: the ring is 2 tokens, 4 cells
+    with caplog.at_level("INFO", logger="rulztrainer"):
+        Trainer._log_background_kept(fake, items, "SAM 3")
+    assert "a 2-token ring, 4 cells wide: a token is 2 x 2 cells always run" in caplog.text
+    del fake.arch
     caplog.clear()
     with caplog.at_level("INFO", logger="rulztrainer"):
         Trainer._log_background_kept(fake, items[1:2], "none")
@@ -396,6 +404,8 @@ _FORWARDS = {
     "ideogram4": "rulztrainer.ideogram4.model.Ideogram4Transformer",
     "zimage": "rulztrainer.zimage.model.ZImageTransformer",
     "anima": "rulztrainer.anima.model.AnimaTransformer",
+    "minimax_h3_image": "rulztrainer.h3.model.MiniMaxH3Transformer",
+    "p_h3_image": "rulztrainer.h3.model.MiniMaxH3Transformer",
 }
 
 
@@ -408,7 +418,11 @@ def test_a_listed_family_has_a_forward_that_takes_token_keep(family):
     module, _, cls = _FORWARDS[family].rpartition(".")
     forward = getattr(importlib.import_module(module), cls).forward
     assert "token_keep" in inspect.signature(forward).parameters
-    assert capabilities.BACKGROUND_KEPT[family] >= 1
+    assert capabilities.BACKGROUND_KEPT[family] in (1, 2)
+    # the trainer reads the patch factor by the arch's name (Trainer._draw_keep): a key that is not one would read 1
+    from rulztrainer.archs import arch_by_name
+
+    assert arch_by_name(family).name == family
     # ... and its own model tests (a thinned forward equals a full one with the dropped tokens hidden); Krea 2's are here
     proof = Path(__file__).with_name("test_background_kept.py" if family == "krea2" else
                                      f"test_background_kept_{_PROOFS[family]}.py")
@@ -418,7 +432,7 @@ def test_a_listed_family_has_a_forward_that_takes_token_keep(family):
 # family -> the suffix of its tests/test_background_kept_<suffix>.py (one class, and one file, serves both FLUX.2 Kleins)
 _PROOFS = {"moss_image": "moss", "fibo2": "fibo", "qwen_image21": "qwen21", "flux3_klein": "flux3",
            "flux2_klein": "flux2", "flux2_klein4b": "flux2", "ideogram4": "ideogram4", "zimage": "zimage",
-           "anima": "anima"}
+           "anima": "anima", "minimax_h3_image": "h3image", "p_h3_image": "ph3"}
 
 
 @pytest.mark.parametrize("family", list(capabilities.BACKGROUND_KEPT))
@@ -427,7 +441,7 @@ def test_every_listed_family_passes_the_validation(family):
         _cfg(model_arch=family, background_kept=share).validate_background_kept()
 
 
-@pytest.mark.parametrize("family", ["sdxl", "wan22_5b"])
+@pytest.mark.parametrize("family", ["sdxl", "wan22_5b", "minimax_h3"])  # (H3 the video model: stills only thin)
 def test_other_families_are_refused_and_the_text_names_the_list(family):
     with pytest.raises(ValueError, match="background_kept") as e:
         _cfg(model_arch=family).validate_background_kept()
@@ -437,7 +451,7 @@ def test_other_families_are_refused_and_the_text_names_the_list(family):
 
 
 def test_the_refusal_text_names_the_families_wherever_it_is_read():
-    for family in ("sdxl", "wan22_5b", "minimax_h3_image"):
+    for family in ("sdxl", "wan22_5b", "minimax_h3"):
         rule = capabilities.rules_for(family)["background_kept"]
         assert "{" not in rule.reason and capabilities.background_kept_names() in rule.reason
         assert "{" not in capabilities.reason(family, "background_kept")
@@ -520,6 +534,23 @@ def test_the_wizard_plan_swaps_more_when_tight(monkeypatch):
     assert found
 
 
+def test_the_h3_plan_counts_the_gigabyte_and_names_it(monkeypatch):
+    """MiniMax H3's families plan their block swap in h3_recommendations, not in block_swap_fit."""
+    import webui
+
+    monkeypatch.setattr(runplan, "thinning_extra_gb", lambda cfg, platform=None: 1.0
+                        if getattr(cfg, "background_kept", "all") != "all" else 0.0)
+    monkeypatch.setattr(webui, "measured_swap", lambda *a, **k: (None, False))
+    plans = {}
+    for kept in ("all", "half"):
+        cfg = TrainConfig(model_arch="minimax_h3_image", region_weights=True, background_kept=kept)
+        plans[kept] = webui.wizard_recommendations(cfg, "style", [{"total": 16000}], None)["block_swap"]
+    assert plans["half"][0] > plans["all"][0]  # 1 GB less for resident blocks (0.387 GB each)
+    assert "+1 GB for the background left out (Windows)" in plans["half"][1]
+    assert "background left out" not in plans["all"][1]
+    assert "counting" not in plans["half"][1]  # (the default LoRA adds nothing: the gigabyte is not the adapter's)
+
+
 def test_measured_rows_with_another_background_kept_do_not_compare():
     flags = lambda v: {k: measured.EXTRAS[k](({"background_kept": v} if v else {}).get)
                        for k in ("background_half", "background_quarter")}
@@ -535,3 +566,117 @@ def test_metadata():
     assert "ss_background_kept" not in kohya_training_keys(TrainConfig())
     src = (ROOT / "rulztrainer" / "trainer.py").read_text(encoding="utf-8")
     assert 'meta["rulztrainer_background_kept"] = str(cfg.background_kept)' in src
+
+
+# ---------------------------------------------------------------- patch factor 2 (MiniMax-H3-Image, P-H3-Image)
+
+def test_token_subject_pools_any_cell():
+    s = torch.zeros(6, 10, dtype=torch.bool)
+    assert thinning.token_subject(s, 1) is s
+    s[3, 8] = True  # one cell: the token at (1, 4)
+    t = thinning.token_subject(s, 2)
+    assert t.shape == (3, 5) and t.dtype == torch.bool
+    assert t.nonzero().tolist() == [[1, 4]]
+    with pytest.raises(ValueError, match="does not divide"):
+        thinning.token_subject(torch.zeros(5, 10, dtype=torch.bool), 2)
+
+
+def test_token_cells_are_each_tokens_cells_in_token_dy_dx_order():
+    keep = torch.tensor([0, 3, 4, 7, 11, 14])
+    assert thinning.token_cells(keep, 5, 1) is keep
+    ht, wt, p = 3, 5, 2  # a 6 x 10 cell grid
+    want = []
+    for t in keep.tolist():
+        r, c = divmod(t, wt)
+        for dy in range(p):
+            for dx in range(p):
+                want.append((p * r + dy) * (p * wt) + (p * c + dx))
+    assert thinning.token_cells(keep, wt, p).tolist() == want
+    every = thinning.token_cells(torch.arange(ht * wt), wt, p)
+    assert sorted(every.tolist()) == list(range(ht * wt * p * p))  # a permutation of the cells
+
+
+@pytest.mark.parametrize("prior_w", [0.0, 0.7])
+def test_the_thinned_loss_on_a_patch_2_grid_is_the_ordinary_one_with_every_token_kept(prior_w):
+    torch.manual_seed(5)
+    h, w = 6, 10  # 3 x 5 tokens
+    pred, target, base = (torch.randn(1, 24, h, w) for _ in range(3))
+    weight = torch.rand(1, 1, h, w) + 0.2
+    weight = weight / weight.mean()
+    prior = torch.rand(1, 1, h, w) > 0.5
+    cells = thinning.token_cells(torch.arange((h // 2) * (w // 2)), w // 2, 2)
+    off = _off_loss(pred, target, weight, prior, prior_w, base)
+    # the prediction as the model returns it: the cells in token_cells order
+    thin = _thin_loss(thinning.take(pred, cells), target, weight, prior, prior_w, thinning.take(base, cells), cells)
+    assert torch.allclose(off, thin, rtol=1e-6, atol=1e-7)
+    # a token subset: the weighted mean over its cells
+    sub = thinning.token_cells(torch.tensor([1, 6, 8, 14]), w // 2, 2)
+    got = _thin_loss(thinning.take(pred, sub), target, weight, None, 0.0, None, sub)
+    se = (pred - target).pow(2).flatten(2)[0, :, sub]
+    wk = weight.flatten()[sub]
+    assert torch.allclose(got[0], (se * wk).sum() / (wk.sum() * se.shape[0]), rtol=1e-6)
+
+
+def _drawer_of(family, seed=5):
+    return SimpleNamespace(cfg=SimpleNamespace(seed=seed), thin_stats=thinning.Stats("quarter"),
+                           arch=SimpleNamespace(name=family))
+
+
+@pytest.mark.parametrize("family", ["minimax_h3_image", "p_h3_image"])
+def test_the_draw_with_patch_factor_2(family):
+    assert capabilities.BACKGROUND_KEPT[family] == 2
+    fake = _drawer_of(family)
+    reg = _regions()  # 32 x 32 cells: 16 x 16 tokens
+    Trainer._draw_keep(fake, reg, 77, 0.25, 3, 0)
+    tk = reg.token_keep
+    assert tk is not None and torch.equal(tk, tk.sort().values) and int(tk.max()) < 256
+    assert (tk.numel() + 77) % 16 == 0  # rounded in tokens (256 tokens: under SMALL)
+    assert reg.keep is not tk and torch.equal(reg.keep, thinning.token_cells(tk, 16, 2))
+    subject = ~reg.prior[0, 0]
+    for cell in subject.flatten().nonzero().flatten().tolist():  # every subject cell's token runs
+        y, x = divmod(cell, 32)
+        assert (y // 2) * 16 + x // 2 in set(tk.tolist())
+    assert fake.thin_stats.steps == 1 and fake.thin_stats.tokens == 256 and fake.thin_stats.kept == tk.numel()
+    # the same draw as the picker on the pooled grid with the run's seed
+    gen = torch.Generator().manual_seed(thinning.draw_seed(5, 3, 0))
+    assert torch.equal(tk, thinning.pick(thinning.token_subject(subject, 2), 77, 0.25, gen))
+    # a cell grid that does not divide into tokens trains whole, counted like a picture without a person mask
+    odd = _regions(h=31, w=32)
+    odd.keep = odd.token_keep = torch.tensor([1, 2])
+    Trainer._draw_keep(fake, odd, 77, 0.25, 4, 0)
+    assert odd.keep is None and odd.token_keep is None
+    assert fake.thin_stats.whole == 1 and fake.thin_stats.steps == 1
+
+
+@pytest.mark.parametrize("family", ["krea2", None])
+def test_the_draw_with_patch_factor_1_is_unchanged(family):
+    fake = _drawer_of(family) if family else _drawer()
+    reg = _regions()
+    Trainer._draw_keep(fake, reg, 77, 0.25, 3, 0)
+    assert reg.keep is not None and reg.keep is reg.token_keep
+    gen = torch.Generator().manual_seed(thinning.draw_seed(5, 3, 0))
+    assert torch.equal(reg.keep, thinning.pick(~reg.prior[0, 0], 77, 0.25, gen))
+
+
+def test_a_picture_without_a_person_mask_is_decided_before_its_maps_are_read():
+    fake = _drawer_of("p_h3_image")
+    reg = SimpleNamespace(meta=[SimpleNamespace(has_person=False)], prior=None, weight=None, keep=1, token_keep=1)
+    Trainer._draw_keep(fake, reg, 77, 0.25, 1, 0)  # (prior is not touched: as before the patch factor)
+    assert reg.keep is None and reg.token_keep is None and fake.thin_stats.whole == 1
+
+
+def test_a_thinned_forward_with_sound_is_refused():
+    fake = SimpleNamespace(cfg=SimpleNamespace(has_edit_data=lambda: False))
+    with pytest.raises(RuntimeError, match="sound"):
+        Trainer._forward(fake, None, None, None, None, None, None, audio=torch.zeros(1), keep=torch.tensor([0]))
+
+
+def test_thin_text_len_of_the_h3_families():
+    from rulztrainer.archs import arch_by_name
+    from rulztrainer.h3.model import AUDIO_CHANNELS, ONE_FRAME_AUDIO_LATENTS
+
+    embeds, mask = torch.zeros(1, 20, 4), torch.ones(1, 20, dtype=torch.bool)
+    assert ONE_FRAME_AUDIO_LATENTS * AUDIO_CHANNELS == 4
+    assert arch_by_name("p_h3_image").thin_text_len(embeds, mask) == 24  # + the 4 silent-audio rows
+    assert arch_by_name("minimax_h3_image").thin_text_len(embeds, mask) == 20
+    assert arch_by_name("minimax_h3").thin_text_len(embeds, mask) == 20

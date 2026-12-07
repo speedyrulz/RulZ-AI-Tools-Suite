@@ -2406,7 +2406,8 @@ These levers change the training objective and data for likeness, all off by def
   optional prior-preservation term on background cells toward the base model's prediction (extra forward).
 - **Reduce the background sent through the model** (`background_kept: all | half | quarter`; Krea 2 since 4.64.0;
   MOSS-Image, FIBO 2.0 (text-to-image LoRAs), Qwen-Image 2.1, FLUX 3 Klein, FLUX.2 Klein 9B and 4B, Ideogram 4,
-  Z-Image and Anima since 4.70.0; after Fizgig's background thinning): with the region-weighted loss on, each step
+  Z-Image and Anima since 4.70.0; MiniMax-H3-Image and P-H3-Image since 4.71.0; after Fizgig's background thinning):
+  with the region-weighted loss on, each step
   sends only some of a picture's image tokens through the model: every cell of the person mask and face box, a ring
   2 cells wide around them, and a fresh random half or quarter of the rest of the background. Each kept token keeps
   its own position. The loss is the region-weighted loss over the kept cells, with their weights rescaled to mean 1
@@ -2417,8 +2418,10 @@ These levers change the training objective and data for likeness, all off by def
   likeness and the same peak memory, because the full-size likeness probes set the peak. The other models have not
   run on a GPU yet: their tests show on small models that a thinned step equals a full step with the dropped tokens
   hidden, not what it does to speed or likeness. Expect a smaller gain where the text rows are a large part of the
-  sequence (FLUX.2 Klein runs every text row, padding included). Pictures without a person mask (a face box alone,
-  regularisation pictures) train whole; the log
+  sequence (FLUX.2 Klein runs every text row, padding included). On MiniMax-H3-Image and P-H3-Image one image token
+  covers 2x2 cells (32 px): a token runs when any of its cells is the person or the face box, the ring is 2 tokens
+  (64 px) wide, the share is counted in tokens, and the loss reads the 4 cells of each kept token. Pictures without
+  a person mask (a face box alone, regularisation pictures) train whole; the log
   counts them. Samples, likeness probes, region sweeps and the memory calibration always use every token. It needs
   `region_weights: true` and `batch_size: 1`, and is refused with the settings that read every token or the whole
   prediction: `isolation`, `id_loss_weight`, `attn_localize`, `id_align`, `body_align`, Keel's `keel_face_gain`,

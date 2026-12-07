@@ -107,8 +107,11 @@ class RegionBatch:
     text_paths: list = field(default_factory=list)  # per sample: the cached text it trained on (caption dropout too)
     batch_index: int = -1  # Element boost: batches trained before this one (-1: not set)
     # background_kept (thinning.py): this step's kept image-token indices, set by the training loop on the batch it
-    # drew (a fresh RegionBatch per load_batch call); None: every token runs
+    # drew (a fresh RegionBatch per load_batch call); None: every token runs. keep: the latent cells the loss reads, in
+    # the model's output order; token_keep: the tokens the model runs. The same tensor where a token is one cell
+    # (patch factor 1); MiniMax-H3-Image / P-H3-Image: 4 cells per token (thinning.token_cells)
     keep: torch.Tensor | None = None
+    token_keep: torch.Tensor | None = None
 
 
 def bucket_size(w: int, h: int, cfg: TrainConfig, side: int | None = None) -> tuple[int, int]:
