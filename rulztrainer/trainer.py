@@ -6268,10 +6268,12 @@ class Trainer(RaceParallelMixin):
         same tensor at one cell per token). A cell grid that does not divide into tokens trains whole."""
         stats = self.thin_stats
         regions.keep = regions.token_keep = None
-        cells = ~regions.prior[0, 0]  # the person's cells and the face box (regions.build_weight_map)
         patch = _thin_patch(self)
-        if (len(regions.meta) != 1 or not regions.meta[0].has_person
-                or cells.shape[-2] % patch or cells.shape[-1] % patch):  # (H3 buckets are whole tokens: a guard)
+        whole = len(regions.meta) != 1 or not regions.meta[0].has_person
+        if not whole:  # (the maps are read only for a picture with a person mask, as before the patch factor)
+            cells = ~regions.prior[0, 0]  # the person's cells and the face box (regions.build_weight_map)
+            whole = bool(cells.shape[-2] % patch or cells.shape[-1] % patch)  # (H3 buckets are whole tokens: a guard)
+        if whole:
             if stats is not None:
                 stats.whole += 1
             return
