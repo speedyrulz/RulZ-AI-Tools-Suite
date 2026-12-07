@@ -78,18 +78,24 @@ describe('startPathRows', () => {
     }
   })
 
-  it('leaves out a step whose app is not in the list', () => {
-    const path = START_PATHS.find((p) => p.steps.length === 4)!
-    const gone = path.steps[1].id
-    const row = startPathRows(views().filter((v) => v.app.id !== gone)).find((r) => r.path.id === path.id)!
-    expect(row.steps.map((s) => s.view.app.id)).toEqual(path.steps.map((s) => s.id).filter((id) => id !== gone))
+  it('leaves out a step whose app is not in the list, and drops a path left with fewer than two', () => {
+    for (const path of START_PATHS) {
+      for (const gone of path.steps.map((s) => s.id)) {
+        const remaining = path.steps.map((s) => s.id).filter((id) => id !== gone)
+        const row = startPathRows(views().filter((v) => v.app.id !== gone)).find((r) => r.path.id === path.id)
+        if (remaining.length >= 2) expect(row?.steps.map((s) => s.view.app.id), `${path.id} - ${gone}`).toEqual(remaining)
+        else expect(row, `${path.id} - ${gone}`).toBeUndefined()
+      }
+    }
   })
 
-  it('drops a path left with one step', () => {
-    const path = START_PATHS.find((p) => p.steps.length === 4)!
-    const only = path.steps[0].id
-    const left = views().filter((v) => v.app.id === only || !path.steps.some((s) => s.id === v.app.id))
-    expect(startPathRows(left).find((r) => r.path.id === path.id)).toBeUndefined()
+  it('drops a path of which only one app is left in the list', () => {
+    for (const path of START_PATHS) {
+      for (const only of path.steps.map((s) => s.id)) {
+        const left = views().filter((v) => v.app.id === only || !path.steps.some((s) => s.id === v.app.id))
+        expect(startPathRows(left).find((r) => r.path.id === path.id), `${path.id} + ${only}`).toBeUndefined()
+      }
+    }
   })
 })
 

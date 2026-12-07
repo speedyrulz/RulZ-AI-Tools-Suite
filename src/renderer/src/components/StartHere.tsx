@@ -31,6 +31,8 @@ export function StartHere({ rows, onOpen }: { rows: StartPathRow[]; onOpen: (id:
                 {n > 0 && <ArrowRight className="size-4 text-faint" aria-hidden />}
                 <button
                   type="button"
+                  // Not data-app-id (see above): the page gives the keyboard focus back to this step by this.
+                  data-start-step={view.app.id}
                   onClick={() => onOpen(view.app.id)}
                   className="-m-1.5 flex cursor-pointer items-center gap-2.5 rounded-lg p-1.5 text-left transition-colors hover:bg-panel-2"
                 >

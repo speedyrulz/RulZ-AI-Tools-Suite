@@ -119,7 +119,7 @@ export function InstallDialog({
                     </span>
                   </p>
                   <div className="pl-6">
-                    <Button size="sm" onClick={() => onOpenApp(n.app.id)}>
+                    <Button size="sm" disabled={busy} onClick={() => onOpenApp(n.app.id)}>
                       <ArrowRight className="size-3.5" /> Open the page of {n.app.name}
                     </Button>
                   </div>

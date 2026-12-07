@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, CircleDashed } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, CircleDashed, Wrench } from 'lucide-react'
 import type { WorksWithRow } from '@shared/worksWith'
 import { Badge } from './ui'
 
@@ -12,6 +12,8 @@ export function WorksWithList({ rows, onOpen }: { rows: WorksWithRow[]; onOpen: 
     <ul className="-my-[9px] space-y-1">
       {rows.map(({ view, why, needed }) => {
         const installed = view.installed !== null
+        // Ready to use: installed, its files there and its setup finished. Anything else is still a problem for the app.
+        const ready = installed && !view.missing && !view.installed!.needsSetup
         return (
           <li key={view.app.id} className="-mx-[9px]">
             <button
@@ -25,20 +27,28 @@ export function WorksWithList({ rows, onOpen }: { rows: WorksWithRow[]; onOpen: 
                 <p className="text-[13px] leading-[1.5] text-muted">{why}</p>
                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                   {needed &&
-                    (installed ? (
+                    (ready ? (
                       <Badge>Needed</Badge>
                     ) : (
                       <Badge tone="warn">
                         <AlertTriangle className="size-3" /> Needed
                       </Badge>
                     ))}
-                  {installed ? (
-                    <Badge tone="ok">
-                      <CheckCircle2 className="size-3" /> Installed
-                    </Badge>
-                  ) : (
+                  {!installed ? (
                     <Badge>
                       <CircleDashed className="size-3" /> Not installed
+                    </Badge>
+                  ) : view.missing ? (
+                    <Badge tone="warn">
+                      <AlertTriangle className="size-3" /> Files missing
+                    </Badge>
+                  ) : view.installed!.needsSetup ? (
+                    <Badge tone="warn">
+                      <Wrench className="size-3" /> Setup incomplete
+                    </Badge>
+                  ) : (
+                    <Badge tone="ok">
+                      <CheckCircle2 className="size-3" /> Installed
                     </Badge>
                   )}
                 </div>

@@ -20,6 +20,7 @@ export function HomePage({
   query,
   onQuery,
   onOpen,
+  onOpenStep,
   onInstall,
   highlightId,
   enterHint
@@ -30,6 +31,8 @@ export function HomePage({
   query: string
   onQuery: (q: string) => void
   onOpen: (id: string) => void
+  /** A step of the Start here panel: like onOpen, but Back leads to that step rather than to the app's card. */
+  onOpenStep: (id: string) => void
   onInstall: (id: string) => void
   /** The search result Enter would act on, and what it would do. */
   highlightId: string | null
@@ -96,7 +99,7 @@ export function HomePage({
         </div>
       </section>
 
-      {showStartHere(apps, filter, query) && startRows.length > 0 && <StartHere rows={startRows} onOpen={onOpen} />}
+      {showStartHere(apps, filter, query) && startRows.length > 0 && <StartHere rows={startRows} onOpen={onOpenStep} />}
 
       <ChipRow counts={counts} filter={filter} setFilter={setFilter}>
         <ViewButton label="Cards" active={view === 'grid'} onClick={() => void act(() => updateSettings({ homeView: 'grid' }))}>
