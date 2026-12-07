@@ -1,0 +1,69 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { usePath } from './nav'
+import { placeFromPath, PLACES } from './router'
+import { useSnapshot } from './store'
+import { chipModel, isStale, pillModel } from './pill'
+import { applyTheme, otherTheme, readTheme, writeTheme, Theme } from './theme'
+import { BottomBar, Brand, HelpPanel, MachineChip, Pill, SearchBox, SettingsMenu, Tabs } from './components'
+import { PlacePage } from './pages'
+import * as I from './icons'
+
+export function App() {
+  const path = usePath()
+  const place = placeFromPath(path)
+  const snap = useSnapshot()
+  const [theme, setTheme] = useState<Theme>(() => readTheme())
+  const [help, setHelp] = useState(false)
+  const closeHelp = useCallback(() => setHelp(false), [])
+  const helpBtn = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    document.title = `${PLACES.find((p) => p.id === place)?.label ?? 'Train'} - RulZ AI Trainer`
+  }, [place])
+
+  const toggleTheme = () => {
+    const next = otherTheme(theme)
+    setTheme(next)
+    applyTheme(next)
+    writeTheme(next)
+  }
+
+  const stale = isStale(snap.state != null, snap.dropped)
+  const loading = snap.state == null
+  const pill = pillModel(snap.state)
+  const chip = chipModel(snap.state)
+  const rows = (snap.state?.machine?.rows ?? []).map((r) => `${r.label}: ${Math.round(r.free)} GB free of ${Math.round(r.total)}`).join('\n')
+
+  return (
+    <>
+      <header className="rz-top" role="banner">
+        <Brand theme={theme} />
+        <Tabs place={place} />
+        <span className="grow" />
+        <SearchBox />
+        <Pill m={pill} stale={stale} loading={loading} />
+        <div className="rz-top__right">
+          {chip && <MachineChip c={chip} rows={rows} stale={stale} />}
+          <button ref={helpBtn} className="rz-iconbtn rz-help" aria-label="Help" aria-expanded={help} onClick={() => setHelp(!help)}>
+            <I.Help className="rz-icon" aria-hidden />
+          </button>
+          <button className="rz-iconbtn" aria-label={theme === 'dark' ? 'Switch to the light theme' : 'Switch to the dark theme'} onClick={toggleTheme}>
+            {theme === 'dark' ? <I.Sun className="rz-icon" aria-hidden /> : <I.Moon className="rz-icon" aria-hidden />}
+          </button>
+          <SettingsMenu />
+        </div>
+      </header>
+      <main id="rz-main">
+        {snap.fatal && (
+          <div className="rz-lost" role="alert">
+            <span>Lost the connection. Reload the page.</span>
+            <button className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => location.reload()}>Reload</button>
+          </div>
+        )}
+        <PlacePage place={place} pill={pill} showRun={place === 'runs'} stale={stale} loading={loading} />
+      </main>
+      {help && <HelpPanel onClose={closeHelp} returnFocus={helpBtn} />}
+      <BottomBar place={place} />
+    </>
+  )
+}

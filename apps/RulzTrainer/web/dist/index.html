@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="rulz-token" content="__RULZ_TOKEN__" />
+    <meta name="color-scheme" content="dark light" />
+    <title>RulZ AI Trainer</title>
+    <link rel="icon" type="image/png" href="/app/mark.png" />
+    <script>
+      // Set the theme before the first paint (the classic UI's key), so there is no flash.
+      try {
+        var t = localStorage.getItem('rulz.theme')
+        document.documentElement.setAttribute('data-theme', t === 'light' ? 'light' : 'dark')
+      } catch (e) {}
+    </script>
+    <script type="module" crossorigin src="/app/assets/index.js"></script>
+    <link rel="modulepreload" crossorigin href="/app/assets/vendor.js">
+    <link rel="stylesheet" crossorigin href="/app/assets/index.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

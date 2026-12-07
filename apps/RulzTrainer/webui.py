@@ -50,6 +50,10 @@ from rulztrainer.pictures import to_rgb
 from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
 from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_small_mp as element_boost_too_small_mp
+# the new UI's server side (rulztrainer/app): the job state both UIs share, the Fleet, the is-this-PC check
+from rulztrainer.app import fleet as app_fleet, jobs as job_state
+from rulztrainer.app.jobs import JOB
+from rulztrainer.app.security import PROXY_HEADERS, is_local_viewer
 try:  # renting a vast.ai GPU and sending a run there: a missing or broken module only leaves it out
     from rulztrainer import vastui
 except Exception as _vast_error:  # noqa: BLE001
@@ -339,20 +343,17 @@ def download_files(cfg: TrainConfig) -> str:
 
 SAFETENSORS = [("safetensors", "*.safetensors"), ("all files", "*.*")]
 
-_proc: subprocess.Popen | None = None  # started by this WebUI process
-_adopted = None  # psutil.Process of a job started by an earlier WebUI process (reattached from JOB_FILE)
-_job_dir: Path | None = None
-JOB_FILE = ROOT / ".webui_job.json"
+# The running job (its process, one adopted from an earlier WebUI, its folder, JOB_FILE, the start lock, the watched
+# and the killed jobs) is rulztrainer/app/jobs.py's JOB, which the new UI's API reads too. Code here uses JOB.<field>;
+# the old names (webui._proc, webui._job_dir, webui.JOB_FILE, webui._FLEET ...) still read and write it from outside.
+job_state.forward_names(sys.modules[__name__], {**job_state.job_names(JOB), "_FLEET": (app_fleet.HOLDER, "fleet")})
 FORM_FILE = ROOT / ".webui_form.json"  # the page's settings, so a reload or a restarted WebUI keeps them
 # How long the server keeps a page whose browser went away. Browsers suspend background tabs, which drops the page's
 # connection; NiceGUI's default of 3 s then deletes the page and the browser reloads it on return. Only this page's
 # wait is raised, not ui.run's: there it also scales the connection's pings, so a dead link would go unnoticed for ages.
 PAGE_KEEP_SECONDS = 3600.0
 QUEUE = TrainQueue()  # runs waiting for the current one (output/_queue.json); queue_loop() starts them in turn
-_start_lock = threading.RLock()  # the queue's thread and a page may start a run at the same moment
 AUTOSTOP = machine.AutoStop()  # "stop this instance when the runs are done" (a vast.ai rental), queue_loop()
-_watched: dict = {}  # the job this WebUI saw running ({"pid", "job_dir"}): when it ends, out-of-memory recovery looks
-_killed_pids: set[int] = set()  # jobs you killed: never a memory failure to recover from
 
 # ---- notifications and the after-queue action (settings: .rulz_settings.json, keys "notify" and "after_queue")
 SETTINGS_FILE = ROOT / ".rulz_settings.json"
@@ -449,31 +450,12 @@ def _gpus() -> list[str]:
 
 
 def _running() -> bool:
-    if _proc is not None:
-        return _proc.poll() is None
-    if _adopted is not None:
-        try:
-            import psutil
-
-            return _adopted.is_running() and _adopted.status() != psutil.STATUS_ZOMBIE
-        except Exception:  # noqa: BLE001  (process vanished between the checks)
-            return False
-    return False
+    return job_state.running()
 
 
 def _record_job(pid: int, job_dir: Path) -> None:
     """Remember the job on disk so a reloaded page or a restarted WebUI can reattach to it."""
-    try:
-        import psutil
-
-        created = psutil.Process(pid).create_time()
-    except Exception:  # noqa: BLE001
-        created = None
-    data = {"pid": pid, "create_time": created, "job_dir": str(job_dir.resolve())}
-    try:
-        JOB_FILE.write_text(json.dumps(data, indent=1), encoding="utf-8")
-    except OSError:
-        pass
+    job_state.record_job(pid, job_dir)
 
 
 def reattach_job() -> bool:
@@ -483,30 +465,29 @@ def reattach_job() -> bool:
     The pid only counts as the same job when its create time matches (pids get reused). Once this process's job has
     ended, a newer job in JOB_FILE (another WebUI on this install started it, from its queue) is picked up: this
     one's queue must not see "nothing runs" and start a second job on the same GPU."""
-    with _start_lock:  # a run being started sets its folder before its process: a page must not read JOB_FILE between
+    with JOB.start_lock:  # a run being started sets its folder before its process: a page must not read JOB_FILE between
         return _reattach_job()
 
 
 def _reattach_job() -> bool:
-    global _proc, _adopted, _job_dir
-    if _proc is not None or _adopted is not None:
+    if JOB.proc is not None or JOB.adopted is not None:
         if _running():
             return True
         try:
-            data = json.loads(JOB_FILE.read_text(encoding="utf-8"))
+            data = json.loads(JOB.job_file.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return False
-        if int(data.get("pid") or 0) == (_proc.pid if _proc is not None else _adopted.pid):
+        if int(data.get("pid") or 0) == (JOB.proc.pid if JOB.proc is not None else JOB.adopted.pid):
             return False  # still the last job: it has ended
-        _proc = _adopted = None
+        JOB.proc = JOB.adopted = None
     try:
-        data = json.loads(JOB_FILE.read_text(encoding="utf-8"))
+        data = json.loads(JOB.job_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False
     job_dir = Path(data.get("job_dir") or "")
     if not job_dir.is_dir():
         return False
-    _job_dir = job_dir
+    JOB.job_dir = job_dir
     try:
         import psutil
 
@@ -515,7 +496,7 @@ def _reattach_job() -> bool:
         # no create time: the job had ended before it was recorded, and its pid may be another process's by now
         if created is None or abs(proc.create_time() - float(created)) > 1.0:
             return False
-        _adopted = proc
+        JOB.adopted = proc
     except Exception:  # noqa: BLE001  (gone, access denied, psutil missing)
         return False
     return _running()
@@ -537,18 +518,8 @@ HAS_DISPLAY = sys.platform in ("win32", "darwin") or bool(os.environ.get("DISPLA
 _native_dialogs = HAS_DISPLAY
 
 
-# a request that came through a proxy or a tunnel (it connects from 127.0.0.1 too) carries one of these; a browser
-# opened on this machine, and the launcher's window, send none of them
-PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
-                 "x-forwarded-proto", "cf-connecting-ip", "via")
-
-
-def is_local_viewer(request) -> bool:
-    """True when the page was opened on this machine. `tailscale serve` connects from 127.0.0.1 too, but adds the
-    Tailscale-User-Login / X-Forwarded-For headers."""
-    host = request.client.host if request.client else ""
-    proxied = any(h in request.headers for h in PROXY_HEADERS)
-    return host in ("127.0.0.1", "::1", "localhost") and not proxied
+# PROXY_HEADERS and is_local_viewer (is the page open on this machine?) are rulztrainer/app/security.py's, imported
+# above: the new UI's local-only routes use the same check.
 
 
 def load_form_state() -> dict | None:
@@ -835,14 +806,13 @@ def keep_earlier_logs(job_dir: Path) -> str | None:
 
 
 def start_training(cfg: TrainConfig) -> str:
-    with _start_lock:
+    with JOB.start_lock:
         return _start_training(cfg)
 
 
 def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
     """Start a run. recovery_note: the start is out-of-memory recovery's (oom_recovery), and the new train.log opens
     with this note; any other start begins with no recovery tries."""
-    global _proc, _adopted, _job_dir
     from rulztrainer.runplan import carries_on, check_state_paths
 
     try:
@@ -908,9 +878,9 @@ def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
         proc = subprocess.Popen([sys.executable, "-m", "rulztrainer.train", "--config", str(cfg_path)],
                                 cwd=str(ROOT), env=env, stdout=console, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, **detach)
-    _proc, _adopted, _job_dir = proc, None, job_dir
-    _record_job(_proc.pid, _job_dir)
-    return f"Started job '{cfg.job_name}' (pid {_proc.pid}). Config saved to {cfg_path}"
+    JOB.proc, JOB.adopted, JOB.job_dir = proc, None, job_dir
+    _record_job(JOB.proc.pid, JOB.job_dir)
+    return f"Started job '{cfg.job_name}' (pid {JOB.proc.pid}). Config saved to {cfg_path}"
 
 
 def request_race_drop(job_dir: Path, name: str) -> None:
@@ -926,11 +896,11 @@ def request_race_pick(job_dir: Path, name: str) -> None:
 
 
 def stop_training() -> str:
-    with _start_lock:  # the queue's thread must not swap in the next job between the check and the STOP file
+    with JOB.start_lock:  # the queue's thread must not swap in the next job between the check and the STOP file
         reattach_job()
         if not _running():
             return "No job running."
-        (_job_dir / "STOP").touch()
+        (JOB.job_dir / "STOP").touch()
     return "Stop requested; the trainer will save the LoRA after the current step."
 
 
@@ -952,7 +922,7 @@ def _kill_tree(proc) -> None:
 
 
 def kill_training() -> str:
-    with _start_lock:  # as in stop_training: the job checked is the job killed
+    with JOB.start_lock:  # as in stop_training: the job checked is the job killed
         reattach_job()
         if not _running():
             return "No job running."
@@ -961,8 +931,8 @@ def kill_training() -> str:
         paused = bool(QUEUE.snapshot()["waiting"])
         if paused:
             QUEUE.set_paused(True)
-        _killed_pids.add(_job_pid())
-        _kill_tree(_proc if _proc is not None else _adopted)
+        JOB.killed_pids.add(_job_pid())
+        _kill_tree(JOB.proc if JOB.proc is not None else JOB.adopted)
     note = ""
     if AUTOSTOP.armed:  # a kill means "let me look": the rented instance must not stop under that
         AUTOSTOP.disarm("switched off by Kill")
@@ -1016,8 +986,8 @@ def queue_run(cfg: TrainConfig) -> tuple[bool, str]:
     files."""
     reattach_job()
     taken = _waiting_job_names()
-    if _running() and _job_dir is not None:
-        taken.add(_job_dir.name)
+    if _running() and JOB.job_dir is not None:
+        taken.add(JOB.job_dir.name)
     from rulztrainer import runplan
 
     try:
@@ -1046,9 +1016,7 @@ def queue_run(cfg: TrainConfig) -> tuple[bool, str]:
 
 
 def _job_pid() -> int | None:
-    if _proc is not None:
-        return _proc.pid
-    return _adopted.pid if _adopted is not None else None
+    return job_state.job_pid()
 
 
 def _oom_block_count(cfg: TrainConfig) -> int:
@@ -1119,27 +1087,27 @@ def queue_tick() -> None:
     ended = None  # the event for a watched run that ended (not one out-of-memory recovery started again)
     countdown = None
     became_empty = False
-    with _start_lock:
+    with JOB.start_lock:
         reattach_job()
         running = _running()
         pid = _job_pid()
-        if running and pid is not None and _job_dir is not None:
-            _watched.update(pid=pid, job_dir=_job_dir)
-        elif _watched.get("pid") is not None:
-            seen, _watched["pid"] = _watched["pid"], None
-            code = _proc.poll() if _proc is not None and _proc.pid == seen else None
-            job_dir = _watched["job_dir"]
+        if running and pid is not None and JOB.job_dir is not None:
+            JOB.watched.update(pid=pid, job_dir=JOB.job_dir)
+        elif JOB.watched.get("pid") is not None:
+            seen, JOB.watched["pid"] = JOB.watched["pid"], None
+            code = JOB.proc.poll() if JOB.proc is not None and JOB.proc.pid == seen else None
+            job_dir = JOB.watched["job_dir"]
             try:  # read before recovery: a restart writes the same folder's status.json again
                 ended_status = json.loads((Path(job_dir) / "status.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 ended_status = None
             try:
-                note = recover_after_oom(job_dir, code, seen in _killed_pids)
+                note = recover_after_oom(job_dir, code, seen in JOB.killed_pids)
             except Exception as e:  # noqa: BLE001  (recovery must never stop the queue)
                 note = f"recovery failed: {type(e).__name__}: {e}"
             restarted = bool(note) and ("started again" in note or "carried on from" in note)
             if not restarted:
-                ended = rulz_notify.run_end_event(Path(job_dir).name, ended_status, seen in _killed_pids)
+                ended = rulz_notify.run_end_event(Path(job_dir).name, ended_status, seen in JOB.killed_pids)
             running = _running()
         # a LoRA test owns its GPUs until it ends: the next queued run waits for it (Test LoRAs tab)
         done = QUEUE.advance(running or lt_live_test() is not None, _start_queued)
@@ -1169,17 +1137,17 @@ def slow_notify() -> None:
     """Tell the channels once per new slowdown level of the run now going (status.json's "slowdown", written by the
     trainer). Never raises: a message must not touch the queue or the run."""
     try:
-        if _job_dir is None or not _running():
+        if JOB.job_dir is None or not _running():
             return
         st = read_status() or {}
         slow = st.get("slowdown")
         if not isinstance(slow, dict) or not slow.get("level"):
             return
-        key = (str(_job_dir), int(slow["level"]), slow.get("step"))  # (a resume or a new stage warns afresh)
+        key = (str(JOB.job_dir), int(slow["level"]), slow.get("step"))  # (a resume or a new stage warns afresh)
         if _slow_sent["key"] == key:
             return
         _slow_sent["key"] = key
-        notify_post({"kind": "run_slow", "source": "local", "job": _job_dir.name, "step": slow.get("step"),
+        notify_post({"kind": "run_slow", "source": "local", "job": JOB.job_dir.name, "step": slow.get("step"),
                      "level": slow.get("level"), "ratio": slow.get("ratio"), "seconds": slow.get("seconds")})
     except Exception as e:  # noqa: BLE001
         print(f"[notify] {type(e).__name__}", flush=True)
@@ -1212,15 +1180,8 @@ def queue_loop() -> None:
 
 
 def read_status() -> dict | None:
-    if _job_dir is None:
-        return None
-    p = _job_dir / "status.json"
-    if not p.exists():
-        return None
-    try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):  # locked or torn mid-write (JSON / Unicode decode errors are ValueErrors)
-        return None
+    """The job's status.json (rulztrainer/app/jobs.py); None when there is none or it is torn mid-write."""
+    return job_state.read_status(JOB.job_dir)
 
 
 def tail_lines(path: Path, n: int, chunk: int = 65536) -> list[str]:
@@ -1287,15 +1248,15 @@ def log_news(path: Path, state: dict, reset=lambda: None) -> list[str]:
 
 
 def read_log_tail(n: int = 80) -> str:
-    if _job_dir is None:
+    if JOB.job_dir is None:
         return ""
     text = ""
-    lp = _job_dir / "train.log"
+    lp = JOB.job_dir / "train.log"
     if lp.exists():
         text = "\n".join(tail_lines(lp, n))
     st = read_status() or {}
     if not _running() and (st.get("error") or not st.get("done")):
-        cp = _job_dir / "console.log"
+        cp = JOB.job_dir / "console.log"
         if cp.exists():
             tail = tail_lines(cp, 30)
             text += "\n--- console.log ---\n" + "\n".join(tail)
@@ -1667,7 +1628,7 @@ def job_cpu_percent(now: float | None = None) -> float | None:
     since the last reading and kept for CPU_SAMPLE_SECONDS, so two open pages do not cut each other's span to a few
     milliseconds; None when unknown, and on the first reading for a process (nothing to measure against yet)."""
     now = time.time() if now is None else now
-    pid = _proc.pid if _proc is not None else _adopted.pid if _adopted is not None else None
+    pid = JOB.proc.pid if JOB.proc is not None else JOB.adopted.pid if JOB.adopted is not None else None
     if pid is None:
         _cpu_seen.clear()
         _cpu_last.update(pid=None, at=0.0, value=None)
@@ -5926,8 +5887,8 @@ def config_from_dict(data: dict) -> tuple[TrainConfig, list[str]]:
 def busy_job_names() -> set[str]:
     """The job names the queue or the running job uses (queue_run's own check)."""
     taken = _waiting_job_names()
-    if _running() and _job_dir is not None:
-        taken.add(_job_dir.name)
+    if _running() and JOB.job_dir is not None:
+        taken.add(JOB.job_dir.name)
     return taken
 
 
@@ -6920,9 +6881,9 @@ def _running_run_paths() -> list[str] | None:
     """The paths the run going on this PC reads, or None while nothing runs here. Raises when its settings cannot be
     loaded or listed (hf_run_uses' rule, but the caller decides what that means)."""
     reattach_job()
-    if not _running() or _job_dir is None:
+    if not _running() or JOB.job_dir is None:
         return None
-    return hf_run_dataset_paths(TrainConfig.load(_job_dir / "config.yaml"))
+    return hf_run_dataset_paths(TrainConfig.load(JOB.job_dir / "config.yaml"))
 
 
 def dataset_fleet_users(path) -> list[str]:
@@ -7224,10 +7185,10 @@ def hf_run_uses(path: str) -> bool:
     folder holding it (or cannot be told: its config unreadable counts as using it, so a download never replaces a
     folder under a run)."""
     reattach_job()
-    if not _running() or _job_dir is None:
+    if not _running() or JOB.job_dir is None:
         return False
     try:
-        cfg = TrainConfig.load(_job_dir / "config.yaml")
+        cfg = TrainConfig.load(JOB.job_dir / "config.yaml")
     except Exception:  # noqa: BLE001
         return True
     return any(_same_path(p, path) or _inside(p, path) or _inside(path, p) for p in hf_run_dataset_paths(cfg))
@@ -8523,7 +8484,7 @@ def build_dataset_tab(f: Form):
         spinner.visible = True
         thumbs = await run.io_bound(make_thumbs, page_imgs, Path(state["open"]))
         spinner.visible = False
-        verdicts = read_verdicts(_job_dir)
+        verdicts = read_verdicts(JOB.job_dir)
         badge_color = {"stuck": "red", "excluded": "grey", "suspect": "orange", "exhausted": "blue", "easy": "green",
                        "healthy": "teal"}
         grid.style(f"grid-template-columns: repeat({columns.value}, minmax(0, 1fr))")
@@ -9265,7 +9226,7 @@ def build_samples_tab(f: Form):
 
     def samples_dir() -> Path | None:
         if follow.value:
-            jd = _job_dir or (Path(f.w["output_dir"].value or "output") / (f.w["job_name"].value or "my_lora"))
+            jd = JOB.job_dir or (Path(f.w["output_dir"].value or "output") / (f.w["job_name"].value or "my_lora"))
             rel = _relative(str(jd))
             if folder.value != rel:
                 folder.value = rel
@@ -9419,7 +9380,7 @@ def build_maps_tab(f: Form):
 
     def job_dir() -> Path | None:
         if follow.value:
-            jd = _job_dir or (Path(f.w["output_dir"].value or "output") / (f.w["job_name"].value or "my_lora"))
+            jd = JOB.job_dir or (Path(f.w["output_dir"].value or "output") / (f.w["job_name"].value or "my_lora"))
             rel = _relative(str(jd))
             if folder.value != rel:
                 folder.value = rel
@@ -14717,9 +14678,9 @@ def lt_current_job_gpus(gpus: list[str]) -> dict[str, str]:
     """lt_held_gpus for this WebUI's own training job."""
     running = _running()
     cfg = None
-    if running and _job_dir is not None:
+    if running and JOB.job_dir is not None:
         try:
-            cfg = loratest.read_config(Path(_job_dir) / "config.yaml")
+            cfg = loratest.read_config(Path(JOB.job_dir) / "config.yaml")
         except loratest.SpecError:
             cfg = None
     return lt_held_gpus(running, cfg, gpus)
@@ -14940,7 +14901,7 @@ def lt_start(spec: dict, held: dict[str, str], base: Path | None = None, launch=
     again inside it (held_fn() gives the GPUs a training job holds right now; else `held` is used): a test and a
     training run cannot both start in the same moment. A second test is not started beside a live one."""
     base = Path(base) if base is not None else ROOT
-    with _start_lock:
+    with JOB.start_lock:
         live = lt_live_test(loratest.tests_root(base))
         if live:
             return None, f"Not started: test {live} is still running. Stop it or wait for it to finish."
@@ -15801,7 +15762,7 @@ def it_start(path, lambdas, top_k, threshold, lowrank: bool, device: str, held: 
     at a time; a busy GPU (held_fn() gives the busy GPUs now, else `held`), a file the tool refuses (check_file), a file
     without its run's config and an output that already exists (output_path) are refused."""
     root = Path(root) if root is not None else it_root()
-    with _start_lock:
+    with JOB.start_lock:
         live = it_latest_run(root, now)
         if live is not None:
             return None, f"Not started: a run is still going ({live.name}). Stop it or wait for it to finish."
@@ -18016,8 +17977,6 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
 
 # ---------------------------------------------------------------- Fleet: several vast.ai instances from this computer
 
-_FLEET = None
-_FLEET_LOCK = threading.Lock()
 # an instance's state -> (what the card says, the dot's class)
 FLEET_STATES = {"running": ("Training", "live"), "starting": ("Starting a run", "live"), "idle": ("Idle", "done"),
                 "unreachable": ("Out of reach", "error"), "gone": ("Stopped or destroyed", ""),
@@ -18062,18 +18021,7 @@ FLEET_SOURCES = {"form": "The Train tab's settings", "file": "A config file on t
                  "run": "A past run's settings"}
 
 
-def fleet():
-    """rulz_fleet.py's Fleet for this WebUI: one for the whole process, as it holds the lock of the one that looks."""
-    global _FLEET
-    with _FLEET_LOCK:
-        if _FLEET is None:
-            vast = str(ROOT / "scripts" / "vast")
-            if vast not in sys.path:
-                sys.path.insert(0, vast)
-            import rulz_fleet
-
-            _FLEET = rulz_fleet.Fleet()
-    return _FLEET
+fleet = app_fleet.fleet  # the process's one rulz_fleet.Fleet (rulztrainer/app/fleet.py; webui._FLEET reads it)
 
 
 if vastui is not None:  # the SendManager works with the Fleet this WebUI shows
@@ -24694,10 +24642,10 @@ def build_page(local: bool = True):
 
                     def do_drop():
                         drop_dlg.close()
-                        if _job_dir is None or not _running():
+                        if JOB.job_dir is None or not _running():
                             ui.notify("No job is running.", type="warning")
                             return
-                        request_race_drop(_job_dir, drop_state["name"])
+                        request_race_drop(JOB.job_dir, drop_state["name"])
                         ui.notify(f"{drop_state['name']} will be dropped after the current step.")
 
                     drop_go.on_click(do_drop)
@@ -24705,10 +24653,10 @@ def build_page(local: bool = True):
 
                     def do_pick(e):
                         name = str(e.args)
-                        if _job_dir is None or not _running():
+                        if JOB.job_dir is None or not _running():
                             ui.notify("No job is running.", type="warning")
                             return
-                        request_race_pick(_job_dir, name)
+                        request_race_pick(JOB.job_dir, name)
                         ui.notify(f"Everyone continues from {name}.", type="positive")
 
                     race_table.on("pick", do_pick)
@@ -24722,11 +24670,11 @@ def build_page(local: bool = True):
                         def export_likeness():
                             from urllib.parse import quote
 
-                            if _job_dir is None:
+                            if JOB.job_dir is None:
                                 ui.notify("No run to export yet.", type="warning")
                                 return
-                            ui.download(f"/rz-likeness-xlsx?job={quote(str(Path(_job_dir).resolve()))}",
-                                        f"{Path(_job_dir).name}_likeness.xlsx")
+                            ui.download(f"/rz-likeness-xlsx?job={quote(str(Path(JOB.job_dir).resolve()))}",
+                                        f"{Path(JOB.job_dir).name}_likeness.xlsx")
 
                         ui.button("Export spreadsheet", icon="table_view", on_click=export_likeness, color=None) \
                             .props("flat no-caps").classes("rz-file-btn") \
@@ -24899,7 +24847,7 @@ def build_page(local: bool = True):
                                                for c in configs)
                                      if configs else f"Sweep at step {rs.get('step')}: {rs.get('line') or ''}")
                     mode = x_mode.value
-                    sig = (str(_job_dir), rs_select.value if configs else None,
+                    sig = (str(JOB.job_dir), rs_select.value if configs else None,
                            json.dumps(configs, sort_keys=True) if configs
                            else (rs.get("step"), len(rs.get("history") or [])), mode,
                            # a clock that becomes usable (its second row) repaints a Time chart drawn blank before
@@ -24911,7 +24859,7 @@ def build_page(local: bool = True):
                         time_left["sweep"] = rw_state.get("left") or {}
                         return
                     rw_state["sweep"] = sig
-                    history = sweep_history(rs, _job_dir)
+                    history = sweep_history(rs, JOB.job_dir)
                     left: dict = {}
                     rw_state["left"] = left
                     time_left["sweep"] = left
@@ -24926,13 +24874,13 @@ def build_page(local: bool = True):
                         return moved, legend
 
                     if mode == "time" and configs:
-                        series, legend = race_sweep_gap_series(configs, _job_dir, st, left)
+                        series, legend = race_sweep_gap_series(configs, JOB.job_dir, st, left)
                     elif mode == "time" and st.get("clock_racers"):  # a race's sweep rows carry no configuration name
                         series, legend = [], []
                         if history:
                             _leave(left, "race_sweeps", "this run")
                     elif configs:
-                        series, legend = race_sweep_gap_series(configs, _job_dir)
+                        series, legend = race_sweep_gap_series(configs, JOB.job_dir)
                     else:
                         series, legend = in_mode(*sweep_gap_series(history), None, "this run")
                     rs_gap_chart.options["series"] = series
@@ -25177,16 +25125,16 @@ def build_page(local: bool = True):
                                        "in a terminal: bash scripts/vast/download_models.sh")
 
             def update_log():
-                if _job_dir is None:
+                if JOB.job_dir is None:
                     return
-                if log_state["job"] != str(_job_dir):
-                    log_state.update(job=str(_job_dir), pos=0, rest="", decoder=None, head=b"", console_shown=False)
+                if log_state["job"] != str(JOB.job_dir):
+                    log_state.update(job=str(JOB.job_dir), pos=0, rest="", decoder=None, head=b"", console_shown=False)
                     log_view.clear()
-                for line in log_news(_job_dir / "train.log", log_state, log_view.clear):
+                for line in log_news(JOB.job_dir / "train.log", log_state, log_view.clear):
                     log_view.push(line)
                 st = read_status() or {}
                 if not _running() and not log_state["console_shown"] and (st.get("error") or not st.get("done")):
-                    cp = _job_dir / "console.log"
+                    cp = JOB.job_dir / "console.log"
                     if cp.exists():
                         tail = tail_lines(cp, 30)
                         if tail:
@@ -25254,7 +25202,7 @@ def build_page(local: bool = True):
                     gpu2_detail.visible, gpu2_sub.visible = bool(gpu2["detail"]), bool(gpu2["sub"])
                     gpu2_dot.classes(replace=f"rz-dot {gpu2['dot']}".strip())
                 if st is None:
-                    show("state", "Starting" if running else "Idle", _job_dir.name if _job_dir else "no job yet")
+                    show("state", "Starting" if running else "Idle", JOB.job_dir.name if JOB.job_dir else "no job yet")
                     for key in ("stage", "step", "loss", "lr", "eta"):
                         show(key, "-")
                     resume_box.visible = False
@@ -25281,8 +25229,8 @@ def build_page(local: bool = True):
                         leave_no_clock(left, st, None, "this run")
                 state = ("Running" if running else "Error" if st.get("error") else "Finished" if st.get("done")
                          else "Stopped")
-                show("state", state, _job_dir.name if _job_dir else "")
-                act = run_activity(_job_dir, st, time.time()) if running and _job_dir is not None else None
+                show("state", state, JOB.job_dir.name if JOB.job_dir else "")
+                act = run_activity(JOB.job_dir, st, time.time()) if running and JOB.job_dir is not None else None
                 stage_sub = [f"for {duration_text(act['since'])}"] if act and act["since"] is not None else []
                 if act and act["frac"] is not None:
                     stage_sub.append(f"{act['frac'] * 100:.0f}% done")
@@ -25539,7 +25487,7 @@ def build_page(local: bool = True):
                     be = last.get("body_norm_ema") if normed else last.get("body_ema")
                     ge = last.get("gold_norm_ema") if normed else last.get("gold_ema")
                     since = lk.get("since_improve", 0)
-                    prows = people_rows(st, probes, Path(_job_dir).name if _job_dir is not None else "")
+                    prows = people_rows(st, probes, Path(JOB.job_dir).name if JOB.job_dir is not None else "")
                     people_box.visible = bool(prows) and not probe_view["names"]
                     if people_box.visible:
                         people_table.rows = prows
@@ -25577,7 +25525,7 @@ def build_page(local: bool = True):
                 if note != time_note.text:
                     time_note.text = note
                 time_note.visible = bool(note)
-                job_files.show(_job_dir)
+                job_files.show(JOB.job_dir)
                 states = list(st.get("states") or [])
                 saved_label.text = "Training states:\n" + "\n".join(states) if states else ""
                 update_log()
@@ -25683,7 +25631,7 @@ def build_page(local: bool = True):
         running = _running()
         state = "live" if running else "error" if st.get("error") else "done" if st.get("done") else ""
         pill_dot.classes(replace=f"rz-dot {state}")
-        job = _job_dir.name if _job_dir is not None and (running or st) else ""
+        job = JOB.job_dir.name if JOB.job_dir is not None and (running or st) else ""
         step, total = int(st.get("step") or 0), int(st.get("total") or 0)
         frac = min(1.0, step / total) if total else 0.0
         title = "RulZ AI Trainer"
@@ -25706,7 +25654,7 @@ def build_page(local: bool = True):
                 title = f"{run_state.text} · {job} · RulZ AI Trainer"
         run_job.text = job
         run_bar.props(f"color={'positive' if state == 'done' else 'warning' if state == 'error' else 'primary'}")
-        act = run_activity(_job_dir, st, time.time(), job_cpu_percent()) if running and _job_dir is not None \
+        act = run_activity(JOB.job_dir, st, time.time(), job_cpu_percent()) if running and JOB.job_dir is not None \
             else None
         run_live_row.visible = act is not None
         if act is not None:
@@ -25903,18 +25851,18 @@ def build_page(local: bool = True):
 
     form_state["pristine"] = page_state()  # what Reset puts back
     saved = load_form_state()
-    job_config = _job_dir / "config.yaml" if job_running and _job_dir is not None else None
+    job_config = JOB.job_dir / "config.yaml" if job_running and JOB.job_dir is not None else None
     if saved is not None:  # takes the place of the running job's settings: the form may hold the next run by now
         restore_page(saved)
         if job_config is not None:
-            status_msg.text = f"Reconnected to the running job '{_job_dir.name}' (your settings on this page were kept)"
+            status_msg.text = f"Reconnected to the running job '{JOB.job_dir.name}' (your settings on this page were kept)"
     elif job_config is not None and job_config.is_file():
         # reattached to a running job: show its settings instead of the defaults
         try:
             f.from_config(TrainConfig.load(job_config))
-            status_msg.text = f"Reconnected to the running job '{_job_dir.name}' (settings loaded from its config)"
+            status_msg.text = f"Reconnected to the running job '{JOB.job_dir.name}' (settings loaded from its config)"
         except Exception as e:  # noqa: BLE001
-            status_msg.text = f"Reconnected to the running job '{_job_dir.name}' (could not load its config: {e})"
+            status_msg.text = f"Reconnected to the running job '{JOB.job_dir.name}' (could not load its config: {e})"
     state = page_state()  # the baseline: nothing is written until something changes from this
     form_state.update(text=json.dumps(state, indent=1, default=str), form=state["form"])
     ui.timer(0.4, while_connected(persist))
@@ -27082,6 +27030,29 @@ def on_exit_signals(callback) -> None:
         signal.signal(signal.SIGHUP, hangup)
 
 
+def new_ui_hooks():
+    """What the new UI's API (rulztrainer/app/api.py) reads from this file. Called once by the __main__ block, never
+    at import. Each hook looks this module's names up when it is called, so a test that replaces one is seen."""
+    from rulztrainer.app.api import Hooks
+
+    def disk_rows() -> list[dict]:
+        """The header machine chip's drives: the runs folder of the settings the classic page saved last, and the
+        models folder (machine_tick reads the same from the page's form)."""
+        form = (load_form_state() or {}).get("form") or {}
+        out = form.get("output_dir") if isinstance(form, dict) else None
+        return machine.disks({"runs": ROOT / (out or "output"), "models": ROOT / "models"})
+
+    def vast_account() -> dict | None:
+        """The vast.ai account watch's last look (the credit chip's), None on an instance or without vastui."""
+        return vastui.WATCH.snapshot() if vastui is not None and VAST_INSTANCE is None else None
+
+    return Hooks(version=__version__, instance=lambda: VAST_INSTANCE,
+                 run_activity=lambda *a, **k: run_activity(*a, **k), job_cpu_percent=lambda: job_cpu_percent(),
+                 queue_snapshot=lambda: QUEUE.snapshot(), autostop=lambda: AUTOSTOP, disk_rows=disk_rows,
+                 vast_account=vast_account, history_job_dir=lambda rec, runs: history_job_dir(rec, runs),
+                 fleet=(lambda: fleet()) if VAST_INSTANCE is None else None)
+
+
 if __name__ in {"__main__", "__mp_main__"}:
     from fastapi import Request
 
@@ -27132,5 +27103,10 @@ if __name__ in {"__main__", "__mp_main__"}:
         # which reset the job globals, so a reload lost the running job.
         build_page(local=is_local_viewer(request))
 
+    # the new UI beside the classic page: /app/ (web/dist) and /api/v1/ (rulztrainer/app/api.py), with their own
+    # token, Host and Origin checks; the classic routes are left as they are
+    from rulztrainer.app.api import mount as mount_new_ui
+
+    mount_new_ui(app, new_ui_hooks(), tailscale_url=url if a.tailscale else None)
     ui.run(host=a.host, port=port, title="RulZ AI Trainer", show=a.open, reload=False, dark=True,
            favicon=ASSETS / "icon.png")
