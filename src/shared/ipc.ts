@@ -21,6 +21,30 @@ export interface AppInfo {
   platform: string
 }
 
+/** The optional GitHub token in Settings. The token itself never comes to the window. */
+export interface GitHubTokenStatus {
+  /** A token is saved on this PC. */
+  saved: boolean
+  /** GitHub answered 401 to it: the launcher is working without it. */
+  rejected: boolean
+  /** The saved token couldn't be read (damaged, or saved under another Windows account or on another PC). */
+  unreadable: boolean
+  /** Just saved without a check: GitHub couldn't be reached. */
+  unchecked?: boolean
+}
+
+/** The launcher's GitHub request limit, from Check in Settings (main's GitHubLimit). */
+export type GitHubLimitStatus = {
+  /** The answer came to the token (false without one, or when GitHub rejected it). */
+  authenticated: boolean
+  /** The token's account; null without a token, or when GitHub didn't say. */
+  login: string | null
+  limit: number
+  remaining: number
+  /** When the hour's count starts again (epoch ms). */
+  resetAt: number
+}
+
 export interface LogLine {
   appId: string
   line: string
@@ -41,6 +65,12 @@ export interface IpcInvoke {
   'startup:pending': () => OpenAppRequest[]
   'dialog:pickFolder': (opts: { title?: string; defaultPath?: string }) => string | null
   'shell:openExternal': (url: string) => void
+  /** Whether a GitHub token is saved and working (never the token itself). */
+  'github:tokenStatus': () => GitHubTokenStatus
+  /** Checks the token with GitHub and saves it encrypted; null removes the saved one. Throws when it can't be used. */
+  'github:setToken': (token: string | null) => GitHubTokenStatus
+  /** Asks GitHub how many requests the launcher has left this hour, and whose token it uses. */
+  'github:test': () => GitHubLimitStatus
 
   'apps:list': () => AppView[]
   /** Checks GitHub for the latest versions again. */

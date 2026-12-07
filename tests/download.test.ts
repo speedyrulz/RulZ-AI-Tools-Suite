@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ChecksumError, download, parseSha256Sums, publishedSha256 } from '../src/main/download'
-import { getFetch, setFetch } from '../src/main/github'
+import { getFetch, setFetch, setToken, sourceArchiveUrl } from '../src/main/github'
 
 const original = getFetch()
 let dir: string
@@ -148,5 +148,32 @@ describe('SHA256SUMS', () => {
     setFetch(async () => new Response(`${hash}  a.zip\n`, { status: 200 }))
     expect(await publishedSha256('https://x/SHA256SUMS', 'a.zip')).toBe(hash)
     expect(await publishedSha256('https://x/SHA256SUMS', 'b.zip')).toBeNull()
+  })
+})
+
+describe('the GitHub token', () => {
+  const TOKEN = 'tok_SECRET_123'
+  afterEach(() => setToken(null))
+
+  it('is never sent with a download, not even one from api.github.com', async () => {
+    setToken(TOKEN)
+    const { requests } = serve(DATA)
+    const zipball = sourceArchiveUrl('o/r', 'abc123')
+    expect(zipball.startsWith('https://api.github.com/repos/o/r/zipball/')).toBe(true)
+    await download(zipball, join(dir, 'src.zip'), { sha256: sha(DATA) })
+    await download('https://github.com/o/r/releases/download/v1.0.0/a.zip', join(dir, 'a.zip'))
+    expect(requests).toHaveLength(2)
+
+    const sums: Record<string, string>[] = []
+    setFetch(async (_url, init) => {
+      sums.push({ ...((init?.headers ?? {}) as Record<string, string>) })
+      return new Response(`${sha(DATA)}  a.zip\n`, { status: 200 })
+    })
+    expect(await publishedSha256('https://github.com/o/r/releases/download/v1.0.0/SHA256SUMS', 'a.zip')).toBe(sha(DATA))
+
+    for (const h of [...requests, ...sums]) {
+      expect(h).not.toHaveProperty('Authorization')
+      expect(JSON.stringify(h)).not.toContain(TOKEN)
+    }
   })
 })

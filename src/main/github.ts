@@ -1,4 +1,4 @@
-// GitHub REST calls (unauthenticated: 60 requests an hour, plenty for a handful of apps).
+// GitHub REST calls: 60 requests an hour without a token, 5,000 with the optional one from Settings (githubToken.ts).
 
 import { trimNotes, type FoundRelease } from '@shared/releaseNotes'
 
@@ -13,6 +13,64 @@ export function setFetch(fn: FetchFn): void {
 
 export function getFetch(): FetchFn {
   return fetchImpl
+}
+
+/**
+ * The optional token from Settings. Sent only to https://api.github.com (getWithToken, redirects refused), by api(),
+ * checkToken() and rateLimitStatus(): never by rawBytes, never with downloads (download.ts), and never put in an error
+ * message.
+ */
+let token: string | null = null
+/** GitHub answered 401 to the token: the launcher carries on without it until another one is set. */
+let tokenRejected = false
+/** Counts setToken calls: a 401 marks the token rejected only if no token was set (not even the same one) since it was sent. */
+let tokenGen = 0
+
+export function setToken(t: string | null): void {
+  token = t
+  tokenRejected = false
+  tokenGen++
+}
+
+/** `active`: a token is set and GitHub hasn't rejected it. */
+export function tokenState(): { active: boolean; rejected: boolean } {
+  return { active: token !== null && !tokenRejected, rejected: tokenRejected }
+}
+
+/** The token a request carries, and the setToken it came from. */
+interface SentToken {
+  value: string
+  gen: number
+}
+
+/** The token to send now, or null (none, or rejected). */
+function currentToken(): SentToken | null {
+  return token !== null && !tokenRejected ? { value: token, gen: tokenGen } : null
+}
+
+/** GitHub answered 401 to `sent`: marked rejected, unless a token was set since it was sent. */
+function rejectToken(sent: SentToken): void {
+  if (sent.gen === tokenGen) tokenRejected = true
+}
+
+/** A fetch that failed because it was redirected (`redirect: 'error'`): Electron's net.fetch, or Node's (in the cause). */
+function isRedirectError(e: unknown): boolean {
+  const text = (x: unknown): string => (x && typeof x === 'object' && 'message' in x ? String((x as { message: unknown }).message) : '')
+  return /redirect/i.test(text(e)) || /redirect/i.test(text((e as { cause?: unknown } | null)?.cause))
+}
+
+const HEADERS = { Accept: 'application/vnd.github+json', 'User-Agent': 'RulZ-AI-Tools-Suite' }
+
+/**
+ * One GET with the token to api.github.com. Redirects are refused (`redirect: 'error'`): a redirect could carry the
+ * token to another host. No retry here.
+ */
+function getWithToken(url: string, value: string, extra: Record<string, string> = {}): Promise<Response> {
+  return fetchImpl(url, {
+    headers: { ...HEADERS, ...extra, Authorization: `Bearer ${value}` },
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000)
+  })
 }
 
 export interface ReleaseAsset {
@@ -104,17 +162,35 @@ export function clearEtags(): void {
   etags.clear()
 }
 
+/**
+ * One GET to api.github.com, with `sent` (the token in use, unless given). Asked once more without the token, with
+ * redirects followed as usual, when GitHub answers 401 to it (it is then marked rejected) or when the request was
+ * redirected. Any other failure is thrown as it is. `authed`: the answer is to a request that carried the token.
+ */
+async function send(
+  path: string,
+  extra: Record<string, string>,
+  sent: SentToken | null = currentToken()
+): Promise<{ res: Response; authed: boolean }> {
+  const url = `https://api.github.com${path}`
+  const plain = (): Promise<Response> => fetchImpl(url, { headers: { ...HEADERS, ...extra }, signal: AbortSignal.timeout(15_000) })
+  if (!sent) return { res: await plain(), authed: false }
+  let res: Response
+  try {
+    res = await getWithToken(url, sent.value, extra)
+  } catch (e) {
+    if (!isRedirectError(e)) throw e
+    return { res: await plain(), authed: false }
+  }
+  if (res.status !== 401) return { res, authed: true }
+  rejectToken(sent)
+  return { res: await plain(), authed: false }
+}
+
 /** `slim` keeps only what the launcher reads (release lists are large), before the answer is remembered. */
 async function api<T>(path: string, slim: (body: never) => T = (b) => b as T, remember = true): Promise<T> {
   const known = remember ? etags.get(path) : undefined
-  const res = await fetchImpl(`https://api.github.com${path}`, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'RulZ-AI-Tools-Suite',
-      ...(known ? { 'If-None-Match': known.etag } : {})
-    },
-    signal: AbortSignal.timeout(15_000)
-  })
+  const { res, authed } = await send(path, known ? { 'If-None-Match': known.etag } : {})
   if (res.status === 304 && known) return known.body as T
   if (res.ok) {
     const body = slim((await res.json()) as never)
@@ -126,13 +202,127 @@ async function api<T>(path: string, slim: (body: never) => T = (b) => b as T, re
     }
     return body
   }
-  if (res.status === 403 || res.status === 429) {
-    const reset = Number(res.headers.get('x-ratelimit-reset'))
-    const when = reset ? ` after ${new Date(reset * 1000).toLocaleTimeString()}` : ' later'
-    throw new GitHubError(`GitHub's request limit was reached. Try again${when}.`, res.status)
+  throw failure(res, authed)
+}
+
+/**
+ * Why GitHub said no. Without a token any 403 or 429 is the 60-an-hour limit. With one, 429 is the limit and a 403 only
+ * when GitHub says no requests are left (or when to come back); another 403 is a refusal (a token without access, say).
+ */
+function failure(res: Response, authed: boolean): GitHubError {
+  const limited = authed
+    ? res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after')))
+    : res.status === 403 || res.status === 429
+  if (limited) {
+    const when = retryTime(res.headers)
+    return new GitHubError(
+      authed
+        ? `GitHub's request limit was reached. Try again ${when}.`
+        : `GitHub's request limit was reached (60 an hour without a token). Try again ${when}, or add a GitHub token in Settings to raise the limit to 5,000 an hour.`,
+      res.status
+    )
   }
-  if (res.status === 404) throw new GitHubError('Not found on GitHub.', 404)
-  throw new GitHubError(`GitHub returned ${res.status} ${res.statusText}`, res.status)
+  if (res.status === 403) return new GitHubError('GitHub refused the request (403 Forbidden).', 403)
+  if (res.status === 404) return new GitHubError('Not found on GitHub.', 404)
+  return new GitHubError(`GitHub returned ${res.status} ${res.statusText}`, res.status)
+}
+
+/**
+ * "after 14:05:00" from retry-after (seconds from now; a short-term limit), else from x-ratelimit-reset (epoch seconds)
+ * when no requests are left (GitHub sends the hourly reset on every answer), else "later".
+ */
+function retryTime(headers: Headers): string {
+  const wait = headers.get('retry-after')
+  const seconds = wait === null || wait.trim() === '' ? NaN : Number(wait)
+  if (Number.isFinite(seconds) && seconds >= 0) return `after ${new Date(Date.now() + seconds * 1000).toLocaleTimeString()}`
+  const reset = Number(headers.get('x-ratelimit-reset'))
+  if (headers.get('x-ratelimit-remaining') === '0' && Number.isFinite(reset) && reset > 0) {
+    return `after ${new Date(reset * 1000).toLocaleTimeString()}`
+  }
+  return 'later'
+}
+
+const RATE_LIMIT_URL = 'https://api.github.com/rate_limit'
+
+/** `resources.core` of a /rate_limit answer, when it has the numbers. */
+function coreLimit(body: unknown): { limit: number; remaining: number; reset: number } | null {
+  const core = (body as { resources?: { core?: Record<string, unknown> } } | null)?.resources?.core
+  const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : NaN)
+  const limit = n(core?.limit)
+  const remaining = n(core?.remaining)
+  const reset = n(core?.reset)
+  return [limit, remaining, reset].every(Number.isFinite) ? { limit, remaining, reset } : null
+}
+
+/**
+ * Asks GitHub whether it takes `candidate`, before it is saved. One request with the candidate only, to
+ * https://api.github.com/rate_limit (which doesn't count against the limit), redirects refused: no ETag, no retry
+ * without it, and the token in use isn't touched. Only GitHub's own answer is 'ok' (a proxy's page that says 200 isn't).
+ */
+export async function checkToken(candidate: string): Promise<'ok' | 'rejected' | 'unreachable'> {
+  try {
+    const res = await getWithToken(RATE_LIMIT_URL, candidate)
+    if (res.status === 401 || res.status === 403) return 'rejected'
+    if (res.status !== 200) return 'unreachable'
+    return coreLimit(await res.json()) ? 'ok' : 'unreachable'
+  } catch {
+    return 'unreachable'
+  }
+}
+
+/** The launcher's request limit as GitHub counts it, for Check in Settings. */
+export interface GitHubLimit {
+  /** The answer came to the token (false without one, or when GitHub rejected it). */
+  authenticated: boolean
+  /** The token's account; null without a token, or when GitHub didn't say. */
+  login: string | null
+  limit: number
+  remaining: number
+  /** When the hour's count starts again (epoch ms). */
+  resetAt: number
+}
+
+/**
+ * The token in use is taken once, for both requests, so the figures and the account are always the same token's even
+ * if another is set meanwhile. Nothing is kept for an ETag: every Check asks again.
+ */
+export async function rateLimitStatus(): Promise<GitHubLimit> {
+  const sent = currentToken()
+  const figures = await rateLimitFigures(sent)
+  if (!figures.authenticated || !sent) return figures
+  // Another token was set during the Check: these figures are the old one's, and its account isn't asked for.
+  if (tokenGen !== sent.gen) return figures
+  // GitHub rejected it meanwhile (another request's 401): the launcher works without it, so those figures count.
+  if (tokenRejected) return rateLimitFigures(null)
+  const login = await accountLogin(sent)
+  // Likewise when /user's answer was a 401 to it.
+  if (tokenGen === sent.gen && tokenRejected) return rateLimitFigures(null)
+  return { ...figures, login }
+}
+
+/** One /rate_limit question, with `sent` or without a token (no login: rateLimitStatus asks for that). */
+async function rateLimitFigures(sent: SentToken | null): Promise<GitHubLimit> {
+  const { res, authed } = await send('/rate_limit', {}, sent)
+  if (!res.ok) throw failure(res, authed)
+  const core = coreLimit(await res.json())
+  if (!core) throw new GitHubError("GitHub's answer about the request limit couldn't be read.", 0)
+  return { authenticated: authed, login: null, limit: core.limit, remaining: core.remaining, resetAt: core.reset * 1000 }
+}
+
+/**
+ * The account `sent` belongs to: one request with that token only. Never asked again without it (/user needs a token,
+ * so that would only waste a request); a 401 marks the token rejected. Null when GitHub doesn't say.
+ */
+async function accountLogin(sent: SentToken): Promise<string | null> {
+  try {
+    const res = await getWithToken('https://api.github.com/user', sent.value)
+    if (res.status === 401) rejectToken(sent)
+    if (!res.ok) return null
+    const login = ((await res.json()) as { login?: unknown } | null)?.login
+    return typeof login === 'string' ? login : null
+  } catch {
+    return null
+  }
 }
 
 function toRelease(r: RawRelease): Release {
