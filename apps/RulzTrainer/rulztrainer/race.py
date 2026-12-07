@@ -15,6 +15,7 @@ because the noise moves all probe seeds together and the test cannot see it. Two
 small sample, and with more rows the gap between the best and the worst of equal rows is larger, so 7.5 is a floor,
 not a guarantee. A round whose gap is too small drops nobody; after race_max_close_rounds such rounds in a row, or
 once the lowest has trained `steps` of its own, the lowest leaves anyway (too close to call), so the race still ends.
+A round in which someone leaves for another reason (drift, patience, by hand) starts the row of close calls again.
 
 race_drop_confidence (0 = off) adds a paired test on top of the margin: the configurations are probed on the same
 seeds, so the lowest leaves only when its per-seed scores also sit below the round leader's with that confidence (a
@@ -377,7 +378,7 @@ class RaceSchedule:
         # points below the round leader's (identical settings drift apart by training noise alone); a relay has none
         self.margin = 0.0 if follow else max(0.0, float(margin))
         self.seeds: dict[int, dict[int, list]] = {}  # index -> {round: its probe's combined score per seed}
-        self.close = 0  # rounds in a row too close to call
+        self.close = 0  # rounds in a row too close to call (a round anyone left in starts the row again)
         self.last_drop_round = 0
         self.warmup = int(warmup)
         # follow (a relay): nobody leaves until every one has trained total_steps; each round names a leader that
@@ -487,6 +488,8 @@ class RaceSchedule:
             entry["drift_stay"] = self.names[drift_stay]
         drift_round = any(w == "drift" for w in self.left.values()) or drift_stay is not None
         dropped = None
+        if any(r == self.round for r in self.dropped.values()):
+            self.close = 0  # someone left this round (drift, patience, by hand): the row of close calls starts again
 
         def key(i):
             s = self.scores.get(i)
@@ -515,8 +518,6 @@ class RaceSchedule:
                 self.close, self.last_drop_round = 0, self.round
             else:
                 self.close += 1
-        elif drift_round:  # nobody was judged on score: the round was not too close to call, so the row starts again
-            self.close = 0
         self.history.append(entry)
         self.round += 1
         self.scores, self.steps, self.left, self.spared = {}, {}, {}, {}

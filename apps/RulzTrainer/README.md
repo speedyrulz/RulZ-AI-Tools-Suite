@@ -3599,10 +3599,14 @@ seeds, run on two seeds), the rows' smoothed scores were up to 7.0 points apart 
 points apart at the end, with nothing different between them. Two identical rows on one recipe is a small sample, and
 with more rows the gap between the best and the worst of equal rows is larger, so 7.5 is a floor, not a guarantee. A
 round whose gap is too small drops nobody; after `race_max_close_rounds` (3) such rounds in a row, or once the lowest
-has trained `steps` of its own, it leaves anyway so the race still ends. The log says which
+has trained `steps` of its own, it leaves anyway so the race still ends. A round in which someone else leaves (drift,
+patience, by hand) starts the row of close calls again. The log says which
 (`b is out (lowest, 9.1 points below a)` or `too close to call: b is 4.2 points below a, needs a gap of 7.5 points`),
 and the race report carries a `noise_note` with the same warning. Saved configs without the setting get 7.5. A close
-call costs a round of every remaining configuration's steps, which the step estimate does not count.
+call costs a round of every remaining configuration's steps, which the step estimate does not count. The margin does
+not tell equal rows apart: replayed on that test race, one of the two identical rows still leaves after 3 close calls
+(at round 4, or 3 rounds after the warm-up), logged as too close to call rather than as worse. Raise
+`race_max_close_rounds` to keep close rows longer, at the cost of their steps.
 
 **Also drop only when the seeds agree (`race_drop_confidence`).** An extra check on top of the margin. Every
 configuration is probed on the same seeds, so each seed compares two of them like for like. With
