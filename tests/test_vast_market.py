@@ -570,6 +570,58 @@ def test_no_user_id_no_templates(world):
     assert mk.templates(world.api) == []
 
 
+# A GitHub account whose name holds "rulz" also keeps other tools' provision.sh (a gist that installs another trainer):
+# the account's name is no evidence, the repository, branch and file are.
+OTHER_TOOLS_SCRIPTS = (
+    "https://gist.githubusercontent.com/somerulz/0123abcd/raw/4567ef01/provision.sh",
+    "https://gist.github.com/somerulz/0123abcd/raw/provision.sh",
+    "https://raw.githubusercontent.com/somerulz/another-trainer/main/provision.sh",
+    "https://github.com/SomeRulz/another-trainer/raw/main/scripts/provision.sh",
+    "raw.githubusercontent.com/somerulz/another-trainer/main/provision.sh",
+    "https://raw.githubusercontent.com/somerulz/another-trainer/main/provision.sh?rulz=1",
+)
+SUITE_SCRIPT = "https://raw.githubusercontent.com/somerulz/RulZ-AI-Tools-Suite/app/rulz-trainer/scripts/vast/provision.sh"
+RULZ_SCRIPTS_NOT_CURRENT = (
+    "https://raw.githubusercontent.com/somerulz/RulzTrainer/main/scripts/vast/provision.sh",  # the archived repository
+    "https://raw.githubusercontent.com/somerulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/scripts/vast/provision.sh",
+    "https://github.com/someone/RulzTrainer/raw/main/scripts/vast/provision.sh",
+    "https://raw/x/rulz/app/provision.sh",  # another host: its URL counts whole, as before
+    "https://rulz.example.com/files/provision.sh",
+    "https://example.com/somerulz/tool/provision.sh",
+)
+
+
+@pytest.mark.parametrize("script", OTHER_TOOLS_SCRIPTS)
+def test_a_github_account_named_rulz_does_not_make_a_script_the_trainers(script):
+    assert mk._script_verdict({"PROVISIONING_SCRIPT": script, "OPEN_BUTTON_PORT": "1111"}) == (False, False)
+    assert mk._script_verdict({"PROVISIONING_SCRIPT": script, "RULZ_BRANCH": "x"})[0] is True  # its own names still do
+
+
+def test_the_trainers_own_scripts_are_still_known_and_only_the_suites_branch_is_current():
+    assert mk._script_verdict({"PROVISIONING_SCRIPT": SUITE_SCRIPT}) == (True, True)
+    assert mk._script_verdict({"PROVISIONING_SCRIPT": mk.BUILTIN_ENV["PROVISIONING_SCRIPT"]}) == (True, True)
+    for script in RULZ_SCRIPTS_NOT_CURRENT:
+        assert mk._script_verdict({"PROVISIONING_SCRIPT": script}) == (True, False), script
+    assert mk._script_verdict({"PROVISIONING_SCRIPT": "https://[bad/somerulz/x/provision.sh"})[0] is True  # unreadable: whole
+    assert mk._script_verdict({}) == (False, False)
+
+
+def test_another_tools_template_and_instance_are_not_listed_as_the_trainers(world):
+    gist = OTHER_TOOLS_SCRIPTS[0]
+    world.vast.templates = [
+        template_row("gist", 500, f"-p 22:22 -e PROVISIONING_SCRIPT={gist} -e KEY={ENV_SECRET}"),
+        template_row("suite", 300, f"-p 22:22 -e PROVISIONING_SCRIPT={SUITE_SCRIPT} -e KEY={ENV_SECRET}"),
+        template_row("archived", 100, f"-e PROVISIONING_SCRIPT={RULZ_SCRIPTS_NOT_CURRENT[0]}"),
+    ]
+    items = mk.templates(world.api)
+    assert [(t["hash_id"], t["current"]) for t in items] == [("suite", True), ("archived", False)]
+    assert mk.default_template(items)["hash_id"] == "suite"
+    world.vast.instances = {1: inst_row(1, extra_env=[["PROVISIONING_SCRIPT", gist]]),
+                            2: inst_row(2, extra_env=[["PROVISIONING_SCRIPT", SUITE_SCRIPT]])}
+    world.market = world
+    assert {i["id"]: i["is_rulz"] for i in world.instances()} == {1: False, 2: True}
+
+
 # ---------------------------------------------------------------- renting
 
 
