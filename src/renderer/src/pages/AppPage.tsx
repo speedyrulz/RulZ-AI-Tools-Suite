@@ -21,6 +21,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { githubUrl } from '@shared/catalog'
 import { refFor, requirementRefLabel } from '@shared/requirements'
 import type { AppView } from '@shared/types'
+import { worksWithRows } from '@shared/worksWith'
 import { AppActions, jobDetail, useJob } from '../components/AppActions'
 import { StatusBadge } from '../components/AppCard'
 import { Gallery } from '../components/Gallery'
@@ -29,6 +30,7 @@ import { PhoneAppQr } from '../components/PhoneAppQr'
 import { Readme, type ReadmeHeading } from '../components/Readme'
 import { RequirementList } from '../components/Requirements'
 import { RemoveDialog } from '../components/RemoveDialog'
+import { WorksWithList } from '../components/WorksWith'
 import { Badge, Button, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Switch } from '../components/ui'
 import { invoke } from '../lib/api'
 import { cn, formatBytes, formatDate, formatVersion } from '../lib/format'
@@ -92,6 +94,7 @@ export function AppPage({
   view,
   onBack,
   onInstall,
+  onOpenApp,
   previous,
   next,
   focusArrow
@@ -99,6 +102,8 @@ export function AppPage({
   view: AppView
   onBack: () => void
   onInstall: () => void
+  /** Opens another app's page (a row of the Works with box). */
+  onOpenApp: (id: string) => void
   previous: Neighbor | null
   next: Neighbor | null
   /** The arrow that led here, which gets the keyboard focus (each app's page is a new one, so it would be lost). */
@@ -112,6 +117,8 @@ export function AppPage({
   const [confirmRemove, setConfirmRemove] = useState(false)
   const lastLine = useApps((s) => s.logs[app.id]?.at(-1) ?? '')
   const busy = isActive(job)
+  const apps = useApps((s) => s.apps)
+  const related = worksWithRows(app, apps)
 
   const header = useRef<HTMLElement>(null)
   const readme = useRef<HTMLDivElement>(null)
@@ -415,6 +422,12 @@ export function AppPage({
           {app.requirements.length > 0 && (
             <SideCard title="Requirements">
               <RequirementList refs={app.requirements} />
+            </SideCard>
+          )}
+
+          {related.length > 0 && (
+            <SideCard title="Works with">
+              <WorksWithList rows={related} onOpen={onOpenApp} />
             </SideCard>
           )}
 

@@ -1,0 +1,28 @@
+{
+ "port": 9361,
+ "match": "index.html",
+ "width": 1400,
+ "height": 900,
+ "outDir": "R:/out/launcher",
+ "startWaitMs": 12000,
+ "beforeShot": "document.querySelectorAll('[data-sonner-toast]').forEach(n => n.remove()); 'ok'",
+ "shots": [
+  {
+   "name": "home-start-here.png",
+   "waitMs": 800,
+   "check": "(() => { const s = document.querySelector('section[aria-label=\"Start here\"]'); if (!s) return 'NO START HERE PANEL'; return s.querySelectorAll('h3').length + ' paths, ' + s.querySelectorAll('button').length + ' steps, ' + Math.round(s.getBoundingClientRect().height) + ' px tall; phone apps: ' + [...document.querySelectorAll('button')].filter(b => b.textContent.includes('QR code')).map(b => b.textContent.trim()).join(' / ') })()"
+  },
+  {
+   "name": "open",
+   "js": "(() => { const b = document.querySelector('section[aria-label=\"Start here\"] [data-start-step=\"coding-agent\"]'); if (!b) return 'none'; b.click(); return 'ok' })()",
+   "waitMs": 3500,
+   "check": "document.querySelector('h1') ? document.querySelector('h1').textContent.trim() : 'NO PAGE'"
+  },
+  {
+   "name": "app-works-with.png",
+   "js": "(() => { const s = document.querySelector('[data-scroller]'); const a = document.querySelector('aside'); if (!s || !a) return 'none'; s.scrollTo(0, s.scrollTop + a.getBoundingClientRect().top - 120); return 'ok' })()",
+   "waitMs": 800,
+   "check": "(() => { const c = [...document.querySelectorAll('aside section')].find(s => ((s.querySelector('h3') || {}).textContent || '').trim().toLowerCase() === 'works with'); if (!c) return 'NO WORKS WITH BOX'; const r = c.getBoundingClientRect(); return c.innerText.split(String.fromCharCode(10)).join(' | ') + ' (' + Math.round(r.top) + ' to ' + Math.round(r.bottom) + ' px); latest: ' + document.querySelector('aside').innerText.split(String.fromCharCode(10)).slice(0, 4).join(' | ') })()"
+  }
+ ]
+}

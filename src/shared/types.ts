@@ -57,6 +57,16 @@ export interface RequirementRef {
   minVersion?: string
 }
 
+/** Another app of the suite that this app works together with: one row of the "Works with" box on this app's page. */
+export interface WorksWith {
+  /** The other app's catalog id. */
+  id: string
+  /** The row's one line: what the other app does together with this one. */
+  why: string
+  /** This app cannot do its job without the other one. */
+  needed?: boolean
+}
+
 export interface CatalogApp {
   id: string
   name: string
@@ -83,6 +93,8 @@ export interface CatalogApp {
   notes?: string[]
   /** Companion Android app shown as a download QR code on this app's page. */
   phoneApp?: PhoneAppId
+  /** The rows of this app's "Works with" box: each app lists the links of its own page. */
+  worksWith?: WorksWith[]
   highlights: string[]
   /** Extra words the search finds the app by (short names, other words for what it does), in lower case. Not shown anywhere. */
   keywords?: string[]

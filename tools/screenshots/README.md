@@ -58,6 +58,10 @@ rem Close the launcher. Then the Tiles view, with every app but one installed:
 node tools\screenshots\make_demo_launcher_profile.mjs R:\launcher-tiles "R:\Programs\RulZ AI Tools" --not model-merger --theme dark --view tiles
 start "" node_modules\electron\dist\electron.exe . --user-data-dir=R:\launcher-tiles --remote-debugging-port=9361 --force-device-scale-factor=1
 node tools\screenshots\cdp_capture.mjs tools\screenshots\launcher-tiles.plan.json
+rem Close the launcher. Then a launcher with nothing installed, for the Start here panel:
+node tools\screenshots\make_demo_launcher_profile.mjs R:\launcher-fresh "R:\Programs\RulZ AI Tools" --installed none --theme dark
+start "" node_modules\electron\dist\electron.exe . --user-data-dir=R:\launcher-fresh --remote-debugging-port=9361 --force-device-scale-factor=1
+node tools\screenshots\cdp_capture.mjs tools\screenshots\launcher-start-here.plan.json
 ```
 
 Run from the suite's root, after the apps' catalog images are in place (the cards show them).
@@ -71,9 +75,16 @@ file, which needs Node 22.18 or newer.
 
 The first plan picks Dark, then captures the home page as cards and as a list, the Rulz Training Captioner page, its
 install dialog (closed with Cancel; nothing is installed) and the home page in light mode, at 1400x900. The second
-plan captures the home page as tiles (`home-tiles.png`) and clicks nothing. The version numbers next to the phone
-apps and the apps that are not installed come from GitHub. Run npm from PowerShell (from Git Bash its install
-scripts can't find node), and add `--force-device-scale-factor=1` on a scaled screen (it is in the commands above).
+plan captures the home page as tiles (`home-tiles.png`) and clicks nothing. The third plan captures the home page
+with the Start here panel (`home-start-here.png`), which shows only while nothing is installed, then opens RulZ
+Coding Agent's page with a step of that panel and captures its Works with box (`app-works-with.png`).
+
+The version numbers next to the phone apps and the apps that are not installed come from GitHub, which answers 60
+requests an hour from one PC without a sign-in. A launcher with a new profile asks about every app, so about three
+starts fit in an hour. Past that, an app's page says "GitHub's request limit was reached" under Details and the
+phone apps show no version: wait for the time it names before you take pictures. Run npm from PowerShell (from Git
+Bash its install scripts can't find node), and add `--force-device-scale-factor=1` on a scaled screen (it is in the
+commands above).
 
 ## image-organizer (PySide6)
 

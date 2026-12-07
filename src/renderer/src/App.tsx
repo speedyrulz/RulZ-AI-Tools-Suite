@@ -51,6 +51,8 @@ export function App() {
   queryNow.current = query
   /** The app whose page was opened from the home page: its card gets the keyboard focus back afterwards. */
   const opened = useRef<string | null>(null)
+  /** That page was opened from a step of the Start here panel: the step gets the focus back, not the card far below. */
+  const openedFromStep = useRef(false)
   /** Set by Previous / Next, so the same arrow has the keyboard focus on the page it leads to. */
   const arrow = useRef<'previous' | 'next' | null>(null)
 
@@ -60,9 +62,10 @@ export function App() {
   const installing = apps.find((a) => a.app.id === installId) ?? null
 
   const open = useCallback(
-    (id: string): void => {
+    (id: string, fromStep = false): void => {
       if (!useApps.getState().selectedId) homeScroll.current = scroller.current?.scrollTop ?? 0
       opened.current = id
+      openedFromStep.current = fromStep
       arrow.current = null
       select(id)
     },
@@ -81,6 +84,7 @@ export function App() {
       // The results change with every letter: show them from the top, on the home page.
       homeScroll.current = 0
       opened.current = null
+      openedFromStep.current = false
       select(null)
       scroller.current?.scrollTo({ top: 0 })
     },
@@ -96,8 +100,14 @@ export function App() {
     if (!el) return
     el.scrollTo({ top: showing ? 0 : homeScroll.current })
     if (showing || !opened.current) return
-    el.querySelector<HTMLElement>(`[data-app-id="${CSS.escape(opened.current)}"]`)?.focus({ preventScroll: true })
+    // A step of the Start here panel first (the panel may be gone by now: then the card).
+    const id = CSS.escape(opened.current)
+    const target =
+      (openedFromStep.current ? el.querySelector<HTMLElement>(`[data-start-step="${id}"]`) : null) ??
+      el.querySelector<HTMLElement>(`[data-app-id="${id}"]`)
+    target?.focus({ preventScroll: true })
     opened.current = null
+    openedFromStep.current = false
   }, [showing])
 
   // The recent order is held still: a launch sends the app list again with a new time, and if the tiles followed it at
@@ -192,6 +202,7 @@ export function App() {
         arrow.current = which
         // Going back from here leads to this app's card, not the one the browsing started from.
         opened.current = view.app.id
+        openedFromStep.current = false
         select(view.app.id)
       }
     }
@@ -283,6 +294,7 @@ export function App() {
             view={selected}
             onBack={back}
             onInstall={() => setInstallId(selected.app.id)}
+            onOpenApp={open}
             previous={neighbor('previous')}
             next={neighbor('next')}
             focusArrow={arrow.current}
@@ -294,6 +306,7 @@ export function App() {
             query={query}
             onQuery={onQuery}
             onOpen={open}
+            onOpenStep={(id) => open(id, true)}
             onInstall={setInstallId}
             highlightId={highlightedId}
             enterHint={enterHint}
@@ -301,7 +314,14 @@ export function App() {
         )}
       </div>
 
-      <InstallDialog view={installing} onClose={() => setInstallId(null)} />
+      <InstallDialog
+        view={installing}
+        onClose={() => setInstallId(null)}
+        onOpenApp={(id) => {
+          setInstallId(null)
+          open(id)
+        }}
+      />
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
       <RequirementGuide />
       <SelfUpdateDialog />

@@ -3,10 +3,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { flushSync } from 'react-dom'
 import { cleanSort, homeCounts, moveInOrder, type HomeCounts, type HomeFilter, type HomeSection } from '@shared/arrange'
 import { layoutChipRow } from '@shared/chipRow'
+import { showStartHere, startPathRows } from '@shared/startPaths'
 import type { AppView, InstalledSort } from '@shared/types'
 import { AppCard, AppRow } from '../components/AppCard'
 import { AppTile } from '../components/AppTile'
 import { PhoneAppButton } from '../components/PhoneAppQr'
+import { StartHere } from '../components/StartHere'
 import { Button, Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '../components/ui'
 import { cn } from '../lib/format'
 import { LOGOS } from '../lib/theme'
@@ -18,6 +20,7 @@ export function HomePage({
   query,
   onQuery,
   onOpen,
+  onOpenStep,
   onInstall,
   highlightId,
   enterHint
@@ -28,6 +31,8 @@ export function HomePage({
   query: string
   onQuery: (q: string) => void
   onOpen: (id: string) => void
+  /** A step of the Start here panel: like onOpen, but Back leads to that step rather than to the app's card. */
+  onOpenStep: (id: string) => void
   onInstall: (id: string) => void
   /** The search result Enter would act on, and what it would do. */
   highlightId: string | null
@@ -42,6 +47,7 @@ export function HomePage({
   const sort = useApps((s) => cleanSort(s.settings?.installedSort))
 
   const counts = useMemo(() => homeCounts(apps), [apps])
+  const startRows = useMemo(() => startPathRows(apps), [apps])
   const installedOrder = useApps((s) => s.settings?.installedOrder)
   const shown = sections.reduce((n, s) => n + s.views.length, 0)
   const searching = !!query.trim()
@@ -92,6 +98,8 @@ export function HomePage({
           </div>
         </div>
       </section>
+
+      {showStartHere(apps, filter, query) && startRows.length > 0 && <StartHere rows={startRows} onOpen={onOpenStep} />}
 
       <ChipRow counts={counts} filter={filter} setFilter={setFilter}>
         <ViewButton label="Cards" active={view === 'grid'} onClick={() => void act(() => updateSettings({ homeView: 'grid' }))}>

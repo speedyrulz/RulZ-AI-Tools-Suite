@@ -29,6 +29,13 @@ start from a desktop or Start menu shortcut is not counted. Settings has a butto
 | --- | --- |
 | ![The home page as tiles, with 16 apps installed](docs/screenshots/home-tiles.png) | ![The home page as a list](docs/screenshots/home-list.png) |
 
+Until you install your first app, the home page shows a **Start here** panel with three ways into the suite: train a
+LoRA, chat with a local model, or work with ComfyUI. Each one is a short row of apps in the order you would use them,
+and a click on an app opens its page. An app's page has a **Works with** box that lists the other apps it is used
+together with, with one line on what each does there and whether it is installed. When an app cannot work without
+another one (RulZ Coding Agent needs RulZ LLM Suite), the box marks that app as **Needed**, and the install dialog
+says so if it is not installed yet. The launcher never installs a second app for you.
+
 ## The apps
 
 Each name opens the app's source folder; **Guide** opens its guide in the wiki.
