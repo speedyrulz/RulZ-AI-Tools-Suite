@@ -49,6 +49,15 @@ if ! install_requirements requirements.txt; then
     rm -f "$CORE_REQ"
 fi
 
+# insightface 1.0 and later ask for the CPU onnxruntime beside requirements.txt's onnxruntime-gpu: both write the same
+# onnxruntime/ folder, the import then fails and face scoring is off. The GPU build is kept alone, after every install
+# (each one brings the CPU build back), which also repairs an instance provisioned before this check.
+echo "Checking onnxruntime ..."
+if ! "$PY" scripts/fix_onnxruntime.py ${UV:+--uv "$UV"}; then
+    echo "[WARN] onnxruntime is not set up right: face scoring may be off or run on the CPU (see the lines above)."
+    echo "       Run this installer again when the package index can be reached."
+fi
+
 echo "Checking CUDA ..."
 "$PY" -c "import torch; print('torch', torch.__version__, '| CUDA available:', torch.cuda.is_available(), '| GPUs:', torch.cuda.device_count())"
 echo "Install complete. Start the UI with ./run_webui.sh [port] [host]"

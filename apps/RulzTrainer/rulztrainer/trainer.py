@@ -1943,6 +1943,7 @@ class Trainer(RaceParallelMixin):
         from .runplan import check_state_paths
 
         check_state_paths(cfg)  # (validate() lets a state not written yet pass: a queued run waits for it)
+        self._check_face_scoring()  # (before any download: a likeness run without face scores wastes the GPU)
         self._preflight_resume(cfg)  # safe load and the model/rank check, before the model is read
         rows = race_mod.variant_configs(cfg) if cfg.race else [("", cfg, {})]
         for row_name, row_cfg, _ in rows:
@@ -2262,8 +2263,7 @@ class Trainer(RaceParallelMixin):
             for m, _, _ in self.replicas:
                 self._attach_sampling_loras(m)
         self._check_sample_settings()
-        if self._samples_on() or cfg.probe_every > 0 or cfg.id_loss_weight > 0 or cfg.reward_steps > 0 \
-                or cfg.selftrain or cfg.soup_files or cfg.noise_files:
+        if self._scores_pictures():
             self.vae = self.arch.get_vae(cfg, self.model_dir)
             self.face_scorer = self._make_face_scorer()
             self.body_scorer = self._make_body_scorer()
@@ -5740,6 +5740,29 @@ class Trainer(RaceParallelMixin):
     def _samples_on(self) -> bool:
         """Sample rounds render something: sample prompts, or an edit run's pairs (edit_sample_pairs)."""
         return bool(self.cfg.sample_prompts) or bool(getattr(self, "edit_pairs", None))
+
+    def _scores_pictures(self) -> bool:
+        """The run renders or trains on pictures it scores for likeness (samples, probes, the identity loss, the
+        reward stage, self-training, soups, the noise check): the face and body scorers are made after the model."""
+        cfg = self.cfg
+        return (self._samples_on() or cfg.probe_every > 0 or cfg.id_loss_weight > 0 or cfg.reward_steps > 0
+                or bool(cfg.selftrain) or bool(cfg.soup_files) or bool(cfg.noise_files))
+
+    def _check_face_scoring(self) -> None:
+        """A run with face_refs that scores its pictures needs face scoring: refused before the model loads when the
+        face libraries cannot load (a broken install: both onnxruntime builds at once, say), instead of training with
+        face scores n/a. Face scoring that loads but finds no face in the references still only warns
+        (_make_face_scorer)."""
+        cfg = self.cfg
+        if not cfg.face_refs or not self._scores_pictures():
+            return
+        from . import facesim
+
+        ok, msg = facesim.available()
+        if not ok:
+            raise RuntimeError(f"face_refs is set, but face scoring cannot load: {msg}. Repair the trainer's install "
+                               f"(run install.sh or install.bat again), or clear face_refs to train without face "
+                               f"scores")
 
     def sample_images(self, model, step):
         self._free_for_rendering()
