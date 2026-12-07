@@ -25,6 +25,11 @@ The home page lists the apps as cards, as small tiles (a click on a tile starts 
 apps can be sorted by your own order, by name or by Recently used, which counts the starts made through the launcher; a
 start from a desktop or Start menu shortcut is not counted. Settings has a button that clears that history.
 
+The **Updates** chip lists the apps that have an update, one row each: the version you have and the new one, when it
+came out and how big it is, and one line from the notes of each release in between (newest first, up to five), with
+**Full notes** to read the rest on GitHub. Apps installed from git show **New commits** instead, which opens the list
+of changes since your copy. **Update** and **Update all** work as before.
+
 | Tiles | List |
 | --- | --- |
 | ![The home page as tiles, with 16 apps installed](docs/screenshots/home-tiles.png) | ![The home page as a list](docs/screenshots/home-list.png) |

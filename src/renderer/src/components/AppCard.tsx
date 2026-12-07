@@ -66,14 +66,14 @@ export function Cover({ view, className }: { view: AppView; className?: string }
 }
 
 /** The installed version, or the newest release of an app that isn't installed. */
-function versionText(view: AppView): string {
+export function versionText(view: AppView): string {
   if (!view.installed) return view.latest?.label ?? ''
   if (!view.installed.version) return 'Installed'
   return view.installed.versionLabel ?? formatVersion(view.installed.version)
 }
 
 /** Enter and Space open the card, as a click does. Keys pressed on a button inside it are that button's. */
-function openOnKey(onOpen: () => void) {
+export function openOnKey(onOpen: () => void) {
   return (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.target !== e.currentTarget) return
     if (e.key === 'Enter' || e.key === ' ') {

@@ -6,6 +6,7 @@ import { shell } from 'electron'
 import { CATALOG, findApp, launchEnv, SUITE_REPO } from '@shared/catalog'
 import { requirementRefLabel } from '@shared/requirements'
 import { isNewApp } from '@shared/seen'
+import { cleanMore, cleanNotes, cleanNotesFor, moreFromTags, notesForInstalled, pickReleaseNotes } from '@shared/releaseNotes'
 import type { LogLine } from '@shared/ipc'
 import type {
   AppView,
@@ -35,6 +36,7 @@ import { download, publishedSha256 } from './download'
 import {
   branchSha,
   commitsSince,
+  compareVersions,
   dropSharedLists,
   etagSnapshot,
   findAsset,
@@ -84,8 +86,16 @@ export const LAUNCH_REPEAT_MS = 3000
 /** The last GitHub answers per app, with when each was fetched. Older launchers wrote `at` + bare entries. */
 interface LatestCache {
   at?: number
+  /** LATEST_FORMAT of the launcher that saved it; an older one saved entries without release notes. */
+  v?: number
   entries: Record<string, LatestInfo | { info: LatestInfo; at: number }>
 }
+
+/**
+ * Saved answers of other formats are shown as they are but count as old (at 0), so the first check asks GitHub again and
+ * the release notes come with it.
+ */
+const LATEST_FORMAT = 2
 
 /** The asset that lists the SHA-256 of a release's other files. */
 const SUMS_ASSET = '^SHA256SUMS$'
@@ -129,9 +139,21 @@ export function readLatestCache(cache: LatestCache | null): Map<string, LatestEn
     // A hand-edited or damaged file may hold anything: only objects are entries.
     if (!e || typeof e !== 'object' || Array.isArray(e)) continue
     const entry = 'info' in e ? e : { info: e, at: cache.at ?? 0 }
+    const current = cache.v === LATEST_FORMAT
     // An entry without a version string would make every version comparison throw.
     if (entry.info && typeof entry.info === 'object' && typeof entry.info.version === 'string') {
-      out.set(id, { info: entry.info, error: null, release: null, at: entry.at ?? 0 })
+      // Notes are read like the other saved fields: anything malformed is dropped.
+      const { notes, moreNotes, notesFor, ...rest } = entry.info
+      const info: LatestInfo = { ...rest }
+      const clean = cleanNotes(notes)
+      if (clean) {
+        info.notes = clean
+        const f = cleanNotesFor(notesFor)
+        if (f !== undefined) info.notesFor = f
+        const more = cleanMore(moreNotes)
+        if (more) info.moreNotes = more
+      }
+      out.set(id, { info, error: null, release: null, at: current ? (entry.at ?? 0) : 0 })
     }
   }
   return out
@@ -346,7 +368,8 @@ export class AppManager {
       installed,
       // Kept rather than forgotten: a drive that isn't connected, or a folder moved for a moment, comes back.
       missing: !!installed && !installed.needsSetup && !existsSync(installed.launchPath),
-      latest: latest?.info ?? null,
+      // Notes picked for another installed version (it changed since the last check) are left out until the next check.
+      latest: latest?.info ? notesForInstalled(latest.info, installed?.version ?? null) : null,
       latestError: latest?.error ?? null,
       updateAvailable: this.updateAvailable(app, installed, latest?.info ?? null),
       running: this.running.has(app.id),
@@ -569,7 +592,7 @@ export class AppManager {
   private async saveLatestCache(): Promise<void> {
     const entries: LatestCache['entries'] = {}
     for (const [id, e] of this.latest) if (e.info) entries[id] = { info: e.info, at: e.at ?? 0 }
-    await this.o.store.saveCache('latest-cache.json', { entries } satisfies LatestCache).catch(() => undefined)
+    await this.o.store.saveCache('latest-cache.json', { v: LATEST_FORMAT, entries } satisfies LatestCache).catch(() => undefined)
     await this.o.store.saveCache('github-etags.json', etagSnapshot()).catch(() => undefined)
   }
 
@@ -618,13 +641,26 @@ export class AppManager {
       const release = await latestRelease(app.repo, app.tagPrefix, (r) => !!findAsset(r, pattern))
       if (!release) return { info: null, error: 'No release with a Windows download has been published yet.', release: null }
       const version = releaseVersion(release.tag, app.tagPrefix)
+      // The releases the update brings, from the pages already read (nothing more is asked of GitHub).
+      const installedVersion = this.o.store.getInstalled(app.id)?.version ?? null
+      const picked = pickReleaseNotes(
+        release.found ?? [{ tag: release.tag, notes: release.notes }],
+        app.tagPrefix,
+        installedVersion,
+        release.tag,
+        compareVersions
+      )
+      const notes = picked.notes
+      // Found by tag: no list was read, so only the newest has notes, and the other tags are counted for "and N more".
+      const more = release.found ? picked.more : notes.length ? moreFromTags(release.tags ?? [], app.tagPrefix, installedVersion, release.tag, compareVersions) : 0
       return {
         info: {
           version,
           label: version,
           date: release.date,
           downloadSize: findAsset(release, pattern)?.size ?? null,
-          url: release.htmlUrl
+          url: release.htmlUrl,
+          ...(notes.length ? { notes, notesFor: installedVersion ?? '', ...(more ? { moreNotes: more } : {}) } : {})
         },
         error: null,
         release,

@@ -1,5 +1,7 @@
 // GitHub REST calls (unauthenticated: 60 requests an hour, plenty for a handful of apps).
 
+import { trimNotes, type FoundRelease } from '@shared/releaseNotes'
+
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
 
 let fetchImpl: FetchFn = (url, init) => fetch(url, init)
@@ -26,6 +28,15 @@ export interface Release {
   prerelease: boolean
   htmlUrl: string
   assets: ReleaseAsset[]
+  /** The first lines of the release's text (trimNotes); missing from answers saved by older launchers. */
+  notes?: string
+  /**
+   * Set by latestRelease: every full release with the same tag prefix on the pages it read, the newest included, in
+   * the order GitHub listed them. The Updates list picks the ones between the installed version and this one.
+   */
+  found?: FoundRelease[]
+  /** Set by releaseByTags: the app's tags (newest first), for counting the releases an update skips. */
+  tags?: string[]
 }
 
 export interface Commit {
@@ -50,6 +61,8 @@ interface RawRelease {
   prerelease: boolean
   draft: boolean
   html_url: string
+  /** The release's text; kept trimmed (trimNotes), and absent in answers saved before the launcher kept it. */
+  body?: string | null
   assets: { name: string; size: number; browser_download_url: string }[]
 }
 
@@ -60,7 +73,16 @@ interface RawRelease {
 export interface EtagEntry {
   etag: string
   body: unknown
+  /** Set on release lists and tags saved by a launcher that keeps the notes (NOTES_FORMAT). */
+  notes?: number
 }
+
+/**
+ * Release answers saved before the launcher kept each release's notes have none, and a 304 would hand them back
+ * unchanged for as long as no release changes: they are dropped when loaded, once, so the next check asks again.
+ */
+const NOTES_FORMAT = 1
+const NOTES_PATH = /\/releases(\?|\/tags\/)/
 
 const ETAG_LIMIT = 200
 const etags = new Map<string, EtagEntry>()
@@ -72,7 +94,9 @@ export function etagSnapshot(): Record<string, EtagEntry> {
 
 export function loadEtags(saved: Record<string, EtagEntry> | null | undefined): void {
   for (const [path, e] of Object.entries(saved ?? {})) {
-    if (e && typeof e.etag === 'string' && !etags.has(path)) etags.set(path, e)
+    if (!e || typeof e.etag !== 'string' || etags.has(path)) continue
+    if (NOTES_PATH.test(path) && e.notes !== NOTES_FORMAT) continue
+    etags.set(path, e)
   }
 }
 
@@ -97,7 +121,7 @@ async function api<T>(path: string, slim: (body: never) => T = (b) => b as T, re
     const etag = res.headers.get('etag')
     if (etag && remember) {
       etags.delete(path)
-      etags.set(path, { etag, body })
+      etags.set(path, { etag, body, ...(NOTES_PATH.test(path) ? { notes: NOTES_FORMAT } : {}) })
       while (etags.size > ETAG_LIMIT) etags.delete(etags.keys().next().value!)
     }
     return body
@@ -118,6 +142,7 @@ function toRelease(r: RawRelease): Release {
     date: r.published_at,
     prerelease: r.prerelease,
     htmlUrl: r.html_url,
+    notes: r.body ?? '',
     assets: r.assets.map((a) => ({ name: a.name, size: a.size, url: a.browser_download_url }))
   }
 }
@@ -130,6 +155,7 @@ function slimReleases(list: RawRelease[]): RawRelease[] {
     prerelease: r.prerelease,
     draft: r.draft,
     html_url: r.html_url,
+    body: trimNotes(r.body),
     assets: r.assets.map((a) => ({ name: a.name, size: a.size, browser_download_url: a.browser_download_url }))
   }))
 }
@@ -187,7 +213,16 @@ export async function latestRelease(
     const list = await releasePage(repo, page)
     if (list.some(matches)) {
       const more = list.length < RELEASE_PAGE ? [] : await releasePage(repo, page + 1)
-      return toRelease(newest([...list, ...more]) as RawRelease)
+      // Every page of this repository already read (this app's check, or another app's), newest first by page.
+      const loaded: RawRelease[] = []
+      for (let p = 1; p <= RELEASE_PAGES; p++) {
+        const cached = pageCache.get(`${repo}#${p}`)
+        if (cached) loaded.push(...(await cached.list.catch(() => [] as RawRelease[])))
+      }
+      if (!loaded.length) loaded.push(...list, ...more)
+      // The other releases of this app on the pages already read: the notes of an update that skips versions.
+      const found = loaded.filter((r) => !r.draft && !r.prerelease && hasPrefix(r.tag_name, prefix)).map((r) => ({ tag: r.tag_name, notes: r.body ?? '' }))
+      return { ...toRelease(newest([...list, ...more]) as RawRelease), found }
     }
     // A short page is the last one: every release has been seen.
     if (list.length < RELEASE_PAGE) return null
@@ -211,7 +246,7 @@ async function releaseByTags(repo: string, prefix: string, accept: (r: Release) 
         throw e
       }
     )
-    if (raw && !raw.draft && !raw.prerelease && accept(toRelease(raw))) return toRelease(raw)
+    if (raw && !raw.draft && !raw.prerelease && accept(toRelease(raw))) return { ...toRelease(raw), tags: newest }
   }
   return null
 }
