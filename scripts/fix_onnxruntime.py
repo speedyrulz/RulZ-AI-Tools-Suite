@@ -5,15 +5,17 @@ insightface 1.0 and later (2026) ask for the CPU build `onnxruntime`, and requir
 Both wheels write the same onnxruntime/ package folder, so with both installed their files are mixed and the import
 fails ("cannot import name 'set_default_logger_callback' from 'onnxruntime.capi._pybind_state'"): face scoring is then
 off. With onnxruntime-gpu installed and the CPU build beside it (or an import that fails), this uninstalls both and
-installs the same onnxruntime-gpu version again without its dependencies (they are installed already). Nothing else is
-touched, and an install without onnxruntime-gpu (the CPU build alone, say) is left as it is. Every install brings the
+installs the same onnxruntime-gpu version again without its dependencies (they are installed already), once a dry run
+has shown the install can be done (else it changes nothing). Nothing else is touched, and an install without
+onnxruntime-gpu (the CPU build alone, say) is left as it is. Every install brings the
 CPU build back (insightface asks for it), so every install repairs it again; run on its own, it repairs an existing
 install.
 
     python scripts/fix_onnxruntime.py            # fixes the Python that runs it
     python scripts/fix_onnxruntime.py --uv uv    # uninstalls and installs with uv (vast.ai's images), pip when it fails
 
-Exit status 1 when onnxruntime-gpu still does not import afterwards (the installers then warn), else 0.
+Exit status 1 when it is still not right afterwards (both builds installed, or an import that fails: the installers
+then warn), else 0.
 """
 from __future__ import annotations
 
@@ -75,13 +77,22 @@ def first_that_works(commands: list[tuple[str, list[str]]], run=subprocess.run) 
 
 def repair(python: str, cpu: str | None, gpu: str, uv: str | None, run=subprocess.run) -> bool:
     """Uninstalls onnxruntime (when there) and onnxruntime-gpu, then installs onnxruntime-gpu `gpu` alone (any
-    version when that one cannot be had any more). True when an install went through."""
+    version when that one cannot be had any more). Nothing is uninstalled before a dry run shows that the install can
+    be done (the package index answers, a wheel for this Python exists): without one, a working import (one build's
+    files won throughout) would be left with no onnxruntime at all. True when an install went through."""
     ways = tools(python, uv)
+    specs = [f"{GPU}=={gpu}", GPU]
+    while specs and not first_that_works([(name, install + ["--dry-run", specs[0]]) for name, _, install in ways], run):
+        specs.pop(0)
+    if not specs:
+        print("   onnxruntime-gpu cannot be installed now (no package index, or no wheel for this Python): "
+              "nothing was uninstalled", flush=True)
+        return False
     packages = ([CPU] if cpu else []) + [GPU]
     if not first_that_works([(name, uninstall + packages) for name, uninstall, _ in ways], run):
         print("   onnxruntime could not be uninstalled", flush=True)
         return False
-    for spec in (f"{GPU}=={gpu}", GPU):
+    for spec in specs:  # (the dry run's, then any version)
         if first_that_works([(name, install + [spec]) for name, _, install in ways], run):
             return True
     print("   onnxruntime-gpu could not be installed again", flush=True)

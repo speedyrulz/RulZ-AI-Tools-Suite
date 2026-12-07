@@ -448,7 +448,7 @@ def test_onnxruntime_is_checked_after_every_install_and_a_failure_only_warns(tmp
     assert r.returncode == 0 and "Install complete." in r.stdout, r.stdout + r.stderr
     assert installer.calls() == ["uv full", "fix --uv"]
     assert "Checking onnxruntime ..." in r.stdout
-    assert "[WARN] onnxruntime does not import: face scoring will be unavailable" in r.stdout
+    assert "[WARN] onnxruntime is not set up right: face scoring may be off or run on the CPU" in r.stdout
 
 
 @scripts

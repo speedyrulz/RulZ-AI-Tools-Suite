@@ -46,6 +46,8 @@ class Env:
         self.calls.append(f"{tool} {line.split(' pip ', 1)[1] if tool == 'uv' else line.split(' -m pip ', 1)[1]}")
         if any(self.calls[-1].startswith(f) for f in self.fail):
             return SimpleNamespace(returncode=1)
+        if "--dry-run" in cmd:
+            return SimpleNamespace(returncode=0)
         packages = [a for a in cmd if a.startswith("onnxruntime")]
         if "uninstall" in cmd:
             for p in packages:
@@ -64,6 +66,7 @@ def test_both_builds_are_replaced_by_the_gpu_build_alone_with_uv(capsys):
     env = Env({"onnxruntime": "1.32.0", "onnxruntime-gpu": "1.32.0"})
     assert env.main("--uv", "/usr/local/bin/uv") == 0
     assert env.calls == ["check",
+                         f"uv install --python {PY} --no-deps --reinstall --dry-run onnxruntime-gpu==1.32.0",
                          f"uv uninstall --python {PY} onnxruntime onnxruntime-gpu",
                          f"uv install --python {PY} --no-deps --reinstall onnxruntime-gpu==1.32.0",
                          "check"]
@@ -76,11 +79,13 @@ def test_both_builds_are_replaced_by_the_gpu_build_alone_with_uv(capsys):
 def test_pip_does_it_without_uv_and_when_uv_fails():
     env = Env({"onnxruntime": "1.32.0", "onnxruntime-gpu": "1.32.0"})
     assert env.main() == 0
-    assert env.calls[1:3] == ["pip uninstall -y onnxruntime onnxruntime-gpu",
+    assert env.calls[1:4] == ["pip install --no-deps --force-reinstall --dry-run onnxruntime-gpu==1.32.0",
+                              "pip uninstall -y onnxruntime onnxruntime-gpu",
                               "pip install --no-deps --force-reinstall onnxruntime-gpu==1.32.0"]
     env = Env({"onnxruntime": "1.32.0", "onnxruntime-gpu": "1.32.0"}, fail=("uv",))
     assert env.main("--uv", "uv") == 0
-    assert [c.split()[:2] for c in env.calls[1:5]] == [["uv", "uninstall"], ["pip", "uninstall"],
+    assert [c.split()[:2] for c in env.calls[1:7]] == [["uv", "install"], ["pip", "install"],  # the dry runs
+                                                       ["uv", "uninstall"], ["pip", "uninstall"],
                                                        ["uv", "install"], ["pip", "install"]]
     assert env.dists == {"onnxruntime-gpu": "1.32.0"}
 
@@ -89,9 +94,17 @@ def test_any_gpu_build_is_taken_when_the_same_version_cannot_be_had():
     env = Env({"onnxruntime": "1.32.0", "onnxruntime-gpu": "1.32.0"},
               fail=(f"uv install --python {PY} --no-deps --reinstall onnxruntime-gpu==",
                     "pip install --no-deps --force-reinstall onnxruntime-gpu=="))
-    assert env.main("--uv", "uv") == 0
+    assert env.main("--uv", "uv") == 0  # (its dry run passed: the index went away after it)
     assert env.calls[-2:] == [f"uv install --python {PY} --no-deps --reinstall onnxruntime-gpu", "check"]
     assert env.dists == {"onnxruntime-gpu": "1.33.0"}
+    gone = Env({"onnxruntime": "1.32.0", "onnxruntime-gpu": "1.32.0"},  # 1.32.0 no longer on the index
+               fail=(f"uv install --python {PY} --no-deps --reinstall --dry-run onnxruntime-gpu==",
+                     "pip install --no-deps --force-reinstall --dry-run onnxruntime-gpu=="))
+    assert gone.main("--uv", "uv") == 0
+    assert gone.calls[3:] == [f"uv install --python {PY} --no-deps --reinstall --dry-run onnxruntime-gpu",
+                              f"uv uninstall --python {PY} onnxruntime onnxruntime-gpu",
+                              f"uv install --python {PY} --no-deps --reinstall onnxruntime-gpu", "check"]
+    assert gone.dists == {"onnxruntime-gpu": "1.33.0"}
 
 
 def test_a_good_install_and_one_without_the_gpu_build_are_left_alone(capsys):
@@ -106,7 +119,8 @@ def test_a_good_install_and_one_without_the_gpu_build_are_left_alone(capsys):
 def test_a_lone_gpu_build_that_does_not_import_is_installed_again(capsys):
     env = Env({"onnxruntime-gpu": "1.32.0"}, broken_gpu=True)
     assert env.main() == 0
-    assert env.calls == ["check", "pip uninstall -y onnxruntime-gpu",
+    assert env.calls == ["check", "pip install --no-deps --force-reinstall --dry-run onnxruntime-gpu==1.32.0",
+                         "pip uninstall -y onnxruntime-gpu",
                          "pip install --no-deps --force-reinstall onnxruntime-gpu==1.32.0", "check"]
     assert "onnxruntime-gpu 1.32.0 does not import (ImportError: cannot import name" in capsys.readouterr().out
 
@@ -118,9 +132,20 @@ def test_a_repair_that_cannot_be_done_says_so_and_fails(capsys):
     out = capsys.readouterr().out
     assert "could not be uninstalled" in out
     assert "still not right: installed onnxruntime, onnxruntime-gpu; import fails: ImportError" in out
+    # offline (or no wheel for this Python): the dry runs fail, and a working import is never left with nothing
     env = Env({"onnxruntime": "1.32.0", "onnxruntime-gpu": "1.32.0"}, fail=("uv install", "pip install"))
+    assert env.main("--uv", "uv") == 1
+    assert env.dists == {"onnxruntime": "1.32.0", "onnxruntime-gpu": "1.32.0"}
+    assert not any("uninstall" in c for c in env.calls)
+    assert "cannot be installed now (no package index, or no wheel for this Python): nothing was uninstalled" \
+        in capsys.readouterr().out
+    # the dry run passed and the install itself failed after the uninstall: said so, and the installers warn
+    env = Env({"onnxruntime": "1.32.0", "onnxruntime-gpu": "1.32.0"},
+              fail=(f"uv install --python {PY} --no-deps --reinstall onnxruntime",
+                    "pip install --no-deps --force-reinstall onnxruntime"))
     assert env.main("--uv", "uv") == 1 and env.dists == {}
-    assert "could not be installed again" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "could not be installed again" in out and "still not right: installed none" in out
 
 
 def test_an_installer_that_is_missing_counts_as_failed():

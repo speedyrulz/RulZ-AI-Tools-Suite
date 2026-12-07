@@ -79,7 +79,7 @@ rem install (each one brings the CPU build back), which also repairs an install 
 echo.
 echo Checking onnxruntime ...
 "%PY%" scripts\fix_onnxruntime.py
-if errorlevel 1 echo [WARN] onnxruntime does not import: face scoring will be unavailable. See the lines above.
+if errorlevel 1 echo [WARN] onnxruntime is not set up right: face scoring may be off or run on the CPU. See the lines above; run install.bat again when the package index can be reached.
 
 :check_cuda
 echo.
