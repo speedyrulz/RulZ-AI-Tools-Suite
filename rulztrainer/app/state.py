@@ -29,6 +29,8 @@ class Hooks:
     history_job_dir: Callable[[dict, list], Any] | None = None  # webui.history_job_dir(record, records)
     fleet: Callable[[], Any] | None = None  # webui.fleet (None on an instance)
     history_root: Callable[[], Any] | None = None  # rulztrainer.history.history_dir (None: api.mount's default)
+    # webui.headless_form(notify=None): the classic Train form and its Model rules without a page (the settings draft)
+    form_factory: Callable[..., Any] | None = None
     job: JobState = field(default_factory=lambda: JOB)
 
 
