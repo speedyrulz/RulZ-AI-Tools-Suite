@@ -1,11 +1,12 @@
-import { AlertTriangle, ArrowUpCircle, CheckCircle2, FolderSearch, Wrench } from 'lucide-react'
+import { AlertTriangle, ArrowUpCircle, CheckCircle2, FolderSearch, Sparkles, Wrench } from 'lucide-react'
 import type { KeyboardEvent } from 'react'
 import type { AppView } from '@shared/types'
 import { cn, formatVersion } from '../lib/format'
 import { AppActions } from './AppActions'
 import { Badge } from './ui'
 
-export function StatusBadge({ view }: { view: AppView }) {
+/** `showNew` is off on an app's own page, which marks the app seen: the badge must not flash there first. */
+export function StatusBadge({ view, showNew = true }: { view: AppView; showNew?: boolean }) {
   const i = view.installed
   if (view.running) {
     return (
@@ -14,7 +15,13 @@ export function StatusBadge({ view }: { view: AppView }) {
       </Badge>
     )
   }
-  if (!i) return null
+  if (!i) {
+    return view.isNew && showNew ? (
+      <Badge tone="accent">
+        <Sparkles className="size-3" /> New
+      </Badge>
+    ) : null
+  }
   if (view.missing)
     return (
       <Badge tone="warn">

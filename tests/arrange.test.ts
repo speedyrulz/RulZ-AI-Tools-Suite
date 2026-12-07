@@ -29,7 +29,8 @@ function views(installed: string[] = [], updates: string[] = []): AppView[] {
     latestError: null,
     updateAvailable: updates.includes(app.id),
     running: false,
-    job: null
+    job: null,
+    isNew: false
   }))
 }
 

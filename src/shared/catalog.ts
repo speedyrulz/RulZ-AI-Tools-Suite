@@ -8,7 +8,9 @@ export const SUITE_REPO = 'speedyrulz/RulZ-AI-Tools-Suite'
 
 /** The categories, in the order the home page lists them, each with a line on what its apps are for. */
 export const CATEGORIES: { name: string; blurb: string }[] = [
-  { name: 'AI Training', blurb: 'Prepare datasets, train LoRAs and manage your models' },
+  { name: 'Training', blurb: 'Train LoRAs for image, video, music and language models' },
+  { name: 'Datasets', blurb: 'Caption and clean up training images' },
+  { name: 'Models', blurb: 'Find, check and share your model files' },
   { name: 'Images', blurb: 'Collect, sort, compare and lay out pictures' },
   { name: 'Video', blurb: 'Cut and repair clips' },
   { name: 'LLM', blurb: 'Run local language models and build apps with them' },
@@ -28,7 +30,7 @@ export const CATALOG: CatalogApp[] = [
       'your photos, and the Fleet tab queues runs ' +
       'on your vast.ai instances. The finished LoRAs load in ComfyUI (FIBO 2.0 LoRAs in diffusers; PAN 2 needs a ' +
       'ComfyUI build with PAN 2 support).',
-    category: 'AI Training',
+    category: 'Training',
     repo: SUITE_REPO,
     path: 'apps/RulzTrainer',
     tagPrefix: 'rulz-trainer-v',
@@ -80,7 +82,7 @@ export const CATALOG: CatalogApp[] = [
       'and for Stable Audio 3 (instrumental music and sound effects). Render samples with WebUI players, compare ' +
       'checkpoints by ear and export LoRAs for ComfyUI. Trains on this PC or on rented vast.ai GPUs. MiniMax-Music3, ' +
       'HeartMuLa and YuE2 are planned.',
-    category: 'AI Training',
+    category: 'Training',
     repo: SUITE_REPO,
     path: 'apps/rulz-music-trainer',
     tagPrefix: 'music-trainer-v',
@@ -107,7 +109,7 @@ export const CATALOG: CatalogApp[] = [
     name: 'RulZ LLM Trainer',
     tagline: 'LoRA trainer for local LLMs on 16 GB GPUs, with a WebUI',
     description: 'Train LoRA adapters for local language models on one or two 16 GB cards (Two copies for speed, or Split model for larger models such as 14B), including long agent sessions exported from RulZ LLM Suite. Bases load in bf16, int8 or 4-bit, and finished adapters export as GGUF for RulZ LLM Suite. MoE models, DPO and full fine-tuning are planned.',
-    category: 'AI Training',
+    category: 'Training',
     repo: SUITE_REPO,
     path: 'apps/rulz-llm-trainer',
     tagPrefix: 'llm-trainer-v',
@@ -138,7 +140,7 @@ export const CATALOG: CatalogApp[] = [
       'sources. Export the config or queue it on this PC or on vast.ai, read finished runs to see what went ' +
       'wrong and get a corrected next config, and ask Claude Code, Codex, Grok Build or Antigravity for a ' +
       'second opinion. It does not train anything and needs no GPU.',
-    category: 'AI Training',
+    category: 'Training',
     repo: SUITE_REPO,
     path: 'apps/RulZ-AI-Trainer-Optimizer',
     tagPrefix: 'trainer-optimizer-v',
@@ -185,7 +187,7 @@ export const CATALOG: CatalogApp[] = [
       'damaged copies, names files from Civitai and the Hugging Face cache, and links each LoRA to the RulZ AI ' +
       'Trainer run that made it. It can also rename, move and delete them: every action shows its plan first, and ' +
       'deleted files wait in a holding folder you can restore from.',
-    category: 'AI Training',
+    category: 'Models',
     repo: SUITE_REPO,
     path: 'apps/RulZ-Model-Library',
     tagPrefix: 'model-library-v',
@@ -338,7 +340,7 @@ export const CATALOG: CatalogApp[] = [
       'Caption training datasets with a local vision model. A thumbnail grid with an editable caption under every ' +
       'image, saved as .txt files next to them. Runs llama.cpp across one or more GPUs, uses any ' +
       'OpenAI-compatible server, or rents a vast.ai GPU for one job.',
-    category: 'AI Training',
+    category: 'Datasets',
     repo: SUITE_REPO,
     path: 'apps/Rulz-Training-Captioner',
     tagPrefix: 'training-captioner-v',
@@ -473,7 +475,7 @@ export const CATALOG: CatalogApp[] = [
       'or slider before/after view, shadows can be painted over to brighten them to match their surroundings, and ' +
       'Save all writes them out. Auto crop crops pictures to whatever you ' +
       'describe (a face, a dog), found by the SAM 3.1 AI model, and can clean them up in the same pass.',
-    category: 'AI Training',
+    category: 'Datasets',
     repo: SUITE_REPO,
     path: 'apps/RulZ-Image-Preparer',
     tagPrefix: 'image-preparer-v',
@@ -537,7 +539,7 @@ export const CATALOG: CatalogApp[] = [
       'go into one commit (or a pull request), bucket moves run on the Hub, and big uploads are read straight from ' +
       'disk. Send models and whole repos to your vast.ai instance, which downloads them itself, and run commands on ' +
       'it from the same page. Runs in your browser on this computer; your token stays here.',
-    category: 'AI Training',
+    category: 'Models',
     repo: SUITE_REPO,
     path: 'apps/RulZ-Huggingface-Manager',
     tagPrefix: 'hf-manager-v',
