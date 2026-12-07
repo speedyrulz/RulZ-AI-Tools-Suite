@@ -54,6 +54,14 @@ from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_s
 from rulztrainer.app import fleet as app_fleet, jobs as job_state
 from rulztrainer.app.jobs import JOB
 from rulztrainer.app.security import PROXY_HEADERS, is_local_viewer
+# the classic form's Model rules and the tables they read, shared with the headless form (the new UI's settings draft)
+from rulztrainer.app import rules as form_rules
+from rulztrainer.app.rules import (CUSTOM, EXTRA_TARGETS, FAMILY_FORM_KEYS, FAMILY_MODE_VALUES, FILE_QUANT_LABELS,
+                                   FILE_SOURCE, FORM_FAMILY_KEYS, HF_ONLY_ARCHS, HF_SOURCE, LTX_ARCHS, MERGE_EXPERTS,
+                                   N_BLOCKS, N_BLOCKS_MAX, PRODIGYPLUS_LOCKS, TARGETS, _LORA_MODE_VALUES, anima_29b,
+                                   default_save_path, family_blocks, file_quant_options, is_wan22_14b_arch,
+                                   merge_loras_clean, preset_arch, schedule_reason, single_file_source_allowed,
+                                   sync_alpha_scale, sync_schedule, sync_weight_noise)
 try:  # renting a vast.ai GPU and sending a run there: a missing or broken module only leaves it out
     from rulztrainer import vastui
 except Exception as _vast_error:  # noqa: BLE001
@@ -62,92 +70,7 @@ except Exception as _vast_error:  # noqa: BLE001
 
 ROOT = Path(__file__).resolve().parent
 os.chdir(ROOT)
-CUSTOM = "Custom path / repo id"
-HF_SOURCE = "Hugging Face repo / diffusers folder"
-FILE_SOURCE = "Single safetensors files (ComfyUI)"
-TARGETS = ["q", "k", "v", "o", "ffn_up_gate", "ffn_down"]
-# model-specific LoRA target groups (see rulztrainer.archs): name -> (families that have it, tooltip)
-EXTRA_TARGETS = {
-    "cross_attn": (("fibo2",), "text cross-attention in the 5 injection blocks"),
-    "adaln": (("fibo2",), "per-block modulation Linear"),
-    "refiner": (("fibo2",), "the 2 noise-refiner blocks"),
-    "perceiver": (("fibo2",), "the gist-token resampler"),
-    "attn_gate": (("krea2",), "the sigmoid output gate of every attention (Krea's own LoRAs train it too; on by "
-                              "default)"),
-    "text_fusion": (("krea2",), "the text fusion blocks that mix the 12 text encoder layers (on by default: the usual "
-                                "recipe leaves them under-trained)"),
-    "text_in": (("qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b"),
-                "the text projection that brings the text encoder's features into the model"),
-    "embed": (("fibo2", "krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "zimage", "anima"),
-              "image / text / timestep embedders and the final layer"),
-    "mode_blocks": (("flux3_klein",), "the 5 text and 5 image per-mode blocks that run before the 28 joint ones (on by "
-                                      "default: the attention / feed-forward groups apply there too)"),
-    "modulation": (("flux3_klein", "flux2_klein", "flux2_klein4b", "zimage", "anima"),
-                   "the shift / scale / gate projections of the timestep"),
-    "token_refiner": (("minimax_h3",), "the 2 token-refiner blocks over the text (musubi-tuner leaves them out; the "
-                                       "training adapters train them)"),
-}
-N_BLOCKS = {"moss_image": 42, "fibo2": 44, "krea2": 28, "qwen_image21": 32, "flux3_klein": 28, "flux2_klein": 32,
-            "flux2_klein4b": 25}  # Klein 4B: 5 double + 20 single
-# Ideogram 4: 34 blocks; its per-block modulation, text projection and embedders are LoRA targets too
-N_BLOCKS["ideogram4"] = 34
-N_BLOCKS["zimage"] = 30  # Z-Image: 30 main blocks (the 2 noise-refiner and 2 context-refiner blocks stay resident)
-N_BLOCKS["anima"] = 28  # Anima Base and Turbo: 28 blocks (the community's Anima 2.9B has 40: family_blocks)
-for _t in ("adaln", "text_in", "embed"):
-    EXTRA_TARGETS[_t] = (EXTRA_TARGETS[_t][0] + ("ideogram4",), EXTRA_TARGETS[_t][1])
-N_BLOCKS["minimax_h3"] = 50
-N_BLOCKS["p_h3_image"] = 50  # P-H3-Image: H3's transformer
-N_BLOCKS["minimax_h3_image"] = 50  # MiniMax-H3-Image: H3's transformer without the audio stream
-EXTRA_TARGETS["token_refiner"] = (("minimax_h3", "p_h3_image", "minimax_h3_image"),
-                                  EXTRA_TARGETS["token_refiner"][1])
-N_BLOCKS["pan2"] = 44  # PAN 2: 44 joint blocks; its 4 text-refiner blocks are a LoRA target of their own
-N_BLOCKS["wan22_5b"] = 30  # Wan 2.2 TI2V-5B: 30 transformer blocks
-N_BLOCKS["wan22_14b"] = 40  # Wan 2.2 T2V-A14B: 40 transformer blocks per expert
-N_BLOCKS["wan22_14b_i2v"] = 40  # Wan 2.2 I2V-A14B: 40 transformer blocks per expert
-LTX_ARCHS = ("ltx2", "ltx25")  # Lightricks' LTX-2.x dual-stream audio-video models
-HF_ONLY_ARCHS = ("ltx25",)  # families that refuse model_source="files" (single files not supported)
-N_BLOCKS["ltx2"] = 48  # LTX-2.3: 48 dual-stream audio-video blocks
-N_BLOCKS["ltx25"] = 48  # LTX-2.5: 48 dual-stream audio-video blocks
-EXTRA_TARGETS.update({
-    "audio_q": (LTX_ARCHS, "audio attention q (self and text)"),
-    "audio_k": (LTX_ARCHS, "audio attention k (self and text)"),
-    "audio_v": (LTX_ARCHS, "audio attention v (self and text)"),
-    "audio_o": (LTX_ARCHS, "audio attention out (self and text)"),
-    "audio_ffn_up": (LTX_ARCHS, "audio feed-forward in"),
-    "audio_ffn_down": (LTX_ARCHS, "audio feed-forward out"),
-    "av_q": (LTX_ARCHS, "audio-video cross attention q (both directions)"),
-    "av_k": (LTX_ARCHS, "audio-video cross attention k (both directions)"),
-    "av_v": (LTX_ARCHS, "audio-video cross attention v (both directions)"),
-    "av_o": (LTX_ARCHS, "audio-video cross attention out (both directions)"),
-    "gate": (LTX_ARCHS, "the attentions' per-head gate logits"),
-})
-EXTRA_TARGETS["token_refiner"] = (EXTRA_TARGETS["token_refiner"][0] + ("pan2",),
-                                  "the token-refiner blocks over the text (MiniMax H3: 2, which musubi-tuner leaves "
-                                  "out and the training adapters train; PAN 2: 4)")
-# SDXL: 70 transformer blocks across the UNet's three levels; "proj" is each Transformer2DModel's proj_in / proj_out (on by
-# default, with q k v o and the two feed-forward groups)
-N_BLOCKS["sdxl"] = 70
-EXTRA_TARGETS["proj"] = (("sdxl",), "each transformer's proj_in / proj_out (the linear layers in and out of its blocks)")
 COMPILE_CHOICES = {"auto": "auto: runs of 100+ steps", True: "on", False: "off"}
-N_BLOCKS_MAX = max(N_BLOCKS.values())
-
-
-def preset_arch(preset: str, model_path: str = "") -> str:
-    """The model family behind a preset name (or a custom path / repo id)."""
-    path = (model_path or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
-    return TrainConfig(model_path=path).arch_name()
-
-
-def anima_29b(name: str) -> bool:
-    """Does a model path, repo id or file name say Anima 2.9B (the community's 40-block expansion)?"""
-    return bool(re.search(r"2[._-]?9b", str(name or "").lower()))
-
-
-def family_blocks(preset: str, model_path: str = "") -> int:
-    """The blocks of the model a preset (or a custom path) names: N_BLOCKS by family, and 40 for Anima 2.9B."""
-    path = (model_path or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
-    fam = TrainConfig(model_path=path).arch_name()
-    return 40 if fam == "anima" and anima_29b(path) else N_BLOCKS[fam]
 
 
 def config_blocks(cfg: TrainConfig) -> int:
@@ -163,15 +86,6 @@ def config_blocks(cfg: TrainConfig) -> int:
         return 40 if anima_29b(cfg.transformer_file or cfg.model_path) else 28
 
 
-# capabilities.py names TrainConfig fields; where the form's control has another name or holds a mode instead of the
-# value (the three LoRA files: a mode select plus a path field), these map one to the other
-FAMILY_FORM_KEYS = {"turbo_lora": "turbo_mode", "sample_lora": "sample_lora_mode", "training_adapter": "adapter_mode"}
-_LORA_MODE_VALUES = {"auto": "auto", "none": "", "file": "a_file.safetensors"}  # the mode's value in the config
-FAMILY_MODE_VALUES = {"turbo_mode": _LORA_MODE_VALUES, "sample_lora_mode": _LORA_MODE_VALUES,
-                      "adapter_mode": _LORA_MODE_VALUES}
-FORM_FAMILY_KEYS = {v: k for k, v in FAMILY_FORM_KEYS.items()}
-
-
 def is_fibo_preset(preset: str, model_path: str = "") -> bool:
     return preset_arch(preset, model_path) == "fibo2"
 
@@ -179,11 +93,6 @@ def is_fibo_preset(preset: str, model_path: str = "") -> bool:
 def is_ltx_arch(family: str) -> bool:
     """True for an LTX-2.x audio-video family (LTX-2.3, LTX-2.5)."""
     return family in LTX_ARCHS
-
-
-def is_wan22_14b_arch(family: str) -> bool:
-    """True for Wan 2.2 A14B two-expert families (T2V-A14B and I2V-A14B)."""
-    return family in WAN22_14B_FAMILIES
 
 
 WAN22_14B_TOOLS_REASON = "Not available for Wan 2.2 A14B yet (two-expert LoRA pairs)."
@@ -263,21 +172,11 @@ def form_keyframe_args(w: dict) -> dict:
             "files": val("model_source") == FILE_SOURCE, "finetune": bool(val("finetune"))}
 
 
-def single_file_source_allowed(family: str) -> bool:
-    """True when a family supports single-file training (model_source="files")."""
-    return family not in HF_ONLY_ARCHS
-
-
 def model_files_allowed(preset: str, model_path: str = "") -> bool:
     """True when the model the form names (the preset, or a Custom path typed) can be read from single files."""
     return single_file_source_allowed(preset_arch(preset, model_path))
 QUANTS = ["auto", "none", "int8", "int8_convrot", "nvfp4"]
 MP_OPTIONS = {mp: f"{mp:g} MP ({mp_to_side(mp)}^2)" for mp in MEGAPIXEL_CHOICES}
-# the single files to download (Comfy-Org's repackages): which format
-FILE_QUANT_LABELS = {"int8_convrot": "int8 ConvRot (about half of bf16)", "fp8_scaled": "fp8 scaled",
-                     "bf16": "bf16 (full size)"}
-FILE_QUANT_LABELS["nvfp4_mixed"] = "nvfp4 mixed (about a quarter of bf16)"  # Ideogram 4's
-FILE_QUANT_LABELS["nvfp4"] = "nvfp4 (about a third of bf16)"  # Ideogram 4's Qwen3-VL-8B text encoder
 TURBO_MODES = {"auto": "The model's turbo LoRA (downloaded)", "none": "None: full-quality sampling",
                "file": "A LoRA file"}
 SAMPLE_LORA_MODES = {"auto": "The model's sampling LoRA (downloaded; MOSS-Image Base: the SFT LoRA)", "none": "None",
@@ -286,25 +185,9 @@ ADAPTER_MODES = {"auto":"The model's training adapter (downloaded; Qwen-Image 2.
                  "file": "A LoRA file"}
 ADAPTER_MODES["auto"] = ("The model's training adapter (downloaded; Qwen-Image 2.1, MiniMax H3, P-H3-Image, "
                          "MiniMax-H3-Image, Z-Image Turbo)")
-# MiniMax H3's Comfy-Org formats (h3/loading.py: the pruned files drop the ~13B AdaLN parameters)
-FILE_QUANT_LABELS.update({"pruned_int8_convrot": "pruned int8 ConvRot (21.0 GB, for 16 GB cards)",
-                          "pruned_bf16": "pruned bf16 (40.2 GB)", "nvfp4_awq": "NVFP4 AWQ (15.7 GB)"})
-# MiniMax-H3-Image's 4-bit file (ComfyUI's asym_w4a8_int8): decoded on read to the int8 weight it stands for
-FILE_QUANT_LABELS["w4a8"] = "w4a8 (4-bit file, 12.5 GB to download; int8 in memory)"
-# LTX-2.3's fp8 all-in-one file (29.1 GB) and Gemma 3 12B fp4_mixed text encoder (9.4 GB)
-FILE_QUANT_LABELS["fp8"] = "fp8 (about half of bf16)"
-FILE_QUANT_LABELS["fp4_mixed"] = "fp4 mixed (about a third of bf16)"
 SAMPLE_ASPECTS = {"1:1": "1:1 square", "4:5": "4:5 portrait", "3:4": "3:4 portrait", "2:3": "2:3 portrait",
                   "9:16": "9:16 portrait", "5:4": "5:4 landscape", "4:3": "4:3 landscape", "3:2": "3:2 landscape",
                   "16:9": "16:9 landscape", "21:9": "21:9 wide"}
-
-
-def file_quant_options(family: str, kind: str) -> dict[str, str]:
-    """The formats Comfy-Org offers a family's diffusion model ("model") or text encoder ("text") in."""
-    from rulztrainer.config import COMFY_DIFFUSION_QUANTS, COMFY_TEXT_ENCODER_QUANTS
-
-    table = COMFY_DIFFUSION_QUANTS if kind == "model" else COMFY_TEXT_ENCODER_QUANTS
-    return {q: FILE_QUANT_LABELS[q] for q in table.get(family, ("int8_convrot", "bf16"))}
 
 
 def aspect_size(aspect: str, mp: float) -> tuple[int, int]:
@@ -2399,34 +2282,11 @@ class RaceRows:
             self.on_change()
 
 
-MERGE_EXPERTS = {"both": "Both experts", "high": "High-noise expert", "low": "Low-noise expert"}
 MERGE_LORAS_HINT = ("The LoRAs are added to the model's own weights as it loads, before it is quantized, in list "
                     "order, each at its strength. On for training, samples and probes. Not in the saved LoRA, whose "
                     "file names them: load them first at the same strength in ComfyUI. Refused: OFT, BOFT, OFT + "
                     "LoRA and GLoRA files, Tucker-decomposed LoKr / LoHa / LoCon files, and a LoRA that fits no "
                     "layer of the model; text-encoder parts are not merged. Untested on real weights.")
-
-
-def merge_loras_clean(rows, family: str | None = None, keep_empty: bool = False) -> list[dict]:
-    """The rows of the "Merge LoRAs into the model" list as TrainConfig.merge_loras holds them: {"path", "strength",
-    "expert"}. An empty path is left out (keep_empty: kept, for the editor), a missing strength is 1.0, and
-    `expert` is "both" unless the family is a Wan 2.2 A14B one (family None: left as it is)."""
-    out = []
-    for r in rows or []:
-        if not isinstance(r, dict):
-            continue
-        path = str(r.get("path") or "").strip()
-        if not path and not keep_empty:
-            continue
-        try:
-            strength = float(r.get("strength")) if r.get("strength") is not None else 1.0
-        except (TypeError, ValueError):
-            strength = 1.0
-        expert = r.get("expert") if r.get("expert") in MERGE_EXPERTS else "both"
-        if family is not None and not is_wan22_14b_arch(family):
-            expert = "both"
-        out.append({"path": path, "strength": strength, "expert": expert})
-    return out
 
 
 class MergeLoraRows:
@@ -2885,8 +2745,14 @@ def dataset_ref_button(picker, textarea) -> None:
     picker.listeners.append(rebuild)
 
 
+def _rules_state(name: str) -> property:
+    """A Form attribute that is its rules engine's state: Form.target_family is Form.rules.target_family."""
+    return property(lambda self: getattr(self.rules, name), lambda self, value: setattr(self.rules, name, value))
+
+
 class Form:
-    """Holds the NiceGUI widgets and converts to/from TrainConfig."""
+    """Holds the NiceGUI widgets and converts to/from TrainConfig. The Model rules are its engine's
+    (rulztrainer/app/rules.py); the methods of the same names hand over to it."""
 
     def __init__(self):
         self.w: dict[str, object] = {}
@@ -2894,13 +2760,34 @@ class Form:
         self.quant_copies: dict[str, object] = {}  # the wizard's download format selects, bound to the form's
         self.family_notes: dict[str, list] = {}  # form key -> labels that show why the model does not take the setting
         self.family_mirrors: dict[str, list] = {}  # form key -> the wizard's own controls for the setting
-        self.family_options: dict[int, tuple] = {}  # control id -> (control, its full options), kept while filtered
-        self.family_limited: set[str] = set()  # the form keys the picked model restricts right now
         self.family_callbacks: list = []  # called with (family,) when apply_family_support updates the model
-        self.preset_sync = False  # True while from_config moves the preset switch (its on_change must not re-apply)
-        self.loading = False  # True while from_config fills the widgets
-        self.target_family = TrainConfig().arch_name()  # the family whose default LoRA targets the boxes started from
         self.emptied: list[str] = []  # the number boxes the last to_config read empty (each took its default)
+        # the Model rules and their state (target_family, loading, preset_sync, family_limited ...: the properties
+        # below) are its engine's, rulztrainer/app/rules.py, which the headless form runs too
+        self._rules = form_rules.RulesEngine(self)
+
+    @property
+    def rules(self) -> form_rules.RulesEngine:
+        """This form's rules engine (made on first use for a Form made without __init__, as some tests do)."""
+        engine = self.__dict__.get("_rules")
+        if engine is None:
+            engine = self.__dict__["_rules"] = form_rules.RulesEngine(self)
+        return engine
+
+    target_family = _rules_state("target_family")
+    explicit_arch = _rules_state("explicit_arch")
+    hf_source_by_family = _rules_state("hf_source_by_family")
+    turbo_none_by_family = _rules_state("turbo_none_by_family")
+    preset_sync = _rules_state("preset_sync")
+    loading = _rules_state("loading")
+    family_options = _rules_state("family_options")
+    family_limited = _rules_state("family_limited")
+    family_released = _rules_state("family_released")
+
+    def notify(self, message, **kwargs) -> None:
+        """The rules' notices: ui.notify (looked up when called, so a test that replaces it sees them); a headless
+        form puts its own in this place."""
+        ui.notify(message, **kwargs)
 
     def value(self, key):
         """A widget's value. An emptied number box (None) of a setting whose default is a number reads as that
@@ -2917,163 +2804,50 @@ class Form:
                 return default
         return val
 
+    # ---- the Model rules (rulztrainer/app/rules.py)
     def ticked_targets(self) -> set[str]:
-        return {t for t in TARGETS + list(EXTRA_TARGETS)
-                if self.w.get(f"target_{t}") is not None and self.w[f"target_{t}"].value}
+        return self.rules.ticked_targets()
 
     def effective_family(self) -> str:
-        """The family as the form shows it: a model_arch a loaded config set (while the model fields are as loaded),
-        else the preset, else the typed path. Never the hidden single-file fields (a kept transformer_file)."""
-        preset = self.w["model_preset"].value
-        path = self.w["model_path"].value if self.w.get("model_path") is not None else ""
-        explicit = getattr(self, "explicit_arch", None)
-        if explicit and explicit[1:] == (preset, path):
-            return explicit[0]
-        return preset_arch(preset, path)
+        return self.rules.effective_family()
 
     def follow_family_targets(self) -> None:
-        """On a model change, tick the new family's default LoRA targets and train every block. Each family names its
-        layers and numbers its blocks its own way, so ticks, a block list and the photos' layers chosen for the
-        previous model do not carry over (a notice says so when they were not that model's defaults). Variants of one
-        family (Krea 2 Raw and Turbo) keep them; a loaded config or restored page brings its own."""
-        family = self.effective_family()
-        if family == self.target_family:
-            return
-        if not self.loading:
-            self.reset_family_layers(self.target_family, family)
-            # the sample steps / CFG likewise: each family samples at its own (its turbo LoRA's, or full quality)
-            self.clear_foreign_sampling_files(family)
-            self.follow_family_source(self.target_family, family)
-            old_turbo = self.turbo_on()
-            self.follow_family_turbo(self.target_family, family)
-            self.follow_sample_defaults(self.target_family, family, old_turbo, self.turbo_on())
-            self.set_quant_options(family)
-            self.apply_family_support(family, notify=True)
-        self.target_family = family
-        if not self.loading:
-            self.sync_video_data_preset()  # the Training data menu shows what the reset layers now match
+        self.rules.follow_family_targets()
 
     def reset_family_layers(self, old_family: str, new_family: str) -> list[str]:
-        """Put the LoRA's layers back to the new family's defaults: its default target ticks, every block, and no
-        separate layers or blocks for photos. Returns what differed from the old family's defaults (and so was the
-        user's own choice), which a notice names."""
-        lost = []
-        if self.ticked_targets() != set(ARCH_DEFAULT_TARGETS.get(old_family, ())):
-            lost.append("Target layers")
-        for t in TARGETS + list(EXTRA_TARGETS):
-            if self.w.get(f"target_{t}") is not None:
-                self.w[f"target_{t}"].value = t in ARCH_DEFAULT_TARGETS[new_family]
-        for key, label, empty in (("lora_blocks", "Blocks to train", ""), ("still_lora_targets", "Layers photos train", []),
-                                  ("still_lora_blocks", "Blocks photos train", "")):
-            widget = self.w.get(key)
-            if widget is None:
-                continue
-            value = widget.value
-            if key == "lora_blocks" and str(value or "").strip().lower() in ("", "all", "*"):
-                value = ""  # every block already ("all" is how a block preset says it)
-            if value:
-                lost.append(label)
-            widget.value = empty
-        if lost:
-            text = (f"{', '.join(lost)} set to {capabilities.display_name(new_family)}'s defaults: the choices made for "
-                    f"{capabilities.display_name(old_family)} do not carry over to another model")
-            try:
-                ui.notify(text, type="info", multi_line=True)
-            except Exception:  # noqa: BLE001 - no page to show it on (a test, a page that went away)
-                pass
-        return lost
+        return self.rules.reset_family_layers(old_family, new_family)
 
     def follow_family_source(self, old_family: str, new_family: str) -> None:
-        """HF-only families (LTX-2.5) refuse model_source="files": picking one moves model_source to Hugging Face
-        (hiding the single-file fields), and leaving it moves back what this set. A choice the user made stays."""
-        src = self.w.get("model_source")
-        if src is None:
-            return
-        if not single_file_source_allowed(new_family) and src.value != HF_SOURCE:
-            src.value = HF_SOURCE
-            self.hf_source_by_family = True
-        elif not single_file_source_allowed(old_family) and single_file_source_allowed(new_family):
-            if src.value == HF_SOURCE and getattr(self, "hf_source_by_family", False):
-                src.value = FILE_SOURCE
-            self.hf_source_by_family = False
+        self.rules.follow_family_source(old_family, new_family)
 
     def clear_foreign_sampling_files(self, family: str) -> None:
-        """On a model change, empty the sampling model and set the sampling-only LoRA files back to auto when their
-        names belong to another family: the previous model's (Krea 2's krea/Krea-2-Turbo preview model, its turbo
-        LoRA) would otherwise stay in fields the new model's page hides, and its run sample on Krea 2 Turbo."""
-        from rulztrainer.config import sampling_file_family
-
-        def foreign(key):
-            value = (self.w[key].value or "").strip() if self.w.get(key) is not None else ""
-            named = sampling_file_family(key, value)
-            return named is not None and named != family
-
-        cleared = []
-        if foreign("sample_model_path"):
-            self.w["sample_model_path"].value = ""
-            cleared.append("sampling model")
-        for key, mode, label in (("turbo_lora", "turbo_mode", "turbo LoRA"),
-                                 ("sample_lora", "sample_lora_mode", "sampling LoRA"),
-                                 ("training_adapter", "adapter_mode", "training adapter")):
-            if self.w.get(mode) is not None and self.w[mode].value == "file" and foreign(key):
-                self.w[key].value = ""
-                self.w[mode].value = "auto"
-                cleared.append(label)
-        if cleared:
-            ui.notify(f"The previous model's {', '.join(cleared)} cleared (set back to auto) for the new model",
-                      type="info")
+        self.rules.clear_foreign_sampling_files(family)
 
     def turbo_on(self) -> bool:
-        mode = self.w.get("turbo_mode")
-        return mode is None or mode.value != "none"
+        return self.rules.turbo_on()
 
     def follow_family_turbo(self, old_family: str, new_family: str) -> None:
-        """Ideogram 4 (ARCH_TURBO_DEFAULT_OFF) starts without its turbo LoRA: picking it moves Turbo LoRA from auto to
-        none, and leaving it moves back the none this set. A mode the user chose (none or a file, for another model
-        too) stays, and a saved config never comes through here (the form is loading)."""
-        mode = self.w.get("turbo_mode")
-        if mode is None:
-            return
-        if new_family in ARCH_TURBO_DEFAULT_OFF and old_family not in ARCH_TURBO_DEFAULT_OFF and mode.value == "auto":
-            mode.value = "none"
-            self.turbo_none_by_family = True
-        elif old_family in ARCH_TURBO_DEFAULT_OFF and new_family not in ARCH_TURBO_DEFAULT_OFF:
-            if mode.value == "none" and getattr(self, "turbo_none_by_family", False):
-                mode.value = "auto"
-            self.turbo_none_by_family = False
+        self.rules.follow_family_turbo(old_family, new_family)
 
     def follow_sample_defaults(self, old_family: str, new_family: str, old_turbo: bool, new_turbo: bool) -> None:
-        """Move the sample steps / CFG to the new family's or mode's defaults (turbo LoRA: ARCH_SAMPLE_DEFAULTS; none:
-        ARCH_FULL_SAMPLE), unless the user changed them from the old defaults (their own choice stays)."""
-        from rulztrainer.config import ARCH_FULL_SAMPLE
-
-        steps, cfg = self.w.get("sample_steps"), self.w.get("sample_cfg")
-        if steps is None or cfg is None:
-            return
-        try:
-            current = (int(steps.value), float(cfg.value))
-        except (TypeError, ValueError):
-            return
-        def defaults(family, turbo):  # a family without a turbo LoRA (FLUX 3 Klein) samples at full quality
-            return ARCH_SAMPLE_DEFAULTS.get(family, ARCH_FULL_SAMPLE[family]) if turbo else ARCH_FULL_SAMPLE[family]
-
-        if current == defaults(old_family, old_turbo):
-            steps.value, cfg.value = defaults(new_family, new_turbo)
+        self.rules.follow_sample_defaults(old_family, new_family, old_turbo, new_turbo)
 
     def set_quant_options(self, family: str) -> None:
-        """The quant choices of the single files to download follow the family (Krea 2 also has fp8)."""
-        for key, kind in (("model_file_quant", "model"), ("text_encoder_file_quant", "text")):
-            sel = self.w.get(key)
-            if sel is not None:
-                opts = file_quant_options(family, kind)
-                copy = self.quant_copies.get(key)
-                if copy is not None:  # first: a bound select that lacks the value blanks it for both
-                    copy.set_options(opts)
-                value = sel.value if sel.value in opts else "int8_convrot" if "int8_convrot" in opts else next(iter(opts))
-                if family == "minimax_h3" and kind == "model" and value == "int8_convrot":
-                    value = "pruned_int8_convrot"  # H3: the pruned file (21 GB) instead of the full one (34 GB)
-                sel.set_options(opts, value=value)
+        self.rules.set_quant_options(family)
 
+    def current_family(self) -> str:
+        return self.rules.current_family()
+
+    def apply_video_data_preset(self, name: str) -> None:
+        self.rules.apply_video_data_preset(name)
+
+    def sync_video_data_preset(self) -> None:
+        self.rules.sync_video_data_preset()
+
+    def apply_family_support(self, family: str | None = None, notify: bool = False, release: bool = False) -> list[str]:
+        return self.rules.apply_family_support(family, notify=notify, release=release)
+
+    # ---- the page's parts the rules update
     def family_note(self, key: str):
         """The label under a Train tab setting that says why the picked model does not take it (made on first use,
         beside the control; hidden with it)."""
@@ -3104,129 +2878,6 @@ class Form:
         """Register the wizard's controls for form key `key` (bound to the form's widget): they are disabled and
         filtered with it."""
         self.family_mirrors.setdefault(key, []).extend(controls)
-
-    def current_family(self) -> str:
-        return preset_arch(self.w["model_preset"].value, self.w["model_path"].value)
-
-    def apply_video_data_preset(self, name: str) -> None:
-        """The "Training data" menu (a video model): its preset's clip frames, LoRA layers and blocks and the
-        photos' layers in a mixed dataset (config.video_data_preset). Not while the page fills itself in."""
-        if self.loading or self.preset_sync or not name:
-            return
-        family = self.current_family()
-        if family not in VIDEO_ARCHS:
-            return
-        try:
-            frames = int(self.w["train_frames"].value or 1)
-        except (TypeError, ValueError):
-            frames = 1
-        vals = video_data_preset(name, family, frames)
-        self.w["train_frames"].value = vals["train_frames"]
-        for t in TARGETS + list(EXTRA_TARGETS):
-            box = self.w.get(f"target_{t}")
-            if box is not None:
-                box.value = t in vals["lora_targets"]
-        for _ in range(2):  # the block boxes write their own text as they tick: the preset's text goes in last
-            self.w["lora_blocks"].value = vals["lora_blocks"]
-        for key in ("still_lora_targets", "still_lora_blocks"):
-            if key in self.w:
-                self.w[key].value = list(vals[key]) if isinstance(vals[key], list) else vals[key]
-        what = {"video": f"clips of {vals['train_frames']} frames train every LoRA layer on every block",
-                "photos": "pictures only; the feed-forward layers of every block train, the attention (motion) "
-                          "is left alone",
-                "mixed": f"clips of {vals['train_frames']} frames train every layer; photos train the "
-                         "feed-forward layers only"}[name]
-        ui.notify(f"{VIDEO_DATA_PRESETS[name]}: {what}", type="info")
-
-    def sync_video_data_preset(self) -> None:
-        """The "Training data" menu shows the preset the form matches (blank for a mix of one's own)."""
-        menu = self.extras.get("video_data_preset")
-        if menu is None:
-            return
-        try:
-            cfg = self.to_config()
-        except Exception:  # noqa: BLE001 - a half-filled form: leave the menu as it is
-            return
-        name = detect_video_data_preset(cfg.arch_name(), cfg)
-        if menu.value != name:
-            self.preset_sync = True
-            try:
-                menu.value = name
-            finally:
-                self.preset_sync = False
-
-    def apply_family_support(self, family: str | None = None, notify: bool = False, release: bool = False) -> list[str]:
-        """Grey out what the picked model cannot do (capabilities.py, the table the run-start check reads too): a
-        setting it does not take is put back to its default, disabled and explained ("Not available for SDXL: ...");
-        a choice list loses the values the model refuses; a setting the model takes again is switched back on.
-        Returns the settings that were reset (notify: said in one message). release: lift every restriction (before
-        values are loaded: a choice list that lacks a value refuses it)."""
-        family = family or self.current_family()
-        limited = {}
-
-        def form_value(field):
-            ctl = self.w.get(FAMILY_FORM_KEYS.get(field, field))
-            return None if ctl is None else ctl.value
-
-        for field, rule in ({} if release else capabilities.rules_for(family)).items():
-            key = FAMILY_FORM_KEYS.get(field, field)
-            # a rule that holds only while another setting has some value (SDXL's Keel face gain, with a Keel
-            # optimizer) follows that setting: the optimizer's own change runs this again
-            if self.w.get(key) is not None and rule.applies(form_value):
-                limited[key] = (field, rule)
-        reset = []
-        for key in self.family_limited | set(limited):
-            widget = self.w.get(key)
-            if widget is None:
-                continue
-            field, rule = limited.get(key, (None, None))
-            controls = [widget] + [c for c in self.family_mirrors.get(key, []) if not getattr(c, "is_deleted", False)]
-            modes = FAMILY_MODE_VALUES.get(key, {})
-            # an ignored setting (the model never reads it) is greyed out with its value kept, so switching to another
-            # model and back does not lose it; only a refused setting is put back and its choices filtered
-            ignored = rule is not None and rule.ignored
-            disabled = ignored or (rule is not None and getattr(widget, "options", None) is None)
-            if disabled and not ignored and not rule.allows(widget.value):
-                widget.value = rule.default
-                if not rule.ignored:
-                    reset.append(field)
-            for ctl in controls:
-                if getattr(ctl, "options", None) is None:
-                    continue
-                full = self.family_options.setdefault(id(ctl), (ctl, ctl.options))[1]
-                ok = (lambda o: True) if rule is None or ignored else (lambda o: rule.allows(modes.get(o, o)))
-                kept = [o for o in full if ok(o)]
-                shown = {o: full[o] for o in kept} if isinstance(full, dict) else kept
-                value = ctl.value
-                if not ok(value):
-                    value = "auto" if "auto" in kept and modes else (rule.default if rule.default in kept else kept[0])
-                    if ctl is widget and not rule.ignored:
-                        reset.append(field)
-                if (shown != ctl.options or value != ctl.value) and hasattr(ctl, "set_options"):
-                    ctl.set_options(shown, value=value)
-                if ctl is widget and rule is not None and len(kept) <= 1:
-                    disabled = True
-            for ctl in controls:  # the wizard's copies too, its one-choice selects included
-                if hasattr(ctl, "enable"):
-                    (ctl.disable if disabled else ctl.enable)()
-            text = capabilities.reason(family, field) if rule is not None else ""
-            if rule is not None:
-                self.family_note(key)
-            for lbl in self.family_notes.get(key, []):
-                lbl.text = text
-                lbl.visible = bool(text) and (getattr(widget, "visible", True) if getattr(lbl, "rz_train_note", False) else True)
-        self.family_limited = set(limited)
-        self.family_released = release  # values are being loaded: the optimizer's change must not filter yet
-        ds_picker = self.w.get("datasets")
-        if isinstance(ds_picker, DatasetPicker):
-            ds_picker.set_edit_visible(capabilities.edit_training(family))
-        if not release:
-            for fn in self.family_callbacks:
-                fn(family)
-        if reset and notify:
-            ui.notify(f"{', '.join(dict.fromkeys(reset))} reset: not available for {capabilities.display_name(family)}",
-                      type="info")
-        return reset
 
     def to_config(self) -> TrainConfig:
         self.emptied = []
@@ -3553,8 +3204,8 @@ class Form:
             # a saved config of an HF-only family (LTX-2.5) with the files source: its radio and single-file fields are
             # hidden, so it could not be set back and Start would fail
             values["model_source"] = HF_SOURCE
-            ui.notify(f"{shown} reads Hugging Face only: the model source was moved from single files to "
-                      "Hugging Face", type="warning")
+            self.notify(f"{shown} reads Hugging Face only: the model source was moved from single files to "
+                        "Hugging Face", type="warning")
         values["datasets"] = [{"path": sp.path, "resolutions": list(sp.resolutions), "repeats": sp.repeats,
                                "trigger": sp.trigger, "class": sp.subject_class, "kind": sp.subject_kind,
                                **({"weight": sp.weight} if sp.weight != 1.0 else {}),
@@ -3567,8 +3218,8 @@ class Form:
         if is_wan22_14b_arch(shown) and (cfg.soup_files or cfg.noise_files):
             # the soup and the noise check are not offered for the two experts: the loaded files would stay hidden
             values.update(soup_files="", soup_run=False, noise_files="", noise_run=False)
-            ui.notify("The soup and noise check are not available for Wan 2.2 A14B: the soup and noise files of "
-                      "this config were cleared", type="warning")
+            self.notify("The soup and noise check are not available for Wan 2.2 A14B: the soup and noise files of "
+                        "this config were cleared", type="warning")
         values["turbo_mode"] = ("auto" if cfg.turbo_lora == "auto" else "file" if cfg.turbo_lora else "none")
         if is_wan22_14b_arch(cfg.arch_name()) and cfg.turbo_lora_2 not in ("", "auto") and values["turbo_mode"] == "none":
             values["turbo_mode"] = "file"
@@ -3657,6 +3308,28 @@ def fits_options(widget, value) -> bool:
         return all(v in options for v in (value if isinstance(value, list) else [value]))
     except TypeError:  # an unhashable value against a dict of options
         return False
+
+
+def headless_form(spec: dict | None = None, notify=None) -> Form:
+    """The classic Train form without a page: the same Form and Model rules engine over rules.Control stand-ins (and
+    the composites' stand-ins) built from the control spec (rulztrainer/app/form_controls.json, generated from the
+    real page and checked against it), wired in the order build_page wires the engine. A change set on a control
+    runs the same rules as on the page. Notices go to notify(message, **kwargs) (default: kept in form.notices as
+    (text, kwargs)); the work the page runs later on its event loop (the wizard review's Save as path) waits for
+    form.rules.settle(). Like a fresh page it holds the spec's values and runs no rule on its own (the page's
+    restore_page: form.restore(snapshot)). The new UI's settings draft gets it through new_ui_hooks().form_factory."""
+    spec = spec if spec is not None else form_rules.load_spec()
+    f = Form()
+    for entry in spec["controls"]:
+        (f.w if entry["in"] == "w" else f.extras)[entry["key"]] = form_rules.spec_control(entry)
+    f.notices = []
+    f.notify = notify if notify is not None else (lambda message, **kwargs: f.notices.append((str(message), kwargs)))
+    if f.w.get("merge_loras") is not None:  # (build_page: the expert choice follows the first model)
+        f.w["merge_loras"].set_family(f.current_family())
+    for role, keys in spec["wiring"]:
+        f.rules.wire(role, *keys)
+    f.rules.review = lambda: f.rules.defer(f.rules.review_save_path)  # (the page: the wizard's review, a task)
+    return f
 
 
 # ---------------------------------------------------------------- look and feel
@@ -4780,28 +4453,6 @@ WEIGHT_NOISE_BOUND_TIP = ("After the noise, scales each weight tensor back to th
                           "over a long run.")
 
 
-def sync_weight_noise(cfg, boxes, why) -> None:
-    """Grey out the weight noise controls where it does nothing (a fine-tune, OFT, BOFT, HRA) and say why in `why` (a
-    hint)."""
-    reason = weight_noise_reason(cfg)
-    if not reason and cfg.network_type == "hra":
-        reason = "HRA trains Householder vectors, not plain weights, so noise is not added to them."
-    for box in boxes:
-        (box.disable if reason else box.enable)()
-    why.text = reason
-    why.visible = bool(reason)
-
-
-def sync_alpha_scale(cfg, boxes, why) -> None:
-    """Grey out the Scale LR to alpha = rank checkbox(es) where it does nothing and say why in `why` (a hint label)."""
-    reason = alpha_scale_reason(cfg)
-    for box in boxes:
-        (box.disable if reason else box.enable)()
-    why.text = reason
-    why.visible = bool(reason)
-
-
-PRODIGYPLUS_LOCKS = {"learning_rate": 1.0, "lora_ema": 0.0, "max_grad_norm": 0.0}  # what prodigyplus needs in these boxes
 PRODIGYPLUS_NOTE = ("prodigyplus (Prodigy + Schedule-Free, vendored from prodigy-plus-schedule-free; never run on a "
                     "real model here) finds its own learning rate, so the Learning rate box is a multiplier locked to "
                     "1.0, and it averages its weights instead of following a schedule: saves, samples and probes use "
@@ -4810,28 +4461,6 @@ PRODIGYPLUS_NOTE = ("prodigyplus (Prodigy + Schedule-Free, vendored from prodigy
                     "full fine-tune, and takes neither LoRA+, per-image learning rate, likeness lr control, weight "
                     "noise nor the reward stage. It keeps a full-precision copy of every weight (about 4.4 bytes a "
                     "weight of optimizer state).")
-
-
-def schedule_reason(cfg) -> str:
-    """Why the learning-rate schedule, warm-up and final share do nothing for this config (the Train tab greys them
-    with it), "" when they act. Automagic and Keel set their own rate: build_scheduler holds the factor at 1. Hull is
-    not in the list (its step follows the schedule), and an Automagic pick that isolation trains with AdamW
-    (effective_optimizer) follows it too."""
-    name = effective_optimizer(cfg)[0]
-    if name in AUTOMAGIC:
-        return "Automagic and Keel set their own learning rate, so the schedule and warm-up do nothing."
-    if name in SCHEDULE_FREE:
-        return "prodigyplus finds its own learning rate and averages its weights, so the schedule and warm-up do nothing."
-    return ""
-
-
-def sync_schedule(cfg, boxes, why) -> None:
-    """Grey out the schedule, warm-up and final share controls where they do nothing and say why in `why`."""
-    reason = schedule_reason(cfg)
-    for box in boxes:
-        (box.disable if reason else box.enable)()
-    why.text = reason
-    why.visible = bool(reason)
 
 
 def steps_readout(steps, batch_size, accumulation, gpus, datasets, crops: bool = False) -> str:
@@ -11929,13 +11558,6 @@ def keep_note_text(keep: int, ema: float) -> str:
     return f"{kept}{average}. Advanced to change."
 
 
-def default_save_path(current: str, typed: bool, job_name: str) -> str:
-    """The wizard's "Save as" path: the job's own default (configs/<job>.yaml) while the field is empty or was not
-    typed by the user, so renaming the job moves it; a path the user typed stays, whatever the job is renamed to."""
-    current = (current or "").strip()
-    return current if typed and current else f"configs/{job_name}.yaml"
-
-
 def model_fit_text(family: str, vram_gb: float) -> str | None:
     """The badge on a model card: whether the family's frozen weights (MODEL_GB, plus the step allowance
     STEP_HEADROOM_GB) fit one card of vram_gb. Fitting in int8 (or bf16, which is larger) counts as fitting; nvfp4
@@ -11999,17 +11621,12 @@ class Wizard:
         self.racer_vals: list[dict] = []
         self.racers_loaded = False  # the Train tab's race rows were read in once
         self.review_task = None  # the pending (debounced) re-render of the review on the last page
-        self.last_save_path = ""  # the "Save as" path the wizard itself last put in the field
-        self.save_path_typed = False  # the user typed their own "Save as" path: it no longer follows the job name
+        # what the form's rules call after a change the review follows (an extra's control: wire("review", key))
+        f.rules.review = lambda: background_tasks.create(self.render_review(), name="wizard review")
         self.vast = None  # set before build(): remote() -> bool, control(), send(cfg): Run on and Send to vast.ai
         self.queue_btn = None
 
     # ------------------------------------------------------------ building blocks
-
-    def on_save_path_change(self, e):
-        """A "Save as" change that is not the wizard's own default (or an emptied field) is the user's path."""
-        value = (e.value or "").strip()
-        self.save_path_typed = bool(value) and value != self.last_save_path
 
     async def start_checked(self):
         """Start, but only when the review of the current form has no error (the button can be clicked before a
@@ -13159,7 +12776,7 @@ class Wizard:
                                          "rest. This page follows every change you make.")
         self.review_box = ui.column().classes("w-full gap-3")
         with ui.row().classes("w-full items-center gap-3 pt-2"):
-            self.cfg_path = ui.input("Save as", value="", on_change=self.on_save_path_change) \
+            self.cfg_path = ui.input("Save as", value="") \
                 .classes("w-80 max-w-full")
             ui.button("Save config", icon="save", on_click=self.save).props("outline")
             ui.space()
@@ -13267,7 +12884,7 @@ class Wizard:
         else:  # a number: 0 is off
             self.bind(ui.number(ex["title"], min=0, step=ex.get("step", 1), precision=ex.get("precision")), key) \
                 .classes("w-full").tooltip(ex.get("hint", ""))
-        self.w[key].on_value_change(lambda _: background_tasks.create(self.render_review(), name="wizard review"))
+        self.f.rules.wire("review", key)  # the review (and its Save as path) follows the change
 
     def explain(self, ex: dict):
         self.info_title.text = ex["title"]
@@ -13538,10 +13155,7 @@ class Wizard:
         if self.data is None or self.data.get("folder") != "|".join(ds_paths):
             self.data = await run.io_bound(datasets_summary, ds_paths)
         # the job's default path follows a renamed job; a path typed there stays
-        path = default_save_path(self.cfg_path.value, self.save_path_typed, cfg.job_name)
-        self.last_save_path = f"configs/{cfg.job_name}.yaml"  # set first: on_save_path_change compares with it
-        if path != self.cfg_path.value:
-            self.cfg_path.value = path
+        self.f.rules.follow_save_path(cfg.job_name)
         issues = review_issues(cfg, self.goal, self.data, len(self.gpus), remote=self.is_remote())
         self.start_btn.set_enabled(not any(level == "error" for level, _ in issues))  # Add to queue stays
         data = self.data or {}
@@ -21034,8 +20648,8 @@ def build_page(local: bool = True):
 
                             for vis_key in ("model_preset", "model_path"):
                                 w["model_source"].bind_visibility_from(w[vis_key], "value", files_allowed)
-                            for key in ("model_preset", "model_path"):  # each family has its own default targets
-                                w[key].on_value_change(lambda _: f.follow_family_targets())
+                            # each family has its own default targets (and the rest of the Model rules)
+                            f.rules.wire("family_targets", "model_preset", "model_path")
                             data_menu = ui.select({"": "Choose...", **VIDEO_DATA_PRESETS}, value="",
                                                   label="Training data").classes("w-60") \
                                 .bind_visibility_from(w["model_preset"], "value",
@@ -21046,7 +20660,7 @@ def build_page(local: bool = True):
                                          "video: clips train every layer, batches of photos the feed-forward layers "
                                          "only (experimental). Sets the clip frames, LoRA layers and blocks below.")
                             f.extras["video_data_preset"] = data_menu
-                            data_menu.on_value_change(lambda e: f.apply_video_data_preset(e.value))
+                            f.rules.wire("video_data_menu", "video_data_preset")
                             with ui.row().bind_visibility_from(w["model_source"], "value", lambda x: x == HF_SOURCE):
                                 async def on_download():
                                     dl_status.text = "Downloading / verifying... (the first download can be tens of GB)"
@@ -21907,23 +21521,16 @@ def build_page(local: bool = True):
                         ft_hint = hint("")
                         ft_hint.bind_visibility_from(w["finetune"], "value")
 
-                        def on_finetune(e):
-                            if not e.value:
-                                ft_hint.text = ""
-                                return
+                        def show_finetune_hint(e):
                             ft_hint.text = ("Rank, alpha, the adapter kind and LoRA+ do not apply to a fine-tune; "
                                             "the target layers and blocks do. It wants a much lower learning rate "
                                             "than a LoRA. Refused at the start, among others: a race, data parallel, "
                                             "Resume from LoRA weights, the region prior, LoRA Isolation, DoRA, block "
                                             "swap, a regularisation folder and reward steps. torch.compile is turned "
-                                            "off and the weight average is not kept.")
-                            if float(w["learning_rate"].value or 0) > 5e-5:
-                                w["learning_rate"].value = 1e-5
-                                w["optimizer"].value = "adafactor"
-                                ui.notify("Fine-tune: learning rate set to 1e-5 and optimizer to adafactor "
-                                          "(Fizgig's measured settings)", type="info")
+                                            "off and the weight average is not kept.") if e.value else ""
 
-                        w["finetune"].on_value_change(on_finetune)
+                        w["finetune"].on_value_change(show_finetune_hint)
+                        f.rules.wire("finetune", "finetune")  # a fine-tune's learning rate and optimizer
                         with fields():
                             w["adapter_mode"] = ui.select(ADAPTER_MODES, value="auto", label="Training adapter") \
                                 .classes("w-96") \
@@ -21944,7 +21551,7 @@ def build_page(local: bool = True):
                         w["merge_loras"] = MergeLoraRows()
                         w["merge_loras"].value = d.merge_loras
                         w["merge_loras"].set_family(f.current_family())
-                        f.family_callbacks.append(w["merge_loras"].set_family)
+                        f.rules.wire("merge_loras", "merge_loras")  # its experts follow the family
                         ui.button("Add a LoRA", icon="add", on_click=lambda: w["merge_loras"].add()).props("outline")
                         subhead("Target layers")
                         with ui.row().classes("w-full items-center gap-1"):
@@ -21969,35 +21576,7 @@ def build_page(local: bool = True):
                                              "MOSS's text projection): their gradient passes through every block.")
                             block_boxes: list = []
 
-                            def n_blocks() -> int:
-                                return family_blocks(w["model_preset"].value, w["model_path"].value)
-
-                            def blocks_from_text():
-                                from rulztrainer.lora import parse_blocks
-                                n = n_blocks()
-                                try:
-                                    bl = parse_blocks(w["lora_blocks"].value or "", n)
-                                except ValueError:
-                                    return
-                                sel = set(range(n)) if bl is None else set(bl)
-                                for i, cb in enumerate(block_boxes):
-                                    if cb.value != (i in sel):
-                                        cb.value = i in sel
-
-                            def text_from_blocks():
-                                from rulztrainer.lora import format_blocks
-                                n = n_blocks()
-                                sel = [i for i, cb in enumerate(block_boxes) if cb.value and i < n]
-                                txt = "" if len(sel) == n else format_blocks(sel)
-                                if (w["lora_blocks"].value or "") != txt:
-                                    w["lora_blocks"].value = txt
-
-                            def set_blocks(sel: set[int]):
-                                for i, cb in enumerate(block_boxes):
-                                    cb.value = i in sel
-                                text_from_blocks()
-                                if sel >= set(range(n_blocks())):  # every block, said: on MiniMax H3 an empty
-                                    w["lora_blocks"].value = "all"  # field trains blocks 20-49 on photos alone
+                            n_blocks, set_blocks = f.rules.n_blocks, f.rules.set_blocks  # (the rules' own)
 
                             block_presets = (("All", lambda n: set(range(n))), ("None", lambda n: set()),
                                              ("First half", lambda n: set(range(0, n // 2))),
@@ -22015,14 +21594,15 @@ def build_page(local: bool = True):
                                     .props("dense flat size=sm")
                             with ui.grid(columns=14).classes("w-full gap-0"):
                                 for i in range(N_BLOCKS_MAX):
-                                    cb = ui.checkbox(str(i), value=True, on_change=lambda e: text_from_blocks()) \
+                                    cb = ui.checkbox(str(i), value=True) \
                                         .props("dense size=xs").classes("text-xs")
                                     if i >= min(N_BLOCKS.values()):  # blocks only some families have
                                         cb.bind_visibility_from(
                                             w["model_preset"], "value",
                                             lambda p, i=i: i < family_blocks(p, w["model_path"].value))
                                     block_boxes.append(cb)
-                            w["lora_blocks"].on_value_change(lambda e: blocks_from_text())
+                            # the text and the boxes follow each other (the boxes first, as they were registered)
+                            f.rules.wire("lora_blocks", "lora_blocks", boxes=block_boxes)
                         with ui.column().classes("w-full gap-0").bind_visibility_from(
                                 w["model_preset"], "value",
                                 lambda p: preset_arch(p, w["model_path"].value) in VIDEO_ARCHS):
@@ -22094,8 +21674,7 @@ def build_page(local: bool = True):
                                          "prodigyplus (Prodigy + Schedule-Free, untested here) finds its own rate and "
                                          "averages its weights instead of following a schedule.")
                             # a family rule can hang on the optimizer (SDXL's Keel face gain): check them again
-                            w["optimizer"].on_value_change(
-                                lambda _: None if getattr(f, "family_released", False) else f.apply_family_support())
+                            f.rules.wire("optimizer_family", "optimizer")
                             w["lr_scheduler"] = ui.select(list(LR_SCHEDULERS), value=d.lr_scheduler,
                                                           label="LR schedule").classes("w-40") \
                                 .tooltip("constant keeps the rate. cosine, linear and rex fall from the rate toward the "
@@ -22145,18 +21724,6 @@ def build_page(local: bool = True):
                             steps_note.text = text
                             steps_note.visible = bool(text)
 
-                        def show_schedule_why(_=None):
-                            try:
-                                lr = float(w["learning_rate"].value or 0)
-                            except (TypeError, ValueError):
-                                lr = 0.0
-                            sync_schedule(SimpleNamespace(
-                                optimizer=w["optimizer"].value or "adamw", learning_rate=lr,
-                                isolation=bool(w["isolation"].value) if "isolation" in w else False,
-                                dop_weight=float(w["dop_weight"].value or 0) if "dop_weight" in w else 0.0),
-                                [w["lr_scheduler"], w["warmup_steps"], w["warmup_fraction"], w["lr_min_factor"],
-                                 w["lr_cycles"]], schedule_why)
-
                         alpha_note = hint("")  # only while a LoRA's alpha differs from its rank
                         alpha_note.visible = False
                         w["lr_alpha_scale"] = ui.checkbox("Scale LR to alpha = rank", value=d.lr_alpha_scale) \
@@ -22185,11 +21752,13 @@ def build_page(local: bool = True):
                                     alpha_note.classes(add="rz-warn")
                                 else:
                                     alpha_note.classes(remove="rz-warn")
-                            sync_alpha_scale(cfg, [w["lr_alpha_scale"]], alpha_scale_why)
 
-                        for key in ("learning_rate", "optimizer", "lora_rank", "lora_alpha", "network_type",
-                                    "finetune", "lr_alpha_scale"):
+                        alpha_keys = ("learning_rate", "optimizer", "lora_rank", "lora_alpha", "network_type",
+                                      "finetune", "lr_alpha_scale")
+                        for key in alpha_keys:
                             w[key].on_value_change(show_alpha_note)
+                        # Scale LR to alpha = rank greyed out where it does nothing (after the note, as it was)
+                        f.rules.wire("alpha_scale", *alpha_keys, why=alpha_scale_why)
                         with fields().bind_visibility_from(w["optimizer"], "value",
                                                            lambda x: x in ("adamw", "adamw8bit")):
                             w["adam_beta1"] = ui.number("Adam beta 1", value=d.adam_beta1, min=0, max=0.9999,
@@ -22253,21 +21822,8 @@ def build_page(local: bool = True):
                                 automagic_start_lr = ui.number("Start lr", value=d.learning_rate, format="%.2e",
                                                                step=1e-5).classes("w-32") \
                                     .tooltip("Step 1 starts here; same value as Learning rate above.")
-                                _syncing_start_lr = False
-
-                                def _sync_start_lr(dst, e):
-                                    nonlocal _syncing_start_lr
-                                    if _syncing_start_lr:
-                                        return
-                                    _syncing_start_lr = True
-                                    try:
-                                        if dst.value != e.value:
-                                            dst.value = e.value
-                                    finally:
-                                        _syncing_start_lr = False
-
-                                w["learning_rate"].on_value_change(lambda e: _sync_start_lr(automagic_start_lr, e))
-                                automagic_start_lr.on_value_change(lambda e: _sync_start_lr(w["learning_rate"], e))
+                                # Learning rate and Start lr follow each other
+                                f.rules.wire("start_lr", "learning_rate", start_lr=automagic_start_lr)
                                 w["automagic_max_lr"] = ui.number("Max lr", value=d.automagic_max_lr, format="%.1e") \
                                     .classes("w-32") \
                                     .tooltip("The ceiling of the self-tuned rate. Keel climbs to the default 1e-3 by "
@@ -22574,23 +22130,15 @@ def build_page(local: bool = True):
                             weight_noise_why = hint("")  # why the weight noise controls are greyed out
                             weight_noise_why.visible = False
 
-                            def show_weight_noise(_=None):
-                                sync_weight_noise(SimpleNamespace(finetune=bool(w["finetune"].value),
-                                                                  network_type=w["network_type"].value),
-                                                  [w["weight_noise"], w["weight_noise_mode"],
-                                                   w["weight_noise_bound_norm"]], weight_noise_why)
-
-                            for key in ("network_type", "finetune"):
-                                w[key].on_value_change(show_weight_noise)
-                            show_weight_noise()
+                            f.rules.wire("weight_noise", "network_type", "finetune", why=weight_noise_why)
+                            f.rules.sync_weight_noise()
                         # the readout under Steps and the greying of the schedule follow what they read
                         for key in ("steps", "batch_size", "gradient_accumulation", "multi_gpu", "devices",
                                     "crop_augment"):
                             w[key].on_value_change(show_steps_note)
                         w["datasets"].tick_listeners.append(show_steps_note)
-                        for key in ("optimizer", "learning_rate"):
-                            w[key].on_value_change(show_schedule_why)
-                        show_schedule_why()
+                        f.rules.wire("schedule", "optimizer", "learning_rate", why=schedule_why)
+                        f.rules.sync_schedule()
                         show_steps_note()
 
                     # ---- Saving & samples
@@ -22633,27 +22181,9 @@ def build_page(local: bool = True):
                                              "(LoKr, high rank) or blocks are swapped, which saves up to about 1 GB on "
                                              "the card with the same numbers; On: always in system memory; Off: always "
                                              "on the card.")
-                        prodigyplus_held: dict = {}  # what the form held before prodigyplus locked its three boxes
-
-                        def sync_prodigyplus(_=None):
-                            """prodigyplus: Learning rate 1.0, Weight average 0 and Max grad norm 0, each locked while it
-                            is the optimizer (config.validate_prodigyplus refuses any other value); leaving it puts the
-                            earlier values back, unless the box has been given another value since."""
-                            on = (w["optimizer"].value or "") in SCHEDULE_FREE
-                            if on and not prodigyplus_held:
-                                for key, locked in PRODIGYPLUS_LOCKS.items():
-                                    prodigyplus_held[key] = w[key].value
-                                    w[key].value = locked
-                                    w[key].disable()  # (the note under Optimizer says why)
-                            elif not on and prodigyplus_held:
-                                for key, locked in PRODIGYPLUS_LOCKS.items():
-                                    w[key].enable()
-                                    if w[key].value == locked and prodigyplus_held.get(key) is not None:
-                                        w[key].value = prodigyplus_held[key]
-                                prodigyplus_held.clear()
-
-                        w["optimizer"].on_value_change(sync_prodigyplus)
-                        sync_prodigyplus()
+                        # prodigyplus locks Learning rate, Weight average and Max grad norm, and gives them back
+                        f.rules.wire("prodigyplus", "optimizer")
+                        f.rules.sync_prodigyplus()
                         w["sample_prompts"] = ui.textarea("Sample prompts (one per line; empty = no samples)") \
                             .classes("w-full")
                         hint("End a line with --seed 77 to render that prompt on seed 77 every time")
@@ -22735,16 +22265,7 @@ def build_page(local: bool = True):
                             w["turbo_lora_strength"] = ui.number("Turbo LoRA strength", value=d.turbo_lora_strength,
                                                                  step=0.05).classes("w-44") \
                                 .bind_visibility_from(w["turbo_mode"], "value", lambda x: x != "none")
-
-                            def on_turbo_mode(e):
-                                was = getattr(on_turbo_mode, "last", "auto") != "none"
-                                on_turbo_mode.last = e.value
-                                if f.loading:
-                                    return
-                                fam = preset_arch(w["model_preset"].value, w["model_path"].value)
-                                f.follow_sample_defaults(fam, fam, was, e.value != "none")
-
-                            w["turbo_mode"].on_value_change(on_turbo_mode)
+                            f.rules.wire("turbo_mode", "turbo_mode")  # the sample steps / CFG follow the mode
                         with fields():
                             w["sample_steps"] = ui.number("Sample steps", value=d.sample_steps, precision=0) \
                                 .classes("w-32")
@@ -23512,7 +23033,8 @@ def build_page(local: bool = True):
                         for key in ("isolation", "dop_weight", "isolation_keep_optimizer"):  # (isolation trains
                             # Automagic / Keel with AdamW, unless it keeps the pick)
                             w[key].on_value_change(show_alpha_note)
-                            w[key].on_value_change(show_schedule_why)
+                            f.rules.wire("alpha_scale", key)
+                            f.rules.wire("schedule", key)
 
                     # ---- Regularisation dataset
                     with sections.section("Likeness", "Regularisation dataset",
@@ -24444,6 +23966,7 @@ def build_page(local: bool = True):
             wizard.build()  # its review lists the warnings
             wizard.adv_switch.bind_value(train_adv_switch, "value")  # one Advanced switch for both tabs
             f.extras["wizard_cfg_path"] = wizard.cfg_path
+            f.rules.wire("save_path", "wizard_cfg_path")  # a path typed there stays
 
         # ------------------------------------------------------------ Dataset
         with ui.tab_panel(tab_dataset):
@@ -27050,7 +26573,8 @@ def new_ui_hooks():
                  run_activity=lambda *a, **k: run_activity(*a, **k), job_cpu_percent=lambda: job_cpu_percent(),
                  queue_snapshot=lambda: QUEUE.snapshot(), autostop=lambda: AUTOSTOP, disk_rows=disk_rows,
                  vast_account=vast_account, history_job_dir=lambda rec, runs: history_job_dir(rec, runs),
-                 fleet=(lambda: fleet()) if VAST_INSTANCE is None else None)
+                 fleet=(lambda: fleet()) if VAST_INSTANCE is None else None,
+                 form_factory=lambda **kwargs: headless_form(**kwargs))
 
 
 if __name__ in {"__main__", "__mp_main__"}:
