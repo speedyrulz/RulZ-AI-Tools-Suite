@@ -197,6 +197,7 @@ describe('enterAction', () => {
     running: false,
     job: null,
     isNew: false,
+    lastUsed: null,
     ...over
   })
 

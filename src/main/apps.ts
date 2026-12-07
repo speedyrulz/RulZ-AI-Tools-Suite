@@ -150,6 +150,8 @@ export interface AppManagerOptions {
   emitJob: (job: JobState) => void
   /** Log lines in order, batched (every 100 ms at most, and before each job update). */
   emitLog: (lines: LogLine[]) => void
+  /** The record of when each app was last started (usage.ts). Left out, nothing is recorded and no app has a time. */
+  usage?: { lastUsed(id: string): number | null; record(id: string): Promise<boolean | void>; clear(): Promise<void> }
 }
 
 function expandEnv(path: string): string {
@@ -349,7 +351,8 @@ export class AppManager {
       updateAvailable: this.updateAvailable(app, installed, latest?.info ?? null),
       running: this.running.has(app.id),
       job: this.jobs.get(app.id)?.state ?? null,
-      isNew: isNewApp(!!installed, app.id, this.o.store.getSettings().seenApps)
+      isNew: isNewApp(!!installed, app.id, this.o.store.getSettings().seenApps),
+      lastUsed: this.o.usage?.lastUsed(app.id) ?? null
     }
   }
 
@@ -1350,7 +1353,27 @@ export class AppManager {
       if (this.startedAt.get(appId) === now) this.startedAt.delete(appId)
       throw e
     }
+    // Before the views go out, so they already carry the new time. The write is not waited for: a start never fails on it.
+    const written = this.o.usage?.record(appId)
     this.changed()
+    // A record that could not be read when the launcher started may be readable by now: the write then brings the
+    // older starts back, and the views go out once more so that they carry those times too.
+    void written?.then(
+      (recovered) => {
+        if (recovered === true) this.changed()
+      },
+      () => undefined
+    )
+  }
+
+  /** Forgets when each app was last started and sends the views again, also when the file could not be written. */
+  async clearUsage(): Promise<void> {
+    try {
+      await this.o.usage?.clear()
+    } finally {
+      // Memory is empty by now whatever happened to the file.
+      this.changed()
+    }
   }
 
   /** True while any app is being installed, updated or removed, or about to be. */

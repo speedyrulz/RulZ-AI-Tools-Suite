@@ -1,12 +1,13 @@
-import { ChevronDown, GripVertical, LayoutGrid, List, SearchX, X } from 'lucide-react'
+import { ArrowUpDown, ChevronDown, GripVertical, Grid3x3, LayoutGrid, List, SearchX, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { homeCounts, moveInOrder, type HomeCounts, type HomeFilter, type HomeSection } from '@shared/arrange'
+import { cleanSort, homeCounts, moveInOrder, type HomeCounts, type HomeFilter, type HomeSection } from '@shared/arrange'
 import { layoutChipRow } from '@shared/chipRow'
-import type { AppView } from '@shared/types'
+import type { AppView, InstalledSort } from '@shared/types'
 import { AppCard, AppRow } from '../components/AppCard'
+import { AppTile } from '../components/AppTile'
 import { PhoneAppButton } from '../components/PhoneAppQr'
-import { Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '../components/ui'
+import { Button, Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '../components/ui'
 import { cn } from '../lib/format'
 import { LOGOS } from '../lib/theme'
 import { act, useApps } from '../stores/apps'
@@ -35,15 +36,18 @@ export function HomePage({
   const theme = useApps((s) => s.theme)
   const filter = useApps((s) => s.homeFilter)
   const setFilter = useApps((s) => s.setHomeFilter)
-  // settings.json can be edited by hand: anything but 'list' is the cards.
-  const view = useApps((s) => (s.settings?.homeView === 'list' ? 'list' : 'grid'))
+  // settings.json can be edited by hand: anything but 'list' and 'tiles' is the cards.
+  const view = useApps((s) => (s.settings?.homeView === 'list' ? 'list' : s.settings?.homeView === 'tiles' ? 'tiles' : 'grid'))
   const updateSettings = useApps((s) => s.updateSettings)
+  const sort = useApps((s) => cleanSort(s.settings?.installedSort))
 
   const counts = useMemo(() => homeCounts(apps), [apps])
   const installedOrder = useApps((s) => s.settings?.installedOrder)
   const shown = sections.reduce((n, s) => n + s.views.length, 0)
   const searching = !!query.trim()
-  const Item = view === 'list' ? AppRow : AppCard
+  const Item = view === 'list' ? AppRow : view === 'tiles' ? AppTile : AppCard
+  // Dragging, and so "Reset order", belong to the saved order only.
+  const canMove = sort === 'order'
 
   // Re-arranging the installed tiles: the one being dragged and the gap (0..n) it would drop into.
   const [dragId, setDragId] = useState<string | null>(null)
@@ -56,6 +60,7 @@ export function HomePage({
   }
   // An empty list clears it (the main process drops an empty installedOrder; undefined would not survive IPC).
   const resetOrder = (): void => void act(() => updateSettings({ installedOrder: [] }))
+  const pickSort = (installedSort: InstalledSort): void => void act(() => updateSettings({ installedSort }))
   // Moving a tile re-inserts its element, which drops the focus: put it back once the new order is drawn.
   useEffect(() => {
     const id = refocus.current
@@ -92,6 +97,9 @@ export function HomePage({
         <ViewButton label="Cards" active={view === 'grid'} onClick={() => void act(() => updateSettings({ homeView: 'grid' }))}>
           <LayoutGrid className="size-4" />
         </ViewButton>
+        <ViewButton label="Tiles" active={view === 'tiles'} onClick={() => void act(() => updateSettings({ homeView: 'tiles' }))}>
+          <Grid3x3 className="size-4" />
+        </ViewButton>
         <ViewButton label="List" active={view === 'list'} onClick={() => void act(() => updateSettings({ homeView: 'list' }))}>
           <List className="size-4" />
         </ViewButton>
@@ -121,17 +129,23 @@ export function HomePage({
                     <span className="h-3 w-1 -skew-x-[20deg] bg-accent" /> {s.title}
                   </h2>
                   <span className="text-[13px] text-faint">{s.blurb ?? `${s.views.length} ${s.views.length === 1 ? 'app' : 'apps'}`}</span>
-                  {s.id === 'installed' && !!installedOrder?.length && <ResetOrder onClick={resetOrder} />}
+                  {s.id === 'installed' && <SortMenu sort={sort} onSort={pickSort} />}
+                  {s.id === 'installed' && canMove && !!installedOrder?.length && <ResetOrder onClick={resetOrder} />}
                 </div>
               )}
-              {!s.title && s.id === 'installed' && !!installedOrder?.length && (
-                <div className="mb-3">
-                  <ResetOrder onClick={resetOrder} />
+              {!s.title && s.id === 'installed' && !searching && (
+                <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <SortMenu sort={sort} onSort={pickSort} />
+                  {canMove && !!installedOrder?.length && <ResetOrder onClick={resetOrder} />}
                 </div>
               )}
               <div
                 className={
-                  view === 'list' ? 'flex flex-col gap-2' : 'grid grid-cols-[repeat(auto-fill,minmax(264px,1fr))] gap-4'
+                  view === 'list'
+                    ? 'flex flex-col gap-2'
+                    : view === 'tiles'
+                      ? 'grid grid-cols-[repeat(auto-fill,minmax(162px,1fr))] gap-3'
+                      : 'grid grid-cols-[repeat(auto-fill,minmax(264px,1fr))] gap-4'
                 }
               >
                 {s.views.map((v, i) => {
@@ -148,7 +162,7 @@ export function HomePage({
                     />
                   )
                   // Only the installed tiles, and not in search results, can be moved.
-                  if (s.id !== 'installed' || searching || s.views.length < 2) return item
+                  if (s.id !== 'installed' || searching || !canMove || s.views.length < 2) return item
                   const ids = s.views.map((x) => x.app.id)
                   const stop = (): void => {
                     setDragId(null)
@@ -157,7 +171,7 @@ export function HomePage({
                   return (
                     <Movable
                       key={id}
-                      list={view === 'list'}
+                      kind={view}
                       dragging={dragId === id}
                       bar={dragId && dragId !== id ? (gap === i ? 'before' : gap === i + 1 ? 'after' : null) : null}
                       onDragStart={() => setDragId(id)}
@@ -205,6 +219,36 @@ export function HomePage({
   )
 }
 
+const SORTS: { value: InstalledSort; label: string }[] = [
+  { value: 'order', label: 'My order' },
+  { value: 'recent', label: 'Recently used' },
+  { value: 'name', label: 'Name' }
+]
+
+/** How the installed apps are ordered. Shown wherever the installed block is, not in search results. */
+function SortMenu({ sort, onSort }: { sort: InstalledSort; onSort: (sort: InstalledSort) => void }) {
+  return (
+    <Menu>
+      <MenuTrigger asChild>
+        <Button variant="ghost" size="sm" className="-my-1.5 self-center" aria-label={`Order of the installed apps: ${SORTS.find((x) => x.value === sort)?.label}`}>
+          <ArrowUpDown className="size-4" />
+          {SORTS.find((x) => x.value === sort)?.label}
+          <ChevronDown className="size-4" aria-hidden />
+        </Button>
+      </MenuTrigger>
+      <MenuContent align="start">
+        <MenuRadioGroup value={sort} onValueChange={(v) => onSort(cleanSort(v))}>
+          {SORTS.map((x) => (
+            <MenuRadioItem key={x.value} value={x.value}>
+              {x.label}
+            </MenuRadioItem>
+          ))}
+        </MenuRadioGroup>
+      </MenuContent>
+    </Menu>
+  )
+}
+
 function ResetOrder({ onClick }: { onClick: () => void }) {
   return (
     <button className="cursor-pointer text-[13px] text-link hover:underline" onClick={onClick}>
@@ -220,7 +264,7 @@ function ResetOrder({ onClick }: { onClick: () => void }) {
  * so there is no small handle to miss. Alt + arrow keys move the focused tile, for people who don't drag.
  */
 function Movable({
-  list,
+  kind,
   dragging,
   bar,
   onDragStart,
@@ -230,7 +274,7 @@ function Movable({
   onMove,
   children
 }: {
-  list: boolean
+  kind: 'grid' | 'tiles' | 'list'
   dragging: boolean
   bar: 'before' | 'after' | null
   onDragStart: () => void
@@ -245,7 +289,7 @@ function Movable({
     e.preventDefault()
     e.dataTransfer.dropEffect = 'move'
     const r = e.currentTarget.getBoundingClientRect()
-    const after = list ? e.clientY > r.top + r.height / 2 : e.clientX > r.left + r.width / 2
+    const after = kind === 'list' ? e.clientY > r.top + r.height / 2 : e.clientX > r.left + r.width / 2
     onGap(after ? 1 : 0)
   }
   const key = (e: KeyboardEvent<HTMLDivElement>): void => {
@@ -274,7 +318,7 @@ function Movable({
       }}
       onDragEnd={onDragEnd}
       onKeyDown={key}
-      className={cn('group/move relative flex flex-col [&>[data-app-id]]:flex-1', dragging && 'opacity-50')}
+      className={cn('group/move relative flex flex-col [&>[data-app-id]]:flex-1 [&>[data-tile]]:flex-1', dragging && 'opacity-50')}
     >
       {children}
       <span
@@ -283,7 +327,7 @@ function Movable({
         aria-label="Drag to re-arrange (Alt+arrow keys)"
         className={cn(
           'absolute z-10 flex size-6 items-center justify-center rounded-md text-faint opacity-0 group-focus-within/move:opacity-100 group-hover/move:opacity-100 hover:text-text',
-          list ? 'top-1/2 -left-6 -translate-y-1/2' : 'top-2 left-1/2 -translate-x-1/2'
+          kind === 'list' ? 'top-1/2 -left-6 -translate-y-1/2' : 'top-2 left-1/2 -translate-x-1/2'
         )}
       >
         <GripVertical className="size-4" />
@@ -293,8 +337,19 @@ function Movable({
           aria-hidden
           className={cn(
             'pointer-events-none absolute z-20 rounded-full bg-accent',
-            list ? 'right-0 left-0 h-0.5' : 'top-0 bottom-0 w-0.5',
-            list ? (bar === 'before' ? '-top-[5px]' : '-bottom-[5px]') : bar === 'before' ? '-left-[9px]' : '-right-[9px]'
+            kind === 'list' ? 'right-0 left-0 h-0.5' : 'top-0 bottom-0 w-0.5',
+            // Half the gap between the items (4 px in the list, 12 in the tiles, 16 between cards) and the bar's own width.
+            kind === 'list'
+              ? bar === 'before'
+                ? '-top-[5px]'
+                : '-bottom-[5px]'
+              : kind === 'tiles'
+                ? bar === 'before'
+                  ? '-left-[7px]'
+                  : '-right-[7px]'
+                : bar === 'before'
+                  ? '-left-[9px]'
+                  : '-right-[9px]'
           )}
         />
       )}

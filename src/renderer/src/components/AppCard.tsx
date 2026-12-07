@@ -84,7 +84,7 @@ function openOnKey(onOpen: () => void) {
 }
 
 /** Shown in place of the version on the search result Enter would act on. */
-function EnterHint({ action }: { action: 'launch' | 'open' }) {
+export function EnterHint({ action }: { action: 'launch' | 'open' }) {
   return (
     // Too narrow: the word wraps to a second line that is clipped, and the key cap stays whole.
     <span className="flex h-[22px] min-w-0 flex-wrap content-start gap-x-1.5 overflow-hidden text-xs leading-4 whitespace-nowrap text-muted">
@@ -94,7 +94,7 @@ function EnterHint({ action }: { action: 'launch' | 'open' }) {
   )
 }
 
-interface ItemProps {
+export interface ItemProps {
   view: AppView
   onOpen: () => void
   onInstall: () => void

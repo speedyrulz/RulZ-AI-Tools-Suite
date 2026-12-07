@@ -33,6 +33,8 @@ export interface IpcInvoke {
   'settings:update': (patch: Partial<Settings>) => Settings
   /** Turns one of an app's launch options on or off (merged in main, so quick toggles don't undo each other). */
   'settings:launchOption': (appId: string, optionId: string, on: boolean) => Settings
+  /** Forgets when each app was last started (the Recently used order and the "last used" lines). */
+  'usage:clear': () => void
   'dialog:pickFolder': (opts: { title?: string; defaultPath?: string }) => string | null
   'shell:openExternal': (url: string) => void
 
