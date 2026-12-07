@@ -1,0 +1,548 @@
+"""rulztrainer/app/draft.py and GET / PATCH /api/v1/draft (docs/new-ui-contract.md): the server-owned settings draft
+over webui.headless_form, through the API on a fresh FastAPI app with a temporary draft file.
+
+The proof that the API path is the engine path: the golden scenarios made only of a person's changes and reloads
+(tests/golden/model_rules.json, recorded on the real classic page) replayed through PATCH, a reload being a restarted
+server reading the draft file, give the golden's config, greyed-out controls, choices, notices and errors."""
+import json
+import logging
+import re
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests" / "golden"))
+
+import record_model_rules as rec  # noqa: E402
+import webui  # noqa: E402
+from rulztrainer.app import api, draft, rules, schema, security  # noqa: E402
+from rulztrainer.app.jobs import JobState  # noqa: E402
+from rulztrainer.config import TrainConfig  # noqa: E402
+
+BASE = "http://127.0.0.1:7870"
+HERE = ("127.0.0.1", 50000)
+GOLDEN = json.loads(rec.GOLDEN.read_text(encoding="utf-8"))
+SPEC = rules.load_spec()
+W_KEYS = [c["key"] for c in SPEC["controls"] if c["in"] == "w"]
+ALL_KEYS = [c["key"] for c in SPEC["controls"]]
+
+
+class Server:
+    """A FastAPI app with the new UI mounted on it, the draft kept in `tmp`; restart() is a new process's server on
+    the same draft file."""
+
+    def __init__(self, tmp: Path, factory=None):
+        self.tmp, self.factory = tmp, factory or webui.headless_form
+        self.file = tmp / ".webui_draft.json"
+        self.lines: list[str] = []
+        self.start()
+
+    def start(self) -> None:
+        self.app = FastAPI()
+        hooks = api.Hooks(version="t", job=JobState(job_file=self.tmp / "job.json"),
+                          history_root=lambda: self.tmp / "history", form_factory=self.factory,
+                          draft_file=self.file)
+        self.ui = api.mount(self.app, hooks, dist_dir=self.tmp / "dist", names={"mypc"})
+        self.client = TestClient(self.app, base_url=BASE, client=HERE)
+        self.token = self.ui.tokens.issue()
+
+    restart = start
+
+    def get(self) -> dict:
+        r = self.client.get("/api/v1/draft")
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def patch(self, rev, changes, token: str | None = "") -> "object":
+        headers = {security.TOKEN_HEADER: self.token if token == "" else token} if token is not None else {}
+        return self.client.patch("/api/v1/draft", json={"rev": rev, "set": changes}, headers=headers)
+
+    def change(self, changes: dict) -> dict:
+        """A PATCH on the current rev that must apply every key."""
+        r = self.patch(self.get()["rev"], changes)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["skipped"] == [], body["skipped"]
+        return body
+
+
+@pytest.fixture
+def server(tmp_path):
+    return Server(tmp_path)
+
+
+# ---------------------------------------------------------------- the golden scenarios through PATCH
+
+
+def replayable(steps) -> bool:
+    return all(a[0] in ("set", "extra", "reload") for a in steps)
+
+
+REPLAYED = [name for name, steps in rec.SCENARIOS + [rec.BOTH_PATHS] if replayable(steps)]
+STEPS = dict(rec.SCENARIOS + [rec.BOTH_PATHS])
+
+
+def test_the_replayed_scenarios_cover_what_the_contract_names():
+    """turbo, the Identity preset, family switches with a reload between (ideogram_krea_turbo, sweep_split); the
+    others are left out for a step the draft has no route or value for ("type": a keystroke each; "load": no load
+    route yet; "advanced": not a draft value)."""
+    assert {"turbo_modes", "identity_preset", "ideogram_krea_turbo", "sweep_split", "all_presets"} <= set(REPLAYED)
+    left_out = sorted(set(STEPS) - set(REPLAYED))
+    assert left_out == ["loads", "ltx25_source_custom", "rank_alpha", "sdxl_klein_optimizers"], left_out
+    for name in left_out:
+        assert {a[0] for a in STEPS[name]} & {"type", "load", "advanced"}, name
+
+
+def option_values(field: dict):
+    return [v for v, _ in field["options"]] if "options" in field else None
+
+
+def normalized(notices: list[dict]) -> list[list]:
+    out = []
+    for n in notices:
+        text = n["message"]
+        m = rec.RESETS.match(text)
+        if m:  # (as the recorder: the names in a "... reset" notice sorted)
+            text = f"{', '.join(sorted(m.group(1).split(', ')))} reset: {m.group(2)}"
+        out.append([n["type"], text])
+    return out
+
+
+def golden_enabled(step: dict, fresh_disabled: set) -> dict:
+    """Every Form.w control's enabled state at the step, from the golden's record (which keeps what differs from the
+    fresh page: the settings the model restricts and those of them left enabled, then the others greyed out or no
+    longer greyed out)."""
+    limited, left = set(step.get("family_limited", [])), set(step.get("limited_enabled", []))
+    off, on = set(step.get("disabled", [])), set(step.get("enabled", []))
+    return {k: (k in left) if k in limited else False if k in off else True if k in on else k not in fresh_disabled
+            for k in W_KEYS}
+
+
+@pytest.mark.parametrize("name", REPLAYED)
+def test_golden_scenario_through_patch(tmp_path, name):
+    srv = Server(tmp_path)
+    fresh = srv.get()
+    fresh_cfg, fresh_values = fresh["config"], fresh["values"]
+    fresh_options = {k: option_values(fresh["fields"][k]) for k in W_KEYS}
+    fresh_disabled = set(GOLDEN["fresh"].get("disabled", []))
+    # the fresh draft is the golden's fresh page
+    assert sorted(k for k in W_KEYS if not fresh["fields"][k]["enabled"]) == sorted(fresh_disabled)
+    for k, opts in GOLDEN["fresh"].get("options", {}).items():
+        assert fresh_options[k] == opts, k
+    assert fresh["rev"] == 0 and fresh["notices"] == [] and fresh["errors"] == []
+    assert len(STEPS[name]) == len(GOLDEN["scenarios"][name])
+    problems = []
+    for i, (action, want) in enumerate(zip(STEPS[name], GOLDEN["scenarios"][name]), 1):
+        where = f"{name} step {i} ({want['step']})"
+        if action[0] == "reload":
+            srv.restart()
+            body = srv.get()
+        else:
+            r = srv.patch(srv.get()["rev"], {action[1]: action[2]})
+            assert r.status_code == 200, f"{where}: {r.text}"
+            body = r.json()
+            assert body["skipped"] == [] and body["overridden"] == [], f"{where}: {body['skipped']} {body['overridden']}"
+        assert body["config"] is not None, f"{where}: {body['issues']}"
+        cfg = {k: v for k, v in body["config"].items() if k not in rec.EXCLUDED and v != fresh_cfg.get(k)}
+        values = {k: v for k, v in body["values"].items() if k not in rec.EXCLUDED}
+        snapshot = {k: v for k, v in values.items()
+                    if fresh_values.get(k, "<none>") != v and not (k in cfg and cfg[k] == v)}
+        enabled = {k: body["fields"][k]["enabled"] for k in W_KEYS}
+        options = {k: option_values(body["fields"][k]) for k in W_KEYS
+                   if k not in rec.EXCLUDED and k not in rec.EXCLUDED_OPTIONS
+                   and option_values(body["fields"][k]) != fresh_options[k]}
+        now = {"cfg": cfg, "snapshot": snapshot, "options": options, "notices": normalized(body["notices"]),
+               "errors": body["errors"]}
+        for key in now:
+            if now[key] != want.get(key, [] if key in ("notices", "errors") else {}):
+                problems.append(f"{where} {key}: golden {want.get(key)}, draft {now[key]}")
+        expected = golden_enabled(want, fresh_disabled)
+        wrong = sorted(k for k in W_KEYS if enabled[k] != expected[k])
+        if wrong:
+            problems.append(f"{where} enabled differs for {[(k, enabled[k]) for k in wrong]}")
+    assert not problems, "\n".join(problems[:40])
+
+
+# ---------------------------------------------------------------- GET
+
+
+def test_get_answers_the_whole_draft(server):
+    body = server.get()
+    assert set(body) == {"version", "rev", "values", "fields", "config", "issues", "notices", "errors"}
+    assert body["version"] == 1 and body["rev"] == 0 and body["notices"] == [] and body["errors"] == []
+    assert set(body["values"]) == set(body["fields"]) == set(ALL_KEYS)
+    assert all("enabled" in f for f in body["fields"].values())
+    assert option_values(body["fields"]["optimizer"]) and "options" not in body["fields"]["seed"]
+    assert [v for v, _ in body["fields"]["model_source"]["options"]] == [rules.FILE_SOURCE, rules.HF_SOURCE]
+    assert body["config"]["seed"] == body["values"]["seed"] and body["config"]["job_name"]
+    # a fresh draft has no dataset: the run's check refuses it
+    assert [i["message"] for i in body["issues"]] == ["No dataset: pick at least one (datasets), or set dataset_dir"]
+    assert not server.file.exists()  # a GET writes nothing
+    r = server.client.get("/api/v1/draft")
+    assert r.headers["cache-control"] == "no-store"
+
+
+def test_without_a_form_factory_the_draft_is_not_there(tmp_path):
+    app = FastAPI()
+    api.mount(app, api.Hooks(job=JobState(job_file=tmp_path / "j.json"), history_root=lambda: tmp_path),
+              dist_dir=tmp_path / "dist", names=set())
+    r = TestClient(app, base_url=BASE, client=HERE).get("/api/v1/draft")
+    assert r.status_code == 503 and r.json()["error"] == "draft"
+
+
+def test_the_real_hooks_keep_the_draft_beside_the_form_file(tmp_path, monkeypatch):
+    assert webui.DRAFT_FILE == webui.FORM_FILE.with_name(".webui_draft.json")
+    monkeypatch.setattr(webui, "DRAFT_FILE", tmp_path / ".webui_draft.json")
+    hooks = webui.new_ui_hooks()
+    assert hooks.draft_file == tmp_path / ".webui_draft.json"
+    app = FastAPI()
+    ui = api.mount(app, hooks, dist_dir=tmp_path / "dist", names=set())
+    client = TestClient(app, base_url=BASE, client=HERE)
+    assert client.get("/api/v1/draft").json()["rev"] == 0
+    r = client.patch("/api/v1/draft", json={"rev": 0, "set": {"seed": 7}},
+                     headers={security.TOKEN_HEADER: ui.tokens.issue()})
+    assert r.status_code == 200 and r.json()["rev"] == 1 and (tmp_path / ".webui_draft.json").is_file()
+
+
+def test_issues_come_from_to_config_and_the_runs_own_check(server):
+    """to_config's refusal (Save and Start) leaves no config; else TrainConfig.validate's first refusal, addressed to
+    its field and control when a model's table (capabilities.py) raised it."""
+    body = server.change({"datasets": [{"path": str(server.tmp)}]})
+    assert body["issues"] == [] and body["config"] is not None
+    bad = server.change({"finetune_extract_ranks": "many"})  # (to_config reads it as numbers: refused)
+    assert bad["config"] is None and len(bad["issues"]) == 1
+    assert bad["issues"][0]["message"].startswith("A setting is invalid: ")
+    d = server.ui.draft()
+    cfg = TrainConfig(model_path=rules.MODEL_PRESETS["SDXL-Base-1.0"], block_swap=4)
+    with pytest.raises(ValueError) as refused:
+        cfg.validate()
+    issue = d._issue(cfg, str(refused.value))
+    assert set(issue) == {"field", "key", "message"} and issue["key"] == schema.form_key_of(issue["field"])
+    assert "not available for SDXL" in issue["message"]
+    assert d._issue(cfg, "something else") == {"message": "something else"}
+
+
+# ---------------------------------------------------------------- PATCH: rev, refusals, skipped, overridden
+
+
+def test_a_stale_rev_gets_409_with_the_current_draft(server):
+    server.change({"seed": 7})
+    r = server.patch(0, {"seed": 9})
+    assert r.status_code == 409
+    body = r.json()
+    assert body["error"] == "rev" and body["draft"]["rev"] == 1 and body["draft"]["values"]["seed"] == 7.0
+    assert server.get()["values"]["seed"] == 7.0
+
+
+@pytest.mark.parametrize("changes", [{"no_such_key": 1, "seed": 7}, {"device": "cuda:0", "seed": 7},
+                                     {"race_configs": [], "seed": 7}, {"merge_loras": [], "seed": 7},
+                                     {"text_encoder_device": "cpu"}])
+def test_an_unknown_or_refused_key_changes_nothing(server, changes):
+    r = server.patch(0, changes)
+    assert r.status_code == 400 and r.json()["error"] == "bad_request"
+    assert set(r.json()["keys"]) == {k for k in changes if k != "seed"}
+    body = server.get()
+    assert body["rev"] == 0 and body["values"]["seed"] != 7 and not server.file.exists()
+
+
+@pytest.mark.parametrize("raw", ['{"rev": 0}', '{"set": {}}', '{"rev": "0", "set": {}}', '{"rev": true, "set": {}}',
+                                 '{"rev": 0, "set": []}', '{"rev": 0, "set": {}, "more": 1}', '[]', 'not json',
+                                 '{"rev": 0, "set": {"seed": NaN}}', '{"rev": 0, "set": {"seed": Infinity}}',
+                                 pytest.param('[' * 100_000 + ']' * 100_000, id="nested_too_deep")])
+def test_a_malformed_body_is_400(server, raw):
+    r = server.client.patch("/api/v1/draft", content=raw.encode(),
+                            headers={security.TOKEN_HEADER: server.token, "content-type": "application/json"})
+    assert r.status_code == 400 and r.json()["error"] == "bad_request", r.text
+    assert server.get()["rev"] == 0
+
+
+def test_a_body_over_256_kb_is_413(server):
+    r = server.patch(0, {"sample_prompts": "x" * (draft.MAX_BODY + 10)})
+    assert r.status_code == 413 and r.json()["error"] == "too_large"
+    ok = server.patch(0, {"sample_prompts": "x" * 1000})
+    assert ok.status_code == 200 and ok.json()["rev"] == 1
+
+
+def test_what_a_person_could_not_give_is_skipped_and_the_rest_applies(server):
+    fresh = server.get()
+    assert not fresh["fields"]["lr_alpha_scale"]["enabled"]
+    r = server.patch(0, {"lr_alpha_scale": True, "optimizer": "nope", "seed": "12", "flip_augment": "yes",
+                         "trigger_word": 5, "resolutions": [0.123], "lora_rank": 32})
+    assert r.status_code == 200
+    body = r.json()
+    reasons = {s["key"]: s["reason"] for s in body["skipped"]}
+    assert reasons == {"lr_alpha_scale": "greyed out", "optimizer": "not one of its choices", "seed": "not a number",
+                       "flip_augment": "not on or off (true or false)", "trigger_word": "not text",
+                       "resolutions": "not among its choices"}
+    v = body["values"]
+    assert v["lora_rank"] == 32.0 and v["lora_alpha"] == 32.0  # applied (and Alpha followed Rank)
+    for key in reasons:
+        assert v[key] == fresh["values"][key], key
+    assert body["rev"] == 1 and all(i.get("key") not in reasons for i in body["issues"])
+
+
+def test_an_emptied_number_box_is_set(server):
+    body = server.change({"seed": None})
+    assert body["values"]["seed"] is None and body["rev"] == 1
+    assert body["config"]["seed"] == TrainConfig().seed  # (to_config: an emptied box takes its default)
+
+
+def test_overridden_lists_a_key_a_later_rule_changed(server):
+    """optimizer is applied before finetune (the page's order), whose rule sets the optimizer to adafactor."""
+    body = server.change({"optimizer": "adamw", "finetune": True})
+    assert body["overridden"] == ["optimizer"] and body["values"]["optimizer"] == "adafactor"
+    assert body["values"]["finetune"] is True
+
+
+def test_the_source_is_checked_on_the_model_the_patch_picks(server):
+    """model_preset before model_source: single files are offered only for a model that takes them."""
+    hidden = [{"key": "model_source", "reason": "hidden for this model: it reads Hugging Face only"}]
+    # LTX-2.5 and single files in one PATCH: LTX-2.5 reads Hugging Face only, so the page hides single files
+    r = server.patch(0, {"model_preset": "LTX-2.5", "model_source": rules.FILE_SOURCE})
+    assert r.status_code == 200 and r.json()["skipped"] == hidden, r.text
+    assert r.json()["values"]["model_preset"] == "LTX-2.5"
+    assert r.json()["values"]["model_source"] == rules.HF_SOURCE
+    r = server.patch(r.json()["rev"], {"model_source": rules.FILE_SOURCE})
+    assert r.json()["skipped"] == hidden
+    # back to a model that takes single files, and single files, in one PATCH: checked on that model, so taken
+    body = server.change({"model_preset": "MOSS-Image-Base", "model_source": rules.FILE_SOURCE})
+    assert body["values"]["model_source"] == rules.FILE_SOURCE and body["overridden"] == []
+
+
+def test_patch_order_model_turbo_optimizer_then_the_page(server):
+    d = server.ui.draft()
+    order = d._order({"seed": 1, "optimizer": 1, "model_path": 1, "flip_augment": 1, "turbo_mode": 1,
+                      "model_preset": 1, "model_source": 1, "video_data_preset": 1, "job_name": 1})
+    assert order[:5] == ["model_preset", "model_path", "model_source", "turbo_mode", "optimizer"]
+    assert order[5:] == sorted(order[5:], key=ALL_KEYS.index) and order[5:7] == ["job_name", "seed"]
+
+
+def test_a_patch_that_changes_nothing_keeps_the_rev_and_writes_nothing(server):
+    seed = server.get()["values"]["seed"]
+    r = server.patch(0, {"seed": seed})
+    assert r.status_code == 200 and r.json()["rev"] == 0 and r.json()["overridden"] == []
+    assert not server.file.exists()
+    body = server.change({"seed": 7})
+    stamp = server.file.stat().st_mtime_ns
+    again = server.patch(1, {"seed": 7.0, "lr_alpha_scale": True})
+    assert again.json()["rev"] == 1 and server.file.stat().st_mtime_ns == stamp and body["rev"] == 1
+
+
+def test_datasets_are_taken_as_the_picker_holds_them(server, tmp_path):
+    rows = [{"path": str(tmp_path), "resolutions": [1.0], "repeats": 2, "trigger": "ohwx"}]
+    body = server.change({"datasets": rows})
+    assert body["values"]["datasets"] == [{"path": str(tmp_path), "resolutions": [1.0], "repeats": 2,
+                                           "trigger": "ohwx"}]
+    assert body["overridden"] == [] and body["config"]["dataset_dir"] == str(tmp_path)
+    for bad in ("C:/x", [{"path": ""}], [{"path": str(tmp_path), "repeats": "two"}], [str(tmp_path)]):
+        r = server.patch(body["rev"], {"datasets": bad})
+        assert r.json()["skipped"][0]["key"] == "datasets" and r.json()["rev"] == body["rev"], bad
+        assert r.json()["values"]["datasets"] == body["values"]["datasets"]  # not half applied
+
+
+# ---------------------------------------------------------------- persistence
+
+
+def test_a_restart_keeps_values_rev_and_the_identity_snapshot(server):
+    server.change({"learning_rate": 0.0002})
+    on = server.change({"preset_toggle": True})
+    assert on["rev"] == 2 and on["values"]["learning_rate"] == 0.0001
+    saved = json.loads(server.file.read_text(encoding="utf-8"))
+    assert set(saved) == {"version", "rev", "form", "preset_snapshot"} and saved["rev"] == 2
+    assert saved["preset_snapshot"]["learning_rate"] == 0.0002 and "advanced" not in saved["form"]
+    server.restart()
+    body = server.get()
+    assert body["rev"] == 2 and body["values"] == on["values"]
+    off = server.change({"preset_toggle": False})  # the settings from before the preset, after the restart too
+    assert off["values"]["learning_rate"] == 0.0002 and off["rev"] == 3
+
+
+def test_the_advanced_state_stays_off(server):
+    server.change({"lora_rank": 64})
+    server.restart()
+    d = server.ui.draft()
+    assert d.form.rules.advanced is False
+    body = server.change({"lora_rank": 8})
+    assert body["values"]["lora_alpha"] == 8.0  # Alpha follows Rank
+
+
+@pytest.mark.parametrize("content", ["not json {", json.dumps({"version": 2, "rev": 1, "form": {}}),
+                                     json.dumps({"version": 1, "rev": -1, "form": {}}),
+                                     json.dumps({"version": 1, "rev": 3, "form": []}), "[]"])
+def test_a_file_that_cannot_be_read_is_moved_aside(tmp_path, content, capsys):
+    (tmp_path / ".webui_draft.json").write_text(content, encoding="utf-8")
+    srv = Server(tmp_path)
+    body = srv.get()
+    assert body["rev"] == 0 and body["values"]["seed"] == TrainConfig().seed
+    assert not srv.file.exists() and (tmp_path / ".webui_draft.json.bad").read_text(encoding="utf-8") == content
+    out = capsys.readouterr().out
+    assert "moved to .webui_draft.json.bad; a fresh draft starts" in out
+    assert srv.change({"seed": 7})["rev"] == 1 and srv.file.is_file()
+
+
+# ---------------------------------------------------------------- token, Host, two at once
+
+
+def test_patch_needs_the_token_and_both_check_the_host(server):
+    assert server.patch(0, {"seed": 7}, token=None).status_code == 401
+    assert server.patch(0, {"seed": 7}, token="wrong").json()["error"] == "token"
+    evil = {"host": "evil.example:7870"}
+    assert server.client.get("/api/v1/draft", headers=evil).status_code == 403
+    r = server.client.patch("/api/v1/draft", json={"rev": 0, "set": {"seed": 7}},
+                            headers={**evil, security.TOKEN_HEADER: server.token})
+    assert r.status_code == 403 and r.json()["error"] == "host"
+    assert server.get()["rev"] == 0
+
+
+def test_two_patches_on_one_rev_one_wins(server):
+    server.get()  # (the draft is made)
+    barrier, results = threading.Barrier(2), {}
+
+    def send(key, value):
+        client = TestClient(server.app, base_url=BASE, client=HERE)
+        barrier.wait()
+        results[key] = client.patch("/api/v1/draft", json={"rev": 0, "set": {key: value}},
+                                    headers={security.TOKEN_HEADER: server.token})
+
+    threads = [threading.Thread(target=send, args=a) for a in (("seed", 7), ("job_name", "other"))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    codes = sorted(r.status_code for r in results.values())
+    assert codes == [200, 409], codes
+    loser = next(r for r in results.values() if r.status_code == 409).json()
+    assert loser["draft"]["rev"] == 1 and server.get()["rev"] == 1
+
+
+# ---------------------------------------------------------------- notices, errors, notes
+
+
+def test_a_raising_rule_handler_comes_back_in_errors(tmp_path):
+    def factory(**kwargs):
+        form = webui.headless_form(**kwargs)
+        form.w["seed"].on_value_change(lambda e: 1 / 0)
+        return form
+
+    srv = Server(tmp_path, factory)
+    body = srv.change({"seed": 7, "job_name": "x"})
+    assert body["errors"] == ["ZeroDivisionError: division by zero"]
+    assert body["values"]["seed"] == 7.0 and body["values"]["job_name"] == "x"  # the rest still ran
+    assert srv.get()["errors"] == []  # (per request)
+
+
+def test_notices_belong_to_their_request(tmp_path):
+    calls = []
+
+    def factory(**kwargs):
+        form = webui.headless_form(**kwargs)
+        plain = form.to_config
+
+        def to_config():
+            calls.append(1)
+            form.notify(f"read {len(calls)}", type="info")
+            return plain()
+
+        form.to_config = to_config
+        return form
+
+    srv = Server(tmp_path, factory)
+    first = {n["message"] for n in srv.get()["notices"]}
+    assert first and all(t.startswith("read ") for t in first)
+    r = srv.patch(0, {"turbo_mode": "none"})
+    texts = {n["message"] for n in r.json()["notices"]}
+    assert texts and not first & texts  # the GET's notices stay with the GET; the PATCH has its own reads
+    after = {n["message"] for n in srv.get()["notices"]}
+    assert after and not after & (first | texts)
+
+
+@pytest.mark.parametrize("always", [False, True], ids=["put_back", "cannot_be_put_back"])
+def test_a_change_that_still_raises_puts_the_draft_back(tmp_path, always):
+    class Broken(rules.Control):
+        @property
+        def value(self):
+            return self._value
+
+        @value.setter
+        def value(self, new):
+            if always or new == 5:  # (else kept: putting the state back sets every control)
+                raise RuntimeError("broken control")
+            self._value = new
+
+    def factory(**kwargs):
+        form = webui.headless_form(**kwargs)
+        old = form.w["seed"]
+        form.w["seed"] = Broken("number", old.value, key="seed")
+        return form
+
+    srv = Server(tmp_path, factory)
+    assert srv.change({"job_name": "kept"})["rev"] == 1
+    srv.file.unlink()  # (the state before the PATCH is put back, not the file's: a save may have failed)
+    r = srv.patch(1, {"job_name": "half", "seed": 5})
+    assert r.status_code == 500 and r.json()["error"] == "draft"
+    body = srv.get()
+    if always:  # a fresh draft, at a new rev: every page holding rev 1 gets 409 and fetches it
+        assert body["rev"] == 2 and body["values"]["job_name"] not in ("kept", "half")
+    else:
+        assert body["rev"] == 1 and body["values"]["job_name"] == "kept"
+    assert not srv.file.exists()
+
+
+def test_the_check_keeps_validates_advice_out_of_the_log(server, caplog, monkeypatch):
+    """TrainConfig.validate logs advice for a run's log (Z-Image's timestep sampling ...): the draft checks on every
+    request, so its check's records are dropped; the same logger's other records still go out."""
+    real = TrainConfig.validate
+
+    def advising(self):
+        logging.getLogger("rulztrainer").warning("advice for a run's log")
+        return real(self)
+
+    monkeypatch.setattr(TrainConfig, "validate", advising)
+    caplog.set_level(logging.INFO, logger="rulztrainer")
+    server.get()
+    server.change({"seed": 9})
+    assert "advice for a run's log" not in caplog.text
+    logging.getLogger("rulztrainer").warning("not the draft's check")
+    assert "not the draft's check" in caplog.text
+    assert not draft._QUIET.threads
+
+
+def test_notes_follow_the_state_not_the_last_handler(server):
+    fresh = server.get()["fields"]["lr_alpha_scale"]
+    assert not fresh["enabled"] and fresh["note"]
+    assert server.change({"seed": 7})["fields"]["lr_alpha_scale"]["note"] == fresh["note"]
+    keel = server.change({"optimizer": "keel"})["fields"]
+    assert not keel["lr_scheduler"]["enabled"] and keel["lr_scheduler"]["note"].startswith("Automagic and Keel")
+    sdxl = server.change({"model_preset": "SDXL-Base-1.0"})["fields"]
+    assert not sdxl["block_swap"]["enabled"] and sdxl["block_swap"]["note"].startswith("Not available for SDXL")
+    server.restart()
+    again = server.get()["fields"]
+    for key in ("lr_alpha_scale", "lr_scheduler", "block_swap"):
+        assert again[key] == sdxl[key], key
+
+
+# ---------------------------------------------------------------- what PATCH takes
+
+
+SECRET = re.compile(r"token|secret|passw|pwd|(^|_)pw($|_)|key|auth|cred|api|login|ssh|cookie|bearer|session|private|"
+                    r"url|hook", re.I)
+# names that match the pattern and are no secret (checked by hand: a path, a number, a LoRA target box)
+NOT_SECRET = {"tokenizer_path", "max_token_length", "target_token_refiner"}
+
+
+def test_no_key_the_draft_serves_or_takes_is_a_secret():
+    form = webui.headless_form()
+    keys = list(form.w) + list(form.extras)
+    taken = draft.taken_keys(form)
+    assert set(taken) == set(keys) - set(draft.NOT_TAKEN) and set(draft.NOT_TAKEN) <= set(keys)
+    named = sorted(k for k in keys if SECRET.search(k))
+    fields = sorted(f for f in TrainConfig.__dataclass_fields__ if SECRET.search(f))
+    assert set(named) | set(fields) <= NOT_SECRET, (
+        f"{sorted((set(named) | set(fields)) - NOT_SECRET)} look like secrets: a token, key or password must never be "
+        "served or taken by the draft (leave it out of the form, or check it and add it to NOT_SECRET)")

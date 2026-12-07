@@ -1,6 +1,6 @@
 """rulztrainer/app/schema.py and settings_schema.json: the new UI's settings list (docs/new-ui-contract.md,
 GET /api/v1/schema). Every TrainConfig field needs an entry; the families each entry's note names must agree with
-rulztrainer/capabilities.py."""
+rulztrainer/capabilities.py; the controls each field maps to (settings_form_keys.json) must be the computed ones."""
 import dataclasses
 import json
 import re
@@ -267,6 +267,65 @@ def test_parse_note_forms():
     assert parse_note("keel_fb, hull refused on sdxl") == {"sdxl": "refused"}
     assert parse_note("not sdxl, ltx2 (must be 0)") == {"sdxl": "refused", "ltx2": "refused"}
     assert parse_note("sdxl: mse only") is None and parse_note("not nosuchfamily") is None
+
+
+# ---------------------------------------------------------------- form_keys: the draft's controls for each field
+
+
+@pytest.fixture(scope="module")
+def computed():
+    """tests/golden/form_keys.py's map, computed now on an unwired headless form (imports webui)."""
+    sys.path.insert(0, str(ROOT / "tests" / "golden"))
+    import form_keys
+
+    return form_keys, form_keys.compute()
+
+
+def test_the_committed_form_keys_are_the_computed_ones(computed):
+    form_keys, result = computed
+    committed = json.loads(schema.FORM_KEYS_FILE.read_text(encoding="utf-8"))
+    diffs = form_keys.differences(committed, form_keys.document(result))
+    assert not diffs, "\n".join(diffs[:30]) + "\n" + form_keys.REGENERATE
+    assert result["unsettled"] == [], (
+        f"{result['unsettled']} have a control of their own name that no probe confirmed both ways: give the probe a "
+        "value or a condition (PROBE_VALUES, CONDITIONS) or an entry in EXCEPTIONS with the reason, in "
+        "tests/golden/form_keys.py")
+
+
+def test_form_keys_name_controls_of_the_form_for_every_field(computed, fields, entries):
+    form_keys, _ = computed
+    keys_of = schema.load_form_keys()
+    from rulztrainer.app import rules
+
+    spec_keys = [c["key"] for c in rules.load_spec()["controls"]]
+    assert list(keys_of) == fields  # every field, in TrainConfig's order
+    for field, keys in keys_of.items():
+        assert all(k in spec_keys for k in keys), field
+        assert keys == sorted(keys, key=spec_keys.index), field
+        if field in spec_keys and field not in form_keys.EXCEPTIONS:  # a control of its own name edits it
+            assert field in keys, field
+    for e in entries:  # a setting the classic page labels has a control
+        assert not e["label"] or keys_of[e["key"]], e["key"]
+    for field, (keys, reason) in form_keys.EXCEPTIONS.items():
+        assert field in fields and reason.strip() and all(k in spec_keys for k in keys), field
+
+
+def test_form_key_is_the_one_control_or_null():
+    served = {s["key"]: s for s in schema.build()["settings"]}
+    assert (served["seed"]["form_key"], served["seed"]["form_keys"]) == ("seed", ["seed"])
+    assert served["preset"]["form_key"] == "preset_toggle"
+    assert served["model_path"]["form_keys"] == ["model_preset", "model_path"]
+    assert served["model_path"]["form_key"] == "model_path"
+    assert served["turbo_lora"]["form_keys"] == ["turbo_mode", "turbo_lora"]
+    assert served["dataset_dir"]["form_key"] == served["datasets"]["form_key"] == "datasets"  # one control, two
+    # several controls hold one field together: no single form_key
+    assert served["lora_targets"]["form_key"] is None and "target_q" in served["lora_targets"]["form_keys"]
+    assert served["sample_width"]["form_keys"] == served["sample_height"]["form_keys"] == ["sample_aspect",
+                                                                                            "sample_mp"]
+    assert served["sample_width"]["form_key"] is None
+    # no control (the page keeps a loaded config's value)
+    assert (served["model_arch"]["form_key"], served["model_arch"]["form_keys"]) == (None, [])
+    assert schema.form_key_of("seed") == "seed" and schema.form_key_of("lora_targets") is None
 
 
 # ---------------------------------------------------------------- the route

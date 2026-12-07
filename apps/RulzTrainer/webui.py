@@ -231,6 +231,7 @@ SAFETENSORS = [("safetensors", "*.safetensors"), ("all files", "*.*")]
 # the old names (webui._proc, webui._job_dir, webui.JOB_FILE, webui._FLEET ...) still read and write it from outside.
 job_state.forward_names(sys.modules[__name__], {**job_state.job_names(JOB), "_FLEET": (app_fleet.HOLDER, "fleet")})
 FORM_FILE = ROOT / ".webui_form.json"  # the page's settings, so a reload or a restarted WebUI keeps them
+DRAFT_FILE = ROOT / ".webui_draft.json"  # the new UI's settings draft (rulztrainer/app/draft.py), beside it
 # How long the server keeps a page whose browser went away. Browsers suspend background tabs, which drops the page's
 # connection; NiceGUI's default of 3 s then deletes the page and the browser reloads it on return. Only this page's
 # wait is raised, not ui.run's: there it also scales the connection's pings, so a dead link would go unnoticed for ages.
@@ -26549,7 +26550,7 @@ def new_ui_hooks():
                  queue_snapshot=lambda: QUEUE.snapshot(), autostop=lambda: AUTOSTOP, disk_rows=disk_rows,
                  vast_account=vast_account, history_job_dir=lambda rec, runs: history_job_dir(rec, runs),
                  fleet=(lambda: fleet()) if VAST_INSTANCE is None else None,
-                 form_factory=lambda **kwargs: headless_form(**kwargs))
+                 form_factory=lambda **kwargs: headless_form(**kwargs), draft_file=DRAFT_FILE)
 
 
 if __name__ in {"__main__", "__mp_main__"}:
