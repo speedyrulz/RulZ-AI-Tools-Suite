@@ -17,10 +17,11 @@ REGENERATE = ("An intended change to the model rules: run `python tests/golden/r
               "review the golden's diff in the PR.")
 
 
-HEADLESS = ("The page still matches the golden but the headless form does not: a value-changing handler was added to "
-            "or changed on the classic page outside the rules engine (move it into rulztrainer/app/rules.py and wire "
-            "it with f.rules.wire), or the page's controls changed (run `python tests/golden/record_model_rules.py "
-            "--dump-controls` and review rulztrainer/app/form_controls.json's diff).")
+HEADLESS = ("The page still matches the golden but the headless form does not: a value-changing handler or binding was "
+            "added to or changed on the classic page outside the rules engine (move it into rulztrainer/app/rules.py "
+            "and wire it with f.rules.wire), or the page's controls changed (run `python "
+            "tests/golden/record_model_rules.py --dump-controls` and review rulztrainer/app/form_controls.json's "
+            "diff).")
 
 
 def run_recorder(*args: str):

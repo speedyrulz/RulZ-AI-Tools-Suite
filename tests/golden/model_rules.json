@@ -939,6 +939,122 @@
     "step": "model_preset=LTX-2.3"
    }
   ],
+  "identity_preset": [
+   {
+    "cfg": {
+     "learning_rate": 0.0002
+    },
+    "step": "learning_rate=0.0002"
+   },
+   {
+    "cfg": {
+     "crop_augment": "face+bust",
+     "likeness_curriculum": true,
+     "likeness_curriculum_strength": 0.5,
+     "likeness_patience": 5,
+     "lora_plus_ratio": 4.0,
+     "loss_watch": true,
+     "per_image_lr": true,
+     "preset": "identity",
+     "probe_body_prompt": "full body photo of the character standing straight facing the camera, arms at sides, plain background, whole body visible head to feet",
+     "probe_every": 25,
+     "probe_face_prompt": "close-up portrait photo of the character, neutral background, soft light",
+     "probe_seeds": 2,
+     "region_weights": true
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "preset_toggle": true
+    },
+    "step": "preset_toggle=True"
+   },
+   {
+    "cfg": {
+     "crop_augment": "face+bust",
+     "likeness_curriculum": true,
+     "likeness_curriculum_strength": 0.5,
+     "likeness_patience": 5,
+     "lora_plus_ratio": 4.0,
+     "loss_watch": true,
+     "per_image_lr": true,
+     "preset": "identity",
+     "probe_body_prompt": "full body photo of the character standing straight facing the camera, arms at sides, plain background, whole body visible head to feet",
+     "probe_every": 25,
+     "probe_face_prompt": "close-up portrait photo of the character, neutral background, soft light",
+     "probe_seeds": 2,
+     "region_weights": true
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "preset_toggle": true
+    },
+    "step": "reload"
+   },
+   {
+    "cfg": {
+     "learning_rate": 0.0002
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "preset_toggle=False"
+   },
+   {
+    "cfg": {
+     "crop_augment": "face+bust",
+     "likeness_curriculum": true,
+     "likeness_curriculum_strength": 0.5,
+     "likeness_patience": 5,
+     "lora_plus_ratio": 4.0,
+     "loss_watch": true,
+     "per_image_lr": true,
+     "preset": "identity",
+     "probe_body_prompt": "full body photo of the character standing straight facing the camera, arms at sides, plain background, whole body visible head to feet",
+     "probe_every": 25,
+     "probe_face_prompt": "close-up portrait photo of the character, neutral background, soft light",
+     "probe_seeds": 2,
+     "region_weights": true
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "preset_toggle": true
+    },
+    "step": "preset_toggle=True"
+   },
+   {
+    "cfg": {
+     "learning_rate": 0.0002
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "preset_toggle=False"
+   }
+  ],
+  "identity_preset_plain": [
+   {
+    "cfg": {
+     "crop_augment": "face+bust",
+     "likeness_curriculum": true,
+     "likeness_curriculum_strength": 0.5,
+     "likeness_patience": 5,
+     "lora_plus_ratio": 4.0,
+     "loss_watch": true,
+     "per_image_lr": true,
+     "preset": "identity",
+     "probe_body_prompt": "full body photo of the character standing straight facing the camera, arms at sides, plain background, whole body visible head to feet",
+     "probe_every": 25,
+     "probe_face_prompt": "close-up portrait photo of the character, neutral background, soft light",
+     "probe_seeds": 2,
+     "region_weights": true
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "preset_toggle": true
+    },
+    "step": "preset_toggle=True"
+   },
+   {
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "preset_toggle=False"
+   }
+  ],
   "ideogram_krea_turbo": [
    {
     "cfg": {
@@ -2357,6 +2473,65 @@
     "step": "model_preset=LTX-2.5"
    }
   ],
+  "rank_alpha": [
+   {
+    "cfg": {
+     "lora_alpha": 32.0,
+     "lora_rank": 32
+    },
+    "step": "lora_rank=32"
+   },
+   {
+    "cfg": {
+     "lora_alpha": 32.0,
+     "lora_rank": 32
+    },
+    "step": "Advanced=on"
+   },
+   {
+    "cfg": {
+     "lora_alpha": 32.0,
+     "lora_rank": 64
+    },
+    "enabled": ["lr_alpha_scale"],
+    "step": "lora_rank=64"
+   },
+   {
+    "cfg": {
+     "lora_alpha": 32.0,
+     "lora_rank": 64
+    },
+    "enabled": ["lr_alpha_scale"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "reload"
+   },
+   {
+    "cfg": {
+     "lora_alpha": 32.0,
+     "lora_rank": 8
+    },
+    "enabled": ["lr_alpha_scale"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "lora_rank=8"
+   },
+   {
+    "cfg": {
+     "lora_alpha": 32.0,
+     "lora_rank": 8
+    },
+    "enabled": ["lr_alpha_scale"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "Advanced=off"
+   },
+   {
+    "cfg": {
+     "lora_alpha": 24.0,
+     "lora_rank": 24
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "lora_rank=24"
+   }
+  ],
   "same_family_variants": [
    {
     "cfg": {
@@ -3112,6 +3287,64 @@
      "wizard_cfg_path": "configs/my_lora.yaml"
     },
     "step": "model_preset=FLUX-2-Klein-9B"
+   }
+  ],
+  "sweep_split": [
+   {
+    "cfg": {
+     "sweep_async": true
+    },
+    "enabled": ["sweep_split"],
+    "step": "sweep_async=True"
+   },
+   {
+    "cfg": {
+     "sweep_async": true
+    },
+    "enabled": ["sweep_split"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "reload"
+   },
+   {
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "sweep_async=False"
+   },
+   {
+    "cfg": {
+     "sweep_async": true
+    },
+    "enabled": ["sweep_split"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "sweep_async=True"
+   },
+   {
+    "cfg": {
+     "model_file_quant": "bf16",
+     "model_path": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+     "sample_steps": 4
+    },
+    "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
+    "limited_enabled": ["compile_model", "optimizer", "race_configs"],
+    "notices": [["info", "sweep_async reset: not available for Wan 2.2 T2V-A14B"]],
+    "options": {
+     "background_kept": ["all"],
+     "compile_model": ["auto", false],
+     "model_file_quant": ["bf16", "fp8_scaled"],
+     "multi_gpu": ["off"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
+    },
+    "snapshot": {
+     "model_preset": "Wan 2.2 T2V-A14B"
+    },
+    "step": "model_preset=Wan 2.2 T2V-A14B"
+   },
+   {
+    "cfg": {
+     "model_file_quant": "bf16"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "model_preset=MOSS-Image-Base"
    }
   ],
   "turbo_modes": [

@@ -10,7 +10,8 @@ page and a headless form (the new UI's settings draft) run the same code:
   (tests/golden/control_fidelity.py compares it with the real elements).
 - `RulesEngine`: the rules and their state, over a form's controls (Form.w, Form.extras), wired by `wire(role, keys)`
   at the places build_page used to register them. Notices go to `notify` (the page passes ui.notify); page-only
-  effects (the notes under a setting, the hints, the wizard's copies) stay with the page behind callbacks.
+  effects (the notes under a setting, the hints, the wizard's copies) stay with the page behind callbacks. The
+  Advanced switch is the form's owner's: it sets `advanced` (set_advanced); a reload keeps `page_state()`.
 - the composite widgets' stand-ins (the datasets picker, the race rows, the Merge LoRAs list), for a headless form.
 
 Nothing here imports NiceGUI or webui (webui runs as __main__: importing it would load a second copy)."""
@@ -25,8 +26,8 @@ from typing import Any, Callable
 
 from rulztrainer import capabilities
 from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO_DEFAULT_OFF,
-                                AUTOMAGIC, MEGAPIXEL_CHOICES, MODEL_PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
-                                VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason,
+                                AUTOMAGIC, MEGAPIXEL_CHOICES, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
+                                VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
                                 detect_video_data_preset, effective_optimizer, video_data_preset, weight_noise_reason)
 
 # ---------------------------------------------------------------- controls
@@ -613,7 +614,14 @@ ROLES = {  # what wire(role, *keys) hangs on the keys' controls (Form.w, else Fo
     "turbo_mode": "the turbo mode: the sample steps / CFG follow it",
     "review": "a change the wizard's review follows (the review hook; its Save as path: follow_save_path)",
     "save_path": "the wizard's Save as path (extras wizard_cfg_path): typed by the user or the wizard's own",
+    "rank_alpha": "lora_rank: Alpha follows Rank while the owner's Advanced switch is off (follow_rank)",
+    "identity_preset": "the Identity preset switch (preset_toggle): on applies the identity recipe, off puts back the "
+                       "settings from before it (on_preset_toggle)",
+    "sweep_split": "sweep_async: Split the region sweeps is greyed out without Region sweeps on the second GPU",
 }
+IDENTITY_NOTE = ("Identity preset applied ({n} settings: region loss, LoRA+ 4, adamw8bit, crops without upscaling, "
+                 "SAM 3 masks, probes every 25, best/early-stop, curriculum 0.5, loss watch + per-image lr). Set "
+                 "face/body references and check the probe prompts.")
 FINETUNE_NOTICE = "Fine-tune: learning rate set to 1e-5 and optimizer to adafactor (Fizgig's measured settings)"
 
 
@@ -621,8 +629,10 @@ class RulesEngine:
     """The classic form's Model rules and the value-changing reactions they set off, over the form's controls.
 
     `form` is a webui.Form (or anything with w, extras, quant_copies, family_mirrors, family_notes, family_callbacks,
-    family_note(key), notify(message, **kw) and to_config()); the engine reads those when it runs, so a test that
-    swaps form.w sees the new controls. Its state is the form's: Form exposes each attribute under its old name."""
+    family_note(key), notify(message, **kw), to_config() and from_config(cfg)); the engine reads those when it runs,
+    so a test that swaps form.w sees the new controls. Its state is the form's: Form exposes each attribute under its
+    old name. `advanced` (the Advanced switch) and `preset_snapshot` (the settings from before the Identity preset)
+    are page state: the owner sets the first and keeps both over a reload (page_state, restore_page_state)."""
 
     def __init__(self, form):
         self.form = form
@@ -643,7 +653,10 @@ class RulesEngine:
         self.last_save_path = ""  # the "Save as" path the wizard itself last put in the field
         self.block_boxes: list = []  # one checkbox per block (N_BLOCKS_MAX): the page's, or Controls
         self.start_lr = None  # the Automagic / Keel "Start lr" box
-        self.labels: dict = {}  # role -> the page's hint that says why controls are greyed out
+        self.labels: dict = {}  # role -> the page's label for it (why controls are greyed out; the preset's note)
+        self.advanced = False  # the owner's Advanced switch (the page's, both tabs): off, Alpha follows Rank
+        self.preset_snapshot: TrainConfig | None = None  # the settings from before the Identity preset was switched on
+        self.preset_applying = False  # on_preset_toggle is loading the preset's values (or the ones before it)
         self.review: Callable[[], Any] | None = None  # the owner's job after a change its review follows
         self.wired: list[tuple[str, tuple]] = []  # (role, keys) in the order wire() was called
         self.jobs: list[Callable[[], Any]] = []  # deferred work (defer / settle): a headless owner's event loop
@@ -1119,18 +1132,74 @@ class RulesEngine:
         value = (e.value or "").strip()
         self.save_path_typed = bool(value) and value != self.last_save_path
 
+    # ---- the owner's state: the Advanced switch, and what a reload keeps
+    def set_advanced(self, on: bool) -> None:
+        """The owner's Advanced switch (the page: its switch's change; a headless owner: its own)."""
+        self.advanced = bool(on)
+
+    def page_state(self) -> dict:
+        """The engine's part of what a reload keeps (the page saves it with the form's snapshot)."""
+        snapshot = self.preset_snapshot
+        return {"advanced": bool(self.advanced),
+                "preset_snapshot": snapshot.to_dict() if snapshot is not None else None}
+
+    def restore_page_state(self, state: dict) -> None:
+        """After form.restore(snapshot), as the page's restore_page does: the Advanced state, and the settings from
+        before the Identity preset (switching it off still brings them back)."""
+        self.set_advanced(bool(state.get("advanced")))
+        try:
+            snapshot = state.get("preset_snapshot")
+            self.preset_snapshot = TrainConfig.from_dict(snapshot) if snapshot else None
+        except (TypeError, ValueError):
+            self.preset_snapshot = None
+
+    # ---- moved from the wizard and build_page in 4.73.0 (recorded first on the code before the move)
+    def follow_rank(self, e) -> None:
+        """Alpha follows Rank while the Advanced switch is off: on any change of Rank (a user's, a rule's, a load's or
+        a restore's; the wizard ran it through its bound copy of Rank, so before Rank's own handlers)."""
+        if not self.advanced and e.value:
+            self.w["lora_alpha"].value = float(e.value)
+
+    def on_preset_toggle(self, e) -> None:
+        """The Identity preset switch: on keeps the settings as they are (the snapshot) and loads the identity recipe
+        over them, like Load; off loads the snapshot back. A sync of the switch (from_config, restore) does neither."""
+        note = self.label("identity_preset")
+        if self.preset_sync and not e.value:
+            note.text = ""  # a loaded config without the preset
+        if self.preset_applying or self.preset_sync:
+            return
+        self.preset_applying = True
+        try:
+            if e.value:
+                snapshot = self.to_config()
+                snapshot.preset = ""  # the switch already reads on; the snapshot is pre-preset
+                self.preset_snapshot = snapshot
+                self.form.from_config(TrainConfig.from_dict(apply_preset(snapshot.to_dict(), "identity")))
+                note.text = IDENTITY_NOTE.format(n=len(PRESETS["identity"]))
+            elif self.preset_snapshot is not None:
+                self.form.from_config(self.preset_snapshot)
+                note.text = "Previous settings restored."
+        finally:
+            self.preset_applying = False
+
+    def sync_sweep_split(self, _=None) -> None:
+        """Split the region sweeps is greyed out while Region sweeps on the second GPU is off."""
+        self.w["sweep_split"].set_enabled(bool(self.w["sweep_async"].value))
+
     # ---- wiring
-    def wire(self, role: str, *keys: str, boxes=None, start_lr=None, why=None) -> None:
+    def wire(self, role: str, *keys: str, boxes=None, start_lr=None, why=None, note=None) -> None:
         """Hang `role`'s handlers on the controls of `keys` at the place build_page (or the wizard) used to register
         them, so their order among a control's handlers stays as it was. Page-only parts come as keywords: the block
-        checkboxes, the Start lr box, the hint that says why controls are greyed out; without them the engine makes
-        its own (a headless form). Every call is logged in `wired` (the control spec keeps the page's)."""
+        checkboxes, the Start lr box, the hint that says why controls are greyed out (why), the Identity preset's
+        note (note); without them the engine makes its own (a headless form). Every call is logged in `wired` (the
+        control spec keeps the page's)."""
         if role not in ROLES:
             raise ValueError(f"unknown rules role {role!r}")
         for key in keys:
             self.control(key)  # (a key the form lacks fails here, before anything is wired)
-        if why is not None:
-            self.labels[role] = why
+        for label in (why, note):
+            if label is not None:
+                self.labels[role] = label
         self.wired.append((role, tuple(keys)))
         if role == "lora_blocks":
             if boxes is None:
@@ -1172,3 +1241,11 @@ class RulesEngine:
                 ctl.on_value_change(self.request_review)
             elif role == "save_path":
                 ctl.on_value_change(self.on_save_path_change)
+            elif role == "rank_alpha":
+                ctl.on_value_change(self.follow_rank)
+            elif role == "identity_preset":
+                ctl.on_value_change(self.on_preset_toggle)
+            elif role == "sweep_split":
+                ctl.on_value_change(self.sync_sweep_split)
+        if role == "sweep_split":
+            self.sync_sweep_split()  # (as the bind_enabled_from it replaces: greyed out from the start)

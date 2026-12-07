@@ -442,12 +442,14 @@
   {"key": "wizard_cfg_path", "in": "extras", "kind": "input", "value": ""}
  ],
  "wiring": [
+  ["identity_preset", ["preset_toggle"]],
   ["family_targets", ["model_preset", "model_path"]],
   ["video_data_menu", ["video_data_preset"]],
   ["finetune", ["finetune"]],
   ["merge_loras", ["merge_loras"]],
   ["lora_blocks", ["lora_blocks"]],
   ["optimizer_family", ["optimizer"]],
+  ["rank_alpha", ["lora_rank"]],
   ["alpha_scale", ["learning_rate", "optimizer", "lora_rank", "lora_alpha", "network_type", "finetune", "lr_alpha_scale"]],
   ["start_lr", ["learning_rate"]],
   ["weight_noise", ["network_type", "finetune"]],
@@ -460,6 +462,7 @@
   ["schedule", ["dop_weight"]],
   ["alpha_scale", ["isolation_keep_optimizer"]],
   ["schedule", ["isolation_keep_optimizer"]],
+  ["sweep_split", ["sweep_async"]],
   ["review", ["network_type"]],
   ["review", ["dora"]],
   ["review", ["optimizer"]],
