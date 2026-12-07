@@ -23179,8 +23179,8 @@ def build_page(local: bool = True):
                                     "picture. Pictures without a person mask train whole. Batch size 1. It also "
                                     "shifts some of the loss weight from the background to the subject. Windows "
                                     "plans 1 GB more. Measured with a quarter at 1 MP: 30-36% faster steps on most "
-                                    "models, 21% on MiniMax-H3-Image and P-H3-Image, with the same likeness and peak "
-                                    "memory. Anima is not yet measured on a GPU.")
+                                    "models, 21% on MiniMax-H3-Image and P-H3-Image, with the same peak memory and no "
+                                    "consistent change in likeness. Anima is not yet measured on a GPU.")
                         with advanced():
                             with fields():
                                 w["face_margin"] = ui.number("Face box margin", value=d.face_margin, step=0.05) \
