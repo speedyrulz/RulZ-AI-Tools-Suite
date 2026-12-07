@@ -168,3 +168,54 @@ describe('windowState', () => {
     expect(onDisk.windowState).toEqual({ x: 10, y: 20, width: 1000, height: 801, maximized: false })
   })
 })
+
+describe('tray and quick-launch settings', () => {
+  it('reads settings saved without them as off, and leaves them out', async () => {
+    await writeFile(join(dir, 'settings.json'), JSON.stringify({ closeOnLaunch: true }))
+    const store = new Store(dir)
+    await store.init()
+    const s = store.getSettings()
+    expect(s.trayMode).toBeUndefined()
+    expect(s.startWithWindows).toBeUndefined()
+    expect(s.quickLaunchKey).toBeUndefined()
+  })
+
+  it('turns hand-edited junk off, and Start with Windows off while the tray is off', async () => {
+    const cases: [unknown, unknown, unknown, { trayMode: boolean; startWithWindows: boolean; quickLaunchKey: string | null }][] = [
+      ['yes', true, 'Ctrl+Alt+Space', { trayMode: false, startWithWindows: false, quickLaunchKey: 'Ctrl+Alt+Space' }],
+      [false, true, 'Shift+A', { trayMode: false, startWithWindows: false, quickLaunchKey: null }],
+      [true, 1, 42, { trayMode: true, startWithWindows: false, quickLaunchKey: null }],
+      [true, true, 'alt+ctrl+f9', { trayMode: true, startWithWindows: true, quickLaunchKey: 'Ctrl+Alt+F9' }],
+      [null, null, 'A', { trayMode: false, startWithWindows: false, quickLaunchKey: null }]
+    ]
+    for (const [trayMode, startWithWindows, quickLaunchKey, want] of cases) {
+      await writeFile(join(dir, 'settings.json'), JSON.stringify({ trayMode, startWithWindows, quickLaunchKey }))
+      const store = new Store(dir)
+      await store.init()
+      const s = store.getSettings()
+      expect({ trayMode: s.trayMode, startWithWindows: s.startWithWindows, quickLaunchKey: s.quickLaunchKey }, JSON.stringify(trayMode)).toEqual(want)
+    }
+  })
+
+  it('turning the tray off turns Start with Windows off too', async () => {
+    const store = new Store(dir)
+    await store.init()
+    await store.updateSettings({ trayMode: true, startWithWindows: true })
+    expect(store.getSettings().startWithWindows).toBe(true)
+    await store.updateSettings({ trayMode: false })
+    expect(store.getSettings().startWithWindows).toBe(false)
+    expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')).startWithWindows).toBe(false)
+    // Not while the tray is off.
+    await store.updateSettings({ startWithWindows: true })
+    expect(store.getSettings().startWithWindows).toBe(false)
+  })
+
+  it('keeps null for no shortcut, and an unusable one becomes null', async () => {
+    const store = new Store(dir)
+    await store.init()
+    await store.updateSettings({ quickLaunchKey: null })
+    expect(store.getSettings().quickLaunchKey).toBeNull()
+    await store.updateSettings({ quickLaunchKey: 'Ctrl+Nope' })
+    expect(store.getSettings().quickLaunchKey).toBeNull()
+  })
+})

@@ -10,6 +10,8 @@ files:
 extraResources:
   - from: catalog
     to: catalog
+  - from: build/icon.ico
+    to: icon.ico
 win:
   icon: build/icon.ico
   target:

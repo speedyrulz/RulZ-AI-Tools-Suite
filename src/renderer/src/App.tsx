@@ -86,7 +86,8 @@ export function App() {
       setSettingsOpen(false)
       setInstallId(null)
       open(last.appId)
-      for (const r of list) toast.error(r.message)
+      // An empty message only opens the page (the quick-launch box sends one for an app that needs its page).
+      for (const r of list) if (r.message) toast.error(r.message)
     }
     const off = on('launcher:openApp', (r) => show([r]))
     void invoke('startup:pending').then(show, () => undefined)

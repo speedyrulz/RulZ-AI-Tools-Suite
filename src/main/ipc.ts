@@ -9,8 +9,18 @@ export function handle<K extends InvokeChannel>(channel: K, fn: Handler<K>): voi
   ipcMain.handle(channel, (_event, ...args) => fn(...(args as Parameters<IpcInvoke[K]>)))
 }
 
+/** The quick-launch box (see quickBox.ts): of the broadcasts it gets only the app list. */
+let quietWindow: BrowserWindow | null = null
+const QUIET_CHANNELS: ReadonlySet<EventChannel> = new Set<EventChannel>(['apps:changed'])
+
+export function setQuietWindow(win: BrowserWindow | null): void {
+  quietWindow = win
+}
+
 export function broadcast<K extends EventChannel>(channel: K, payload: IpcEvents[K]): void {
   for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send(channel, payload)
+    if (win.isDestroyed()) continue
+    if (win === quietWindow && !QUIET_CHANNELS.has(channel)) continue
+    win.webContents.send(channel, payload)
   }
 }

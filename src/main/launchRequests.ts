@@ -22,29 +22,42 @@ export interface LaunchRequestDeps {
   /** The last resort when even the window could not be opened: say so and exit. */
   fail(error: unknown): void
   log?(error: unknown): void
+  /**
+   * Called once, when the launcher first becomes one that stays (window or resident mode, not headless): the start-up
+   * work (finding installs, the update check), the tray icon and the quick-launch shortcut.
+   */
+  interactive?(): void
 }
 
-type Mode = 'waiting' | 'headless' | 'window' | 'quitting'
+type Mode = 'waiting' | 'headless' | 'resident' | 'window' | 'quitting'
 
 function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
 /**
- * What the launcher does with a start asked for from the taskbar's jump list (`--rulz-launch=<id>`), for the first
- * copy and for second copies handing over (null = a plain open).
+ * What the launcher does with a start asked for from outside its window: the taskbar's jump list
+ * (`--rulz-launch=<id>`, for the first copy and for second copies handing over; null = a plain open), the tray menu
+ * and the quick-launch box (startFromOutside, openFromOutside, showApp).
  *
- * - First copy with an app to start: no window. The app starts, and the launcher quits 800 ms after the last start
- *   settled. A refused start (or a plain open from a second copy, or anything unexpected, or a start that takes over
- *   10 s) opens the window instead; a refusal is shown on that app's page.
- * - With the window up: a start leaves the window as it is; a refused one brings it forward on that app's page.
- *   A plain open brings it forward.
- * - Requests that come before `start` are held and handled then.
+ * | Mode     | How it begins                                   | Plain open          | App start                    | Refusal                         | Quits by itself              |
+ * | -------- | ----------------------------------------------- | ------------------- | ---------------------------- | ------------------------------- | ---------------------------- |
+ * | waiting  | before `start`                                  | held                | held                         | -                               | no                           |
+ * | headless | first copy started from the jump list           | opens the window    | starts it, no window         | opens the window on its page    | 800 ms after the last start; |
+ * |          |                                                 |                     |                              |                                 | a 10 s start opens the window |
+ * | resident | `--rulz-tray` with the tray on and its icon made | opens the window    | starts it, window untouched  | opens the window on its page    | never                        |
+ * | window   | a normal start, or any of the above opening it   | brings it forward   | starts it, window untouched  | brings it forward on its page   | never                        |
+ * |          |                                                 | (shows a hidden one) |                              | (shows a hidden one)            |                              |
+ * | quitting | the headless quit, or the quit that went through | dropped             | dropped                      | dropped                         | -                            |
+ *
+ * In window mode a request is also dropped while the window is gone: it is destroyed only during the wait at quit.
+ * Starts from here never apply close-on-launch. Requests that come before `start` are held and handled then.
  */
 export class LaunchRequests {
   private mode: Mode = 'waiting'
   private deps: LaunchRequestDeps | null = null
   private held: (string | null)[] = []
+  private madeInteractive = false
   /** Starts of the windowless launcher that have not settled. */
   private running = 0
   private quitTimer: ReturnType<typeof setTimeout> | null = null
@@ -68,14 +81,45 @@ export class LaunchRequests {
     this.guard(() => this.handle(id))
   }
 
-  /** Once the launcher is ready: `firstId` is the app this copy was started for, or null for a normal start. */
-  start(deps: LaunchRequestDeps, firstId: string | null): void {
+  /** The tray menu or the quick-launch box starts an app: as a second copy's request, in every mode. */
+  startFromOutside(id: string): void {
+    this.request(id)
+  }
+
+  /** The tray icon or its "Open launcher": as a second copy's plain open. */
+  openFromOutside(): void {
+    this.request(null)
+  }
+
+  /** The quick-launch box opens an app's page (one that needs setup, say): the window comes up on it, no message. */
+  showApp(id: string): void {
+    if (this.mode === 'waiting' || this.mode === 'quitting') return
+    this.guard(() => this.refuse({ appId: id, message: '' }))
+  }
+
+  /** The quit went through (before-quit was not stopped): every request from now on is dropped. */
+  markQuitting(): void {
+    this.held = []
+    this.mode = 'quitting'
+    this.clearQuitTimer()
+    for (const t of this.limitTimers) clearTimeout(t)
+    this.limitTimers.clear()
+  }
+
+  /**
+   * Once the launcher is ready: `firstId` is the app this copy was started for, or null for a normal start.
+   * `resident`: stay in the tray without a window (only when the caller made the tray icon; ignored with `firstId`).
+   */
+  start(deps: LaunchRequestDeps, firstId: string | null, resident = false): void {
     if (this.mode !== 'waiting') return
     this.deps = deps
     this.guard(() => {
       if (firstId) {
         this.mode = 'headless'
         this.headlessLaunch(firstId)
+      } else if (resident) {
+        this.mode = 'resident'
+        this.becomeInteractive()
       } else {
         this.toWindow(null)
       }
@@ -98,6 +142,10 @@ export class LaunchRequests {
     if (this.mode === 'headless') {
       if (id) this.headlessLaunch(id)
       else this.toWindow(null)
+    } else if (this.mode === 'resident') {
+      // In the tray without a window: a plain open opens it; a start leaves it closed, a refusal opens it on that page.
+      if (!id) this.toWindow(null)
+      else this.startKeeping(id)
     } else if (this.mode === 'window') {
       // The window is already destroyed during the wait at quit.
       if (!deps.hasWindow()) return
@@ -105,12 +153,31 @@ export class LaunchRequests {
         deps.showWindow()
         return
       }
-      // Started from the jump list with the window up: the window stays where it is, and close-on-launch does not apply.
-      void this.attempt(id).then((refused) => {
-        if (refused) this.guard(() => this.refuse(refused))
-      })
+      this.startKeeping(id)
     }
     // 'quitting': the quit is under way; the request is dropped (the second copy has exited already).
+  }
+
+  /** A start that leaves the window as it is (open, hidden or not made), and close-on-launch does not apply. */
+  private startKeeping(id: string): void {
+    void this.attempt(id).then((refused) => {
+      if (refused) this.guard(() => this.refuse(refused))
+    })
+  }
+
+  /** The start-up work for a launcher that stays, once. Its failure must not stop the window. */
+  private becomeInteractive(): void {
+    if (this.madeInteractive) return
+    this.madeInteractive = true
+    try {
+      this.deps?.interactive?.()
+    } catch (e) {
+      try {
+        this.deps?.log?.(e)
+      } catch {
+        // Nothing to do.
+      }
+    }
   }
 
   /** Runs one start. Resolves to null when it started (or was a repeat), else to the refusal. Never rejects. */
@@ -181,7 +248,9 @@ export class LaunchRequests {
       this.windowOpened = true
     } catch (e) {
       this.deps!.fail(e)
+      return
     }
+    this.becomeInteractive()
   }
 
   private clearQuitTimer(): void {

@@ -35,11 +35,16 @@ function hasUpdate(view: AppView): boolean {
   return view.updateAvailable && !!view.installed
 }
 
+/** The installed apps with a newer release: the Updates chip's number, and the tray icon's tooltip. */
+export function updateCount(apps: AppView[]): number {
+  return apps.filter(hasUpdate).length
+}
+
 export function homeCounts(apps: AppView[]): HomeCounts {
   return {
     all: apps.length,
     installed: apps.filter((v) => v.installed).length,
-    updates: apps.filter(hasUpdate).length,
+    updates: updateCount(apps),
     categories: categoryOrder(apps).map((name) => ({ name, count: apps.filter((v) => v.app.category === name).length }))
   }
 }
