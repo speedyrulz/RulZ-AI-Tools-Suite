@@ -514,9 +514,21 @@ def test_unscored_tries_are_unpaired_not_failures(status):
     assert pairs["counts"] == {"both": 1, "neither": 0, "adapter_only": 0, "base_only": 0, "unpaired": 1}
     assert suite.compare(base, ad)["comparable"] is False
     # a scored failure (wrong, timeout, rounds, no-answer) is a failure
-    for failed in ("wrong", "timeout", "rounds", "no-answer"):
+    for failed in ("wrong", "timeout", "rounds", "no-answer", "cutoff"):
         p = suite.pair_tasks(run_of("b", [], {("a1", 1): failed}), run_of("a", AD, {("a1", 1): "solved"}))
         assert p["counts"]["adapter_only"] == 1
+
+
+def test_a_cut_off_try_is_a_scored_failure_so_the_runs_stay_comparable():
+    # the measured case: the adapter's reply was cut off at the token limit, the base try ended without an ANSWER line
+    base = run_of("b", [], {("a1", 1): "no-answer"})
+    ad = run_of("a", AD, {("a1", 1): "cutoff"})
+    pairs = suite.pair_tasks(base, ad)
+    assert pairs["counts"] == {"both": 0, "neither": 1, "adapter_only": 0, "base_only": 0, "unpaired": 0}
+    assert pairs["paired"] == 1 and pairs["tasks"][0]["outcome"] == "neither" and pairs["tasks"][0]["adapter"] == "cutoff"
+    out = suite.compare(base, ad)
+    assert out["comparable"] is True and out["reasons"] == []
+    assert "cutoff" in suite.SCORED
 
 
 def test_attempt_zero_is_not_turned_into_one():

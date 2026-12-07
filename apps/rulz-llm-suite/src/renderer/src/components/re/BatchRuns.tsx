@@ -41,6 +41,7 @@ const STATUS: Record<BatchItemStatus, { label: string; tone: 'neutral' | 'accent
   'no-answer': { label: 'No answer', tone: 'danger', hint: 'The final reply had no ANSWER line.' },
   rounds: { label: 'Round limit', tone: 'warn', hint: 'Still calling tools at the tool round limit.' },
   timeout: { label: 'Time limit', tone: 'warn', hint: 'Still working at the time limit.' },
+  cutoff: { label: 'Cut off', tone: 'warn', hint: 'The reply was cut off at the token limit (the context was full, or the reply limit was reached) in the middle of a tool call.' },
   error: { label: 'Error', tone: 'neutral', hint: 'It could not run or be graded. Not counted in the score.' },
   stopped: { label: 'Stopped', tone: 'neutral', hint: 'You stopped this session in the chat. Not counted in the score.' }
 }
@@ -565,7 +566,7 @@ function RunRow({ run }: { run: BatchRun }) {
               ))}
             </div>
             <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-faint tabular-nums">
-              {(['wrong', 'no-answer', 'rounds', 'timeout', 'error', 'stopped'] as const)
+              {(['wrong', 'no-answer', 'rounds', 'timeout', 'cutoff', 'error', 'stopped'] as const)
                 .filter((k) => s.counts[k] > 0)
                 .map((k) => (
                   <span key={k}>

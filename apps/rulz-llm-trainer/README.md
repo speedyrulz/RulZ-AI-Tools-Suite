@@ -241,6 +241,8 @@ and the minutes per task. Before you start:
   the base model must be one of its models on this PC.
 - Only one batch run can go on in RulZ LLM Suite at a time. **Stop** ends the run under way.
 
+A try whose reply was cut off at the token limit (status `cutoff` in RulZ LLM Suite) counts as a failed try in both
+runs, like a wrong answer or a run out of time; errors and stopped tries do not count and make the runs not comparable.
 The two runs share one set, context length, tool-round limit and options. When they differ, or a run did not finish,
 the page does not call them comparable: it shows the two apart with the reason. When they are comparable it also lists
 each try side by side: solved by both, by neither, by the adapter only, or by the base only. The adapter is given to the

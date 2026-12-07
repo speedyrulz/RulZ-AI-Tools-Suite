@@ -16,6 +16,8 @@ export type BatchItemStatus =
   | 'rounds'
   /** Still working at the time limit. */
   | 'timeout'
+  /** The model's reply was cut off at the token limit (the context was full, or the reply limit was reached) while it carried a tool call. */
+  | 'cutoff'
   /** It could not run or be graded (model failed to load, request error, task missing). */
   | 'error'
   /** The user stopped this session in the chat; the run went on to the next task. */
@@ -29,6 +31,7 @@ export const BATCH_ITEM_STATUSES: readonly BatchItemStatus[] = [
   'no-answer',
   'rounds',
   'timeout',
+  'cutoff',
   'error',
   'stopped'
 ]
@@ -138,8 +141,8 @@ export interface BatchRun {
   setId?: string
 }
 
-/** How a turn in the chat ended: 'done' a final reply (graded by then), 'stopped' by the user or the run, 'error' the request failed, 'rounds' the tool round limit, 'failed' it never started. */
-export type TurnEndReason = 'done' | 'stopped' | 'error' | 'rounds' | 'failed'
+/** How a turn in the chat ended: 'done' a final reply (graded by then), 'stopped' by the user or the run, 'error' the request failed, 'rounds' the tool round limit, 'cutoff' a reply with a tool call was cut off at the token limit, 'failed' it never started. */
+export type TurnEndReason = 'done' | 'stopped' | 'error' | 'rounds' | 'cutoff' | 'failed'
 
 /**
  * The end of the sentence main refuses a window's save of a pool chat with. The error crosses IPC as plain text
@@ -306,6 +309,8 @@ export function itemResult(
   switch (end) {
     case 'rounds':
       return { status: 'rounds' }
+    case 'cutoff':
+      return { status: 'cutoff' }
     case 'stopped':
       return { status: 'stopped' }
     case 'error':
@@ -324,7 +329,7 @@ export function itemResult(
 
 /** Counts toward the score: the model had its chance. Errors and stops say nothing about the model. */
 export function isScored(status: BatchItemStatus): boolean {
-  return status === 'solved' || status === 'wrong' || status === 'no-answer' || status === 'rounds' || status === 'timeout'
+  return status === 'solved' || status === 'wrong' || status === 'no-answer' || status === 'rounds' || status === 'timeout' || status === 'cutoff'
 }
 
 export function isFinished(status: BatchItemStatus): boolean {

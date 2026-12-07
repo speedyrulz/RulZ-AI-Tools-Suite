@@ -2,7 +2,7 @@
 // expectations are what the old loop did: lib/batchRunner.ts driving the chat store (startRe, startGeneration,
 // handleEvent, runToolRound, gradePractice, failRePractice), read off that code before it was removed.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { itemResult, REMOTE_DENIAL, sessionStats, UNATTENDED_DENIAL } from '@shared/batch'
+import { isScored, itemResult, REMOTE_DENIAL, sessionStats, UNATTENDED_DENIAL } from '@shared/batch'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import type { ModelModeDefaults } from '@shared/modes'
 import { extractAnswer, RE_SYSTEM_PROMPT, reFirstMessage, reSampling } from '@shared/re'
@@ -16,6 +16,8 @@ interface Step {
   content?: string
   reasoning?: string
   tools?: { name: string; args?: string }[]
+  /** The finish reason of the reply ('stop' when absent); 'length' = cut off at the token limit. */
+  finish?: string
   /** The request fails with this text. */
   error?: string
   transport?: boolean
@@ -119,7 +121,7 @@ function harness(
         emit({
           type: 'done',
           requestId: req.requestId,
-          stats: { stopReason: 'stop', promptTokens: 100 * step, predictedTokens: 10 },
+          stats: { stopReason: s.finish ?? 'stop', promptTokens: 100 * step, predictedTokens: 10 },
           ...(s.tools
             ? { toolCalls: s.tools.map((t, i) => ({ id: `call_${step}_${i}`, type: 'function' as const, function: { name: t.name, arguments: t.args ?? '{}' } })) }
             : {})
@@ -338,6 +340,40 @@ describe('a practice session', () => {
     expect(h.requests).toHaveLength(2)
     expect(r.conversation.re).toMatchObject({ outcome: 'failed', autoGraded: true, notes: 'Batch run: no answer within the tool round limit.' })
     expect(itemResult(r.conversation, r.end)).toEqual({ status: 'rounds' })
+  })
+
+  it('ends a reply cut off at the token limit with a tool call as cutoff: no tool run, no further request, failed', async () => {
+    const h = harness([{ tools: [{ name: 'rea__xrefs' }] }, { tools: [{ name: 'rea__xrefs', args: '{"names":["a","b' }], finish: 'length' }, { content: 'ANSWER: 42' }])
+    const r = await runSession(h.deps, h.spec)
+    expect(r.end).toBe('cutoff')
+    expect(h.requests).toHaveLength(2)
+    expect(h.toolCalls).toHaveLength(1)
+    const cut = assistants(r.conversation).at(-1)!
+    expect(cut.stats?.stopReason).toBe('length')
+    expect(cut.toolCalls).toEqual([{ id: 'call_2_0', name: 'rea__xrefs', arguments: '{"names":["a","b', status: 'error', result: 'Not run: the reply was cut off at the token limit.' }])
+    expect(r.conversation.re).toMatchObject({ outcome: 'failed', autoGraded: true, notes: 'Batch run: the reply was cut off at the token limit.' })
+    // The chat service holds the model for a reply with tool calls; both holds are released by the end.
+    expect(h.released).toEqual(h.requests.map((q) => q.requestId))
+    const item = itemResult(r.conversation, r.end, { timedOut: r.timedOut })
+    expect(item).toEqual({ status: 'cutoff' })
+    expect(isScored(item.status)).toBe(true)
+  })
+
+  it('still grades a reply cut off at the token limit that has no tool call', async () => {
+    const h = harness([{ content: 'thinking...\nANSWER: 42', finish: 'length' }])
+    const r = await runSession(h.deps, h.spec)
+    expect(r.end).toBe('done')
+    expect(itemResult(r.conversation, r.end)).toEqual({ status: 'solved', answer: '42' })
+    const none = harness([{ content: 'still thinking', finish: 'length' }])
+    const n = await runSession(none.deps, none.spec)
+    expect(itemResult(n.conversation, n.end)).toEqual({ status: 'no-answer' })
+  })
+
+  it('still ends a failed request as an error, not a cutoff', async () => {
+    const h = harness([{ error: 'Failed to parse tool call arguments as JSON' }])
+    const r = await runSession(h.deps, h.spec)
+    expect(r.end).toBe('error')
+    expect(itemResult(r.conversation, r.end).status).toBe('error')
   })
 
   describe('with a time limit', () => {

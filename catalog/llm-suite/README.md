@@ -288,7 +288,8 @@ Discover/downloads, RAG and a CLI are planned.
     the model name, so a base model and its fine-tune can be told apart. Each task is a normal recorded practice session in its own chat. A tool call that
     would ask for approval is refused instead of waiting (the model is told why and carries on); the form warns when a
     tool every session starts with, such as `rea__open_binary`, still asks, with an **Always allow** button. A task
-    still calling tools at the round limit or the time limit is graded as failed. **Stop after this task** and
+    still calling tools at the round limit or the time limit is graded as failed, and so is one whose reply with a tool
+    call was cut off at the token limit (the context was full, or the reply limit was reached; shown as **Cut off**; it counts in the score like the other two). **Stop after this task** and
     **Stop now** end a run; the play button on its row runs the tasks not run yet. **Batch runs** lists every run:
     solved tries out of the tries that ran to an end (errors and tasks you stopped are not counted), median tool rounds
     and time of the solved ones, a score per task family, and each task's result, rounds, time and largest prompt, with

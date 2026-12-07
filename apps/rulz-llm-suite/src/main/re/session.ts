@@ -140,6 +140,8 @@ const errorText = (e: unknown): string => (e instanceof Error ? e.message : Stri
 type Round =
   | { kind: 'final'; messageId: string; stopped: boolean }
   | { kind: 'tools'; messageId: string; calls: ToolCall[]; requestId: string }
+  /** The reply hit the token limit while it carried tool calls: they are cut off, so they are not run. */
+  | { kind: 'cutoff'; messageId: string }
   | { kind: 'error'; messageId: string; fatal?: string }
   | { kind: 'transport'; messageId: string }
 
@@ -364,6 +366,15 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
     }
     if (end.type !== 'done') return { kind: 'error', messageId }
     if (end.toolCalls?.length && end.stats.stopReason !== 'stopped') {
+      // 'length' is the server's finish reason for a reply that hit the token limit: its tool call is cut off mid-text.
+      if (end.stats.stopReason === 'length') {
+        const cut = 'Not run: the reply was cut off at the token limit.'
+        const calls: ToolCall[] = end.toolCalls.map((c) => ({ id: c.id, name: c.function.name, arguments: c.function.arguments, status: 'error', result: cut }))
+        patchMessage(messageId, (m) => ({ ...m, stats: end.stats, reasoningMs: end.reasoningMs ?? m.reasoningMs, toolCalls: calls }))
+        // The chat service holds the model for every reply with tool calls: the session's end releases it.
+        held = requestId
+        return { kind: 'cutoff', messageId }
+      }
       const calls: ToolCall[] = end.toolCalls.map((c) => ({ id: c.id, name: c.function.name, arguments: c.function.arguments, status: 'pending' }))
       patchMessage(messageId, (m) => ({ ...m, stats: end.stats, reasoningMs: end.reasoningMs ?? m.reasoningMs, toolCalls: calls }))
       // The model stays in use until the next round starts.
@@ -544,6 +555,13 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
           live(true)
           break
         }
+        if (r.kind === 'cutoff') {
+          conv = { ...conv, updatedAt: deps.now() }
+          save(conv)
+          end = 'cutoff'
+          live(true)
+          break
+        }
         if (r.kind === 'final') {
           conv = { ...conv, updatedAt: deps.now() }
           save(conv)
@@ -607,8 +625,14 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
   finished = true
   if (limitTimer) clearTimeout(limitTimer)
   spec.signal.removeEventListener('abort', onSpecAbort)
-  if (!lost && (timedOut || end === 'rounds')) {
-    failUngraded(timedOut ? `Batch run: stopped at the ${spec.minutesPerTask}-minute limit.` : 'Batch run: no answer within the tool round limit.')
+  if (!lost && (timedOut || end === 'rounds' || end === 'cutoff')) {
+    failUngraded(
+      timedOut
+        ? `Batch run: stopped at the ${spec.minutesPerTask}-minute limit.`
+        : end === 'cutoff'
+          ? 'Batch run: the reply was cut off at the token limit.'
+          : 'Batch run: no answer within the tool round limit.'
+    )
   }
   await saveChain
   return { conversation: conv, end, timedOut, lost, aborted: abortReason, replyAt, ...(saveError ? { saveError } : {}), ...(fatal ? { fatal } : {}) }
