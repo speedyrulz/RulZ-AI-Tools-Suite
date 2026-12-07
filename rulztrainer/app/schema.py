@@ -1,0 +1,141 @@
+"""The settings list of the new UI (docs/new-ui-contract.md, GET /api/v1/schema).
+
+settings_schema.json holds one entry per TrainConfig field (level, section, subgroup, label, hint ...) and is edited by
+hand; tests/test_settings_schema.py fails when a TrainConfig field has no entry. What is not stored is added when the
+document is built, so it never goes stale: each setting's default (read from TrainConfig()) and the families that
+restrict it (computed from rulztrainer/capabilities.py)."""
+from __future__ import annotations
+
+import dataclasses
+import functools
+import hashlib
+import json
+from pathlib import Path
+
+SCHEMA_FILE = Path(__file__).with_name("settings_schema.json")
+VERSION = 1
+LEVELS = ("guided", "all", "experimental", "config")
+TYPES = ("str", "int", "float", "bool", "list", "list[str]", "list[int]", "list[float]", "list[dict]", "bool | str")
+# the two sections of the catalogue that have no number (shown after section 8)
+SECTIONS = {1: "Goal and model", 2: "Dataset", 3: "Training", 4: "Adapter", 5: "Likeness", 6: "Previews and saving",
+            7: "Experiment", 8: "Where to run", 9: "Tool (not a setting)", 10: "Summary panel"}
+KEYS = ("key", "type", "level", "section", "section_order", "subgroup", "order", "label", "hint", "classic_section",
+        "classic_advanced_only", "in_wizard", "family_note", "notes")
+
+
+class SchemaError(ValueError):
+    """The settings list is malformed."""
+
+
+def load_entries(path: Path = SCHEMA_FILE) -> list[dict]:
+    """The stored entries, checked for shape (not for coverage of TrainConfig: that is the test's job)."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if data.get("version") != VERSION:
+        raise SchemaError(f"settings_schema.json: version {data.get('version')!r}, expected {VERSION}")
+    entries = data["settings"]
+    seen, orders = set(), set()
+    for e in entries:
+        key = e.get("key")
+        missing = [k for k in KEYS if k not in e]
+        if missing:
+            raise SchemaError(f"{key or e}: missing {missing}")
+        if key in seen:
+            raise SchemaError(f"{key}: listed twice")
+        seen.add(key)
+        if e["level"] not in LEVELS:
+            raise SchemaError(f"{key}: level {e['level']!r} is not one of {LEVELS}")
+        if e["type"] not in TYPES:
+            raise SchemaError(f"{key}: type {e['type']!r} is not one of {TYPES}")
+        if SECTIONS.get(e["section_order"]) != e["section"]:
+            raise SchemaError(f"{key}: section {e['section']!r} / {e['section_order']!r} is not in {SECTIONS}")
+        place = (e["section_order"], e["order"])
+        if place in orders:
+            raise SchemaError(f"{key}: order {e['order']} is used twice in section {e['section']!r}")
+        orders.add(place)
+    return entries
+
+
+def config_fields() -> list[str]:
+    from rulztrainer.config import TrainConfig
+
+    return [f.name for f in dataclasses.fields(TrainConfig)]
+
+
+def _json_safe(value):
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    return str(value)
+
+
+def defaults() -> dict:
+    """{field: default} from a fresh TrainConfig(), so a changed default shows up without editing the list."""
+    from rulztrainer.config import TrainConfig
+
+    cfg = TrainConfig()
+    return {f.name: _json_safe(getattr(cfg, f.name)) for f in dataclasses.fields(cfg)}
+
+
+def families() -> list[dict]:
+    from rulztrainer import capabilities
+    from rulztrainer.archs import ARCH_NAMES
+
+    return [{"name": f, "label": capabilities.display_name(f), "video": f in capabilities.VIDEO_FAMILIES}
+            for f in ARCH_NAMES]
+
+
+def kind_of(rule) -> str:
+    """How a rule restricts its setting: "ignored" (the run never reads it; any value passes), "limited" (it holds only
+    while another setting has some value: `when` says which) or "refused" (a value is refused whatever else is set)."""
+    if rule.ignored:
+        return "ignored"
+    return "limited" if rule.when is not None else "refused"
+
+
+def availability() -> dict[str, dict[str, dict]]:
+    """{field: {family: {"kind", "reason", "default", "only"?, "forbid"?, "when"?}}} from capabilities.rules_for, for the
+    families that restrict the field. `only` / `forbid` list the values the family accepts / refuses (see Rule);
+    `when` is {"field", "values"}: the rule holds only while that setting has one of the values. `reason` is the text
+    the classic page shows ("Not available for Krea 2: ...")."""
+    from rulztrainer import capabilities
+    from rulztrainer.archs import ARCH_NAMES
+
+    out: dict[str, dict[str, dict]] = {}
+    for family in ARCH_NAMES:
+        for key, rule in capabilities.rules_for(family).items():
+            item = {"kind": kind_of(rule), "reason": capabilities.reason(family, key),
+                    "default": _json_safe(rule.default)}
+            if rule.only:
+                item["only"] = _json_safe(rule.only)
+            if rule.forbid:
+                item["forbid"] = _json_safe(rule.forbid)
+            if rule.when is not None:
+                item["when"] = {"field": rule.when[0], "values": _json_safe(rule.when[1])}
+            out.setdefault(key, {})[family] = item
+    return out
+
+
+def build(path: Path = SCHEMA_FILE) -> dict:
+    """The served document: {"version", "sections", "families", "levels", "settings"}. Each setting is its stored entry
+    plus "default" and "restricted" ({family: {...}} from availability(); {} when no family restricts it)."""
+    entries = load_entries(path)
+    default, restricted = defaults(), availability()
+    settings = []
+    for e in sorted(entries, key=lambda e: (e["section_order"], e["order"])):
+        item = dict(e)
+        item["default"] = default.get(e["key"])
+        item["restricted"] = restricted.get(e["key"], {})
+        settings.append(item)
+    used = sorted({(e["section_order"], e["section"]) for e in entries})
+    return {"version": VERSION, "sections": [{"name": n, "order": o} for o, n in used], "families": families(),
+            "levels": list(LEVELS), "settings": settings}
+
+
+@functools.lru_cache(maxsize=1)
+def served() -> tuple[bytes, str]:
+    """(the JSON body, its strong ETag), built once per process."""
+    body = json.dumps(build(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return body, '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
