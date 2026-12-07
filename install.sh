@@ -26,12 +26,27 @@ else
     "$PY" -m pip install --upgrade "torch>=2.9" torchvision --index-url "$TORCH_INDEX"
 fi
 
+# uv installs the same packages several times faster than pip (it resolves quicker and downloads in parallel), and
+# vast.ai's images ship it. It is only ever a shortcut: whatever it cannot do, pip does next, as before.
+# RULZ_NO_UV=1 goes straight to pip.
+UV=""
+[ -z "${RULZ_NO_UV:-}" ] && UV="$(command -v uv || true)"
+install_requirements() {  # install_requirements FILE
+    if [ -n "$UV" ]; then
+        "$UV" pip install --python "$PY" -r "$1" && return 0
+        echo "[WARN] uv could not install $1; trying pip"
+    fi
+    "$PY" -m pip install -r "$1"
+}
+
 echo "Installing requirements ..."
-if ! "$PY" -m pip install -r requirements.txt; then
+if ! install_requirements requirements.txt; then
     echo "[WARN] Full install failed (usually the optional face/body packages: insightface needs a C++ compiler)."
     echo "       Installing the core requirements only; face/body similarity scoring will be unavailable."
-    grep -v -E "^\s*(#|$)|insightface|onnxruntime|mediapipe" requirements.txt > /tmp/rulz-core-req.txt
-    "$PY" -m pip install -r /tmp/rulz-core-req.txt
+    CORE_REQ="$(mktemp "${TMPDIR:-/tmp}/rulz-core-req.XXXXXX")"
+    grep -v -E "^\s*(#|$)|insightface|onnxruntime|mediapipe" requirements.txt > "$CORE_REQ"
+    install_requirements "$CORE_REQ"
+    rm -f "$CORE_REQ"
 fi
 
 echo "Checking CUDA ..."

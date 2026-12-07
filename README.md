@@ -329,9 +329,14 @@ Put `HF_TOKEN` (needed for gated repos, such as BFL's FLUX 3 Klein and FLUX.2 Kl
 every instance and land in `/etc/environment`, where the WebUI and the training subprocess read them.
 
 **Rent an instance** from the template (one 16 GB+ GPU is enough; two GPUs enable the multi-GPU modes). On the first
-boot `provision.sh` clones the repo into `/workspace/RulzTrainer`, installs the requirements into the image's
-`/venv/main` (its torch is reused) and registers the WebUI as a supervisor service; this takes 3-5 minutes and
-shows in the Instance Portal's log viewer. Then click *Open* on the instance: the Instance Portal lists
+boot `provision.sh` fetches the trainer's branch of the repo into `/workspace/RulzTrainer` (about 14 MB; the suite's
+other apps and branches are not downloaded), installs the requirements into the image's `/venv/main` (its torch is
+reused; with `uv`, which the image ships, and with pip for whatever uv cannot install; `RULZ_NO_UV=1` uses pip alone)
+and registers the WebUI as a supervisor service. On a host that already has the image this is usually done a minute
+or two after the instance starts running. A host that first has to download the image (12 GB) needs several minutes more:
+vast.ai shows the instance as *loading* for that time, and nothing of RulZ AI Trainer runs yet. The Instance Portal's
+log viewer (`/var/log/portal/provisioning.log`) shows the install and how long each step took; the image runs a failed
+install again (three tries, then once on every restart of the instance). Then click *Open* on the instance: the Instance Portal lists
 **RulZ AI Trainer** (the WebUI, proxied by Caddy on port 7870 with the portal's token / basic auth, so it is never open
 to the internet unauthenticated), Jupyter (file browser + terminal for uploads and downloads) and the tunnel links.
 
@@ -408,7 +413,9 @@ vast.ai gives every instance for itself (start, stop and destroy of that one ins
 instance does not stop again. The queue and the switch work with no browser open.
 
 Service control on the instance: `supervisorctl status|restart rulztrainer`; its log is
-`/var/log/portal/rulztrainer.log`. `RULZ_REPO` / `RULZ_BRANCH` environment variables point the provisioning at a
+`/var/log/portal/rulztrainer.log`. The service starts the WebUI with `--strict-port`: it listens on the port the
+portal forwards to (17870), waits up to 30 seconds for it and otherwise ends with an error in that log, instead of
+moving to the next free port, where the portal would never find it. `RULZ_REPO` / `RULZ_BRANCH` environment variables point the provisioning at a
 fork or branch. `Dockerfile` builds an image with the install baked in (`FROM vastai/pytorch:cuda-12.8.1-auto`,
 same supervisor wiring) for faster instance starts: build, push and use it as the template image; the provisioning
 variable is then unnecessary.
