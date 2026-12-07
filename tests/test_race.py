@@ -519,6 +519,10 @@ def test_the_margin_keeps_identical_rows_until_their_steps_are_used_up(job, warm
     t = _race0(job, warmup, confidence, max_close=3)
     assert t.history and all(h["test"]["why"] in ("close", "steps") for h in t.history if h["dropped"])
     assert any(h["dropped"] for h in t.history)
+    # every round of both reads in the log (close calls, the steps drop and the close-call drop, any confidence)
+    for sched in (s, t):
+        for h in sched.history:
+            assert R.describe_round(h, sched).startswith(f"{h['round']}: ")
 
 
 def test_the_bug_without_a_margin_the_paired_test_drops_an_identical_row():
@@ -613,6 +617,18 @@ def test_a_round_someone_else_leaves_in_starts_the_close_calls_again():
     m.record(0, 60.0)
     m.record(1, 53.0)
     assert m.history[-1]["dropped"] is None and m.close == 1 and m.alive == [0, 1]
+    # a drop by hand in the middle of a round: that round's close call is the first of a new row
+    h = _three_close_rounds()
+    h.drop(1)
+    h.record(0, 60.0)
+    h.record(2, 53.0)
+    assert h.history[-1]["dropped"] is None and h.close == 1 and h.alive == [0, 2]
+    # a patience departure: the same
+    p = _three_close_rounds(patience=2)
+    p.record(0, 60.0, since_improve=0)
+    p.record(1, 55.0, since_improve=2)
+    p.record(2, 53.0, since_improve=0)
+    assert p.history[-1]["left"] == {"b": "patience"} and p.history[-1]["dropped"] is None and p.close == 1
 
 
 def test_the_margin_is_validated_and_the_report_carries_the_noise_note(tmp_path):
