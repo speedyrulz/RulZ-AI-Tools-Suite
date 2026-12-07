@@ -1,0 +1,16 @@
+{
+ "port": 9361,
+ "match": "index.html",
+ "width": 1400,
+ "height": 900,
+ "outDir": "R:/out/launcher",
+ "startWaitMs": 12000,
+ "beforeShot": "document.querySelectorAll('[data-sonner-toast]').forEach(n => n.remove()); 'ok'",
+ "shots": [
+  {
+   "name": "home-tiles.png",
+   "waitMs": 800,
+   "check": "(() => { const t = [...document.querySelectorAll('[data-tile]')]; if (!t.length) return 'NO TILES'; return t.length + ' tiles, the lowest ends at ' + Math.round(Math.max(...t.map(e => e.getBoundingClientRect().bottom))) + ' of ' + innerHeight + ' px; phone apps: ' + [...document.querySelectorAll('button')].filter(b => b.textContent.includes('QR code')).map(b => b.textContent.trim()).join(' / ') })()"
+  }
+ ]
+}

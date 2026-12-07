@@ -147,7 +147,7 @@ describe('the record of when an app was started', () => {
     const stub = {
       recorded: [] as string[],
       lastUsed: (id: string): number | null => times.get(id) ?? null,
-      record: vi.fn(async (id: string) => {
+      record: vi.fn(async (id: string): Promise<boolean | void> => {
         stub.recorded.push(id)
         times.set(id, 1234)
       }),
@@ -208,6 +208,39 @@ describe('the record of when an app was started', () => {
     extra = { usage }
     const m = await installed('image-organizer')
     await expect(m.launch('image-organizer')).resolves.toBeUndefined()
+  })
+
+  it('sends the views once more when the write brought back older starts', async () => {
+    const usage = usageStub()
+    const times: Record<string, number> = {}
+    usage.lastUsed = (id) => times[id] ?? null
+    // What a record does whose file could not be read at start and can be now: the older starts are in memory only
+    // after the write, and the promise says so.
+    usage.record.mockImplementation(async (id: string) => {
+      times[id] = 1234
+      await Promise.resolve()
+      times['image-tournament'] = 99
+      return true
+    })
+    const sent: AppView[][] = []
+    extra = { usage, emitApps: (list) => sent.push(list) }
+    const m = await installed('image-organizer')
+    await m.launch('image-organizer')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(lastUsedOf(sent, 'image-tournament').at(-1)).toBe(99)
+    expect(lastUsedOf(sent, 'image-organizer').at(-1)).toBe(1234)
+  })
+
+  it('sends nothing more when the write brought nothing back', async () => {
+    const usage = usageStub()
+    usage.record.mockImplementation(async () => false)
+    const sent: AppView[][] = []
+    extra = { usage, emitApps: (list) => sent.push(list) }
+    const m = await installed('image-organizer')
+    await m.launch('image-organizer')
+    const count = sent.length
+    await new Promise((r) => setTimeout(r, 0))
+    expect(sent.length).toBe(count)
   })
 
   it('has lastUsed null for every app when there is no record', async () => {

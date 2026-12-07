@@ -214,7 +214,7 @@ describe('UsageStore', () => {
   it('record does not reject when the file cannot be written, and the start is still known', async () => {
     const u = new UsageStore(join(dir, 'no-such-folder', 'usage.json'), now)
     await u.init()
-    await expect(u.record('a')).resolves.toBeUndefined()
+    await expect(u.record('a')).resolves.toBe(false)
     expect(u.lastUsed('a')).toBe(1000)
     await expect(u.flush()).resolves.toBeUndefined()
   })
@@ -237,7 +237,7 @@ describe('UsageStore', () => {
       const u = new UsageStore(file, now)
       await u.init()
       expect(u.all()).toEqual({})
-      await expect(u.record('a')).resolves.toBeUndefined()
+      await expect(u.record('a')).resolves.toBe(false)
       expect(u.lastUsed('a')).toBe(1000)
       // Still the folder, nothing was put over it.
       await expect(readFile(join(file, 'x'))).rejects.toThrow()
@@ -252,13 +252,27 @@ describe('UsageStore', () => {
       await rm(file, { recursive: true })
       await writeFile(file, JSON.stringify({ a: { last: 400, count: 5 }, b: { last: 300, count: 1 } }))
       clock = 2000
-      await u.record('c')
+      // True: the write brought back starts nobody was shown yet (app b), so the times must be fetched again.
+      expect(await u.record('c')).toBe(true)
       expect(await onDisk()).toEqual({
         a: { last: 1000, count: 6 },
         b: { last: 300, count: 1 },
         c: { last: 2000, count: 1 }
       })
       expect(u.lastUsed('b')).toBe(300)
+      // Said once: the next write brings nothing back.
+      expect(await u.record('c')).toBe(false)
+    })
+
+    it('says nothing came back when the file that can be read again holds no starts', async () => {
+      const u = new UsageStore(file, now)
+      await u.init()
+      await u.record('a')
+      await rm(file, { recursive: true })
+      await writeFile(file, '{}')
+      expect(await u.record('c')).toBe(false)
+      await rm(file)
+      await mkdir(file)
     })
 
     it('a clear made meanwhile is not undone: the file’s old entries are dropped at the join', async () => {
@@ -270,7 +284,7 @@ describe('UsageStore', () => {
       await rm(file, { recursive: true })
       await writeFile(file, JSON.stringify({ a: { last: 400, count: 5 }, b: { last: 300, count: 1 } }))
       clock = 2000
-      await u.record('c')
+      expect(await u.record('c')).toBe(false)
       expect(await onDisk()).toEqual({ c: { last: 2000, count: 1 } })
       expect(u.lastUsed('a')).toBeNull()
     })

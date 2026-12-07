@@ -151,7 +151,7 @@ export interface AppManagerOptions {
   /** Log lines in order, batched (every 100 ms at most, and before each job update). */
   emitLog: (lines: LogLine[]) => void
   /** The record of when each app was last started (usage.ts). Left out, nothing is recorded and no app has a time. */
-  usage?: { lastUsed(id: string): number | null; record(id: string): Promise<void>; clear(): Promise<void> }
+  usage?: { lastUsed(id: string): number | null; record(id: string): Promise<boolean | void>; clear(): Promise<void> }
 }
 
 function expandEnv(path: string): string {
@@ -1354,8 +1354,16 @@ export class AppManager {
       throw e
     }
     // Before the views go out, so they already carry the new time. The write is not waited for: a start never fails on it.
-    void this.o.usage?.record(appId)
+    const written = this.o.usage?.record(appId)
     this.changed()
+    // A record that could not be read when the launcher started may be readable by now: the write then brings the
+    // older starts back, and the views go out once more so that they carry those times too.
+    void written?.then(
+      (recovered) => {
+        if (recovered === true) this.changed()
+      },
+      () => undefined
+    )
   }
 
   /** Forgets when each app was last started and sends the views again, also when the file could not be written. */

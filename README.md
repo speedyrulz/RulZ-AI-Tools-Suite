@@ -25,6 +25,10 @@ The home page lists the apps as cards, as small tiles (a click on a tile starts 
 apps can be sorted by your own order, by name or by Recently used, which counts the starts made through the launcher; a
 start from a desktop or Start menu shortcut is not counted. Settings has a button that clears that history.
 
+| Tiles | List |
+| --- | --- |
+| ![The home page as tiles, with 16 apps installed](docs/screenshots/home-tiles.png) | ![The home page as a list](docs/screenshots/home-list.png) |
+
 ## The apps
 
 Each name opens the app's source folder; **Guide** opens its guide in the wiki.

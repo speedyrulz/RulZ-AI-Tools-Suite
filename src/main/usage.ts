@@ -24,6 +24,8 @@ export class UsageStore {
   private locked = false
   /** `clear` was called while locked: the file's old entries must not come back at the join. */
   private dropFile = false
+  /** The join brought back starts from the file that nobody has been told about yet (see `record`). */
+  private joined = false
   /** The last write started; every write waits for the one before it. Never rejects. */
   private tail: Promise<void> = Promise.resolve()
 
@@ -53,10 +55,20 @@ export class UsageStore {
     return mergeUsage({}, this.memory)
   }
 
-  /** One more start of `id`. Memory is updated before this returns; the promise is for the write and never rejects. */
-  record(id: string): Promise<void> {
+  /**
+   * One more start of `id`. Memory is updated before this returns; the promise is for the write and never rejects.
+   * It gives true when that write brought back older starts from a file that could not be read before: what
+   * `lastUsed` answers has then changed for other apps too, so whoever shows the times must fetch them again.
+   */
+  record(id: string): Promise<boolean> {
     this.memory = recordUse(this.memory, id, this.now())
-    return this.enqueue().catch(() => undefined)
+    const told = (): boolean => {
+      const joined = this.joined
+      this.joined = false
+      return joined
+    }
+    // Also after a write that failed: the join happens before the write, so memory may hold the file's starts already.
+    return this.enqueue().then(told, told)
   }
 
   /** Forgets everything. Memory is emptied before this returns; the promise rejects if the file could not be written. */
@@ -86,7 +98,11 @@ export class UsageStore {
         if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw e // still can't be read: write nothing
         text = ''
       }
-      if (!this.dropFile) this.memory = mergeUsage(parseUsage(text, this.now()), this.memory)
+      if (!this.dropFile) {
+        const file = parseUsage(text, this.now())
+        this.memory = mergeUsage(file, this.memory)
+        if (Object.keys(file).length > 0) this.joined = true
+      }
       this.locked = false
       this.dropFile = false
     }
