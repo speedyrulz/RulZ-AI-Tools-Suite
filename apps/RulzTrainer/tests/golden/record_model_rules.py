@@ -32,8 +32,13 @@ redirected into a temporary folder. An intended change to the model rules: run
 
 --headless runs the same scenarios on the headless form instead (webui.headless_form(): the same Form and rules engine
 over rules.Control stand-ins, no page, no NiceGUI user simulation); --check --headless compares it with the same
-golden. A reload there is snapshot() -> JSON (as persist() writes it) -> a new headless form -> restore(), as the page's
-restore_page does; the "both_paths" scenario runs once (there is no browser for its User API run).
+golden. A reload there is snapshot() and the rules engine's page_state() -> JSON (as persist() writes them) -> a new
+headless form -> restore(), then restore_page_state(), as the page's restore_page does; the Advanced switch is the
+engine's `advanced` state there (the page sets it from its switch). The "both_paths" scenario runs once (there is no
+browser for its User API run).
+
+The scenarios marked "added in 4.73.0" were recorded on the code before the rules engine took Alpha-follows-Rank, the
+Identity preset switch and Split the region sweeps' greying over (the older steps came out byte for byte the same).
 
 --dump-controls writes rulztrainer/app/form_controls.json, the control spec the headless form is built from: every
 Form.w and Form.extras key of the fresh classic page in order (kind, value, choices, greyed out) and the rules
@@ -77,6 +82,8 @@ QUANT = ("model_file_quant", "text_encoder_file_quant")
 #   ("type", key, text)    `text` typed into a text box one character at a time (each keystroke a change)
 #   ("load", {field: value})  a config loaded into the form (Load / Upload: Form.from_config of TrainConfig(**fields))
 #   ("reload",)            the page opened again: it restores what its last persist() saved, as a browser reload does
+#   ("advanced", on)       the Train tab's Advanced switch turned on or off (the wizard's own is bound to it); on the
+#                          headless form, the rules engine's `advanced` state, which the page sets from that switch
 CUSTOM = "Custom path / repo id"
 HF = "Hugging Face repo / diffusers folder"
 FILES = "Single safetensors files (ComfyUI)"
@@ -179,6 +186,20 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
         ({"model_path": "stabilityai/stable-diffusion-xl-base-1.0", "optimizer": "keel", "keel_face_gain": 0.5,
           "finetune": True}, "FLUX-2-Klein-9B"),  # two settings SDXL refuses: one notice names both
     ) for step in (("load", load), preset(switch))]),
+    # (added in 4.73.0, recorded on the code before the rules engine) Alpha follows Rank while the Advanced switch is
+    # off (the wizard's rule, through its bound copy of Rank); the Advanced state survives a reload
+    ("rank_alpha", [("set", "lora_rank", 32), ("advanced", True), ("set", "lora_rank", 64), ("reload",),
+                    ("set", "lora_rank", 8), ("advanced", False), ("set", "lora_rank", 24)]),
+    # the Identity preset switch after a change of the user's: on, a reload (the settings from before it are the
+    # page's own state, saved with the form), off brings them back; and once more without a reload
+    ("identity_preset", [("set", "learning_rate", 0.0002), ("set", "preset_toggle", True), ("reload",),
+                         ("set", "preset_toggle", False), ("set", "preset_toggle", True),
+                         ("set", "preset_toggle", False)]),
+    ("identity_preset_plain", [("set", "preset_toggle", True), ("set", "preset_toggle", False)]),
+    # Split the region sweeps is greyed out without Region sweeps on the second GPU (a reload between), also when a
+    # model that restricts the second GPU (Wan 2.2 A14B) turns that off, and after it lets it go again
+    ("sweep_split", [("set", "sweep_async", True), ("reload",), ("set", "sweep_async", False),
+                     ("set", "sweep_async", True), preset("Wan 2.2 T2V-A14B"), preset("MOSS-Image-Base")]),
 ]
 
 # the scenario run once through .value and once through NiceGUI's User API (UserInteraction): both must record alike
@@ -518,6 +539,8 @@ class Recorder:
                 if kind == "load":
                     fields = {"device": f.w["device"].value, **action[1]}  # saved on this machine
                     f.from_config(self.TrainConfig(**fields))
+                elif kind == "advanced":
+                    self.set_advanced(bool(action[1]), label)
                 elif kind == "type":
                     widget = f.w[action[1]]
                     self.check_user_can(widget, None, label)
@@ -543,6 +566,26 @@ class Recorder:
     def action_context(self):
         """A user's change runs inside the page's client (its handlers' ui calls need it)."""
         return self.client
+
+    def set_advanced(self, on: bool, label: str) -> None:
+        """The Train tab's Advanced switch, as a person flips it (the wizard's switch, bound to it, follows)."""
+        from nicegui import ui
+
+        def in_wizard(element) -> bool:
+            while element is not None:
+                if isinstance(element, ui.tab_panel) and element.props.get("name") == "Wizard":
+                    return True
+                slot = element.parent_slot
+                element = slot.parent if slot is not None else None
+            return False
+
+        found = [e for e in self.client.elements.values()
+                 if isinstance(e, ui.switch) and e.text == "Advanced" and not in_wizard(e)]
+        if len(found) != 1:
+            raise RuntimeError(f"expected one Advanced switch on the Train tab, found {len(found)}")
+        if bool(found[0].value) == on:
+            self.failures.append(f"{label}: the switch is already {'on' if on else 'off'}")
+        found[0].value = on
 
     async def after(self, label: str, before: set) -> dict:
         await self.settle(before)
@@ -628,8 +671,9 @@ class Recorder:
 
 class HeadlessRecorder(Recorder):
     """The same scenarios on webui.headless_form(): the same Form and rules engine over rules.Control stand-ins, no
-    page and no NiceGUI user simulation. A reload is what persist() writes (snapshot() through JSON) restored into a
-    new headless form, as restore_page does (the rest of restore_page is the page's own: the Advanced switch, the
+    page and no NiceGUI user simulation. A reload is what persist() writes (snapshot() and the engine's page_state()
+    through JSON) restored into a new headless form, as restore_page does: the form, then the engine's page state (the
+    Advanced state, the settings from before the Identity preset); the rest of restore_page is the page's own (the
     wizard's goal and set-up flag, the preset note). The work a page runs later on its event loop (the wizard review's
     Save as path) runs when the step settles. A handler's exception is recorded as on the page (rules.ERROR_SINKS)."""
 
@@ -643,11 +687,14 @@ class HeadlessRecorder(Recorder):
         self.pages += 1
         t0 = time.monotonic()
         saved = None
-        if reload:  # persist(): json.dumps(page_state(), indent=1, default=str); restore_page: f.restore(state["form"])
-            saved = json.loads(json.dumps({"form": self.form.snapshot()}, indent=1, default=str))
+        if reload:  # persist(): json.dumps(page_state(), indent=1, default=str); restore_page puts the form back, then
+            # the engine's own page state (the Advanced switch, the settings from before the Identity preset)
+            saved = json.loads(json.dumps({"form": self.form.snapshot(), **self.form.rules.page_state()}, indent=1,
+                                          default=str))
         self.form = self.webui.headless_form(notify=self.notices)
         if saved is not None:
             self.form.restore(saved.get("form") or {})
+            self.form.rules.restore_page_state(saved)
         await self.settle(set())
         self.timings.append((f"page {self.pages}", time.monotonic() - t0))
         if reload:
@@ -668,6 +715,12 @@ class HeadlessRecorder(Recorder):
         import contextlib
 
         return contextlib.nullcontext()
+
+    def set_advanced(self, on: bool, label: str) -> None:
+        """The engine's Advanced state (the page sets it from its Advanced switch)."""
+        if self.form.rules.advanced == on:
+            self.failures.append(f"{label}: the switch is already {'on' if on else 'off'}")
+        self.form.rules.set_advanced(on)
 
     def check_user_can(self, widget, value, label) -> None:
         """Greyed out or not one of its choices (a Control does not follow the page's visibility bindings)."""
@@ -707,6 +760,8 @@ def describe(action: tuple) -> str:
     kind = action[0]
     if kind in ("set", "extra"):
         return f"{action[1]}={action[2]}"
+    if kind == "advanced":
+        return f"Advanced={'on' if action[1] else 'off'}"
     if kind == "type":
         return f"{action[1]} typed {action[2]}"
     if kind == "load":

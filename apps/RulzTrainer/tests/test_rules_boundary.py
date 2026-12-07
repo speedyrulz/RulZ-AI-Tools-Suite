@@ -7,8 +7,9 @@ in webui.py runs on the page only, so the two would drift apart. This scan of we
 requires it to be on one of two lists below, with its reason:
 
 - DISPLAY_ONLY: it only shows, hides, labels or explains (no Form value changes);
-- STAYED: it changes values but stays on the page for now (the wizard's set-up, its Alpha-follows-Rank, the Identity
-  preset switch, a person's own click in the dataset list). The headless form does not do what they do. In the
+- STAYED: it changes values but stays on the page: the wizard's own reactions, which act only once a person has set
+  the wizard up (its stepper moved off the Start page, a focus card, its Reset), and a person's own click in the
+  dataset list. The headless form is the form with the wizard untouched, so it does not do what they do. In the
   golden's scenarios they either do not run, or run and change nothing recorded (the wizard's model_preset handler
   and refresh run on every preset step: the wizard is not set up there).
 
@@ -17,7 +18,12 @@ What counts as a registration: `.on_value_change(h)`, an `on_change=h` given to 
 `self.w[...]`, `self.f.w[...]`, a name given one), a Form extra (what goes into `f.extras`), or a control bound to a
 Form widget (`x.bind_value(w[...])`, and what a def that binds its argument so returns: the wizard's self.bind). A
 handler on a control of the page's own that is not bound to the Form (a button-like menu that fills fields) is not
-seen."""
+seen.
+
+A NiceGUI binding that sets a value or the greying (bind_value / bind_enabled, _to, _from) with a Form widget, a Form
+extra or a control bound to one on either side is a page-only rule too (Split the region sweeps followed Region sweeps
+on the second GPU that way until 4.73.0): each is on BINDINGS with its reason, or replaced by an engine rule.
+Visibility bindings only show and hide, and are not scanned."""
 import ast
 import builtins
 import functools
@@ -73,20 +79,21 @@ STAYED = {
     "Wizard.step_dataset | lambda _: (self.forget_scan(), self.refresh(), self.fill_refs())":
         "the wizard's dataset list (bound to the Form's datasets): once the wizard is set up, fill_refs makes the "
         "datasets the likeness references (and refresh may run follow_model_auto)",
-    "Wizard.step_training | lambda e: self.follow_rank(e.value)":
-        "NOT gated on the set-up: while the Advanced switch is off, Alpha follows Rank (lora_alpha = lora_rank) "
-        "for a rank change from anywhere, the Train tab's Rank box too (through the wizard's bound copy). The "
-        "headless form does not follow it and the golden changes no rank: to move into the engine later, with a "
-        "golden scenario that changes the rank",
     "Wizard.step_start | lambda _: self.trigger_changed()":
         "once the wizard is set up with the Identity preset, the probe prompts follow a new trigger word",
-    "build_page | on_preset_toggle":
-        "NOT gated: the Identity preset switch loads the preset's values (or the ones before it) with from_config, "
-        "like Load. The headless form's switch does nothing and no golden step toggles it: to move into the engine "
-        "later, with a golden scenario",
     "build_page | new_training":
         "a person's own tick of a new dataset clears the last run's subject settings: the browser's event, never a "
         "value change (DatasetPicker.user_listeners)",
+}
+
+# "<where> | <receiver>.<bind method>(<target>, ...)": value and greying bindings with a Form control on either side
+BINDINGS = {
+    "Wizard.bind | widget.bind_value(self.w[key], 'value')":
+        "the wizard's copy of a Form widget, two-way: the same value on both tabs, no rule (the headless form has no "
+        "wizard; its handlers on the copy are on the lists above)",
+    "Wizard.step_dataset | chosen.bind_value(picker, 'selected')":
+        "the wizard's dataset list shows the Form's picked datasets and picks them, two-way: the same choice, no "
+        "rule (what the wizard does when it changes is on STAYED: Wizard.step_dataset)",
 }
 
 FORM_DICTS = {"f.w", "self.w", "self.f.w", "form.w"}  # and a bare `w` that is the Form's (see form_w)
@@ -97,6 +104,7 @@ NOT_THE_FORMS_W = {  # functions whose parameter `w` is some other dict of widge
 }
 LISTENER_LISTS = {"family_callbacks", "tick_listeners", "user_listeners"}
 BINDS = {"bind_value", "bind_value_to", "bind_value_from"}
+SCANNED_BINDS = BINDS | {"bind_enabled", "bind_enabled_to", "bind_enabled_from"}  # (not bind_visibility*)
 
 
 @functools.cache
@@ -133,9 +141,19 @@ def _binds_w(fn) -> str | None:
     return None
 
 
-@functools.cache
 def registrations(src: str) -> list[tuple[int, str, str, str]]:
     """(line, where, receiver, handler) for each handler registered on a Form widget or extra."""
+    return scan(src)["handlers"]
+
+
+def bindings(src: str) -> list[tuple[int, str]]:
+    """(line, "<where> | <receiver>.<method>(<args>)") for each value or greying binding with a Form control (a Form
+    widget, a Form extra, a control bound to one) on either side."""
+    return scan(src)["bindings"]
+
+
+@functools.cache
+def scan(src: str) -> dict:
     tree = webui_tree() if src == webui_source() else ast.parse(src)
     parents = {}
     for node in ast.walk(tree):
@@ -292,11 +310,26 @@ def registrations(src: str) -> list[tuple[int, str, str, str]]:
             return [p.target]
         return []
 
-    found = []
+    found, bound = [], []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
+        if isinstance(func, ast.Attribute) and func.attr in SCANNED_BINDS:
+            target = node.args[0] if node.args else next(
+                (kw.value for kw in node.keywords if kw.arg == "target_object"), None)
+            stored = stored_in(node)  # w["x"] = ui.switch(...).bind_enabled_from(...): the Form's widget is bound
+            if is_form(func.value, node) or (target is not None and is_form(target, node)) \
+                    or any(is_form(t, node) for t in stored) or binder_call(func.value):
+                receiver = func.value
+                if isinstance(receiver, ast.Call):  # a widget built in the same chain: named by where it goes
+                    receiver_text = ast.unparse(stored[0]) if stored else \
+                        "(a control bound to a Form widget)" if binder_call(receiver) else "(a widget built here)"
+                else:
+                    receiver_text = ast.unparse(receiver)
+                args = ", ".join([ast.unparse(a) for a in node.args]
+                                 + [f"{kw.arg}={ast.unparse(kw.value)}" for kw in node.keywords])
+                bound.append((node.lineno, f"{where(node)} | {receiver_text}.{func.attr}({args})"))
         if isinstance(func, ast.Attribute) and func.attr == "on_value_change" and node.args \
                 and is_form(func.value, node):
             found.append((node.lineno, where(node), ast.unparse(func.value), ast.unparse(node.args[0])))
@@ -310,7 +343,7 @@ def registrations(src: str) -> list[tuple[int, str, str, str]]:
                 found.append((node.lineno, where(node), ast.unparse(stored_in(node)[0]), ast.unparse(kw.value)))
             elif kw.arg == "on_change" and in_binder(node):
                 found.append((node.lineno, where(node), "(a control bound to a Form widget)", ast.unparse(kw.value)))
-    return sorted(set(found))
+    return {"handlers": sorted(set(found)), "bindings": sorted(set(bound))}
 
 
 def test_value_changing_handlers_live_in_the_rules_engine():
@@ -322,13 +355,26 @@ def test_value_changing_handlers_live_in_the_rules_engine():
                          + "\n  ".join(unknown) + f"\n{MOVE}")
 
 
+def test_value_and_greying_bindings_are_listed():
+    """A binding that sets a Form control's value or greying (or sets another control from one) runs on the page
+    only, as a handler does: each is on BINDINGS with its reason."""
+    unknown = [f"webui.py line {line}: {key!r}" for line, key in bindings(webui_source()) if key not in BINDINGS]
+    assert not unknown, ("Value or greying bindings with a Form control on a side, outside the rules engine:\n  "
+                         + "\n  ".join(unknown) + "\nIf it makes one setting follow another (a value, the greying), "
+                         "replace it with a rule in rulztrainer/app/rules.py registered with f.rules.wire(role, key) "
+                         "(as sweep_split's greying was in 4.73.0). If it is the same value shown twice (a mirror), "
+                         "add it to BINDINGS in tests/test_rules_boundary.py with the reason.")
+
+
 def test_the_lists_name_only_registrations_that_exist():
     """An entry whose registration is gone (moved into the engine, renamed) leaves the lists: they stay exact."""
     keys = {f"{where} | {handler}" for _, where, _, handler in registrations(webui_source())}
     stale = sorted((set(DISPLAY_ONLY) | set(STAYED)) - keys)
     assert not stale, f"Entries in tests/test_rules_boundary.py that webui.py no longer registers: {stale}"
+    stale = sorted(set(BINDINGS) - {key for _, key in bindings(webui_source())})
+    assert not stale, f"BINDINGS entries in tests/test_rules_boundary.py that webui.py no longer makes: {stale}"
     assert not set(DISPLAY_ONLY) & set(STAYED)
-    assert all(DISPLAY_ONLY.values()) and all(STAYED.values()), "each entry gives its reason"
+    assert all(DISPLAY_ONLY.values()) and all(STAYED.values()) and all(BINDINGS.values()), "each entry gives its reason"
 
 
 def test_the_scan_sees_a_new_inline_handler():
@@ -346,9 +392,19 @@ def build_page(f):
     f.family_callbacks.append(follow_family)
     w["datasets"].tick_listeners.append(follow_ticks)
 
+    w["split"] = ui.switch("Split").tooltip("x").bind_enabled_from(w["async"], "value")
+    w["seconds"].bind_value_to(w["minutes"], "value", forward=lambda s: s / 60)
+    gate = ui.checkbox("Gate")
+    w["steps"] = ui.number("Steps").bind_enabled_from(gate, "value")
+    menu.bind_value_from(w["optimizer"], "value")
+    w["boost"].bind_visibility_from(w["async"], "value")
+    mine, own = ui.checkbox("Mine"), ui.checkbox("Own")
+    own.bind_enabled_from(mine, "value")
+
     def make_card():
         w: dict = {}
         w["stop"] = ui.switch("Stop", on_change=stop_it)
+        w["go"] = ui.switch("Go").bind_enabled_from(w["stop"], "value")
 
 class Wizard:
     def bind(self, widget, key):
@@ -366,12 +422,26 @@ class Wizard:
         chosen.on_value_change(self.fill)
         other = ui.select({})
         other.on_value_change(self.not_the_forms)
+        rank.bind_enabled_to(other, "enabled")
+        self.adv_switch.bind_value(self.page_switch, "value")
+        self.bind(ui.number("Alpha"), "lora_alpha").classes("w-full").bind_enabled_from(self.gate, "value")
 '''
     found = {(where, handler) for _, where, _, handler in registrations(src)}
     assert found == {("build_page", "lambda e: w['learning_rate'].set_value(1.0)"), ("build_page", "pick_menu"),
                      ("build_page", "set_lr"), ("build_page", "follow_family"), ("build_page", "follow_ticks"),
                      ("Wizard.bind", "lambda _: self.follow()"), ("Wizard.step", "lambda e: self.follow_rank(e.value)"),
                      ("Wizard.step", "self.flip"), ("Wizard.step", "self.fill")}, found
+    # value and greying bindings with a Form widget, a Form extra (menu) or a control bound to one (rank, chosen) on
+    # a side; not a visibility binding, nor one between controls of the page's own or of a local dict
+    bound = {key for _, key in bindings(src)}
+    assert bound == {"build_page | w['split'].bind_enabled_from(w['async'], 'value')",
+                     "build_page | w['seconds'].bind_value_to(w['minutes'], 'value', forward=lambda s: s / 60)",
+                     "build_page | w['steps'].bind_enabled_from(gate, 'value')",
+                     "build_page | menu.bind_value_from(w['optimizer'], 'value')",
+                     "Wizard.bind | widget.bind_value(self.w[key], 'value')",
+                     "Wizard.step | chosen.bind_value(picker, 'selected')",
+                     "Wizard.step | rank.bind_enabled_to(other, 'enabled')",
+                     "Wizard.step | (a control bound to a Form widget).bind_enabled_from(self.gate, 'value')"}, bound
 
 
 CHANGING_CALLS = {"set_value", "set_options", "from_config", "restore", "enable", "disable", "set_enabled",

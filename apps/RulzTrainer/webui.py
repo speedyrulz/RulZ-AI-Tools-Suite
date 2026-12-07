@@ -36,7 +36,7 @@ from rulztrainer.config import (ANIMA_TURBO_SAMPLE, AUTOMAGIC, KEEL, SCHEDULE_FR
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, VIDEO_DATA_PRESETS,
                                 ARCH_FULL_SAMPLE, ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, WAN_EXPERTS,
-                                PRESET_PROBE_PROMPTS, PRESETS, TrainConfig, apply_preset, mp_to_side, side_to_mp)
+                                PRESET_PROBE_PROMPTS, PRESETS, TrainConfig, mp_to_side, side_to_mp)
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
 from rulztrainer.train_queue import TrainQueue
@@ -3317,7 +3317,9 @@ def headless_form(spec: dict | None = None, notify=None) -> Form:
     runs the same rules as on the page. Notices go to notify(message, **kwargs) (default: kept in form.notices as
     (text, kwargs)); the work the page runs later on its event loop (the wizard review's Save as path) waits for
     form.rules.settle(). Like a fresh page it holds the spec's values and runs no rule on its own (the page's
-    restore_page: form.restore(snapshot)). The new UI's settings draft gets it through new_ui_hooks().form_factory."""
+    restore_page: form.restore(snapshot), then form.rules.restore_page_state(state)). It is the form with the wizard
+    untouched; the Advanced switch is form.rules.advanced (off: Alpha follows Rank), which its owner sets. The new UI's
+    settings draft gets it through new_ui_hooks().form_factory."""
     spec = spec if spec is not None else form_rules.load_spec()
     f = Form()
     for entry in spec["controls"]:
@@ -12546,8 +12548,8 @@ class Wizard:
                           "shows your model's own for this goal. Alpha follows the rank unless you change it under "
                           "Advanced.",
                           when=self.uses_rank):
-            rank = self.bind(ui.number("Rank", min=1, max=256, precision=0), "lora_rank").classes("w-full")
-            rank.on_value_change(lambda e: self.follow_rank(e.value))
+            # (Alpha follows Rank while Advanced is off: the rules engine's rank_alpha, on the Train tab's Rank)
+            self.bind(ui.number("Rank", min=1, max=256, precision=0), "lora_rank").classes("w-full")
         with self.setting("lora_alpha", "LoRA alpha",
                           "Scales the LoRA's effect (alpha / rank). Equal to the rank is the safe default.",
                           when=self.uses_alpha, adv=True):
@@ -12592,10 +12594,6 @@ class Wizard:
                             "compile_model"])
         self.hardware_settings()
         self.nav()
-
-    def follow_rank(self, rank):
-        if not self.adv and rank:
-            self.w["lora_alpha"].value = float(rank)
 
     def hardware_settings(self):
         with self.setting("multi_gpu", "Multi-GPU",
@@ -20450,6 +20448,8 @@ def build_page(local: bool = True):
                     sections = SectionNav()
                     with ui.row().classes("rz-intro w-full items-center gap-3 no-wrap"):
                         train_adv_switch = ui.switch("Advanced", value=False)
+                        # the rules engine's Advanced state (off: Alpha follows Rank); the wizard's switch is bound to it
+                        train_adv_switch.on_value_change(lambda e: f.rules.set_advanced(e.value))
                         hint("Off: the everyday settings. On: every option, the Advanced panels and the experimental "
                              "settings and tools too (an experimental setting that is switched on always shows).")                             .classes("flex-1 min-w-0")
                     picker_row = ui.row().classes("w-full lt-md")
@@ -20471,37 +20471,12 @@ def build_page(local: bool = True):
                             w["seed"] = ui.number("Seed", value=d.seed, precision=0).classes("w-32") \
                                 .tooltip("Seeds the run's random draws: the LoRA's starting weights, the order of the "
                                          "pictures and the noise.")
-                            preset_state = {"snapshot": None, "applying": False}
-
-                            def on_preset_toggle(e):
-                                if f.preset_sync and not e.value:
-                                    preset_note.text = ""  # a loaded config without the preset
-                                if preset_state["applying"] or f.preset_sync:
-                                    return
-                                preset_state["applying"] = True
-                                try:
-                                    if e.value:
-                                        snapshot = f.to_config()
-                                        snapshot.preset = ""  # the switch already reads on; the snapshot is pre-preset
-                                        preset_state["snapshot"] = snapshot
-                                        f.from_config(TrainConfig.from_dict(apply_preset(snapshot.to_dict(), "identity")))
-                                        keys = sorted(PRESETS["identity"])
-                                        preset_note.text = (f"Identity preset applied ({len(keys)} settings: region "
-                                                            "loss, LoRA+ 4, adamw8bit, crops without upscaling, SAM 3 "
-                                                            "masks, probes every 25, best/early-stop, curriculum 0.5, "
-                                                            "loss watch + per-image lr). Set face/body references and "
-                                                            "check the probe prompts.")
-                                    elif preset_state["snapshot"] is not None:
-                                        f.from_config(preset_state["snapshot"])
-                                        preset_note.text = "Previous settings restored."
-                                finally:
-                                    preset_state["applying"] = False
-
-                            w["preset_toggle"] = ui.switch("Identity training preset", value=False,
-                                                           on_change=on_preset_toggle) \
+                            w["preset_toggle"] = ui.switch("Identity training preset", value=False) \
                                 .tooltip("Applies the measured recipe for character LoRAs; switch off to restore your "
                                          "settings")
                         preset_note = hint("")
+                        # on: the identity recipe over the settings (kept for off); off: those settings back
+                        f.rules.wire("identity_preset", "preset_toggle", note=preset_note)
                         with ui.row().classes("items-center gap-1 pt-1"):
                             cfg_path = ui.input("Config file", value="configs/my_job.yaml").classes("w-72")
 
@@ -21753,6 +21728,9 @@ def build_page(local: bool = True):
                                 else:
                                     alpha_note.classes(remove="rz-warn")
 
+                        # Alpha follows Rank while Advanced is off: the first of Rank's handlers, where the wizard's
+                        # bound copy of Rank ran it (a binding updates before the element's own handlers run)
+                        f.rules.wire("rank_alpha", "lora_rank")
                         alpha_keys = ("learning_rate", "optimizer", "lora_rank", "lora_alpha", "network_type",
                                       "finetune", "lr_alpha_scale")
                         for key in alpha_keys:
@@ -23128,8 +23106,8 @@ def build_page(local: bool = True):
                                          "training reads the rest at once between steps with the same weight average, "
                                          "so training waits less when the sweep is long. The two parts are merged "
                                          "into one sweep. The first and the last sweep are split by the two GPUs' "
-                                         "speed.") \
-                                .bind_enabled_from(w["sweep_async"], "value")
+                                         "speed.")
+                            f.rules.wire("sweep_split", "sweep_async")  # greyed out while sweep_async is off
                         w["probe_face_prompt"] = ui.input("Face probe prompt (headshot; empty = none)") \
                             .classes("w-full")
                         w["probe_body_prompt"] = ui.input("Body probe prompt (full body, upright; empty = none)") \
@@ -25339,25 +25317,22 @@ def build_page(local: bool = True):
         " emitEvent('rz_width', innerWidth);"), once=True)
 
     def page_state() -> dict:
-        """What a reload keeps: the form and the page's own state around it."""
-        snapshot = preset_state["snapshot"]
-        return {"form": f.snapshot(form_state.get("form")), "advanced": bool(train_adv_switch.value),
+        """What a reload keeps: the form, the rules engine's page state (the Advanced switch, the settings from before
+        the Identity preset) and the page's own state around it."""
+        engine = f.rules.page_state()
+        return {"form": f.snapshot(form_state.get("form")), "advanced": engine["advanced"],
                 "wizard_set_up": wizard.set_up, "wizard_goal": wizard.goal, "preset_note": preset_note.text,
-                "preset_snapshot": snapshot.to_dict() if snapshot is not None else None}
+                "preset_snapshot": engine["preset_snapshot"]}
 
     def restore_page(state: dict) -> None:
         wizard.set_up = False  # its follow-the-form reactions stay out of the restoring
         wizard.racers_loaded = False  # it reads the race rows in again
         f.restore(state.get("form") or {})
-        train_adv_switch.value = bool(state.get("advanced"))
+        train_adv_switch.value = bool(state.get("advanced"))  # (its handler sets the engine's Advanced state)
         wizard.set_up = bool(state.get("wizard_set_up"))  # false would put the recipe over the form on its first page
         wizard.restore_goal(state.get("wizard_goal"))  # the Start page's choice (a state saved before it: character)
         preset_note.text = str(state.get("preset_note") or "")
-        try:  # switching the identity preset off still brings back the settings from before it
-            snapshot = state.get("preset_snapshot")
-            preset_state["snapshot"] = TrainConfig.from_dict(snapshot) if snapshot else None
-        except (TypeError, ValueError):
-            preset_state["snapshot"] = None
+        f.rules.restore_page_state(state)  # switching the identity preset off still brings back the settings before it
 
     def persist() -> None:
         """Polled, so every input counts without a hook on each one, the rows that come and go included, and a page

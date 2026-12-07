@@ -121,3 +121,31 @@ def test_headless_form_survives_a_reload(webui_module):
     g = webui_module.headless_form()
     g.restore(saved)
     assert json.loads(json.dumps(g.snapshot(), default=str)) == json.loads(json.dumps(f.snapshot(), default=str))
+
+
+def test_headless_form_owner_state(webui_module):
+    """The rules moved from the wizard and build_page in 4.73.0 on a headless form: Alpha follows Rank while the
+    owner's Advanced state is off (default), Split the region sweeps follows Region sweeps on the second GPU, and the
+    Identity preset switch brings back the settings from before it, after a reload too (rules.page_state)."""
+    f = webui_module.headless_form()
+    assert f.rules.advanced is False and not f.w["sweep_split"].enabled
+    f.w["lora_rank"].value = 32
+    assert f.w["lora_alpha"].value == 32.0
+    f.rules.set_advanced(True)
+    f.w["lora_rank"].value = 64
+    assert f.w["lora_alpha"].value == 32.0
+    f.w["sweep_async"].value = True
+    assert f.w["sweep_split"].enabled
+    f.w["learning_rate"].value = 2e-4
+    f.w["preset_toggle"].value = True  # the recipe: learning rate 1e-4, rank and alpha 16
+    assert (f.w["learning_rate"].value, f.w["lora_rank"].value, f.w["lora_alpha"].value) == (1e-4, 16, 16.0)
+    assert f.to_config().preset == "identity"
+    assert f.rules.label("identity_preset").text.startswith("Identity preset applied")
+    saved = json.loads(json.dumps({"form": f.snapshot(), **f.rules.page_state()}, indent=1, default=str))
+    g = webui_module.headless_form()
+    g.restore(saved["form"])
+    g.rules.restore_page_state(saved)
+    assert g.rules.advanced is True and g.w["sweep_split"].enabled and g.w["lora_alpha"].value == 16.0
+    g.w["preset_toggle"].value = False  # the settings from before it (Advanced on: Alpha stays as it was)
+    assert (g.w["learning_rate"].value, g.w["lora_rank"].value, g.w["lora_alpha"].value) == (2e-4, 64, 32.0)
+    assert g.to_config().preset == "" and g.rules.label("identity_preset").text == "Previous settings restored."
