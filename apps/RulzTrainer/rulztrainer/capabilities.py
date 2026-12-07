@@ -21,9 +21,11 @@ EDIT_FAMILIES = ("fibo2",)
 # families whose model forward takes `token_keep` (thinning.py: background_kept half / quarter), mapped to the patch
 # factor (how many 16 px latent cells one image token of the model covers per side). A family is added only when its
 # forward honours `token_keep` (tests/test_background_kept.py guards it, tests/test_background_kept_<family>.py prove
-# it). Nothing reads the factor yet: it is 1 for all. Only Krea 2 is measured on a GPU (README).
+# it). Factor 2 (MiniMax-H3-Image, P-H3-Image: the model patchifies 2x2 cells): the trainer picks tokens and the loss
+# reads their cells (Trainer._draw_keep, thinning.token_subject / token_cells). The key is the family's arch name.
+# Only Krea 2 is measured on a GPU (README).
 BACKGROUND_KEPT = {"krea2": 1, "moss_image": 1, "fibo2": 1, "qwen_image21": 1, "flux3_klein": 1, "flux2_klein": 1,
-                   "flux2_klein4b": 1, "ideogram4": 1, "zimage": 1, "anima": 1}
+                   "flux2_klein4b": 1, "ideogram4": 1, "zimage": 1, "anima": 1, "minimax_h3_image": 2, "p_h3_image": 2}
 FRAME_KEYS = ("sample_frames", "probe_frames", "train_frames")
 
 

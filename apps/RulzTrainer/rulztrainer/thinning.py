@@ -9,10 +9,13 @@ the region-weighted loss over the kept cells only, with the weights renormalised
 background holds less of the weight sum on a thinned step, so the subject's share of the loss goes up
 (`kept_weight_share` is logged so a likeness change can be told apart from that reweighting).
 
-The region map's 16 px cell is one token in these families (Krea 2's patchified latents are [B, 64, H/16, W/16]), so
-the subject grid is the token grid as it is: no pooling. The kept count is rounded so the image tokens and the other
-rows of the model's sequence (Arch.thin_text_len: the text, where the model runs it with the image) make a multiple of
-ROUND (ROUND_SMALL for a picture under SMALL tokens), so torch.compile sees few shapes.
+The region map's 16 px cell is one token in most of these families (Krea 2's patchified latents are
+[B, 64, H/16, W/16]), so the subject grid is the token grid as it is: no pooling. MiniMax-H3-Image and P-H3-Image
+patchify 2x2 cells into one token (the patch factor in capabilities.BACKGROUND_KEPT): the picker then works on the
+token grid (token_subject: a token is subject if any of its cells is; the ring, ROUND and SMALL count tokens), and the
+loss reads the kept tokens' cells (token_cells), in the order the model returns them. The kept count is rounded so the
+image tokens and the other rows of the model's sequence (Arch.thin_text_len: the text, where the model runs it with
+the image) make a multiple of ROUND (ROUND_SMALL for a picture under SMALL tokens), so torch.compile sees few shapes.
 
 Only the families in capabilities.BACKGROUND_KEPT, batch 1, Off by default (config.py validate_background_kept).
 Samples, probes, region sweeps, EVA's start pass and the checkpoint calibration always run every token."""
@@ -61,6 +64,31 @@ def pick(subject: torch.Tensor, text_len: int, frac: float, generator: torch.Gen
         return None
     perm = torch.randperm(n_bg, generator=generator)[: n_keep - n_core]
     return torch.cat((core_idx, bg_idx[perm])).sort().values
+
+
+def token_subject(subject_cells: torch.Tensor, patch: int) -> torch.Tensor:
+    """The subject [h, w] on the model's token grid: as it is for patch 1 (the same tensor), else [h/p, w/p] where a
+    token is subject if any of its p x p cells is (never thinner than the cell grid). h and w must divide by p."""
+    if int(patch) == 1:
+        return subject_cells
+    p = int(patch)
+    s = subject_cells.reshape(subject_cells.shape[-2], subject_cells.shape[-1])
+    if s.shape[0] % p or s.shape[1] % p:
+        raise ValueError(f"a {s.shape[0]} x {s.shape[1]} cell grid does not divide into {p} x {p} tokens")
+    return F.max_pool2d(s[None, None].float(), p, stride=p)[0, 0] > 0
+
+
+def token_cells(token_keep: torch.Tensor, w_tokens: int, patch: int) -> torch.Tensor:
+    """The cell indices (row-major over the cell grid) of the kept tokens, in the order the model returns them:
+    token-major, then dy, then dx. Patch 1: `token_keep` itself (the same tensor)."""
+    if int(patch) == 1:
+        return token_keep
+    p, wt = int(patch), int(w_tokens)
+    t = token_keep.long().reshape(-1)
+    d = torch.arange(p, device=t.device)
+    rows = (p * (t // wt))[:, None, None] + d[None, :, None]  # [K, p, 1]
+    cols = (p * (t % wt))[:, None, None] + d[None, None, :]  # [K, 1, p]
+    return (rows * (p * wt) + cols).reshape(-1)
 
 
 def take(x: torch.Tensor, keep: torch.Tensor) -> torch.Tensor:

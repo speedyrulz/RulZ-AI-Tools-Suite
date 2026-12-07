@@ -23,6 +23,7 @@ from PIL import Image
 
 from . import atomic
 from . import attention
+from . import capabilities
 from . import checkpointing as ckpt
 from . import compiling
 from . import delora as delora_mod
@@ -1126,6 +1127,13 @@ def load_train_state(path) -> dict:
         return torch.load(pt, map_location="cpu", weights_only=False)
 
 
+def _thin_patch(trainer) -> int:
+    """background_kept: how many 16 px latent cells one image token of the run's family covers per side
+    (capabilities.BACKGROUND_KEPT, keyed by the arch's name, which cfg.model_arch is set to; 1 where a token is one
+    cell, and for a family that is not in the table)."""
+    return int(capabilities.BACKGROUND_KEPT.get(getattr(getattr(trainer, "arch", None), "name", None), 1))
+
+
 class Trainer(RaceParallelMixin):
     # maps_async / sweep_async: the probe process (probeworker.ProbeProcess) while it also reads this run's region sweeps and
     # training maps; the same object as probe_worker when probes use it too (class default: stand-ins built without
@@ -1902,9 +1910,11 @@ class Trainer(RaceParallelMixin):
         """The model on a batch. audio: a batch with sound's noised audio latents (a family that trains sound): the
         model then returns (video, audio) predictions; without it, the video prediction alone. keep: background_kept's
         image-token indices (the families in capabilities.BACKGROUND_KEPT, thinning.py): the prediction is then
-        [1, C, 1, K], the kept tokens'."""
+        [1, C, 1, Kc], the kept tokens' cells (RegionBatch.keep's order)."""
         if self.cfg.has_edit_data() and edit_batch and refs is None:
             raise RuntimeError("edit batch is missing reference latents")
+        if keep is not None and audio is not None:  # (the keep call below would drop the sound without a word)
+            raise RuntimeError("background_kept cannot thin a batch with sound")
         if keep is not None:
             return model(noisy, t, embeds, mask, token_keep=keep, **self.arch.model_kwargs(refs))
         if getattr(self.arch, "i2v", False):  # Wan 2.2 I2V-A14B: `refs` holds the batch's first-frame condition
@@ -2478,8 +2488,10 @@ class Trainer(RaceParallelMixin):
             audio_seed = placeholder_seed(rmodel)  # MiniMax H3: this forward's silent audio rows, for the LoRA-off pass
             # background_kept (thinning.py): the image tokens this step runs, drawn with the batch in the main loop
             keep = getattr(regions, "keep", None) if regions is not None else None
+            # keep: the cells the loss reads; tkeep: the tokens the model runs (the same tensor at one cell per token)
+            tkeep = getattr(regions, "token_keep", None)
             out = self._forward(rmodel, noisy_in, sigma * 1000.0, embeds, mask, refs,
-                                edit_batch=any(it.ref is not None for it in batch), audio=audio_in, keep=keep)
+                                edit_batch=any(it.ref is not None for it in batch), audio=audio_in, keep=tkeep)
             pred_audio = None
             if isinstance(out, tuple):
                 out, pred_audio = out
@@ -2532,7 +2544,7 @@ class Trainer(RaceParallelMixin):
                 try:
                     with torch.no_grad(), same_placeholder_noise(rmodel, audio_seed):
                         return self._forward(rmodel, noisy_in, sigma * 1000.0, embeds, mask, refs,
-                                             edit_batch=any(it.ref is not None for it in batch), keep=keep).float()
+                                             edit_batch=any(it.ref is not None for it in batch), keep=tkeep).float()
                 finally:  # an out-of-memory retry must not train with the LoRA switched off
                     lora_mod.set_multiplier(rinj, 1.0)
 
@@ -6238,29 +6250,39 @@ class Trainer(RaceParallelMixin):
             log.warning("background_kept %s has no person masks to thin around (person masks: %s): every step runs "
                         "every token", cfg.background_kept, backend)
             return
-        log.info("Background kept: %s, re-drawn every step (the person and a %d-cell ring always run); %d of %d "
+        patch = _thin_patch(self)  # (MiniMax-H3-Image / P-H3-Image: the ring is counted in their 2x2-cell tokens)
+        ring = (f"{thinning.RING}-cell ring" if patch == 1 else
+                f"{thinning.RING}-token ring, {thinning.RING * patch} cells wide: a token is {patch} x {patch} cells")
+        log.info("Background kept: %s, re-drawn every step (the person and a %s always run); %d of %d "
                  "pictures have a person mask (person masks: %s) and are thinned, the others train whole",
-                 thinning.WORDS.get(cfg.background_kept, cfg.background_kept), thinning.RING, n_person, n_all,
-                 backend)
+                 thinning.WORDS.get(cfg.background_kept, cfg.background_kept), ring, n_person, n_all, backend)
 
     def _draw_keep(self, regions, text_len: int, frac: float, step: int, bk: int) -> None:
         """background_kept: set regions.keep, this batch's kept image tokens (thinning.pick), or None when it trains
         whole: no person mask in its region map (a face box alone, nothing found, a regularisation picture's uniform
         map), or nothing would be left out. Drawn on the CPU maps from a generator of its own (thinning.draw_seed), so
-        the run's noise and sigmas are the same as with all, and a resume or a retried step draws the same tokens."""
+        the run's noise and sigmas are the same as with all, and a resume or a retried step draws the same tokens.
+
+        The picker works on the model's token grid (the family's patch factor, capabilities.BACKGROUND_KEPT):
+        regions.token_keep is the tokens the model runs, regions.keep their cells in the model's output order (the
+        same tensor at one cell per token). A cell grid that does not divide into tokens trains whole."""
         stats = self.thin_stats
-        regions.keep = None
-        if len(regions.meta) != 1 or not regions.meta[0].has_person:
+        regions.keep = regions.token_keep = None
+        cells = ~regions.prior[0, 0]  # the person's cells and the face box (regions.build_weight_map)
+        patch = _thin_patch(self)
+        if (len(regions.meta) != 1 or not regions.meta[0].has_person
+                or cells.shape[-2] % patch or cells.shape[-1] % patch):  # (H3 buckets are whole tokens: a guard)
             if stats is not None:
                 stats.whole += 1
             return
-        subject = ~regions.prior[0, 0]  # the person's cells and the face box (regions.build_weight_map)
+        subject = thinning.token_subject(cells, patch)  # on the token grid
         gen = torch.Generator().manual_seed(thinning.draw_seed(self.cfg.seed, step, bk))
         keep = thinning.pick(subject, text_len, frac, gen)
-        regions.keep = keep
-        total = int(subject.numel())
+        regions.token_keep = keep
+        regions.keep = None if keep is None else thinning.token_cells(keep, subject.shape[-1], patch)
+        total = int(subject.numel())  # (tokens: the log line's "image tokens")
         kept = total if keep is None else int(keep.numel())
-        weight = 1.0 if keep is None else thinning.kept_weight_share(regions.weight, keep)
+        weight = 1.0 if keep is None else thinning.kept_weight_share(regions.weight, regions.keep)
         if stats is not None:
             stats.add(kept, total, float(subject.float().mean()), weight)
             if stats.due():

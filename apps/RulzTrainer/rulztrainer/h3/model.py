@@ -751,16 +751,34 @@ class MiniMaxH3Transformer(nn.Module):
 
     def forward(self, hidden_states: torch.Tensor, timestep, encoder_hidden_states: torch.Tensor,
                 encoder_attention_mask: torch.Tensor | None = None, skip_layers=None,
-                audio_states: torch.Tensor | None = None, return_audio: bool = False, sigma_next=None):
+                audio_states: torch.Tensor | None = None, return_audio: bool = False, sigma_next=None,
+                token_keep: torch.Tensor | None = None):
         """timestep: the video noise level in 0..1000 (sigma * 1000). audio_states: [B, 4, 32] audio rows at the
         matching audio sigma (None: the noised silence placeholder). Returns the noise-ward velocity [B, 24, h, w]
         (fp32), and with return_audio also the audio rows' [B, 4, 32]. sigma_next (PDD heads only): the sigma a
         sampling step goes to, for the heads it spans; None is a training forward.
 
         A clip [B, 24, T, h, w] (T = 5n + 2 latent frames: clip samples, video clip training; H3 with its audio stream
-        only) comes back in that shape, its audio rows 2 * audio_frames_for(T). The alignment taps read stills only."""
+        only) comes back in that shape, its audio rows 2 * audio_frames_for(T). The alignment taps read stills only.
+
+        token_keep (background_kept, rulztrainer/thinning.py; training only: one still, batch 1, even grid): sorted
+        image-token indices (row-major over the (h/2, w/2) token grid). Only those tokens run, each with its own RoPE
+        position; the text (and P-H3's silent-audio rows, drawn as on a full forward) are untouched. The prediction
+        is then the kept tokens' 4 cells each, as a [1, 24, 1, 4K] "image" in thinning.token_cells' order (token,
+        then dy, then dx)."""
         skip_layers = frozenset(skip_layers or ())
         clip = hidden_states.ndim == 5
+        keep = None
+        if token_keep is not None:  # refused before anything is drawn (the placeholder's counter stays put)
+            if hidden_states.shape[0] != 1:
+                raise ValueError("token_keep (background_kept) runs one picture at a time: batch size 1")
+            if clip:
+                raise ValueError("token_keep (background_kept) thins stills only, not a clip")
+            if hidden_states.shape[-2] % PATCH or hidden_states.shape[-1] % PATCH:
+                raise ValueError("token_keep (background_kept) needs whole 2x2 tokens: an even latent grid")
+            if return_audio or audio_states is not None:
+                raise ValueError("token_keep (background_kept) runs on the silent-audio placeholder only")
+            keep = token_keep.to(device=hidden_states.device, dtype=torch.long).reshape(-1)
         if hidden_states.ndim not in (4, 5) or hidden_states.shape[1] != self.latent_channels:
             raise ValueError(f"hidden_states must be latents [B, {self.latent_channels}, H/16, W/16] or a clip "
                              f"[B, {self.latent_channels}, T, H/16, W/16]")
@@ -803,16 +821,23 @@ class MiniMaxH3Transformer(nn.Module):
             valid, padded = None, False
             text_lens = torch.full((batch,), text_len, device=device, dtype=torch.long)
         n_video = n_frames * (height // PATCH) * (width // PATCH)
+        if keep is not None:
+            n_video = keep.numel()
         key_mask = txt_mask = None
         if padded:
             key_mask = torch.cat([valid, valid.new_ones(batch, n_audio + n_video)], dim=1)[:, None, None, :]
             txt_mask = valid[:, None, None, :]
         pos = self.positions(text_lens, text_len, height, width, n_frames).to(device)
+        if keep is not None:  # the kept tokens' own positions, from the full grid's
+            v0 = text_len + n_audio
+            pos = torch.cat([pos[:, :v0], pos[:, v0:][:, keep]], dim=1)
         cos, sin = rope_tables(pos, inv_freq(self.rope_freq_dim, self.rope_theta, device))
 
         txt = self.token_refiner(self.condition_proj(encoder_hidden_states.to(device, dtype)), txt_mask)
         # frame-major rows, each frame row-major (diffusers' patchify_video_latents with a 1x2x2 patch)
         rows = patchify(hidden_states.transpose(1, 2).flatten(0, 1)).unflatten(0, (batch, n_frames)).flatten(1, 2)
+        if keep is not None:
+            rows = rows[:, keep]
         vid = self.video_patch_proj(rows.to(_wdtype(self.video_patch_proj))).to(txt.dtype)
         if self.has_audio:
             aud = self.audio_patch_proj(audio_states.to(device, _wdtype(self.audio_patch_proj))).to(txt.dtype)
@@ -824,6 +849,11 @@ class MiniMaxH3Transformer(nn.Module):
         taps = getattr(self, "_rz_taps", None)  # rulztrainer.alignment (training-only losses), on the latent cells
         if clip:
             taps = None
+        if keep is not None and taps is not None:
+            if taps.armed:
+                raise RuntimeError("background_kept leaves image tokens out, so the attention taps' token layout does "
+                                   "not hold: the settings that read them are refused with it (config.py)")
+            taps = None  # (nor is rz_grid set: the kept tokens are no grid)
         hp, wp = height // PATCH, width // PATCH
         if taps is not None:
             for blk in self.blocks:
@@ -850,6 +880,10 @@ class MiniMaxH3Transformer(nn.Module):
             if fdev is not None and x.device != fdev:
                 x, temb = x.to(fdev), temb.to(fdev)
         video, audio = self.final_layer(x, temb, text_len, n_audio, self.pdd_weights(sigma_v, sigma_next))
+        if keep is not None:  # rows [1, K, (c, ph, pw)] -> [1, C, 1, 4K], cells ordered token, dy, dx
+            k, c = keep.numel(), self.latent_channels
+            return -video.float().reshape(1, k, c, PATCH, PATCH).permute(0, 2, 1, 3, 4).reshape(
+                1, c, 1, PATCH * PATCH * k).to(device)
         if clip:  # frame-major rows -> [B, C, T, h, w]
             frames = unpatchify(video.float().unflatten(1, (n_frames, hp * wp)).flatten(0, 1), self.latent_channels,
                                 height, width)
