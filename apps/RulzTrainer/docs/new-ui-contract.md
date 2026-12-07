@@ -217,7 +217,51 @@ and `queue`; phase 6 adds `fleet`, `task` and `vast.credit`.
   (`rulztrainer/app/buildstamp.py`) and in `web/scripts/stamp.mjs`.
 - Alarm when `web/dist/` is over 3 MB uncompressed (a pytest).
 
-## Release 2 (not built in release 1)
+## Release 2: the settings list and the draft
 
-`GET /api/v1/schema`, `GET /api/v1/draft`, `PATCH /api/v1/draft {rev, set}` (stale rev: 409 with the current state),
-`POST /api/v1/draft/from-classic`, `POST /api/v1/draft/to-classic`. Their contract is written before release 2 starts.
+### `GET /api/v1/schema` (built)
+
+The settings list the Train page is built from: one entry per `TrainConfig` field. A GET needs no token; the Host check
+applies. The body is built once per process (`rulztrainer/app/schema.py`) from `rulztrainer/app/settings_schema.json`
+(edited by hand; `scripts/import_settings_catalogue.py` made it once from the phase 0 catalogue).
+
+- `ETag`: a strong tag over the body (`"<32 hex>"`); `Cache-Control: no-cache`. A matching `If-None-Match` (also `W/`
+  forms, a list, or `*`) gets 304 with the same ETag and no body.
+- Body: `{"version": 1, "sections": [...], "families": [...], "levels": [...], "settings": [...]}`.
+  - `sections`: `{"name", "order"}` in order: 1 Goal and model, 2 Dataset, 3 Training, 4 Adapter, 5 Likeness,
+    6 Previews and saving, 7 Experiment, 8 Where to run, then 9 "Tool (not a setting)" and 10 "Summary panel" (the
+    latter two hold fields the page shows in tools or the summary, not on the settings sheet).
+  - `families`: `{"name", "label", "video"}` for every model family (`rulztrainer.archs.ARCH_NAMES`, in that order).
+  - `levels`: `["guided", "all", "experimental", "config"]` (the catalogue's four levels; the front end decides which
+    it shows).
+  - `settings`, sorted by `section_order` then `order`; each:
+
+| Field | Meaning |
+| --- | --- |
+| `key` | the `TrainConfig` field name |
+| `type` | `str`, `int`, `float`, `bool`, `list`, `list[str]`, `list[int]`, `list[float]`, `list[dict]` or `bool \| str` |
+| `default` | read from `TrainConfig()` when the list is built (not stored), as JSON |
+| `level` | one of `levels` |
+| `section`, `section_order` | the sheet section (names and numbers as in `sections`) |
+| `subgroup`, `order` | the group inside the section; `order` is unique inside the section |
+| `label`, `hint` | the text (`label` is the classic page's; empty for a setting that page has no control for) |
+| `classic_section`, `classic_advanced_only`, `in_wizard` | where the classic page shows it, and whether it is behind Advanced / in the Wizard |
+| `family_note`, `notes` | the catalogue's human notes (kept as text; a test checks `family_note` against capabilities) |
+| `restricted` | `{family: {...}}`, computed from `rulztrainer/capabilities.py` (below); `{}` when no family restricts it |
+
+- `restricted[family]` is `{"kind", "reason", "default", "only"?, "forbid"?, "when"?}`:
+  - `kind` `"refused"`: the family refuses some value of the setting whatever else is set; `only` lists the values it
+    accepts, or `forbid` the values it refuses; `default` is the value the page puts back.
+  - `kind` `"ignored"`: the run never reads the setting for that family; any value passes (the page greys it out).
+  - `kind` `"limited"`: the rule holds only while another setting has one of some values: `when` is `{"field",
+    "values"}` (a Keel optimizer, for the face gain). Outside that, any value passes.
+  - `reason` is the classic page's text ("Not available for Krea 2: ..."). Families with no entry have no restriction.
+  - A family that is not a video model also holds the frame settings at 1 (`only: [1]`).
+- No options list yet (the choices of a setting come with the draft).
+- Every new `TrainConfig` field gets an entry in `settings_schema.json`: `tests/test_settings_schema.py` fails without
+  one and says what to add.
+
+### Still to come in release 2
+
+`GET /api/v1/draft`, `PATCH /api/v1/draft {rev, set}` (stale rev: 409 with the current state),
+`POST /api/v1/draft/from-classic`, `POST /api/v1/draft/to-classic`. Their contract is written when they are built.

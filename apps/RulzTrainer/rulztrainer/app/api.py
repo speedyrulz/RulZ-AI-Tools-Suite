@@ -4,7 +4,8 @@ mount(app, hooks) is called once from webui.py's __main__ block, never at import
 It adds
 - GET /app (a redirect to /app/), /app/ and any other path under /app/ (web/dist/index.html with a fresh token, or a
   file of web/dist when the path names one), /app/assets/* (files of web/dist/assets only);
-- GET /api/v1/state, /api/v1/runs/{id}, /api/v1/runs/{id}/files/{path}, and a JSON 404 for any other /api/v1 path;
+- GET /api/v1/state, /api/v1/schema, /api/v1/runs/{id}, /api/v1/runs/{id}/files/{path}, and a JSON 404 for any
+  other /api/v1 path;
 - the /api/v1/live WebSocket (live.py).
 Every route here checks the Host header (security.HostPolicy), and every non-GET request under /api/v1 needs the
 page's token (X-RulZ-Token). The classic page's routes get none of this. Handlers that read job state or files are
@@ -20,7 +21,7 @@ from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, Plain
                                  Response)
 from starlette.websockets import WebSocket
 
-from . import live, security, state
+from . import live, schema, security, state
 from .runs import Resolver, contained
 from .security import ApiError, HostPolicy, TokenStore, is_local_viewer
 from .state import Hooks
@@ -170,6 +171,15 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
     def api_state(request: Request) -> Response:
         return JSONResponse(state.full_state(hooks, ui.resolver.local_id, local=is_local_viewer(request)),
                             headers=NO_STORE)
+
+    @api.get("/schema")
+    def api_schema(request: Request) -> Response:
+        """The settings list (schema.py): built once per process, revalidated with its ETag."""
+        body, etag = schema.served()
+        headers = {"ETag": etag, "Cache-Control": "no-cache"}
+        if _etag_matches(request.headers.get("if-none-match"), etag):
+            return Response(status_code=304, headers=headers)
+        return Response(body, media_type="application/json", headers=headers)
 
     @api.get("/runs/{run_id}")
     def api_run(run_id: str) -> Response:
