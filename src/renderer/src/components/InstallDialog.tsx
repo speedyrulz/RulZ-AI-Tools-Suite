@@ -1,18 +1,29 @@
-import { AlertTriangle, BookOpen, FolderOpen, Info, Wand2 } from 'lucide-react'
+import { AlertTriangle, ArrowRight, BookOpen, FolderOpen, Info, Wand2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { refFor, statusFor } from '@shared/requirements'
 import type { AppView, InstallOptions, RequirementStatus } from '@shared/types'
+import { missingNeeded } from '@shared/worksWith'
 import { invoke } from '../lib/api'
 import { formatBytes } from '../lib/format'
 import { act, useApps } from '../stores/apps'
 import { RequirementList } from './Requirements'
 import { Button, Checkbox, Dialog } from './ui'
 
-export function InstallDialog({ view, onClose }: { view: AppView | null; onClose: () => void }) {
+export function InstallDialog({
+  view,
+  onClose,
+  onOpenApp
+}: {
+  view: AppView | null
+  onClose: () => void
+  /** Closes nothing itself: the caller closes this dialog and opens the other app's page. */
+  onOpenApp: (id: string) => void
+}) {
   const [opts, setOpts] = useState<InstallOptions | null>(null)
   const [busy, setBusy] = useState(false)
   const [force, setForce] = useState(false)
   const requirements = useApps((s) => s.requirements)
+  const allApps = useApps((s) => s.apps)
   const app = view?.app
   const appId = app?.id
 
@@ -50,6 +61,8 @@ export function InstallDialog({ view, onClose }: { view: AppView | null; onClose
   const manual = missing.filter((s) => !s.canInstall || (opts && !opts.installPrerequisites))
   const blocked = manual.length > 0 && !force
   const patch = (p: Partial<InstallOptions>): void => setOpts((o) => (o ? { ...o, ...p } : o))
+  // Other apps this one cannot work without: only a warning, installing is never held back or done for them.
+  const needed = missingNeeded(app, allApps)
 
   const install = async (): Promise<void> => {
     if (!opts) return
@@ -95,6 +108,26 @@ export function InstallDialog({ view, onClose }: { view: AppView | null; onClose
     >
       {opts && (
         <div className="space-y-5">
+          {needed.length > 0 && (
+            <div className="space-y-3 rounded-lg border border-warn/25 bg-warn/[0.07] px-3 py-2.5 text-[13px] text-warn-text">
+              {needed.map((n) => (
+                <div key={n.app.id} className="space-y-2">
+                  <p className="flex gap-2">
+                    <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                    <span>
+                      {app.name} needs {n.app.name}, which is not installed yet. Installing {app.name} does not install it.
+                    </span>
+                  </p>
+                  <div className="pl-6">
+                    <Button size="sm" onClick={() => onOpenApp(n.app.id)}>
+                      <ArrowRight className="size-3.5" /> Open the page of {n.app.name}
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           <section>
             <label className="mb-1.5 block text-xs font-medium tracking-wide text-faint uppercase">Install location</label>
             <div className="flex gap-2">

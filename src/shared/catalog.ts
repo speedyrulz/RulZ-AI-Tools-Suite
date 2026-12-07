@@ -64,6 +64,14 @@ export const CATALOG: CatalogApp[] = [
       'Launch opens a console window and the WebUI in your browser. Closing the console stops it.',
       'Turn on Tailscale remote access on this page to use the WebUI from your laptop or phone; the console shows its address.'
     ],
+    worksWith: [
+      { id: 'trainer-optimizer', why: 'Suggests starting settings, reads runs from here and queues new ones.' },
+      { id: 'image-preparer', why: 'Cleans up and crops your images before you train here.' },
+      { id: 'training-captioner', why: 'Writes caption files for the images you train on here.' },
+      { id: 'model-library', why: 'Lists the LoRAs you train here and links each to its run.' },
+      { id: 'hf-manager', why: 'Uploads LoRAs and model cards from here to Hugging Face.' },
+      { id: 'comfyui-launcher', why: 'Lets this app detect your ComfyUI folder to copy finished LoRAs there.' }
+    ],
     highlights: [
       'Image and video models',
       'Wizard with recommended settings',
@@ -127,6 +135,9 @@ export const CATALOG: CatalogApp[] = [
       'Base models come from Hugging Face, for example Qwen3-8B (about 16 GB).',
       'Launch opens a console and the WebUI in your browser on port 7890. Closing the console stops it.'
     ],
+    worksWith: [
+      { id: 'llm-suite', why: 'Exports sessions you can train on here, and loads the finished adapters.' }
+    ],
     highlights: ['One or two 16 GB GPUs', 'Two copies or Split model', 'Long agent sessions from LLM Suite', 'bf16, int8 and 4-bit bases', 'GGUF adapters for LLM Suite'],
     keywords: ['lora', 'loras', 'training', 'finetune', 'fine-tune', 'adapter', 'language model']
   },
@@ -167,6 +178,9 @@ export const CATALOG: CatalogApp[] = [
       'RulZ AI Trainer is optional. Validate and Queue need an install on this PC, and vast.ai also needs the fleet set up there. A trainer folder next to this app is found by itself.',
       'The recommendations are a starting point. They have not yet been checked against a finished training run.',
       'Settings are kept in %APPDATA%\\RulZ-AI-Trainer-Optimizer, separate from the program.'
+    ],
+    worksWith: [
+      { id: 'rulz-trainer', why: 'Trains your LoRAs; this app reads its run folders and adds to its queue.' }
     ],
     highlights: [
       'Starting settings per model',
@@ -215,6 +229,10 @@ export const CATALOG: CatalogApp[] = [
       'Civitai lookups send only the file’s SHA-256, and only when you ask or turn on automatic lookup.',
       'Settings and the index are kept in %APPDATA%\\RulZ-Model-Library, separate from the program.'
     ],
+    worksWith: [
+      { id: 'rulz-trainer', why: 'Trains the LoRAs that this app lists and links to their runs.' },
+      { id: 'llm-suite', why: 'Stores its models in a folder this app lists.' }
+    ],
     highlights: ['Every model folder in one table', 'Duplicates and damaged copies', 'Civitai and HF names', 'LoRA to training run', 'Safe rename, move and delete'],
     keywords: ['models', 'checkpoints', 'safetensors', 'gguf', 'duplicates', 'civitai']
   },
@@ -235,6 +253,9 @@ export const CATALOG: CatalogApp[] = [
     requirements: [],
     folderName: 'RulZ Image Organizer',
     notes: ['Library data is kept in %LOCALAPPDATA%\\RulZ Image Organizer, separate from the program.'],
+    worksWith: [
+      { id: 'training-captioner', why: 'Holds the vision model server settings this app can use for AI tagging.' }
+    ],
     highlights: ['Face grouping', 'Keeps your corrections', 'Search by expression & pose', 'HEIC support', 'Runs offline'],
     keywords: ['photos', 'faces', 'people', 'face recognition', 'gallery']
   },
@@ -295,6 +316,11 @@ export const CATALOG: CatalogApp[] = [
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
     ],
     phoneApp: 'writer-android',
+    worksWith: [
+      { id: 'coding-agent', why: 'Builds apps with the models you run here.' },
+      { id: 'llm-trainer', why: 'Trains LoRA adapters on sessions you export here, for use in this app.' },
+      { id: 'model-library', why: "Lists the files in this app's models folder and finds duplicates and damage." }
+    ],
     highlights: ['GGUF model library', 'Chat with tools (MCP)', 'Speculative decoding', 'Local OpenAI/Anthropic API'],
     keywords: ['llama', 'llama.cpp', 'chat', 'gguf', 'server', 'api', 'writing']
   },
@@ -329,6 +355,9 @@ export const CATALOG: CatalogApp[] = [
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
     ],
     phoneApp: 'coding-agent-android',
+    worksWith: [
+      { id: 'llm-suite', why: 'Runs the model server this app talks to.', needed: true }
+    ],
     highlights: ['Plain-English app building', 'Asks before risky steps', 'Undo and task history', 'Runs fully local'],
     keywords: ['code', 'coder', 'programming', 'developer', 'build apps']
   },
@@ -376,6 +405,11 @@ export const CATALOG: CatalogApp[] = [
     notes: [
       'You also need a vision-capable GGUF model and its mmproj file (Qwen-VL, Gemma 3, MiniCPM-V…).',
       'Settings and saved prompts are kept in %APPDATA%\\RulzCaptioner, separate from the program.'
+    ],
+    worksWith: [
+      { id: 'rulz-trainer', why: 'Trains on the caption files this app writes.' },
+      { id: 'image-preparer', why: 'Cleans up and crops images before you caption them here.' },
+      { id: 'image-organizer', why: 'Can use the server you set up here for its AI tagging.' }
     ],
     highlights: ['Editable caption grid', 'Multi-GPU parallel or split', 'Custom prompts', 'Any OpenAI-compatible server'],
     keywords: ['caption', 'captions', 'tag', 'tagger', 'dataset', 'vlm']
@@ -461,6 +495,9 @@ export const CATALOG: CatalogApp[] = [
       'Launch opens a console window and the app in your browser. Closing the console stops it.',
       'Matched images are saved in the output folder inside the install folder.'
     ],
+    worksWith: [
+      { id: 'image-preparer', why: 'Cleans up and crops the images you save here.' }
+    ],
     highlights: ['Websites or folders', 'Describe it in plain words', 'Full-size originals', 'Uses every GPU'],
     keywords: ['scrape', 'scraper', 'download', 'website', 'spider']
   },
@@ -503,6 +540,11 @@ export const CATALOG: CatalogApp[] = [
         '(about 3 GB) and download the FBCNN model (288 MB) into %LOCALAPPDATA%\\RulZ\\Image Preparer.',
       'Auto crop is optional too: the first time you use it, the app offers to install CUDA PyTorch (shared with ' +
         'Best quality), Transformers and TorchVision (about 100 MB), and to download the SAM 3.1 model (1.7 GB).'
+    ],
+    worksWith: [
+      { id: 'rulz-image-crawler', why: 'Saves images from a website or folder that you can prepare here.' },
+      { id: 'training-captioner', why: 'Captions the images you prepare here.' },
+      { id: 'rulz-trainer', why: 'Trains a LoRA on the dataset you prepare here.' }
     ],
     highlights: ['Color noise removal', 'JPEG artifact removal (fast or AI)', 'Auto crop with SAM 3.1', 'Shadow lift', 'Global + per-image'],
     keywords: ['denoise', 'jpeg', 'sharpen', 'crop', 'dataset', 'cleanup']
@@ -567,6 +609,9 @@ export const CATALOG: CatalogApp[] = [
         'separate from the program.',
       'Sending to vast.ai needs ssh (built into Windows 10 and 11) and your ssh key in your vast.ai account.'
     ],
+    worksWith: [
+      { id: 'rulz-trainer', why: 'Creates the LoRAs and model cards this app uploads.' }
+    ],
     highlights: ['Repos and buckets in one table', 'Move, copy, rename in one commit', 'Send to vast.ai', 'Bucket sync'],
     keywords: ['hf', 'hugging face', 'hub', 'upload', 'repos', 'buckets']
   },
@@ -592,6 +637,10 @@ export const CATALOG: CatalogApp[] = [
       'Needs Windows 10 or 11 with WSL 2 and a distro that already has ComfyUI installed. The launcher does not install either.',
       'Configurations and settings are kept in %APPDATA%\\RulZ ComfyUI Launcher, separate from the program.',
       'Closing the launcher stops the servers it started, unless you turned on close to tray.'
+    ],
+    worksWith: [
+      { id: 'rulz-trainer', why: 'Finds your ComfyUI folder through this app to copy finished LoRAs there.' },
+      { id: 'model-merger', why: 'Merges models using a ComfyUI server, including one you start here.' }
     ],
     highlights: ['Several servers at once', 'Per-server GPU and arguments', 'Live log and GPU memory', 'RulZFlow page option'],
     keywords: ['comfy', 'wsl', 'servers']
@@ -625,6 +674,9 @@ export const CATALOG: CatalogApp[] = [
       'The own server keeps its output, input and user folders in ~/.rulz-model-merger/comfy inside WSL and reads the models of your ComfyUI folder.',
       'Closing the app stops the server it started. Servers you started yourself are never stopped, cleared or unloaded.',
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
+    ],
+    worksWith: [
+      { id: 'comfyui-launcher', why: 'Starts ComfyUI servers that this app can send its jobs to.' }
     ],
     highlights: ['Checkpoint and LoRA merges', 'int8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Own ComfyUI in WSL'],
     keywords: ['merge', 'quantize', 'quantization', 'int8', 'nvfp4', 'checkpoints']

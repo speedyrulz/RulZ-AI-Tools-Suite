@@ -283,6 +283,7 @@ export function App() {
             view={selected}
             onBack={back}
             onInstall={() => setInstallId(selected.app.id)}
+            onOpenApp={open}
             previous={neighbor('previous')}
             next={neighbor('next')}
             focusArrow={arrow.current}
@@ -301,7 +302,14 @@ export function App() {
         )}
       </div>
 
-      <InstallDialog view={installing} onClose={() => setInstallId(null)} />
+      <InstallDialog
+        view={installing}
+        onClose={() => setInstallId(null)}
+        onOpenApp={(id) => {
+          setInstallId(null)
+          open(id)
+        }}
+      />
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
       <RequirementGuide />
       <SelfUpdateDialog />
