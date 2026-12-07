@@ -17,7 +17,8 @@ set -eo pipefail
 NAME="${NAME:-RulzTrainer}"
 IMAGE="${IMAGE:-vastai/pytorch:cuda-12.8.1-auto}"
 # vast.ai keeps an image and its tag in two fields. Given as one, the template got the tag in both (the image
-# "vastai/pytorch:cuda-12.8.1-auto" with the tag "cuda-12.8.1-auto") and had to be saved again in the web editor.
+# "vastai/pytorch:cuda-12.8.1-auto" with the tag "cuda-12.8.1-auto"), and RulZ AI Trainer, which joins the two for
+# its offer search, asked for an image with two tags.
 IMAGE_REPO="${IMAGE}"
 IMAGE_TAG=""
 case "${IMAGE##*/}" in  # a colon in the last part is the tag's; one before it is a registry's port
