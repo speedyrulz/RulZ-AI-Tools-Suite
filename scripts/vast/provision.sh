@@ -50,7 +50,11 @@ else
     git -C "${DIR}" init --quiet
     git -C "${DIR}" remote remove origin 2>/dev/null || true
     git -C "${DIR}" remote add -t "${BRANCH}" origin "${REPO_URL}"
-    git -C "${DIR}" fetch --quiet --no-tags origin "${REFSPEC}"
+    # Only the newest commit: the branch's history grows with every release (the new UI's built files are kept in
+    # it), and an instance never needs it. A later update (the branch above) fetches just the new commits on top of
+    # this one and fast-forwards as before. Only here: a depth-limited fetch into a checkout that has the full history
+    # leaves a tip without parents, and `merge --ff-only` would refuse it.
+    git -C "${DIR}" fetch --quiet --no-tags --depth 1 origin "${REFSPEC}"
     git -C "${DIR}" checkout --quiet --force -B "${BRANCH}" "origin/${BRANCH}"
 fi
 mkdir -p "${DIR}/datasets" "${DIR}/models" "${DIR}/output"

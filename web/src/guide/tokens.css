@@ -1,0 +1,225 @@
+/* Copied from the RulZ design guide export of 2026-12-06 (the copy the owner chose). Do not edit by hand: change the guide, then copy again.
+   This file is exempt from the "no raw colour values" test; nothing else in web/src is. */
+
+/* RulZ AI Tools — generated from tokens.json */
+:root, [data-theme="dark"] {
+  --bg: #050505; /* Window and page background; the top bar sits on it too. */
+  --panel: #0c0c0e; /* Cards, dialogs, the search field and inactive chips. */
+  --panel-2: #141417; /* Raised surfaces inside a panel: secondary buttons, menus, table headers, inline code, the app icon tile. */
+  --hover: #1c1c21; /* Hover fill for secondary and ghost buttons, icon buttons and highlighted menu items. */
+  --border: #232328; /* Default 1px hairline: cards, dialogs, dividers, inputs, markdown tables. */
+  --border-strong: #34343b; /* Hovered borders, unchecked checkbox outline, the switch's off track, scrollbar thumb, filter-row divider. */
+  --text: #f2f2f3; /* Primary text and headings on bg, panel and panel-2. */
+  --body: #d4d4d8; /* Long-form README text (the .md block) on bg and panel; a step softer than text. */
+  --muted: #a3a3ab; /* Secondary text: taglines, descriptions, dialog descriptions, ghost-button labels, the top bar's AI TOOLS SUITE label. */
+  --faint: #82828c; /* Small labels, version text, hints, placeholders, the Ctrl K hint. Chosen for at least 4.5:1 on panel and panel-2 (was 3.8:1 before). */
+  --accent: #ed000d; /* RulZ red, the logo's red, in both themes. Primary buttons, active chips, checked checkboxes and switches, progress fill, focus ring, list markers, the slanted h2 tick. */
+  --accent-hover: #ff2633; /* Primary button hover: lighter on dark, darker on light. */
+  --accent-soft: rgba(237, 0, 13, 0.13); /* Translucent red wash behind accent badges, the highlighted Updates chip and outline-button hover. */
+  --accent-fg: #ffffff; /* Text and icons on accent fills (white on #ed000d is 4.6:1). */
+  --accent-text: #ff6b72; /* Red text on bg, panel and accent-soft: accent badges, the hero's AI TOOLS SUITE eyebrow, the highlighted chip. */
+  --link: #ff5961; /* Links in README text and the outline button's label, on bg and panel. */
+  --danger: #ff5a5f; /* Error state colour for icons and marks. */
+  --danger-text: #ff8a8e; /* Error text and destructive menu items, on panel and danger-bg. */
+  --danger-bg: #3a0c0f; /* Fill of the danger button and error boxes. */
+  --danger-border: #6b1418; /* Border of the danger button and error boxes. */
+  --danger-hover: #4a1014; /* Danger button hover fill. */
+  --warn: #fbbf24; /* Warning badges (Files missing, Setup incomplete) and their icons; text on panel. */
+  --warn-text: #fcd679; /* Longer warning copy on panel and bg. */
+  --ok: #4ade80; /* Installed and Running badges, the running pulse dot; text on panel. Told apart from danger by its word and icon, not only by hue. */
+  --banner-bg: rgba(42, 7, 9, 0.8); /* Background of the red notice banner (self-update, errors across the top). */
+  --banner-text: #ffb3b6; /* Text on banner-bg. */
+  --code-bg: #0a0a0c; /* Code blocks (pre) in README text and the install log. */
+  --sunken: rgba(0, 0, 0, 0.4); /* Recessed wells such as the log viewer. */
+  --subtle: rgba(255, 255, 255, 0.06); /* Neutral badge fill and zebra rows in markdown tables. */
+  --subtle-border: rgba(255, 255, 255, 0.08); /* Border of the neutral badge. */
+  --track: rgba(255, 255, 255, 0.08); /* Empty part of the progress bar. */
+  --media-bg: #000000; /* Behind screenshots and gallery images while they load or letterbox. */
+  --scrim: rgba(0, 0, 0, 0.7); /* Overlay behind dialogs (with a 2px backdrop blur). */
+  --shadow: rgba(0, 0, 0, 0.9); /* The colour inside the dialog, menu and icon-tile shadows; very dense on dark so shadows still read on near-black. */
+  --shadow-accent-glow: 0 6px 20px -8px rgba(237, 0, 13, 0.8); /* Under primary buttons; removed when disabled. */
+  --shadow-card-hover: 0 0 0 1px rgba(237, 0, 13, 0.55), 0 12px 40px -12px rgba(237, 0, 13, 0.35); /* App card hover: a red hairline ring plus a red glow (the card also lifts 2px). */
+  --shadow-dialog: 0 30px 80px -20px rgba(0, 0, 0, 0.9); /* Dialogs. */
+  --shadow-menu: 0 16px 40px -10px rgba(0, 0, 0, 0.9); /* Dropdown menus. */
+  --shadow-tile: 0 8px 20px -6px rgba(0, 0, 0, 0.9); /* The app icon tile that overlaps the top of a card. */
+}
+[data-theme="light"] {
+  --bg: #ffffff;
+  --panel: #f5f5f7;
+  --panel-2: #ebebef;
+  --hover: #e2e2e7;
+  --border: #d9d9de;
+  --border-strong: #c4c4cb;
+  --text: #111114;
+  --body: #2a2a30;
+  --muted: #5f6068;
+  --faint: #68696f;
+  --accent: #ed000d;
+  --accent-hover: #c8000b;
+  --accent-soft: rgba(237, 0, 13, 0.08);
+  --accent-fg: #ffffff;
+  --accent-text: #c8000b;
+  --link: #d0000b;
+  --danger: #d4161c;
+  --danger-text: #b4000a;
+  --danger-bg: #fdecec;
+  --danger-border: #f5b8bb;
+  --danger-hover: #fbd8da;
+  --warn: #a16207;
+  --warn-text: #8a5300;
+  --ok: #15803d;
+  --banner-bg: #fdecec;
+  --banner-text: #9f000a;
+  --code-bg: #f5f5f7;
+  --sunken: rgba(0, 0, 0, 0.03);
+  --subtle: rgba(0, 0, 0, 0.04);
+  --subtle-border: rgba(0, 0, 0, 0.08);
+  --track: rgba(0, 0, 0, 0.08);
+  --media-bg: #ececef;
+  --scrim: rgba(0, 0, 0, 0.35);
+  --shadow: rgba(0, 0, 0, 0.18);
+  --shadow-dialog: 0 30px 80px -20px rgba(0, 0, 0, 0.18);
+  --shadow-menu: 0 16px 40px -10px rgba(0, 0, 0, 0.18);
+  --shadow-tile: 0 8px 20px -6px rgba(0, 0, 0, 0.18);
+}
+:root {
+  --space-0\.5: 2px; /* Segmented-control inner padding; switch knob inset. */
+  --space-1: 4px; /* Menu padding; gap inside badges. */
+  --space-1\.5: 6px; /* Gap in small buttons; menu offset from its trigger. */
+  --space-2: 8px; /* Gap in medium buttons and chip rows; dialog footer button gap. */
+  --space-2\.5: 10px; /* Badge and menu-item side padding; top-bar mark-to-label gap. */
+  --space-3: 12px; /* Small-button side padding; checkbox-to-label gap. */
+  --space-3\.5: 14px; /* App card inner padding; chip left padding; list-row side padding. */
+  --space-4: 16px; /* Medium-button side padding; dialog body top and bottom; top-bar gaps; list-row gaps. */
+  --space-5: 20px; /* Dialog side padding; hero top and bottom; home page top. */
+  --space-6: 24px; /* Large-button side padding; gap between hero logo and text; below the filter row. */
+  --space-7: 28px; /* Hero side padding. */
+  --space-8: 32px; /* Page side padding (max width 1280px). */
+  --radius-sm: 4px; /* Checkbox, inline code, kbd. */
+  --radius-md: 6px; /* Small buttons, menu items. */
+  --radius-lg: 8px; /* Medium and large buttons, icon buttons, inputs, menus, code blocks, images in README text. */
+  --radius-xl: 12px; /* App cards, list rows, dialogs, the app icon tile. */
+  --radius-2xl: 16px; /* The home hero banner. */
+  --radius-full: 9999px; /* Badges, chips, switch, progress bar. */
+  --control-sm: 32px; /* Small buttons, chips, the search field. */
+  --control-md: 36px; /* Medium buttons, icon buttons. */
+  --control-lg: 44px; /* Large buttons; the app icon tile on cards; the hero logo height. */
+  --topbar: 48px; /* Top bar height (it is also the window's drag area). */
+  --icon-md: 16px; /* Lucide icons in buttons, menus and the top bar. */
+  --icon-sm: 12px; /* Lucide icons inside badges. */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --text-page-title: 700 28px/1.25 var(--font-display); /* An app's name at the top of its page, on the hero. */
+  --text-dialog-title: 600 18px/28px var(--font-display); /* Dialog titles. */
+  --text-md-h2: 650 18.2px/1.3 var(--font-display); /* README section headings (1.3em of 14px), with a hairline under them and a slanted red tick before them. */
+  --text-card-title: 600 15px/1.375 var(--font-display); /* App names on cards and list rows. */
+  --text-eyebrow: 600 12px/16px var(--font-display); /* Uppercase label beside the logo in the home hero, in accent-text. Write it in capitals or set text-transform: uppercase. */
+  --text-brand-label: 600 13px/20px var(--font-display); /* Uppercase label beside the mark in the top bar, in muted. */
+  --text-body: 400 14px/20px var(--font-sans); /* The base size of the whole window; hero tagline. */
+  --text-readme: 400 14px/1.7 var(--font-sans); /* Long-form README text, in body colour. */
+  --text-ui: 400 13px/1.5 var(--font-sans); /* The most used size: taglines on cards, menu items, chips, small buttons, dialog descriptions, the search field. */
+  --text-button: 500 14px/20px var(--font-sans); /* Medium button labels (small buttons: 13px; large: 15px semibold). */
+  --text-caption: 400 12px/16px var(--font-sans); /* Version text, hints, checkbox hints; in faint. */
+  --text-badge: 500 11.5px/24px var(--font-sans); /* Badge and chip-count text. */
+  --text-code: 400 12px/1.5 var(--font-mono); /* Inline code and code blocks in README text, install logs, paths. */
+  --text-kbd: 400 11px/20px var(--font-sans); /* Keyboard hints such as the search field's Ctrl K, on panel-2 with a border. */
+}
+.page-title {
+  font-family: var(--font-display);
+  font-size: 28px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+.dialog-title {
+  font-family: var(--font-display);
+  font-size: 18px;
+  line-height: 28px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.md-h2 {
+  font-family: var(--font-display);
+  font-size: 18.2px;
+  line-height: 1.3;
+  font-weight: 650;
+  letter-spacing: 0;
+}
+.card-title {
+  font-family: var(--font-display);
+  font-size: 15px;
+  line-height: 1.375;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.eyebrow {
+  font-family: var(--font-display);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.42em;
+}
+.brand-label {
+  font-family: var(--font-display);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+}
+.body {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.readme {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.7;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.ui {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.button {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.caption {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.badge {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  line-height: 24px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.kbd {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 20px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
