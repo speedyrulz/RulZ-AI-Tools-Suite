@@ -11,6 +11,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const settings = useApps((s) => s.settings)
   const update = useApps((s) => s.updateSettings)
   const theme = useApps((s) => s.theme)
+  const hasHistory = useApps((s) => s.apps.some((v) => v.lastUsed !== null))
   const setTheme = useApps((s) => s.setTheme)
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [root, setRoot] = useState(settings?.installRoot ?? '')
@@ -86,6 +87,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             checked={settings.liveReadme}
             onChange={(v) => void act(() => update({ liveReadme: v }))}
           />
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="text-sm">Launch history</div>
+              <div className="text-xs text-faint">Recently used is kept on this PC. Clearing it does not change your own order.</div>
+            </div>
+            <Button disabled={!hasHistory} onClick={() => void act(() => invoke('usage:clear'))}>
+              Clear launch history
+            </Button>
+          </div>
         </section>
 
         <section>

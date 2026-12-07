@@ -21,6 +21,10 @@ click, keep it up to date and start it, all from one window.
 The launcher keeps itself and your apps up to date. How to use it, and a guide for every app, are in the
 **[wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki)**.
 
+The home page lists the apps as cards, as small tiles (a click on a tile starts an installed app) or as rows. The installed
+apps can be sorted by your own order, by name or by Recently used, which counts the starts made through the launcher; a
+start from a desktop or Start menu shortcut is not counted. Settings has a button that clears that history.
+
 ## The apps
 
 Each name opens the app's source folder; **Guide** opens its guide in the wiki.

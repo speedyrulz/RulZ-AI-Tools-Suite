@@ -1,0 +1,22 @@
+import type { AppView, JobState } from './types'
+
+// What the "..." menu on a tile offers. The same actions as the app's page and the card's buttons, so a tile never
+// needs more than a click and one menu; which ones depend on the app's state.
+
+export type TileMenuItem = 'open' | 'update' | 'finish' | 'locate' | 'folder' | 'separator' | 'remove' | 'cancel' | 'install'
+
+/**
+ * The menu items, in order. `job` is the running job (null when none is running), `installable` whether Install can
+ * start (canInstall). The order of the checks follows the card's buttons (AppActions).
+ */
+export function tileMenu(view: AppView, job: JobState | null, installable: boolean): TileMenuItem[] {
+  if (job) return job.action === 'uninstall' ? ['open'] : ['open', 'cancel']
+  const installed = view.installed
+  if (!installed) return installable ? ['open', 'install'] : ['open']
+  const items: TileMenuItem[] = ['open']
+  if (view.missing && !installed.managed) items.push('locate')
+  else if (installed.needsSetup) items.push('finish')
+  else if (view.updateAvailable) items.push('update')
+  items.push('folder', 'separator', 'remove')
+  return items
+}

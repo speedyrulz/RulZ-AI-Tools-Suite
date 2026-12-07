@@ -10,6 +10,7 @@ import { latestPhoneApp } from './phoneApp'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
 import { Store } from './store'
+import { UsageStore } from './usage'
 import { cleanWindowState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
@@ -102,8 +103,11 @@ async function main(): Promise<void> {
 
   const store = new Store(userData)
   await store.init()
+  const usage = new UsageStore(join(userData, 'usage.json'))
+  await usage.init()
   const apps = new AppManager({
     store,
+    usage,
     catalogDir,
     // Not in a dev run (unless RULZ_CATALOG_CACHE=1): a fetched copy would hide edits made to catalog/ here.
     catalogCacheDir: app.isPackaged || process.env.RULZ_CATALOG_CACHE === '1' ? join(userData, 'catalog-cache') : undefined,
@@ -168,6 +172,7 @@ async function main(): Promise<void> {
     // The app runs on its own, so the launcher can go. Not while an install is still running: quitting would cancel it.
     if (store.getSettings().closeOnLaunch && !apps.hasActiveJobs()) setTimeout(() => app.quit(), 800)
   })
+  handle('usage:clear', () => apps.clearUsage())
   handle('apps:uninstall', (id) => apps.uninstall(id))
   handle('apps:locate', async (id) => {
     const r = await dialog.showOpenDialog(mainWindow!, {
@@ -262,7 +267,8 @@ async function main(): Promise<void> {
   app.on(
     'will-quit',
     quitAfterFlush(
-      () => tracker.flush(),
+      // The window state and the launch record (a start can be the last thing before a close-on-launch quit).
+      () => Promise.all([tracker.flush(), usage.flush()]),
       () => app.exit(0)
     )
   )

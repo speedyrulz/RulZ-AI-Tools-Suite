@@ -72,7 +72,7 @@ export function writeJson(path: string, data: unknown): Promise<void> {
 }
 
 /** Reads a file, trying a few times when another program holds it open; a missing file fails at once. */
-async function readLocked(path: string): Promise<string> {
+export async function readLocked(path: string): Promise<string> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await readFile(path, 'utf8')

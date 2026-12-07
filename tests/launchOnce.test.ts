@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { InstalledInfo } from '@shared/types'
+import type { AppView, InstalledInfo } from '@shared/types'
 import { Store } from '../src/main/store'
 
 vi.mock('electron', () => ({ shell: {}, app: { getPath: () => tmpdir() } }))
@@ -21,7 +21,10 @@ const starts = vi.mocked(launchDetached)
 let dir: string
 /** The time `performance.now()` gives, moved by the tests. */
 let clock: number
+/** Extra options for the AppManager that `installed` builds. */
+let extra: Partial<ConstructorParameters<typeof AppManager>[0]>
 beforeEach(async () => {
+  extra = {}
   dir = await mkdtemp(join(tmpdir(), 'rulz-launch-'))
   clock = 50_000
   vi.spyOn(performance, 'now').mockImplementation(() => clock)
@@ -73,7 +76,8 @@ async function installed(...ids: string[]): Promise<InstanceType<typeof AppManag
     iconsDir: join(dir, 'icons'),
     emitApps: () => undefined,
     emitJob: () => undefined,
-    emitLog: () => undefined
+    emitLog: () => undefined,
+    ...extra
   })
 }
 
@@ -133,5 +137,109 @@ describe('a start right after a start of the same app', () => {
     starts.mockImplementation(() => program('spawn'))
     await m.launch('image-organizer')
     expect(starts).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('the record of when an app was started', () => {
+  /** A stand-in for the usage record that remembers what it was asked. */
+  function usageStub() {
+    const times = new Map<string, number>()
+    const stub = {
+      recorded: [] as string[],
+      lastUsed: (id: string): number | null => times.get(id) ?? null,
+      record: vi.fn(async (id: string) => {
+        stub.recorded.push(id)
+        times.set(id, 1234)
+      }),
+      clear: vi.fn(async () => {
+        times.clear()
+      })
+    }
+    return stub
+  }
+  const lastUsedOf = (sent: AppView[][], id: string): (number | null | undefined)[] =>
+    sent.map((views) => views.find((v) => v.app.id === id)?.lastUsed)
+
+  it('records a good start once, before the views are sent, so they carry the time', async () => {
+    const usage = usageStub()
+    const sent: AppView[][] = []
+    extra = { usage, emitApps: (list) => sent.push(list) }
+    const m = await installed('image-organizer')
+    await m.launch('image-organizer')
+    expect(usage.recorded).toEqual(['image-organizer'])
+    expect(sent.length).toBeGreaterThan(0)
+    expect(lastUsedOf(sent, 'image-organizer').at(-1)).toBe(1234)
+    expect(lastUsedOf(sent, 'image-organizer')).not.toContain(null)
+  })
+
+  it('records an install that starts its own app like any other start', async () => {
+    const usage = usageStub()
+    extra = { usage }
+    const m = await installed('image-organizer')
+    await m.launch('image-organizer', true)
+    expect(usage.recorded).toEqual(['image-organizer'])
+  })
+
+  it('does not record a start dropped by the repeat rule', async () => {
+    const usage = usageStub()
+    extra = { usage }
+    const m = await installed('image-organizer')
+    await Promise.all([m.launch('image-organizer'), m.launch('image-organizer')])
+    clock += LAUNCH_REPEAT_MS - 1
+    await m.launch('image-organizer')
+    expect(usage.recorded).toEqual(['image-organizer'])
+    clock += 1
+    await m.launch('image-organizer')
+    expect(usage.recorded).toEqual(['image-organizer', 'image-organizer'])
+  })
+
+  it('does not record a start that failed', async () => {
+    const usage = usageStub()
+    extra = { usage }
+    const m = await installed('image-organizer')
+    starts.mockImplementation(() => program('error'))
+    await expect(m.launch('image-organizer')).rejects.toThrow(/Couldn't start/)
+    expect(usage.record).not.toHaveBeenCalled()
+  })
+
+  it('is not held up or failed by a record that cannot be written', async () => {
+    const usage = usageStub()
+    usage.record.mockImplementation(() => new Promise<void>(() => undefined))
+    extra = { usage }
+    const m = await installed('image-organizer')
+    await expect(m.launch('image-organizer')).resolves.toBeUndefined()
+  })
+
+  it('has lastUsed null for every app when there is no record', async () => {
+    const sent: AppView[][] = []
+    extra = { emitApps: (list) => sent.push(list) }
+    const m = await installed('image-organizer')
+    await m.launch('image-organizer')
+    expect(sent.at(-1)!.every((v) => v.lastUsed === null)).toBe(true)
+  })
+
+  it('clearUsage sends the views again with no times', async () => {
+    const usage = usageStub()
+    const sent: AppView[][] = []
+    extra = { usage, emitApps: (list) => sent.push(list) }
+    const m = await installed('image-organizer')
+    await m.launch('image-organizer')
+    const before = sent.length
+    await m.clearUsage()
+    expect(usage.clear).toHaveBeenCalledTimes(1)
+    expect(sent.length).toBe(before + 1)
+    expect(sent.at(-1)!.every((v) => v.lastUsed === null)).toBe(true)
+  })
+
+  it('clearUsage sends the views again and passes the error on when the file could not be written', async () => {
+    const usage = usageStub()
+    usage.clear.mockImplementation(async () => {
+      throw new Error('EPERM')
+    })
+    const sent: AppView[][] = []
+    extra = { usage, emitApps: (list) => sent.push(list) }
+    const m = await installed('image-organizer')
+    await expect(m.clearUsage()).rejects.toThrow('EPERM')
+    expect(sent).toHaveLength(1)
   })
 })

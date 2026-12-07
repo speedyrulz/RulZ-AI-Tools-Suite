@@ -169,6 +169,8 @@ export interface AppView {
   job: JobState | null
   /** New to the catalog: not installed, and not yet opened or installed by the user (see seen.ts). */
   isNew: boolean
+  /** When the launcher last started the app (Date.now() of a start that got as far as running); null when never. */
+  lastUsed: number | null
 }
 
 export interface RequirementStatus {
@@ -247,6 +249,9 @@ export interface WindowState {
   maximized: boolean
 }
 
+/** How the installed apps are ordered on the home page. */
+export type InstalledSort = 'order' | 'recent' | 'name'
+
 export interface Settings {
   /** Unset until the user picks one on first launch (the UI is dark until then). */
   theme?: ThemeName
@@ -260,7 +265,9 @@ export interface Settings {
   /** An update the user chose "Skip" for. */
   skippedUpdate?: string
   /** How the home page lists the apps: cards with a screenshot (the default) or one compact row each. */
-  homeView?: 'grid' | 'list'
+  homeView?: 'grid' | 'tiles' | 'list'
+  /** How the installed apps are ordered on the home page. Unset or anything unknown reads as 'order'. */
+  installedSort?: InstalledSort
   /** App ids in the order the user dragged the installed tiles into; installed apps not listed follow in catalog order. */
   installedOrder?: string[]
   /** The launch options turned on, per app id (LaunchSpec.options). */
