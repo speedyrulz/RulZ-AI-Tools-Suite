@@ -222,6 +222,17 @@ def test_detect_never_lists_the_old_comfyui_install(tmp_path, monkeypatch):
     assert not [r for r in sources.detect_roots(Settings()) if r.kind == 'hf_cache']
 
 
+def test_forbidden_accepts_the_host_separator_and_the_backslash(tmp_path, monkeypatch):
+    monkeypatch.setattr(sources, 'FORBIDDEN', (str(tmp_path / 'blocked').lower(), 'c:\\ai\\comfyui'))
+    assert sources._forbidden(str(tmp_path / 'blocked'))
+    assert sources._forbidden(str(tmp_path / 'blocked' / 'x'))  # below it, with the separator of this host
+    assert sources._forbidden(str(tmp_path / 'BLOCKED' / 'x' / 'y'))
+    assert not sources._forbidden(str(tmp_path / 'blocked2'))  # same prefix, not inside
+    assert not sources._forbidden(str(tmp_path / 'other'))
+    assert sources._forbidden('C:\\AI\\ComfyUI\\models')  # the old rule: a backslash below the folder
+    assert not sources._forbidden('C:\\AI\\ComfyUI2')
+
+
 def test_hf_cache_dedup(tmp_path, monkeypatch):
     hub = tmp_path / 'h'
     hub.mkdir()

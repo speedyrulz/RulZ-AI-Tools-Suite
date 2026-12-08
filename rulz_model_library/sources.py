@@ -17,7 +17,7 @@ DISCOVERY_IDLE = 30.0  # a discovery run (find-comfyui, find-hf-cache) that prin
 
 def _forbidden(path: str) -> bool:
     norm = os.path.normpath(path).lower().rstrip('\\/')
-    return any(norm == f or norm.startswith(f + '\\') for f in FORBIDDEN)
+    return any(norm == f or norm.startswith(f + '\\') or norm.startswith(f + os.sep) for f in FORBIDDEN)
 
 
 def _appdata() -> Path | None:

@@ -31,7 +31,9 @@ log = logging.getLogger(__name__)
 __all__ = ['Library', 'Root', 'Settings', 'Side', 'RootKind']
 
 FLAG_ORDER = ('damaged?', 'copies differ', 'hash mismatch', 'duplicate')
-COMMIT_EVERY = 200
+COMMIT_EVERY = 200  # no longer used by the scan (see SCAN_BATCH); kept for old imports
+SCAN_BATCH = 50  # scanned files collected in memory before one short write transaction
+SCAN_FLUSH_SECONDS = 0.5  # ... or this long since the last write, whichever comes first
 DISCOVERY_TIMEOUT = 30.0  # the whole distro search at start; after it no distro is resolved
 STARTUP_WAIT_MAX = 90.0  # no job waits for the startup longer than this
 DISTROS_MAX_AGE = 300.0  # seconds before the cached distro list is refreshed in the background
@@ -143,7 +145,7 @@ class Library:
         self._scan = {'running': False, 'root': '', 'files': 0, 'errors': [], 'finished_at': self._index.last_finished()}
         self._cache: tuple | None = None
         self._cache_lock = threading.Lock()
-        self._civ = {'running': False, 'done': 0, 'total': 0, 'errors': 0}
+        self._civ = {'running': False, 'done': 0, 'total': 0, 'errors': 0, 'stopped': ''}
         self._closed = False
         self._init_thread: threading.Thread | None = None
         self._scan_thread: threading.Thread | None = None
@@ -519,13 +521,24 @@ class Library:
                     if self._scan_cancel.is_set() or self._shutdown.is_set():
                         break  # close() woke the wait: the index may be closing
 
-                def emit(rec: dict, root=root) -> None:
-                    self._index.upsert_file(rec, scan_id, commit=False)
+                # Records are collected in memory and written in one short transaction: the write lock is never held
+                # while the next file's header is read (that can take seconds), so the hash thread can always write.
+                batch: list[dict] = []
+                last_write = {'t': time.monotonic()}
+
+                def flush(batch=batch, last_write=last_write) -> None:
+                    if batch:
+                        self._index.upsert_files(list(batch), scan_id)
+                        batch.clear()  # only after the write went through: a failed batch is tried again
+                    last_write['t'] = time.monotonic()
+
+                def emit(rec: dict, batch=batch, last_write=last_write, flush=flush) -> None:
+                    batch.append(rec)
                     count['n'] += 1
-                    if count['n'] % COMMIT_EVERY == 0:
-                        self._index.commit()
                     with self._lock:
                         self._scan['files'] += 1
+                    if len(batch) >= SCAN_BATCH or time.monotonic() - last_write['t'] >= SCAN_FLUSH_SECONDS:
+                        flush()
 
                 try:
                     if root.side == 'wsl' and not distro and self._unanswered:
@@ -538,7 +551,15 @@ class Library:
                     log.exception('scanning %s failed', root.id)
                     errors.append('%s: %s' % (root.label, e))
                     complete = False
-                self._index.commit()
+                # Always write what was collected, before finish_root (which deletes the rows of this root that
+                # this scan did not see: an unwritten record would lose its row and its hash). This covers the end
+                # of the root, a cancel and an exception alike. A write that fails keeps the root "not complete".
+                try:
+                    flush()
+                except Exception as e:
+                    log.exception('writing the scan of %s failed', root.id)
+                    errors.append('%s: could not write the scan: %s' % (root.label, e))
+                    complete = False
                 if complete:
                     gone = self._index.finish_root(root.id, scan_id)
                     log.info('scanned %s: %d files, %d no longer there', root.id, count['n'], gone)
@@ -739,7 +760,8 @@ class Library:
         with self._lock:
             if self._closed or self._inert:
                 return
-        self._hash.start(keys)
+        # "Hash all" (no keys) keeps to the sources that are turned on; explicit keys are hashed as asked
+        self._hash.start(keys, root_ids=None if keys is not None else set(self._enabled_ids()))
 
     def pause_hashing(self) -> None:
         self._hash.pause()
@@ -797,7 +819,7 @@ class Library:
         with self._lock:
             if self._civ['running'] or self._closed:
                 return
-            self._civ.update(running=True, done=0, total=0, errors=0)
+            self._civ.update(running=True, done=0, total=0, errors=0, stopped='')
         threading.Thread(target=self._civitai_worker, name='ml-civitai', daemon=True).start()
 
     def civitai_status(self) -> dict:
@@ -818,22 +840,53 @@ class Library:
             with self._lock:
                 self._civ['total'] = len(shas)
             streak = 0
+            stop = ''
             for sha in shas:
                 if self._closed:
                     break
-                try:
-                    civitai.lookup(sha, self._index)
-                    streak = 0
-                except civitai.CivitaiError as e:
-                    streak += 1
-                    with self._lock:
-                        self._civ['errors'] += 1
-                    log.warning('civitai: %s', e)
-                    if streak >= 5:
-                        log.warning('civitai: five failures in a row, stopping')
+                slowdowns = 0  # waits for this file after 429 / 503
+                while True:
+                    try:
+                        civitai.lookup(sha, self._index)
+                        streak = 0
                         break
+                    except civitai.CivitaiError as e:
+                        if e.code in (429, 503):
+                            if slowdowns >= 3:
+                                stop = ('Civitai asked to slow down three times. The lookup stopped; '
+                                        'start it again later.')
+                                break
+                            wait = min(e.retry_after, 300.0) if e.retry_after is not None else (30.0, 60.0, 120.0)[slowdowns]
+                            slowdowns += 1
+                            log.warning('civitai: %s, waiting %d s (%d of 3)', e, wait, slowdowns)
+                            if self._shutdown.wait(wait):  # close() ends the wait at once
+                                break
+                            continue
+                        streak += 1
+                        with self._lock:
+                            self._civ['errors'] += 1
+                        log.warning('civitai: %s', e)
+                        break
+                    except Exception:  # not Civitai's fault and not the run's end: this file failed
+                        streak += 1
+                        with self._lock:
+                            self._civ['errors'] += 1
+                        log.exception('civitai: lookup of one file failed')
+                        break
+                if stop or self._closed:
+                    break
+                if streak >= 5:
+                    log.warning('civitai: five failures in a row, stopping')
+                    stop = ('Five lookups in a row failed. The lookup stopped; check the internet connection and '
+                            'start it again.')
+                    with self._lock:
+                        self._civ['done'] += 1
+                    break
                 with self._lock:
                     self._civ['done'] += 1
+            if stop:
+                with self._lock:
+                    self._civ['stopped'] = stop
         except Exception:
             log.exception('civitai lookup failed')
         finally:
@@ -934,7 +987,8 @@ class Library:
 
     @staticmethod
     def _join(side: str, folder: str, *parts: str) -> str:
-        return (posixpath if side == 'wsl' else ntpath).join(folder, *parts)
+        # side "win" on a Linux host is this machine's own file system: slashes
+        return (posixpath if side == 'wsl' or not fsops.IS_WINDOWS else ntpath).join(folder, *parts)
 
     @staticmethod
     def _to_mnt(win_path: str) -> str:
