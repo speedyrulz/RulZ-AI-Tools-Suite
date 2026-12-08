@@ -41,10 +41,11 @@ export function Viewer({ items, index, onIndex, onClose }: { items: ViewerItem[]
       </div>
       <div className="rp-view__stage" onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
         {index > 0 && <button type="button" className="rz-iconbtn rp-view__nav rp-view__nav--l" aria-label="Previous picture" onClick={() => onIndex(index - 1)}><I.ChevronLeft className="rz-icon" aria-hidden /></button>}
-        {it.media === 'video' || it.media === 'clip'
+        {/* A clip is an animated WebP: a picture, as on the classic Samples tab; only a video (an mp4 with sound) needs the player. */}
+        {it.media === 'video'
           ? (failed === it.url
             ? <div className="rp-view__novideo" role="alert"><I.Info className="rz-icon" aria-hidden /><span>This video does not play in the browser.</span><a className="rz-btn rz-btn--secondary" href={it.url} download><I.Download className="rz-icon" aria-hidden />Download the video</a></div>
-            : <video key={it.url} src={it.url} controls autoPlay loop muted={it.media === 'clip'} onError={() => setFailed(it.url)} />)
+            : <video key={it.url} src={it.url} controls autoPlay loop onError={() => setFailed(it.url)} />)
           : <img key={it.url} src={it.url} alt={it.caption} />}
         {index < items.length - 1 && <button type="button" className="rz-iconbtn rp-view__nav rp-view__nav--r" aria-label="Next picture" onClick={() => onIndex(index + 1)}><I.ChevronRight className="rz-icon" aria-hidden /></button>}
       </div>
