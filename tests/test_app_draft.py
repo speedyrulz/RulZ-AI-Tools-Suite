@@ -94,7 +94,7 @@ def test_the_replayed_scenarios_cover_what_the_contract_names():
     route yet; "advanced": not a draft value)."""
     assert {"turbo_modes", "identity_preset", "ideogram_krea_turbo", "sweep_split", "all_presets"} <= set(REPLAYED)
     left_out = sorted(set(STEPS) - set(REPLAYED))
-    assert left_out == ["loads", "ltx25_source_custom", "rank_alpha", "sdxl_klein_optimizers"], left_out
+    assert left_out == ["load_reload", "loads", "ltx25_source_custom", "rank_alpha", "sdxl_klein_optimizers"], left_out
     for name in left_out:
         assert {a[0] for a in STEPS[name]} & {"type", "load", "advanced"}, name
 
