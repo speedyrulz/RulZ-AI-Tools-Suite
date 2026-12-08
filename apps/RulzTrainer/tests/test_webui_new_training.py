@@ -191,7 +191,40 @@ def test_the_defaults_come_from_train_config_and_list_references_work(tmp_path):
 
 
 def test_the_train_tab_hooks_the_reset_to_the_pickers_user_event():
-    """The one place that calls it: the Train tab registers new_training on the picker's user_listeners only."""
-    src = (Path(__file__).resolve().parents[1] / "webui.py").read_text(encoding="utf-8")
-    assert src.count("user_listeners.append(new_training)") == 1
-    assert src.count("reset_subject_settings(") == 2  # the definition and that one call
+    """The one place that calls it: the rules engine's new_training role, on the picker's user_listeners only, wired
+    once by the Train tab (and by the headless form from the control spec)."""
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "webui.py").read_text(encoding="utf-8")
+    assert src.count('f.rules.wire("new_training", "datasets")') == 1
+    assert src.count("reset_subject_settings(") == 0  # (only imported)
+    rules_src = (root / "rulztrainer" / "app" / "rules.py").read_text(encoding="utf-8")
+    assert rules_src.count("user_listeners.append(self.new_training)") == 1
+    assert rules_src.count("reset_subject_settings(") == 2  # the definition and that one call
+    assert webui.reset_subject_settings is webui.form_rules.reset_subject_settings
+
+
+def test_the_headless_datasets_control_tells_a_new_training_like_the_picker(tmp_path):
+    """The headless form's DatasetsControl shares the picker's PickHistory: a person's tick (user_tick) of a dataset
+    that is not among the last picks fires; a value set by the program never does; person_set gives a whole list as
+    a person's clicks (unticks first, then ticks)."""
+    from rulztrainer.app.rules import DatasetsControl
+    c = DatasetsControl()
+    events = []
+    c.user_listeners.append(lambda prev, now: events.append((set(prev), list(now))))
+    c.user_tick("data/anna", True)  # the first pick: nothing to compare with
+    c.user_tick("data/anna", False)
+    c.user_tick("data/anna", True)  # the same again
+    assert events == []
+    c.user_tick("data/anna", False)
+    c.user_tick("data/bob", True)
+    assert events == [({c.key("data/anna")}, ["data/bob"])]
+    c.value = [{"path": "data/carl"}]  # the program: no event, but carl is now the last pick
+    c.value = []
+    c.value = [{"path": "data/dora"}]
+    assert len(events) == 1
+    c.person_set([{"path": "data/eve"}])  # dora unticked, eve ticked: a person's new training
+    assert len(events) == 2 and events[1] == ({c.key("data/dora")}, ["data/eve"])
+    c.person_set([{"path": "data/eve"}, {"path": "data/fay"}])  # beside a picked one: not one
+    c.person_set([{"path": "data/eve"}])
+    assert len(events) == 2
+    assert c.selected == ["data/eve"]

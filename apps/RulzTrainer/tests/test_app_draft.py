@@ -59,9 +59,23 @@ class Server:
         assert r.status_code == 200, r.text
         return r.json()
 
-    def patch(self, rev, changes, token: str | None = "") -> "object":
+    def ident(self) -> str:
+        """The draft's id (version 2: every PATCH carries it), as a page holds it from its last answer."""
+        return self.ui.draft().id
+
+    def patch(self, rev, changes, token: str | None = "", reset: list | None = None,
+              ident: str | None = None) -> "object":
         headers = {security.TOKEN_HEADER: self.token if token == "" else token} if token is not None else {}
-        return self.client.patch("/api/v1/draft", json={"rev": rev, "set": changes}, headers=headers)
+        body = {"id": self.ident() if ident is None else ident, "rev": rev, "set": changes}
+        if reset is not None:
+            body["reset"] = reset
+        return self.client.patch("/api/v1/draft", json=body, headers=headers)
+
+    def reset(self, keys: list) -> dict:
+        """A PATCH reset on the current rev."""
+        r = self.patch(self.get()["rev"], {}, reset=keys)
+        assert r.status_code == 200, r.text
+        return r.json()
 
     def change(self, changes: dict) -> dict:
         """A PATCH on the current rev that must apply every key."""
@@ -91,14 +105,16 @@ STEPS = dict(rec.SCENARIOS + [rec.BOTH_PATHS])
 def test_the_replayed_scenarios_cover_what_the_contract_names():
     """turbo, the Identity preset, family switches with a reload between (ideogram_krea_turbo, sweep_split); the
     others are left out for a step the draft has no route or value for ("type": a keystroke each; "load": no load
-    route yet; "advanced": not a draft value)."""
+    route yet; "advanced": not a draft value; "tick": one click on one row, where a PATCH sends the whole list: the
+    draft's new training is tested on its own, test_app_draft_v2.py)."""
     assert {"turbo_modes", "identity_preset", "ideogram_krea_turbo", "sweep_split", "all_presets"} <= set(REPLAYED)
     left_out = sorted(set(STEPS) - set(REPLAYED))
-    assert left_out == ["explicit_arch_away_back", "explicit_arch_away_reload_back", "explicit_arch_reload",
-                        "explicit_arch_rules", "explicit_arch_video_reload", "finetune_load", "load_reload", "loads",
-                        "ltx25_source_custom", "rank_alpha", "sdxl_klein_optimizers"], left_out
+    assert left_out == ["explicit_arch_away_back", "explicit_arch_away_reload_back", "explicit_arch_identity",
+                        "explicit_arch_reload", "explicit_arch_rules", "explicit_arch_video_reload", "finetune_load",
+                        "load_reload", "loads", "ltx25_source_custom", "new_training", "new_training_load",
+                        "rank_alpha", "sdxl_klein_optimizers"], left_out
     for name in left_out:
-        assert {a[0] for a in STEPS[name]} & {"type", "load", "advanced"}, name
+        assert {a[0] for a in STEPS[name]} & {"type", "load", "advanced", "tick"}, name
 
 
 def option_values(field: dict):
@@ -174,10 +190,13 @@ def test_golden_scenario_through_patch(tmp_path, name):
 
 def test_get_answers_the_whole_draft(server):
     body = server.get()
-    assert set(body) == {"version", "rev", "values", "fields", "config", "issues", "notices", "errors"}
-    assert body["version"] == 1 and body["rev"] == 0 and body["notices"] == [] and body["errors"] == []
+    assert set(body) == {"version", "id", "rev", "values", "fields", "config", "issues", "base", "undo", "notices",
+                         "errors"}
+    assert body["version"] == 2 and body["rev"] == 0 and body["notices"] == [] and body["errors"] == []
+    assert re.fullmatch(r"[0-9a-f]{16}", body["id"]) and body["base"] is None and body["undo"] is None
     assert set(body["values"]) == set(body["fields"]) == set(ALL_KEYS)
-    assert all("enabled" in f for f in body["fields"].values())
+    assert all("enabled" in f and f["yours"] is False for f in body["fields"].values())  # rule 1: all the app's
+    assert body["fields"]["lora_alpha"]["follows"] == "lora_rank"
     assert option_values(body["fields"]["optimizer"]) and "options" not in body["fields"]["seed"]
     assert [v for v, _ in body["fields"]["model_source"]["options"]] == [rules.FILE_SOURCE, rules.HF_SOURCE]
     assert body["config"]["seed"] == body["values"]["seed"] and body["config"]["job_name"]
@@ -204,8 +223,9 @@ def test_the_real_hooks_keep_the_draft_beside_the_form_file(tmp_path, monkeypatc
     app = FastAPI()
     ui = api.mount(app, hooks, dist_dir=tmp_path / "dist", names=set())
     client = TestClient(app, base_url=BASE, client=HERE)
-    assert client.get("/api/v1/draft").json()["rev"] == 0
-    r = client.patch("/api/v1/draft", json={"rev": 0, "set": {"seed": 7}},
+    fresh = client.get("/api/v1/draft").json()
+    assert fresh["rev"] == 0
+    r = client.patch("/api/v1/draft", json={"id": fresh["id"], "rev": 0, "set": {"seed": 7}},
                      headers={security.TOKEN_HEADER: ui.tokens.issue()})
     assert r.status_code == 200 and r.json()["rev"] == 1 and (tmp_path / ".webui_draft.json").is_file()
 
@@ -238,11 +258,14 @@ def test_a_stale_rev_gets_409_with_the_current_draft(server):
     body = r.json()
     assert body["error"] == "rev" and body["draft"]["rev"] == 1 and body["draft"]["values"]["seed"] == 7.0
     assert server.get()["values"]["seed"] == 7.0
+    # the 409's draft carries its own issues (worked out after the lock), and the answer has none beside "error"
+    assert "issues" not in body
+    assert [i["message"] for i in body["draft"]["issues"]] == [
+        "No dataset: pick at least one (datasets), or set dataset_dir"]
 
 
-@pytest.mark.parametrize("changes", [{"no_such_key": 1, "seed": 7}, {"device": "cuda:0", "seed": 7},
-                                     {"race_configs": [], "seed": 7}, {"merge_loras": [], "seed": 7},
-                                     {"text_encoder_device": "cpu"}])
+@pytest.mark.parametrize("changes", [{"no_such_key": 1, "seed": 7}, {"race_configs": [], "seed": 7},
+                                     {"merge_loras": [], "seed": 7}])
 def test_an_unknown_or_refused_key_changes_nothing(server, changes):
     r = server.patch(0, changes)
     assert r.status_code == 400 and r.json()["error"] == "bad_request"
@@ -251,13 +274,23 @@ def test_an_unknown_or_refused_key_changes_nothing(server, changes):
     assert body["rev"] == 0 and body["values"]["seed"] != 7 and not server.file.exists()
 
 
-@pytest.mark.parametrize("raw", ['{"rev": 0}', '{"set": {}}', '{"rev": "0", "set": {}}', '{"rev": true, "set": {}}',
-                                 '{"rev": 0, "set": []}', '{"rev": 0, "set": {}, "more": 1}', '[]', 'not json',
-                                 '{"rev": 0, "set": {"seed": NaN}}', '{"rev": 0, "set": {"seed": Infinity}}',
-                                 '{"rev": 0, "set": {"seed": 1e309}}', '{"rev": 0, "set": {"seed": -1e999}}',
-                                 '{"rev": -1, "set": {"seed": 7}}',
+@pytest.mark.parametrize("raw", ['{"id": @ID, "set": {}}', '{"id": @ID, "rev": "0", "set": {}}',
+                                 '{"id": @ID, "rev": true, "set": {}}', '{"id": @ID, "rev": 0, "set": []}',
+                                 '{"id": @ID, "rev": 0, "set": {}, "more": 1}', '[]', 'not json',
+                                 '{"id": @ID, "rev": 0, "set": {"seed": NaN}}',
+                                 '{"id": @ID, "rev": 0, "set": {"seed": Infinity}}',
+                                 '{"id": @ID, "rev": 0, "set": {"seed": 1e309}}',
+                                 '{"id": @ID, "rev": 0, "set": {"seed": -1e999}}',
+                                 '{"id": @ID, "rev": -1, "set": {"seed": 7}}',
+                                 '{"rev": 0, "set": {"seed": 7}}', '{"id": 5, "rev": 0, "set": {"seed": 7}}',
+                                 '{"id": null, "rev": 0, "set": {"seed": 7}}',
+                                 '{"id": @ID, "rev": 0, "reset": "seed"}', '{"id": @ID, "rev": 0, "reset": [5]}',
+                                 '{"id": @ID, "rev": 0, "set": {"seed": 7}, "reset": ["seed"]}',
                                  pytest.param('[' * 100_000 + ']' * 100_000, id="nested_too_deep")])
 def test_a_malformed_body_is_400(server, raw):
+    """Each body well formed but for the one thing it gets wrong (the real id where it has one: a missing or wrong
+    rev or set is what fails, not the id). ({"id", "rev"} alone is a valid change of nothing.)"""
+    raw = raw.replace("@ID", json.dumps(server.ident()))
     r = server.client.patch("/api/v1/draft", content=raw.encode(),
                             headers={security.TOKEN_HEADER: server.token, "content-type": "application/json"})
     assert r.status_code == 400 and r.json()["error"] == "bad_request", r.text
@@ -353,7 +386,7 @@ def test_text_and_numbers_a_box_cannot_hold_are_skipped(server, tmp_path):
     lone = chr(92) + "ud800"
     for change in ('"job_name": "a' + lone + 'b"',
                    '"datasets": [{"path": ' + json.dumps(str(tmp_path)) + ', "trigger": "t' + lone + '"}]'):
-        raw = '{"rev": ' + str(body["rev"]) + ', "set": {' + change + '}}'
+        raw = '{"id": "' + server.ident() + '", "rev": ' + str(body["rev"]) + ', "set": {' + change + '}}'
         r = server.client.patch("/api/v1/draft", content=raw.encode(),
                                 headers={security.TOKEN_HEADER: server.token, "content-type": "application/json"})
         assert r.status_code == 200 and len(r.json()["skipped"]) == 1, (change, r.text[:300])
@@ -412,14 +445,16 @@ def test_patch_order_model_turbo_optimizer_then_the_page(server):
 
 
 def test_a_patch_that_changes_nothing_keeps_the_rev_and_writes_nothing(server):
+    """Version 2, rule 2: a key set to the value it holds becomes the owner's, so that PATCH changes the draft (a new
+    rev, a file); the same PATCH again, or one that only skips, changes nothing."""
     seed = server.get()["values"]["seed"]
     r = server.patch(0, {"seed": seed})
-    assert r.status_code == 200 and r.json()["rev"] == 0 and r.json()["overridden"] == []
-    assert not server.file.exists()
-    body = server.change({"seed": 7})
+    assert r.status_code == 200 and r.json()["rev"] == 1 and r.json()["overridden"] == []
+    assert r.json()["fields"]["seed"]["yours"] is True and server.file.exists()
     stamp = server.file.stat().st_mtime_ns
-    again = server.patch(1, {"seed": 7.0, "lr_alpha_scale": True})
-    assert again.json()["rev"] == 1 and server.file.stat().st_mtime_ns == stamp and body["rev"] == 1
+    again = server.patch(1, {"seed": seed, "lr_alpha_scale": True})  # (lr_alpha_scale: skipped, greyed out)
+    assert again.json()["rev"] == 1 and server.file.stat().st_mtime_ns == stamp
+    assert again.json()["skipped"] == [{"key": "lr_alpha_scale", "reason": "greyed out"}]
 
 
 def test_datasets_are_taken_as_the_picker_holds_them(server, tmp_path):
@@ -453,10 +488,13 @@ def test_a_restart_keeps_values_rev_and_the_identity_snapshot(server):
     on = server.change({"preset_toggle": True})
     assert on["rev"] == 2 and on["values"]["learning_rate"] == 0.0001
     saved = json.loads(server.file.read_text(encoding="utf-8"))
-    assert set(saved) == {"version", "rev", "form", "preset_snapshot", "prodigyplus_held",
-                          *draft.FAMILY_FLAGS} and saved["rev"] == 2
-    assert saved["preset_snapshot"]["learning_rate"] == 0.0002 and "advanced" not in saved["form"]
-    assert saved["prodigyplus_held"] == {}
+    assert set(saved) == {"version", "id", "rev", "form", "origins", "base", "base_source", "engine",
+                          "kept"} and saved["rev"] == 2 and saved["version"] == 2
+    engine = saved["engine"]
+    assert {"preset_snapshot", "prodigyplus_held", *draft.FAMILY_FLAGS} <= set(engine) and "advanced" not in engine
+    assert engine["preset_snapshot"]["learning_rate"] == 0.0002 and "advanced" not in saved["form"]
+    assert engine["prodigyplus_held"] == {}
+    assert saved["kept"]["preset_note"].startswith("Identity preset applied")
     server.restart()
     body = server.get()
     # (the config too: the preset's recipe goes through from_config, whose kept fields a restart would not have; the
@@ -475,12 +513,12 @@ def test_a_restart_keeps_the_values_prodigyplus_locked(server):
     server.change(USERS)
     locked = server.change({"optimizer": "prodigyplus"})["values"]
     assert {k: locked[k] for k in USERS} == {"learning_rate": 1.0, "max_grad_norm": 0.0, "lora_ema": 0.0}
-    assert json.loads(server.file.read_text(encoding="utf-8"))["prodigyplus_held"] == USERS
+    assert json.loads(server.file.read_text(encoding="utf-8"))["engine"]["prodigyplus_held"] == USERS
     server.restart()
     assert not server.get()["fields"]["learning_rate"]["enabled"]
     back = server.change({"optimizer": "adamw"})
     assert {k: back["values"][k] for k in USERS} == USERS and back["fields"]["learning_rate"]["enabled"]
-    assert json.loads(server.file.read_text(encoding="utf-8"))["prodigyplus_held"] == {}
+    assert json.loads(server.file.read_text(encoding="utf-8"))["engine"]["prodigyplus_held"] == {}
 
 
 def test_a_draft_file_from_before_the_held_values_loads_as_before(server):
@@ -488,7 +526,7 @@ def test_a_draft_file_from_before_the_held_values_loads_as_before(server):
     server.change(USERS)
     server.change({"optimizer": "prodigyplus"})
     saved = json.loads(server.file.read_text(encoding="utf-8"))
-    del saved["prodigyplus_held"]
+    del saved["engine"]["prodigyplus_held"]
     server.file.write_text(json.dumps(saved), encoding="utf-8")
     server.restart()
     body = server.change({"optimizer": "adamw"})
@@ -496,10 +534,12 @@ def test_a_draft_file_from_before_the_held_values_loads_as_before(server):
 
 
 def test_the_advanced_state_stays_off(server):
+    """The draft's Advanced state stays off and reaches no rule: Alpha follows Rank while lora_alpha is the app's."""
     server.change({"lora_rank": 64})
     server.restart()
     d = server.ui.draft()
     assert d.form.rules.advanced is False
+    d.form.rules.advanced = True  # (reaches no rule: the draft's own predicate decides)
     body = server.change({"lora_rank": 8})
     assert body["values"]["lora_alpha"] == 8.0  # Alpha follows Rank
 
@@ -539,10 +579,12 @@ def test_two_patches_on_one_rev_one_wins(server):
     server.get()  # (the draft is made)
     barrier, results = threading.Barrier(2), {}
 
+    ident = server.ident()
+
     def send(key, value):
         client = TestClient(server.app, base_url=BASE, client=HERE)
         barrier.wait()
-        results[key] = client.patch("/api/v1/draft", json={"rev": 0, "set": {key: value}},
+        results[key] = client.patch("/api/v1/draft", json={"id": ident, "rev": 0, "set": {key: value}},
                                     headers={security.TOKEN_HEADER: server.token})
 
     threads = [threading.Thread(target=send, args=a) for a in (("seed", 7), ("job_name", "other"))]
@@ -647,6 +689,9 @@ def test_a_change_that_still_raises_puts_the_draft_back(tmp_path, monkeypatch, c
     else:
         assert "the draft is as it was" in r.json()["message"]
         assert body["rev"] == 3 and body["values"]["job_name"] == "kept" and not srv.file.exists()
+        # whose each value is came back with it: the person's keys, and not the one the failed PATCH asked for
+        assert all(body["fields"][k]["yours"] for k in [*USERS, "optimizer", "job_name"])
+        assert not body["fields"]["seed"]["yours"]
         back = srv.change({"optimizer": "adamw"})  # the values prodigyplus held came back with the state
         assert {k: back["values"][k] for k in USERS} == USERS
 

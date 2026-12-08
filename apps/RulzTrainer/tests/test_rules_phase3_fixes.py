@@ -68,7 +68,7 @@ def test_a_fresh_draft_shows_the_default_models_notes(tmp_path):
     fields = d.get()["fields"]
     for key in DEFAULT_LIMITED:
         assert fields[key]["enabled"] is False and fields[key]["note"].startswith("Not available for MOSS-Image"), key
-    status, body = d.patch({"rev": 0, "set": {"seed": 7}})
+    status, body = d.patch({"id": d.id, "rev": 0, "set": {"seed": 7}})
     assert status == 200
     again = draft.Draft(webui.headless_form, tmp_path / ".webui_draft.json").get()["fields"]
     assert {k: v for k, v in again.items() if k != "seed"} == {k: v for k, v in body["fields"].items() if k != "seed"}
@@ -215,19 +215,21 @@ def test_reset_clears_the_flags(preset):
 def test_the_draft_file_keeps_the_flags(tmp_path):
     path = tmp_path / ".webui_draft.json"
     d = draft.Draft(webui.headless_form, path)
-    status, body = d.patch({"rev": 0, "set": {"model_preset": "LTX-2.5"}})
+    status, body = d.patch({"id": d.id, "rev": 0, "set": {"model_preset": "LTX-2.5"}})
     assert status == 200
     saved = json.loads(path.read_text(encoding="utf-8"))
-    assert saved["version"] == 1 and saved["hf_source_by_family"] is True and "advanced" not in saved
+    assert saved["version"] == 2 and saved["engine"]["hf_source_by_family"] is True
+    assert "advanced" not in saved["engine"]
     again = draft.Draft(webui.headless_form, path)
-    status, body = again.patch({"rev": body["rev"], "set": {"model_preset": "MOSS-Image-Base"}})
+    status, body = again.patch({"id": again.id, "rev": body["rev"], "set": {"model_preset": "MOSS-Image-Base"}})
     assert body["values"]["model_source"] == rules.FILE_SOURCE
-    # a draft file from before the fix has none of them: it loads as before
-    old = {k: v for k, v in saved.items() if k not in FLAGS}
+    # a version 1 draft file from before the fix (4.74.0 to 4.75.0) has none of them: it loads as before
+    old = {"version": 1, "rev": saved["rev"], "form": saved["form"],
+           **{k: v for k, v in saved["engine"].items() if k in ("preset_snapshot", "prodigyplus_held")}}
     path.write_text(json.dumps(old), encoding="utf-8")
     before = draft.Draft(webui.headless_form, path)
     assert before.rev == saved["rev"]
-    status, body = before.patch({"rev": saved["rev"], "set": {"model_preset": "MOSS-Image-Base"}})
+    status, body = before.patch({"id": before.id, "rev": saved["rev"], "set": {"model_preset": "MOSS-Image-Base"}})
     assert body["values"]["model_source"] == rules.HF_SOURCE
 
 

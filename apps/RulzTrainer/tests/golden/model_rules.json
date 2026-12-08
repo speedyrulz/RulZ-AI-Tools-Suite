@@ -912,6 +912,91 @@
     "step": "model_preset=Custom path / repo id"
    }
   ],
+  "explicit_arch_identity": [
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "model_file_quant": null,
+     "model_path": "me/my-finetune",
+     "optimizer": "adamw",
+     "probe_frames": 9,
+     "sample_frames": 17,
+     "train_frames": 17
+    },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
+    "family_limited": ["background_kept", "max_token_length", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
+    "options": {
+     "background_kept": ["all"],
+     "model_file_quant": ["bf16"],
+     "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
+    },
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "load model_arch=wan22_5b, model_path=me/my-finetune, probe_frames=9, sample_frames=17, train_frames=17"
+   },
+   {
+    "cfg": {
+     "crop_augment": "face+bust",
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "likeness_curriculum": true,
+     "likeness_curriculum_strength": 0.5,
+     "likeness_patience": 5,
+     "lora_plus_ratio": 4.0,
+     "loss_watch": true,
+     "model_file_quant": null,
+     "model_path": "me/my-finetune",
+     "per_image_lr": true,
+     "preset": "identity",
+     "probe_body_prompt": "full body photo of the character standing straight facing the camera, arms at sides, plain background, whole body visible head to feet",
+     "probe_every": 25,
+     "probe_face_prompt": "close-up portrait photo of the character, neutral background, soft light",
+     "probe_seeds": 2,
+     "region_weights": true
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "notices": [["info", "Frames per training clip; Frames per sample; Frames per probe reset: not available for MOSS-Image"]],
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "preset_toggle": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "preset_toggle=True"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "model_file_quant": null,
+     "model_path": "me/my-finetune",
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "notices": [["info", "Frames per training clip; Frames per sample; Frames per probe reset: not available for MOSS-Image"]],
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "preset_toggle=False"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "model_file_quant": null,
+     "model_path": "me/my-finetune"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "optimizer=adamw8bit"
+   }
+  ],
   "explicit_arch_reload": [
    {
     "cfg": {
@@ -3191,6 +3276,185 @@
      "target_ffn_up_gate": false
     },
     "step": "model_preset=LTX-2.5"
+   }
+  ],
+  "new_training": [
+   {
+    "cfg": {
+     "dataset_dir": "datasets/anna",
+     "datasets": [{"path": "datasets/anna", "repeats": 1, "resolutions": []}]
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "tick datasets/anna"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/anna",
+     "datasets": [{"path": "datasets/anna", "repeats": 1, "resolutions": []}],
+     "reg_dir": "reg/women"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "reg_dir=reg/women"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/anna",
+     "datasets": [{"path": "datasets/anna", "repeats": 1, "resolutions": []}],
+     "isolation": true,
+     "reg_dir": "reg/women"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "isolation=True"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/anna",
+     "datasets": [{"path": "datasets/anna", "repeats": 1, "resolutions": []}],
+     "face_refs": ["datasets/bob/a.png", "other/b.png"],
+     "isolation": true,
+     "reg_dir": "reg/women"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "face_refs": "datasets/bob/a.png\nother/b.png",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "face_refs=datasets/bob/a.png\nother/b.png"
+   },
+   {
+    "cfg": {
+     "face_refs": ["datasets/bob/a.png", "other/b.png"],
+     "isolation": true,
+     "reg_dir": "reg/women"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "face_refs": "datasets/bob/a.png\nother/b.png",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "untick datasets/anna"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/bob",
+     "datasets": [{"path": "datasets/bob", "repeats": 1, "resolutions": []}],
+     "face_refs": ["datasets/bob/a.png"]
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "notices": [["info", "New dataset: cleared the regularisation folder, Isolation and the face references from the last run."]],
+    "snapshot": {
+     "face_refs": "datasets/bob/a.png",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "tick datasets/bob"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/bob",
+     "datasets": [{"path": "datasets/bob", "repeats": 1, "resolutions": []}],
+     "face_refs": ["datasets/bob/a.png"],
+     "isolation": true
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "face_refs": "datasets/bob/a.png",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "isolation=True"
+   },
+   {
+    "cfg": {
+     "face_refs": ["datasets/bob/a.png"],
+     "isolation": true
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "face_refs": "datasets/bob/a.png",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "untick datasets/bob"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/bob",
+     "datasets": [{"path": "datasets/bob", "repeats": 1, "resolutions": []}],
+     "face_refs": ["datasets/bob/a.png"],
+     "isolation": true
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "face_refs": "datasets/bob/a.png",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "tick datasets/bob"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/anna",
+     "datasets": [{"path": "datasets/anna", "repeats": 1, "resolutions": []}, {"path": "datasets/bob", "repeats": 1, "resolutions": []}],
+     "face_refs": ["datasets/bob/a.png"],
+     "isolation": true
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "face_refs": "datasets/bob/a.png",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "tick datasets/anna"
+   }
+  ],
+  "new_training_load": [
+   {
+    "cfg": {
+     "dataset_dir": "datasets/anna",
+     "datasets": [{"path": "datasets/anna", "repeats": 1, "resolutions": []}]
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "tick datasets/anna"
+   },
+   {
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "untick datasets/anna"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/carl",
+     "datasets": [{"path": "datasets/carl", "repeats": 1, "resolutions": []}],
+     "optimizer": "adamw",
+     "reg_dir": "reg/men"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "load dataset_dir=datasets/carl, reg_dir=reg/men"
+   },
+   {
+    "cfg": {
+     "optimizer": "adamw",
+     "reg_dir": "reg/men"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "untick datasets/carl"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/dora",
+     "datasets": [{"path": "datasets/dora", "repeats": 1, "resolutions": []}],
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "notices": [["info", "New dataset: cleared the regularisation folder from the last run."]],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "tick datasets/dora"
    }
   ],
   "prodigyplus_reload": [

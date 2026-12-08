@@ -81,9 +81,6 @@ STAYED = {
         "datasets the likeness references (and refresh may run follow_model_auto)",
     "Wizard.step_start | lambda _: self.trigger_changed()":
         "once the wizard is set up with the Identity preset, the probe prompts follow a new trigger word",
-    "build_page | new_training":
-        "a person's own tick of a new dataset clears the last run's subject settings: the browser's event, never a "
-        "value change (DatasetPicker.user_listeners)",
 }
 
 # "<where> | <receiver>.<bind method>(<target>, ...)": value and greying bindings with a Form control on either side

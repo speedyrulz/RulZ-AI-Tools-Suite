@@ -152,7 +152,8 @@ class NewUI:
              "machine": lambda: state.machine_topic(hooks),
              "runs": lambda: {"rev": self.lister.build(local=True)["rev"]},
              "queue": lambda: self.lister.queue_view(local=True) or {},
-             "gpus": lambda: state.gpus_topic(hooks)},
+             "gpus": lambda: state.gpus_topic(hooks),
+             "draft": self.draft_topic},
             timing, compute_run={"run.status": self.run_status_topic, "run.log": self.run_log_topic,
                                  "run.images": self.run_images_topic})
         self._draft: Draft | None = None
@@ -177,8 +178,17 @@ class NewUI:
             if self._draft is None:
                 if self.hooks.form_factory is None:
                     raise ApiError(503, "draft", "The settings draft is not available here.")
-                self._draft = Draft(self.hooks.form_factory, self.hooks.draft_file)
+                self._draft = Draft(self.hooks.form_factory, self.hooks.draft_file, gpus=self.hooks.gpus)
             return self._draft
+
+    def draft_topic(self) -> dict:
+        """The live topic `draft`: the draft's {"id", "rev"}, read from its own numbers (no disk read, never waiting on
+        the draft's lock); both null until a request has made the draft."""
+        made = self._draft
+        if made is None:
+            return {"id": None, "rev": None}
+        ident, rev = made.ident
+        return {"id": ident, "rev": rev}
 
     def index(self) -> Response:
         try:

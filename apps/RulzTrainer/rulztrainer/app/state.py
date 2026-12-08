@@ -32,6 +32,9 @@ class Hooks:
     # webui.headless_form(notify=None): the classic Train form and its Model rules without a page (the settings draft)
     form_factory: Callable[..., Any] | None = None
     draft_file: Any = None  # webui.DRAFT_FILE (.webui_draft.json): where the draft is kept (None: in memory only)
+    # webui._gpus(): this machine's GPUs ("cuda:0", ...; ["cpu"] without one), which the draft's device, devices and
+    # text_encoder_device hold as a fresh classic page does (rules.device_entries); None: the control spec's neutral
+    gpus: Callable[[], list[str]] | None = None
     job: JobState = field(default_factory=lambda: JOB)
     # ---- phase 2 (Runs): what the run list, the run page, the queue and Settings read and do (webui.new_ui_hooks)
     runs_folders: Callable[[], list] | None = None  # the folders whose sub-folders are job folders (output, output_dir)

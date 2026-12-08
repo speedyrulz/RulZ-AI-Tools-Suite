@@ -96,6 +96,9 @@ QUANT = ("model_file_quant", "text_encoder_file_quant")
 #   ("reload",)            the page opened again: it restores what its last persist() saved, as a browser reload does
 #   ("advanced", on)       the Train tab's Advanced switch turned on or off (the wizard's own is bound to it); on the
 #                          headless form, the rules engine's `advanced` state, which the page sets from that switch
+#   ("tick", path, on)     a person's click on a dataset's tick in the Train tab's list (its row added first when the
+#                          list lacks it): the browser's own event, which a value set by the program never sends; on
+#                          the headless form, its datasets control's user_tick(path, on)
 CUSTOM = "Custom path / repo id"
 HF = "Hugging Face repo / diffusers folder"
 FILES = "Single safetensors files (ComfyUI)"
@@ -269,6 +272,24 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
                        ("load", {"model_path": "krea/Krea-2-Raw", "finetune": True, "optimizer": "prodigyplus",
                                  "learning_rate": 1.0, "lora_ema": 0.0, "max_grad_norm": 0.0}),
                        ("set", "optimizer", "adamw")]),
+    # (added in phase 3 release 2, recorded first on the code before the move into the engine) a person's tick of a
+    # dataset, after everything was unticked, that was not among the last picks clears the last run's subject settings
+    # (the regularisation folder, Isolation, the references outside the new dataset) with a notice; ticking the same
+    # dataset again, or one beside a picked one, does not
+    ("new_training", [("tick", "datasets/anna", True), ("set", "reg_dir", "reg/women"), ("set", "isolation", True),
+                      ("set", "face_refs", "datasets/bob/a.png\nother/b.png"), ("tick", "datasets/anna", False),
+                      ("tick", "datasets/bob", True), ("set", "isolation", True), ("tick", "datasets/bob", False),
+                      ("tick", "datasets/bob", True), ("tick", "datasets/anna", True)]),
+    # a load that ticks a dataset clears nothing; a person's tick of a new one after it does
+    ("new_training_load", [("tick", "datasets/anna", True), ("tick", "datasets/anna", False),
+                           ("load", {"dataset_dir": "datasets/carl", "reg_dir": "reg/men"}),
+                           ("tick", "datasets/carl", False), ("tick", "datasets/dora", True)]),
+    # (added in phase 3 release 2) the Identity preset after a loaded model_arch for a custom path: the preset reloads
+    # the form from to_config(), which writes model_arch auto (known, left as it is; the owner decides that class)
+    ("explicit_arch_identity", [("load", {"model_path": "me/my-finetune", "model_arch": "wan22_5b", "train_frames": 17,
+                                          "sample_frames": 17, "probe_frames": 9}),
+                                ("set", "preset_toggle", True), ("set", "preset_toggle", False),
+                                ("set", "optimizer", "adamw8bit")]),
 ]
 
 # the scenario run once through .value and once through NiceGUI's User API (UserInteraction): both must record alike
@@ -382,9 +403,11 @@ def control_entry(key: str, where: str, widget) -> dict:
         entry["class"] = type(widget).__name__
     reason = EXCLUDED.get(key) or EXCLUDED_OPTIONS.get(key)
     if reason:  # neutral: as on a PC without a GPU (the golden's run), whatever this machine has
+        from rulztrainer.app.rules import device_entries
+        from rulztrainer.config import TrainConfig
+
         entry["machine"] = reason
-        entry.update({"device": {"value": "cpu", "options": ["cpu"]},
-                      "text_encoder_device": {"value": "auto", "options": ["auto", "cpu"]}}[key])
+        entry.update(device_entries(["cpu"], TrainConfig().devices)[key])
     else:
         entry["value"] = plain(widget.value)
         options = getattr(widget, "options", None)
@@ -638,6 +661,8 @@ class Recorder:
                     f.from_config(self.TrainConfig(**fields))
                 elif kind == "advanced":
                     self.set_advanced(bool(action[1]), label)
+                elif kind == "tick":
+                    self.tick(f.w["datasets"], action[1], bool(action[2]), label)
                 elif kind == "type":
                     widget = f.w[action[1]]
                     self.check_user_can(widget, None, label)
@@ -683,6 +708,26 @@ class Recorder:
         if bool(found[0].value) == on:
             self.failures.append(f"{label}: the switch is already {'on' if on else 'off'}")
         found[0].value = on
+
+    def tick(self, picker, path: str, on: bool, label: str) -> None:
+        """A person's click on a dataset's tick: the checkbox's "update:model-value" listeners in the order they were
+        added, with the new value, as the browser sends it (its own handler sets the value first, then the picker's
+        user event runs). NiceGUI's User API click() dispatches only "click" listeners, so it never sends this."""
+        from nicegui import events
+
+        use = picker.ensure(path)["use"]  # (a folder the list shows: these are made up, so the row is added)
+        self.check_user_can(use, None, label)
+        if bool(use.value) == on:
+            self.failures.append(f"{label}: the tick is already {'on' if on else 'off'} (a step that does nothing)")
+        sent = 0
+        for listener in list(use._event_listeners.values()):  # pylint: disable=protected-access
+            # (NiceGUI keeps the type in camel case: update:modelValue)
+            if listener.element_id == use.id and listener.type in ("update:model-value", "update:modelValue"):
+                events.handle_event(listener.handler,
+                                    events.GenericEventArguments(sender=use, client=self.client, args=on))
+                sent += 1
+        if sent < 2:  # the checkbox's own value handler and the picker's user event
+            self.failures.append(f"{label}: the tick has {sent} update:model-value listener(s), not the 2 expected")
 
     async def after(self, label: str, before: set) -> dict:
         await self.settle(before)
@@ -732,7 +777,39 @@ class Recorder:
             raise TypeError(f"no User API change for {type(widget).__name__}")
 
     # ---- the whole run
-    async def run(self, dump_controls: bool = False) -> dict:
+    def device_controls(self, form) -> dict:
+        """The three controls this machine fills, as `form` holds them (rules.DEVICE_KEYS)."""
+        from rulztrainer.app.rules import DEVICE_KEYS
+
+        out = {}
+        for key in DEVICE_KEYS:
+            widget = form.w[key]
+            out[key] = {"value": plain(widget.value)}
+            options = getattr(widget, "options", None)
+            if options is not None:
+                out[key]["options"] = plain(list(options))
+        return out
+
+    async def devices(self) -> dict:
+        """--devices: a fresh page with webui._gpus() faked to no GPU, one and two, against rules.device_entries and the
+        headless form given the same GPUs (CI has no GPU, so only this sees a difference in those three controls)."""
+        from rulztrainer.app.rules import device_entries
+
+        out = {}
+        real = self.webui._gpus
+        try:
+            for gpus in (["cpu"], ["cuda:0"], ["cuda:0", "cuda:1"]):
+                self.webui._gpus = lambda gpus=gpus: list(gpus)
+                await self.new_page()
+                out[",".join(gpus)] = {
+                    "page": self.device_controls(self.form),
+                    "headless": self.device_controls(self.webui.headless_form(gpus=list(gpus))),
+                    "entries": device_entries(gpus, self.TrainConfig().devices)}
+        finally:
+            self.webui._gpus = real
+        return out
+
+    async def run(self, dump_controls: bool = False, devices: bool = False) -> dict:
         from nicegui.testing.user_simulation import user_simulation
 
         timing = {}
@@ -743,6 +820,8 @@ class Recorder:
             user.javascript_rules[re.compile(r".*localStorage\.getItem\((.*?)\).*", re.S)] = \
                 lambda m: "dark" if "rulz.theme" in m.group(1) else None
             self.app.on_exception(self.on_exception)
+            if devices:
+                return await self.devices(), timing
             await self.new_page()
             timing["first_page"] = round(time.monotonic() - t0, 1)
             if dump_controls:
@@ -821,6 +900,13 @@ class HeadlessRecorder(Recorder):
             self.failures.append(f"{label}: the switch is already {'on' if on else 'off'}")
         self.form.rules.set_advanced(on)
 
+    def tick(self, picker, path: str, on: bool, label: str) -> None:
+        """A person's click on a dataset's tick: the datasets control's user_tick (its row added when it has none)."""
+        row = picker.rows.get(picker.key(path))
+        if row is not None and bool(row["use"]) == on:
+            self.failures.append(f"{label}: the tick is already {'on' if on else 'off'} (a step that does nothing)")
+        picker.user_tick(path, on)
+
     def check_user_can(self, widget, value, label) -> None:
         """Greyed out or not one of its choices (a Control does not follow the page's visibility bindings)."""
         if not getattr(widget, "enabled", True):
@@ -863,6 +949,8 @@ def describe(action: tuple) -> str:
         return f"Advanced={'on' if action[1] else 'off'}"
     if kind == "type":
         return f"{action[1]} typed {action[2]}"
+    if kind == "tick":
+        return f"{'tick' if action[2] else 'untick'} {action[1]}"
     if kind == "load":
         return "load " + ", ".join(f"{k}={v}" for k, v in sorted(action[1].items()))
     return kind
@@ -937,11 +1025,14 @@ def main(argv=None) -> int:
     mode.add_argument("--check", action="store_true", help="compare with the golden; exit 1 on any difference")
     mode.add_argument("--dump-controls", action="store_true",
                       help=f"write the fresh page's control spec to rulztrainer/app/{SPEC.name}")
+    mode.add_argument("--devices", type=Path,
+                      help="write the device controls of fresh pages with no, one and two GPUs faked (and of the "
+                           "headless form given the same, and rules.device_entries) to this JSON file")
     ap.add_argument("--headless", action="store_true",
                     help="run the scenarios on the headless form (webui.headless_form) instead of the page")
     ap.add_argument("--verbose", action="store_true", help="also print the slowest pages and steps")
     args = ap.parse_args(argv)
-    if args.headless and (args.write or args.dump_controls):
+    if args.headless and (args.write or args.dump_controls or args.devices):
         ap.error("--headless records with --check or --out only: the golden and the spec come from the real page")
     out_path = args.out.resolve() if args.out else None
     t0 = time.monotonic()
@@ -949,6 +1040,10 @@ def main(argv=None) -> int:
     try:
         recorder = (HeadlessRecorder if args.headless else Recorder)(tmp)
         imported = round(time.monotonic() - t0, 1)
+        if args.devices:
+            found, _timing = asyncio.run(recorder.run(devices=True))
+            args.devices.write_text(json.dumps(found, indent=1), encoding="utf-8", newline="\n")
+            return 0
         recording, timing = asyncio.run(recorder.run(dump_controls=args.dump_controls))
     finally:
         os.chdir(APP)
