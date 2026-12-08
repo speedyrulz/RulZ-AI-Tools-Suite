@@ -1,0 +1,390 @@
+"""GET /api/v1/runs (the Runs list) and the queue object (docs/new-ui-contract.md, "Phase 2: Runs"). Everything here
+reads files: call it off the event loop. Costly readings (the records' adapter text, which folder holds which run, a
+failed run's error line) are kept for a few seconds, so the `runs` topic can ask every 2 s."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+from . import jobs
+from .runs import Resolver, state_of
+from .runview import history_state
+from .state import Hooks
+
+HOLD_SECONDS = 5.0  # which folders hold which records: looked at again after this long
+STOP_GRACE_NOTE = "minutes after the last run ends with nothing left in the queue, the instance stops itself"
+
+
+def _num(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return None
+    return v
+
+
+def _int(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _slash(p) -> str:
+    return str(p).replace("\\", "/")
+
+
+def _last(pts):
+    try:
+        return _num(pts[-1][1]) if pts else None
+    except (IndexError, TypeError):
+        return None
+
+
+def config_keys():
+    from rulztrainer import history as H
+
+    return H.CONFIG_KEYS
+
+
+def model_label(arch: str) -> str:
+    if not arch:
+        return ""
+    try:
+        from rulztrainer import capabilities
+
+        return capabilities.display_name(arch)
+    except Exception:  # noqa: BLE001
+        return arch
+
+
+class RunLister:
+    """Builds the list and the queue object. One per mounted UI: it keeps the short-lived caches."""
+
+    def __init__(self, res: Resolver, hooks: Hooks):
+        self.res, self.hooks = res, hooks
+        self._lock = threading.Lock()
+        self._adapters: tuple = (None, {})  # (key, id -> adapter text)
+        self._held: tuple = (0.0, None, set())  # (when, key, ids of the records whose folder holds them)
+        self._errors: dict = {}  # (id, updated) -> the error line
+        self._cfg: dict = {}  # (file, mtime) -> config.yaml's keys
+        self._queue_rows: dict = {}  # entry id -> (model, adapter)
+
+    # -- pieces
+
+    def adapter_text(self, cfg: dict) -> str:
+        if self.hooks.history_rows is None or not cfg:
+            return ""
+        try:
+            keep = {k: cfg[k] for k in config_keys() if k in cfg}
+            return self.hooks.history_rows([{"id": "x", "config": keep, "probes": {}}])[0].get("adapter", "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _adapter_map(self, records: list[dict]) -> dict[str, str]:
+        key = tuple((r.get("id"), r.get("updated")) for r in records)
+        with self._lock:
+            if self._adapters[0] == key:
+                return self._adapters[1]
+        out: dict[str, str] = {}
+        if self.hooks.history_rows is not None and records:
+            try:
+                out = {row["id"]: row.get("adapter", "") for row in self.hooks.history_rows(records)}
+            except Exception:  # noqa: BLE001  (an odd record: no adapter texts is better than no list)
+                out = {}
+        with self._lock:
+            self._adapters = (key, out)
+        return out
+
+    def _held_ids(self, records: list[dict]) -> set:
+        """The ids of the records whose job folder still holds their run (webui.history_job_dir)."""
+        key = tuple((r.get("id"), r.get("updated")) for r in records)
+        now = time.monotonic()
+        with self._lock:
+            when, k, ids = self._held
+        if k == key and now - when < HOLD_SECONDS:
+            return ids
+        ids = set()
+        if self.res.history_job_dir is not None:
+            for r in records:
+                try:
+                    if self.res.history_job_dir(r, records):
+                        ids.add(r.get("id"))
+                except Exception:  # noqa: BLE001
+                    continue
+        with self._lock:
+            self._held = (now, key, ids)
+        return ids
+
+    def _label(self, rec: dict) -> str:
+        if self.hooks.history_label is not None:
+            try:
+                return self.hooks.history_label(rec)
+            except Exception:  # noqa: BLE001
+                pass
+        started = datetime.fromtimestamp(rec.get("started") or 0)
+        return rec.get("label") or f"{rec.get('job') or 'run'} {started:%b %d %H:%M}"
+
+    @staticmethod
+    def _where(rec: dict, costs: dict) -> dict:
+        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+        if src.get("kind") != "vast":
+            return {"place": "this PC", "detail": ""}
+        parts = [str(src["gpu"])] if src.get("gpu") else []
+        if costs.get(src.get("key")):
+            parts.append(str(costs[src["key"]]))
+        return {"place": "vast.ai", "detail": " · ".join(parts)}
+
+    def _failed_line(self, rec: dict) -> str | None:
+        key = (rec.get("id"), rec.get("updated"))
+        with self._lock:
+            if key in self._errors:
+                return self._errors[key]
+        line = None
+        if self.res.history_job_dir is not None:
+            try:
+                d = self.res.history_job_dir(rec, self.res.history_index().records)
+                st = jobs.read_status(d) if d else None
+                line = str((st or {}).get("error") or "") or None
+            except Exception:  # noqa: BLE001
+                line = None
+        with self._lock:
+            if len(self._errors) > 500:
+                self._errors.clear()
+            self._errors[key] = line
+        return line
+
+    def _config_yaml(self, folder: Path) -> dict:
+        p = Path(folder) / "config.yaml"
+        try:
+            st = p.stat()
+        except OSError:
+            return {}
+        key = (str(p), st.st_mtime_ns)
+        with self._lock:
+            if key in self._cfg:
+                return self._cfg[key]
+        try:
+            import yaml
+
+            data = yaml.safe_load(p.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            data = None
+        data = data if isinstance(data, dict) else {}
+        with self._lock:
+            if len(self._cfg) > 200:
+                self._cfg.clear()
+            self._cfg[key] = data
+        return data
+
+    # -- rows
+
+    def record_row(self, rec: dict, live_id: str | None, adapters: dict, costs: dict, held: set) -> dict:
+        cfg = rec.get("config") if isinstance(rec.get("config"), dict) else {}
+        probes = rec.get("probes") if isinstance(rec.get("probes"), dict) else {}
+        comb = probes.get("combined") or []
+        state, interrupted = history_state(rec, f"history:{rec.get('id')}" == live_id)
+        best = None
+        try:
+            top = max(comb, key=lambda p: p[1]) if comb else None
+            best = {"score": _num(top[1]), "step": int(top[0])} if top else None
+        except (TypeError, ValueError, IndexError):
+            best = None
+        from rulztrainer import history as H
+
+        exp, arm = H.experiment_of(rec)
+        return {"id": f"history:{rec['id']}", "kind": "history", "job": str(rec.get("job") or ""),
+                "label": str(rec.get("label") or ""), "name": self._label(rec), "state": state,
+                "interrupted": interrupted, "step": _int(rec.get("step")), "total": _int(rec.get("total")) or None,
+                "where": self._where(rec, costs), "adapter": adapters.get(rec.get("id"), ""),
+                "lr": _num(cfg.get("learning_rate")), "model": model_label(str(rec.get("arch") or "")),
+                "best": best, "last": {"face": _last(probes.get("face")), "body": _last(probes.get("body")),
+                                       "combined": _last(comb)},
+                "started": _num(rec.get("started")), "updated": _num(rec.get("updated")),
+                "error": self._failed_line(rec) if state == "failed" else None,
+                "experiment": {"name": exp, "arm": arm} if exp or arm else None,
+                "files": rec.get("id") in held}
+
+    def local_row(self, folder: Path, live_folder, alive: bool) -> dict | None:
+        status = jobs.read_status(folder)
+        if not isinstance(status, dict):
+            return None
+        plain = self.res.plain_local_id(folder)
+        is_live = bool(alive and live_folder is not None and self.res.plain_local_id(live_folder) == plain)
+        state = state_of(status, is_live)
+        interrupted = bool(not is_live and not status.get("done") and not status.get("error"))
+        cfg = self._config_yaml(folder)
+        started = updated = None
+        try:
+            updated = (Path(folder) / "status.json").stat().st_mtime
+            started = (Path(folder) / "config.yaml").stat().st_mtime if cfg else \
+                (Path(folder) / "status.json").stat().st_ctime
+        except OSError:
+            pass
+        job = str(cfg.get("job_name") or Path(folder).name)
+        arch = ""
+        if cfg:
+            try:
+                from rulztrainer.config import TrainConfig
+
+                arch = TrainConfig.from_dict(cfg).arch_name()
+            except Exception:  # noqa: BLE001
+                arch = ""
+        started_text = datetime.fromtimestamp(started or 0).strftime("%b %d %H:%M")
+        return {"id": plain, "kind": "local", "job": job, "label": "", "name": f"{job} {started_text}",
+                "state": "stopped" if state == "idle" else state, "interrupted": interrupted,
+                "step": _int(status.get("step")), "total": _int(status.get("total")) or None,
+                "where": {"place": "this PC", "detail": ""}, "adapter": self.adapter_text(cfg),
+                "lr": _num(cfg.get("learning_rate")), "model": model_label(arch), "best": None,
+                "last": {"face": None, "body": None, "combined": None}, "started": started, "updated": updated,
+                "error": str(status.get("error") or "") or None,
+                "experiment": ({"name": str(cfg.get("experiment") or ""), "arm": str(cfg.get("experiment_arm") or "")}
+                               if cfg.get("experiment") or cfg.get("experiment_arm") else None),
+                "files": True}
+
+    # -- the list
+
+    def build(self, local: bool = True) -> dict:
+        res, hooks = self.res, self.hooks
+        index = res.history_index()
+        live_folder, alive = jobs.current(hooks.job)
+        live_id = res.local_id(live_folder) if alive and live_folder is not None else None
+        adapters = self._adapter_map(index.records)
+        costs: dict = {}
+        if hooks.vast_run_costs is not None and any((r.get("source") or {}).get("kind") == "vast"
+                                                    for r in index.records):
+            try:
+                costs = hooks.vast_run_costs() or {}
+            except Exception:  # noqa: BLE001
+                costs = {}
+        held = self._held_ids(index.records)
+        rows = [self.record_row(r, live_id, adapters, costs, held) for r in index.records if r.get("id")]
+        seen = {r["id"] for r in rows}
+        folders: dict[str, Path] = dict(res.scan())
+        if live_folder is not None:
+            folders.setdefault(res.plain_local_id(live_folder).partition(":")[2], Path(live_folder))
+        for folder in folders.values():
+            try:
+                rec = res.holder(folder)
+            except Exception:  # noqa: BLE001
+                rec = None
+            if rec is not None:
+                continue  # it is the record's row
+            row = self.local_row(folder, live_folder, alive)
+            if row is not None and row["id"] not in seen:
+                rows.append(row)
+                seen.add(row["id"])
+        rows.sort(key=lambda r: r.get("started") or 0, reverse=True)
+        queue = self.queue_view(local)
+        history = self.history_info()
+        return {"rev": self.rev(rows, queue, history), "runs": rows, "queue": queue, "history": history}
+
+    @staticmethod
+    def rev(rows, queue, history) -> str:
+        """Changes with anything but the live job's progress (which the `current` topic carries) and the after-queue
+        countdown (which the `queue` topic carries)."""
+        flat = []
+        for r in rows:
+            if r["state"] == "running" and r.get("where", {}).get("place") == "this PC":
+                r = {**r, "step": None, "updated": None, "last": None, "best": None, "error": None}
+            flat.append(r)
+        q = dict(queue or {})
+        q["after"] = None
+        q["autostop"] = None
+        text = json.dumps([flat, q, history], sort_keys=True, default=str)
+        return hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+
+    def history_info(self) -> dict:
+        from rulztrainer import storage
+
+        try:
+            root = self.res.history_root() if self.res.history_root else None
+        except OSError:
+            root = None
+        try:
+            chosen = storage.history_dir_setting()
+            missing = chosen is not None and not chosen.is_dir()
+        except Exception:  # noqa: BLE001
+            missing = False
+        try:
+            moving = bool(storage.history_move_active())
+        except Exception:  # noqa: BLE001
+            moving = False
+        return {"folder": _slash(root) if root is not None else "", "missing": bool(missing), "moving": moving}
+
+    # -- the queue
+
+    def _entry_texts(self, entry: dict) -> tuple[str, str]:
+        key = entry.get("id")
+        with self._lock:
+            if key in self._queue_rows:
+                return self._queue_rows[key]
+        cfg = entry.get("config") if isinstance(entry.get("config"), dict) else {}
+        model = ""
+        try:
+            from rulztrainer.config import TrainConfig
+
+            model = model_label(TrainConfig.from_dict(cfg).arch_name())
+        except Exception:  # noqa: BLE001
+            model = ""
+        texts = (model, self.adapter_text(cfg))
+        with self._lock:
+            if len(self._queue_rows) > 200:
+                self._queue_rows.clear()
+            self._queue_rows[key] = texts
+        return texts
+
+    def queue_snapshot(self) -> dict | None:
+        hooks = self.hooks
+        snap = hooks.queue().snapshot() if hooks.queue is not None else \
+            hooks.queue_snapshot() if hooks.queue_snapshot is not None else None
+        return snap if isinstance(snap, dict) else None
+
+    def queue_view(self, local: bool = True) -> dict | None:
+        snap = self.queue_snapshot()
+        if snap is None:
+            return None
+        waiting = []
+        for i, e in enumerate(snap.get("waiting") or []):
+            cfg = e.get("config") if isinstance(e.get("config"), dict) else {}
+            model, adapter = self._entry_texts(e)
+            waiting.append({"id": f"queue:{e.get('id')}", "entry": e.get("id"), "job": str(e.get("job") or ""),
+                            "label": str(e.get("label") or ""), "added": _num(e.get("added")), "position": i,
+                            "steps": _int(cfg.get("steps")), "model": model, "adapter": adapter,
+                            "race": bool(cfg.get("race"))})
+        recent = []
+        for r in (snap.get("recent") or [])[:5]:
+            item = {"job": str(r.get("job") or "")}
+            if r.get("started"):
+                item["started"] = _num(r["started"])
+            if r.get("error"):
+                item["error"] = str(r["error"])
+            recent.append(item)
+        return {"paused": bool(snap.get("paused")), "waiting": waiting, "recent": recent,
+                "after": self.after_view() if local else None, "autostop": self.autostop_view()}
+
+    def after_view(self) -> dict | None:
+        hooks = self.hooks
+        if hooks.after_queue is None or (hooks.instance() if hooks.instance else None) is not None:
+            return None
+        after = hooks.after_queue()
+        left = after.seconds_left()
+        return {"action": after.action, "command": after.command, "counting": left is not None,
+                "seconds_left": left, "notice": str(getattr(after, "_notice", "") or "")}
+
+    def autostop_view(self) -> dict | None:
+        hooks = self.hooks
+        inst = hooks.instance() if hooks.instance else None
+        if not isinstance(inst, dict) or hooks.autostop is None:
+            return None
+        stop = hooks.autostop()
+        if stop is None:
+            return None
+        left = _num(stop.seconds_left())
+        st = getattr(stop, "state", None)
+        return {"armed": bool(getattr(stop, "armed", False)),
+                "seconds_left": round(left, 1) if left is not None else None, "can_stop": bool(inst.get("can_stop")),
+                "text": STOP_GRACE_NOTE, "note": str(st.get("last", "")) if isinstance(st, dict) else ""}

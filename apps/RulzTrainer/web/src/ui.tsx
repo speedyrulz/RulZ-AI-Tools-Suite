@@ -1,0 +1,176 @@
+// Small shared parts of the Runs pages: state badge, check box, popup menu, dialog.
+import { KeyboardEvent as RKeyboardEvent, ReactNode, useEffect, useRef, useState } from 'react'
+import * as I from './icons'
+import { navigate } from './nav'
+import type { StateLook } from './runsModel'
+import { setXMode, useXMode, X_MODE_TIP } from './xaxis'
+
+const STATE_ICON = { play: I.Play, clock: I.Clock, check: I.Check, stop: I.Stop, error: I.Error } as const
+
+export function StateBadge({ look, className }: { look: StateLook; className?: string }) {
+  const Icon = STATE_ICON[look.icon]
+  return (
+    <span className={`rz-badge ${look.cls} ${className ?? ''}`.trim()}>
+      <Icon className="rz-icon" aria-hidden />
+      {look.label}
+    </span>
+  )
+}
+
+export function CheckBox({ checked, onChange, label, dataTick }: { checked: boolean; onChange: () => void; label: string; dataTick?: string }) {
+  return (
+    <button type="button" className="rz-check__box" role="checkbox" aria-checked={checked} aria-label={label} data-tick={dataTick} onClick={(e) => { e.stopPropagation(); onChange() }}>
+      {checked && <I.Check className="rz-icon" aria-hidden />}
+    </button>
+  )
+}
+
+export interface MenuItem {
+  label: string
+  icon?: keyof typeof I
+  href?: string
+  external?: boolean
+  onClick?: () => void
+  danger?: boolean
+  disabled?: boolean
+  /** A short line under the label (why it is off). */
+  note?: string
+  sep?: boolean
+  download?: boolean
+}
+
+/** A button that opens a menu (ARIA menu pattern: arrows, Home/End, Escape returns focus to the button). */
+export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string }) {
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const btn = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    menu.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')?.focus()
+    const out = (e: Event) => {
+      if (root.current && !root.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', out)
+    return () => document.removeEventListener('mousedown', out)
+  }, [open])
+  const onKeyDown = (e: RKeyboardEvent<HTMLDivElement>) => {
+    if (!open) return
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      setOpen(false)
+      btn.current?.focus()
+      return
+    }
+    const items = Array.from(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])') ?? [])
+    if (!items.length) return
+    const i = items.indexOf(document.activeElement as HTMLElement)
+    let next = -1
+    if (e.key === 'ArrowDown') next = (i + 1) % items.length
+    else if (e.key === 'ArrowUp') next = (i - 1 + items.length) % items.length
+    else if (e.key === 'Home') next = 0
+    else if (e.key === 'End') next = items.length - 1
+    if (next >= 0) {
+      e.preventDefault()
+      items[next].focus()
+    }
+  }
+  const Icon = I[props.icon] as typeof I.More
+  return (
+    <div
+      className={`rz-menuwrap ${props.className ?? ''}`.trim()}
+      ref={root}
+      onKeyDown={onKeyDown}
+      onBlur={(e) => {
+        if (open && !(e.relatedTarget instanceof Node && root.current?.contains(e.relatedTarget))) setOpen(false)
+      }}
+    >
+      <button ref={btn} type="button" className={`rz-iconbtn${props.small ? ' rz-iconbtn--sm' : ''}`} aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={(e) => { e.stopPropagation(); setOpen(!open) }}>
+        <Icon className="rz-icon" aria-hidden />
+      </button>
+      {open && (
+        <div className={`rz-menu rz-popmenu${props.align === 'left' ? ' rz-popmenu--left' : ''}`} role="menu" aria-label={props.label} ref={menu}>
+          {props.items.map((it, n) => {
+            if (it.sep) return <div key={n} className="rz-menu__sep" role="separator" />
+            const ItIcon = it.icon ? (I[it.icon] as typeof I.More) : null
+            const cls = `rz-menu__item${it.danger ? ' rz-menu__item--danger' : ''}`
+            const inner = (
+              <>
+                {ItIcon && <ItIcon className="rz-icon" aria-hidden />}
+                <span>{it.label}{it.note && <small className="rz-menu__note">{it.note}</small>}</span>
+              </>
+            )
+            if (it.href && !it.disabled) {
+              return (
+                <a key={n} className={cls} role="menuitem" tabIndex={-1} href={it.href} download={it.download || undefined} onClick={(e) => {
+                  setOpen(false)
+                  if (!it.external && !it.download && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+                    e.preventDefault()
+                    navigate(it.href!)
+                  }
+                }}>{inner}</a>
+              )
+            }
+            return (
+              <button key={n} type="button" className={cls} role="menuitem" tabIndex={-1} aria-disabled={it.disabled || undefined} onClick={() => {
+                if (it.disabled) return
+                setOpen(false)
+                it.onClick?.()
+              }}>{inner}</button>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** A modal dialog in the guide's Dialog look. Escape and the scrim close it; focus goes to the first button and returns. */
+export function Dialog(props: { title: string; desc?: string; children?: ReactNode; foot: ReactNode; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null)
+  const close = useRef(props.onClose)
+  close.current = props.onClose
+  useEffect(() => {
+    const back = document.activeElement as HTMLElement | null
+    box.current?.querySelector<HTMLElement>('[data-autofocus], button')?.focus()
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        close.current()
+      }
+    }
+    document.addEventListener('keydown', esc)
+    return () => {
+      document.removeEventListener('keydown', esc)
+      back?.focus?.()
+    }
+  }, [])
+  return (
+    <div className="rz-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose() }}>
+      <div className="rz-dialog" role="dialog" aria-modal="true" aria-label={props.title} ref={box}>
+        <div className="rz-dialog__head">
+          <div>
+            <h2 className="rz-dialog__title">{props.title}</h2>
+            {props.desc && <p className="rz-dialog__desc">{props.desc}</p>}
+          </div>
+        </div>
+        {props.children && <div className="rz-dialog__body">{props.children}</div>}
+        <div className="rz-dialog__foot">{props.foot}</div>
+      </div>
+    </div>
+  )
+}
+
+/** The Steps / Time switch (the classic's "Charts by"); the choice is the browser's (`rulz.xaxis`). */
+export function XSwitch() {
+  const mode = useXMode()
+  return (
+    <div className="rp-seg" role="group" aria-label="Charts by" title={X_MODE_TIP}>
+      <span className="rz-faint rp-small">Charts by</span>
+      {(['step', 'time'] as const).map((m) => (
+        <button key={m} type="button" className="rz-chip" aria-pressed={mode === m} onClick={() => setXMode(m)}>{m === 'step' ? 'Steps' : 'Time'}</button>
+      ))}
+    </div>
+  )
+}

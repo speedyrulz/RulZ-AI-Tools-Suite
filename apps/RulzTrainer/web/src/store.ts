@@ -1,7 +1,8 @@
-import { useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { AppState, EMPTY_STATE } from './types'
 import { LiveClient, SocketLike, liveUrl } from './live'
 import { reloadOnce } from './reloadGuard'
+import { emitTopic, unionWants, Want } from './liveBus'
 
 export interface Snapshot {
   state: AppState | null
@@ -65,6 +66,26 @@ export function mergeLoaded(loaded: AppState, live: AppState | null, topics: Set
 }
 
 let client: LiveClient | null = null
+const wants = new Map<symbol, Want>()
+
+function pushSubscription(): void {
+  const u = unionWants(wants.values())
+  client?.setSubscription(u.topics, u.run)
+}
+
+/** Ask for live topics while the calling page is open (the run id is for the run topics). Hidden parts ask for nothing. */
+export function useLiveTopics(topics: string[], run?: string): void {
+  const key = topics.join(',')
+  useEffect(() => {
+    const id = Symbol('want')
+    wants.set(id, { topics: key ? key.split(',') : [], run })
+    pushSubscription()
+    return () => {
+      wants.delete(id)
+      pushSubscription()
+    }
+  }, [key, run])
+}
 let retry: ReturnType<typeof setTimeout> | null = null
 export const STATE_RETRY_MS = 5000
 
@@ -112,13 +133,14 @@ export function startData(): void {
   client = new LiveClient({
     url: liveUrl(location),
     token,
-    topics: ['current', 'machine'],
+    topics: unionWants(wants.values()).topics,
     createSocket: (url) => new WebSocket(url) as unknown as SocketLike,
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (h) => clearTimeout(h as number),
     onEvent: (topic, data) => {
       seen.add(topic)
-      set({ state: applyEvent(snap.state, topic, data) })
+      if (topic === 'current' || topic === 'machine') set({ state: applyEvent(snap.state, topic, data) })
+      emitTopic(topic, data)
     },
     onConnection: (connected) => {
       if (connected) {
@@ -134,6 +156,7 @@ export function startData(): void {
       giveUp()
     }
   })
+  pushSubscription()
   client.start()
 }
 

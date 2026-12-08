@@ -1,0 +1,223 @@
+import { Fragment, useMemo, useState } from 'react'
+import * as I from './icons'
+import { ApiError, runPath, sendJson } from './api'
+import { Dialog } from './ui'
+import { toast } from './toast'
+import { groupInt, whenText } from './format'
+import type { ComfyCopyAnswer } from './runTypes'
+import { useRunRoute } from './useRuns'
+import { ComfyFolderDialog } from './ComfyFolder'
+import type { SavedAnswer, SavedFile, StatusAnswer, TrimPlan } from './runTypes'
+
+export const NO_FILES_REASON = 'The job folder now holds a later run; only the kept copies are here.'
+
+export function sizeText(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '-'
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
+  return `${(bytes / 1024 ** 3).toFixed(2)} GB`
+}
+
+const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? p
+const parentOf = (p: string): string => { const s = p.replace(/[\\/][^\\/]*$/, ''); return s === p ? '' : s }
+
+/** The classic's report_copy / report_copy_many wording. */
+export function copyToast(r: ComfyCopyAnswer | null, name: string): { main: string; note: string } {
+  if (!r) return { main: `Copied ${name} to ComfyUI`, note: '' }
+  const note = r.note ?? ''
+  if (r.result === 'same') {
+    const t = r.targets ?? []
+    return { main: `Already in ComfyUI: ${t.length === 1 ? t[0] : t.map(baseName).join(', ')}`, note }
+  }
+  const c = r.copied ?? []
+  return { main: c.length ? `Copied ${c.map(baseName).join(', ')} to ${parentOf(c[0])}` : `Copied ${name} to ComfyUI`, note }
+}
+
+export interface FileBlock {
+  title: string
+  groups: { title: string; files: SavedFile[] }[]
+}
+
+/** One "LoRA files" block for every single-file group; a group of several files (an expert pair) is its own block. */
+export function lorablocks(groups: { title: string; files: SavedFile[] }[]): FileBlock[] {
+  const out: FileBlock[] = []
+  const singles = groups.filter((g) => g.files.length === 1)
+  const flat: FileBlock = { title: 'LoRA files', groups: [{ title: 'LoRA files', files: singles.flatMap((g) => g.files) }] }
+  let placed = false
+  for (const g of groups) {
+    if (g.files.length === 1) {
+      if (!placed) { out.push(flat); placed = true }
+    } else if (g.files.length > 1) out.push({ title: g.title, groups: [g] })
+  }
+  return out
+}
+
+const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
+
+function FileRow({ f, comfyui, busy, onCopy, onFolder }: { f: SavedFile; comfyui: boolean; busy: boolean; onCopy: (f: SavedFile) => void; onFolder: () => void }) {
+  return (
+    <tr>
+      <td className="cv-left"><b>{f.name}</b>{f.best && <span className="rz-badge rz-badge--sm rz-badge--ok fv-best"><I.Trophy className="rz-icon" aria-hidden />Best</span>}</td>
+      <td className="rz-tnum">{f.step != null ? groupInt(f.step) : '-'}</td>
+      <td className="rz-tnum">{f.likeness != null ? `${f.likeness.toFixed(1)}%` : '-'}</td>
+      <td className="rz-tnum">{sizeText(f.size)}</td>
+      <td className="rz-tnum">{whenText(f.modified) || '-'}</td>
+      <td className="fv-act">
+        <a className="rz-btn rz-btn--secondary rz-btn--sm" href={f.url} download><I.Download className="rz-icon" aria-hidden />Download</a>
+        {comfyui && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy} onClick={() => onCopy(f)}><I.Copy className="rz-icon" aria-hidden />Copy to ComfyUI</button>}
+        {comfyui && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-label="ComfyUI LoRA folder settings" title="ComfyUI LoRA folder settings" onClick={onFolder}><I.Settings className="rz-icon" aria-hidden /></button>}
+      </td>
+    </tr>
+  )
+}
+
+export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: boolean; job?: string }) {
+  const id = answer.canonical
+  const saved = useRunRoute<SavedAnswer>(id, '/saved', answer.files)
+  const [keep, setKeep] = useState(3)
+  const [plan, setPlan] = useState<TrimPlan | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [conflict, setConflict] = useState<{ name: string; text: string } | null>(null)
+  const [folderDlg, setFolderDlg] = useState<{ retry?: { name: string; how?: 'replace' | 'both' } } | null>(null)
+  const hasLikeness = !!(answer.status?.probes?.length || answer.record?.probes?.combined?.length)
+  const d = saved.data
+  const blocks = useMemo(() => lorablocks(d?.groups ?? []), [d])
+
+  if (!answer.files) {
+    return (
+      <div className="rp-empty rp-empty--page">
+        <I.Info className="rz-icon" aria-hidden />
+        <span>{answer.kind === 'queue' ? 'A waiting run has no files yet.' : `This run's files are not here. ${NO_FILES_REASON}`}</span>
+      </div>
+    )
+  }
+  const loras = (d?.groups ?? []).reduce((n, g) => n + g.files.length, 0)
+  const total = (d?.groups ?? []).reduce((n, g) => n + g.files.reduce((m, f) => m + f.size, 0), 0)
+  const folder = String(answer.status?.job_dir ?? answer.status?.output_dir ?? '')
+
+  const copy = async (name: string, how?: 'replace' | 'both') => {
+    setBusy(true)
+    try {
+      const r = await sendJson<ComfyCopyAnswer | null>('POST', runPath(id, '/comfyui'), how ? { name, how } : { name })
+      const t = copyToast(r, name)
+      toast(t.main)
+      if (t.note) toast(t.note, 'info')
+      setConflict(null)
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'comfyui_folder') setFolderDlg({ retry: { name, how } })
+      else if (e instanceof ApiError && e.code === 'exists') setConflict({ name, text: e.message })
+      else toast(errText(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const makePlan = async () => {
+    setBusy(true)
+    try {
+      setPlan(await sendJson<TrimPlan>('POST', runPath(id, '/trim'), { keep, apply: false }))
+    } catch (e) {
+      toast(errText(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const applyPlan = async () => {
+    setBusy(true)
+    try {
+      const r = await sendJson<TrimPlan>('POST', runPath(id, '/trim'), { keep, apply: true })
+      toast(String(r.summary ?? 'The older files are moved.'))
+      setPlan(null)
+      saved.reload()
+    } catch (e) {
+      toast(errText(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const report = async () => {
+    setBusy(true)
+    try {
+      await sendJson('POST', runPath(id, '/report'))
+      toast('The run report was made in the run folder.')
+    } catch (e) {
+      toast(errText(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const zips: [keyof SavedAnswer['zips'], string][] = [['loras', 'All LoRAs (.zip)'], ['logs', 'Logs and settings (.zip)'], ['probes', 'Probe images (.zip)'], ['samples', 'Sample images (.zip)']]
+  return (
+    <div className="fv">
+      {!saved.loaded && <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>Loading the saved files.</span></div>}
+      {saved.error && !d && <div className="rp-empty"><I.Error className="rz-icon" aria-hidden /><span>The saved files could not be read: {saved.error}</span></div>}
+      {d && (
+        <>
+          <p className="cv-sum rz-tnum">{loras ? `${loras} LoRA ${loras === 1 ? 'file' : 'files'}, ${sizeText(total)}${folder ? ` in ${folder}` : ''}` : 'No LoRA saved yet.'}</p>
+          {blocks.map((b) => (
+            <section key={b.title} className="rp-card cv-sec" aria-label={b.title}>
+              <div className="rp-card__h"><h2>{b.title}</h2></div>
+              <div className="cv-tablewrap">
+                <table className="cv-table" aria-label={b.title}>
+                  <thead><tr><th className="cv-left">File</th><th>Step</th><th>Likeness</th><th>Size</th><th>Saved</th><th /></tr></thead>
+                  <tbody>
+                    {b.groups.map((g) => (
+                      <Fragment key={g.title}>
+                        {g.title !== b.title ? <tr className="fv-grouprow"><th className="cv-left" colSpan={6} scope="colgroup">{g.title}</th></tr> : null}
+                        {g.files.map((f) => <FileRow key={f.name} f={f} comfyui={d.comfyui} busy={busy} onCopy={(x) => copy(x.name)} onFolder={() => setFolderDlg({})} />)}
+                      </Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ))}
+          {d.states.length > 0 && <p className="cv-sum"><b>Training states:</b> {d.states.map((s) => `${s.name} (${sizeText(s.size)})`).join(', ')}</p>}
+        </>
+      )}
+      <section className="rp-card cv-sec" aria-label="Downloads and tools">
+        <div className="rp-card__h"><h2>Downloads and tools</h2></div>
+        <div className="fv-btns">
+          {zips.map(([k, label]) => {
+            const url = d?.zips[k] ?? null
+            return url
+              ? <a key={k} className="rz-btn rz-btn--secondary rz-btn--sm" href={url} download><I.Archive className="rz-icon" aria-hidden />{label}</a>
+              : <button key={k} type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled title="Nothing to put in this ZIP yet"><I.Archive className="rz-icon" aria-hidden />{label}</button>
+          })}
+          {hasLikeness && <a className="rz-btn rz-btn--secondary rz-btn--sm" href={runPath(id, '/likeness.xlsx')}><I.FileSpreadsheet className="rz-icon" aria-hidden />Likeness spreadsheet (.xlsx)</a>}
+          <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy || isLive} title={isLive ? 'The report is made when the run is not running' : 'Make the run report in the run folder'} onClick={report}><I.FileText className="rz-icon" aria-hidden />Make report</button>
+        </div>
+      </section>
+      <section className="rp-card cv-sec" aria-label="Keep newest">
+        <div className="rp-card__h"><h2>Keep newest</h2></div>
+        <p className="cv-hint">Move the older checkpoint files of this run into a side folder, keeping the newest ones (and the best). You see the plan first; nothing moves until you apply it.</p>
+        <div className="fv-btns">
+          <label className="mv-f"><span className="rz-faint">Keep the newest</span>
+            <input className="rz-input fv-keep" type="number" min={1} max={999} value={keep} onChange={(e) => { setKeep(Math.max(1, Math.min(999, Math.round(Number(e.target.value) || 1)))); setPlan(null) }} />
+          </label>
+          <button type="button" className="rz-btn rz-btn--secondary" disabled={busy || isLive} title={isLive ? 'Not while the run is running' : undefined} onClick={makePlan}>Show the plan</button>
+        </div>
+        {plan && (
+          <div className="fv-plan" role="status">
+            <p className="cv-sum">{plan.summary ?? ''}</p>
+            {plan.refused ? <p className="cv-sum"><I.Warn className="rz-icon" aria-hidden /> {plan.refused}</p> : null}
+            {plan.files && plan.files.length > 0 && <p className="cv-hint">{plan.files.slice(0, 12).join(', ')}{plan.files.length > 12 ? `, and ${plan.files.length - 12} more` : ''}</p>}
+            <button type="button" className="rz-btn rz-btn--danger" disabled={busy || !!plan.refused || !plan.count} onClick={applyPlan}>Move these files</button>
+          </div>
+        )}
+      </section>
+      {folderDlg && <ComfyFolderDialog onClose={() => setFolderDlg(null)} onSaved={() => { const r = folderDlg.retry; if (r) copy(r.name, r.how) }} />}
+      {conflict && (
+        <Dialog
+          title="A different file is already there"
+          desc={`${conflict.text} Replace it, keep both (the new copy gets a number), or cancel.`}
+          onClose={() => setConflict(null)}
+          foot={<>
+            <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setConflict(null)}>Cancel</button>
+            <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => copy(conflict.name, 'both')}>Keep both</button>
+            <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={() => copy(conflict.name, 'replace')}>Replace</button>
+          </>}
+        />
+      )}
+    </div>
+  )
+}
