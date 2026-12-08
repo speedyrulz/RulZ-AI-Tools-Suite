@@ -414,6 +414,18 @@ def sync_alpha_scale(cfg, boxes, why) -> None:
 
 
 PRODIGYPLUS_LOCKS = {"learning_rate": 1.0, "lora_ema": 0.0, "max_grad_norm": 0.0}  # what prodigyplus needs in these boxes
+# the classic page's note under Optimizer while prodigyplus is picked (moved from webui.py; the draft serves it on the
+# three boxes it locks)
+PRODIGYPLUS_NOTE = ("prodigyplus (Prodigy + Schedule-Free, vendored from prodigy-plus-schedule-free; never run on a "
+                    "real model here) finds its own learning rate, so the Learning rate box is a multiplier locked to "
+                    "1.0, and it averages its weights instead of following a schedule: saves, samples and probes use "
+                    "that average, so the weight average (EMA) and the gradient clip are off and locked, and the "
+                    "schedule and warm-up do nothing. It cannot be raced, trained on a split model or used for a "
+                    "full fine-tune, and takes neither LoRA+, per-image learning rate, likeness lr control, weight "
+                    "noise nor the reward stage. It keeps a full-precision copy of every weight (about 4.4 bytes a "
+                    "weight of optimizer state).")
+# why Split the region sweeps is greyed out (sync_sweep_split): the sentence of its classic tooltip that says so
+SWEEP_SPLIT_NOTE = "Needs Region sweeps on the second GPU."
 
 
 def held_value(value) -> bool:
@@ -458,20 +470,206 @@ def default_save_path(current: str, typed: bool, job_name: str) -> str:
     return current if typed and current else f"configs/{job_name}.yaml"
 
 
+# ---------------------------------------------------------------- the controls this machine fills
+DEVICE_KEYS = ("device", "devices", "text_encoder_device")
+
+
+def device_entries(gpus: list[str], default_devices: str) -> dict[str, dict]:
+    """What a fresh classic page holds in the three controls this machine fills, from its GPU list (webui._gpus():
+    "cuda:0", ... or ["cpu"] without one): the Training GPU (the GPUs, the first picked), Devices (the first two GPUs,
+    comma separated, with two or more; else the setting's default) and the text encoder device (auto, the GPUs, cpu,
+    each once; auto picked). build_page's three lines, the headless form and the control spec's neutral entries all
+    read it."""
+    gpus = list(gpus) or ["cpu"]
+    return {"device": {"value": gpus[0], "options": gpus},
+            "devices": {"value": ",".join(gpus[:2]) if len(gpus) > 1 else default_devices},
+            "text_encoder_device": {"value": "auto", "options": list(dict.fromkeys(["auto"] + gpus + ["cpu"]))}}
+
+
+# ---------------------------------------------------------------- a new training (moved from webui.py)
+SUBJECT_REG_KEYS = ("reg_dir", "reg_caption", "reg_weight", "reg_per_epoch")
+SUBJECT_ISOLATION_KEYS = ("isolation", "isolation_class", "isolation_kind", "dop_weight", "dop_every",
+                          "isolation_pairs", "isolation_pair_weight", "isolation_balance", "isolation_keep_optimizer")
+
+
+def _inside_any(path: str, folders: list[str]) -> bool:
+    """Whether `path` is one of the folders or lies inside one (slash style, case on Windows and a trailing slash
+    do not matter; a relative path is read from the working folder, as the trainer does)."""
+    def norm(p: str) -> str:
+        return os.path.normcase(os.path.abspath(os.path.expanduser(p.strip().strip('"'))))
+
+    me = norm(path)
+    for folder in folders:
+        base = norm(folder)
+        if me == base or me.startswith(base.rstrip("/\\") + os.sep):
+            return True
+    return False
+
+
+def reset_subject_settings(w: dict, picked: list[str]) -> list[str]:
+    """What a new training clears from the last run's subject: the regularisation folder and its settings, LoRA
+    Isolation and its settings (back to TrainConfig's defaults) and the face and body references that name something
+    outside every picked dataset (those inside a picked folder stay). `w` is the form's widgets. Returns what was
+    cleared, in words ([] when there was nothing to clear)."""
+    dflt = TrainConfig()
+    cleared: list[str] = []
+
+    def reset(keys) -> dict[str, bool]:
+        changed = {}
+        for k in keys:
+            el = w.get(k)
+            if el is None:
+                continue
+            cur, want = el.value, getattr(dflt, k)
+            if cur == want or (cur in (None, "") and want in (None, "")):
+                continue
+            el.value = want
+            changed[k] = True
+        return changed
+
+    reg = reset(SUBJECT_REG_KEYS)
+    if reg:
+        cleared.append("the regularisation folder" if "reg_dir" in reg else "the regularisation settings")
+    iso = reset(SUBJECT_ISOLATION_KEYS)
+    if iso:
+        cleared.append("Isolation" if "isolation" in iso else "the Isolation settings")
+    for key, name in (("face_refs", "the face references"), ("body_refs", "the body references")):
+        el = w.get(key)
+        if el is None:
+            continue
+        value = el.value
+        lines = [str(x) for x in value] if isinstance(value, (list, tuple)) else str(value or "").splitlines()
+        lines = [x for x in lines if x.strip()]
+        kept = [x for x in lines if _inside_any(x, picked)]
+        if len(kept) != len(lines):
+            el.value = kept if isinstance(value, (list, tuple)) else "\n".join(kept)
+            cleared.append(name)
+    return cleared
+
+
+def new_training_note(cleared: list[str]) -> str:
+    """The note after a new training cleared `cleared` (reset_subject_settings' answer)."""
+    words = cleared[0] if len(cleared) == 1 else ", ".join(cleared[:-1]) + " and " + cleared[-1]
+    return f"New dataset: cleared {words} from the last run."
+
+
+class PickHistory:
+    """What the datasets picker remembers of a person's picks, to tell a new training (moved from webui.DatasetPicker,
+    which the headless DatasetsControl now shares): the picks of the current run of non-empty picks and those of the run
+    before it. The picker supplies `rows` (key -> row), `selected` (the picked paths), `user_listeners` and
+    `_picked()` (the keys picked now)."""
+
+    # what _track keeps (instance values replace these; they stand in for a picker made without __init__)
+    _now: frozenset = frozenset()
+    _run: frozenset = frozenset()
+    _gap_anchor: frozenset = frozenset()
+    user_listeners: tuple = ()
+
+    def _picked(self) -> set[str]:
+        raise NotImplementedError
+
+    def _track(self) -> None:
+        """Keeps what _user_ticked needs: the picks of the current run of non-empty picks, and those of the run
+        before it. Safe to call any number of times for one change."""
+        cur = self._picked()
+        if cur and not self._now:  # a run of picks begins: the last run's picks become the ones to compare with
+            self._gap_anchor = self._run
+            self._run = set()
+        if cur:
+            self._run |= cur
+        self._now = cur
+
+    def _user_ticked(self, key: str, new=None) -> None:
+        """A person ticked or unticked a row in the browser. Calls user_listeners when that starts a new training:
+        the row is picked, no other row is, and none of the folders picked last time (before everything was
+        unticked) is picked now. Adding a folder beside a picked one, unticking and re-ticking the same folder
+        are not a new training."""
+        if self.rows.get(key) is None:
+            return
+        picked = self._picked()
+        if not (new if isinstance(new, bool) else key in picked):
+            return
+        if any(k != key for k in picked):
+            return
+        prev = set(self._gap_anchor)
+        if prev and key not in prev:
+            for fn in self.user_listeners:
+                fn(prev, self.selected)
+
+
 # ---------------------------------------------------------------- the composite widgets, for a headless form
-class DatasetsControl:
+class DatasetsControl(PickHistory):
     """Stands in for webui.DatasetPicker: .value is the config's `datasets` list (the ticked rows) and .selected their
     paths, read and written as the picker's own fields keep them (a resolution snapped to MEGAPIXEL_CHOICES, repeats at
     least 1, a field left out of an entry when it holds its default). A row stays, unticked, when a value leaves it
-    out, as the picker's rows do. Which of its fields are shown (set_edit_visible, set_probe_visible) is kept only."""
+    out, as the picker's rows do. Which of its fields are shown (set_edit_visible, set_probe_visible) is kept only.
+
+    A person's click on a tick is user_tick(path, on) (the page's browser event: user_listeners hear a new training);
+    person_set(entries) is a whole list given as a person's clicks (the draft's PATCH). A value set by the program
+    (.value, .selected) is never one, and is tracked tick by tick as the page's checkboxes are (PickHistory)."""
 
     def __init__(self, value=None):
         self.rows: dict[str, dict] = {}
         self.on_change = None
         self.edit_visible = False
         self.probe_visible = False
+        self.user_listeners: list = []  # (the last picks, the picked paths) when a person's tick starts a new training
+        self._now: set[str] = set()
+        self._run: set[str] = set()
+        self._gap_anchor: set[str] = set()
         if value:
             self.value = value
+
+    def _picked(self) -> set[str]:
+        return {k for k, r in self.rows.items() if r["use"]}
+
+    def _tick(self, row: dict, on: bool) -> None:
+        """A row's tick set, as the page's checkbox: a change runs the picker's tracking (its on_value_change)."""
+        if row["use"] != on:
+            row["use"] = on
+            self._track()
+
+    def _fill(self, r: dict, d: dict) -> None:
+        r["res"] = sorted({min(MEGAPIXEL_CHOICES, key=lambda m, x=float(x): abs(m - x))
+                           for x in (d.get("resolutions") or [])})
+        r["rep"] = int(d.get("repeats") or 1)
+        r["trig"] = str(d.get("trigger") or "")
+        r["cls"] = str(d.get("class") or "")
+        r["kind"] = str(d.get("kind") or "auto")
+        r["wt"] = 1.0 if d.get("weight") is None else float(d.get("weight"))
+        r["smp"] = int(d.get("samples") or 0)
+        r["ctrl"] = str(d.get("control_dir") or "")
+        r["pface"] = str(d.get("probe_face_prompt") or "")
+        r["pbody"] = str(d.get("probe_body_prompt") or "")
+
+    def user_tick(self, path: str, on: bool) -> None:
+        """A person's click on a row's tick (the row added first when there is none): the value, then the browser's
+        event, which tells user_listeners when it starts a new training."""
+        row = self.ensure(path)
+        if row["use"] != bool(on):
+            row["use"] = bool(on)
+            self.changed()
+        self._user_ticked(self.key(path), bool(on))
+
+    def person_set(self, entries) -> None:
+        """A whole list given as a person's clicks: the rows it leaves out unticked one by one, then each row's fields
+        set, then the rows it adds ticked one by one in its order (each a user_tick). So taking one dataset away and
+        another in is a new training when a person's unticking and ticking would be one."""
+        want: dict[str, dict] = {}
+        for d in entries or []:
+            d = d if isinstance(d, dict) else {"path": str(d)}
+            path = str(d.get("path") or "").strip()
+            if path:
+                want[self.key(path)] = {**d, "path": path}
+        for key, r in list(self.rows.items()):
+            if r["use"] and key not in want:
+                self.user_tick(r["path"], False)
+        for key, d in want.items():
+            self._fill(self.ensure(d["path"]), d)
+        for key, d in want.items():
+            if not self.rows[key]["use"]:
+                self.user_tick(self.rows[key]["path"], True)
+        self.changed()
 
     @staticmethod
     def key(path) -> str:
@@ -508,25 +706,15 @@ class DatasetsControl:
     @value.setter
     def value(self, entries) -> None:
         for r in self.rows.values():
-            r["use"] = False
+            self._tick(r, False)
         for d in entries or []:
             d = d if isinstance(d, dict) else {"path": str(d)}
             path = str(d.get("path") or "").strip()
             if not path:
                 continue
             r = self.ensure(path)
-            r["res"] = sorted({min(MEGAPIXEL_CHOICES, key=lambda m, x=float(x): abs(m - x))
-                               for x in (d.get("resolutions") or [])})
-            r["rep"] = int(d.get("repeats") or 1)
-            r["trig"] = str(d.get("trigger") or "")
-            r["cls"] = str(d.get("class") or "")
-            r["kind"] = str(d.get("kind") or "auto")
-            r["wt"] = 1.0 if d.get("weight") is None else float(d.get("weight"))
-            r["smp"] = int(d.get("samples") or 0)
-            r["ctrl"] = str(d.get("control_dir") or "")
-            r["pface"] = str(d.get("probe_face_prompt") or "")
-            r["pbody"] = str(d.get("probe_body_prompt") or "")
-            r["use"] = True
+            self._fill(r, d)
+            self._tick(r, True)
         self.changed()
 
     @property
@@ -539,7 +727,7 @@ class DatasetsControl:
         for p in paths or []:
             self.ensure(p)
         for k, r in self.rows.items():
-            r["use"] = k in want
+            self._tick(r, k in want)
         self.changed()
 
     def set_edit_visible(self, visible: bool) -> None:
@@ -549,6 +737,7 @@ class DatasetsControl:
         self.probe_visible = bool(visible)
 
     def changed(self) -> None:
+        self._track()
         if self.on_change is not None:
             self.on_change()
 
@@ -664,6 +853,9 @@ ROLES = {  # what wire(role, *keys) hangs on the keys' controls (Form.w, else Fo
     "identity_preset": "the Identity preset switch (preset_toggle): on applies the identity recipe, off puts back the "
                        "settings from before it (on_preset_toggle)",
     "sweep_split": "sweep_async: Split the region sweeps is greyed out without Region sweeps on the second GPU",
+    "new_training": "datasets: a person's tick of a dataset that starts a new training clears the last run's subject "
+                    "settings (new_training, on the picker's user_listeners: the browser's event, never a value set "
+                    "by the program)",
 }
 IDENTITY_NOTE = ("Identity preset applied ({n} settings: region loss, LoRA+ 4, adamw8bit, crops without upscaling, "
                  "SAM 3 masks, probes every 25, best/early-stop, curriculum 0.5, loss watch + per-image lr). Set "
@@ -701,6 +893,9 @@ class RulesEngine:
         self.start_lr = None  # the Automagic / Keel "Start lr" box
         self.labels: dict = {}  # role -> the page's label for it (why controls are greyed out; the preset's note)
         self.advanced = False  # the owner's Advanced switch (the page's, both tabs): off, Alpha follows Rank
+        # whether a Rank change moves Alpha now, set by the form's owner: the classic page's "Advanced is off"
+        # (advanced_off, the default); the draft's "lora_alpha is not the owner's"
+        self.alpha_follows_rank: Callable[[], bool] = self.advanced_off
         self.preset_snapshot: TrainConfig | None = None  # the settings from before the Identity preset was switched on
         self.preset_applying = False  # on_preset_toggle is loading the preset's values (or the ones before it)
         self.review: Callable[[], Any] | None = None  # the owner's job after a change its review follows
@@ -1259,10 +1454,16 @@ class RulesEngine:
 
     # ---- moved from the wizard and build_page in 4.74.0 (recorded first on the code before the move)
     def follow_rank(self, e) -> None:
-        """Alpha follows Rank while the Advanced switch is off: on any change of Rank (a user's, a rule's, a load's or
-        a restore's; the wizard ran it through its bound copy of Rank, so before Rank's own handlers)."""
-        if not self.advanced and e.value:
+        """Alpha follows Rank while the owner's predicate says so (alpha_follows_rank: the classic page's is "the
+        Advanced switch is off", the draft's "lora_alpha is not the owner's"): on any change of Rank (a user's, a
+        rule's, a load's or a restore's; the wizard ran it through its bound copy of Rank, so before Rank's own
+        handlers)."""
+        if self.alpha_follows_rank() and e.value:
             self.w["lora_alpha"].value = float(e.value)
+
+    def advanced_off(self) -> bool:
+        """The classic page's alpha_follows_rank: Alpha follows Rank while the Advanced switch is off."""
+        return not self.advanced
 
     def on_preset_toggle(self, e) -> None:
         """The Identity preset switch: on keeps the settings as they are (the snapshot) and loads the identity recipe
@@ -1289,6 +1490,14 @@ class RulesEngine:
     def sync_sweep_split(self, _=None) -> None:
         """Split the region sweeps is greyed out while Region sweeps on the second GPU is off."""
         self.w["sweep_split"].set_enabled(bool(self.w["sweep_async"].value))
+
+    # ---- moved from build_page in phase 3 release 2 (recorded first on the code before the move)
+    def new_training(self, _prev, now) -> None:
+        """A person picked a different dataset: the last run's subject settings go (a restore, a Reset, the wizard or a
+        loaded config set the datasets without this event)."""
+        cleared = reset_subject_settings(self.w, now)
+        if cleared:
+            self.notify(new_training_note(cleared), type="info")
 
     # ---- wiring
     def wire(self, role: str, *keys: str, boxes=None, start_lr=None, why=None, note=None) -> None:
@@ -1351,5 +1560,7 @@ class RulesEngine:
                 ctl.on_value_change(self.on_preset_toggle)
             elif role == "sweep_split":
                 ctl.on_value_change(self.sync_sweep_split)
+            elif role == "new_training":
+                ctl.user_listeners.append(self.new_training)
         if role == "sweep_split":
             self.sync_sweep_split()  # (as the bind_enabled_from it replaces: greyed out from the start)

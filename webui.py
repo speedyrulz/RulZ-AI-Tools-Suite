@@ -58,10 +58,11 @@ from rulztrainer.app.security import PROXY_HEADERS, is_local_viewer
 from rulztrainer.app import rules as form_rules
 from rulztrainer.app.rules import (CUSTOM, EXTRA_TARGETS, FAMILY_FORM_KEYS, FAMILY_MODE_VALUES, FILE_QUANT_LABELS,
                                    FILE_SOURCE, FORM_FAMILY_KEYS, HF_ONLY_ARCHS, HF_SOURCE, LTX_ARCHS, MERGE_EXPERTS,
-                                   N_BLOCKS, N_BLOCKS_MAX, PRODIGYPLUS_LOCKS, TARGETS, _LORA_MODE_VALUES, anima_29b,
-                                   default_save_path, family_blocks, file_quant_options, is_wan22_14b_arch,
-                                   merge_loras_clean, preset_arch, schedule_reason, single_file_source_allowed,
-                                   sync_alpha_scale, sync_schedule, sync_weight_noise)
+                                   N_BLOCKS, N_BLOCKS_MAX, PRODIGYPLUS_LOCKS, SUBJECT_ISOLATION_KEYS, SUBJECT_REG_KEYS,
+                                   TARGETS, _LORA_MODE_VALUES, anima_29b, default_save_path,
+                                   family_blocks, file_quant_options, is_wan22_14b_arch, merge_loras_clean,
+                                   new_training_note, preset_arch, reset_subject_settings, schedule_reason,
+                                   single_file_source_allowed, sync_alpha_scale, sync_schedule, sync_weight_noise)
 try:  # renting a vast.ai GPU and sending a run there: a missing or broken module only leaves it out
     from rulztrainer import vastui
 except Exception as _vast_error:  # noqa: BLE001
@@ -2372,17 +2373,12 @@ class _NoBox:
     value = ""
 
 
-class DatasetPicker:
+class DatasetPicker(form_rules.PickHistory):
     """The datasets a run trains on: a row per known dataset with a tick, its own resolutions (none picked: the run's
     training resolutions) and its repeats (how many times each of its images comes up per epoch). .value is the
     config's `datasets` list (the ticked rows) and .selected their paths, so the Form, the wizard and the Dataset tab
-    use it like any other widget."""
-
-    # what _track keeps (instance values replace these; they stand in for a picker made without __init__)
-    _now: frozenset = frozenset()
-    _run: frozenset = frozenset()
-    _gap_anchor: frozenset = frozenset()
-    user_listeners: tuple = ()
+    use it like any other widget. What it remembers of a person's picks (_track, _user_ticked) is the rules engine's
+    PickHistory, which the headless form's DatasetsControl shares."""
 
     def __init__(self, on_change=None):
         self.rows: dict[str, dict] = {}
@@ -2598,33 +2594,8 @@ class DatasetPicker:
         else:
             r["info"].classes(remove="rz-warn")
 
-    def _track(self) -> None:
-        """Keeps what _user_ticked needs: the picks of the current run of non-empty picks, and those of the run
-        before it. Safe to call any number of times for one change."""
-        cur = {k for k, r in self.rows.items() if r["use"].value}
-        if cur and not self._now:  # a run of picks begins: the last run's picks become the ones to compare with
-            self._gap_anchor = self._run
-            self._run = set()
-        if cur:
-            self._run |= cur
-        self._now = cur
-
-    def _user_ticked(self, key: str, new=None) -> None:
-        """A person ticked or unticked a row in the browser. Calls user_listeners when that starts a new training:
-        the row is picked, no other row is, and none of the folders picked last time (before everything was
-        unticked) is picked now. Adding a folder beside a picked one, unticking and re-ticking the same folder
-        are not a new training."""
-        row = self.rows.get(key)
-        if row is None:
-            return
-        if not (new if isinstance(new, bool) else bool(row["use"].value)):
-            return
-        if any(r["use"].value for k, r in self.rows.items() if k != key):
-            return
-        prev = set(self._gap_anchor)
-        if prev and key not in prev:
-            for fn in self.user_listeners:
-                fn(prev, self.selected)
+    def _picked(self) -> set[str]:
+        return {k for k, r in self.rows.items() if r["use"].value}
 
     def changed(self) -> None:
         self._track()
@@ -2634,70 +2605,8 @@ class DatasetPicker:
             self.on_change()
 
 
-SUBJECT_REG_KEYS = ("reg_dir", "reg_caption", "reg_weight", "reg_per_epoch")
-SUBJECT_ISOLATION_KEYS = ("isolation", "isolation_class", "isolation_kind", "dop_weight", "dop_every",
-                          "isolation_pairs", "isolation_pair_weight", "isolation_balance", "isolation_keep_optimizer")
-
-
-def _inside_any(path: str, folders: list[str]) -> bool:
-    """Whether `path` is one of the folders or lies inside one (slash style, case on Windows and a trailing slash
-    do not matter; a relative path is read from the working folder, as the trainer does)."""
-    def norm(p: str) -> str:
-        return os.path.normcase(os.path.abspath(os.path.expanduser(p.strip().strip('"'))))
-
-    me = norm(path)
-    for folder in folders:
-        base = norm(folder)
-        if me == base or me.startswith(base.rstrip("/\\") + os.sep):
-            return True
-    return False
-
-
-def reset_subject_settings(w: dict, picked: list[str]) -> list[str]:
-    """What a new training clears from the last run's subject: the regularisation folder and its settings, LoRA
-    Isolation and its settings (back to TrainConfig's defaults) and the face and body references that name something
-    outside every picked dataset (those inside a picked folder stay). `w` is the form's widgets. Returns what was
-    cleared, in words ([] when there was nothing to clear)."""
-    dflt = TrainConfig()
-    cleared: list[str] = []
-
-    def reset(keys) -> dict[str, bool]:
-        changed = {}
-        for k in keys:
-            el = w.get(k)
-            if el is None:
-                continue
-            cur, want = el.value, getattr(dflt, k)
-            if cur == want or (cur in (None, "") and want in (None, "")):
-                continue
-            el.value = want
-            changed[k] = True
-        return changed
-
-    reg = reset(SUBJECT_REG_KEYS)
-    if reg:
-        cleared.append("the regularisation folder" if "reg_dir" in reg else "the regularisation settings")
-    iso = reset(SUBJECT_ISOLATION_KEYS)
-    if iso:
-        cleared.append("Isolation" if "isolation" in iso else "the Isolation settings")
-    for key, name in (("face_refs", "the face references"), ("body_refs", "the body references")):
-        el = w.get(key)
-        if el is None:
-            continue
-        value = el.value
-        lines = [str(x) for x in value] if isinstance(value, (list, tuple)) else str(value or "").splitlines()
-        lines = [x for x in lines if x.strip()]
-        kept = [x for x in lines if _inside_any(x, picked)]
-        if len(kept) != len(lines):
-            el.value = kept if isinstance(value, (list, tuple)) else "\n".join(kept)
-            cleared.append(name)
-    return cleared
-
-
-def new_training_note(cleared: list[str]) -> str:
-    """The note after a new training cleared `cleared` (reset_subject_settings' answer)."""
-    words = cleared[0] if len(cleared) == 1 else ", ".join(cleared[:-1]) + " and " + cleared[-1]
-    return f"New dataset: cleared {words} from the last run."
+# SUBJECT_REG_KEYS, SUBJECT_ISOLATION_KEYS, reset_subject_settings and new_training_note: rulztrainer/app/rules.py
+# (imported above; a new training is the rules engine's new_training role since phase 3 release 2)
 
 
 def add_ref_path(text: str, path: str) -> str:
@@ -3339,7 +3248,7 @@ def fits_options(widget, value) -> bool:
         return False
 
 
-def headless_form(spec: dict | None = None, notify=None) -> Form:
+def headless_form(spec: dict | None = None, notify=None, gpus: list[str] | None = None) -> Form:
     """The classic Train form without a page: the same Form and Model rules engine over rules.Control stand-ins (and
     the composites' stand-ins) built from the control spec (rulztrainer/app/form_controls.json, generated from the
     real page and checked against it), wired in the order build_page wires the engine. A change set on a control
@@ -3349,10 +3258,13 @@ def headless_form(spec: dict | None = None, notify=None) -> Form:
     (apply_family_support) and runs no other rule on its own (the page's
     restore_page: form.restore(snapshot), then form.rules.restore_page_state(state)). It is the form with the wizard
     untouched; the Advanced switch is form.rules.advanced (off: Alpha follows Rank), which its owner sets. The new UI's
-    settings draft gets it through new_ui_hooks().form_factory."""
+    settings draft gets it through new_ui_hooks().form_factory. `gpus` (_gpus()): the device controls hold what a
+    fresh page on that machine holds (rules.device_entries, as build_page); None: the spec's neutral values."""
     spec = spec if spec is not None else form_rules.load_spec()
+    machine = form_rules.device_entries(gpus, TrainConfig().devices) if gpus is not None else {}
     f = Form()
     for entry in spec["controls"]:
+        entry = {**entry, **machine.get(entry["key"], {})}
         (f.w if entry["in"] == "w" else f.extras)[entry["key"]] = form_rules.spec_control(entry)
     f.notices = []
     f.notify = notify if notify is not None else (lambda message, **kwargs: f.notices.append((str(message), kwargs)))
@@ -4486,14 +4398,7 @@ WEIGHT_NOISE_BOUND_TIP = ("After the noise, scales each weight tensor back to th
                           "over a long run.")
 
 
-PRODIGYPLUS_NOTE = ("prodigyplus (Prodigy + Schedule-Free, vendored from prodigy-plus-schedule-free; never run on a "
-                    "real model here) finds its own learning rate, so the Learning rate box is a multiplier locked to "
-                    "1.0, and it averages its weights instead of following a schedule: saves, samples and probes use "
-                    "that average, so the weight average (EMA) and the gradient clip are off and locked, and the "
-                    "schedule and warm-up do nothing. It cannot be raced, trained on a split model or used for a "
-                    "full fine-tune, and takes neither LoRA+, per-image learning rate, likeness lr control, weight "
-                    "noise nor the reward stage. It keeps a full-precision copy of every weight (about 4.4 bytes a "
-                    "weight of optimizer state).")
+PRODIGYPLUS_NOTE = form_rules.PRODIGYPLUS_NOTE  # (the draft shows it on the boxes prodigyplus locks)
 
 
 def steps_readout(steps, batch_size, accumulation, gpus, datasets, crops: bool = False) -> str:
@@ -20892,10 +20797,11 @@ def build_page(local: bool = True):
                                 .tooltip("data parallel: a model copy per GPU, each trains its own images, LoRA grads "
                                          "are averaged (about 1.7-2x throughput). model split: blocks divided across "
                                          "GPUs, half the memory per GPU, not faster.")
-                            w["device"] = ui.select(gpus, value=gpus[0], label="Training GPU").classes("w-40") \
+                            dev = form_rules.device_entries(gpus, d.devices)  # (the headless form's too)
+                            w["device"] = ui.select(dev["device"]["options"], value=dev["device"]["value"],
+                                                    label="Training GPU").classes("w-40") \
                                 .bind_visibility_from(w["multi_gpu"], "value", lambda x: x == "off")
-                            w["devices"] = ui.input("Devices (first = primary)",
-                                                    value=",".join(gpus[:2]) if len(gpus) > 1 else d.devices) \
+                            w["devices"] = ui.input("Devices (first = primary)", value=dev["devices"]["value"]) \
                                 .classes("w-56").bind_visibility_from(w["multi_gpu"], "value", lambda x: x != "off") \
                                 .tooltip("The GPUs to use, comma separated (cuda:0,cuda:1). The first is the primary.")
                             w["split_plan"] = ui.input("Split plan (empty = auto-balance)", value=d.split_plan) \
@@ -20981,8 +20887,8 @@ def build_page(local: bool = True):
                                          "when most blocks are kept. Experimental.")
                         with advanced():
                             with fields():
-                                w["text_encoder_device"] = ui.select(list(dict.fromkeys(["auto"] + gpus + ["cpu"])),
-                                                                     value="auto",
+                                w["text_encoder_device"] = ui.select(dev["text_encoder_device"]["options"],
+                                                                     value=dev["text_encoder_device"]["value"],
                                                                      label="Text encoder device (caching)") \
                                     .classes("w-56") \
                                     .tooltip("Where the text encoder runs while the captions are cached. auto splits "
@@ -23119,15 +23025,8 @@ def build_page(local: bool = True):
                                          "N = that many. Each epoch takes the next pictures of a shuffled pass, so "
                                          "the whole folder is seen before any picture repeats.")
 
-                        def new_training(_prev, now):
-                            """A person picked a different dataset: the last run's subject settings go (a restore, a
-                            Reset, the wizard or a loaded config set the datasets without this event)."""
-                            cleared = reset_subject_settings(w, now)
-                            if cleared:
-                                ui.notify(new_training_note(cleared), type="info")
-
-                        if isinstance(w.get("datasets"), DatasetPicker):
-                            w["datasets"].user_listeners.append(new_training)
+                        # a person's pick of a different dataset clears the last run's subject settings
+                        f.rules.wire("new_training", "datasets")
 
                     # ---- Likeness probes
                     with sections.section("Likeness", "Likeness probes & controller",
@@ -23172,8 +23071,8 @@ def build_page(local: bool = True):
                                          "training GPU).")
                             w["sweep_split"] = ui.switch("Split the region sweeps with the training GPU",
                                                          value=d.sweep_split) \
-                                .tooltip("Experimental, never run on a real GPU yet. Needs Region sweeps on the second "
-                                         "GPU. Each sweep's pictures are divided between the two GPUs: the second GPU "
+                                .tooltip(f"Experimental, never run on a real GPU yet. {form_rules.SWEEP_SPLIT_NOTE} "
+                                         "Each sweep's pictures are divided between the two GPUs: the second GPU "
                                          "reads as many as it finishes before the next sweep is due (measured from the "
                                          "run's own sweeps and step time; the held-out pictures always go there), and "
                                          "training reads the rest at once between steps with the same weight average, "
@@ -26666,6 +26565,7 @@ def new_ui_hooks():
                  vast_account=vast_account, history_job_dir=lambda rec, runs: history_job_dir(rec, runs),
                  fleet=(lambda: fleet()) if VAST_INSTANCE is None else None,
                  form_factory=lambda **kwargs: headless_form(**kwargs), draft_file=DRAFT_FILE,
+                 gpus=lambda: _gpus(),
                  # ---- phase 2 (Runs)
                  runs_folders=runs_folders, models_dir=lambda: ROOT / "models",
                  history_rows=lambda runs: history_rows(runs), history_label=lambda r: history_label(r),
