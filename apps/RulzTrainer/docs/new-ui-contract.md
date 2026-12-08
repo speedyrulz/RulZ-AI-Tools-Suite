@@ -396,7 +396,10 @@ Needs the token. Body `{"rev": <the rev the change was made on>, "set": {<key>: 
   state: the settings from before the Identity preset (switching it off still brings them back) and the values
   prodigyplus holds (restore puts the locked values back before the optimizer, whose rule would then hold those:
   leaving prodigyplus gives the user's values back), with the Advanced state off. A file written before
-  `prodigyplus_held` (4.74.0 before its fix) loads as before. The classic page keeps the same in `.webui_form.json`.
+  `prodigyplus_held` (4.74.0 before its fix) loads as before. The classic page keeps the same in `.webui_form.json`,
+  and since 4.74.1 also the loaded config (`base`: `Form.base_state()`, put back with `Form.restore_base()` before the
+  form), which the settings without a field come from (`to_config`); Reset puts back none. The draft has no Load yet,
+  so it has no loaded config to keep: Load comes to the draft in phase 3, and with it `base` in its file.
   The rev goes on from the saved one.
 - A fresh draft is not a restored one in one way: a fresh classic page never applies the default model's own limits
   (MOSS-Image's rules: known classic bug 1, kept for the owner's decision), and a fresh draft does as the page does;

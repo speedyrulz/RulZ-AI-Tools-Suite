@@ -32,8 +32,9 @@ redirected into a temporary folder. An intended change to the model rules: run
 
 --headless runs the same scenarios on the headless form instead (webui.headless_form(): the same Form and rules engine
 over rules.Control stand-ins, no page, no NiceGUI user simulation); --check --headless compares it with the same
-golden. A reload there is snapshot() and the rules engine's page_state() -> JSON (as persist() writes them) -> a new
-headless form -> restore(), then restore_page_state(), as the page's restore_page does; the Advanced switch is the
+golden. A reload there is snapshot(), the loaded config (base_state()) and the rules engine's page_state() -> JSON (as
+persist() writes them) -> a new headless form -> restore_base(), restore(), then restore_page_state(), as the page's
+restore_page does; the Advanced switch is the
 engine's `advanced` state there (the page sets it from its switch). The "both_paths" scenario runs once (there is no
 browser for its User API run).
 
@@ -41,6 +42,8 @@ The scenarios marked "added in 4.74.0" were recorded on the code before the rule
 Identity preset switch and Split the region sweeps' greying over (the older steps came out byte for byte the same);
 "prodigyplus_reload" was recorded first on the code before the engine's page state kept the values prodigyplus holds
 (the user's values came back only after that fix: the two steps that leave prodigyplus after a reload changed).
+"load_reload" (added in 4.74.1) was recorded first on the code before the page saved the loaded config with the form
+(after its first reload the loaded settings without a field fell back to their defaults).
 
 --dump-controls writes rulztrainer/app/form_controls.json, the control spec the headless form is built from: every
 Form.w and Form.extras key of the fresh classic page in order (kind, value, choices, greyed out) and the rules
@@ -209,6 +212,12 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
                             ("set", "optimizer", "prodigyplus"), ("reload",), ("set", "optimizer", "adamw"),
                             ("set", "optimizer", "prodigyplus"), ("reload",), ("reload",),
                             ("set", "optimizer", "adamw8bit")]),
+    # (added in 4.74.1, recorded first on the code before the fix) a loaded config's settings that the Train tab has no
+    # field for (LoRA dropout, the minimum bucket side, the caption extension) stay over a reload: the loaded config is
+    # saved with the form; a field's own value still wins, and a model switch keeps them too
+    ("load_reload", [("load", {"model_path": "krea/Krea-2-Raw", "lora_dropout": 0.1, "min_bucket_side": 384,
+                               "caption_ext": ".caption"}), ("reload",), ("set", "learning_rate", 0.0002),
+                     preset("FIBO-2.0-dev"), ("reload",), ("reload",)]),
 ]
 
 # the scenario run once through .value and once through NiceGUI's User API (UserInteraction): both must record alike
@@ -696,12 +705,14 @@ class HeadlessRecorder(Recorder):
         self.pages += 1
         t0 = time.monotonic()
         saved = None
-        if reload:  # persist(): json.dumps(page_state(), indent=1, default=str); restore_page puts the form back, then
-            # the engine's own page state (the Advanced switch, the settings from before the Identity preset)
-            saved = json.loads(json.dumps({"form": self.form.snapshot(), **self.form.rules.page_state()}, indent=1,
-                                          default=str))
+        if reload:  # persist(): json.dumps(page_state(), indent=1, default=str); restore_page puts the loaded config
+            # back, then the form, then the engine's own page state (the Advanced switch, the settings from before the
+            # Identity preset)
+            saved = json.loads(json.dumps({"form": self.form.snapshot(), "base": self.form.base_state(),
+                                           **self.form.rules.page_state()}, indent=1, default=str))
         self.form = self.webui.headless_form(notify=self.notices)
         if saved is not None:
+            self.form.restore_base(saved["base"])
             self.form.restore(saved.get("form") or {})
             self.form.rules.restore_page_state(saved)
         await self.settle(set())
