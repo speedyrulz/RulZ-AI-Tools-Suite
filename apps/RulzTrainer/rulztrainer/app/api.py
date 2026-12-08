@@ -84,8 +84,10 @@ async def json_body(request: Request):
     that runs in the worker pool. A Content-Length that is not a number is left to the read's own cap."""
     length = request.headers.get("content-length") or ""
     too_large = ApiError(413, "too_large", f"The body is larger than {MAX_BODY // 1024} KB.")
-    # (a superscript two is a digit to isdigit; int() refuses more than 4,300 digits, which are too large anyway)
-    if length.isascii() and length.isdigit() and (len(length) > 12 or int(length) > MAX_BODY):
+    # (a superscript two is a digit to isdigit; int() refuses more than 4,300 digits, which are too large anyway;
+    # leading zeros are allowed in HTTP and do not make a length larger)
+    digits = length.lstrip("0") or "0"
+    if length.isascii() and length.isdigit() and (len(digits) > 12 or int(digits) > MAX_BODY):
         raise too_large
     data = bytearray()
     async for chunk in request.stream():

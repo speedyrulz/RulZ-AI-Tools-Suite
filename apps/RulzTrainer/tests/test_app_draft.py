@@ -290,6 +290,9 @@ def test_a_content_length_that_is_no_number_never_gives_500(length):
     with pytest.raises(security.ApiError) as refused:
         asyncio.run(api.json_body(Request(scope, receive)))
     assert refused.value.status == 413 and refused.value.code == "too_large"
+    sent["done"] = False  # leading zeros (HTTP allows them) do not make a length larger: 13 digits for 21 bytes
+    scope["headers"] = [(b"content-length", b"0000000000021")]
+    assert asyncio.run(api.json_body(Request(scope, receive))) == {"rev": 0, "set": {}}
 
 
 def test_a_body_over_256_kb_is_413(server):
@@ -593,8 +596,9 @@ def test_notices_belong_to_their_request(tmp_path):
     assert after and not after & (first | texts)
 
 
-@pytest.mark.parametrize("always", [False, True], ids=["put_back", "cannot_be_put_back"])
-def test_a_change_that_still_raises_puts_the_draft_back(tmp_path, always):
+@pytest.mark.parametrize("case", ["put_back", "cannot_be_put_back", "nor_saved"])
+def test_a_change_that_still_raises_puts_the_draft_back(tmp_path, monkeypatch, case):
+    always = case != "put_back"
     broken = {"on": True}
 
     class Broken(rules.Control):
@@ -620,10 +624,17 @@ def test_a_change_that_still_raises_puts_the_draft_back(tmp_path, always):
     assert srv.change({"job_name": "kept"})["rev"] == 3
     if not always:
         srv.file.unlink()  # (the state before the PATCH is put back, not the file's: a save may have failed)
+    if case == "nor_saved":  # the fresh draft cannot be written either (a folder gone read-only)
+        monkeypatch.setattr(draft.Draft, "_save", lambda self, state: "OSError: read-only")
     r = srv.patch(3, {"job_name": "half", "seed": 5})
     assert r.status_code == 500 and r.json()["error"] == "draft"
     body = srv.get()
-    if always:  # that state cannot be put back either: a fresh draft at a new rev (every page holding rev 3 gets 409
+    if case == "nor_saved":  # the answer says so: a restart can still bring back the older file
+        message = r.json()["message"]
+        assert "reset to a fresh draft" in message and "could not be saved (OSError: read-only)" in message
+        assert "older saved draft" in message
+        assert body["rev"] == 4 and json.loads(srv.file.read_text(encoding="utf-8"))["rev"] == 3
+    elif always:  # that state cannot be put back either: a fresh draft at a new rev (every page holding rev 3 gets 409
         # and fetches it), saved, so a restart does not bring back the older file
         assert "reset to a fresh draft" in r.json()["message"]
         assert body["rev"] == 4 and body["values"]["job_name"] not in ("kept", "half")

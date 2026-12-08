@@ -376,7 +376,8 @@ Needs the token. Body `{"rev": <the rev the change was made on>, "set": {<key>: 
 - **500 `draft`**: a change that raised although it was checked first: the draft goes back to its state before this
   PATCH, at the same rev ("the draft is as it was"). A state that cannot be put back either gives a fresh draft (the
   defaults) at a new rev, saved at once so a restart does not bring back an older file, and the message says the
-  draft was reset.
+  draft was reset. If that save fails too, the message says so: until a change is saved, a restart can bring back
+  the older saved draft.
 - **The keys PATCH takes**: every control of the form (Form.w and Form.extras) except `device` and
   `text_encoder_device` (this machine's GPUs: phase 3 fills them), `race_configs` and `merge_loras` (row lists the
   classic page's own row editors check row by row, which the key sweep that proved the draft's form matches the page
