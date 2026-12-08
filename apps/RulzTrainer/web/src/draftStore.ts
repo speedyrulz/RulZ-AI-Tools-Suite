@@ -42,6 +42,10 @@ export interface DraftSnap {
   busy: boolean
   /** Answers' reasons, by control key. */
   marks: Record<string, Mark[]>
+  /** Editors that hold text which was never sent: the setting's key and its label. Start and Add to queue wait for them. */
+  unsent: Record<string, string>
+  /** Per key: how many times it was reset. An editor that holds rows of its own takes the draft's rows when it changes. */
+  epochs: Record<string, number>
 }
 
 export const TYPED_MS = 400
@@ -79,6 +83,8 @@ export class DraftStore {
   private resetting = new Set<string>()
   /** The keys of the change that started the current run of 409s: the ones given up on when it keeps failing. */
   private streak = new Set<string>()
+  private holds = new Map<string, { label: string; owners: Set<unknown> }>()
+  private epochs: Record<string, number> = {}
   private pump: Promise<void> | null = null
   private fetching: Promise<void> | null = null
   private listeners = new Set<() => void>()
@@ -102,7 +108,9 @@ export class DraftStore {
         unavailable: this.unavailable,
         shown: { ...this.sending, ...this.pending },
         busy: this.hasPending() || this.pump != null,
-        marks: this.marks
+        marks: this.marks,
+        unsent: Object.fromEntries([...this.holds].map(([k, h]) => [k, h.label])),
+        epochs: this.epochs
       }
     }
     return this.snapCache
@@ -220,17 +228,41 @@ export class DraftStore {
     this.timers.delete(key)
   }
 
-  /** PATCH reset: the app's value again ("Follow rank again", the summary's resets). */
-  reset(key: string): void {
+  /**
+   * An editor reports that it holds text that was never sent (`on`), or no longer does. Owners are counted per key, so
+   * several boxes of one setting can hold at once. Start and Add to queue wait while any hold is on.
+   */
+  hold(key: string, owner: unknown, on: boolean, label: string): void {
+    const h = this.holds.get(key)
+    if (on) {
+      if (h?.owners.has(owner)) return
+      this.holds.set(key, { label, owners: new Set([...(h?.owners ?? []), owner]) })
+    } else {
+      if (!h?.owners.has(owner)) return
+      const rest = new Set(h.owners)
+      rest.delete(owner)
+      if (rest.size) this.holds.set(key, { label: h.label, owners: rest })
+      else this.holds.delete(key)
+    }
+    this.emit()
+  }
+
+  /** PATCH reset: the app's value again ("Follow rank again", the summary's resets). One request for all the keys. */
+  reset(...keys: string[]): void {
     if (!this.draft || this.draft.id == null) {
       this.env.notify('This server cannot reset a single setting yet.', 'info')
       return
     }
-    delete this.pending[key]
-    delete this.marks[key]
-    this.streak.delete(key)
-    this.unwait(key)
-    this.resets.add(key)
+    for (const key of keys) {
+      delete this.pending[key]
+      delete this.marks[key]
+      this.streak.delete(key)
+      this.unwait(key)
+      this.resets.add(key)
+      // an editor with rows of its own drops what it holds (its unsent text) and takes the server's rows
+      this.holds.delete(key)
+      this.epochs = { ...this.epochs, [key]: (this.epochs[key] ?? 0) + 1 }
+    }
     this.emit()
     this.start()
   }

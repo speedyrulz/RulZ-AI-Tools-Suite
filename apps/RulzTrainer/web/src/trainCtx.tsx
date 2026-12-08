@@ -1,9 +1,9 @@
 // What every control of the Train page reads: the draft, the settings list, what this machine offers. And the two
 // small switches (on/off, tick) the controls and the composites share.
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import * as I from './icons'
 import { draftStore } from './trainData'
-import type { Layout } from './trainModel'
+import { itemLabel, type Layout } from './trainModel'
 import type { Draft, Schema, TrainOptions } from './trainTypes'
 import type { Mark } from './draftStore'
 
@@ -16,6 +16,10 @@ export interface TrainCtx {
   options: TrainOptions | null
   /** Keys the summary lists as the owner's changes. */
   changed: Set<string>
+  /** Editors that hold text which was never sent: key to the setting's label (the store's `unsent`). */
+  unsent: Record<string, string>
+  /** How many times each key was reset (the store's `epochs`). */
+  epochs: Record<string, number>
 }
 
 export const Ctx = createContext<TrainCtx | null>(null)
@@ -29,15 +33,49 @@ export function useTrain(): TrainCtx {
 /** What a control shows: a change that waits or is on its way, else the draft's value. */
 export const valueOf = (ctx: TrainCtx, k: string): unknown => (k in ctx.shown ? ctx.shown[k] : ctx.draft.values[k])
 
-export function Switch({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+/** A setting's key, in code style: what a control shows while the server gives it no label. */
+export function KeyText({ k }: { k: string }) {
+  return <code className="tf-key">{k}</code>
+}
+
+/**
+ * An editor that keeps rows or text of its own says here that it holds something that was never sent (not valid yet):
+ * Start and Add to queue then wait, with the setting's name in their reason. Off when it stops holding and when it goes.
+ */
+export function useHold(key: string, on: boolean): void {
+  const ctx = useTrain()
+  const owner = useRef({}).current
+  const item = ctx.layout.byControl.get(key)
+  const label = (item && itemLabel(item, ctx.schema)) || key
+  useEffect(() => {
+    if (!on) return
+    draftStore.hold(key, owner, true, label)
+    return () => draftStore.hold(key, owner, false, label)
+  }, [key, on, label, owner])
+}
+
+/** Runs `retake` when the setting was reset (its "yours" mark, the summary's reset): the editor takes the server's rows. */
+export function useReset(key: string, retake: () => void): void {
+  const epoch = useTrain().epochs[key] ?? 0
+  const seen = useRef(epoch)
+  const fn = useRef(retake)
+  fn.current = retake
+  useEffect(() => {
+    if (seen.current === epoch) return
+    seen.current = epoch
+    fn.current()
+  }, [epoch])
+}
+
+export function Switch({ on, onChange, label, disabled, describedBy }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean; describedBy?: string }) {
   return (
-    <button type="button" role="switch" className="rz-switch tf-switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)} />
+    <button type="button" role="switch" className="rz-switch tf-switch" aria-checked={on} aria-label={label} aria-describedby={describedBy} disabled={disabled} onClick={() => onChange(!on)} />
   )
 }
 
-export function TickBox({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+export function TickBox({ on, onChange, label, disabled, describedBy }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean; describedBy?: string }) {
   return (
-    <button type="button" role="checkbox" className="rz-check__box tf-tick" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}>
+    <button type="button" role="checkbox" className="rz-check__box tf-tick" aria-checked={on} aria-label={label} aria-describedby={describedBy} disabled={disabled} onClick={() => onChange(!on)}>
       {on && <I.Check className="rz-icon" aria-hidden />}
     </button>
   )
@@ -62,14 +100,29 @@ export function BufferedBox(props: {
   mono?: boolean
   invalid?: boolean
   className?: string
+  /** The ids of the texts that describe this box (its hint, note, or the reason it is invalid). */
+  describedBy?: string
+  /** The box showed the saved value again (it lost the focus, or the value changed): what it held was given up. */
+  onRevert?: () => void
+  /** Enter was pressed in a one-line box. */
+  onEnter?: () => void
 }) {
   const [text, setText] = useState(props.value)
   const [focus, setFocus] = useState(false)
+  const revert = useRef(props.onRevert)
+  revert.current = props.onRevert
+  // a box that is switched off loses the focus (the browser takes it away): what it holds is the saved value again
   useEffect(() => {
-    if (!focus) setText(props.value)
+    if (props.disabled) setFocus(false)
+  }, [props.disabled])
+  useEffect(() => {
+    if (focus) return
+    setText(props.value)
+    revert.current?.()
   }, [props.value, focus])
   const common = {
     'aria-label': props.label,
+    'aria-describedby': props.describedBy,
     'aria-invalid': props.invalid || undefined,
     disabled: props.disabled,
     placeholder: props.placeholder,
@@ -94,6 +147,7 @@ export function BufferedBox(props: {
       max={props.max}
       step={props.step}
       {...common}
+      onKeyDown={props.onEnter ? (e) => { if (e.key === 'Enter') { e.preventDefault(); props.onEnter?.() } } : undefined}
       onChange={(e) => { setText(e.target.value); props.onText(e.target.value, e.target.validity.badInput) }}
     />
   )

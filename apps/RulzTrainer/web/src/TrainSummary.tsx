@@ -1,6 +1,6 @@
 // The summary of the Train page: the run's name, what will run, notes, issues, your changes, and the Start / Add to
 // queue buttons. On a desktop it is the right-hand column; on a phone a bar above the bottom bar opens it as a sheet.
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState, type Ref } from 'react'
 import * as I from './icons'
 import { navigate } from './nav'
 import { runHref, RUNS_HREF } from './route'
@@ -8,7 +8,8 @@ import { toast } from './toast'
 import { draftStore, runAction, type SummaryState } from './trainData'
 import { ItemView } from './TrainControls'
 import { useTrain } from './trainCtx'
-import { sortIssues, valueText } from './trainModel'
+import { holdText, sortIssues, valueText } from './trainModel'
+import { useModal } from './ui'
 import type { Summary, SummaryIssue } from './trainTypes'
 
 export interface Actions {
@@ -20,11 +21,20 @@ export interface Actions {
   clear: () => void
 }
 
-/** Start and Add to queue: send what waits, ask the server, open the run page on success. */
-export function useActions(): Actions {
+/**
+ * Start and Add to queue: send what waits, ask the server, open the run page on success. `rev` is the draft's: a refusal
+ * belongs to the settings it was given for, and goes when they change (the person fixed what it named). After the page
+ * was left, the answer is a toast: no state, no move to the run page.
+ */
+export function useActions(rev?: number): Actions {
   const [busy, setBusy] = useState<'start' | 'queue' | null>(null)
-  const [refusal, setRefusal] = useState<string | null>(null)
+  const [refusal, setRefusal] = useState<{ text: string; rev: number | undefined } | null>(null)
   const lock = useRef(false)
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => { alive.current = false }
+  }, [])
   const go = async (kind: 'start' | 'queue') => {
     if (lock.current) return
     lock.current = true
@@ -32,15 +42,19 @@ export function useActions(): Actions {
     setRefusal(null)
     const r = await runAction(kind)
     lock.current = false
+    if (!alive.current) {
+      toast(r.message, r.ok ? 'ok' : 'error')
+      return
+    }
     setBusy(null)
     if (!r.ok) {
-      setRefusal(r.message)
+      setRefusal({ text: r.message, rev: draftStore.current()?.rev })
       return
     }
     toast(r.message, 'ok')
     if (kind === 'start') navigate(r.run ? runHref(r.run) : RUNS_HREF)
   }
-  return { busy, refusal, start: () => void go('start'), queue: () => void go('queue'), clear: () => setRefusal(null) }
+  return { busy, refusal: refusal && refusal.rev === rev ? refusal.text : null, start: () => void go('start'), queue: () => void go('queue'), clear: () => setRefusal(null) }
 }
 
 export interface Gate {
@@ -52,7 +66,7 @@ export interface Gate {
   issues: SummaryIssue[]
 }
 
-const OLD_SERVER = 'This server is too old to start a run from this page. Use the classic page.'
+const OLD_SERVER = 'This server is too old to start a run from this page. Use the classic UI.'
 
 /** What the buttons and the issue list say, from the summary or, while the server has none, from the draft. */
 export function gate(summary: Summary | null, unsupported: boolean, draftIssues: { message: string }[], wait: string | null = null): Gate {
@@ -95,7 +109,7 @@ function Changes({ s }: { s: Summary }) {
         {list.map((c) => (
           <li key={c.key}>
             <span className="sp-chg__name">{c.label}</span>
-            <span className="sp-chg__val" title={`The app would use ${valueText(c.app)}`}>{valueText(c.value)}</span>
+            <span className="sp-chg__val" title={`${valueText(c.value)} (the app would use ${valueText(c.app)})`}>{valueText(c.value)}</span>
             <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Reset ${c.label} to ${valueText(c.app)}`} title={`Reset to ${valueText(c.app)}`} onClick={() => draftStore.reset(c.key)}>
               <I.RotateCcw className="rz-icon" aria-hidden />
             </button>
@@ -104,7 +118,7 @@ function Changes({ s }: { s: Summary }) {
       </ul>
       {s.changes.length > 4 && (
         <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-expanded={all} onClick={() => setAll(!all)}>
-          {all ? 'Show fewer' : `and ${s.changes.length - 4} more`}
+          {all ? 'Show fewer' : `Show ${s.changes.length - 4} more`}
         </button>
       )}
     </section>
@@ -132,7 +146,7 @@ export function Buttons({ g, a }: { g: Gate; a: Actions }) {
 export function SummaryPanel({ st, a }: { st: SummaryState; a: Actions }) {
   const ctx = useTrain()
   const s = st.summary
-  const g = gate(s, st.unsupported, ctx.draft.issues, st.wait ?? null)
+  const g = gate(s, st.unsupported, ctx.draft.issues, holdText(ctx.unsent) ?? st.wait ?? null)
   return (
     <div className="sp">
       <div className="sp-scroll">
@@ -173,11 +187,26 @@ export function SummaryPanel({ st, a }: { st: SummaryState; a: Actions }) {
   )
 }
 
-/** The phone's summary: the bar, or while the sheet is open the sheet alone, so only one Start is drawn. */
+/**
+ * The phone's summary (and a narrow desktop's): the bar, or while the sheet is open the sheet alone, so only one Start is
+ * drawn. The sheet is a modal dialog; closing it puts the focus back on the bar's button.
+ */
 export function PhoneSummary({ st, a, open, onOpen, onClose }: { st: SummaryState; a: Actions; open: boolean; onOpen: () => void; onClose: () => void }) {
-  if (!open) return <SummaryBar st={st} a={a} onOpen={onOpen} />
+  const barBtn = useRef<HTMLButtonElement>(null)
+  const wasOpen = useRef(open)
+  useEffect(() => {
+    if (wasOpen.current && !open) barBtn.current?.focus()
+    wasOpen.current = open
+  }, [open])
+  if (!open) return <SummaryBar st={st} a={a} onOpen={onOpen} btn={barBtn} />
+  return <Sheet st={st} a={a} onClose={onClose} />
+}
+
+function Sheet({ st, a, onClose }: { st: SummaryState; a: Actions; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null)
+  useModal(box, onClose)
   return (
-    <div className="tp-sheet" role="dialog" aria-modal="true" aria-label="Summary">
+    <div className="tp-sheet" role="dialog" aria-modal="true" aria-label="Summary" ref={box}>
       <div className="tp-sheet__head">
         <h2 className="tp-sheet__t">Summary</h2>
         <button type="button" className="rz-iconbtn" aria-label="Close the summary" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
@@ -187,19 +216,20 @@ export function PhoneSummary({ st, a, open, onOpen, onClose }: { st: SummaryStat
   )
 }
 
-/** The phone's bar above the bottom bar: the first issue or "Ready", and Start. */
-export function SummaryBar({ st, a, onOpen }: { st: SummaryState; a: Actions; onOpen: () => void }) {
+/** The bar above the bottom bar: the first issue or "Ready", and Start. */
+export function SummaryBar({ st, a, onOpen, btn }: { st: SummaryState; a: Actions; onOpen: () => void; btn?: Ref<HTMLButtonElement> }) {
   const ctx = useTrain()
-  const g = gate(st.summary, st.unsupported, ctx.draft.issues, st.wait ?? null)
+  const g = gate(st.summary, st.unsupported, ctx.draft.issues, holdText(ctx.unsent) ?? st.wait ?? null)
   const first = g.issues[0]
   const text = first ? first.message : g.startCan ? 'Ready' : g.startWhy
   const Icon = first ? LEVEL_ICON[first.level] : g.startCan ? I.Check : I.Info
-  const more = g.issues.length > 1 ? ` and ${g.issues.length - 1} more` : ''
+  const more = g.issues.length > 1 ? `and ${g.issues.length - 1} more` : ''
   return (
     <div className="tp-bar">
-      <button type="button" className={`tp-bar__txt${first ? ` tp-bar__txt--${first.level}` : ''}`} onClick={onOpen} aria-label={`Open the summary: ${text}${more}`}>
+      <button ref={btn} type="button" className={`tp-bar__txt${first ? ` tp-bar__txt--${first.level}` : ''}`} onClick={onOpen} aria-label={`Open the summary: ${text}${more ? ` ${more}` : ''}`}>
         <Icon className="rz-icon" aria-hidden />
-        <span className="tp-bar__line">{text}{more}</span>
+        <span className="tp-bar__line">{text}</span>
+        {more && <span className="tp-bar__more">{more}</span>}
         <I.ChevronUp className="rz-icon" aria-hidden />
       </button>
       <button type="button" className="rz-btn rz-btn--primary rz-btn--lg tp-bar__start" disabled={!g.startCan || a.busy != null} onClick={a.start}>

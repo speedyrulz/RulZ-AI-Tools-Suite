@@ -5,7 +5,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as I from './icons'
 import { navigate } from './nav'
 import { useMedia, PHONE_QUERY } from './useMedia'
-import { useDraft, useSchema, useSummary, useTrainOptions } from './trainData'
+import type { DraftSnap } from './draftStore'
+import { useDraft, useSchema, useSummary, useTrainOptions, type SummaryState } from './trainData'
 import { Ctx, type TrainCtx } from './trainCtx'
 import { ItemView } from './TrainControls'
 import { PhoneSummary, SummaryPanel, useActions } from './TrainSummary'
@@ -15,6 +16,8 @@ import {
 } from './trainModel'
 
 const NAV_EVENT = 'rulz:navigate'
+/** Below this the summary is the bar and sheet (the settings column keeps at least 420 px beside the outline). */
+const COMPACT_QUERY = '(max-width: 999.98px)'
 
 /** The address with its query: the open cards live in it (nav.ts's usePath sees the path only). */
 function useLocation(): { path: string; search: string } {
@@ -42,6 +45,34 @@ export function pickSection(id: SectionModel['id'] | null): void {
   navigate(trainHref(id))
 }
 
+/**
+ * What a screen reader hears, from one polite live region: "Saving", then "Saved" or "Not saved: why"; and "Ready" or
+ * "N issues" when the summary's issue count changes.
+ */
+function useAnnounce(snap: DraftSnap, sum: SummaryState): string {
+  const [say, setSay] = useState('')
+  const wasBusy = useRef(false)
+  const issues = sum.summary && !sum.wait ? sum.summary.issues.length : null
+  const lastIssues = useRef<number | null>(null)
+  useEffect(() => {
+    if (snap.busy) {
+      wasBusy.current = true
+      setSay('Saving')
+      return
+    }
+    if (!wasBusy.current) return
+    wasBusy.current = false
+    const bad = Object.values(snap.marks).flat().find((m) => m.kind === 'failed' || m.kind === 'old')
+    setSay(bad ? (bad.kind === 'failed' ? bad.text : `Not saved: ${bad.text}`) : 'Saved')
+  }, [snap.busy, snap.marks])
+  useEffect(() => {
+    if (issues == null) return
+    if (lastIssues.current != null && lastIssues.current !== issues) setSay(issues === 0 ? 'Ready' : `${issues} ${issues === 1 ? 'issue' : 'issues'}`)
+    lastIssues.current = issues
+  }, [issues])
+  return say
+}
+
 function Outline({ sections, current, counts, onPick }: { sections: SectionModel[]; current: string | null; counts: Record<string, { changed: number; issues: number }>; onPick: (id: SectionModel['id']) => void }) {
   return (
     <nav className="tp-outline" aria-label="Sections">
@@ -49,7 +80,7 @@ function Outline({ sections, current, counts, onPick }: { sections: SectionModel
       {sections.map((s) => {
         const c = counts[s.id]
         return (
-          <a key={s.id} href={trainHref(s.id)} className="tp-sec" aria-current={s.id === current ? 'true' : undefined} onClick={(e) => { if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); onPick(s.id) } }}>
+          <a key={s.id} href={trainHref(s.id)} data-id={s.id} className="tp-sec" aria-current={s.id === current ? 'true' : undefined} onClick={(e) => { if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); onPick(s.id) }}>
             <span className="tp-sec__n">{s.order}</span>
             <span className="tp-sec__t">{s.name}</span>
             {c?.issues ? <span className="tp-mark tp-mark--warn"><I.Warn className="rz-icon" aria-hidden />{c.issues}<span className="rz-sr"> {c.issues === 1 ? 'issue' : 'issues'}</span></span> : null}
@@ -92,26 +123,41 @@ export function TrainPage() {
   const { layout, schema, error: schemaError } = useSchema()
   const options = useTrainOptions()
   const sum = useSummary(snap.draft, snap.busy)
-  const actions = useActions()
+  const actions = useActions(snap.draft?.rev)
   const phone = useMedia(PHONE_QUERY)
+  const compact = useMedia(COMPACT_QUERY)
   const loc = useLocation()
   const [sheet, setSheet] = useState(false)
+  const cols = useRef<HTMLDivElement>(null)
   const main = useRef<HTMLDivElement>(null)
+  const title = useRef<HTMLHeadingElement>(null)
   const route = parseTrainRoute(loc.path, loc.search)
   const sectionId = route.section ?? (phone ? null : 'goal')
+  const say = useAnnounce(snap, sum)
 
+  // an opened section starts at the top: on a phone the columns' box scrolls, else the middle column
   useEffect(() => {
-    main.current?.scrollTo?.(0, 0)
+    ;(phone ? cols.current : main.current)?.scrollTo?.(0, 0)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sectionId])
+  // a phone: an opened section moves the focus to its title, going back to that section's row in the list
+  const before = useRef<{ section: string | null; phone: boolean } | null>(null)
   useEffect(() => {
-    if (!phone) setSheet(false)
-  }, [phone])
+    const b = before.current
+    before.current = { section: sectionId, phone }
+    if (!b || !phone || !b.phone || b.section === sectionId) return
+    if (sectionId) title.current?.focus()
+    else if (b.section) document.querySelector<HTMLElement>(`.tp-sec[data-id="${b.section}"]`)?.focus()
+  }, [sectionId, phone])
+  useEffect(() => {
+    if (!compact) setSheet(false)
+  }, [compact])
 
   const draft = snap.draft
   const changed = useMemo(() => changedKeys(sum.summary?.changes), [sum.summary])
   const ctx: TrainCtx | null = useMemo(
-    () => (draft && layout ? { schema, layout, draft, shown: snap.shown, marks: snap.marks, options, changed } : null),
-    [draft, layout, schema, snap.shown, snap.marks, options, changed]
+    () => (draft && layout ? { schema, layout, draft, shown: snap.shown, marks: snap.marks, options, changed, unsent: snap.unsent, epochs: snap.epochs } : null),
+    [draft, layout, schema, snap.shown, snap.marks, options, changed, snap.unsent, snap.epochs]
   )
 
   if (!ctx || !draft || !layout) {
@@ -120,7 +166,7 @@ export function TrainPage() {
       <div className="rz-page">
         <h1 className="rz-h1"><I.Pc className="rz-icon rz-icon-lg" aria-hidden />Train</h1>
         {snap.unavailable ? (
-          <p className="rz-lede">This server has no settings draft. Use the classic page to set up a run.</p>
+          <p className="rz-lede">This server cannot keep the settings of this page. Use the classic UI to set up a run.</p>
         ) : failed ? (
           <p className="rz-lede" role="alert">The settings could not be read: {snap.error ?? schemaError}</p>
         ) : (
@@ -154,7 +200,7 @@ export function TrainPage() {
         {section ? (
           <>
             <div className="tp-main__head">
-              <h2 className="tp-title"><span className="tp-title__n">{section.order}</span>{section.name}</h2>
+              <h2 className="tp-title" ref={title} tabIndex={-1}><span className="tp-title__n">{section.order}</span>{section.name}</h2>
               {groupIds.length > 1 && (
                 <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={() => replaceAddress(trainHref(sectionId, allOpen ? [] : groupIds))}>
                   {allOpen ? 'Close all' : 'Open all'}
@@ -176,12 +222,19 @@ export function TrainPage() {
   return (
     <Ctx.Provider value={ctx}>
       <div className={`tp${phone ? ' tp--phone' : ''}`} data-busy={snap.busy || undefined}>
-        <div className="tp-cols">
+        <h1 className="rz-sr">Train</h1>
+        <div className="rz-sr tp-live" role="status" aria-live="polite" aria-atomic="true">{say}</div>
+        <div className="tp-cols" ref={cols}>
           {(!phone || !sectionId) && <Outline sections={layout.sections} current={sectionId} counts={counts} onPick={pick} />}
           {(!phone || sectionId) && mainView}
-          {!phone && <aside className="tp-sum" aria-label="Summary"><SummaryPanel st={sum} a={actions} /></aside>}
+          {!compact && (
+            <aside className="tp-sum" aria-label="Summary">
+              <h2 className="rz-sr">Summary</h2>
+              <SummaryPanel st={sum} a={actions} />
+            </aside>
+          )}
         </div>
-        {phone && <PhoneSummary st={sum} a={actions} open={sheet} onOpen={() => setSheet(true)} onClose={() => setSheet(false)} />}
+        {compact && <PhoneSummary st={sum} a={actions} open={sheet} onOpen={() => setSheet(true)} onClose={() => setSheet(false)} />}
       </div>
     </Ctx.Provider>
   )
