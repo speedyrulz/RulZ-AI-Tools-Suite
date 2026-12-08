@@ -742,20 +742,28 @@ same record for a model switch.
    spelling of the same folders, which `overridden` lists) stays the owner's. Two exceptions, both "the value comes
    back, so whose it was comes back with it":
    - a key the engine holds the owner's value for (`prodigyplus_held`: `learning_rate`, `lora_ema`, `max_grad_norm`
-     while prodigyplus is the optimizer) keeps what it was;
+     while prodigyplus is the optimizer) keeps what it was while the engine still holds it after the request, and
+     when it ends at the value the engine held for it (the owner's value given back). A locked key another rule
+     moved somewhere else (the Identity preset, fine-tune) is the app's;
    - a value a rule gives back on leaving a model (`model_source` after a Hugging Face only model, `turbo_mode` after
-     a model whose turbo is off by default) is again whose it was before the rule took it.
+     a model whose turbo is off by default) is again whose it was before the rule took it: the owner's only when the
+     value the rule took was the owner's own (not one another rule had moved first in the same change: a turbo file
+     of another model set back to `auto`), and the app's after a `reset` of the key while the rule held it.
 4. Load, upload, Run again, Continue and Bring from the classic page: every key becomes the owner's, except
    `lora_alpha` when it equals `lora_rank` (the app's, so it goes on following). This is done by those routes, not by
    `Form.from_config`: the Identity preset also goes through `from_config` and follows rules 3 and 6.
 5. `PATCH reset`, Reset of the whole draft: the app's. A `reset` of a key that is greyed out or hidden is skipped
-   like a `set` of it (`greyed out`, `hidden`). A `reset` of a key with `follows` takes the followed key's value in
-   the draft.
+   like a `set` of it (`greyed out`, `hidden`), and the value a reset would put back is checked like a `set` value:
+   one the control cannot take now is skipped with the same reason, and the key keeps its value and whose it was.
+   A `reset` of a key with `follows` takes the followed key's value in the draft.
 6. The record travels with every whole copy of the values: the draft file, Undo, and the snapshot the Identity
-   preset keeps (switching the preset off gives back the values and whose they were).
+   preset keeps (switching the preset off gives back the values and whose they were). In a PATCH that sets other
+   keys and switches the preset on, the record the preset keeps is the record as rule 3 leaves it for what was
+   applied before the switch.
 7. After a restart the record is read before the form is restored (the Alpha rule reads it while Rank is restored).
 8. A version 1 draft file (4.74.0 to 4.75.x, which no page could edit) loads with: the owner's = every key whose
-   value differs from a fresh form's.
+   value differs from a fresh form's and that holds its saved value after the load (a choice this version no longer
+   has is not put back, so it is the app's).
 
 **Alpha follows Rank** (the owner's answer 3): a Rank change sets Alpha to the same value while Alpha is the app's,
 for every adapter type; it leaves Alpha alone while Alpha is the owner's. In the engine `follow_rank` asks a predicate
@@ -763,21 +771,38 @@ instead of reading the Advanced state: the classic page's predicate is "Advanced
 "`lora_alpha` is not the owner's". The draft's Advanced state no longer reaches any rule.
 
 **The app's value of a key** (what `reset` puts back and what the summary shows as "the app would use"): the value the
-key holds on a second form that never reaches the draft: a fresh form with this machine's devices, onto which the
-owner's values of the **driver keys** are set in the PATCH order. The driver keys are the keys the engine has a rule
-wired to (the model, the source, turbo, the optimizer, fine-tune, Rank, the Identity preset ...): the set is read
-from the engine's wiring, and a test fails when a wired key is missing from it. One such form gives the app's value of
-every key that is not a driver; for a driver key the form is built once more without that key. It uses the same
-engine, so there is no second copy of any rule. Measured 2026-12-08: a fresh form is 5 ms, a fresh form with 14
-changes 15 ms. The answers are cached by the owner's values of the driver keys (not by rev), so a change of any other
-key reuses them. Notices and handler errors of these forms never reach a request.
+key holds on a second form that never reaches the draft: a fresh form with this machine's devices and the draft's
+loaded model type (in force there when the replayed model fields are the loaded ones), onto which the owner's values
+are replayed in three groups:
+
+1. the rules' **inputs**, in the page's order: keys no rule is wired to whose value changes what a driver's change
+   does to another key. They are `trigger_word` (the Identity preset's probe prompts), `job_name` (the wizard's
+   config path), `sample_steps` and `sample_cfg` (each other's model defaults) and `train_frames` (the video
+   training-data menu);
+2. the Identity preset (its recipe would replace what the owner set after it);
+3. the other **driver keys**, in the PATCH order: the keys the engine has a rule wired to (the model, the source,
+   turbo, the optimizer, fine-tune, Rank ...). The set is read from the engine's wiring, and a test fails when a
+   wired key is missing from it.
+
+The inputs are found by `tests/golden/sweep_keys.py --inputs` (about 5,000 headless forms, 77 s, not in CI); the
+list is pinned in `draft.INPUT_KEYS` with one sequence test per key. That sweep also finds `noise_run` and `soup_run`:
+the Identity preset reads the whole form and loads it back with its recipe, which switches both off, so an owner's
+value of them never reaches the preset afterwards; they are left out on purpose (`INPUTS_LEFT_OUT` in the sweep).
+
+One such form gives the app's value of every key that is neither a driver nor an input; for a driver or an input the
+form is built once more without that key. It uses the same engine, so there is no second copy of any rule. Measured
+2026-12-08: a fresh form is 5 ms, a fresh form with 14 changes 15 ms; the app's value of every key after a Load
+(every key the owner's) is 44 forms in about 0.5 s. The answers are cached by what is replayed and the loaded model
+type (not by rev), so a change of any other key reuses them. Notices and handler errors of these forms never reach a
+request.
 
 ### `PATCH /api/v1/draft`
 
 Body `{"id", "rev", "set"?: {key: value}, "reset"?: [key]}`. A key in both is 400.
 
-- `set` first, in the order release 2 of phase 1 fixed; then `reset`, each key taking the app's value as a person's
-  change (its own rules run).
+- `set` first, in the order release 2 of phase 1 fixed; then `reset`, each key taking the app's value (its own rules
+  run). A reset value is set as the program sets one: a `reset` of `datasets` is never a person's tick, so it starts
+  no new training.
 - `{"id", "rev"}` alone is a valid body: nothing changes and the rev stays. A `set` of a key to the value it already
   holds makes the key the owner's (rule 2), which is a change of the draft, so the rev moves. For that one case this
   replaces "a PATCH that changes nothing keeps the rev".
@@ -788,7 +813,11 @@ Body `{"id", "rev", "set"?: {key: value}, "reset"?: [key]}`. A key in both is 40
 - **A hidden control is skipped** (`reason`: `hidden`), checked as each key comes, like a greyed-out one. This
   closes "a control the page hides is still taken".
 - A person's tick of a dataset that was not ticked before clears the last run's subject settings, as on the classic
-  page (`new_training`, now an engine rule).
+  page (`new_training`, now an engine rule). A `set` of `datasets` is applied as a whole list and decided once, on
+  the final list: it is a new training when the list is not empty and holds none of the folders picked last (every
+  folder picked since the list was last empty; when it is empty now, those picked before it was emptied). The rule
+  runs once, with the final list. For a change of one row this is exactly what a tick on the classic page gives; a
+  list changed in several rows no longer depends on the rows' order.
 - The answer is the draft, with `skipped` and `overridden` as before.
 
 ### `GET /api/v1/schema`: every control described
@@ -907,6 +936,10 @@ config or null>, "base_source": {...} | null, "engine": <the engine's page state
 "kept": {...}}`. `kept` is what the draft keeps of whose a value was before the engine took it: `preset` (the keys
 that were the owner's before the Identity preset was switched on), `model_source` and `turbo_mode` (true or false
 while a model rule holds that value: rule 3's second exception) and `preset_note` (the Identity preset's status text).
+It also holds `picks`, the datasets picker's history (`now`, `run`, `gap_anchor`: lists of folders), so that "untick
+everything, then tick another dataset" is a new training also after a restart, a roll-back or an Undo. The classic
+page's saved state has no such member and loses the history on every reload, as before. A file whose `version` is
+not the number 1 or 2, or whose `kept` is not this shape, is moved aside as `.bad` and a fresh draft starts.
 
 A version 1 file loads (rule 8 above; its `preset_snapshot`, `prodigyplus_held` and, in a file of 4.75.1,
 `hf_source_by_family`, `turbo_none_by_family` and `explicit_arch` move into `engine`) and is written as version 2 at
@@ -917,6 +950,16 @@ preset, so `preset_toggle` carries no note after such a load until the preset is
 The roll-back of a failed PATCH and Undo carry the engine's page state with the values and whose they are. The
 Identity preset's snapshot is the engine's own (the settings as a config, as on the classic page), with whose each
 value was kept beside it (`kept.preset`). Undo is not in the file.
+
+When a whole copy cannot be put back:
+
+- **Undo**: the draft stays exactly as it is (values, whose they are, id, rev, the file), the Undo is forgotten, and
+  the error text is "The settings from before could not be put back: ...".
+- **A replacement from a state** (Run again, Continue, Bring from the classic page) whose state cannot be restored:
+  nothing changes, and the error says why.
+- **A failed PATCH or replacement whose roll-back fails too**: the draft is reset to a fresh one (a new id, the rev
+  one higher so every page fetches it, no Undo), saved at once, and the error says "it was reset to a fresh draft
+  (the settings are the defaults)".
 
 ### Visibility: one table, checked against the classic page
 
@@ -963,8 +1006,10 @@ state where it is visible.
   disable them. `POST /draft/start` and `/draft/queue` go out only after every waiting change was sent; when one
   could not be sent, nothing is posted. The click's own check on the server is the one that counts.
 - **The draft is shared** (a phone and a desktop edit the same one): a live topic `draft` carries `{"id", "rev"}`
-  (checked every 1 s, sent when it changed; both null until a request has made the draft); the page fetches the
-  draft again when the pair is not the one it holds,
+  (checked every 1 s, sent when it changed; both null until a request has made the draft; the server publishes the
+  pair once per request, when the request ends, so the topic never carries the id of one draft with the rev of
+  another, nor a draft a failed change was rolled back from); the page fetches the draft again when the pair is not
+  the one it holds,
   and when the window gets the focus. For one draft id the higher rev always wins; an answer with another id is
   taken only when its request started after the newest answer the page took (else the page asks again).
   **A list setting is sent whole** (`datasets`, `race_configs`, `merge_loras`): when two devices change the same list

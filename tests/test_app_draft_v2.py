@@ -222,17 +222,33 @@ def test_every_wired_key_is_a_driver():
 
 
 def test_the_apps_values_never_reach_the_request(tmp_path):
+    """The second form replays the owner's model: its handler notifies and raises there, and neither reaches the
+    request that asked for the app's value."""
+    ran = []
+
     def factory(**kwargs):
         form = webui.headless_form(**kwargs)
-        form.w["sample_steps"].on_value_change(lambda e: 1 / 0)
+        notify = kwargs.get("notify") or (lambda *a, **k: None)
+
+        def loud(e):
+            ran.append(1)
+            notify("a notice from the model's handler", type="info")
+            raise RuntimeError("the model's handler broke")
+
+        form.w["model_preset"].on_value_change(loud)
         return form
 
     srv = Server(tmp_path, factory)
-    srv.change({"seed": 3})
+    body = srv.change({"model_preset": "SDXL-Base-1.0"})  # (the draft's own form: this request hears both)
+    assert any("broke" in e for e in body["errors"])
+    assert any(n["message"] == "a notice from the model's handler" for n in body["notices"])
     d = srv.ui.draft()
+    before = len(ran)
     with d._request():
-        d.app_values(["seed"])
+        d.app_values(["sample_steps"])
+        assert len(ran) > before  # (the second form's handler did run)
         assert d._errors == [] and d._notices == []
+    assert any("broke" in e for e in d._shadow_errors) and len(d._shadow_errors) <= 20
 
 
 # ---------------------------------------------------------------- version 1 files (rule 8)
@@ -294,11 +310,15 @@ def test_a_version_1_file_never_brings_the_neutral_devices(tmp_path):
     """A version 1 draft held the control spec's neutral device values (it could not set them): this machine's stand."""
     fresh = draft.json_safe(webui.headless_form().snapshot())
     (tmp_path / ".webui_draft.json").write_text(json.dumps(v1_body({**fresh, "seed": 3.0})), encoding="utf-8")
+    neutral = rules.device_entries(["cpu"], TrainConfig().devices)
     d = draft.Draft(lambda **kw: webui.headless_form(**kw), tmp_path / ".webui_draft.json", log=lambda line: None,
-                    gpus=lambda: ["cuda:0", "cuda:1"])
+                    gpus=lambda: ["cuda:0", "cuda:2"])  # (a pair no neutral value or default holds)
     body = d.get()
-    assert body["values"]["device"] == "cuda:0" and body["values"]["devices"] == "cuda:0,cuda:1"
-    assert not body["fields"]["device"]["yours"]
+    assert body["values"]["device"] == "cuda:0" != neutral["device"]["value"]
+    assert body["values"]["devices"] == "cuda:0,cuda:2" != neutral["devices"]["value"]
+    assert body["values"]["text_encoder_device"] == "auto"
+    assert [v for v, _ in body["fields"]["text_encoder_device"]["options"]] == ["auto", "cuda:0", "cuda:2", "cpu"]
+    assert not any(body["fields"][k]["yours"] for k in rules.DEVICE_KEYS)
 
 
 # ---------------------------------------------------------------- the whole draft replaced, and Undo
@@ -449,10 +469,17 @@ def test_a_patch_that_picks_another_dataset_is_a_new_training(server, tmp_path):
 
 
 def test_a_reset_of_the_datasets_is_no_new_training(server, tmp_path):
-    server.change({"datasets": [{"path": str(tmp_path / "anna")}]})
-    server.change({"reg_dir": "reg/women"})
+    """A reset sets the app's list as the program does: even one that ticks a row after another dataset was picked
+    (an app's value with a dataset in it, stood in for here) clears nothing."""
+    anna, bob = str(tmp_path / "anna"), str(tmp_path / "bob")
+    server.change({"datasets": [{"path": anna}]})
+    server.change({"datasets": [], "reg_dir": "reg/women"})
+    d = server.ui.draft()
+    d.app_values = lambda keys: {k: [{"path": bob}] for k in keys}
     body = server.reset(["datasets"])
+    assert [r["path"] for r in body["values"]["datasets"]] == [bob]
     assert body["values"]["reg_dir"] == "reg/women" and body["notices"] == []
+    assert not yours(body, "datasets")
 
 
 # ---------------------------------------------------------------- the issues outside the lock
