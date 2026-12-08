@@ -38,7 +38,9 @@ engine's `advanced` state there (the page sets it from its switch). The "both_pa
 browser for its User API run).
 
 The scenarios marked "added in 4.73.0" were recorded on the code before the rules engine took Alpha-follows-Rank, the
-Identity preset switch and Split the region sweeps' greying over (the older steps came out byte for byte the same).
+Identity preset switch and Split the region sweeps' greying over (the older steps came out byte for byte the same);
+"prodigyplus_reload" was recorded first on the code before the engine's page state kept the values prodigyplus holds
+(the user's values came back only after that fix: the two steps that leave prodigyplus after a reload changed).
 
 --dump-controls writes rulztrainer/app/form_controls.json, the control spec the headless form is built from: every
 Form.w and Form.extras key of the fresh classic page in order (kind, value, choices, greyed out) and the rules
@@ -200,6 +202,13 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
     # model that restricts the second GPU (Wan 2.2 A14B) turns that off, and after it lets it go again
     ("sweep_split", [("set", "sweep_async", True), ("reload",), ("set", "sweep_async", False),
                      ("set", "sweep_async", True), preset("Wan 2.2 T2V-A14B"), preset("MOSS-Image-Base")]),
+    # (added in 4.73.0, recorded first on the code before the fix) prodigyplus locks learning rate, weight average and
+    # max grad norm and gives the user's values back when it is left, also over a reload (the values it holds are the
+    # engine's page state, saved with the form); a second time over two reloads
+    ("prodigyplus_reload", [("set", "learning_rate", 0.0003), ("set", "max_grad_norm", 2.0), ("set", "lora_ema", 0.95),
+                            ("set", "optimizer", "prodigyplus"), ("reload",), ("set", "optimizer", "adamw"),
+                            ("set", "optimizer", "prodigyplus"), ("reload",), ("reload",),
+                            ("set", "optimizer", "adamw8bit")]),
 ]
 
 # the scenario run once through .value and once through NiceGUI's User API (UserInteraction): both must record alike
@@ -673,9 +682,9 @@ class HeadlessRecorder(Recorder):
     """The same scenarios on webui.headless_form(): the same Form and rules engine over rules.Control stand-ins, no
     page and no NiceGUI user simulation. A reload is what persist() writes (snapshot() and the engine's page_state()
     through JSON) restored into a new headless form, as restore_page does: the form, then the engine's page state (the
-    Advanced state, the settings from before the Identity preset); the rest of restore_page is the page's own (the
-    wizard's goal and set-up flag, the preset note). The work a page runs later on its event loop (the wizard review's
-    Save as path) runs when the step settles. A handler's exception is recorded as on the page (rules.ERROR_SINKS)."""
+    Advanced state, the settings from before the Identity preset, the values prodigyplus holds); the rest of
+    restore_page is the page's own (the wizard's goal and set-up flag, the preset note). The work a page runs later on
+    its event loop (the wizard review's Save as path) runs when the step settles. A handler's exception is recorded as on the page (rules.ERROR_SINKS)."""
 
     def __init__(self, tmp: Path):
         super().__init__(tmp)

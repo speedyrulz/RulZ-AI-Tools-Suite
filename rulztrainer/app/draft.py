@@ -101,6 +101,40 @@ def same(a, b) -> bool:
     return a == b and isinstance(a, bool) == isinstance(b, bool)
 
 
+def typed_text(text: str) -> bool:
+    """Text a person can type or paste into a text box: no C0 control character (code points 0 to 31) but tab, line
+    feed and carriage return, which a box of several lines takes (the control spec does not tell the two kinds of box
+    apart; a one-line box takes them too). NUL, which no path or name can hold, is the one that matters. No lone
+    surrogate either (code points 0xD800 to 0xDFFF, which JSON's escapes can give): UTF-8 cannot hold one, so neither
+    the draft file nor an answer could."""
+    return all((ord(c) >= 32 or ord(c) in (9, 10, 13)) and not 0xD800 <= ord(c) <= 0xDFFF for c in text)
+
+
+def finite_number(value) -> bool:
+    """A number JSON can hold and a number box can show: not a bool, finite, and small enough for a float (a JSON
+    integer of 310 digits is not)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def dataset_rows_problem(rows: list[dict]) -> str | None:
+    """Why the picker's rows (as it keeps them) hold what a person could not give: text that cannot be typed, or a
+    number that is not finite (a weight given as "inf" or "nan" text); None when they are fine."""
+    for row in rows:
+        for member, value in row.items():
+            items = value if isinstance(value, list) else [value]
+            for item in items:
+                if isinstance(item, str) and not typed_text(item):
+                    return f"{member}: holds a control character"
+                if isinstance(item, (int, float)) and not isinstance(item, bool) and not finite_number(item):
+                    return f"{member}: not a finite number"
+    return None
+
+
 class BadPatch(ValueError):
     def __init__(self, message: str, keys: list[str] | None = None):
         super().__init__(message)
@@ -203,8 +237,13 @@ class Draft:
             raise ValueError(f"rev {rev!r} is not a whole number")
         if not isinstance(data.get("form"), dict):
             raise ValueError("no form")
-        if data.get("preset_snapshot") is not None and not isinstance(data["preset_snapshot"], dict):
-            raise ValueError("preset_snapshot is not an object")
+        try:  # (a JSON escape of a lone surrogate reads, but no answer or file could hold it again)
+            json.dumps(data, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError as e:
+            raise ValueError(f"holds text that is not UTF-8 ({e})") from e
+        for key in ("preset_snapshot", "prodigyplus_held"):
+            if data.get(key) is not None and not isinstance(data[key], dict):
+                raise ValueError(f"{key} is not an object")
         return data
 
     def _set_aside(self, reason: str) -> None:
@@ -217,9 +256,10 @@ class Draft:
         self.log(f"[new ui] the settings draft {self.path} {reason}: {where}; a fresh draft starts")
 
     def _load(self, state: dict | None = None) -> None:
-        """The saved draft (a new form, restore(), then the engine's settings from before the Identity preset, with
-        the Advanced state off), or a fresh form. Given `state` (what _state() held before a change that failed), that
-        state at the current rev instead of the file's: the file can be older (a save that failed) or absent."""
+        """The saved draft (a new form, restore(), then the engine's page state: the settings from before the Identity
+        preset and the values prodigyplus holds, with the Advanced state off), or a fresh form. Given `state` (what
+        _state() held before a change that failed), that state at the current rev instead of the file's: the file can
+        be older (a save that failed) or absent."""
         data = None
         if state is not None:
             data = {"rev": self.rev, **state}
@@ -232,7 +272,10 @@ class Draft:
         if data is not None:
             try:
                 form.restore(data["form"])
-                form.rules.restore_page_state({"advanced": False, "preset_snapshot": data.get("preset_snapshot")})
+                page = {"advanced": False, "preset_snapshot": data.get("preset_snapshot")}
+                if "prodigyplus_held" in data:  # (a file from before 4.73.0's fix has none: restore's own then)
+                    page["prodigyplus_held"] = data["prodigyplus_held"]
+                form.rules.restore_page_state(page)
                 form.rules.settle()
             except Exception as e:  # noqa: BLE001 - a file this version cannot take: aside, and a fresh draft
                 if state is None:
@@ -246,11 +289,13 @@ class Draft:
         self._values = {}
 
     def _state(self) -> dict:
-        """What the file keeps: the form's snapshot and the engine's settings from before the Identity preset (never
-        the Advanced state)."""
+        """What the file keeps: the form's snapshot and the engine's page state (the settings from before the Identity
+        preset, the values prodigyplus holds while it locks their boxes; never the Advanced state)."""
         values = self.form.snapshot(self._values)
         self._values = values
-        return json_safe({"form": values, "preset_snapshot": self.form.rules.page_state()["preset_snapshot"]})
+        engine = self.form.rules.page_state()
+        return json_safe({"form": values, "preset_snapshot": engine["preset_snapshot"],
+                          "prodigyplus_held": engine["prodigyplus_held"]})
 
     def _save(self, state: dict) -> str | None:
         """Write the file whole or not at all; the reason when it could not be written."""
@@ -262,7 +307,7 @@ class Draft:
                            encoding="utf-8")
             os.replace(tmp, self.path)
             return None
-        except OSError as e:
+        except (OSError, ValueError) as e:  # (ValueError: UnicodeEncodeError, text UTF-8 cannot hold)
             with contextlib.suppress(OSError):
                 tmp.unlink()
             return f"{type(e).__name__}: {e}"
@@ -293,30 +338,38 @@ class Draft:
 
     def _issue(self, cfg, message: str) -> dict:
         """An issue, with the setting it is about when the check that raised it was a model's table (capabilities.py:
-        the run-start check names the field)."""
-        for family, keys in ((cfg.arch_name(), capabilities.FRAME_KEYS), (cfg.family(), None)):
-            try:
-                found = capabilities.violations(family, cfg, keys=keys)
-            except Exception:  # noqa: BLE001 - only a better address for the message
-                continue
-            for field, text in found.items():
-                if text == message:
-                    from . import schema
+        the run-start check names the field). Never raises: the address is only a help (a family that cannot be
+        worked out, say from a file name the disk refuses, leaves the message alone)."""
+        try:
+            for family, keys in ((cfg.arch_name, capabilities.FRAME_KEYS), (cfg.family, None)):
+                try:
+                    found = capabilities.violations(family(), cfg, keys=keys)
+                except Exception:  # noqa: BLE001 - only a better address for the message
+                    continue
+                for field, text in found.items():
+                    if text == message:
+                        from . import schema
 
-                    key = schema.form_key_of(field)
-                    return {"field": field, **({"key": key} if key else {}), "message": message}
+                        key = schema.form_key_of(field)
+                        return {"field": field, **({"key": key} if key else {}), "message": message}
+        except Exception:  # noqa: BLE001 - (as above)
+            pass
         return {"message": message}
 
     def _check(self) -> tuple[dict | None, list[dict]]:
         """(the config, the issues): what the classic page refuses on Save and Start (to_config: "A setting is
-        invalid"), else the run's own check (TrainConfig.validate, which includes a race's), on a copy."""
+        invalid"), else the run's own check (TrainConfig.validate, which includes a race's), on a copy. Never raises:
+        whatever goes wrong while checking is an issue, so a GET always answers."""
         try:
             cfg = self.form.to_config()
         except Exception as e:  # noqa: BLE001 - the form holds what to_config refuses: an issue
             text = str(e) if isinstance(e, (TypeError, ValueError)) else f"{type(e).__name__}: {e}"
             return None, [{"message": f"A setting is invalid: {text}"}]
-        config = json_safe(cfg.to_dict())
-        check = copy.deepcopy(cfg)
+        try:
+            config = json_safe(cfg.to_dict())
+            check = copy.deepcopy(cfg)
+        except Exception as e:  # noqa: BLE001 - (a config that cannot be read back is still an answer)
+            return None, [{"message": f"The settings could not be read ({type(e).__name__}: {e})"}]
         _QUIET.threads.add(threading.get_ident())
         try:
             check.validate()
@@ -356,8 +409,8 @@ class Draft:
         if not isinstance(body, dict) or set(body) - {"rev", "set"}:
             raise BadPatch('The body is {"rev": <the draft\'s rev>, "set": {<key>: <value>, ...}}.')
         rev, changes = body.get("rev"), body.get("set")
-        if isinstance(rev, bool) or not isinstance(rev, int):
-            raise BadPatch("rev is the rev of the draft the change was made on (a whole number).")
+        if isinstance(rev, bool) or not isinstance(rev, int) or rev < 0:
+            raise BadPatch("rev is the rev of the draft the change was made on (a whole number, 0 or more).")
         if not isinstance(changes, dict):
             raise BadPatch('set is an object: {<key>: <value>, ...}.')
         known = set(self.keys())
@@ -384,11 +437,16 @@ class Draft:
             if not isinstance(value, list) or not all(
                     isinstance(d, dict) and isinstance(d.get("path"), str) and d["path"].strip() for d in value):
                 return "not a list of datasets (each an object with a path)", None
-            scratch = rules.DatasetsControl()
-            try:
-                scratch.value = value
-            except (TypeError, ValueError) as e:
-                return f"not a dataset list the picker holds: {e}", None
+            bad = dataset_rows_problem(value)  # (text first: the picker turns what it is given into text)
+            if bad is None:
+                scratch = rules.DatasetsControl()
+                try:
+                    scratch.value = value
+                except (TypeError, ValueError, OverflowError) as e:  # (OverflowError: int() of an infinite number)
+                    return f"not a dataset list the picker holds: {e}", None
+                bad = dataset_rows_problem(scratch.value)  # (numbers as it parsed them: "inf" text is a float now)
+            if bad is not None:
+                return f"not a dataset list the picker holds: {bad}", None
             return None, scratch.value  # (as the picker keeps it: the value to compare with afterwards)
         kind = getattr(ctl, "kind", None)
         if kind in ("checkbox", "switch"):
@@ -397,12 +455,14 @@ class Draft:
         elif kind == "number":
             if value is None:  # an emptied box
                 return None, None
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            if not finite_number(value):
                 return "not a number", None
             value = float(value)  # what the browser sends
         elif kind == "input":
             if not isinstance(value, str):
                 return "not text", None
+            if not typed_text(value):
+                return "holds a control character a text box cannot take", None
         if kind in rules.CHOICE_KINDS:
             options = choices(ctl)
             if ctl.multiple or isinstance(ctl.value, list):
@@ -440,9 +500,20 @@ class Draft:
                     asked[key] = value
                 self.form.rules.settle()
             except Exception as e:  # noqa: BLE001 - checked before setting: a change that still raises leaves the
-                self._load(before)  # form half-changed, so the draft goes back to its state before this PATCH
-                return 500, {"error": "draft", "message": f"The change could not be applied ({type(e).__name__}: {e});"
-                                                          " the draft is as it was."}
+                was = self.rev  # form half-changed, so the draft goes back to its state before this PATCH
+                self._load(before)
+                why = f"The change could not be applied ({type(e).__name__}: {e})"
+                if self.rev == was:
+                    return 500, {"error": "draft", "message": f"{why}; the draft is as it was."}
+                # that state could not be put back either: a fresh draft (rev + 1), saved, so a restart does not bring
+                # back an older file
+                failed = self._save(self._state())
+                if failed:
+                    self.log(f"[new ui] the settings draft could not be saved: {failed}")
+                self.log(f"[new ui] the settings draft was reset: {why}, and the state before it could not be put "
+                         "back")
+                return 500, {"error": "draft", "message": f"{why}, and the draft could not be put back as it was: it "
+                                                          "was reset to a fresh draft (the settings are the defaults)."}
             after = self._state()
             if after != before:
                 self.rev += 1

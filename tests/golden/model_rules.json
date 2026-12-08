@@ -2473,6 +2473,124 @@
     "step": "model_preset=LTX-2.5"
    }
   ],
+  "prodigyplus_reload": [
+   {
+    "cfg": {
+     "learning_rate": 0.0003
+    },
+    "step": "learning_rate=0.0003"
+   },
+   {
+    "cfg": {
+     "learning_rate": 0.0003,
+     "max_grad_norm": 2.0
+    },
+    "step": "max_grad_norm=2.0"
+   },
+   {
+    "cfg": {
+     "learning_rate": 0.0003,
+     "lora_ema": 0.95,
+     "max_grad_norm": 2.0
+    },
+    "step": "lora_ema=0.95"
+   },
+   {
+    "cfg": {
+     "learning_rate": 1.0,
+     "lora_ema": 0.0,
+     "max_grad_norm": 0.0,
+     "optimizer": "prodigyplus"
+    },
+    "disabled": ["learning_rate", "lora_ema", "lr_cycles", "lr_min_factor", "lr_scheduler", "max_grad_norm", "warmup_fraction", "warmup_steps"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "optimizer=prodigyplus"
+   },
+   {
+    "cfg": {
+     "learning_rate": 1.0,
+     "lora_ema": 0.0,
+     "max_grad_norm": 0.0,
+     "optimizer": "prodigyplus"
+    },
+    "disabled": ["learning_rate", "lora_ema", "lr_cycles", "lr_min_factor", "lr_scheduler", "max_grad_norm", "warmup_fraction", "warmup_steps"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "reload"
+   },
+   {
+    "cfg": {
+     "learning_rate": 0.0003,
+     "lora_ema": 0.95,
+     "max_grad_norm": 2.0,
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "optimizer=adamw"
+   },
+   {
+    "cfg": {
+     "learning_rate": 1.0,
+     "lora_ema": 0.0,
+     "max_grad_norm": 0.0,
+     "optimizer": "prodigyplus"
+    },
+    "disabled": ["learning_rate", "lora_ema", "lr_cycles", "lr_min_factor", "lr_scheduler", "max_grad_norm", "warmup_fraction", "warmup_steps"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "optimizer=prodigyplus"
+   },
+   {
+    "cfg": {
+     "learning_rate": 1.0,
+     "lora_ema": 0.0,
+     "max_grad_norm": 0.0,
+     "optimizer": "prodigyplus"
+    },
+    "disabled": ["learning_rate", "lora_ema", "lr_cycles", "lr_min_factor", "lr_scheduler", "max_grad_norm", "warmup_fraction", "warmup_steps"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "reload"
+   },
+   {
+    "cfg": {
+     "learning_rate": 1.0,
+     "lora_ema": 0.0,
+     "max_grad_norm": 0.0,
+     "optimizer": "prodigyplus"
+    },
+    "disabled": ["learning_rate", "lora_ema", "lr_cycles", "lr_min_factor", "lr_scheduler", "max_grad_norm", "warmup_fraction", "warmup_steps"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "reload"
+   },
+   {
+    "cfg": {
+     "learning_rate": 0.0003,
+     "lora_ema": 0.95,
+     "max_grad_norm": 2.0
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "optimizer=adamw8bit"
+   }
+  ],
   "rank_alpha": [
    {
     "cfg": {

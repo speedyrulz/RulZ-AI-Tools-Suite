@@ -73,6 +73,30 @@ def test_a_raising_handler_is_reported_and_the_next_runs():
     assert seen == [True] and [type(e) for e in reported] == [ZeroDivisionError]
 
 
+def test_an_error_is_reported_once_when_the_sinks_change_meanwhile(capsys):
+    """_report looks at ERROR_SINKS once: a sink that leaves the list while it takes the error (a draft request
+    ending in another thread) does not have the error printed as well (and, the other way round, a sink that comes in
+    after the look cannot leave an error that no sink took unprinted)."""
+    c = rules.Control("checkbox", False)
+    c.on_value_change(lambda e: 1 / 0)
+    taken = []
+
+    def leaving(error):
+        taken.append(error)
+        rules.ERROR_SINKS.remove(leaving)
+
+    rules.ERROR_SINKS.append(leaving)
+    try:
+        c.value = True
+    finally:
+        if leaving in rules.ERROR_SINKS:
+            rules.ERROR_SINKS.remove(leaving)
+    assert [type(e) for e in taken] == [ZeroDivisionError]
+    assert "a change handler raised" not in capsys.readouterr().err
+    c.value = False  # no sink: the stderr line
+    assert "a change handler raised ZeroDivisionError" in capsys.readouterr().err
+
+
 def test_a_number_given_text_raises_after_storing_it():
     n = rules.Control("number", 1)
     seen = events(n)
@@ -98,6 +122,42 @@ def webui_module():
     import webui
 
     return webui
+
+
+def test_a_dropped_headless_form_is_collected(webui_module):
+    """No module-level cache keeps a form's handlers (bound methods and closures that hold the engine and the form):
+    a headless form that ran its rules is garbage once dropped."""
+    import gc
+    import weakref
+
+    f = webui_module.headless_form()
+    f.w["optimizer"].value = "prodigyplus"
+    f.w["model_preset"].value = "SDXL-Base-1.0"
+    f.rules.settle()
+    ref = weakref.ref(f)
+    del f
+    gc.collect()
+    assert ref() is None, [type(r).__name__ for r in gc.get_referrers(ref())][:10]
+    assert not hasattr(rules, "_ARGS_CACHE")
+
+
+def test_forms_from_one_spec_share_no_list(webui_module):
+    """spec_control copies an entry's value and options: a list changed in place on one form shows on no other form,
+    nor in the loaded spec."""
+    spec = rules.load_spec()
+    before = json.dumps(spec, sort_keys=True)
+    f, g = webui_module.headless_form(spec=spec), webui_module.headless_form(spec=spec)
+    lists = [c["key"] for c in spec["controls"] if c["in"] == "w" and c.get("kind") != "other"
+             and isinstance(c.get("value"), list)]
+    with_options = [c["key"] for c in spec["controls"] if c["in"] == "w" and isinstance(c.get("options"), list)]
+    assert lists and with_options
+    for key in lists:
+        f.w[key].value.append("changed in place")
+        assert "changed in place" not in g.w[key].value, key
+    for key in with_options:
+        f.w[key].options.append("changed in place")
+        assert "changed in place" not in g.w[key].options, key
+    assert json.dumps(spec, sort_keys=True) == before
 
 
 def test_headless_form_runs_the_rules(webui_module):
@@ -149,3 +209,21 @@ def test_headless_form_owner_state(webui_module):
     g.w["preset_toggle"].value = False  # the settings from before it (Advanced on: Alpha stays as it was)
     assert (g.w["learning_rate"].value, g.w["lora_rank"].value, g.w["lora_alpha"].value) == (2e-4, 64, 32.0)
     assert g.to_config().preset == "" and g.rules.label("identity_preset").text == "Previous settings restored."
+
+
+@pytest.mark.parametrize("bad", [True, "0.0003", float("inf"), float("nan"), 10**400, [0.0003]])
+def test_a_reload_gives_back_held_numbers_zero_and_empty_too(webui_module, bad):
+    """The values prodigyplus holds come back after a reload when they are numbers (0 included) or empty; anything
+    else in a saved state (a hand-edited file, json's NaN) is dropped, and that box keeps what restore itself held."""
+    f = webui_module.headless_form()
+    f.w["optimizer"].value = "prodigyplus"
+    saved = {"form": f.snapshot(), **f.rules.page_state(),
+             "prodigyplus_held": {"learning_rate": 0, "lora_ema": None, "max_grad_norm": bad}}
+    g = webui_module.headless_form()
+    g.restore(saved["form"])
+    own = dict(g.rules.prodigyplus_held)  # (the boxes' values when restore reached the optimizer)
+    g.rules.restore_page_state(saved)
+    assert g.rules.prodigyplus_held == {**own, "learning_rate": 0, "lora_ema": None}
+    g.w["optimizer"].value = "adamw"  # (an empty held value puts nothing back: the box keeps its locked 0)
+    assert (g.w["learning_rate"].value, g.w["lora_ema"].value, g.w["max_grad_norm"].value) == (
+        0, 0.0, own["max_grad_norm"])
