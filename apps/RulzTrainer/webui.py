@@ -2751,6 +2751,9 @@ def _rules_state(name: str) -> property:
     return property(lambda self: getattr(self.rules, name), lambda self, value: setattr(self.rules, name, value))
 
 
+KEEP = object()  # Form.restore's explicit_arch when not given: the form keeps its own
+
+
 class Form:
     """Holds the NiceGUI widgets and converts to/from TrainConfig. The Model rules are its engine's
     (rulztrainer/app/rules.py); the methods of the same names hand over to it."""
@@ -3223,8 +3226,8 @@ class Form:
             # a saved config of an HF-only family (LTX-2.5) with the files source: its radio and single-file fields are
             # hidden, so it could not be set back and Start would fail
             values["model_source"] = HF_SOURCE
-            self.notify(f"{shown} reads Hugging Face only: the model source was moved from single files to "
-                        "Hugging Face", type="warning")
+            self.notify(f"{capabilities.display_name(shown)} reads Hugging Face only: the model source was moved from "
+                        "single files to Hugging Face", type="warning")
         values["datasets"] = [{"path": sp.path, "resolutions": list(sp.resolutions), "repeats": sp.repeats,
                                "trigger": sp.trigger, "class": sp.subject_class, "kind": sp.subject_kind,
                                **({"weight": sp.weight} if sp.weight != 1.0 else {}),
@@ -3295,13 +3298,20 @@ class Form:
                 pass
         return out
 
-    def restore(self, values: dict) -> None:
+    def restore(self, values: dict, explicit_arch=KEEP) -> None:
         """Put a snapshot back without the side effects of a user's change, leaving alone whatever this version cannot
-        take: an option it no longer has, a choice no longer offered (a GPU that is gone)."""
+        take: an option it no longer has, a choice no longer offered (a GPU that is gone). explicit_arch: the saved
+        one (rules page_state; the page's restore_page, Reset, the draft's load): the form's becomes it when
+        well-formed, else None; not given (a roll-back to a snapshot), the form keeps its own. Either way, while it
+        holds for the restored model fields its family decides the download formats and limits, not the family the
+        path names (which may refuse a value of the loaded one's): what effective_family() answers afterwards."""
         widgets = {**self.w, **self.extras}
         model = {k: values[k] if k in values and fits_options(self.w[k], values[k]) else self.w[k].value
                  for k in ("model_preset", "model_path")}
-        family = preset_arch(model["model_preset"], model["model_path"])
+        if explicit_arch is not KEEP:
+            self.explicit_arch = form_rules.explicit_arch_of(explicit_arch)
+        family = (form_rules.explicit_arch_in_force(self.explicit_arch, model["model_preset"], model["model_path"])
+                  or preset_arch(model["model_preset"], model["model_path"]))
         self.loading = self.preset_sync = True
         try:
             self.apply_family_support(release=True)
@@ -3335,7 +3345,8 @@ def headless_form(spec: dict | None = None, notify=None) -> Form:
     real page and checked against it), wired in the order build_page wires the engine. A change set on a control
     runs the same rules as on the page. Notices go to notify(message, **kwargs) (default: kept in form.notices as
     (text, kwargs)); the work the page runs later on its event loop (the wizard review's Save as path) waits for
-    form.rules.settle(). Like a fresh page it holds the spec's values and runs no rule on its own (the page's
+    form.rules.settle(). Like a fresh page it holds the spec's values, applies the default model's limits
+    (apply_family_support) and runs no other rule on its own (the page's
     restore_page: form.restore(snapshot), then form.rules.restore_page_state(state)). It is the form with the wizard
     untouched; the Advanced switch is form.rules.advanced (off: Alpha follows Rank), which its owner sets. The new UI's
     settings draft gets it through new_ui_hooks().form_factory."""
@@ -3350,6 +3361,7 @@ def headless_form(spec: dict | None = None, notify=None) -> Form:
     for role, keys in spec["wiring"]:
         f.rules.wire(role, *keys)
     f.rules.review = lambda: f.rules.defer(f.rules.review_save_path)  # (the page: the wizard's review, a task)
+    f.apply_family_support(f.target_family)  # the default model's own limits, as the fresh page applies them
     return f
 
 
@@ -20969,7 +20981,8 @@ def build_page(local: bool = True):
                                          "when most blocks are kept. Experimental.")
                         with advanced():
                             with fields():
-                                w["text_encoder_device"] = ui.select(["auto"] + gpus + ["cpu"], value="auto",
+                                w["text_encoder_device"] = ui.select(list(dict.fromkeys(["auto"] + gpus + ["cpu"])),
+                                                                     value="auto",
                                                                      label="Text encoder device (caching)") \
                                     .classes("w-56") \
                                     .tooltip("Where the text encoder runs while the captions are cached. auto splits "
@@ -25394,19 +25407,21 @@ def build_page(local: bool = True):
     def page_state() -> dict:
         """What a reload keeps: the form, the loaded config (the settings the page has no field for come from it), the
         rules engine's page state (the Advanced switch, the settings from before the Identity preset, the values
-        prodigyplus holds while it locks their boxes) and the page's own state around it."""
+        prodigyplus holds while it locks their boxes, what the model rules set by themselves) and the page's own state
+        around it."""
         engine = f.rules.page_state()
         return {"form": f.snapshot(form_state.get("form")), "base": f.base_state(), "advanced": engine["advanced"],
                 "wizard_set_up": wizard.set_up, "wizard_goal": wizard.goal, "preset_note": preset_note.text,
                 "preset_snapshot": engine["preset_snapshot"], "prodigyplus_held": engine["prodigyplus_held"],
-                "save_path_typed": engine["save_path_typed"], "last_save_path": engine["last_save_path"]}
+                "save_path_typed": engine["save_path_typed"], "last_save_path": engine["last_save_path"],
+                **{k: engine[k] for k in ("hf_source_by_family", "turbo_none_by_family", "explicit_arch")}}
 
     def restore_page(state: dict) -> None:
         wizard.set_up = False  # its follow-the-form reactions stay out of the restoring
         wizard.racers_loaded = False  # it reads the race rows in again
         if "base" in state:  # the loaded config first, as it was while the form's values were set (Reset: nothing
             f.restore_base(state["base"])  # loaded); a state saved before 4.74.1 has none and leaves it as it is
-        f.restore(state.get("form") or {})
+        f.restore(state.get("form") or {}, explicit_arch=state.get("explicit_arch"))
         train_adv_switch.value = bool(state.get("advanced"))  # (its handler sets the engine's Advanced state)
         wizard.set_up = bool(state.get("wizard_set_up"))  # false would put the recipe over the form on its first page
         wizard.restore_goal(state.get("wizard_goal"))  # the Start page's choice (a state saved before it: character)
@@ -25428,6 +25443,7 @@ def build_page(local: bool = True):
             form_state["warned"] = True
             ui.notify("Could not save the settings for the next reload; retrying", type="warning")
 
+    f.apply_family_support(f.target_family)  # the default model's own limits, as a restored page shows them
     form_state["pristine"] = page_state()  # what Reset puts back
     saved = load_form_state()
     job_config = JOB.job_dir / "config.yaml" if job_running and JOB.job_dir is not None else None

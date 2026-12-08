@@ -391,13 +391,29 @@ Needs the token. Body `{"rev": <the rev the change was made on>, "set": {<key>: 
 - The draft is kept in `.webui_draft.json` beside `.webui_form.json` (`Hooks.draft_file`; git-ignored), written whole
   (a temporary file, then a replace) after every PATCH that changed it: `{"version": 1, "rev", "form": <values>,
   "preset_snapshot": <the settings from before the Identity preset, or null>, "prodigyplus_held": <the values of
-  learning_rate, lora_ema and max_grad_norm from before prodigyplus locked them, {} while it is not the optimizer>}`.
-  The Advanced state is never in it.
+  learning_rate, lora_ema and max_grad_norm from before prodigyplus locked them, {} while it is not the optimizer>,
+  "hf_source_by_family", "turbo_none_by_family": <true while an HF-only family moved the model source to Hugging
+  Face, or a family without turbo moved the turbo mode to none>, "explicit_arch": <[model_arch, preset, path]: the
+  last loaded config's model_arch with the model fields it holds for, or null>}`. The Advanced state is never in it.
+  `explicit_arch` is in force only while the form's model and path equal its own (another model picked and the loaded
+  one picked back: in force again); a load replaces it, Reset clears it, and a restart or reload keeps it as saved
+  when it is a well-formed triple of a known family, in force or not (else null). While it is in force the rules
+  that change values follow its family (the limits an optimizer change applies again, the turbo mode's sample
+  defaults, the Training data menu's preset); on the classic page what is shown or hidden still follows the preset
+  and path (a known limit). `turbo_last` (the turbo mode before
+  the last change) is not saved: restoring the form leaves it equal to the restored turbo mode (a file that holds it
+  is read without it).
 - On the first request after a start the server reads it back: a new form, `restore(form)`, then the engine's page
   state: the settings from before the Identity preset (switching it off still brings them back) and the values
   prodigyplus holds (restore puts the locked values back before the optimizer, whose rule would then hold those:
-  leaving prodigyplus gives the user's values back), with the Advanced state off. A file written before
-  `prodigyplus_held` (4.74.0 before its fix) loads as before. The classic page keeps the same in `.webui_form.json`,
+  leaving prodigyplus gives the user's values back) and what the model rules set by themselves (so leaving LTX-2.5
+  after a restart still gives single files back, leaving Ideogram 4 the turbo LoRA, and a loaded config's model_arch
+  still names the family: `restore(form, explicit_arch=...)` keeps it and, while it holds for the restored model
+  fields, puts the values back under its limits and download formats, not those of the family the path names, so the
+  values that family would refuse stay; a restore without it, a roll-back, keeps the form's own), with the Advanced
+  state off. A file written before
+  `prodigyplus_held` (4.74.0 before its fix) loads as before, and one written before the model rules' flags (phase 3)
+  too: none of them set. The classic page keeps the same in `.webui_form.json`,
   and since 4.74.1 also the loaded config (`base`: `Form.base_state()`, put back with `Form.restore_base()` before the
   form), which the settings without a field come from (`to_config`); Reset puts back none. Since 4.74.2 it also keeps
   whether the wizard's Save as path is one the user typed (`save_path_typed`, `last_save_path` from the engine's
@@ -405,12 +421,10 @@ Needs the token. Body `{"rev": <the rev the change was made on>, "set": {<key>: 
   `configs/<job>.yaml` is the wizard's, any other path the user's). The draft has no Load yet,
   so it has no loaded config to keep: Load comes to the draft in phase 3, and with it `base` in its file.
   The rev goes on from the saved one.
-- A fresh draft is not a restored one in one way: a fresh classic page never applies the default model's own limits
-  (MOSS-Image's rules: known classic bug 1, kept for the owner's decision), and a fresh draft does as the page does;
-  `restore()` applies the restored model's limits (`apply_family_support`), so a restart does. Until that is
-  decided, a draft's `fields` can differ before and after its first restart without any change of the user's (on
-  the default model: nine settings only video, SDXL or Z-Image models take come back greyed out, with their notes;
-  the values and the config stay the same). A file that cannot be read or used is moved to `.webui_draft.json.bad`, a line in the server's
+- A fresh draft is a restored one: like a fresh classic page (since phase 3) it applies the default model's own limits
+  (`apply_family_support`, as `restore()` does), so on MOSS-Image the nine settings only video, SDXL or Z-Image models
+  take are greyed out with their notes from the start, and a draft's `fields` are the same before and after a
+  restart (the values and the config were the same already). A file that cannot be read or used is moved to `.webui_draft.json.bad`, a line in the server's
   log says so, and a fresh draft starts at rev 0 (a page still holding a rev of the old draft could match it by
   chance; phase 3 adds a draft id to the rev check).
 - One lock around every read and change: two PATCHes on one rev, one wins and the other gets 409. The issues check

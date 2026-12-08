@@ -94,7 +94,9 @@ def test_the_replayed_scenarios_cover_what_the_contract_names():
     route yet; "advanced": not a draft value)."""
     assert {"turbo_modes", "identity_preset", "ideogram_krea_turbo", "sweep_split", "all_presets"} <= set(REPLAYED)
     left_out = sorted(set(STEPS) - set(REPLAYED))
-    assert left_out == ["load_reload", "loads", "ltx25_source_custom", "rank_alpha", "sdxl_klein_optimizers"], left_out
+    assert left_out == ["explicit_arch_away_back", "explicit_arch_away_reload_back", "explicit_arch_reload",
+                        "explicit_arch_rules", "explicit_arch_video_reload", "finetune_load", "load_reload", "loads",
+                        "ltx25_source_custom", "rank_alpha", "sdxl_klein_optimizers"], left_out
     for name in left_out:
         assert {a[0] for a in STEPS[name]} & {"type", "load", "advanced"}, name
 
@@ -105,12 +107,8 @@ def option_values(field: dict):
 
 def normalized(notices: list[dict]) -> list[list]:
     out = []
-    for n in notices:
-        text = n["message"]
-        m = rec.RESETS.match(text)
-        if m:  # (as the recorder: the names in a "... reset" notice sorted)
-            text = f"{', '.join(sorted(m.group(1).split(', ')))} reset: {m.group(2)}"
-        out.append([n["type"], text])
+    for n in notices:  # (as the recorder records them)
+        out.append([n["type"], rec.normalized_notice(n["message"])])
     return out
 
 
@@ -130,7 +128,9 @@ def test_golden_scenario_through_patch(tmp_path, name):
     fresh = srv.get()
     fresh_cfg, fresh_values = fresh["config"], fresh["values"]
     fresh_options = {k: option_values(fresh["fields"][k]) for k in W_KEYS}
-    fresh_disabled = set(GOLDEN["fresh"].get("disabled", []))
+    # greyed out on the fresh page: the settings the default model restricts (but those only cut) and the others
+    fresh_disabled = set(GOLDEN["fresh"].get("disabled", [])) | (
+        set(GOLDEN["fresh"].get("family_limited", [])) - set(GOLDEN["fresh"].get("limited_enabled", [])))
     # the fresh draft is the golden's fresh page
     assert sorted(k for k in W_KEYS if not fresh["fields"][k]["enabled"]) == sorted(fresh_disabled)
     for k, opts in GOLDEN["fresh"].get("options", {}).items():
@@ -453,7 +453,8 @@ def test_a_restart_keeps_values_rev_and_the_identity_snapshot(server):
     on = server.change({"preset_toggle": True})
     assert on["rev"] == 2 and on["values"]["learning_rate"] == 0.0001
     saved = json.loads(server.file.read_text(encoding="utf-8"))
-    assert set(saved) == {"version", "rev", "form", "preset_snapshot", "prodigyplus_held"} and saved["rev"] == 2
+    assert set(saved) == {"version", "rev", "form", "preset_snapshot", "prodigyplus_held",
+                          *draft.FAMILY_FLAGS} and saved["rev"] == 2
     assert saved["preset_snapshot"]["learning_rate"] == 0.0002 and "advanced" not in saved["form"]
     assert saved["prodigyplus_held"] == {}
     server.restart()
