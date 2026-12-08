@@ -227,6 +227,19 @@ def test_the_prompt_check_settings_round_trip_through_the_page():
     assert (d.probe_checks, d.probe_face_expect, d.likeness_best_min_kept, d.race_drop_drift) == ([], "", 0.0, 0.0)
 
 
+def test_the_race_drop_margin_round_trips_and_an_emptied_box_is_the_default():
+    """race_drop_margin goes to the page and back; 0 (any gap) stays 0, an emptied box is the default 7.5."""
+    for margin in (3.0, 0.0):
+        f = _filled_form(TrainConfig(race_drop_margin=margin, datasets=[{"path": "a"}]))
+        assert f.w["race_drop_margin"].value == margin
+        f.w["datasets"].value = [{"path": "a"}]
+        assert f.to_config().race_drop_margin == margin
+    f = _filled_form(TrainConfig(datasets=[{"path": "a"}]))
+    f.w["datasets"].value = [{"path": "a"}]
+    f.w["race_drop_margin"].value = None
+    assert f.to_config().race_drop_margin == 7.5
+
+
 def test_the_monitor_names_check_images_and_shows_the_kept_share():
     assert webui.probe_image_title("probes/step000600_face_1.png") == "Face probe 2"
     assert webui.probe_image_title("probes/s43_step000600_check-full_walking_0.png") == "Prompt check full_walking 1"

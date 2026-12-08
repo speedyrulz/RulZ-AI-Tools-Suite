@@ -17,9 +17,10 @@ SIZE = (512, 768)
 
 
 def face(share, size=SIZE, x=200.0, w=100.0):
-    """A face box whose height is `share` of the picture's."""
+    """A face box whose height is `share` of the picture's, its chin on the bottom edge (nothing below it, so a big
+    one is a headshot; measured from the bottom, the box's height comes back exact at the thresholds)."""
     h = share * size[1]
-    return (x, 50.0, x + w, 50.0 + h)
+    return (x, size[1] - h, x + w, float(size[1]))
 
 
 def pose(shoulders=True, hips=True, size=SIZE, vis=0.9):
@@ -603,3 +604,72 @@ def test_a_saved_preset_fills_in_the_next_runs_trigger_and_subject():
     built = P.build("headshot_neutral")
     assert P.templatize(built) == P.preset("headshot_neutral").template
     assert P.templatize(P.fill(template, "x", "y"), "x", "y") == template  # a round trip changes nothing
+
+
+# ---------------------------------------------------------------- headshot: the space below the chin
+
+
+def test_a_headshot_needs_at_most_one_face_height_below_the_chin():
+    # 1000 x 1000 picture, a face 400 high: the chin exactly 1.0 face height above the bottom is still a headshot
+    at_limit = P.frame_of((1000, 1000), [(300, 200, 700, 600)], None)
+    assert at_limit["below"] == 1.0 and at_limit["frame"] == "headshot"
+    # 10 px higher: 1.025 face heights below the chin, the chest is in frame
+    over = P.frame_of((1000, 1000), [(300, 190, 700, 590)], None)
+    assert over["below"] == 1.025 and over["frame"] == "upper" and P.keeps("headshot", over) is False
+    # a box that runs past the bottom edge: nothing below the chin
+    past = P.frame_of((1000, 1000), [(300, 700, 700, 1100)], None)
+    assert past["below"] == 0.0 and past["frame"] == "headshot"
+    # the same rule for a non-square picture: the face is measured in its own height
+    tall = P.frame_of((512, 768), [(200.0, 211.2, 300.0, 556.8)], None)  # 0.45 of the height, centred
+    assert tall["frame"] == "headshot" and tall["below"] == pytest.approx(0.611, abs=0.001)
+    chest = P.frame_of((512, 768), [(200.0, 50.0, 300.0, 311.12)], None)  # 0.34 at the top: the chest in frame
+    assert chest["frame"] == "upper" and chest["below"] == pytest.approx(1.75, abs=0.001)
+    # no face: nothing below the chin to measure
+    assert P.frame_of((1000, 1000), [], None)["below"] is None
+
+
+# (box in pixels on a 1024 x 1024 picture, below_faces from the trainer's detector, expected frame) per render of
+# the race of 2026-12-07 (face probe "a close-up headshot"): head-and-shoulders headshots and chest-up pictures
+RACE_FACE_RENDERS = {
+    "s42 base step0": [
+        ((291.3, 176.4, 724.5, 753.2), 0.47, "headshot"), ((300.2, 139.9, 721.8, 743.4), 0.465, "headshot"),
+        ((333.6, 183.8, 690.4, 685.5), 0.675, "headshot"), ((288.3, 155.5, 729.5, 767.6), 0.419, "headshot"),
+        ((319.6, 142.0, 704.4, 675.4), 0.654, "headshot"), ((320.4, 160.1, 699.5, 677.9), 0.668, "headshot"),
+        ((332.0, 149.6, 692.0, 653.8), 0.734, "headshot"), ((275.1, 149.8, 757.1, 824.2), 0.296, "headshot"),
+    ],
+    "s1234 base step2000": [
+        ((312.2, 163.1, 697.4, 701.7), 0.598, "headshot"), ((301.7, 140.0, 718.2, 727.7), 0.504, "headshot"),
+        ((378.2, 55.1, 651.9, 449.6), 1.456, "upper"), ((321.9, 157.3, 675.4, 659.9), 0.725, "headshot"),
+        ((370.2, 95.8, 641.5, 479.6), 1.418, "upper"), ((367.9, 108.2, 637.7, 497.5), 1.353, "upper"),
+        ((356.5, 147.1, 649.1, 553.3), 1.159, "upper"), ((400.0, 131.3, 749.0, 624.3), 0.81, "headshot"),
+    ],
+    "s1234 twin step2000": [
+        ((317.7, 166.9, 696.1, 684.9), 0.655, "headshot"), ((307.7, 157.7, 708.1, 711.7), 0.564, "headshot"),
+        ((391.0, 105.0, 633.0, 449.6), 1.666, "upper"), ((374.6, 133.7, 626.8, 490.6), 1.495, "upper"),
+        ((374.0, 102.1, 637.7, 476.8), 1.461, "upper"), ((367.6, 109.8, 636.0, 497.2), 1.36, "upper"),
+        ((395.2, 132.1, 632.9, 477.3), 1.584, "upper"), ((387.9, 142.1, 697.5, 581.1), 1.009, "upper"),
+    ],
+    "s42 base step2000": [
+        ((292.1, 169.1, 715.5, 749.4), 0.473, "headshot"), ((299.3, 131.7, 724.7, 744.9), 0.455, "headshot"),
+        ((359.9, 48.2, 664.1, 461.6), 1.36, "upper"), ((305.2, 168.4, 677.9, 711.1), 0.577, "headshot"),
+        ((367.2, 128.0, 646.6, 510.9), 1.34, "upper"), ((335.6, 141.2, 690.4, 632.8), 0.796, "headshot"),
+        ((333.2, 151.9, 688.8, 650.4), 0.749, "headshot"), ((383.5, 155.8, 753.1, 676.2), 0.668, "headshot"),
+    ],
+}
+
+
+@pytest.mark.parametrize("group", sorted(RACE_FACE_RENDERS))
+def test_race_renders_split_into_headshots_and_chest_up(group):
+    for box, below_faces, expect in RACE_FACE_RENDERS[group]:
+        frame = P.frame_of((1024, 1024), [box], None)  # the headshot probe reads no pose
+        assert frame["frame"] == expect, (group, box)
+        assert P.keeps("headshot", frame) is (expect == "headshot")
+        assert frame["below"] == pytest.approx(below_faces, abs=0.01), (group, box)
+
+
+def test_tally_records_the_space_below_the_chin_per_render():
+    chk = P.tally([P.Check("face", "face probe", "face", "p", "headshot")], {"face": [HEAD, UPPER, FULL]}, None)
+    assert chk["prompts"]["face"]["below"] == [HEAD["below"], UPPER["below"], FULL["below"]]
+    assert chk["prompts"]["face"]["below"][0] == 0.0  # face() puts the chin on the bottom edge
+    assert P.tally([P.Check("face", "face probe", "face", "p", "headshot")], {"face": [P.frame_of(SIZE, [], None)]},
+                   None)["prompts"]["face"]["below"] == [None]
