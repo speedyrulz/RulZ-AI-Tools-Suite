@@ -11,17 +11,23 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import urllib.request
 import webbrowser
 from pathlib import Path
 
-from . import APP_NAME, __version__
+from . import APP_NAME, __version__, config, instance
 from .hostcheck import LocalHostOnly, extra_hosts_from_env, is_loopback_bind
 from .service import Library
+
+log = logging.getLogger(__name__)
 
 PING_PATH = '/api/rulz-ping'
 DEFAULT_HOST = '127.0.0.1'
 DEFAULT_PORT = 8785
+PORT_SPAN = 30  # the port in the settings and the next 29
+RUNNING_WAIT = 10.0  # how long a second copy looks for the first one, which may still be starting
+ROUND_TIME = 2.0  # one round of that search: the settings port, then as many others as fit
 
 
 @functools.cache
@@ -82,6 +88,31 @@ def _already_running(port: int) -> bool:
         return False
 
 
+def _find_running(host: str, port: int) -> int | None:
+    """The port on which a running copy answers (this port or the next 29), asked again for up to RUNNING_WAIT
+    seconds because the other copy may still be starting. None when none answered. A port nobody listens on is
+    skipped without asking (an HTTP ask to a closed port takes about 1.5 s on Windows). Each round asks the settings
+    port first, then goes on through the others where the last round stopped, for at most ROUND_TIME seconds, so
+    the settings port is asked again every few seconds even when other ports answer slowly."""
+    end = time.monotonic() + RUNNING_WAIT
+    others = list(range(port + 1, port + PORT_SPAN))
+    cursor = 0
+    while True:
+        if not _port_free(host, port) and _already_running(port):
+            return port
+        round_end = time.monotonic() + ROUND_TIME
+        for _ in range(len(others)):
+            if time.monotonic() >= min(round_end, end):
+                break
+            candidate = others[cursor % len(others)]
+            cursor += 1
+            if not _port_free(host, candidate) and _already_running(candidate):
+                return candidate
+        if time.monotonic() >= end:
+            return None
+        time.sleep(0.5)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog='rulz-model-library', description=APP_NAME)
     parser.add_argument('--host', default=None, help=f'Interface to listen on (default: {DEFAULT_HOST})')
@@ -93,6 +124,43 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(name)s: %(message)s')
     for noisy in ('httpx', 'httpx2', 'httpcore', 'httpcore2'):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+
+    folder = config.data_dir()
+    # One copy per data folder, decided before anything is built: a second copy must not scan, hash or empty.
+    try:
+        lock = instance.acquire(folder)
+    except instance.AlreadyRunning:
+        settings, _status = config.read_settings(folder)  # reads only
+        port = args.port or settings.port or DEFAULT_PORT
+        found = _find_running(args.host or settings.host or DEFAULT_HOST, port)
+        if found is not None:
+            url = f'http://localhost:{found}'
+            print(f'{APP_NAME} is already running at {url} - opening it.')
+            if not args.no_browser:
+                _open_url(url)
+            return
+        print(f'{APP_NAME} is already running or starting for this data folder ({folder}), but it did not answer '
+              f'on port {port} or the next {PORT_SPAN - 1}. Close it or wait for it, then try again.')
+        sys.exit(1)
+    if lock is None:
+        log.warning('no lock on the data folder: a second copy of the app would not be noticed')
+
+    settings, _status = config.read_settings(folder)  # reads only; the Library reads it again and keeps the status
+    host = args.host or settings.host or DEFAULT_HOST
+    port = args.port or settings.port or DEFAULT_PORT
+    url = f'http://localhost:{port}'
+
+    if not _port_free(host, port):
+        if _already_running(port):  # a copy with another data folder
+            print(f'{APP_NAME} is already running at {url} - opening it.')
+            if not args.no_browser:
+                _open_url(url)
+            return
+        for candidate in range(port + 1, port + PORT_SPAN):
+            if _port_free(host, candidate):
+                print(f'Port {port} is busy, using {candidate} instead.')
+                port, url = candidate, f'http://localhost:{candidate}'
+                break
 
     library = Library()
     if library.roots():
@@ -108,22 +176,6 @@ def main(argv: list[str] | None = None) -> None:
 
     try:
         settings = library.settings()
-        host = args.host or settings.host or DEFAULT_HOST
-        port = args.port or settings.port or DEFAULT_PORT
-        url = f'http://localhost:{port}'
-
-        if not _port_free(host, port):
-            if _already_running(port):
-                print(f'{APP_NAME} is already running at {url} - opening it.')
-                close_library()
-                if not args.no_browser:
-                    _open_url(url)
-                return
-            for candidate in range(port + 1, port + 30):
-                if _port_free(host, candidate):
-                    print(f'Port {port} is busy, using {candidate} instead.')
-                    port, url = candidate, f'http://localhost:{candidate}'
-                    break
 
         from nicegui import app, ui
 

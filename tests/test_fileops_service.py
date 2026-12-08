@@ -741,8 +741,11 @@ def test_index_move_row_and_delete_key(tmp_path):
 def test_holding_days_setting(tmp_path):
     assert Settings().holding_days == 30
     assert config.settings_from_dict({'holding_days': 0}).holding_days == 0
-    assert config.settings_from_dict({'holding_days': -1}).holding_days == 30
-    assert config.settings_from_dict({'holding_days': True}).holding_days == 30
+    # 0.2.1: a value the app does not accept means "never" (0), not the default of 30 days: a number of days that
+    # could not be read must not turn the permanent removal on (was: == 30)
+    assert config.settings_from_dict({'holding_days': -1}).holding_days == 0
+    assert config.settings_from_dict({'holding_days': True}).holding_days == 0
+    assert config.settings_from_dict({}).holding_days == 30  # an absent key is still the default
     config.save_settings(Settings(holding_days=7), tmp_path)
     assert config.load_settings(tmp_path).holding_days == 7
 

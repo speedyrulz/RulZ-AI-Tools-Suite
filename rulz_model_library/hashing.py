@@ -182,7 +182,7 @@ class HashQueue:
                         break
                     key = min(self._pending, key=self._pending.get)
                     size = self._pending.pop(key)
-                    self._rows_real.pop(key, None)
+                    queued_real = self._rows_real.pop(key, None)  # released in the finally, whatever the job does
                     self._current = key
                     self._current_done = 0
                     self._cancel.clear()
@@ -217,6 +217,9 @@ class HashQueue:
                         self.index.set_hash_error(row['side'], row['real_path'], str(e))
                 finally:
                     with self._lock:
+                        # every way out of a job (skipped, error, cancel, done) frees the path it was queued under
+                        if queued_real is not None and self._pending_real.get(queued_real) == key:
+                            self._pending_real.pop(queued_real, None)
                         self._done_bytes += size
                         self._current = None
                         self._current_real = None
