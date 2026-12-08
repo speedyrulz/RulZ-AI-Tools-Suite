@@ -17,7 +17,9 @@ page and a headless form (the new UI's settings draft) run the same code:
 Nothing here imports NiceGUI or webui (webui runs as __main__: importing it would load a second copy)."""
 from __future__ import annotations
 
+import copy
 import inspect
+import math
 import os
 import re
 import sys
@@ -34,35 +36,29 @@ from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAM
 
 CHOICE_KINDS = ("select", "radio")
 KINDS = ("select", "radio", "number", "input", "checkbox", "switch", "other")
-_ARGS_CACHE: dict = {}
 
 
 def expects_arguments(func: Callable) -> bool:
     """NiceGUI's rule (helpers.expects_arguments): a handler gets the event when it has a parameter without a default
-    that is not *args / **kwargs; otherwise it is called with none."""
-    try:
-        return _ARGS_CACHE[func]
-    except (KeyError, TypeError):
-        pass
+    that is not *args / **kwargs; otherwise it is called with none. (Worked out once per handler, when a Control
+    registers it, and kept beside it: no cache that would keep every handler, and the form it holds, alive.)"""
     try:
         params = inspect.signature(func).parameters.values()
     except (TypeError, ValueError):
         return True
-    out = any(p.default is inspect.Parameter.empty and p.kind not in (inspect.Parameter.VAR_POSITIONAL,
-                                                                        inspect.Parameter.VAR_KEYWORD)
-              for p in params)
-    try:
-        _ARGS_CACHE[func] = out
-    except TypeError:
-        pass
-    return out
+    return any(p.default is inspect.Parameter.empty and p.kind not in (inspect.Parameter.VAR_POSITIONAL,
+                                                                         inspect.Parameter.VAR_KEYWORD)
+               for p in params)
 
 
 def _report(error: BaseException) -> None:
-    """Where a handler's exception goes (NiceGUI: app.handle_exception logs it and the next handler runs)."""
-    for sink in list(ERROR_SINKS):
+    """Where a handler's exception goes (NiceGUI: app.handle_exception logs it and the next handler runs). One look at
+    ERROR_SINKS: a sink added or removed meanwhile (a draft request starting or ending in another thread) neither
+    loses the error nor has it printed as well."""
+    sinks = list(ERROR_SINKS)
+    for sink in sinks:
         sink(error)
-    if not ERROR_SINKS:
+    if not sinks:
         print(f"[rules] a change handler raised {type(error).__name__}: {error}", file=sys.stderr, flush=True)
 
 
@@ -105,7 +101,7 @@ class Control:
         self._value = value
         self.enabled = bool(enabled)
         self.visible = bool(visible)
-        self._change_handlers: list[Callable] = []
+        self._change_handlers: list[tuple[Callable, bool]] = []  # (handler, it takes the event)
 
     def __repr__(self) -> str:
         return f"Control({self.kind}, {self.key or '?'}={self._value!r})"
@@ -169,14 +165,14 @@ class Control:
 
     # ---- handlers
     def on_value_change(self, handler: Callable) -> "Control":
-        self._change_handlers.append(handler)
+        self._change_handlers.append((handler, expects_arguments(handler)))
         return self
 
     def _fire(self, value: Any, previous: Any) -> None:
         event = ValueEvent(self, value, previous)
-        for handler in self._change_handlers:  # (a handler added by a handler runs too, as in NiceGUI)
+        for handler, takes_event in self._change_handlers:  # (a handler added by a handler runs too, as in NiceGUI)
             try:
-                result = handler(event) if expects_arguments(handler) else handler()
+                result = handler(event) if takes_event else handler()
                 if inspect.isawaitable(result):
                     close = getattr(result, "close", None)
                     if close is not None:
@@ -386,6 +382,19 @@ def sync_alpha_scale(cfg, boxes, why) -> None:
 PRODIGYPLUS_LOCKS = {"learning_rate": 1.0, "lora_ema": 0.0, "max_grad_norm": 0.0}  # what prodigyplus needs in these boxes
 
 
+def held_value(value) -> bool:
+    """A value a number box held before prodigyplus locked it, as a saved page state may give it back: empty (None)
+    or a finite number."""
+    if value is None:
+        return True
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # (an integer too large for a float)
+        return False
+
+
 def schedule_reason(cfg) -> str:
     """Why the learning-rate schedule, warm-up and final share do nothing for this config (the Train tab greys them
     with it), "" when they act. Automagic and Keel set their own rate: build_scheduler holds the factor at 1. Hull is
@@ -578,14 +587,17 @@ COMPOSITES = {"DatasetPicker": DatasetsControl, "RaceRows": RaceRowsControl, "Me
 
 
 def spec_control(entry: dict):
-    """A control of the headless form from its entry in form_controls.json."""
+    """A control of the headless form from its entry in form_controls.json. Its value and options are copies: forms
+    made from one loaded spec share nothing (a list changed in place on one shows on no other, nor in the spec)."""
+    value = copy.deepcopy(entry.get("value"))
     if entry["kind"] == "other":
-        return COMPOSITES[entry["class"]](entry.get("value"))
+        return COMPOSITES[entry["class"]](value)
     if "option_pairs" in entry:
         options: list | dict | None = {k: v for k, v in entry["option_pairs"]}
     else:
         options = entry.get("options")
-    return Control(entry["kind"], entry.get("value"), options, enabled=entry.get("enabled", True),
+        options = dict(options) if isinstance(options, dict) else list(options) if options is not None else None
+    return Control(entry["kind"], value, options, enabled=entry.get("enabled", True),
                    multiple=entry.get("multiple", False), key=entry["key"])
 
 
@@ -1138,20 +1150,29 @@ class RulesEngine:
         self.advanced = bool(on)
 
     def page_state(self) -> dict:
-        """The engine's part of what a reload keeps (the page saves it with the form's snapshot)."""
+        """The engine's part of what a reload keeps (the page saves it with the form's snapshot): the Advanced state,
+        the settings from before the Identity preset, and the values prodigyplus holds while it locks their boxes."""
         snapshot = self.preset_snapshot
         return {"advanced": bool(self.advanced),
-                "preset_snapshot": snapshot.to_dict() if snapshot is not None else None}
+                "preset_snapshot": snapshot.to_dict() if snapshot is not None else None,
+                "prodigyplus_held": dict(self.prodigyplus_held)}
 
     def restore_page_state(self, state: dict) -> None:
-        """After form.restore(snapshot), as the page's restore_page does: the Advanced state, and the settings from
-        before the Identity preset (switching it off still brings them back)."""
+        """After form.restore(snapshot), as the page's restore_page does: the Advanced state, the settings from before
+        the Identity preset (switching it off still brings them back), and the values prodigyplus holds. restore()
+        puts the locked values back before the optimizer, whose sync then holds those: the saved ones replace them,
+        so leaving prodigyplus gives the user's values back. A state saved before 4.73.0 has none: restore's own."""
         self.set_advanced(bool(state.get("advanced")))
         try:
             snapshot = state.get("preset_snapshot")
             self.preset_snapshot = TrainConfig.from_dict(snapshot) if snapshot else None
         except (TypeError, ValueError):
             self.preset_snapshot = None
+        held = state.get("prodigyplus_held")
+        if isinstance(held, dict) and self.prodigyplus_held:  # (empty: the restored optimizer locks nothing)
+            for key in PRODIGYPLUS_LOCKS:
+                if key in held and held_value(held[key]):
+                    self.prodigyplus_held[key] = held[key]
 
     # ---- moved from the wizard and build_page in 4.73.0 (recorded first on the code before the move)
     def follow_rank(self, e) -> None:

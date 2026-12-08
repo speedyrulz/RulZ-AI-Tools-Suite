@@ -326,7 +326,9 @@ No token; the Host check applies. `Cache-Control: no-store`.
   Start checks on this machine at that moment (`webui._start_training`: a job or LoRA test already running, Hugging
   Face access, the Merge LoRAs files, the dataset, model and Turbo LoRA files existing, the job name taken by the
   queue): that comes with the Start route (phase 3). `validate()` resolves the dataset paths, so an
-  issue can depend on the machine. Issues describe the draft's state and are computed on every answer.
+  issue can depend on the machine. Issues describe the draft's state and are computed on every answer. Working them
+  out never fails an answer: whatever goes wrong while checking (a saved value the check cannot take, say a file name
+  with a NUL character in a draft file from before the PATCH check) is itself the issue.
 - `notices`: the notices the classic page would show (`ui.notify`: `{"type", "message"}`) raised while answering
   this request; `errors`: a Model rule handler that raised while answering it (`"<Type>: <message>"`, as NiceGUI
   logs it; the other handlers still ran), and a draft file that could not be written. Both belong to the one request:
@@ -338,8 +340,10 @@ Needs the token. Body `{"rev": <the rev the change was made on>, "set": {<key>: 
 413 `too_large`).
 
 - **400 `bad_request`**, nothing applied and the rev unchanged: a body that is not that object (another member, `rev`
-  not a whole number, `set` not an object, not JSON, `NaN` or `Infinity`, nested too deep to parse), or a key that
-  is not a control of the draft or that PATCH does not take. `keys` lists the keys refused.
+  not a whole number of 0 or more, `set` not an object, not JSON, `NaN` or `Infinity`, a number too large for a float
+  such as `1e309`, nested too deep to parse), or a key that is not a control of the draft or that PATCH does not
+  take. `keys` lists the keys refused. A `Content-Length` that is not ASCII digits is left to the read's own 256 KB
+  cap.
 - **409 `rev`** when `rev` is not the draft's: `{"error": "rev", "message", "draft": <the draft as GET answers it>}`.
   Nothing is applied; the browser applies its change to that draft again.
 - **The order**: the model first (`model_preset`, then `model_path`, which acts under "Custom path / repo id"), then
@@ -349,21 +353,30 @@ Needs the token. Body `{"rev": <the rev the change was made on>, "set": {<key>: 
   wired to it runs; deferred work then settles.
 - **`skipped`**: `[{"key", "reason"}]`, values a person could not give on the page at that moment, checked as each key
   comes (after the keys before it have applied): a greyed-out control (`greyed out`), a choice not among its options,
-  a number box given anything but a number or `null` (`null`: an emptied box, which is set), a switch or checkbox
-  given anything but `true` / `false`, a text box given anything but text, a `datasets` value that is not a list of
-  objects with a `path` the picker can hold, and single files (`model_source`) for a model that reads Hugging Face
-  only (the page hides that radio). The other keys still apply. A skipped value is this request's answer, never an
+  a number box given anything but a finite number a float can hold or `null` (`null`: an emptied box, which is set;
+  a JSON integer of 400 digits is `not a number`), a switch or checkbox given anything but `true` / `false`, a text
+  box given anything but text, or text with a C0 control character other than tab, line feed and carriage return
+  (code points 0 to 31: NUL above all, which no path or name can hold; a box of several lines takes the other three,
+  and the control spec does not tell the kinds of box apart, so a one-line box takes them too) or a lone surrogate
+  (a JSON escape of U+D800 to U+DFFF: UTF-8 cannot hold it, so no answer or file could), a `datasets` value that is not a list of objects with
+  a `path` the picker can hold (also a row whose text holds such a control character, or whose number is not finite
+  or too large, as given or as the picker reads it: `"weight": "inf"`), and single files (`model_source`) for a
+  model that reads Hugging Face only (the page hides that radio). The other keys still apply. A skipped value is this request's answer, never an
   issue. Number boxes take numbers as the browser sends them (as floats: `32` is kept as `32.0`). Any other control
   the classic page hides for the picked model is still taken in release 2 (phase 3 brings the page's visibility
   rules to the draft).
 - **`overridden`**: keys of `set` that no longer hold the value asked for once the whole PATCH has applied (a later
   key's rule changed them: `optimizer` adamw with `finetune` on, whose rule sets adafactor). A `datasets` value is
-  compared as the picker keeps it.
+  compared as the picker keeps it: the picker keeps its rows in the order it first saw them and the spelling of a
+  path it has seen (the classic list cannot be reordered), so a PATCH that asks for another order or spelling of the
+  same folders is applied as the picker holds it and listed in `overridden`.
 - **The answer**: 200 with the draft as GET answers it (its `notices` and `errors` are this PATCH's), plus `skipped`
   and `overridden`. The rev goes up by one only when the draft changed (the saved state before and after); a PATCH
   that changes nothing keeps the rev and writes no file.
 - **500 `draft`**: a change that raised although it was checked first: the draft goes back to its state before this
-  PATCH, at the same rev (a state that cannot be put back gives a fresh draft at a new rev).
+  PATCH, at the same rev ("the draft is as it was"). A state that cannot be put back either gives a fresh draft (the
+  defaults) at a new rev, saved at once so a restart does not bring back an older file, and the message says the
+  draft was reset.
 - **The keys PATCH takes**: every control of the form (Form.w and Form.extras) except `device` and
   `text_encoder_device` (this machine's GPUs: phase 3 fills them), `race_configs` and `merge_loras` (row lists the
   classic page's own row editors check row by row, which the key sweep that proved the draft's form matches the page
@@ -375,10 +388,21 @@ Needs the token. Body `{"rev": <the rev the change was made on>, "set": {<key>: 
 
 - The draft is kept in `.webui_draft.json` beside `.webui_form.json` (`Hooks.draft_file`; git-ignored), written whole
   (a temporary file, then a replace) after every PATCH that changed it: `{"version": 1, "rev", "form": <values>,
-  "preset_snapshot": <the settings from before the Identity preset, or null>}`. The Advanced state is never in it.
-- On the first request after a start the server reads it back: a new form, `restore(form)`, then the settings from
-  before the Identity preset (switching it off still brings them back), with the Advanced state off. The rev goes on
-  from the saved one. A file that cannot be read or used is moved to `.webui_draft.json.bad`, a line in the server's
+  "preset_snapshot": <the settings from before the Identity preset, or null>, "prodigyplus_held": <the values of
+  learning_rate, lora_ema and max_grad_norm from before prodigyplus locked them, {} while it is not the optimizer>}`.
+  The Advanced state is never in it.
+- On the first request after a start the server reads it back: a new form, `restore(form)`, then the engine's page
+  state: the settings from before the Identity preset (switching it off still brings them back) and the values
+  prodigyplus holds (restore puts the locked values back before the optimizer, whose rule would then hold those:
+  leaving prodigyplus gives the user's values back), with the Advanced state off. A file written before
+  `prodigyplus_held` (4.73.0 before its fix) loads as before. The classic page keeps the same in `.webui_form.json`.
+  The rev goes on from the saved one.
+- A fresh draft is not a restored one in one way: a fresh classic page never applies the default model's own limits
+  (MOSS-Image's rules: known classic bug 1, kept for the owner's decision), and a fresh draft does as the page does;
+  `restore()` applies the restored model's limits (`apply_family_support`), so a restart does. Until that is
+  decided, a draft's `fields` can differ before and after its first restart without any change of the user's (on
+  the default model: nine settings only video, SDXL or Z-Image models take come back greyed out, with their notes;
+  the values and the config stay the same). A file that cannot be read or used is moved to `.webui_draft.json.bad`, a line in the server's
   log says so, and a fresh draft starts at rev 0 (a page still holding a rev of the old draft could match it by
   chance; phase 3 adds a draft id to the rev check).
 - One lock around every read and change: two PATCHes on one rev, one wins and the other gets 409. The issues check

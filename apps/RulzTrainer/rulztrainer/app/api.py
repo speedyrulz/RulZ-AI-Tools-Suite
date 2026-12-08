@@ -16,6 +16,7 @@ the draft, are plain def: FastAPI runs them in its worker pool, off the event lo
 from __future__ import annotations
 
 import json
+import math
 import threading
 from pathlib import Path
 
@@ -70,12 +71,21 @@ def _no_constant(name: str):
     raise ValueError(f"{name} is not a JSON number")
 
 
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):  # (1e309: a number too large for a float reads as infinity)
+        raise ValueError(f"{text} is too large for a number")
+    return value
+
+
 async def json_body(request: Request):
     """The request's JSON body, read up to draft.MAX_BODY (256 KB; more: 413). NaN and Infinity are refused (JSON has
-    neither). A dependency, so the route itself stays a plain def that runs in the worker pool."""
+    neither), and so is a number too large for a float (1e309). A dependency, so the route itself stays a plain def
+    that runs in the worker pool. A Content-Length that is not a number is left to the read's own cap."""
     length = request.headers.get("content-length") or ""
     too_large = ApiError(413, "too_large", f"The body is larger than {MAX_BODY // 1024} KB.")
-    if length.isdigit() and int(length) > MAX_BODY:
+    # (a superscript two is a digit to isdigit; int() refuses more than 4,300 digits, which are too large anyway)
+    if length.isascii() and length.isdigit() and (len(length) > 12 or int(length) > MAX_BODY):
         raise too_large
     data = bytearray()
     async for chunk in request.stream():
@@ -83,7 +93,7 @@ async def json_body(request: Request):
         if len(data) > MAX_BODY:
             raise too_large
     try:
-        return json.loads(data.decode("utf-8"), parse_constant=_no_constant)
+        return json.loads(data.decode("utf-8"), parse_constant=_no_constant, parse_float=_finite_float)
     except (ValueError, RecursionError) as e:  # (UnicodeDecodeError is a ValueError; RecursionError: nested too deep)
         raise ApiError(400, "bad_request", f"The body is not JSON: {e}") from e
 

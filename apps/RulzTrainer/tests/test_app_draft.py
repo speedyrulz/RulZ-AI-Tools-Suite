@@ -254,12 +254,42 @@ def test_an_unknown_or_refused_key_changes_nothing(server, changes):
 @pytest.mark.parametrize("raw", ['{"rev": 0}', '{"set": {}}', '{"rev": "0", "set": {}}', '{"rev": true, "set": {}}',
                                  '{"rev": 0, "set": []}', '{"rev": 0, "set": {}, "more": 1}', '[]', 'not json',
                                  '{"rev": 0, "set": {"seed": NaN}}', '{"rev": 0, "set": {"seed": Infinity}}',
+                                 '{"rev": 0, "set": {"seed": 1e309}}', '{"rev": 0, "set": {"seed": -1e999}}',
+                                 '{"rev": -1, "set": {"seed": 7}}',
                                  pytest.param('[' * 100_000 + ']' * 100_000, id="nested_too_deep")])
 def test_a_malformed_body_is_400(server, raw):
     r = server.client.patch("/api/v1/draft", content=raw.encode(),
                             headers={security.TOKEN_HEADER: server.token, "content-type": "application/json"})
     assert r.status_code == 400 and r.json()["error"] == "bad_request", r.text
-    assert server.get()["rev"] == 0
+    assert server.get()["rev"] == 0 and server.get()["values"]["seed"] != 7
+
+
+@pytest.mark.parametrize("length", [bytes([0xB2]), chr(0x663).encode("utf-8"), b"1e9", b"-5", b" 12", b""],
+                         ids=["superscript_two", "arabic_indic_three", "1e9", "minus", "space", "empty"])
+def test_a_content_length_that_is_no_number_never_gives_500(length):
+    """json_body: the superscript two (as Starlette reads the header, latin-1) is a digit to str.isdigit() and int()
+    of it raises; a header that is not ASCII digits is left to the read's own cap."""
+    import asyncio
+
+    from starlette.requests import Request
+
+    body = b'{"rev": 0, "set": {}}'
+    sent = {"done": False}
+
+    async def receive():
+        if sent["done"]:
+            return {"type": "http.disconnect"}
+        sent["done"] = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    scope = {"type": "http", "method": "PATCH", "path": "/api/v1/draft", "query_string": b"",
+             "headers": [(b"content-length", length)]}
+    assert asyncio.run(api.json_body(Request(scope, receive))) == {"rev": 0, "set": {}}
+    sent["done"] = False  # and a length of 5,000 digits (more than int() reads) is too large, not a 500
+    scope["headers"] = [(b"content-length", b"9" * 5000)]
+    with pytest.raises(security.ApiError) as refused:
+        asyncio.run(api.json_body(Request(scope, receive)))
+    assert refused.value.status == 413 and refused.value.code == "too_large"
 
 
 def test_a_body_over_256_kb_is_413(server):
@@ -285,6 +315,61 @@ def test_what_a_person_could_not_give_is_skipped_and_the_rest_applies(server):
     for key in reasons:
         assert v[key] == fresh["values"][key], key
     assert body["rev"] == 1 and all(i.get("key") not in reasons for i in body["issues"])
+
+
+NUL, BELL, ESC = chr(0), chr(7), chr(27)
+
+
+def test_text_and_numbers_a_box_cannot_hold_are_skipped(server, tmp_path):
+    """Text with a C0 control character (NUL above all: no path or name holds one) other than tab, line feed and
+    carriage return; a number too large for a float (a JSON integer of 400 digits); in a dataset row too, with a
+    number the picker reads as infinite or not a number ("inf", "nan" as text)."""
+    huge = 10 ** 400
+    row = {"path": str(tmp_path), "resolutions": [1.0], "repeats": 1}
+    r = server.patch(0, {"transformer_file": "a" + NUL + "b", "job_name": "x" + ESC, "trigger_word": "t" + BELL,
+                         "seed": huge, "lora_rank": -huge,
+                         "sample_prompts": "one\ntwo\r\nthree\tfour", "learning_rate": 0.0005})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    reasons = {s["key"]: s["reason"] for s in body["skipped"]}
+    text = "holds a control character a text box cannot take"
+    assert reasons == {"transformer_file": text, "job_name": text, "trigger_word": text, "seed": "not a number",
+                       "lora_rank": "not a number"}
+    assert body["values"]["sample_prompts"] == "one\ntwo\r\nthree\tfour" and body["values"]["learning_rate"] == 0.0005
+    for bad in ({**row, "trigger": "a" + NUL}, {**row, "control_dir": "c" + NUL}, {**row, "weight": huge},
+                {**row, "repeats": huge}, {**row, "samples": -huge}, {**row, "resolutions": [huge]},
+                {**row, "weight": "inf"}, {**row, "weight": "nan"}, {**row, "repeats": "inf"}):
+        r = server.patch(body["rev"], {"datasets": [bad]})
+        assert r.status_code == 200, (bad, r.text)
+        skipped = r.json()["skipped"]
+        assert [s["key"] for s in skipped] == ["datasets"], bad
+        assert skipped[0]["reason"].startswith("not a dataset list the picker holds"), skipped
+        assert r.json()["rev"] == body["rev"]
+    # a lone surrogate (a JSON escape of U+D800: UTF-8 cannot hold it, so no answer or file could), in a text box and
+    # in a dataset row
+    lone = chr(92) + "ud800"
+    for change in ('"job_name": "a' + lone + 'b"',
+                   '"datasets": [{"path": ' + json.dumps(str(tmp_path)) + ', "trigger": "t' + lone + '"}]'):
+        raw = '{"rev": ' + str(body["rev"]) + ', "set": {' + change + '}}'
+        r = server.client.patch("/api/v1/draft", content=raw.encode(),
+                                headers={security.TOKEN_HEADER: server.token, "content-type": "application/json"})
+        assert r.status_code == 200 and len(r.json()["skipped"]) == 1, (change, r.text[:300])
+        assert server.get()["rev"] == body["rev"]
+
+
+def test_a_saved_value_the_check_cannot_take_still_answers(server):
+    """A draft file holding a NUL in a file name (written before the PATCH check, or by hand): every answer is still
+    one (the issues say what went wrong), a PATCH applies, and a restart loads it."""
+    server.change({"seed": 7})
+    saved = json.loads(server.file.read_text(encoding="utf-8"))
+    saved["form"].update(transformer_file="C:/models/a" + NUL + "b.safetensors", model_path="x/y" + NUL)
+    server.file.write_text(json.dumps(saved), encoding="utf-8")
+    server.restart()
+    body = server.get()
+    assert body["rev"] == 1 and body["issues"], body["issues"]
+    assert server.change({"seed": 8})["rev"] == 2
+    stale = server.patch(0, {"seed": 9})
+    assert stale.status_code == 409 and stale.json()["draft"]["rev"] == 2
 
 
 def test_an_emptied_number_box_is_set(server):
@@ -346,6 +431,17 @@ def test_datasets_are_taken_as_the_picker_holds_them(server, tmp_path):
         assert r.json()["values"]["datasets"] == body["values"]["datasets"]  # not half applied
 
 
+def test_datasets_keep_the_pickers_order_and_say_so(server, tmp_path):
+    """The picker keeps its rows in the order it first saw them (the classic list cannot be reordered): a PATCH that
+    asks for another order is applied as the picker holds it and listed in overridden."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    first = [{"path": str(a), "resolutions": [1.0], "repeats": 1}, {"path": str(b), "resolutions": [1.0], "repeats": 1}]
+    server.change({"datasets": first})
+    r = server.patch(1, {"datasets": first[::-1]})
+    assert r.status_code == 200 and r.json()["overridden"] == ["datasets"]
+    assert [d["path"] for d in r.json()["values"]["datasets"]] == [str(a), str(b)]
+
+
 # ---------------------------------------------------------------- persistence
 
 
@@ -354,13 +450,45 @@ def test_a_restart_keeps_values_rev_and_the_identity_snapshot(server):
     on = server.change({"preset_toggle": True})
     assert on["rev"] == 2 and on["values"]["learning_rate"] == 0.0001
     saved = json.loads(server.file.read_text(encoding="utf-8"))
-    assert set(saved) == {"version", "rev", "form", "preset_snapshot"} and saved["rev"] == 2
+    assert set(saved) == {"version", "rev", "form", "preset_snapshot", "prodigyplus_held"} and saved["rev"] == 2
     assert saved["preset_snapshot"]["learning_rate"] == 0.0002 and "advanced" not in saved["form"]
+    assert saved["prodigyplus_held"] == {}
     server.restart()
     body = server.get()
-    assert body["rev"] == 2 and body["values"] == on["values"]
+    # (the config too: the preset's recipe goes through from_config, whose kept fields a restart would not have; the
+    # recipe sets none the page has no control for)
+    assert body["rev"] == 2 and body["values"] == on["values"] and body["config"] == on["config"]
     off = server.change({"preset_toggle": False})  # the settings from before the preset, after the restart too
     assert off["values"]["learning_rate"] == 0.0002 and off["rev"] == 3
+
+
+USERS = {"learning_rate": 0.0003, "max_grad_norm": 2.0, "lora_ema": 0.95}  # the three boxes prodigyplus locks
+
+
+def test_a_restart_keeps_the_values_prodigyplus_locked(server):
+    """prodigyplus locks learning rate, weight average and max grad norm; leaving it gives the user's values back,
+    after a restart too (restore puts the locked values back before the optimizer, whose sync would hold those)."""
+    server.change(USERS)
+    locked = server.change({"optimizer": "prodigyplus"})["values"]
+    assert {k: locked[k] for k in USERS} == {"learning_rate": 1.0, "max_grad_norm": 0.0, "lora_ema": 0.0}
+    assert json.loads(server.file.read_text(encoding="utf-8"))["prodigyplus_held"] == USERS
+    server.restart()
+    assert not server.get()["fields"]["learning_rate"]["enabled"]
+    back = server.change({"optimizer": "adamw"})
+    assert {k: back["values"][k] for k in USERS} == USERS and back["fields"]["learning_rate"]["enabled"]
+    assert json.loads(server.file.read_text(encoding="utf-8"))["prodigyplus_held"] == {}
+
+
+def test_a_draft_file_from_before_the_held_values_loads_as_before(server):
+    """A 4.73.0 draft file without "prodigyplus_held": restore's own values are held (the old behaviour)."""
+    server.change(USERS)
+    server.change({"optimizer": "prodigyplus"})
+    saved = json.loads(server.file.read_text(encoding="utf-8"))
+    del saved["prodigyplus_held"]
+    server.file.write_text(json.dumps(saved), encoding="utf-8")
+    server.restart()
+    body = server.change({"optimizer": "adamw"})
+    assert body["values"]["learning_rate"] == 1.0  # (the locked value, as restore left it)
 
 
 def test_the_advanced_state_stays_off(server):
@@ -374,7 +502,10 @@ def test_the_advanced_state_stays_off(server):
 
 @pytest.mark.parametrize("content", ["not json {", json.dumps({"version": 2, "rev": 1, "form": {}}),
                                      json.dumps({"version": 1, "rev": -1, "form": {}}),
-                                     json.dumps({"version": 1, "rev": 3, "form": []}), "[]"])
+                                     json.dumps({"version": 1, "rev": 3, "form": []}), "[]",
+                                     json.dumps({"version": 1, "rev": 3, "form": {}, "prodigyplus_held": [1.0]}),
+                                     # (a lone surrogate, as JSON escapes it: no answer or file could hold it)
+                                     json.dumps({"version": 1, "rev": 3, "form": {"job_name": "a" + chr(0xD800)}})])
 def test_a_file_that_cannot_be_read_is_moved_aside(tmp_path, content, capsys):
     (tmp_path / ".webui_draft.json").write_text(content, encoding="utf-8")
     srv = Server(tmp_path)
@@ -464,6 +595,8 @@ def test_notices_belong_to_their_request(tmp_path):
 
 @pytest.mark.parametrize("always", [False, True], ids=["put_back", "cannot_be_put_back"])
 def test_a_change_that_still_raises_puts_the_draft_back(tmp_path, always):
+    broken = {"on": True}
+
     class Broken(rules.Control):
         @property
         def value(self):
@@ -471,7 +604,7 @@ def test_a_change_that_still_raises_puts_the_draft_back(tmp_path, always):
 
         @value.setter
         def value(self, new):
-            if always or new == 5:  # (else kept: putting the state back sets every control)
+            if broken["on"] and (always or new == 5):  # (else kept: putting the state back sets every control)
                 raise RuntimeError("broken control")
             self._value = new
 
@@ -482,16 +615,28 @@ def test_a_change_that_still_raises_puts_the_draft_back(tmp_path, always):
         return form
 
     srv = Server(tmp_path, factory)
-    assert srv.change({"job_name": "kept"})["rev"] == 1
-    srv.file.unlink()  # (the state before the PATCH is put back, not the file's: a save may have failed)
-    r = srv.patch(1, {"job_name": "half", "seed": 5})
+    srv.change(USERS)
+    srv.change({"optimizer": "prodigyplus"})
+    assert srv.change({"job_name": "kept"})["rev"] == 3
+    if not always:
+        srv.file.unlink()  # (the state before the PATCH is put back, not the file's: a save may have failed)
+    r = srv.patch(3, {"job_name": "half", "seed": 5})
     assert r.status_code == 500 and r.json()["error"] == "draft"
     body = srv.get()
-    if always:  # a fresh draft, at a new rev: every page holding rev 1 gets 409 and fetches it
-        assert body["rev"] == 2 and body["values"]["job_name"] not in ("kept", "half")
+    if always:  # that state cannot be put back either: a fresh draft at a new rev (every page holding rev 3 gets 409
+        # and fetches it), saved, so a restart does not bring back the older file
+        assert "reset to a fresh draft" in r.json()["message"]
+        assert body["rev"] == 4 and body["values"]["job_name"] not in ("kept", "half")
+        saved = json.loads(srv.file.read_text(encoding="utf-8"))
+        assert saved["rev"] == 4 and saved["form"]["job_name"] == body["values"]["job_name"]
+        broken["on"] = False  # (the restarted server's form takes the file)
+        srv.restart()
+        assert srv.get()["values"] == body["values"]
     else:
-        assert body["rev"] == 1 and body["values"]["job_name"] == "kept"
-    assert not srv.file.exists()
+        assert "the draft is as it was" in r.json()["message"]
+        assert body["rev"] == 3 and body["values"]["job_name"] == "kept" and not srv.file.exists()
+        back = srv.change({"optimizer": "adamw"})  # the values prodigyplus held came back with the state
+        assert {k: back["values"][k] for k in USERS} == USERS
 
 
 def test_the_check_keeps_validates_advice_out_of_the_log(server, caplog, monkeypatch):

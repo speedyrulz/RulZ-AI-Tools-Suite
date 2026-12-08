@@ -25319,11 +25319,12 @@ def build_page(local: bool = True):
 
     def page_state() -> dict:
         """What a reload keeps: the form, the rules engine's page state (the Advanced switch, the settings from before
-        the Identity preset) and the page's own state around it."""
+        the Identity preset, the values prodigyplus holds while it locks their boxes) and the page's own state around
+        it."""
         engine = f.rules.page_state()
         return {"form": f.snapshot(form_state.get("form")), "advanced": engine["advanced"],
                 "wizard_set_up": wizard.set_up, "wizard_goal": wizard.goal, "preset_note": preset_note.text,
-                "preset_snapshot": engine["preset_snapshot"]}
+                "preset_snapshot": engine["preset_snapshot"], "prodigyplus_held": engine["prodigyplus_held"]}
 
     def restore_page(state: dict) -> None:
         wizard.set_up = False  # its follow-the-form reactions stay out of the restoring
@@ -25333,7 +25334,9 @@ def build_page(local: bool = True):
         wizard.set_up = bool(state.get("wizard_set_up"))  # false would put the recipe over the form on its first page
         wizard.restore_goal(state.get("wizard_goal"))  # the Start page's choice (a state saved before it: character)
         preset_note.text = str(state.get("preset_note") or "")
-        f.rules.restore_page_state(state)  # switching the identity preset off still brings back the settings before it
+        # switching the identity preset off still brings back the settings before it, and leaving prodigyplus the values
+        # it locked (restore() put the locked ones back before the optimizer, whose sync held those)
+        f.rules.restore_page_state(state)
 
     def persist() -> None:
         """Polled, so every input counts without a hook on each one, the rows that come and go included, and a page
