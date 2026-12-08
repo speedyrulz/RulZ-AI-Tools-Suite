@@ -11,6 +11,7 @@ headless form runs first (seconds), then the real page. A control the page shows
 (the headless form has no visibility): those two failures are left out of the comparison; every other one counts.
 
     python tests/golden/sweep_keys.py [--keys k1,k2] [--first N] [--out DIR]
+    python tests/golden/sweep_keys.py --inputs   (the rules' inputs against draft.INPUT_KEYS: find_inputs)
 
 Exit 0: every key gives the same record on both; 1: the differences are printed. --out keeps both sweeps as JSON
 lines (page.jsonl, headless.jsonl)."""
@@ -144,12 +145,102 @@ def differences(page: dict, headless: dict) -> list[str]:
     return out
 
 
+# --inputs: keys the draft knows the sweep finds and leaves out of draft.INPUT_KEYS, with the reason
+INPUTS_LEFT_OUT = {
+    "noise_run": "read by the Identity preset, which loads the whole form back with its recipe and switches it off",
+    "soup_run": "read by the Identity preset, which loads the whole form back with its recipe and switches it off",
+}
+
+
+def find_inputs(dataset: str) -> tuple[dict, int]:
+    """--inputs (about a minute, ~5,000 headless forms): the keys no rule is wired to whose value changes what a
+    driver's change does to another key (the settings draft's app's value replays the owner's of them). For each driver
+    change (another_value of each driver key, every model preset, the Identity preset on, prodigyplus, fine-tune on)
+    and each bit b of the moved keys' index, the keys with bit b set (and its complement) are moved off their defaults
+    on a fresh form before the change; a key outside them that ends differently from the change on a fresh form
+    alone has an input among them, found by halving. Every pair of keys is split by some bit, so every input is seen.
+    Returns ({change: {input: [keys it changes]}}, forms made)."""
+    import webui
+    from rulztrainer.app import draft, rules
+
+    spec = {c["key"]: c for c in rules.load_spec()["controls"]}
+    base = webui.headless_form(notify=lambda *a, **k: None)
+    drivers = draft.driver_keys(base)
+    left = set(SKIP) | set(draft.NOT_TAKEN)
+    moves = {k: v for k, e in spec.items() if k not in drivers and k not in left
+             and (v := another_value(e, dataset)) is not None}
+    moves["finetune_extract_ranks"] = "128"  # ("64zq" is text to_config refuses: every rule reading it raises)
+    changes = [(k, v) for k in drivers if k in spec and k not in left and (v := another_value(spec[k], dataset))
+               is not None]
+    changes += [("model_preset", p) for p in draft.choices(base.w["model_preset"]) if p != base.w["model_preset"].value]
+    changes += [("preset_toggle", True), ("optimizer", "prodigyplus"), ("finetune", True)]
+    made = [0]
+
+    def run(moved, change) -> dict:
+        made[0] += 1
+        f = webui.headless_form(notify=lambda *a, **k: None)
+        for k in moved:
+            try:
+                (f.w[k] if k in f.w else f.extras[k]).value = moves[k]
+            except Exception:  # noqa: BLE001 - a value this form cannot take: not moved
+                pass
+        f.rules.settle()
+        try:
+            (f.w[change[0]] if change[0] in f.w else f.extras[change[0]]).value = change[1]
+        except Exception:  # noqa: BLE001
+            pass
+        f.rules.settle()
+        return draft.json_safe(f.snapshot())
+
+    keys = sorted(moves)
+    found: dict = {}
+    for change in changes:
+        plain = run([], change)
+        pairs: dict[str, set[str]] = {}
+        for bit in range(max(1, (len(keys) - 1).bit_length())):
+            for side in (True, False):
+                moved = [k for i, k in enumerate(keys) if bool(i >> bit & 1) == side]
+                after = run(moved, change)
+                for y in (y for y in after if y not in moved and after.get(y) != plain.get(y)):
+                    cand = moved
+                    while len(cand) > 1:
+                        half = cand[: len(cand) // 2]
+                        cand = half if run(half, change).get(y) != plain.get(y) else cand[len(cand) // 2:]
+                    if cand and run(cand, change).get(y) != plain.get(y):
+                        pairs.setdefault(cand[0], set()).add(y)
+        if pairs:
+            found[f"{change[0]}={json.dumps(change[1])[:40]}"] = {x: sorted(ys) for x, ys in pairs.items()}
+    return found, made[0]
+
+
+def check_inputs() -> int:
+    from rulztrainer.app import draft
+
+    t0 = time.monotonic()
+    found, made = find_inputs(str(Path(rec.APP) / "tests" / "fixtures"))  # (a folder for the datasets change)
+    for change, pairs in found.items():
+        print(f"{change}: {pairs}")
+    inputs = {x for pairs in found.values() for x in pairs}
+    want = set(draft.INPUT_KEYS) | set(INPUTS_LEFT_OUT)
+    print(f"{len(inputs)} inputs found ({made} forms, {time.monotonic() - t0:.0f} s): {sorted(inputs)}")
+    if inputs != want:
+        print(f"draft.INPUT_KEYS + INPUTS_LEFT_OUT differ: new {sorted(inputs - want)}, gone {sorted(want - inputs)}")
+        return 1
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--keys", help="only these keys (comma-separated)")
     ap.add_argument("--first", type=int, help="only the first N keys")
     ap.add_argument("--out", type=Path, help="keep both sweeps here (page.jsonl, headless.jsonl)")
+    ap.add_argument("--inputs", action="store_true",
+                    help="instead: find the rules' inputs (find_inputs) and check them against draft.INPUT_KEYS")
     args = ap.parse_args(argv)
+    if args.inputs:
+        os.chdir(rec.APP)
+        sys.path.insert(0, str(rec.APP))
+        return check_inputs()
     out = args.out.resolve() if args.out else None
     if out is not None:
         out.mkdir(parents=True, exist_ok=True)

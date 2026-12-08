@@ -644,32 +644,40 @@ class DatasetsControl(PickHistory):
 
     def user_tick(self, path: str, on: bool) -> None:
         """A person's click on a row's tick (the row added first when there is none): the value, then the browser's
-        event, which tells user_listeners when it starts a new training."""
+        event, which tells user_listeners when it starts a new training. A click that changes nothing is no event."""
         row = self.ensure(path)
         if row["use"] != bool(on):
             row["use"] = bool(on)
             self.changed()
-        self._user_ticked(self.key(path), bool(on))
+            self._user_ticked(self.key(path), bool(on))
 
     def person_set(self, entries) -> None:
-        """A whole list given as a person's clicks: the rows it leaves out unticked one by one, then each row's fields
-        set, then the rows it adds ticked one by one in its order (each a user_tick). So taking one dataset away and
-        another in is a new training when a person's unticking and ticking would be one."""
+        """A whole list given as a person's change: the rows it leaves out unticked, each row's fields set, the rows
+        it adds ticked (the history tracked tick by tick, as the page's checkboxes are), then one decision on the final
+        list: a new training when it is not empty and holds none of the folders picked last (the run of picks up to
+        this change: every folder picked since the list was last empty, and, when it is empty now, the run before it
+        was emptied: what a person's unticking and ticking compare with), heard once with the final selection. For a
+        change of one row this is what user_tick gives."""
         want: dict[str, dict] = {}
         for d in entries or []:
             d = d if isinstance(d, dict) else {"path": str(d)}
             path = str(d.get("path") or "").strip()
             if path:
                 want[self.key(path)] = {**d, "path": path}
+        last = set(self._run) | self._picked()
         for key, r in list(self.rows.items()):
             if r["use"] and key not in want:
-                self.user_tick(r["path"], False)
+                self._tick(r, False)
         for key, d in want.items():
             self._fill(self.ensure(d["path"]), d)
-        for key, d in want.items():
+        for key in want:
             if not self.rows[key]["use"]:
-                self.user_tick(self.rows[key]["path"], True)
+                self._tick(self.rows[key], True)
         self.changed()
+        final = self._picked()
+        if final and last and not final & last:
+            for fn in self.user_listeners:
+                fn(set(last), self.selected)
 
     @staticmethod
     def key(path) -> str:
