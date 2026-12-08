@@ -288,6 +288,25 @@ Body probe renders that still show the full-body frame, of the 8 the base model 
 Not settled: the thresholds (34% and 24% of the picture's height) were set on these same renders, so the agreement
 above is a fit, not a test; other models, sets and prompts may sit elsewhere. Three seeds on one set do not say how
 often a seed drifts. `race_drop_drift` and `likeness_best_min_kept` are unit-tested and have not decided a real run.
+
+### The space below the chin (4.73.0)
+
+December 2026, a Krea 2 race on a character set (two identical rows on two training seeds, 8 probe seeds, 2,000
+steps). At step 2000 the face probe ("a close-up headshot ...") drew chest-up pictures with the chest in
+frame on 4 of 8 renders of one row and 6 of 8 of the other, and the size-only rule above counted all but 2 of them as
+headshots (their faces were 34% to 43% of the height). The face boxes of all 336 face-probe renders of that race were
+measured again on a CPU with the trainer's own detector, and each render was looked at:
+
+- the space below the chin, in face heights, was **0.30 to 0.95 on every head-and-shoulders render** and **1.01 to
+  1.73 on every chest-up render**; the size alone overlaps (headshots 0.43 and up, chest-up up to 0.43);
+- on the face probes of 111 earlier runs (step 0, the middle and the last probe; Qwen-Image 2.1, H3, Krea 2, Klein,
+  Ideogram 4, Z-Image, FIBO, MOSS and others), the base model's 749 headshots never went over 0.76, and the 11 later
+  renders over 1.0 (Ideogram 4 and Qwen-Image 2.1) were chest-up when looked at.
+
+So since 4.73.0 a headshot also needs at most one face height of picture below the chin (`HEADSHOT_MAX_BELOW`); a big
+face with more below is `upper`. With it, the race's step-2000 chest-up renders count as drifted (the eye count: 4, 6,
+and 2 of 8 on the other seed). The line was set on these renders; the November table above was read with the
+size-only rule.
 The extra prompts (`probe_checks`) have not been rendered in a real run.
 
 ## Element boost (after Fizgig)

@@ -6,7 +6,9 @@ comparison is the spread of the per-seed differences, sd_diff = sigma * sqrt(2 (
 themselves (sigma: the seed-to-seed spread of one probe; rho: how alike two probes' seeds score).
 
     paired(a, b)          per-seed scores of two probes -> n, mean difference, sd_diff, rho, one-sided p (a > b)
-    seeds_needed(sd, gap) seeds a probe needs for a paired test to catch a gap (one-sided, 90% confidence, 80% power)
+    seeds_needed(sd, gap) seeds a probe needs to tell two of these LoRA files apart at a gap (one-sided, 90%
+                          confidence, 80% power); comparing settings, as a race does, adds training noise that more
+                          probe seeds do not lower (a race's margin covers it: race_drop_margin)
     run_noise(records)    a run's own probes (likeness.jsonl with per-seed scores): seed spread and probe-to-probe noise
     noise_report(...)     the noise check stage (noise_files): sigma, sd_diff, seeds needed, a likeness_noise_band
 
@@ -120,8 +122,10 @@ def paired(a, b) -> dict:
 
 
 def seeds_needed(sd_diff: float, gap: float, confidence: float = 0.9, power: float = 0.8) -> int:
-    """Seeds a paired probe needs so a one-sided test at `confidence` catches a true gap of `gap` points with
-    probability `power`: ((z_conf + z_power) sd_diff / gap)^2, at least 3 (a t-test's least)."""
+    """Seeds a paired probe needs to tell two of these LoRA files apart (the noise check compares fixed files on the
+    same seeds): a one-sided test at `confidence` catches a true gap of `gap` points with probability `power`:
+    ((z_conf + z_power) sd_diff / gap)^2, at least 3 (a t-test's least). It counts probe noise only. Comparing
+    settings (a race) adds training noise, which moves every probe seed together, so more seeds do not lower it."""
     if sd_diff is None or gap <= 0:
         return 0
     z = NormalDist().inv_cdf(confidence) + NormalDist().inv_cdf(power)
@@ -131,7 +135,8 @@ def seeds_needed(sd_diff: float, gap: float, confidence: float = 0.9, power: flo
 def suggested_band(sd_diff: float, probe_seeds: int, probe_ema: float) -> float:
     """A likeness_noise_band for a run probed with probe_seeds seeds and smoothed with probe_ema: one standard
     deviation of the change between two smoothed probes when nothing changed (the EMA keeps sqrt((1-a)/(1+a)) of
-    independent noise), rounded to half a point."""
+    independent noise), rounded to half a point. It is for one run's consecutive probes (is a change more than probe
+    noise?), not for comparing two runs or settings."""
     a = min(max(float(probe_ema), 0.0), 0.99)
     sd = sd_diff / math.sqrt(max(1, int(probe_seeds))) * math.sqrt((1 - a) / (1 + a))
     return max(0.5, round(sd * 2) / 2)
@@ -218,7 +223,8 @@ def describe(report: dict) -> list[str]:
         need = ", ".join(f"{g} points {n}" for g, n in e["seeds_needed"].items())
         lines.append(f"{LABELS.get(kind, kind)}: seeds spread {fmt(e['sigma'])} points around a probe's mean, alike "
                      f"across files rho {fmt(e['rho'])}, a per-seed difference spreads {fmt(e['sd_diff'])} ({e['sd_diff_from']}); "
-                     f"seeds a probe needs to tell apart a gap of {need}")
+                     f"seeds a probe needs to tell two of these LoRA files apart at a gap of {need} (comparing "
+                     f"settings, as a race does, adds training noise that more probe seeds do not lower)")
     if "suggested_noise_band" in report:
         lines.append(f"likeness_noise_band {report['suggested_noise_band']:g} fits {report['probe_seeds']} probe "
                      f"seed(s) at probe_ema {report['probe_ema']:g} (one standard deviation of the change between two "

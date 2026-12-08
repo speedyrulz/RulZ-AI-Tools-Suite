@@ -4946,7 +4946,9 @@ class Trainer(RaceParallelMixin):
                                       follow=base.race_follow, rising=base.race_patience_rising,
                                       confidence=base.race_drop_confidence, max_close=base.race_max_close_rounds,
                                       drift=base.race_drop_drift, drift_probes=base.race_drop_drift_probes,
-                                      pick=base.race_pick)
+                                      pick=base.race_pick, margin=base.race_drop_margin)
+        if sched.drop_lowest:
+            log.info("Race: %s", race_mod.noise_note(sched.margin))
         if sched.drift > 0:
             log.info("Race: a configuration whose probes leave their prompts' frame (prompt check drift at or over "
                      "%.0f%%) for %d of its own probes in a row is dropped; the last one never is",

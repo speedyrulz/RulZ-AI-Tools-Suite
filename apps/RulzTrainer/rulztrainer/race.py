@@ -6,11 +6,22 @@ the one with the lowest smoothed combined probe score is dropped; race_warmup_pr
 drop. The last one left keeps training until `steps`, counted in its own steps, so the race adds the others' steps
 on top of a normal run (estimate_steps).
 
-race_drop_confidence (0 = off) makes that drop a paired test: the configurations are probed on the same seeds, so
-the lowest leaves only when its per-seed scores sit below the round leader's with that confidence (a one-sided paired
-t-test over the rounds since the last drop, at most POOL_ROUNDS of them, after the warm-up; likeness_stats.paired). A
-round too close to call drops nobody; after race_max_close_rounds such rounds in a row, or once the lowest has trained
-`steps` of its own, the lowest leaves anyway, so the race still ends.
+race_drop_margin (default 7.5 points, 0 = off) is a minimum gap: the round's lowest leaves only when its smoothed
+combined score is at least that far below the round leader's. Training noise alone moves identical settings apart: in
+a test race of two identical rows (same initialisation, image order and noise; Krea 2, 8 probe seeds, run on two
+seeds) the smoothed scores were up to 7.0 points apart in the middle of the run (step 600 of 2000) and 1.3 to 2.1
+points apart at the end, and a paired test on the probe seeds would have dropped one of them on both seeds (p 0.003),
+because the noise moves all probe seeds together and the test cannot see it. Two identical rows on one recipe is a
+small sample, and with more rows the gap between the best and the worst of equal rows is larger, so 7.5 is a floor,
+not a guarantee. A round whose gap is too small drops nobody; after race_max_close_rounds such rounds in a row, or
+once the lowest has trained `steps` of its own, the lowest leaves anyway (too close to call), so the race still ends.
+A round in which someone leaves for another reason (drift, patience, by hand) starts the row of close calls again.
+
+race_drop_confidence (0 = off) adds a paired test on top of the margin: the configurations are probed on the same
+seeds, so the lowest leaves only when its per-seed scores also sit below the round leader's with that confidence (a
+one-sided paired t-test over the rounds since the last drop, at most POOL_ROUNDS of them, after the warm-up;
+likeness_stats.paired). It checks that the probe seeds agree on the gap; the margin is what covers training noise.
+A round that fails either check is too close to call, with the same close-call limit.
 
 race_patience_drop drops a configuration instead once its own probes have not improved for race_patience in a row,
 while the others race on: a setting that learns slowly but ends higher is not cut for being behind early. With it, or
@@ -233,6 +244,8 @@ def validate(cfg) -> None:
         raise ValueError("race_warmup_probes must be 0 or more")
     if not 0.0 <= float(getattr(cfg, "race_drop_confidence", 0.0)) < 1.0:
         raise ValueError("race_drop_confidence must be 0 (off) or a confidence below 1, such as 0.9")
+    if float(getattr(cfg, "race_drop_margin", 7.5)) < 0:
+        raise ValueError("race_drop_margin must be 0 (off) or more points, such as 7.5")
     if int(getattr(cfg, "race_max_close_rounds", 3)) < 0:
         raise ValueError("race_max_close_rounds must be 0 or more")
     if getattr(cfg, "race_patience_drop", False) and int(cfg.race_patience) < 1:
@@ -346,7 +359,7 @@ class RaceSchedule:
     def __init__(self, names: list[str], warmup: int, drop_lowest: bool = True, patience: int = 0,
                  total_steps: int | None = None, follow: bool = False, rising: bool = False,
                  confidence: float = 0.0, max_close: int = 3, drift: float = 0.0, drift_probes: int = 2,
-                 pick: bool = False):
+                 pick: bool = False, margin: float = 0.0):
         self.names = list(names)
         # drift > 0 (race_drop_drift): a configuration whose probes have left their prompts' frame (the prompt check's
         # drift share at or above it) for drift_probes of its own probes in a row leaves at the end of that round,
@@ -361,8 +374,11 @@ class RaceSchedule:
         # round leader with this confidence; max_close undecided rounds in a row (or its steps used up) drop it anyway
         self.confidence = max(0.0, float(confidence))
         self.max_close = max(0, int(max_close))
+        # margin > 0 (race_drop_margin): the lowest is dropped only when its smoothed score is at least this many
+        # points below the round leader's (identical settings drift apart by training noise alone); a relay has none
+        self.margin = 0.0 if follow else max(0.0, float(margin))
         self.seeds: dict[int, dict[int, list]] = {}  # index -> {round: its probe's combined score per seed}
-        self.close = 0  # rounds in a row too close to call
+        self.close = 0  # rounds in a row too close to call (a round anyone left in starts the row again)
         self.last_drop_round = 0
         self.warmup = int(warmup)
         # follow (a relay): nobody leaves until every one has trained total_steps; each round names a leader that
@@ -472,6 +488,8 @@ class RaceSchedule:
             entry["drift_stay"] = self.names[drift_stay]
         drift_round = any(w == "drift" for w in self.left.values()) or drift_stay is not None
         dropped = None
+        if any(r == self.round for r in self.dropped.values()):
+            self.close = 0  # someone left this round (drift, patience, by hand): the row of close calls starts again
 
         def key(i):
             s = self.scores.get(i)
@@ -579,17 +597,25 @@ class RaceSchedule:
         return paired(a, b)
 
     def _drop_verdict(self, lowest: int, key, entry: dict) -> bool:
-        """Does the round's lowest leave? Always without race_drop_confidence; with it, when the paired test puts it
-        below the round leader with that confidence, when max_close rounds in a row were too close to call, or when
-        it has trained total_steps of its own. The test and the reason go into the round's entry."""
-        if self.confidence <= 0:
+        """Does the round's lowest leave? Always without race_drop_margin and race_drop_confidence. Otherwise when
+        its smoothed score is at least the margin below the round leader's and (with confidence) the paired test
+        puts it below the leader too; else when max_close rounds in a row were too close to call, or when it has
+        trained total_steps of its own. The numbers and the reason go into the round's entry."""
+        if self.margin <= 0 and self.confidence <= 0:
             return True
         leader = max((i for i in self.alive if i != lowest), key=key)
-        st = self.paired_test(leader, lowest)
-        test = {"lowest": self.names[lowest], "vs": self.names[leader], "n": st["n"], "diff": st["diff"],
-                "p": st["p"]}
-        if st["p"] is not None and st["p"] < 1.0 - self.confidence:
-            test["why"] = "paired"
+        sl, sw = self.scores.get(leader), self.scores.get(lowest)
+        gap = None if sl is None or sw is None else sl - sw
+        gap_ok = self.margin <= 0 or (gap is not None and gap >= self.margin) or (sw is None and sl is not None)
+        test = {"lowest": self.names[lowest], "vs": self.names[leader], "n": None, "diff": None, "p": None,
+                "gap": gap, "margin": self.margin}
+        p_ok = True
+        if self.confidence > 0:
+            st = self.paired_test(leader, lowest)
+            test.update(n=st["n"], diff=st["diff"], p=st["p"])
+            p_ok = st["p"] is not None and st["p"] < 1.0 - self.confidence
+        if gap_ok and p_ok:
+            test["why"] = "paired" if self.confidence > 0 else "margin"
         elif self.total_steps and (self.steps.get(lowest) or 0) >= self.total_steps:
             test["why"] = "steps"
         elif self.close + 1 > self.max_close:
@@ -641,6 +667,7 @@ class RaceSchedule:
                 self.leader = max(self.alive, key=lambda i: (-math.inf if self.scores.get(i) is None
                                                              else self.scores[i], -i))
                 entry["leader"] = self.names[self.leader]
+            self.close = 0  # this drop stood in for the round's own: nobody was too close to call
             self.history.append(entry)
             self.round += 1
             self.scores, self.steps, self.left, self.spared = {}, {}, {}, {}
@@ -662,8 +689,8 @@ class RaceSchedule:
                 "drift_last": {self.names[i]: d for i, d in self.drift_last.items()},
                 "drift_run": {self.names[i]: n for i, n in self.drift_run.items()},
                 "drop_lowest": self.drop_lowest, "patience": self.patience, "rising": self.rising,
-                "follow": self.follow, "confidence": self.confidence, "max_close": self.max_close,
-                "close": self.close,
+                "follow": self.follow, "confidence": self.confidence, "margin": self.margin,
+                "max_close": self.max_close, "close": self.close,
                 "leader": self.names[self.leader] if self.leader is not None else None,
                 "pick": self.pick,
                 "awaiting": self.names[self.awaiting] if self.awaiting is not None else None,
@@ -1011,6 +1038,14 @@ def _gap(t: dict) -> str:
     return "n/a" if t.get("diff") is None else f"{t['diff']:.1f} points"
 
 
+def _score_gap(t: dict) -> str:
+    return "n/a" if t.get("gap") is None else f"{t['gap']:.1f} points"
+
+
+def _margin(t: dict) -> str:
+    return f"{t.get('margin') or 0:.4g} points"
+
+
 def _p(t: dict) -> str:
     return "n/a (under 3 seeds)" if t.get("p") is None else f"{t['p']:.2f}"
 
@@ -1040,18 +1075,36 @@ def describe_round(entry: dict, schedule: RaceSchedule) -> str:
         how = "by hand" if entry.get("manual") else "lowest"
         t = entry.get("test")
         if t:
-            how += {"paired": f", below {t['vs']} by {_gap(t)} over {t['n']} paired seeds, p {_p(t)}",
-                    "steps": f", its steps used up (vs {t['vs']}: {_gap(t)}, p {_p(t)})",
+            paired = f"p {_p(t)} over {t['n']} paired seeds" if schedule.confidence > 0 else ""
+            tail = f", {paired}" if paired else ""
+            how += {"margin": f", {_score_gap(t)} below {t['vs']}",
+                    "paired": (f", {_score_gap(t)} below {t['vs']} (margin {_margin(t)}); " if schedule.margin > 0
+                               else ", ") + f"below {t['vs']} by {_gap(t)} over {t['n']} paired seeds, p {_p(t)}",
+                    "steps": f", its steps used up (vs {t['vs']}: {_score_gap(t)} below, margin {_margin(t)}{tail})",
                     "close": f", still too close to call after {schedule.max_close} rounds (vs {t['vs']}: "
-                             f"{_gap(t)}, p {_p(t)})"}[t["why"]]
+                             f"{_score_gap(t)} below, margin {_margin(t)}{tail})"}[t["why"]]
         parts.append(f"{entry['dropped']} is out ({how})")
     elif entry.get("close"):
         t = entry["close"]
-        parts.append(f"too close to call: {t['lowest']} is {_gap(t)} below {t['vs']} over {t['n']} paired seeds "
-                     f"(p {_p(t)}, needs below {1 - schedule.confidence:.2g}); nobody is dropped")
+        need = f"a gap of {_margin(t)}" if schedule.margin > 0 else ""
+        if schedule.confidence > 0:
+            need += (" and " if need else "") + f"p below {1 - schedule.confidence:.2g}"
+        seen = f"{t['lowest']} is {_score_gap(t)} below {t['vs']}"
+        if schedule.confidence > 0:
+            seen += f" (seeds {_gap(t)} over {t['n']} paired seeds, p {_p(t)})"
+        parts.append(f"too close to call: {seen}, needs {need}; nobody is dropped")
     elif schedule.drop_lowest and entry["round"] <= schedule.warmup:
         parts.append("warm-up: nobody is dropped")
     return f"{entry['round']}: {fmt}" + (f" -> {'; '.join(parts)}" if parts else "")
+
+
+def noise_note(margin: float) -> str:
+    """The warning that goes into the race report and the log: gaps under the margin are training noise."""
+    seen = ("identical settings trained twice ended up to about 2 points apart and were up to 7 points apart "
+            "mid-run in a test race.")
+    if margin <= 0:
+        return f"race_drop_margin is 0, so any gap drops a row, but {seen}"
+    return f"Gaps under race_drop_margin ({margin:.4g} points) are treated as noise: {seen}"
 
 
 def write_report(path, schedule: RaceSchedule, variants: list[Variant], extra: dict | None = None) -> None:
@@ -1059,5 +1112,7 @@ def write_report(path, schedule: RaceSchedule, variants: list[Variant], extra: d
              schedule.dropped.get(v.idx)} for v in variants]
     from .atomic import writing
 
+    note = {"noise_note": noise_note(schedule.margin)} if schedule.drop_lowest else {}
     with writing(path) as tmp:  # a kill mid-write must not leave a torn report
-        tmp.write_text(json.dumps({**schedule.state(), "configs": rows, **(extra or {})}, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps({**schedule.state(), **note, "configs": rows, **(extra or {})}, indent=2),
+                       encoding="utf-8")

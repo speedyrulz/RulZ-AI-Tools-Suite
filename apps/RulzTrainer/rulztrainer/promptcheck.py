@@ -12,7 +12,8 @@ reads the framing of every probe render from what the scorers already find in it
 
 frame_of turns those into one of three frames, keeps compares it with what the prompt expects:
 
-    headshot  a close face: the face is at least HEADSHOT_MIN_FACE of the picture's height
+    headshot  a close face: the face is at least HEADSHOT_MIN_FACE of the picture's height, with at most
+              HEADSHOT_MAX_BELOW face heights of picture below the chin (a big face with the chest in frame is upper)
     full      the body down to the hips or further, with a small face (at most FULL_MAX_FACE of the height)
     upper     in between: waist-up, bust
 
@@ -42,6 +43,7 @@ KINDS = ("face", "body")
 
 # the largest face's height as a share of the picture's height
 HEADSHOT_MIN_FACE = 0.34  # at or above: a headshot (measured: headshot probes 0.39-0.61, drifted body probes 0.34-0.48)
+HEADSHOT_MAX_BELOW = 1.0  # at most this many face heights of picture below the chin (measured: head-and-shoulders headshots 0.30-0.95, chest-up renders with the chest in frame 1.01-1.73)
 FULL_MAX_FACE = 0.24  # at or below, with the hips in the picture: full body (measured at step 0: 0.16-0.20)
 MIN_VISIBILITY = 0.5  # a pose landmark counts when the pose model is this sure of it and it lies inside the picture
 SECOND_FACE = 0.5  # another face at least this tall, relative to the largest, is a second person
@@ -71,23 +73,28 @@ def frame_of(size, faces=None, pose=None) -> dict:
 
     Returns {"frame": "headshot" | "upper" | "full" | None, "face": the largest face's height share | None,
     "faces": how many faces | None, "people": faces of comparable size, "hips": bool | None,
-    "shoulders": bool | None}. frame None: cannot tell (no face and no pose)."""
+    "shoulders": bool | None, "below": the space below the largest face's chin in face heights | None}. frame None:
+    cannot tell (no face and no pose)."""
     w, h = float(size[0]), float(size[1])
-    share, n_faces, people = None, None, 0
+    share, n_faces, people, below = None, None, 0, None
     if faces is not None:
-        heights = sorted((max(0.0, float(b[3]) - float(b[1])) for b in faces), reverse=True)
+        boxes = sorted(((max(0.0, float(b[3]) - float(b[1])), float(b[1]), float(b[3])) for b in faces), reverse=True)
+        heights = [b[0] for b in boxes]
         n_faces = len(heights)
         if heights and heights[0] > 0 and h > 0:
             share = heights[0] / h
             people = sum(1 for v in heights if v >= SECOND_FACE * heights[0])
+            below = max(0.0, (h - boxes[0][2]) / heights[0])
     hips = shoulders = None
     if pose is not None and pose[0] is not None and pose[1] is not None:
         pts, vis = pose
         hips = _inside(pts, vis, L_HIP, (w, h)) and _inside(pts, vis, R_HIP, (w, h))
         shoulders = _inside(pts, vis, L_SHO, (w, h)) and _inside(pts, vis, R_SHO, (w, h))
     if share is not None:
-        if share >= HEADSHOT_MIN_FACE:
+        if share >= HEADSHOT_MIN_FACE and below <= HEADSHOT_MAX_BELOW:
             frame = "headshot"
+        elif share >= HEADSHOT_MIN_FACE:  # a big face with the chest in frame
+            frame = "upper"
         elif share <= FULL_MAX_FACE and hips is not False:  # hips unknown: the face's size alone decides
             frame = "full"
         else:
@@ -99,7 +106,7 @@ def frame_of(size, faces=None, pose=None) -> dict:
     else:
         frame = None
     return {"frame": frame, "face": None if share is None else round(share, 4), "faces": n_faces, "people": people,
-            "hips": hips, "shoulders": shoulders}
+            "hips": hips, "shoulders": shoulders, "below": None if share is None else round(below, 3)}
 
 
 def keeps(expect: str, frame: dict | None):
@@ -370,7 +377,8 @@ def tally(specs, frames: dict, refs: dict | None = None, base: bool = False) -> 
         prompts[c.name] = {"label": c.label, "expect": c.expect, "n": len(fr), "kept": kept, "drifted": drifted,
                            "base_miss": miss, "unknown": unknown, "drift": None if drift is None else round(drift, 4),
                            "frames": [f.get("frame") if f else None for f in fr],
-                           "face": [f.get("face") if f else None for f in fr]}
+                           "face": [f.get("face") if f else None for f in fr],
+                           "below": [f.get("below") if f else None for f in fr]}
         kept_all += kept
         drift_all += drifted
         if drift is not None and (worst is None or drift > worst):

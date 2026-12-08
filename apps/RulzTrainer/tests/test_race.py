@@ -1,7 +1,9 @@
 """Configuration race (rulztrainer.race): settings parsing and checks, the round schedule, each configuration's items,
 and swapping configurations of different rank and layers in and out of one set of LoRA wrappers without either one
 noticing (training A, then B, then A gives A exactly what training A alone gives)."""
+import json
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -481,3 +483,167 @@ def test_a_configuration_sets_the_quantized_backward_it_races():
         R.configure_backward(types.SimpleNamespace(int8_matmul=True, int8_backward=back, nvfp4_matmul=True,
                                                           nvfp4_backward="fp4"), [model])
         assert model[0].int8_backward == back
+
+
+# ---------------------------------------------------------------- the minimum gap (race_drop_margin)
+
+# Race 0 (2026-12-07): two identical rows (same initialisation, image order and noise), Krea 2, 8 probe seeds, two
+# seeds, probed every 200 steps of 2000. Per job, per round (1-10): [[smoothed score, per-seed combined scores] for
+# row "base", the same for row "twin"]. Identical settings: every gap below is training noise.
+_RACE0 = json.loads(
+    "{\"race0_s42\":[[[6.43,[20.22,7.29,29.18,17.9,19.89,9.49,22.7,28.65]],[6.4,[14.55,8.13,32.01,18.44,24.95,10.62,14.02,30.73]]],[[19.96,[40.78,19.91,57.52,31.87,39.36,18.26,44.15,45.2]],[19.06,[39.05,21.09,54.47,38.04,25.65,16.93,43.17,41.58]]],[[34.07,[51.73,44.26,48.68,58.01,54.36,36.68,57.37,49.98]],[27.05,[37.8,33.49,47.99,29.48,32.09,24.94,44.84,36.89]]],[[29.53,[23.75,20.59,37.95,21.46,21.71,17.02,41.2,23.82]],[32.53,[32.36,35.92,39.16,38.94,40.75,32.29,50.65,36.23]]],[[26.24,[28.81,12.04,36.4,13.17,39.23,15.9,33.34,12.5]],[31.67,[35.78,23.28,50.11,36.52,16.59,17.4,44.51,29.78]]],[[35.21,[32.15,40.79,58.5,29.5,57.16,44.16,62.1,36.99]],[35.36,[33.3,35.97,49.38,36.26,48.65,30.26,60.14,23.15]]],[[40.78,[32.26,52.7,49.7,46.75,52.56,52.46,52.27,35.27]],[39.19,[35.8,44.08,51.01,39.88,46.95,33.74,52.0,42.38]]],[[42.93,[32.23,48.48,48.76,38.43,53.69,31.66,55.98,53.92]],[40.13,[32.9,47.08,32.68,46.52,40.76,30.77,64.24,38.25]]],[[42.27,[38.55,47.21,36.73,48.5,39.69,37.8,50.06,36.37]],[40.05,[38.87,44.28,36.25,35.16,28.12,39.07,61.14,39.56]]],[[44.51,[49.27,45.56,56.92,47.24,43.1,30.45,56.38,46.23]],[42.56,[46.19,41.89,46.05,49.64,34.14,39.72,60.79,44.33]]]],\"race0_s1234\":[[[7.06,[22.43,10.51,27.11,26.75,5.35,14.68,26.64,27.74]],[7.29,[23.42,12.61,27.07,27.19,8.12,8.82,30.43,21.51]]],[[19.87,[39.2,49.32,41.46,27.8,23.45,20.47,52.57,30.0]],[19.99,[37.64,48.15,42.48,36.15,20.54,20.9,48.09,30.28]]],[[34.69,[62.27,62.48,55.78,50.19,44.92,52.68,52.4,29.71]],[34.58,[51.27,54.72,58.87,52.24,38.73,55.7,53.17,42.98]]],[[38.88,[38.77,47.43,50.42,47.33,38.32,45.93,48.56,30.09]],[37.5,[51.15,45.39,47.41,34.8,26.42,27.63,53.15,40.74]]],[[43.51,[46.01,52.63,56.0,49.33,54.51,36.5,57.27,34.78]],[39.43,[39.21,45.42,43.17,46.23,38.57,38.27,45.52,35.32]]],[[40.57,[32.59,38.73,52.96,30.81,28.04,31.22,55.81,33.41]],[37.4,[34.6,33.03,55.38,29.67,24.66,44.01,42.03,22.5]]],[[37.46,[34.77,30.65,47.06,42.34,25.26,27.74,50.44,21.76]],[35.23,[36.33,26.0,34.87,23.35,38.64,25.6,48.74,35.79]]],[[34.27,[29.58,29.73,36.36,22.22,18.57,40.62,39.03,35.33]],[33.39,[27.75,23.8,53.62,15.11,38.66,30.41,42.4,24.72]]],[[37.59,[43.26,34.99,43.86,37.42,32.54,46.45,52.8,37.88]],[36.92,[42.61,34.18,45.49,40.52,42.85,35.98,53.2,30.11]]],[[45.76,[65.14,42.37,66.94,58.19,53.01,59.64,54.5,38.09]],[44.49,[55.62,51.37,59.37,51.49,52.52,55.33,49.75,45.25]]]]}"
+)
+
+
+def _race0(job, warmup, confidence, margin=7.5, max_close=99):
+    s = R.RaceSchedule(["base", "twin"], warmup, drop_lowest=True, total_steps=2000, confidence=confidence,
+                       max_close=max_close, margin=margin)
+    for r, row in enumerate(_RACE0[job], start=1):
+        for i, (ema, seeds) in enumerate(row):
+            if i in s.alive:
+                s.record(i, ema, step=200 * r, seeds=seeds)
+        if s.done:
+            break
+    return s
+
+
+@pytest.mark.parametrize("job", ["race0_s42", "race0_s1234"])
+@pytest.mark.parametrize("warmup", [0, 2, 4])
+@pytest.mark.parametrize("confidence", [0.0, 0.9, 0.95])
+def test_the_margin_keeps_identical_rows_until_their_steps_are_used_up(job, warmup, confidence):
+    s = _race0(job, warmup, confidence)
+    drops = [h for h in s.history if h["dropped"]]
+    assert len(drops) == 1 and drops[0]["round"] == 10 and s.done
+    assert drops[0]["test"]["why"] == "steps"
+    # with the usual close-call limit, a drop can only be a close call or the steps used up, never a "real" gap
+    t = _race0(job, warmup, confidence, max_close=3)
+    assert t.history and all(h["test"]["why"] in ("close", "steps") for h in t.history if h["dropped"])
+    assert any(h["dropped"] for h in t.history)
+    # every round of both reads in the log (close calls, the steps drop and the close-call drop, any confidence)
+    for sched in (s, t):
+        for h in sched.history:
+            assert R.describe_round(h, sched).startswith(f"{h['round']}: ")
+
+
+def test_the_bug_without_a_margin_the_paired_test_drops_an_identical_row():
+    s = _race0("race0_s42", 0, 0.9, margin=0)
+    first = next(h for h in s.history if h["dropped"])
+    assert first["round"] == 3 and first["test"]["why"] == "paired"
+
+
+def _two(a, b, **kw):
+    s = R.RaceSchedule(["a", "b"], warmup=0, **kw)
+    s.record(0, a)
+    s.record(1, b)
+    return s
+
+
+def test_a_big_enough_gap_drops_at_once_and_a_small_one_is_a_close_round():
+    s = _two(60.0, 51.0, margin=7.5, max_close=3)
+    assert s.history[-1]["dropped"] == "b" and s.history[-1]["test"]["why"] == "margin"
+    assert s.history[-1]["test"]["gap"] == pytest.approx(9.0) and s.history[-1]["test"]["margin"] == 7.5
+    assert "b is out (lowest, 9.0 points below a)" in R.describe_round(s.history[-1], s)
+    c = _two(60.0, 53.0, margin=7.5, max_close=3)
+    assert c.history[-1]["dropped"] is None and c.alive == [0, 1] and c.close == 1
+    text = R.describe_round(c.history[-1], c)
+    assert "too close to call" in text and "7.0 points below a" in text and "7.5 points" in text
+    # the close-call limit still ends a margin-only race
+    for _ in range(2):
+        c.record(0, 60.0)
+        c.record(1, 53.0)
+    assert c.close == 3 and not c.done
+    c.record(0, 60.0)
+    c.record(1, 53.0)
+    assert c.done and c.history[-1]["test"]["why"] == "close"
+    assert "still too close to call after 3 rounds" in R.describe_round(c.history[-1], c)
+    assert c.state()["margin"] == 7.5
+
+
+def test_a_gap_whose_seeds_disagree_is_still_close_with_confidence_on():
+    s = R.RaceSchedule(["a", "b"], warmup=0, confidence=0.9, margin=7.5, max_close=3)
+    s.record(0, 60.0, seeds=[80, 40, 70, 50])
+    s.record(1, 50.0, seeds=[40, 80, 50, 70])  # 10 points behind on average, but the seeds cannot agree on it
+    assert s.history[-1]["dropped"] is None and s.history[-1]["close"]["gap"] == pytest.approx(10.0)
+    assert "p " in R.describe_round(s.history[-1], s) and "10.0 points below a" in R.describe_round(s.history[-1], s)
+    ok = R.RaceSchedule(["a", "b"], warmup=0, confidence=0.9, margin=7.5)
+    ok.record(0, 60.0, seeds=[58, 62, 60, 60])
+    ok.record(1, 50.0, seeds=[49, 51, 50, 50])
+    assert ok.history[-1]["dropped"] == "b" and ok.history[-1]["test"]["why"] == "paired"
+    assert "10.0 points below a" in R.describe_round(ok.history[-1], ok)
+
+
+def test_a_racer_with_no_score_leaves_and_margin_zero_drops_at_once():
+    s = R.RaceSchedule(["a", "b"], warmup=0, margin=7.5)
+    s.record(0, 50.0)
+    s.record(1, None)
+    assert s.history[-1]["dropped"] == "b" and s.history[-1]["test"]["why"] == "margin"
+    both = R.RaceSchedule(["a", "b"], warmup=0, margin=7.5)
+    both.record(0, None)
+    both.record(1, None)
+    assert both.history[-1]["dropped"] is None and "close" in both.history[-1]
+    plain = R.RaceSchedule(["a", "b"], warmup=0, margin=0, confidence=0)
+    plain.record(0, 50.0)
+    plain.record(1, 49.9)
+    assert plain.history[-1]["dropped"] == "b" and "test" not in plain.history[-1]
+    assert R.RaceSchedule(["a", "b"], 0, margin=-3).margin == 0
+    assert R.RaceSchedule(["a", "b"], 0, margin=7.5, follow=True).margin == 0
+
+
+def _three_close_rounds(**kw):
+    s = R.RaceSchedule(["a", "b", "c"], warmup=0, margin=7.5, max_close=3, **kw)
+    for _ in range(3):
+        for i, score in enumerate((60.0, 55.0, 53.0)):  # c is 7.0 behind a: too close to call
+            s.record(i, score, drift=0.0)
+    assert s.close == 3 and s.alive == [0, 1, 2]
+    return s
+
+
+def test_a_round_someone_else_leaves_in_starts_the_close_calls_again():
+    # a drift departure: nobody is judged on score that round, so the next close round is the first of a new row
+    s = _three_close_rounds(drift=0.5, drift_probes=1)
+    s.record(0, 60.0, drift=0.0)
+    s.record(1, 55.0, drift=0.9)
+    s.record(2, 53.0, drift=0.0)
+    assert s.history[-1]["left"] == {"b": "drift"} and s.close == 0 and s.alive == [0, 2]
+    s.record(0, 60.0, drift=0.0)
+    s.record(2, 53.0, drift=0.0)
+    assert s.history[-1]["dropped"] is None and s.close == 1 and s.alive == [0, 2]
+    # a drop by hand that ends the round stands in for the round's own: the same
+    m = _three_close_rounds()
+    m.record(0, 60.0)
+    m.record(1, 55.0)
+    m.drop(2)
+    assert m.history[-1]["manual"] and m.close == 0 and m.alive == [0, 1]
+    m.record(0, 60.0)
+    m.record(1, 53.0)
+    assert m.history[-1]["dropped"] is None and m.close == 1 and m.alive == [0, 1]
+    # a drop by hand in the middle of a round: that round's close call is the first of a new row
+    h = _three_close_rounds()
+    h.drop(1)
+    h.record(0, 60.0)
+    h.record(2, 53.0)
+    assert h.history[-1]["dropped"] is None and h.close == 1 and h.alive == [0, 2]
+    # a patience departure: the same
+    p = _three_close_rounds(patience=2)
+    p.record(0, 60.0, since_improve=0)
+    p.record(1, 55.0, since_improve=2)
+    p.record(2, 53.0, since_improve=0)
+    assert p.history[-1]["left"] == {"b": "patience"} and p.history[-1]["dropped"] is None and p.close == 1
+
+
+def test_the_margin_is_validated_and_the_report_carries_the_noise_note(tmp_path):
+    race_cfg([{"name": "a"}, {"name": "b"}], race_drop_margin=0.0).validate()
+    assert TrainConfig().race_drop_margin == 7.5
+    with pytest.raises(ValueError, match="race_drop_margin"):
+        race_cfg([{"name": "a"}, {"name": "b"}], race_drop_margin=-1.0).validate()
+    bad = race_cfg([{"name": "a"}, {"name": "b"}])
+    bad.race_drop_margin = -1.0
+    with pytest.raises(ValueError, match="race_drop_margin"):
+        R.validate(bad)
+    s = R.RaceSchedule(["a", "b"], warmup=0, margin=7.5)
+    R.write_report(tmp_path / "race.json", s, [])
+    note = json.loads((tmp_path / "race.json").read_text(encoding="utf-8"))["noise_note"]
+    assert "race_drop_margin (7.5 points)" in note and "noise" in note
+    off = R.RaceSchedule(["a", "b"], warmup=0, drop_lowest=False)
+    R.write_report(tmp_path / "race2.json", off, [])
+    assert "noise_note" not in json.loads((tmp_path / "race2.json").read_text(encoding="utf-8"))
