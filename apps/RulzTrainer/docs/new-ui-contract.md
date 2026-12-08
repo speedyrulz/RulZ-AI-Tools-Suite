@@ -698,7 +698,8 @@ draft id, takes every control and skips hidden ones, and the "Still to come (pha
 
 - **`id`**: 16 hex digits, made when a draft starts from nothing: no draft file, a file that could not be read (set
   aside as `.bad`), or a state that could not be put back. It is kept in the draft file, so a restart keeps it; a
-  version 1 file gets one on its first load. Every changing draft route carries `{"id", "rev"}`; an id that is not
+  version 1 file gets one on its first load and is written as version 2 at once, so the id holds. Every changing
+  draft route carries `{"id", "rev"}`; an id that is not
   the draft's is answered like a stale rev (409 `rev` with the draft). This closes "rev 0 after a `.bad` file".
 - **`fields[key].visible`**: false while the classic page hides the control for the values the draft holds (the
   model family, another setting's value). The Advanced switch is not part of it: the new UI's levels come from the
@@ -714,7 +715,9 @@ draft id, takes every control and skips hidden ones, and the "Still to come (pha
   `_gpus()`): `device` (the choices are the GPUs, or `cpu`; the value the first), `devices` (the first two GPUs,
   comma separated, when there are two or more; else the setting's default) and `text_encoder_device` (`auto`, the
   GPUs, `cpu`; the value `auto`). A fresh draft and a fresh classic page on one PC therefore save the same file. The
-  same-file tests run with one, two and no GPU faked on both sides (CI has none).
+  same-file tests run with one, two and no GPU faked on both sides (CI has none). One function gives the three
+  entries (`rules.device_entries`): the classic page, the headless form and the draft all read it. A PATCH takes the
+  three keys; a choice this machine does not have is skipped.
 - **`issues`**: as before (what `to_config` refuses, else the first refusal of `TrainConfig.validate()`), but worked
   out on a copy of the config **after the draft's lock is released**: a slow or missing drive slows the one request,
   not every request to the draft.
@@ -766,7 +769,8 @@ wired to (the model, the source, turbo, the optimizer, fine-tune, Rank, the Iden
 from the engine's wiring, and a test fails when a wired key is missing from it. One such form gives the app's value of
 every key that is not a driver; for a driver key the form is built once more without that key. It uses the same
 engine, so there is no second copy of any rule. Measured 2026-12-08: a fresh form is 5 ms, a fresh form with 14
-changes 15 ms.
+changes 15 ms. The answers are cached by the owner's values of the driver keys (not by rev), so a change of any other
+key reuses them. Notices and handler errors of these forms never reach a request.
 
 ### `PATCH /api/v1/draft`
 
@@ -774,6 +778,9 @@ Body `{"id", "rev", "set"?: {key: value}, "reset"?: [key]}`. A key in both is 40
 
 - `set` first, in the order release 2 of phase 1 fixed; then `reset`, each key taking the app's value as a person's
   change (its own rules run).
+- `{"id", "rev"}` alone is a valid body: nothing changes and the rev stays. A `set` of a key to the value it already
+  holds makes the key the owner's (rule 2), which is a change of the draft, so the rev moves. For that one case this
+  replaces "a PATCH that changes nothing keeps the rev".
 - **Every control is taken**, also `device`, `text_encoder_device`, `race_configs` and `merge_loras`. A
   `race_configs` or `merge_loras` value is checked by the classic row editors' own checks, moved to shared code that
   the editors call too; a value a row editor could not hold is skipped with the editor's text as the reason ("A race
@@ -896,11 +903,20 @@ All three use the classic tab's logic moved into module-level functions that the
 ### Persistence, version 2
 
 `.webui_draft.json`: `{"version": 2, "id", "rev", "form", "origins": [keys that are the owner's], "base": <the loaded
-config or null>, "base_source": {...} | null, "engine": <the engine's page state without the Advanced state>}`.
+config or null>, "base_source": {...} | null, "engine": <the engine's page state without the Advanced state>,
+"kept": {...}}`. `kept` is what the draft keeps of whose a value was before the engine took it: `preset` (the keys
+that were the owner's before the Identity preset was switched on), `model_source` and `turbo_mode` (true or false
+while a model rule holds that value: rule 3's second exception) and `preset_note` (the Identity preset's status text).
+
 A version 1 file loads (rule 8 above; its `preset_snapshot`, `prodigyplus_held` and, in a file of 4.75.1,
-`hf_source_by_family`, `turbo_none_by_family` and `explicit_arch` move into `engine`). Every whole copy of the draft
-(the roll-back of a failed PATCH, Undo, the Identity preset's snapshot) carries the engine's page state with the
-values. Undo is not in the file.
+`hf_source_by_family`, `turbo_none_by_family` and `explicit_arch` move into `engine`) and is written as version 2 at
+once. Its `device`, `devices` and `text_encoder_device` values are dropped (version 1 held the control spec's neutral
+`cpu` and `auto`, which no page could change), so this machine's own stand. It has no status text of the Identity
+preset, so `preset_toggle` carries no note after such a load until the preset is switched.
+
+The roll-back of a failed PATCH and Undo carry the engine's page state with the values and whose they are. The
+Identity preset's snapshot is the engine's own (the settings as a config, as on the classic page), with whose each
+value was kept beside it (`kept.preset`). Undo is not in the file.
 
 ### Visibility: one table, checked against the classic page
 
@@ -947,7 +963,8 @@ state where it is visible.
   disable them. `POST /draft/start` and `/draft/queue` go out only after every waiting change was sent; when one
   could not be sent, nothing is posted. The click's own check on the server is the one that counts.
 - **The draft is shared** (a phone and a desktop edit the same one): a live topic `draft` carries `{"id", "rev"}`
-  (checked every 1 s, sent when it changed); the page fetches the draft again when the pair is not the one it holds,
+  (checked every 1 s, sent when it changed; both null until a request has made the draft); the page fetches the
+  draft again when the pair is not the one it holds,
   and when the window gets the focus. For one draft id the higher rev always wins; an answer with another id is
   taken only when its request started after the newest answer the page took (else the page asks again).
   **A list setting is sent whole** (`datasets`, `race_configs`, `merge_loras`): when two devices change the same list
