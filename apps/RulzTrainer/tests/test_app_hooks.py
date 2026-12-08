@@ -80,7 +80,8 @@ def test_the_real_hooks_fill_every_part_of_the_state(real):
     s = client.get("/api/v1/state").json()
     assert s["version"] == webui.__version__ and s["local"] is True and s["instance"] is None
     run = s["run"]
-    assert run["id"] == runs.local_id(job_dir) and run["job"] == "elena" and run["state"] == "running"
+    # (the canonical id: this job has a record)
+    assert run["id"] == f"history:{RID}" and run["job"] == "elena" and run["state"] == "running"
     assert (run["stage"], run["step"], run["total"], run["frac"]) == ("caching latents", 0, 300, 0.0)
     assert run["setup"] is True and run["setup_frac"] == 0.25 and run["eta_seconds"] is None
     assert run["activity"]["text"] and run["activity"]["line"] == "caching 25%" and run["activity"]["stale"] is False

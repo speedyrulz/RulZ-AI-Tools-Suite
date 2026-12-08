@@ -125,10 +125,15 @@ python webui.py --port 7870
 
 Open http://127.0.0.1:7870.
 
-**The new UI (preview, since 4.72.0).** A new web UI is being built beside this one, at http://127.0.0.1:7870/app/. So
-far it has only its frame: the top bar with the five places (Train, Runs, Compare, Datasets, GPUs, all still empty),
-the live run pill and the light/dark switch. Everything still happens in the classic UI at `/`, which works exactly as
-before. The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
+**The new UI (preview, since 4.72.0).** A new web UI is being built beside this one, at http://127.0.0.1:7870/app/
+(the **Try the new UI** button in the header opens it). It has the top bar with the five places (Train, Runs, Compare,
+Datasets, GPUs), the live run pill and the light/dark switch. Since 4.75.0 **Runs** works: one list of every run on
+this PC and in Previous Runs, grouped by state, with the queue; and a page per run with its numbers, loss and likeness
+charts, newest pictures, every picture by step, the training maps, the log and the saved files, plus Stop, Kill, Drop
+and Continue from for a race, rename, remove and Keep newest N. A Settings page (gear menu) holds notifications, what
+happens when the queue ends, the Previous Runs save folder and the ComfyUI LoRA folder. It works on a phone too. Train,
+Compare, Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
+exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
 (comma-separated). Its rules for developers are in [docs/new-ui-contract.md](docs/new-ui-contract.md).
 

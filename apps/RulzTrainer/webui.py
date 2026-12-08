@@ -20366,6 +20366,9 @@ def build_page(local: bool = True):
                 ui.element("img").props('src="/assets/logo.png" alt="Rulz"').classes("rz-logo rz-light-only")
                 ui.label("AI TRAINER").classes("rz-wordmark")
                 ui.label(f"v{__version__}").classes("rz-version")
+                # the new React UI, side by side with this page (same tab); its Runs pages are the first finished ones
+                ui.button("Try the new UI", icon="open_in_new", on_click=lambda: ui.navigate.to("/app/runs"),
+                          color=None).props("flat dense no-caps size=sm").classes("rz-new-ui-link")                     .tooltip("Open the new interface; this page stays available")
             # the tabs in the order of the work: set a run up, watch it, look back. Thin rules part the three groups.
             with ui.tabs().props("inline-label no-caps align=left dense outside-arrows mobile-arrows")                     .classes("rz-tabs") as tabs:
                 tab_wizard = ui.tab("Wizard", icon="auto_awesome")
@@ -26622,12 +26625,52 @@ def new_ui_hooks():
         """The vast.ai account watch's last look (the credit chip's), None on an instance or without vastui."""
         return vastui.WATCH.snapshot() if vastui is not None and VAST_INSTANCE is None else None
 
+    def runs_folders() -> list:
+        """The folders whose sub-folders are job folders: output, and the output folder the classic page saved."""
+        form = (load_form_state() or {}).get("form") or {}
+        out = form.get("output_dir") if isinstance(form, dict) else None
+        found = [ROOT / "output"]
+        if out:
+            found.append(ROOT / out)
+        return list(dict.fromkeys(found))
+
+    def history_blocked() -> str:
+        if _running():
+            return "A training run is going in this WebUI. Change the history folder when it has finished."
+        return ""
+
+    def comfy_detect() -> list:
+        from rulztrainer import comfycopy
+
+        return comfycopy.detect(JobFiles.launcher_config_path(), JobFiles.wsl_user)
+
     return Hooks(version=__version__, instance=lambda: VAST_INSTANCE,
                  run_activity=lambda *a, **k: run_activity(*a, **k), job_cpu_percent=lambda: job_cpu_percent(),
                  queue_snapshot=lambda: QUEUE.snapshot(), autostop=lambda: AUTOSTOP, disk_rows=disk_rows,
                  vast_account=vast_account, history_job_dir=lambda rec, runs: history_job_dir(rec, runs),
                  fleet=(lambda: fleet()) if VAST_INSTANCE is None else None,
-                 form_factory=lambda **kwargs: headless_form(**kwargs), draft_file=DRAFT_FILE)
+                 form_factory=lambda **kwargs: headless_form(**kwargs), draft_file=DRAFT_FILE,
+                 # ---- phase 2 (Runs)
+                 runs_folders=runs_folders, models_dir=lambda: ROOT / "models",
+                 history_rows=lambda runs: history_rows(runs), history_label=lambda r: history_label(r),
+                 vast_run_costs=lambda: vast_run_costs(), probe_steps=lambda *a: probe_steps(*a),
+                 sample_steps=lambda *a: sample_steps(*a), sample_media=lambda p: sample_media(p),
+                 job_loras=lambda d: job_loras(d), group_job_loras=lambda r: group_job_loras(r),
+                 job_zip=lambda j, k: _serve_job_zip(j, k), likeness_xlsx=lambda j: _serve_likeness_xlsx(j),
+                 history_xlsx=lambda r: _serve_history_xlsx(r),
+                 near_duplicate_note=lambda f: near_duplicate_note(f),
+                 working_rate_text=lambda st: working_rate_text(st),
+                 second_gpu_text=lambda *a: second_gpu_text(*a),
+                 stop_training=lambda: stop_training(), kill_training=lambda: kill_training(),
+                 request_race_drop=lambda d, n: request_race_drop(d, n),
+                 request_race_pick=lambda d, n: request_race_pick(d, n),
+                 busy_job_names=lambda: busy_job_names(), queue=lambda: QUEUE, after_queue=lambda: AFTER_QUEUE,
+                 settings_file=SETTINGS_FILE, notifier=lambda: notifier(), history_blocked=history_blocked,
+                 tk_dialog=lambda kind, initial="": tk_dialog(kind, initial), native_dialogs=HAS_DISPLAY,
+                 comfy_settings_path=ROOT / ".rulz_settings.json",
+                 pair_conflicts=lambda p: pair_conflicts(p), keep_both_pair_targets=lambda p: keep_both_pair_targets(p),
+                 replace_pair=lambda p: replace_pair(p), gpu_stats=lambda: gpu_stats_cached(),
+                 comfy_detect=comfy_detect)
 
 
 if __name__ in {"__main__", "__mp_main__"}:

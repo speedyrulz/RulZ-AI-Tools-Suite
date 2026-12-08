@@ -32,7 +32,7 @@ export function Brand({ theme }: { theme: 'light' | 'dark' }) {
   )
 }
 
-export function Tabs({ place }: { place: Place }) {
+export function Tabs({ place }: { place: Place | null }) {
   return (
     <nav className="rz-tabs" aria-label="Places">
       {PLACES.map((p) => {
@@ -48,7 +48,7 @@ export function Tabs({ place }: { place: Place }) {
   )
 }
 
-export function BottomBar({ place }: { place: Place }) {
+export function BottomBar({ place }: { place: Place | null }) {
   return (
     <nav className="rz-bottom" aria-label="Places">
       {PLACES.map((p) => {
@@ -212,6 +212,15 @@ export function SettingsMenu() {
       </button>
       {open && (
         <div className="rz-menu rz-popmenu" role="menu" aria-label="Settings" ref={menu}>
+          <a className="rz-menu__item" role="menuitem" href="/app/settings" tabIndex={-1} onClick={(e) => {
+            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+            e.preventDefault()
+            setOpen(false)
+            navigate('/app/settings')
+          }}>
+            <I.Settings className="rz-icon" aria-hidden />
+            <span>Settings</span>
+          </a>
           <a className="rz-menu__item" role="menuitem" href="/" tabIndex={-1}>
             <I.ExternalLink className="rz-icon" aria-hidden />
             <span>Back to the classic UI</span>

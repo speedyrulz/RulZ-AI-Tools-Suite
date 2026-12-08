@@ -6,20 +6,29 @@ import { chipModel, isStale, pillModel } from './pill'
 import { applyTheme, otherTheme, readTheme, writeTheme, Theme } from './theme'
 import { BottomBar, Brand, HelpPanel, MachineChip, Pill, SearchBox, SettingsMenu, Tabs } from './components'
 import { PlacePage } from './pages'
+import { RunsPage } from './RunsPage'
+import { RunPage } from './RunPage'
+import { Toasts } from './Toasts'
+import { SettingsPage } from './SettingsPage'
+import { parseRoute } from './route'
 import * as I from './icons'
 
 export function App() {
   const path = usePath()
   const place = placeFromPath(path)
+  const route = parseRoute(path)
   const snap = useSnapshot()
   const [theme, setTheme] = useState<Theme>(() => readTheme())
   const [help, setHelp] = useState(false)
   const closeHelp = useCallback(() => setHelp(false), [])
   const helpBtn = useRef<HTMLButtonElement>(null)
 
+  const onSettings = route.page === 'settings'
+  // The Settings page belongs to no place: the top bar highlights none of them.
+  const shownPlace = onSettings ? null : place
   useEffect(() => {
-    document.title = `${PLACES.find((p) => p.id === place)?.label ?? 'Train'} - RulZ AI Trainer`
-  }, [place])
+    document.title = `${onSettings ? 'Settings' : PLACES.find((p) => p.id === place)?.label ?? 'Train'} - RulZ AI Trainer`
+  }, [place, onSettings])
 
   const toggleTheme = () => {
     const next = otherTheme(theme)
@@ -38,7 +47,7 @@ export function App() {
     <>
       <header className="rz-top" role="banner">
         <Brand theme={theme} />
-        <Tabs place={place} />
+        <Tabs place={shownPlace} />
         <span className="grow" />
         <SearchBox />
         <Pill m={pill} stale={stale} loading={loading} />
@@ -53,17 +62,21 @@ export function App() {
           <SettingsMenu />
         </div>
       </header>
-      <main id="rz-main">
+      <main id="rz-main" className={route.page === 'runs' || route.page === 'run' ? 'rz-main--work' : undefined}>
         {snap.fatal && (
           <div className="rz-lost" role="alert">
             <span>Lost the connection. Reload the page.</span>
             <button className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => location.reload()}>Reload</button>
           </div>
         )}
-        <PlacePage place={place} pill={pill} showRun={place === 'runs'} stale={stale} loading={loading} />
+        {route.page === 'runs' && <RunsPage />}
+        {route.page === 'run' && <RunPage key={route.id} id={route.id} view={route.view} />}
+        {route.page === 'settings' && <SettingsPage />}
+        {route.page === 'place' && <PlacePage place={place} pill={pill} showRun={false} stale={stale} loading={loading} />}
       </main>
       {help && <HelpPanel onClose={closeHelp} returnFocus={helpBtn} />}
-      <BottomBar place={place} />
+      <BottomBar place={shownPlace} />
+      <Toasts />
     </>
   )
 }

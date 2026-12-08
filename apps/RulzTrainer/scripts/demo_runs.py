@@ -1,0 +1,564 @@
+"""Fake runs for the new UI (Phase 2: Runs): every kind of run the Runs pages must show, in the trainer's real file
+formats, made with plain Python and Pillow (no torch, no GPU, nothing from the user's real folders).
+
+    python scripts/demo_runs.py build DIR [--live]   make the demo under DIR (an empty or earlier demo folder)
+    python scripts/demo_runs.py serve DIR [--port 7871] [--live]   build (if needed) and serve it: API + /app/ page
+    python scripts/demo_runs.py env DIR              print the environment variables that isolate the demo
+
+What DIR holds (all of it lives under DIR; nothing is written anywhere else):
+    home/       RULZ_TRAINER_HOME (storage.json points the Previous Runs folder at history/)
+    history/    the Previous Runs records (history:<id>) and their kept pictures and maps
+    output/     the job folders (record-less ones are local:<token>), _queue.json with two waiting runs
+    demo.json   the ids and folders of what was made (read by the tests)
+
+The runs: a live run (--live: a stand-in process advances status.json, train.log, samples and probes), a finished run
+with likeness probes and tiny fake .safetensors, a failed run, a stopped run, an interrupted record (the record says
+running, nothing runs), a race, a record-less run (local:), a record whose job folder is gone (kept pictures and maps
+only), a training-maps run, a run with loss watch and region watch, a run with sample videos and clips, a vast.ai
+record, a 3,000-step run, and two waiting queue entries.
+
+Isolating a real server: the server reads its job and queue files from the app folder (ROOT), so a real WebUI cannot
+be pointed at DIR; `serve` builds the API with hooks that read DIR instead. The variables `env` prints
+(RULZ_TRAINER_HOME, RULZ_VAST_HOME) keep any other trainer code (history, storage) inside DIR as well."""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import random
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+APP = Path(__file__).resolve().parents[1]
+if str(APP) not in sys.path:
+    sys.path.insert(0, str(APP))
+
+NOW = 1_796_000_000.0  # a fixed "now" for the made-up clocks (2026-11-30)
+BIG_STEPS = 3000
+
+
+# ---------------------------------------------------------------- small writers
+
+
+def env_for(root: Path) -> dict:
+    root = Path(root).resolve()
+    return {"RULZ_TRAINER_HOME": str(root / "home"), "RULZ_VAST_HOME": str(root / "vast"), "PYTHONUTF8": "1",
+            "CUDA_VISIBLE_DEVICES": "-1"}
+
+
+def use_env(root: Path) -> None:
+    os.environ.update(env_for(root))
+
+
+def write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
+def picture(path: Path, seed: int, size: int = 96) -> Path:
+    from PIL import Image, ImageDraw
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rnd = random.Random(seed)
+    im = Image.new("RGB", (size, size), tuple(rnd.randrange(40, 215) for _ in range(3)))
+    d = ImageDraw.Draw(im)
+    for _ in range(4):
+        x, y = rnd.randrange(size), rnd.randrange(size)
+        d.ellipse((x - 12, y - 12, x + 12, y + 12), fill=tuple(rnd.randrange(256) for _ in range(3)))
+    im.save(path)
+    return path
+
+
+def fake_safetensors(path: Path, seed: int = 0) -> Path:
+    header = json.dumps({"w": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}}).encode()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(struct.pack("<Q", len(header)) + header + struct.pack("<ff", seed, seed + 1))
+    return path
+
+
+def fake_clip(still: Path) -> Path:
+    """An animated WebP beside the still (a sample clip), and a tiny .mp4 stand-in for a video."""
+    from PIL import Image
+
+    frames = [Image.open(still).convert("RGB").rotate(a) for a in (0, 8, 16)]
+    out = still.with_suffix(".webp")
+    frames[0].save(out, save_all=True, append_images=frames[1:], duration=120, loop=0)
+    return out
+
+
+def curve(n: int, start: float, end: float, noise: float, seed: int) -> list[float]:
+    rnd = random.Random(seed)
+    return [round(start + (end - start) * (1 - math.exp(-4 * i / max(1, n))) + rnd.uniform(-noise, noise), 5)
+            for i in range(n)]
+
+
+def config(job: str, out: Path, steps: int, **kw) -> dict:
+    cfg = {"job_name": job, "output_dir": str(out), "preset": "demo", "network_type": "lora", "lora_rank": 16,
+           "learning_rate": 1e-4, "optimizer": "adamw", "steps": steps, "batch_size": 1, "seed": 42,
+           "probe_steps": 100, "resolutions": [512], "arch": "demo-model"}
+    cfg.update(kw)
+    return cfg
+
+
+def job_files(job: Path, cfg: dict, status: dict, log_lines: list[str]) -> None:
+    job.mkdir(parents=True, exist_ok=True)
+    write_json(job / "status.json", status)
+    (job / "train.log").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+    import yaml
+
+    (job / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+
+def status_for(job: Path, step: int, total: int, *, samples_every: int = 100, probes_every: int = 100, run_id: str = "",
+               done: bool = False, error: str = "", race: dict | None = None, videos: bool = False,
+               series: int | None = None, seed: int = 1) -> dict:
+    """A status.json as the trainer writes it, with the pictures made on disk. Lists the trainer caps at 2000 are
+    capped here too."""
+    n = step if series is None else series
+    cap = lambda v: v[-2000:]  # noqa: E731
+    samples, probes, scores = [], [], []
+    names = (race or {}).get("names") or []
+    for s in range(samples_every, step + 1, samples_every):
+        for i in range(2):
+            for who in names or [""]:
+                prefix = f"{who}_" if who else ""
+                p = picture(job / "samples" / f"{prefix}step{s:06d}_{i}.png", seed + s + i)
+                if videos and i == 0:
+                    fake_clip(p)
+                samples.append(str(p))
+                scores.append({"step": s, "image": str(p), "percent": 60 + (s / total) * 25 + i, "body_percent": 55 + i,
+                               "face_norm": 40 + 50 * s / total, "body_norm": 35 + 45 * s / total,
+                               "combined_norm": 40 + 48 * s / total})
+    for s in range(0, step + 1, probes_every):
+        for who in names or [""]:
+            prefix = f"{who}_" if who else ""
+            imgs = [str(picture(job / "probes" / f"{prefix}step{s:06d}_{k}_1.png", seed + s))
+                    for k in ("face", "body")]
+            f_, b_ = 30 + 60 * s / total, 25 + 55 * s / total
+            probes.append({"step": s, "face": round(f_, 1), "body": round(b_, 1), "combined": round((f_ + b_) / 2, 1),
+                           "face_ema": round(f_, 1), "body_ema": round(b_, 1), "combined_ema": round((f_ + b_) / 2, 1),
+                           "images": imgs})
+    losses = cap(curve(n, 0.4, 0.12, 0.03, seed))
+    norms = cap(curve(n, 1.0, 0.3, 0.1, seed + 1))
+    times = cap([round(1.2 + 0.05 * math.sin(i / 7), 3) for i in range(n)])
+    recent = losses[-20:]
+    # the keys trainer.Status starts with and the per-step status.update(...) writes (trainer.py ~378, ~3015)
+    st = {"stage": "training", "step": step, "total": total,
+          "loss": losses[-1] if losses else None, "avg_loss": round(sum(recent) / len(recent), 5) if recent else None,
+          "elapsed": round(sum(times), 1), "eta": 0.0 if step >= total else round((total - step) * 1.4, 1),
+          "samples": list(reversed(samples)), "saved": [], "error": None, "done": False, "losses": losses,
+          "states": [], "stage_since": NOW - 600, "stage_frac": None, "run_id": run_id, "lr": 1e-4,
+          "step_times": times, "grad_norm": norms[-1] if norms else None, "grad_norms": norms, "grad_clip": 1.0,
+          "peak_mem": {"cuda:0": 14.2}, "peak_ram": 21.5, "optimizer": "adamw", "resolution": "512", "res_stage": 1,
+          "res_stages": 1, "gpu_total_gb": 32.0, "probes": probes, "face_scores": scores}
+    if done:
+        st["done"] = True
+        st["stage"] = "done"
+    if error:
+        st["error"] = error
+    if race:
+        st["race"] = race
+    return st
+
+
+def race_block(names: list[str], *, round_: int, dropped: dict | None = None, winner: str | None = None,
+               awaiting: str | None = None, follow: bool = False, total: int = 300, probe_every: int = 100,
+               warmup: int = 1, done: bool = False, active: str | None = None) -> dict:
+    """status["race"] as trainer._race_status writes it: RaceSchedule.state() plus active, lanes, parallel, steps,
+    scores, score_steps, face, body, prompt_drift, settings and estimate. `dropped` maps a name to the ROUND it
+    left after (not a step)."""
+    dropped = dropped or {}
+    alive = [n for n in names if n not in dropped]
+    est = {"rounds": warmup + len(names) - 1, "race_steps": probe_every * (warmup * len(names) + 3 * len(names) - 1),
+           "race_own_steps": (warmup + len(names) - 1) * probe_every, "total": total * len(names) - probe_every,
+           "probes": warmup * len(names) + 2, "ratio": len(names) - 0.3, "drop_lowest": True}
+    scores = {n: round(52 + 9 * i + 4 * round_, 2) for i, n in enumerate(reversed(names))}
+    steps = {n: min(total, (round_ + 1) * probe_every) if n not in dropped else dropped[n] * probe_every
+             for n in names}
+    history = []
+    for r in range(round_):
+        history.append({"round": r, "scores": {n: round(50 + 9 * i + 4 * r, 2) for i, n in enumerate(reversed(names))},
+                        "steps": {n: (r + 1) * probe_every for n in names}, "dropped":
+                        next((n for n, d in dropped.items() if d == r), None), "left": {},
+                        **({"leader": alive[0]} if follow else {})})
+    if follow and awaiting:
+        history.append({"round": round_, "scores": scores, "steps": steps, "dropped": None, "left": {},
+                        "leader": awaiting, "suggested": awaiting})
+    return {"names": names, "warmup": warmup, "round": round_, "alive": alive, "dropped": dropped, "manual": [],
+            "stale": [], "finished": [], "drifted": [], "drift": 0.0, "drift_probes": 0, "drift_last": {},
+            "drift_run": {}, "drop_lowest": not follow, "patience": 0, "rising": 0, "follow": follow,
+            "confidence": 0.0, "margin": 7.5, "max_close": 0, "close": 0, "leader": awaiting or (alive[0] if follow else None),
+            "pick": bool(follow), "awaiting": awaiting, "best": {n: scores[n] for n in names},
+            "best_step": {n: steps[n] for n in names}, "last": alive[0] if done and alive else None,
+            "history": history, "winner": winner, "active": active, "lanes": [], "parallel": False,
+            "steps": {n: (None if n == active else steps[n]) for n in names}, "scores": scores,
+            "score_steps": {n: steps[n] for n in names},
+            "face": {n: [round(scores[n] + 3, 2), round(scores[n] + 1, 2)] for n in names},
+            "body": {n: [round(scores[n] - 4, 2), round(scores[n] - 6, 2)] for n in names},
+            "prompt_drift": {n: None for n in names},
+            "settings": {n: f"learning_rate={1e-4 if n == 'lr_low' else 3e-4:g}" for n in names}, "estimate": est}
+
+
+def log_lines(job: str, upto: int, every: int = 50) -> list[str]:
+    out = [f"[{job}] loading the model", f"[{job}] caching latents", f"[{job}] start training"]
+    out += [f"[{job}] step {s}/{upto}  loss {0.4 - s / (upto * 4):.4f}" for s in range(every, upto + 1, every)]
+    return out
+
+
+# ---------------------------------------------------------------- the history records
+
+
+def keep_record(hist: Path, cfg: dict, run_id: str, started: float, status: dict, state: str, *, folder=...,
+                label: str = "", extra: dict | None = None, maps: bool = False) -> dict:
+    from rulztrainer import history as H
+
+    rec = H.build_record(cfg, cfg.get("arch", "demo-model"), run_id, started, status, state, updated=started + 600,
+                         folder=folder)
+    rec["label"] = label
+    rec["probe_images"] = H.keep_probe_images(run_id, status, hist)
+    if maps:
+        H.keep_maps(run_id, rec["job_dir"], hist)
+        if (hist / run_id / H.MAPS_SUBDIR / "maps.jsonl").is_file():
+            rec["maps"] = True
+    rec.update(extra or {})
+    H._write(hist / f"{run_id}.json", rec)
+    return rec
+
+
+def make_maps(job: Path, steps=(100, 200, 300)) -> None:
+    d = job / "training_maps"
+    # trainmaps.TrainingMaps' probes.json: numbered ids (the classic shows id + 1), the picture's own file in `source`
+    src = (job.parent.parent / "dataset").as_posix()
+    probes = [{"id": i, "key": f"{src}/photo_{i}.png", "image": f"probe_{i}.jpg", "source": f"{src}/photo_{i}.png",
+               "dataset": src, "pair": False, "words": ["demo"], "trigger_off": False, "size": [512, 512]}
+              for i in range(2)]
+    d.mkdir(parents=True, exist_ok=True)
+    for i in range(2):
+        picture(d / f"probe_{i}.jpg", 70 + i)
+    write_json(d / "probes.json", {"probes": probes, "sigmas": [0.25, 0.5, 0.75], "words": ["demo"]})
+    grid = {"h": 2, "w": 2, "v": [0.1, 0.2, 0.3, 0.4]}
+    with open(d / "maps.jsonl", "w", encoding="utf-8") as f:
+        for s in steps:
+            maps = {p["id"]: {"0.25": {"loss": grid, "effect": grid}, "0.5": {"loss": grid}} for p in probes}
+            f.write(json.dumps({"step": s, "epoch": s // 100, "maps": maps, "bleed": 0.12}) + "\n")
+
+
+# ---------------------------------------------------------------- the whole demo
+
+
+def build(root: Path, live: bool = False) -> dict:
+    """Make the demo under `root`; returns what demo.json holds."""
+    root = Path(root).resolve()
+    use_env(root)
+    from rulztrainer import history as H
+    from rulztrainer import storage
+    from rulztrainer.train_queue import TrainQueue
+
+    out, hist = root / "output", root / "history"
+    for d in (root / "home", out, hist):
+        d.mkdir(parents=True, exist_ok=True)
+    storage.set_history_dir(hist)
+    info: dict = {"root": str(root), "output": str(out), "history": str(hist), "runs": {}}
+
+    def add(name: str, kind: str, **kw) -> None:
+        info["runs"][name] = {"kind": kind, **{k: str(v) if isinstance(v, Path) else v for k, v in kw.items()}}
+
+    t0 = NOW - 86400
+
+    # a finished run with likeness probes and fake LoRA files
+    job = out / "finished-elena"
+    rid = "finished-elena-20261129-100000"
+    cfg = config("finished-elena", out, 300)
+    st = status_for(job, 300, 300, run_id=rid, done=True, seed=3)
+    for step in (100, 200, 300):
+        fake_safetensors(job / f"finished-elena_{step:06d}.safetensors", step)
+    fake_safetensors(job / "finished-elena.safetensors")
+    fake_safetensors(job / "finished-elena_best.safetensors")
+    st["saved"] = [str(p) for p in sorted(job.glob("*.safetensors"))]
+    job_files(job, cfg, st, log_lines("finished-elena", 300))
+    keep_record(hist, cfg, rid, t0, st, "finished", label="Finished with probes")
+    add("finished", "history", id=f"history:{rid}", folder=job, record=rid)
+
+    # a failed run
+    job = out / "failed-run"
+    rid = "failed-run-20261129-110000"
+    cfg = config("failed-run", out, 300)
+    st = status_for(job, 120, 300, run_id=rid, error="CUDA out of memory (demo)", seed=5)
+    job_files(job, cfg, st, log_lines("failed-run", 120) + ["[failed-run] RuntimeError: CUDA out of memory"])
+    keep_record(hist, cfg, rid, t0 + 3600, st, "error")
+    add("failed", "history", id=f"history:{rid}", folder=job, record=rid)
+
+    # a stopped run
+    job = out / "stopped-run"
+    rid = "stopped-run-20261129-120000"
+    cfg = config("stopped-run", out, 300)
+    st = status_for(job, 200, 300, run_id=rid, seed=7)
+    job_files(job, cfg, st, log_lines("stopped-run", 200))
+    keep_record(hist, cfg, rid, t0 + 7200, st, "stopped")
+    add("stopped", "history", id=f"history:{rid}", folder=job, record=rid)
+
+    # an interrupted record: it says running, no process runs it
+    job = out / "interrupted-run"
+    rid = "interrupted-run-20261129-130000"
+    cfg = config("interrupted-run", out, 300)
+    st = status_for(job, 150, 300, run_id=rid, seed=9)
+    job_files(job, cfg, st, log_lines("interrupted-run", 150))
+    keep_record(hist, cfg, rid, t0 + 10800, st, "running")
+    add("interrupted", "history", id=f"history:{rid}", folder=job, record=rid)
+
+    # a finished race
+    job = out / "race-run"
+    rid = "race-run-20261129-140000"
+    names = ["lr_low", "lr_high"]
+    cfg = config("race-run", out, 300, race=names)
+    race = race_block(names, round_=3, dropped={"lr_high": 1}, winner="lr_low", done=True)
+    st = status_for(job, 300, 300, run_id=rid, done=True, race=race, seed=11)
+    job_files(job, cfg, st, log_lines("race-run", 300))
+    keep_record(hist, cfg, rid, t0 + 14400, st, "finished")
+    add("race", "history", id=f"history:{rid}", folder=job, record=rid)
+
+    # a relay race waiting for a pick (race_pick): not live here, so its buttons only show
+    job = out / "race-pick"
+    rid = "race-pick-20261129-143000"
+    cfg = config("race-pick", out, 300, race=names, race_follow=True, race_pick=True)
+    race = race_block(names, round_=1, awaiting="lr_low", follow=True)
+    st = status_for(job, 200, 300, run_id=rid, race=race, seed=12)
+    job_files(job, cfg, st, log_lines("race-pick", 200))
+    keep_record(hist, cfg, rid, t0 + 15000, st, "running")
+    add("race_pick", "history", id=f"history:{rid}", folder=job, record=rid)
+
+    # a record-less run: a job folder nobody kept a record of
+    job = out / "local-only"
+    cfg = config("local-only", out, 300)
+    st = status_for(job, 300, 300, done=True, seed=13)
+    job_files(job, cfg, st, log_lines("local-only", 300))
+    add("local", "local", folder=job)
+
+    # a record whose job folder is gone: only the kept pictures and maps remain
+    job = out / "gone-run"
+    rid = "gone-run-20261128-090000"
+    cfg = config("gone-run", out, 300)
+    st = status_for(job, 300, 300, run_id=rid, done=True, seed=15)
+    make_maps(job)
+    job_files(job, cfg, st, log_lines("gone-run", 300))
+    keep_record(hist, cfg, rid, t0 - 86400, st, "finished", maps=True)
+    import shutil
+
+    shutil.rmtree(job)
+    add("gone", "history", id=f"history:{rid}", record=rid, folder=job)
+
+    # a training-maps run
+    job = out / "maps-run"
+    rid = "maps-run-20261129-150000"
+    cfg = config("maps-run", out, 300, training_maps=True)
+    st = status_for(job, 300, 300, run_id=rid, done=True, seed=17)
+    make_maps(job)
+    job_files(job, cfg, st, log_lines("maps-run", 300))
+    keep_record(hist, cfg, rid, t0 + 18000, st, "finished", maps=True)
+    add("maps", "history", id=f"history:{rid}", folder=job, record=rid)
+
+    # loss watch and region watch
+    job = out / "watch-run"
+    rid = "watch-run-20261129-160000"
+    cfg = config("watch-run", out, 300, loss_watch=True, region_watch=True)
+    st = status_for(job, 300, 300, run_id=rid, done=True, seed=19)
+    # the shapes of losswatch.LossWatch.summary() and regionwatch.RegionWatch.summary()
+    DATASET = (out.parent / "dataset").as_posix()  # (a name only: the demo has no dataset folder)
+    verdicts = ["stuck", "suspect", "healthy", "healthy", "healthy", "easy", "excluded", "new"]
+    lw_rows = [{"image": f"img_{i:03d}.png", "path": f"{DATASET}/img_{i:03d}.png", "verdict": v,
+                "residual": round(0.7 + 0.11 * i, 3), "ema": round(0.75 + 0.1 * i, 3), "trend": round(4.0 - i, 1),
+                "multiplier": 1.0 if v != "stuck" else 1.25, "seen": 3, "stuck_epochs": 2 if v == "stuck" else 0}
+               for i, v in enumerate(verdicts)]
+    st["loss_watch"] = {"epoch": 3, "step": 300, "counts": {"healthy": 3, "easy": 1, "suspect": 1, "stuck": 1,
+                                                            "excluded": 1, "new": 1},
+                        "median": 1.012, "fence": 1.84, "rows": lw_rows, "active": 7, "total": 8}
+    rw_rows = [{"image": f"img_{i:03d}.png", "path": f"{DATASET}/img_{i:03d}.png", "seen": 3,
+                "background": round(0.82 + 0.09 * i, 3), "clothes": round(0.9 + 0.05 * i, 3),
+                "sweep_background": None, "sweep_clothes": None,
+                "weights": "face x1.00 / hair x1.00 / skin x1.00 / clothes x1.00 / background x0.85" if i > 3 else "",
+                "cells": "120 / 80 / 210 / 160 / 454"} for i in range(6)]
+    st["region_watch"] = {"epoch": 3, "step": 300, "frozen": True, "late": False, "baseline": 64,
+                          "baseline_min": 64, "learned": {"face": 0.62, "hair": 0.48, "skin": 0.55, "clothes": 0.41,
+                                                          "background": 0.37},
+                          "contrast": {"background": {"median": 1.07, "pictures": 6},
+                                       "clothes": {"median": 0.98, "pictures": 6}},
+                          "pictures": 6, "unread": 0, "steer": None, "steer_off": "", "rows": rw_rows,
+                          "history": [{"step": 100 * e, "learned": {"face": 0.2 * e, "hair": 0.16 * e,
+                                                                     "skin": 0.18 * e, "clothes": 0.14 * e,
+                                                                     "background": 0.12 * e}} for e in (2, 3)]}
+    job_files(job, cfg, st, log_lines("watch-run", 300))
+    keep_record(hist, cfg, rid, t0 + 21600, st, "finished")
+    add("watch", "history", id=f"history:{rid}", folder=job, record=rid)
+
+    # sample videos and clips
+    job = out / "video-run"
+    rid = "video-run-20261129-170000"
+    cfg = config("video-run", out, 200, arch="demo-video")
+    st = status_for(job, 200, 200, run_id=rid, done=True, videos=True, seed=21)
+    (job / "samples").mkdir(parents=True, exist_ok=True)
+    job_files(job, cfg, st, log_lines("video-run", 200))
+    for p in sorted((job / "samples").glob("*_0.png")):
+        p.with_suffix(".mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 24)
+    keep_record(hist, cfg, rid, t0 + 25200, st, "finished")
+    add("video", "history", id=f"history:{rid}", folder=job, record=rid)
+
+    # a vast.ai record (its files live on the rental; only the record is here)
+    rid = "vast-4242-vast-run-20261129-180000"
+    cfg = config("vast-run", out, 300)
+    st = status_for(out / "_vast_scratch", 300, 300, run_id=rid, done=True, seed=23)
+    shutil.rmtree(out / "_vast_scratch", ignore_errors=True)
+    keep_record(hist, cfg, rid, t0 + 28800, st, "running", folder=None,
+                extra={"source": {"kind": "vast", "gpu": "RTX 5090", "key": "4242", "instance": 4242}, "job_dir": ""})
+    add("vast", "history", id=f"history:{rid}", record=rid)
+
+    # the 3,000-step run
+    job = out / "big-run"
+    rid = "big-run-20261129-190000"
+    cfg = config("big-run", out, BIG_STEPS)
+    st = status_for(job, BIG_STEPS, BIG_STEPS, samples_every=500, probes_every=250, run_id=rid, done=True, seed=29)
+    job_files(job, cfg, st, log_lines("big-run", BIG_STEPS, 100))
+    keep_record(hist, cfg, rid, t0 + 32400, st, "finished")
+    add("big", "history", id=f"history:{rid}", folder=job, record=rid)
+
+    # two waiting queue entries
+    q = TrainQueue(out / "_queue.json")
+    q.clear()  # a rebuild of an earlier demo folder starts the queue afresh
+    first = q.add(config("queued-one", out, 300), "First waiting")
+    second = q.add(config("queued-two", out, 500), "Second waiting")
+    q.set_paused(True)
+    info["queue"] = [first["id"], second["id"]]
+
+    # the live run (a stand-in process; its folder is the job folder of JOB while serving)
+    if live:
+        job = out / "live-run"
+        job.mkdir(parents=True, exist_ok=True)
+        cfg = config("live-run", out, 600)
+        job_files(job, cfg, status_for(job, 0, 600, run_id="live-run-20261130-100000", seed=31),
+                  ["[live-run] start training"])
+        info["live"] = {"folder": str(job), "run_id": "live-run-20261130-100000"}
+    write_json(root / "demo.json", info)
+    return info
+
+
+def start_live(root: Path, info: dict) -> subprocess.Popen:
+    """Start the stand-in process (it advances the live run's files) and write the job file the WebUI reattaches by."""
+    proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_live", str(root)],
+                            env={**os.environ, **env_for(root)})
+    from rulztrainer.app import jobs
+
+    jobs.record_job(proc.pid, info["live"]["folder"], Path(root) / "job.json")
+    return proc
+
+
+def live_loop(root: Path, seconds_per_step: float = 0.5) -> None:
+    """The stand-in training process: a step every `seconds_per_step`, a sample and a probe every 20 steps."""
+    use_env(root)
+    info = json.loads((Path(root) / "demo.json").read_text(encoding="utf-8"))
+    job = Path(info["live"]["folder"])
+    total = 600
+    log = job / "train.log"
+    for step in range(0, total + 1, 10):
+        status = status_for(job, step, total, samples_every=20, probes_every=20, run_id=info["live"]["run_id"],
+                            done=step >= total, seed=31)
+        write_json(job / "status.json", status)
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(f"[live-run] step {step}/{total}\n")
+        time.sleep(seconds_per_step * 10)
+
+
+# ---------------------------------------------------------------- hooks for serving (and the tests)
+
+
+def make_hooks(root: Path, info: dict | None = None):
+    """Hooks that read the demo folder only: its queue, its job file and its output folder."""
+    use_env(root)
+    root = Path(root).resolve()
+    import webui  # the pure helpers (probe_steps, sample_steps ...) live there
+
+    from rulztrainer import machine, power
+    from rulztrainer.app import jobs
+    from rulztrainer.app.state import Hooks
+    from rulztrainer.train_queue import TrainQueue
+
+    queue = TrainQueue(root / "output" / "_queue.json")
+    after = power.AfterQueue(save=lambda *a, **k: None)
+    autostop = machine.AutoStop(root / "output" / "_autostop.json")
+    job = jobs.JobState(root / "job.json")
+    saved = jobs.read_job_file(root / "job.json")
+    if saved and saved.get("job_dir"):
+        try:
+            import psutil
+
+            job.adopted = psutil.Process(saved["pid"])
+            job.job_dir = Path(saved["job_dir"])
+        except Exception:  # noqa: BLE001
+            pass
+    h = webui.new_ui_hooks()
+    h.job = job
+    h.queue = lambda: queue
+    h.after_queue = lambda: after
+    h.autostop = lambda: autostop
+    h.queue_snapshot = lambda: queue.snapshot()
+    h.runs_folders = lambda: [root / "output"]
+    h.models_dir = lambda: root / "models"
+    h.settings_file = root / "settings.json"
+    h.comfy_settings_path = root / "settings.json"
+    h.instance = lambda: None
+    h.vast_account = None
+    h.fleet = None
+    h.disk_rows = lambda: machine.disks({"runs": root / "output", "models": root})
+    h.history_root = lambda: root / "history"
+    h.draft_file = root / "draft.json"
+    h.native_dialogs = False
+    h.comfy_detect = lambda: []  # (no launcher in the demo)
+    return h
+
+
+def serve(root: Path, port: int, live: bool) -> None:
+    root = Path(root).resolve()
+    if not (root / "demo.json").is_file():
+        build(root, live=live)
+    info = json.loads((root / "demo.json").read_text(encoding="utf-8"))
+    if live and info.get("live"):
+        start_live(root, info)
+    hooks = make_hooks(root, info)
+    import uvicorn
+    from fastapi import FastAPI
+
+    from rulztrainer.app import api
+
+    app = FastAPI()
+    api.mount(app, hooks)
+    print(f"Demo server: http://127.0.0.1:{port}/app/   (API: /api/v1/state)", flush=True)
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("command", choices=("build", "serve", "env", "_live"))
+    ap.add_argument("root")
+    ap.add_argument("--live", action="store_true", help="also make the live run (a stand-in training process)")
+    ap.add_argument("--port", type=int, default=7871)
+    a = ap.parse_args(argv)
+    root = Path(a.root)
+    if a.command == "env":
+        for k, v in env_for(root).items():
+            print(f'export {k}="{v}"')
+        return 0
+    if a.command == "_live":
+        live_loop(root)
+        return 0
+    if a.command == "build":
+        info = build(root, live=a.live)
+        print(f"Demo made under {root}: {len(info['runs'])} runs, {len(info['queue'])} waiting")
+        return 0
+    serve(root, a.port, a.live)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

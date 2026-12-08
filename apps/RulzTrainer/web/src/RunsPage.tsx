@@ -1,0 +1,336 @@
+import { useMemo, useRef, useState } from 'react'
+import { AppLink } from './components'
+import { navigate } from './nav'
+import * as I from './icons'
+import { useSnapshot } from './store'
+import { useRunsList } from './useRuns'
+import { useMedia, PHONE_QUERY } from './useMedia'
+import { CheckBox, StateBadge } from './ui'
+import { ApiError, sendJson } from './api'
+import { toast } from './toast'
+import { ClearQueueDialog, RemoveDialog, RenameDialog } from './RunDialogs'
+import { COMPARE_READY, compareHref, runHref } from './route'
+import { etaText, whenText } from './format'
+import {
+  applyFilter, bestText, buildItems, ChipId, chipCounts, Filter, groupItems, GroupId, Item, NO_FILTER, percentText, placeText,
+  stateLook, stepsText, subLine, tickable
+} from './runsModel'
+
+const CHIPS: { id: ChipId; label: string }[] = [
+  { id: 'all', label: 'All' }, { id: 'running', label: 'Running' }, { id: 'queued', label: 'Queued' },
+  { id: 'finished', label: 'Finished' }, { id: 'problem', label: 'Stopped or failed' }
+]
+
+const SUB_ICON = { clock: I.Clock, stop: I.Stop, error: I.Error, layers: I.Layers } as const
+
+function SubLine({ item }: { item: Item }) {
+  const parts = subLine(item)
+  if (!parts.length) return null
+  return (
+    <div className="rn-sub">
+      {parts.map((p, i) => {
+        const Icon = p.icon === 'none' ? null : SUB_ICON[p.icon]
+        return (
+          <span key={i} className={p.tone === 'next' ? 'rn-sub--next' : p.tone === 'err' ? 'rn-sub--err' : undefined}>
+            {Icon && <Icon className="rz-icon" aria-hidden />}
+            <span className="rn-sub__t">{p.text}</span>
+          </span>
+        )
+      })}
+    </div>
+  )
+}
+
+function Steps({ item }: { item: Item }) {
+  const live = item.live
+  const pct = percentText(item)
+  if (item.row?.state === 'running') {
+    const left = etaText(live?.etaSeconds)
+    return (
+      <>
+        <div className="rn-num">{stepsText(item)}{left && <span className="rz-faint"> {left} left</span>}</div>
+        <div className="rz-progress" role="progressbar" aria-label="Progress" aria-valuenow={pct ?? undefined}>
+          {live?.setup && live.setupFrac == null
+            ? <div className="rz-progress__fill rz-progress__fill--busy" />
+            : <div className="rz-progress__fill" style={{ width: `${Math.max(2, live?.setup ? Math.round((live.setupFrac ?? 0) * 100) : pct ?? 0)}%` }} />}
+        </div>
+      </>
+    )
+  }
+  return <span className={`rn-num${item.group === 'queued' ? ' rz-faint' : ''}`}>{stepsText(item)}</span>
+}
+
+function Best({ item }: { item: Item }) {
+  const b = bestText(item)
+  if (b.note) return <span className="rz-faint">{b.note}</span>
+  return <span className="rn-best"><b>{b.score}</b> <span>{b.at}</span></span>
+}
+
+interface QueueOps {
+  count: number
+  busy: boolean
+  move: (entry: string, to: number) => void
+  remove: (entry: string) => void
+  dragging: string | null
+  setDragging: (e: string | null) => void
+}
+
+function QueueButtons({ item, ops, handle }: { item: Item; ops: QueueOps; handle?: boolean }) {
+  const q = item.queue
+  if (!q) return null
+  return (
+    <span className="rn-qops">
+      {handle && <span className="rn-grip" title="Drag to reorder" aria-hidden><I.GripVertical className="rz-icon" /></span>}
+      <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Move ${item.name} up`} title="Move up" disabled={ops.busy || q.position <= 0} onClick={() => ops.move(q.entry, q.position - 1)}><I.ArrowUp className="rz-icon" aria-hidden /></button>
+      <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Move ${item.name} down`} title="Move down" disabled={ops.busy || q.position >= ops.count - 1} onClick={() => ops.move(q.entry, q.position + 1)}><I.ArrowDown className="rz-icon" aria-hidden /></button>
+      <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Remove ${item.name} from the queue`} title="Remove from the queue" disabled={ops.busy} onClick={() => ops.remove(q.entry)}><I.Trash className="rz-icon" aria-hidden /></button>
+    </span>
+  )
+}
+
+function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps }) {
+  const { item, ops } = props
+  const r = item.row
+  const look = stateLook(item)
+  const href = runHref(item.id)
+  const q = item.queue
+  return (
+    <tr
+      className={`rn-row${q && ops.dragging === q.entry ? ' rn-row--drag' : ''}`}
+      data-id={item.id}
+      data-ticked={props.ticked}
+      draggable={!!q}
+      onDragStart={q ? (e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', q.entry); ops.setDragging(q.entry) } : undefined}
+      onDragEnd={q ? () => ops.setDragging(null) : undefined}
+      onDragOver={q && ops.dragging ? (e) => e.preventDefault() : undefined}
+      onDrop={q ? (e) => { e.preventDefault(); if (ops.dragging && ops.dragging !== q.entry) ops.move(ops.dragging, q.position); ops.setDragging(null) } : undefined}
+      onClick={(e) => { if (!(e.target as HTMLElement).closest('a, button, input')) navigate(href) }}
+    >
+      <td>{r ? <CheckBox checked={props.ticked} onChange={props.onTick} label={`Tick ${item.name}`} /> : null}</td>
+      <td>
+        <AppLink href={href} className="rn-name">{item.name}</AppLink>
+        <SubLine item={item} />
+      </td>
+      <td className="rn-where"><b>{r ? placeText(r) : 'This PC'}</b><span>{r?.where.detail ?? ''}</span></td>
+      <td><StateBadge look={look} /></td>
+      <td className="rn-steps"><Steps item={item} /></td>
+      <td className="rn-num">{r?.adapter ?? item.queue?.adapter ?? ''}</td>
+      <td><Best item={item} /></td>
+      <td className={`rn-num${r?.started ? '' : ' rz-faint'}`}>{r?.started ? whenText(r.started) : 'Not started'}</td>
+      <td className="rn-act">{q ? <QueueButtons item={item} ops={ops} handle /> : null}</td>
+    </tr>
+  )
+}
+
+function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps }) {
+  const { item, ops } = props
+  const r = item.row
+  const href = runHref(item.id)
+  const running = r?.state === 'running'
+  const pct = percentText(item)
+  const b = bestText(item)
+  return (
+    <div className="rn-card" data-id={item.id} data-ticked={props.ticked} onClick={(e) => { if (!(e.target as HTMLElement).closest('a, button, input')) navigate(href) }}>
+      <div className="rn-card__top">
+        {r && <CheckBox checked={props.ticked} onChange={props.onTick} label={`Tick ${item.name}`} />}
+        <div className="rn-card__name">
+          <AppLink href={href}>{item.name}</AppLink>
+          <SubLine item={item} />
+        </div>
+        <StateBadge look={stateLook(item)} />
+      </div>
+      {running && (
+        <>
+          <div className="rz-progress" role="progressbar" aria-label="Progress" aria-valuenow={pct ?? undefined}>
+            {item.live?.setup && item.live.setupFrac == null
+              ? <div className="rz-progress__fill rz-progress__fill--busy" />
+              : <div className="rz-progress__fill" style={{ width: `${Math.max(2, pct ?? 0)}%` }} />}
+          </div>
+          <div className="rn-num rn-card__prog"><b>Step {stepsText(item)}</b>{item.live?.etaSeconds ? <span className="rz-faint"> {etaText(item.live.etaSeconds)} left</span> : null}</div>
+        </>
+      )}
+      <dl className="rn-card__facts">
+        <div><dt>Where</dt><dd>{r ? placeText(r) : 'This PC'}{r?.where.detail ? `, ${r.where.detail}` : ''}</dd></div>
+        <div><dt>Best likeness</dt><dd>{b.note ? <span className="rz-faint">{b.note}</span> : <><b>{b.score}</b> {b.at}</>}</dd></div>
+        <div><dt>Adapter</dt><dd>{r?.adapter ?? item.queue?.adapter ?? '-'}</dd></div>
+        <div><dt>{item.group === 'queued' ? 'Steps' : 'Started'}</dt><dd>{item.group === 'queued' ? stepsText(item) : r?.started ? whenText(r.started) : 'Not started'}</dd></div>
+      </dl>
+      {item.queue && <QueueButtons item={item} ops={ops} />}
+    </div>
+  )
+}
+
+export function RunsPage() {
+  const { data, error, loaded, reload } = useRunsList()
+  const snap = useSnapshot()
+  const phone = useMedia(PHONE_QUERY)
+  const [filter, setFilter] = useState<Filter>(NO_FILTER)
+  const [ticked, setTicked] = useState<Set<string>>(new Set())
+  const [collapsed, setCollapsed] = useState<Partial<Record<GroupId, boolean>>>({})
+  const [dialog, setDialog] = useState<'rename' | 'remove' | 'clear' | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [dragging, setDragging] = useState<string | null>(null)
+  const inFlight = useRef(false)
+
+  const all = useMemo(() => (data ? buildItems(data.runs, data.queue, snap.state?.run ?? null) : []), [data, snap.state?.run])
+  const shown = useMemo(() => applyFilter(all, filter), [all, filter])
+  const counts = useMemo(() => chipCounts(all), [all])
+  const groups = useMemo(() => groupItems(shown), [shown])
+  const canTick = tickable(shown)
+  const validTicked = [...ticked].filter((id) => all.some((it) => it.id === id && it.row))
+  const allTicked = canTick.length > 0 && canTick.every((it) => ticked.has(it.id))
+
+  const flip = (id: string) => setTicked((t) => {
+    const n = new Set(t)
+    if (n.has(id)) n.delete(id)
+    else n.add(id)
+    return n
+  })
+  const flipAll = () => setTicked((t) => {
+    const n = new Set(t)
+    canTick.forEach((it) => (allTicked ? n.delete(it.id) : n.add(it.id)))
+    return n
+  })
+  const toggleGroup = (g: GroupId) => setCollapsed((c) => ({ ...c, [g]: !c[g] }))
+  const compare = () => { if (validTicked.length >= 2) navigate(compareHref(validTicked)) }
+  const n = validTicked.length
+  const queue = data?.queue
+  const ops: QueueOps = {
+    count: queue?.waiting.length ?? 0,
+    busy,
+    dragging,
+    setDragging,
+    move: (entry, to) => queueCall(() => sendJson('POST', `/api/v1/queue/${encodeURIComponent(entry)}/move`, { to })),
+    remove: (entry) => queueCall(() => sendJson('DELETE', `/api/v1/queue/${encodeURIComponent(entry)}`))
+  }
+  function queueCall(fn: () => Promise<unknown>): void {
+    if (inFlight.current) return
+    inFlight.current = true
+    setBusy(true)
+    fn().then(() => reload(), (e: unknown) => toast(e instanceof ApiError ? e.message : 'The request failed', 'error')).finally(() => {
+      inFlight.current = false
+      setBusy(false)
+    })
+  }
+  const togglePause = () => queueCall(() => sendJson('POST', '/api/v1/queue/pause', { paused: !queue?.paused }).then(() => toast(queue?.paused ? 'The queue is running again.' : 'The queue is paused. The running one goes on; the next waits.')))
+  const tickedItems = all.filter((it) => validTicked.includes(it.id))
+  const canRename = n === 1 && tickedItems[0]?.row?.kind === 'history'
+  const canRemove = n >= 1 && tickedItems.every((it) => it.row && it.row.state !== 'running')
+  const afterRemove = () => { setTicked(new Set()); reload() }
+
+  return (
+    <div className="rn">
+      <div className="rn-bar">
+        <h1 className="rn-h1">Runs</h1>
+        <div className="rn-chips" role="group" aria-label="Filter by state">
+          {CHIPS.map((c) => (
+            <button key={c.id} type="button" className="rz-chip" aria-pressed={filter.chip === c.id} onClick={() => setFilter({ ...filter, chip: c.id })}>
+              {c.label}<span className="rz-chip__count">{counts[c.id]}</span>
+            </button>
+          ))}
+        </div>
+        <select className="rz-select rn-place" aria-label="Place" value={filter.place} onChange={(e) => setFilter({ ...filter, place: e.target.value as Filter['place'] })}>
+          <option value="all">All places</option>
+          <option value="pc">This PC</option>
+          <option value="vast">vast.ai</option>
+        </select>
+        <label className="rz-search rn-search">
+          <I.Search className="rz-icon" aria-hidden />
+          <input type="search" placeholder="Search runs" aria-label="Search runs" value={filter.q} onChange={(e) => setFilter({ ...filter, q: e.target.value })} />
+        </label>
+        <span className="grow rn-desktop-only" />
+        <span className="rn-sel rn-desktop-only">{n ? `${n} ticked` : 'Tick runs to rename or remove them'}</span>
+        <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRename} title={canRename ? 'Name the ticked run' : 'Tick one saved run to name it'} onClick={() => setDialog('rename')}><I.Pencil className="rz-icon" aria-hidden />Rename</button>
+        <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRemove} title={canRemove ? 'Remove the ticked runs from the list (their files stay)' : 'Tick saved runs to remove them from the list'} onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden />Remove</button>
+        {COMPARE_READY && (
+          <button type="button" className="rz-btn rz-btn--primary rn-desktop-only" disabled={n < 2} title={n < 2 ? 'Tick two or more runs to compare them' : 'Compare the ticked runs'} onClick={compare}>
+            <I.GitCompare className="rz-icon" aria-hidden />Compare
+          </button>
+        )}
+      </div>
+      {error && (
+        <div className="rz-lost rn-err" role="alert">
+          <span>Could not read the runs: {error}</span>
+          <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={reload}>Try again</button>
+        </div>
+      )}
+      <div className="rn-scroll">
+        {!loaded && <div className="rn-empty">Loading the runs.</div>}
+        {loaded && data && all.length === 0 && <div className="rn-empty">No runs yet. A run appears here as soon as it starts.</div>}
+        {loaded && data && all.length > 0 && groups.length === 0 && (
+          <div className="rn-empty">No runs match. <button type="button" className="rz-link rn-linkbtn" onClick={() => setFilter(NO_FILTER)}>Clear the filters</button> to see all {all.length}.</div>
+        )}
+        {groups.length > 0 && !phone && (
+          <table className="rn-table">
+            <thead>
+              <tr>
+                <th><CheckBox checked={allTicked} onChange={flipAll} label="Tick all shown runs" /></th>
+                <th>Name</th><th>Where</th><th>State</th><th>Steps</th><th>Adapter</th><th>Best likeness</th><th>Started</th><th><span className="rz-sr">Queue actions</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {groups.map((g) => (
+                <GroupRows key={g.id} id={g.id} title={g.title} count={g.items.length} collapsed={!!collapsed[g.id]} onToggle={() => toggleGroup(g.id)} cols={9} queue={g.id === 'queued' ? { paused: !!queue?.paused, busy, onPause: togglePause, onClear: () => setDialog('clear') } : undefined}>
+                  {g.items.map((it) => <Row key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} />)}
+                </GroupRows>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {groups.length > 0 && phone && (
+          <div className="rn-cards">
+            {groups.map((g) => (
+              <section key={g.id} className="rn-cgrp" data-collapsed={!!collapsed[g.id]}>
+                <h2 className="rn-cgrp__h">
+                  <button type="button" className="rn-grpbtn" aria-expanded={!collapsed[g.id]} onClick={() => toggleGroup(g.id)}>
+                    <I.ChevronDown className="rz-icon" aria-hidden /><span>{g.title}</span><span className="rn-grp__n">{g.items.length}</span>
+                  </button>
+                </h2>
+                {g.id === 'queued' && (
+                  <div className="rn-qbar">
+                    <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy} onClick={togglePause}>{queue?.paused ? <I.Play className="rz-icon" aria-hidden /> : <I.Pause className="rz-icon" aria-hidden />}{queue?.paused ? 'Resume the queue' : 'Pause the queue'}</button>
+                    <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy} onClick={() => setDialog('clear')}><I.Trash className="rz-icon" aria-hidden />Clear</button>
+                  </div>
+                )}
+                {!collapsed[g.id] && <div className="rn-cgrid">{g.items.map((it) => <Card key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} />)}</div>}
+              </section>
+            ))}
+          </div>
+        )}
+      </div>
+      {phone && n >= 1 && (
+        <div className="rn-compare-bar">
+          <span><b>{n}</b> {n === 1 ? 'run' : 'runs'} ticked</span>
+          {canRename && <button type="button" className="rz-iconbtn" aria-label="Rename" title="Rename" onClick={() => setDialog('rename')}><I.Pencil className="rz-icon" aria-hidden /></button>}
+          {canRemove && <button type="button" className="rz-iconbtn" aria-label="Remove from the list" title="Remove from the list" onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden /></button>}
+          {COMPARE_READY && n >= 2 && <button type="button" className="rz-btn rz-btn--primary" onClick={compare}><I.GitCompare className="rz-icon" aria-hidden />Compare</button>}
+        </div>
+      )}
+      {dialog === 'rename' && tickedItems[0]?.row && <RenameDialog id={tickedItems[0].id} current={tickedItems[0].row.label} onClose={() => setDialog(null)} onDone={afterRemove} />}
+      {dialog === 'remove' && <RemoveDialog ids={validTicked} hasVast={tickedItems.some((it) => /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
+      {dialog === 'clear' && <ClearQueueDialog onClose={() => setDialog(null)} onDone={reload} />}
+    </div>
+  )
+}
+
+function GroupRows(props: { id: GroupId; title: string; count: number; collapsed: boolean; onToggle: () => void; cols: number; queue?: { paused: boolean; busy: boolean; onPause: () => void; onClear: () => void }; children: React.ReactNode }) {
+  return (
+    <>
+      <tr className="rn-grp" data-grp={props.id} data-collapsed={props.collapsed}>
+        <td colSpan={props.cols}>
+          <button type="button" className="rn-grpbtn rn-grp__in" aria-expanded={!props.collapsed} onClick={props.onToggle}>
+            <I.ChevronDown className="rz-icon" aria-hidden /><span>{props.title}</span><span className="rn-grp__n">{props.count}</span>
+          </button>
+          {props.queue && (
+            <span className="rn-grp__ops">
+              {props.queue.paused && <span className="rz-badge rz-badge--sm rz-badge--warn"><I.Pause className="rz-icon" aria-hidden />Paused</span>}
+              <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={props.queue.busy} onClick={props.queue.onPause}>{props.queue.paused ? <I.Play className="rz-icon" aria-hidden /> : <I.Pause className="rz-icon" aria-hidden />}{props.queue.paused ? 'Resume the queue' : 'Pause the queue'}</button>
+              <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={props.queue.busy} onClick={props.queue.onClear}><I.Trash className="rz-icon" aria-hidden />Clear</button>
+            </span>
+          )}
+        </td>
+      </tr>
+      {!props.collapsed && props.children}
+    </>
+  )
+}

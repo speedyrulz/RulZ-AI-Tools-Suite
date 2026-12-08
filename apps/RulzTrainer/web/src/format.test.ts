@@ -30,3 +30,29 @@ describe('numbers', () => {
     expect(creditText(5, null)).toBe('$5.00')
   })
 })
+
+import { durationText, fourDecimals, oneDecimal, percentOf, sciText, whenText } from './format'
+
+describe('run page text', () => {
+  it('learning rate like the classic .2e', () => {
+    expect(sciText(1e-4)).toBe('1.00e-04')
+    expect(sciText(0.0000123456)).toBe('1.23e-05')
+    expect(sciText(1.5e-10)).toBe('1.50e-10')
+    expect(sciText(null)).toBe('-')
+    expect(sciText(0)).toBe('0.00e+00')
+  })
+  it('numbers and spans', () => {
+    expect(oneDecimal(51.234, '%')).toBe('51.2%')
+    expect(oneDecimal(null)).toBe('n/a')
+    expect(fourDecimals(0.08123)).toBe('0.0812')
+    expect(fourDecimals(undefined)).toBe('-')
+    expect(durationText(40)).toBe('40 s')
+    expect(durationText(1260)).toBe('21 min')
+    expect(durationText(-1)).toBe('')
+    expect(percentOf(1200, 3000)).toBe(40)
+    expect(percentOf(5, 0)).toBeNull()
+    expect(percentOf(9000, 3000)).toBe(100)
+    expect(whenText(null)).toBe('')
+    expect(whenText(1_800_000_000)).toMatch(/\d/)
+  })
+})

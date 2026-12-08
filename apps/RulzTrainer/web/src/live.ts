@@ -38,8 +38,25 @@ export class LiveClient {
   private attempt = 0
   private timer: unknown = null
   private stopped = false
+  private helloed = false
+  private topics: string[]
+  private run: string | undefined
 
-  constructor(private readonly o: LiveOptions) {}
+  constructor(private readonly o: LiveOptions) {
+    this.topics = o.topics
+  }
+
+  /** Replace the subscription: sent at once when the server's hello came, else with the hello. Same set: nothing. */
+  setSubscription(topics: string[], run?: string): void {
+    if (run === this.run && topics.length === this.topics.length && topics.every((t, i) => t === this.topics[i])) return
+    this.topics = topics
+    this.run = run
+    if (this.helloed && this.sock) this.sock.send(this.subscribeMessage())
+  }
+
+  private subscribeMessage(): string {
+    return JSON.stringify(this.run ? { type: 'subscribe', topics: this.topics, run: this.run } : { type: 'subscribe', topics: this.topics })
+  }
 
   start(): void {
     this.stopped = false
@@ -48,6 +65,7 @@ export class LiveClient {
 
   stop(): void {
     this.stopped = true
+    this.helloed = false
     if (this.timer != null) this.o.clearTimer(this.timer)
     this.timer = null
     const s = this.sock
@@ -77,7 +95,8 @@ export class LiveClient {
       }
       if (msg.type === 'hello') {
         // The contract's order: the server's hello reply first, then the subscribe.
-        s.send(JSON.stringify({ type: 'subscribe', topics: this.o.topics }))
+        s.send(this.subscribeMessage())
+        this.helloed = true
         this.attempt = 0
         this.o.onConnection(true)
       } else if (msg.type === 'event' && msg.topic) {
@@ -88,6 +107,7 @@ export class LiveClient {
     s.onclose = (ev) => {
       if (this.sock !== s) return // an old socket: nothing to do
       this.sock = null
+      this.helloed = false
       this.o.onConnection(false)
       if (ev.code === CLOSE_TOKEN || ev.code === CLOSE_ORIGIN) {
         this.stopped = true

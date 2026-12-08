@@ -25,7 +25,7 @@ from typing import Callable
 from . import jobs
 from .jobs import JOB, JobState
 
-KINDS = ("local", "history", "fleet")
+KINDS = ("local", "history", "fleet", "queue")
 TOKEN_HEX = 24
 ID_PART = re.compile(r"^[A-Za-z0-9._-]{1,255}$")  # history ids and fleet keys are made of these (and local tokens)
 LOG_NAME = "train.log"
@@ -159,9 +159,26 @@ class Run:
 
     def __init__(self, run_id: str):
         self.id = run_id
+        self.canonical = run_id  # the one id the run goes by everywhere (a `local:` run with a record: `history:`)
+        self.record: dict | None = None  # the Previous Runs record, when there is one
 
     def summary(self) -> dict:
         raise NotImplementedError
+
+    def disk_folder(self) -> Path | None:
+        """The job folder on this computer, for the modules of rulztrainer/app that work on files (never sent out)."""
+        return None
+
+    def kept_folder(self) -> Path | None:
+        """The folder a Previous Runs record keeps its pictures and maps in (<history>/<id>/), when there is one."""
+        return None
+
+    def open_kept(self, rel: str) -> RunFile | None:
+        return None
+
+    def live(self) -> bool:
+        """True while this run's process runs (the job this WebUI looks after, in this run's folder)."""
+        return False
 
     def status(self) -> dict | None:
         return None
@@ -179,9 +196,32 @@ class Run:
 class FolderRun(Run):
     """A run whose files are in a folder on this computer. The folder stays inside this object."""
 
-    def __init__(self, run_id: str, folder: Path | None):
+    def __init__(self, run_id: str, folder: Path | None, job: JobState | None = None, kept: Path | None = None):
         super().__init__(run_id)
         self._folder = folder
+        self._job = job
+        self._kept = kept
+
+    def disk_folder(self) -> Path | None:
+        return self._folder
+
+    def kept_folder(self) -> Path | None:
+        return self._kept
+
+    def open_kept(self, rel: str) -> RunFile | None:
+        f = contained(self._kept, rel) if self._kept is not None else None
+        if f is None:
+            return None
+        try:
+            return RunFile(name=f.name, size=f.stat().st_size, path=f)
+        except OSError:
+            return None
+
+    def live(self) -> bool:
+        if self._folder is None or self._job is None:
+            return False
+        current, alive = jobs.current(self._job)
+        return bool(alive and current is not None and local_token(current) == local_token(self._folder))
 
     def status(self) -> dict | None:
         st = jobs.read_status(self._folder) if self._folder is not None else None
@@ -227,13 +267,15 @@ class FolderRun(Run):
 class LocalRun(FolderRun):
     kind = "local"
 
-    def __init__(self, run_id: str, folder: Path, job: JobState, where: str):
-        super().__init__(run_id, folder)
-        self._job, self._where = job, where
+    def __init__(self, run_id: str, folder: Path, job: JobState, where: str, record: dict | None = None):
+        super().__init__(run_id, folder, job)
+        self._where = where
+        self.record = record
+        if record is not None:
+            self.canonical = f"history:{record['id']}"
 
     def summary(self) -> dict:
-        current = self._job.job_dir
-        live = current is not None and local_token(current) == self.id.partition(":")[2] and jobs.running(self._job)
+        live = self.live()
         st = self.status()
         state = state_of(st, live)
         st = st or {}
@@ -250,9 +292,11 @@ class HistoryRun(FolderRun):
     """A Previous Runs record. Its files: the job folder while it still holds this run (webui.history_job_dir)."""
     kind = "history"
 
-    def __init__(self, run_id: str, record: dict, folder: Path | None, where: str):
-        super().__init__(run_id, folder)
+    def __init__(self, run_id: str, record: dict, folder: Path | None, where: str, job: JobState | None = None,
+                 kept: Path | None = None):
+        super().__init__(run_id, folder, job, kept)
         self._rec, self._where = record, where
+        self.record = record
 
     def summary(self) -> dict:
         rec = self._rec
@@ -283,31 +327,73 @@ class FleetRun(Run):
                 "total": _int(rec.get("total")) or None, "where": f"vast.ai {inst}" if inst is not None else "vast.ai"}
 
 
+class QueueRun(Run):
+    """A run waiting in this PC's queue (its entry id): a summary and its settings, no files."""
+    kind = "queue"
+
+    def __init__(self, run_id: str, entry: dict, where: str):
+        super().__init__(run_id)
+        self._entry, self._where = entry, where
+
+    def entry(self) -> dict:
+        return self._entry
+
+    def summary(self) -> dict:
+        cfg = self._entry.get("config") if isinstance(self._entry.get("config"), dict) else {}
+        return {"id": self.id, "kind": self.kind, "job": str(self._entry.get("job") or ""), "state": "queued",
+                "step": 0, "total": _int(cfg.get("steps")) or None, "where": self._where}
+
+
 # ---------------------------------------------------------------- the resolver
+
+SCAN_SECONDS = 2.0  # the runs folders are looked through again after this long
+
+
+class HistoryIndex:
+    """The Previous Runs records and what is worked out from them, for one state of the folder."""
+
+    def __init__(self, records: list[dict], folders: dict[str, Path], by_token: dict[str, list[dict]]):
+        self.records, self.folders, self.by_token = records, folders, by_token
+        self.by_id = {r.get("id"): r for r in records}
 
 
 class Resolver:
     """Run id -> Run. history_root: a callable giving the Previous Runs folder (rulztrainer.history.history_dir);
     history_job_dir(record, records): the record's folder while it holds that run (webui.history_job_dir); fleet(): the
-    Fleet (None on a vast.ai instance, which has none)."""
+    Fleet (None on a vast.ai instance, which has none); runs_folders(): the folders whose sub-folders are job folders
+    (output and the saved output_dir); queue_waiting(): the waiting queue entries."""
 
     def __init__(self, job: JobState = JOB, history_root: Callable[[], Path] | None = None,
                  history_job_dir: Callable[[dict, list], Path | None] | None = None,
-                 fleet: Callable[[], object] | None = None, where: str = "this PC"):
+                 fleet: Callable[[], object] | None = None, where: str = "this PC",
+                 runs_folders: Callable[[], list] | None = None,
+                 queue_waiting: Callable[[], list] | None = None):
         self.job = job
         self.history_root = history_root
         self.history_job_dir = history_job_dir
         self.fleet = fleet
         self.where = where
+        self.runs_folders = runs_folders
+        self.queue_waiting = queue_waiting
         self._lock = threading.Lock()
-        self._history: tuple = (None, [], {})  # (signature, records, local token -> folder)
+        self._history: tuple = (None, None)  # (signature, HistoryIndex)
+        self._scan: tuple = (0.0, {})  # (when, token -> folder)
         self._ids: dict[str, str] = {}  # str(folder) -> local id (a resolve() per call would stat the whole path)
 
     # -- ids
 
     def local_id(self, folder) -> str | None:
+        """The id a job folder goes by: `history:<id>` when a record holds it, else `local:<token>` (the pill)."""
         if folder is None:
             return None
+        plain = self.plain_local_id(folder)
+        try:
+            rec = self.holder(folder)
+        except Exception:  # noqa: BLE001  (an odd record: the plain id still names the run)
+            rec = None
+        return f"history:{rec['id']}" if rec is not None else plain
+
+    def plain_local_id(self, folder) -> str:
         key = str(folder)
         with self._lock:
             known = self._ids.get(key)
@@ -321,21 +407,22 @@ class Resolver:
 
     # -- the history, read again only when its files changed
 
-    def history(self) -> tuple[list[dict], dict[str, Path]]:
+    def history_index(self) -> HistoryIndex:
         if self.history_root is None:
-            return [], {}
+            return HistoryIndex([], {}, {})
         from rulztrainer import history as H
 
         try:
             root = self.history_root()
             sig = (str(root), H.signature(root))
         except OSError:
-            return [], {}
+            return HistoryIndex([], {}, {})
         with self._lock:
             if self._history[0] == sig:
-                return self._history[1], self._history[2]
+                return self._history[1]
         records = H.list_runs(root)
         folders: dict[str, Path] = {}
+        by_token: dict[str, list[dict]] = {}
         for rec in records:
             d = rec.get("job_dir")
             src = rec.get("source")
@@ -343,12 +430,78 @@ class Resolver:
             # a `local:` id is a run of this PC; a downloaded vast.ai run keeps its files under its `history:` id
             if d and src.get("kind") in (None, "local"):
                 try:
-                    folders.setdefault(local_token(d), Path(d))
+                    tok = local_token(d)
+                except (OSError, RuntimeError, ValueError):
+                    continue
+                folders.setdefault(tok, Path(d))
+                by_token.setdefault(tok, []).append(rec)
+        index = HistoryIndex(records, folders, by_token)
+        with self._lock:
+            self._history = (sig, index)
+        return index
+
+    def history(self) -> tuple[list[dict], dict[str, Path]]:
+        index = self.history_index()
+        return index.records, index.folders
+
+    def holder(self, folder) -> dict | None:
+        """The record that holds this job folder (its status.json's run_id, else webui's history_job_dir rule), or
+        None: a folder with no record."""
+        index = self.history_index()
+        if not index.records:
+            return None
+        status = jobs.read_status(folder)
+        rid = status.get("run_id") if isinstance(status, dict) else None
+        if rid:
+            rec = index.by_id.get(rid)
+            src = rec.get("source") if rec else None
+            return rec if rec is not None and not (isinstance(src, dict) and src.get("kind") == "vast") else None
+        if self.history_job_dir is None:
+            return None
+        tok = local_token(folder)
+        for rec in sorted(index.by_token.get(tok, []), key=lambda r: r.get("started") or 0, reverse=True):
+            try:
+                found = self.history_job_dir(rec, index.records)
+            except Exception:  # noqa: BLE001
+                found = None
+            if found and local_token(found) == tok:
+                return rec
+        return None
+
+    # -- job folders in the runs folders
+
+    def scan(self) -> dict[str, Path]:
+        """token -> folder of the job folders (a status.json directly inside) under the runs folders. Names starting
+        with an underscore (_history, _crops ...) are not jobs."""
+        import time
+
+        with self._lock:
+            when, found = self._scan
+        if self.runs_folders is None or time.monotonic() - when < SCAN_SECONDS and when:
+            return found
+        out: dict[str, Path] = {}
+        try:
+            roots = list(self.runs_folders() or [])
+        except Exception:  # noqa: BLE001
+            roots = []
+        for root in roots:
+            try:
+                entries = sorted(os.scandir(root), key=lambda e: e.name)
+            except OSError:
+                continue
+            for e in entries:
+                if e.name.startswith("_") or not e.is_dir():
+                    continue
+                p = Path(e.path)
+                try:
+                    if not (p / "status.json").is_file():
+                        continue
+                    out.setdefault(local_token(p), p)
                 except (OSError, RuntimeError, ValueError):
                     continue
         with self._lock:
-            self._history = (sig, records, folders)
-        return records, folders
+            self._scan = (time.monotonic(), out)
+        return out
 
     # -- resolve
 
@@ -362,6 +515,8 @@ class Resolver:
                 return self._local(f"local:{rest}", rest)
             if kind == "history":
                 return self._history_run(f"history:{rest}", rest)
+            if kind == "queue":
+                return self._queue_run(f"queue:{rest}", rest)
             return self._fleet_run(f"fleet:{rest}", rest)
         except (OSError, RuntimeError, ValueError):
             return None
@@ -369,26 +524,50 @@ class Resolver:
     def _local(self, run_id: str, token: str) -> Run | None:
         current = self.job.job_dir
         folder = None
-        if current is not None and self.local_id(current) == run_id:
+        if current is not None and self.plain_local_id(current) == run_id:
             folder = Path(current)
         else:
-            folder = self.history()[1].get(token)
+            folder = self.history()[1].get(token) or self.scan().get(token)
         if folder is None or not Path(folder).is_dir():
             return None
-        return LocalRun(run_id, Path(folder), self.job, self.where)
+        rec = None
+        try:
+            rec = self.holder(folder)
+        except Exception:  # noqa: BLE001
+            rec = None
+        return LocalRun(run_id, Path(folder), self.job, self.where, rec)
+
+    def kept_of(self, rid: str) -> Path | None:
+        if self.history_root is None:
+            return None
+        try:
+            d = Path(self.history_root()) / rid
+        except OSError:
+            return None
+        return d if d.is_dir() and d.parent == Path(self.history_root()) else None
 
     def _history_run(self, run_id: str, rid: str) -> Run | None:
-        records, _ = self.history()
-        rec = next((r for r in records if r.get("id") == rid), None)
+        index = self.history_index()
+        rec = index.by_id.get(rid)
         if rec is None:
             return None
         folder = None
         if self.history_job_dir is not None:
             try:
-                folder = self.history_job_dir(rec, records)
+                folder = self.history_job_dir(rec, index.records)
             except Exception:  # noqa: BLE001  (an odd record: no files, the summary still answers)
                 folder = None
-        return HistoryRun(run_id, rec, Path(folder) if folder else None, self.where)
+        return HistoryRun(run_id, rec, Path(folder) if folder else None, self.where, self.job, self.kept_of(rid))
+
+    def _queue_run(self, run_id: str, entry_id: str) -> Run | None:
+        if self.queue_waiting is None:
+            return None
+        try:
+            waiting = self.queue_waiting() or []
+        except Exception:  # noqa: BLE001
+            return None
+        entry = next((e for e in waiting if isinstance(e, dict) and e.get("id") == entry_id), None)
+        return QueueRun(run_id, entry, self.where) if entry is not None else None
 
     def _fleet_run(self, run_id: str, key: str) -> Run | None:
         if self.fleet is None:
