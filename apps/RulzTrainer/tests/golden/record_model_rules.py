@@ -46,7 +46,11 @@ Identity preset switch and Split the region sweeps' greying over (the older step
 (after its first reload the loaded settings without a field fell back to their defaults). "save_path_reload" (added in
 4.74.2) records the wizard's Save as path over reloads; the page's Save as follows the job name only from the wizard's
 review, which a page that never opened that step does not run, so the rename after a reload is checked by
-tests/test_webui_form_state.py on the headless form.
+tests/test_webui_form_state.py on the headless form. "reload_flags", "explicit_arch_reload" and "finetune_load" (added
+in phase 3) were recorded first on the code before the fixes they show (a reload kept nothing the model rules set by
+themselves; a load or reload ran the fine-tune rule); with them came the fresh page's own limits (every step on the
+default model gained them, every other one the settings that model greys out and the step's does not), the settings'
+labels in a reset notice, and a recorder failure for a control that lists a choice twice.
 
 --dump-controls writes rulztrainer/app/form_controls.json, the control spec the headless form is built from: every
 Form.w and Form.extras key of the fresh classic page in order (kind, value, choices, greyed out) and the rules
@@ -78,7 +82,7 @@ EXCLUDED = {
     "device": "the Training GPU select holds this machine's GPUs (cpu without one; CUDA_VISIBLE_DEVICES=-1 here)",
 }
 EXCLUDED_OPTIONS = {
-    "text_encoder_device": "auto, this machine's GPUs, then cpu (cpu twice on a machine without a GPU)",
+    "text_encoder_device": "auto, this machine's GPUs, then cpu (each once)",
 }
 LOOPS = ("outbox loop", "refresh bindings")  # NiceGUI's own tasks that run as long as a page or the app
 QUANT = ("model_file_quant", "text_encoder_file_quant")
@@ -130,11 +134,12 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
         preset("Ideogram-4"), preset("Krea-2-Raw"), preset("Ideogram-4"), ("set", "turbo_mode", "auto"),
         preset("Krea-2-Raw"), preset("Ideogram-4"), ("reload",), preset("Krea-2-Raw"), preset("Ideogram-4")]),
     # LTX-2.5 reads Hugging Face only: it moves the model source there and back; the user's choice stays; a reload in
-    # between; a Custom path typed (through LTX-2.3 on the way) and pasted, from single files
+    # between (it moves them back after it too: in phase 3 the step that put single files back by hand after the reload
+    # went); a Custom path typed (through LTX-2.3 on the way) and pasted, from single files
     ("ltx25_source_custom", [
         preset("LTX-2.5"), preset("MOSS-Image-Base"), preset("LTX-2.5"), preset("Krea-2-Raw"),
         ("set", "model_source", HF), preset("LTX-2.5"), preset("MOSS-Image-Base"), ("set", "model_source", FILES),
-        preset("LTX-2.5"), ("reload",), preset("MOSS-Image-Base"), ("set", "model_source", FILES), preset(CUSTOM),
+        preset("LTX-2.5"), ("reload",), preset("MOSS-Image-Base"), preset(CUSTOM),
         ("type", "model_path", "me/ltx-2.5-ft"), preset("MOSS-Image-Base"), preset(CUSTOM),
         ("set", "model_path", "my/krea-2-finetune"), preset("LTX-2.5")]),
     # SDXL against a Klein; Keel, prodigyplus and fine-tuning across them; blocks typed
@@ -224,6 +229,46 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
     # the wizard's Save as path over a reload: the job's own default follows a rename after it, a typed one stays
     ("save_path_reload", [("set", "job_name", "jobA"), ("reload",), ("set", "job_name", "jobB"),
                           ("extra", "wizard_cfg_path", "configs/mine.yaml"), ("reload",), ("set", "job_name", "jobC")]),
+    # (added in phase 3, recorded first on the code before the fix) what a model set by itself is kept over a reload:
+    # LTX-2.5 moved the source to Hugging Face, so leaving it gives single files back; Ideogram 4 moved the turbo mode
+    # to none, so leaving it gives auto back (a fresh page reads single files and the model's turbo LoRA)
+    ("reload_flags", [preset("LTX-2.5"), ("reload",), preset("MOSS-Image-Base"), preset("Ideogram-4"), ("reload",),
+                      preset("Krea-2-Raw")]),
+    # (added in phase 3, recorded first on the code before the fix) a loaded config's model_arch names the family of a
+    # custom path the name does not tell; a reload keeps it, so picking that family's preset changes no layers
+    ("explicit_arch_reload", [("load", {"model_path": "me/my-finetune", "model_arch": "krea2"}), ("reload",),
+                              preset("Krea-2-Raw")]),
+    # (added in phase 3, recorded first on the code before the fix) a video model_arch on such a path: its frame
+    # settings, which the family the path names refuses, stay over two reloads
+    ("explicit_arch_video_reload", [("load", {"model_path": "me/my-finetune", "model_arch": "wan22_5b",
+                                              "train_frames": 17, "sample_frames": 17, "probe_frames": 9}),
+                                    ("reload",), ("reload",)]),
+    # (added in phase 3, recorded first on the code before the fix) a loaded model_arch is kept while another model is
+    # picked, and in force again when the loaded model fields come back: with a reload between, as without one
+    ("explicit_arch_away_back", [("load", {"model_path": "me/my-finetune", "model_arch": "krea2"}),
+                                 preset("MOSS-Image-Base"), preset(CUSTOM)]),
+    ("explicit_arch_away_reload_back", [("load", {"model_path": "me/my-finetune", "model_arch": "krea2"}),
+                                        preset("MOSS-Image-Base"), ("reload",), preset(CUSTOM)]),
+    # (added in phase 3, recorded first on the code before the fix) the rules that change values follow a loaded
+    # model_arch: an optimizer change keeps a video family's frames; turbo none follows the family's sample defaults
+    # (the config is loaded with the defaults' 12 / 1.0, not Krea 2's turbo 8 / 1.0, so they stay; the default model's
+    # rule moved them to its 25 / 3.5 before the fix)
+    ("explicit_arch_rules", [("load", {"model_path": "me/my-finetune", "model_arch": "wan22_5b", "train_frames": 17,
+                                       "sample_frames": 17, "probe_frames": 9}),
+                             ("set", "optimizer", "adamw8bit"),
+                             ("load", {"model_path": "me/my-finetune", "model_arch": "krea2"}),
+                             ("set", "turbo_mode", "none")]),
+    # (added in phase 3, recorded first on the code before the fix) the fine-tune rule is a user's change only: a reload
+    # or a load with fine-tune on runs it not (no notice; the loaded values stand), also over prodigyplus, whose held
+    # values a load leaves alone
+    ("finetune_load", [("set", "finetune", True), ("set", "learning_rate", 0.0002), ("set", "optimizer", "adamw"),
+                       ("reload",), ("set", "finetune", False),
+                       ("load", {"model_path": "krea/Krea-2-Raw", "finetune": True, "learning_rate": 0.0003,
+                                 "optimizer": "adamw"}),
+                       ("set", "finetune", False), ("set", "optimizer", "prodigyplus"),
+                       ("load", {"model_path": "krea/Krea-2-Raw", "finetune": True, "optimizer": "prodigyplus",
+                                 "learning_rate": 1.0, "lora_ema": 0.0, "max_grad_norm": 0.0}),
+                       ("set", "optimizer", "adamw")]),
 ]
 
 # the scenario run once through .value and once through NiceGUI's User API (UserInteraction): both must record alike
@@ -259,6 +304,19 @@ def setup_environment() -> Path:
 
 
 RESETS = re.compile(r"^(.+) reset: (not available for .+)$")
+FIELD_NAME = re.compile(r"^[a-z0-9_]+$")
+
+
+def normalized_notice(text: str) -> str:
+    """A notice as recorded: a "... reset: not available for" message that names TrainConfig fields (as the rules did
+    before phase 3, joined with ", " in a set's order, which changes with the hash seed) has them sorted; one that
+    names the settings' labels (joined with "; " in the page's order: a label may hold ", ") is kept as it is."""
+    reset = RESETS.match(text)
+    if reset:
+        names = reset.group(1).split(", ")
+        if all(FIELD_NAME.match(n) for n in names):
+            return f"{', '.join(sorted(names))} reset: {reset.group(2)}"
+    return text
 
 
 class Notices:
@@ -272,10 +330,7 @@ class Notices:
     def __call__(self, message, **kwargs):
         text = str(message)
         self.messages.append(text)
-        reset = RESETS.match(text)
-        if reset:  # the reset settings are named in a set's order, which changes with the hash seed: sorted
-            text = f"{', '.join(sorted(reset.group(1).split(', ')))} reset: {reset.group(2)}"
-        self.seen.append([kwargs.get("type"), text])
+        self.seen.append([kwargs.get("type"), normalized_notice(text)])
 
     def contains(self, needle) -> bool:
         return isinstance(needle, str) and any(needle in m for m in self.messages)
@@ -297,6 +352,18 @@ def option_keys(widget):
     if options is None:
         return None
     return [plain(k) for k in (options.keys() if isinstance(options, dict) else options)]
+
+
+def repeated_choices(form) -> list[str]:
+    """A failure for each control of the fresh page that lists a choice twice (the machine-dependent ones included:
+    their list is checked, not recorded)."""
+    out = []
+    for key, widget in {**form.w, **form.extras}.items():
+        keys = option_keys(widget) or []
+        twice = sorted({json.dumps(k) for k in keys if keys.count(k) > 1})
+        if twice:
+            out.append(f"{key}: lists {', '.join(twice)} twice")
+    return out
 
 
 # ---------------------------------------------------------------- the control spec (rulztrainer/app/form_controls.json)
@@ -463,18 +530,24 @@ class Recorder:
         if self.fresh is None:
             self.fresh = state
             self.fresh_cfg = self.form.to_config().to_dict()
+            self.failures.extend(repeated_choices(self.form))
         elif state != self.fresh:
             changed = sorted(k for k in state["snapshot"] if state["snapshot"][k] != self.fresh["snapshot"].get(k))
             self.failures.append(f"page {self.pages} did not start fresh: {changed}")
 
     async def saved(self) -> None:
-        """Until the page's persist() timer (0.4 s) has written the form as it is now."""
+        """Until the page's persist() timer (0.4 s) has written the page as it is now: the form, and the rules engine's
+        page state with it. The form alone is not enough: a model can set one of its flags while the form ends on the
+        values an earlier save holds (LTX-2.5 picked again after the user's own Hugging Face choice), and that older
+        file would pass, so the reload would start without the flag."""
         want = json.loads(json.dumps(self.form.snapshot(), default=str))
+        engine = json.loads(json.dumps(self.form.rules.page_state(), default=str))
         end = time.monotonic() + 5.0
         while time.monotonic() < end:
             await asyncio.sleep(0.05)
             try:
-                if json.loads(self.webui.FORM_FILE.read_text(encoding="utf-8")).get("form") == want:
+                state = json.loads(self.webui.FORM_FILE.read_text(encoding="utf-8"))
+                if state.get("form") == want and all(state.get(k) == v for k, v in engine.items()):
                     return
             except (OSError, ValueError, AttributeError):
                 pass
@@ -719,7 +792,7 @@ class HeadlessRecorder(Recorder):
         self.form = self.webui.headless_form(notify=self.notices)
         if saved is not None:
             self.form.restore_base(saved["base"])
-            self.form.restore(saved.get("form") or {})
+            self.form.restore(saved.get("form") or {}, explicit_arch=saved.get("explicit_arch"))
             self.form.rules.restore_page_state(saved)
         await self.settle(set())
         self.timings.append((f"page {self.pages}", time.monotonic() - t0))

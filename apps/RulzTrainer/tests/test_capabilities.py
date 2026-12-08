@@ -254,7 +254,8 @@ def test_switching_to_sdxl_greys_out_resets_and_explains_then_switching_back_fre
     assert f.family_notes["training_maps"][0].text == "Not available for SDXL: " + caps.rules_for("sdxl")[
         "training_maps"].reason
     assert f.family_notes["training_maps"][0].visible
-    assert len(f.notified) == 1 and "training_maps" in f.notified[0] and "not available for SDXL" in f.notified[0]
+    # (the settings by their labels, as the page shows them)
+    assert len(f.notified) == 1 and "Training maps" in f.notified[0] and "not available for SDXL" in f.notified[0]
     # a second pass changes nothing and says nothing
     assert f.apply_family_support("sdxl", notify=True) == [] and len(f.notified) == 1
     # back to a family without the rules

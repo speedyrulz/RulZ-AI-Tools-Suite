@@ -45,6 +45,9 @@ NOT_TAKEN = {
     "merge_loras": "the Merge LoRAs rows name files the page's own row editor checks, and the key sweep that showed "
                    "the draft's form matches the page left this list out; phase 3 brings an editor",
 }
+# what the model rules set by themselves (rules.RulesEngine.page_state), kept in the file so a later model or turbo
+# change after a restart does what it would have done without one
+FAMILY_FLAGS = ("hf_source_by_family", "turbo_none_by_family", "explicit_arch")
 # the engine's labels that say why controls are greyed out, and the controls each one is for (the boxes its sync
 # method greys out; rules.RulesEngine.sync_alpha_scale, sync_weight_noise, sync_schedule)
 NOTE_ROLES = {
@@ -207,6 +210,7 @@ class Draft:
             return label
 
         form.family_note = family_note
+        form.rules.apply_family_support(form.rules.target_family)  # again, so the default model's notes land here
         return form
 
     def _sync_notes(self, form) -> None:
@@ -257,9 +261,9 @@ class Draft:
 
     def _load(self, state: dict | None = None) -> None:
         """The saved draft (a new form, restore(), then the engine's page state: the settings from before the Identity
-        preset and the values prodigyplus holds, with the Advanced state off), or a fresh form. Given `state` (what
-        _state() held before a change that failed), that state at the current rev instead of the file's: the file can
-        be older (a save that failed) or absent."""
+        preset, the values prodigyplus holds and FAMILY_FLAGS, with the Advanced state off), or a fresh form. Given
+        `state` (what _state() held before a change that failed), that state at the current rev instead of the file's:
+        the file can be older (a save that failed) or absent."""
         data = None
         if state is not None:
             data = {"rev": self.rev, **state}
@@ -271,10 +275,13 @@ class Draft:
         form = self._new_form()
         if data is not None:
             try:
-                form.restore(data["form"])
+                form.restore(data["form"], explicit_arch=data.get("explicit_arch"))
                 page = {"advanced": False, "preset_snapshot": data.get("preset_snapshot")}
-                if "prodigyplus_held" in data:  # (a file from before 4.74.0's fix has none: restore's own then)
-                    page["prodigyplus_held"] = data["prodigyplus_held"]
+                # (a file from before 4.74.0's fix has no prodigyplus_held, one from before phase 3 none of what the
+                # model rules set by themselves: restore's own then)
+                for key in ("prodigyplus_held",) + FAMILY_FLAGS:
+                    if key in data:
+                        page[key] = data[key]
                 form.rules.restore_page_state(page)
                 form.rules.settle()
             except Exception as e:  # noqa: BLE001 - a file this version cannot take: aside, and a fresh draft
@@ -290,12 +297,13 @@ class Draft:
 
     def _state(self) -> dict:
         """What the file keeps: the form's snapshot and the engine's page state (the settings from before the Identity
-        preset, the values prodigyplus holds while it locks their boxes; never the Advanced state)."""
+        preset, the values prodigyplus holds while it locks their boxes, what the model rules set by themselves:
+        FAMILY_FLAGS; never the Advanced state)."""
         values = self.form.snapshot(self._values)
         self._values = values
         engine = self.form.rules.page_state()
         return json_safe({"form": values, "preset_snapshot": engine["preset_snapshot"],
-                          "prodigyplus_held": engine["prodigyplus_held"]})
+                          "prodigyplus_held": engine["prodigyplus_held"], **{k: engine[k] for k in FAMILY_FLAGS}})
 
     def _save(self, state: dict) -> str | None:
         """Write the file whole or not at all; the reason when it could not be written."""

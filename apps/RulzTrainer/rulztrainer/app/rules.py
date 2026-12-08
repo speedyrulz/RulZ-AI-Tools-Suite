@@ -278,6 +278,25 @@ def preset_arch(preset: str, model_path: str = "") -> str:
     return TrainConfig(model_path=path).arch_name()
 
 
+def explicit_arch_of(saved) -> tuple | None:
+    """A saved explicit_arch (RulesEngine.page_state: [model_arch, preset, path] of the last loaded config) as the
+    engine holds it, when it is a well-typed triple of a known family; else None. Kept whatever the model fields are:
+    explicit_arch_in_force says whether it holds for them."""
+    if (isinstance(saved, (list, tuple)) and len(saved) == 3 and all(isinstance(x, str) for x in saved)
+            and saved[0] in ARCH_FULL_SAMPLE):
+        return tuple(saved)
+    return None
+
+
+def explicit_arch_in_force(explicit, preset: str, path: str) -> str | None:
+    """The family of a kept explicit_arch when the model fields are the ones it was loaded with (`preset`, `path`) and
+    it is a known family (a loaded config may name one this version lacks: from_config keeps it, never in force), as
+    RulesEngine.effective_family takes it; else None."""
+    if explicit and tuple(explicit[1:]) == (preset, path) and explicit[0] in ARCH_FULL_SAMPLE:
+        return explicit[0]
+    return None
+
+
 def anima_29b(name: str) -> bool:
     """Does a model path, repo id or file name say Anima 2.9B (the community's 40-block expansion)?"""
     return bool(re.search(r"2[._-]?9b", str(name or "").lower()))
@@ -297,6 +316,21 @@ _LORA_MODE_VALUES = {"auto": "auto", "none": "", "file": "a_file.safetensors"}  
 FAMILY_MODE_VALUES = {"turbo_mode": _LORA_MODE_VALUES, "sample_lora_mode": _LORA_MODE_VALUES,
                       "adapter_mode": _LORA_MODE_VALUES}
 FORM_FAMILY_KEYS = {v: k for k, v in FAMILY_FORM_KEYS.items()}
+_LABELS: dict[str, str] | None = None
+
+
+def setting_label(field: str) -> str:
+    """A TrainConfig field as the page names it: its label in the settings list (rulztrainer/app/settings_schema.json,
+    read through schema, which is free of webui and NiceGUI); a field without one keeps its name."""
+    global _LABELS
+    if _LABELS is None:
+        try:
+            from . import schema
+
+            _LABELS = {e["key"]: e["label"] for e in schema.load_entries() if e.get("label")}
+        except Exception:  # noqa: BLE001 - a notice must never fail for its wording: the names then
+            _LABELS = {}
+    return _LABELS.get(field) or field
 
 
 def is_wan22_14b_arch(family: str) -> bool:
@@ -739,10 +773,7 @@ class RulesEngine:
         else the preset, else the typed path. Never the hidden single-file fields (a kept transformer_file)."""
         preset = self.w["model_preset"].value
         path = self.w["model_path"].value if self.w.get("model_path") is not None else ""
-        explicit = getattr(self, "explicit_arch", None)
-        if explicit and explicit[1:] == (preset, path):
-            return explicit[0]
-        return preset_arch(preset, path)
+        return explicit_arch_in_force(getattr(self, "explicit_arch", None), preset, path) or preset_arch(preset, path)
 
     def follow_family_targets(self) -> None:
         """On a model change, tick the new family's default LoRA targets and train every block. Each family names its
@@ -893,7 +924,7 @@ class RulesEngine:
         photos' layers in a mixed dataset (config.video_data_preset). Not while the page fills itself in."""
         if self.loading or self.preset_sync or not name:
             return
-        family = self.current_family()
+        family = self.effective_family()  # (a loaded model_arch: its family's preset)
         if family not in VIDEO_ARCHS:
             return
         try:
@@ -941,7 +972,7 @@ class RulesEngine:
         a choice list loses the values the model refuses; a setting the model takes again is switched back on.
         Returns the settings that were reset (notify: said in one message). release: lift every restriction (before
         values are loaded: a choice list that lacks a value refuses it)."""
-        family = family or self.current_family()
+        family = family or self.effective_family()  # (a loaded model_arch: its family's limits)
         limited = {}
 
         def form_value(field):
@@ -1003,16 +1034,20 @@ class RulesEngine:
         if not release:
             for fn in self.family_callbacks:
                 fn(family)
-        if reset and notify:
-            self.notify(f"{', '.join(dict.fromkeys(reset))} reset: not available for {capabilities.display_name(family)}",
-                        type="info")
+        if reset and notify:  # the settings by their labels, in the page's order (reset follows a set's order)
+            order = {k: i for i, k in enumerate(self.w)}
+            named = sorted(dict.fromkeys(reset), key=lambda f: order.get(FAMILY_FORM_KEYS.get(f, f), len(order)))
+            # ("; " between them: a label may hold ", ")
+            self.notify(f"{'; '.join(setting_label(f) for f in named)} reset: not available for "
+                        f"{capabilities.display_name(family)}", type="info")
         return reset
 
     # ---- the page's value-changing handlers (moved from build_page and the wizard)
     def on_finetune(self, e) -> None:
         """Fine-tuning switched on: a learning rate above 5e-5 goes to 1e-5 and the optimizer to adafactor (the page
-        shows the fine-tune hint itself)."""
-        if not e.value:
+        shows the fine-tune hint itself). A user's change only: a load or a restore (from_config, restore) brings its
+        own values, which the rule must not touch (it would also switch prodigyplus off and on under them)."""
+        if not e.value or self.loading:
             return
         if float(self.w["learning_rate"].value or 0) > 5e-5:
             self.w["learning_rate"].value = 1e-5
@@ -1114,7 +1149,7 @@ class RulesEngine:
         self.turbo_last = e.value
         if self.loading:
             return
-        fam = preset_arch(self.w["model_preset"].value, self.w["model_path"].value)
+        fam = self.effective_family()  # (a loaded model_arch: its family's sample defaults)
         self.follow_sample_defaults(fam, fam, was, e.value != "none")
 
     def request_review(self, _=None) -> None:
@@ -1152,12 +1187,19 @@ class RulesEngine:
     def page_state(self) -> dict:
         """The engine's part of what a reload keeps (the page saves it with the form's snapshot): the Advanced state,
         the settings from before the Identity preset, the values prodigyplus holds while it locks their boxes, and
-        whether the wizard's Save as path is one the user typed (with the job's default the wizard last put there)."""
+        whether the wizard's Save as path is one the user typed (with the job's default the wizard last put there). Then
+        what the model rules set by themselves, which decides what a later model or turbo change does: the source an
+        HF-only family moved, the turbo mode a family without turbo moved, and the last loaded config's model_arch
+        (with the model fields it holds for, in force or not). Not turbo_last: restore() leaves it equal to the
+        restored turbo mode (on_turbo_mode sets it on every change, loading or not)."""
         snapshot = self.preset_snapshot
         return {"advanced": bool(self.advanced),
                 "preset_snapshot": snapshot.to_dict() if snapshot is not None else None,
                 "prodigyplus_held": dict(self.prodigyplus_held),
-                "save_path_typed": bool(self.save_path_typed), "last_save_path": str(self.last_save_path)}
+                "save_path_typed": bool(self.save_path_typed), "last_save_path": str(self.last_save_path),
+                "hf_source_by_family": bool(self.hf_source_by_family),
+                "turbo_none_by_family": bool(self.turbo_none_by_family),
+                "explicit_arch": list(self.explicit_arch) if self.explicit_arch else None}
 
     def restore_page_state(self, state: dict) -> None:
         """After form.restore(snapshot), as the page's restore_page does: the Advanced state, the settings from before
@@ -1183,6 +1225,19 @@ class RulesEngine:
             self.last_save_path = str(state.get("last_save_path") or "")
         else:
             self.judge_save_path()
+        self.restore_family_flags(state)
+
+    def restore_family_flags(self, state: dict) -> None:
+        """What the model rules set by themselves (page_state), after restore(): a state saved before they were kept
+        has none and leaves restore's own (none set). A loaded model_arch is the owner's to hand to restore() too (its
+        family decides the download formats and the limits the values are restored under); here it is kept as saved
+        when well-formed, in force or not (effective_family takes it while the model fields are its own), else
+        dropped. (turbo_last is not read: restore() left it equal to the restored turbo mode.)"""
+        for key in ("hf_source_by_family", "turbo_none_by_family"):
+            if isinstance(state.get(key), bool):
+                setattr(self, key, state[key])
+        if "explicit_arch" in state:
+            self.explicit_arch = explicit_arch_of(state.get("explicit_arch"))
 
     def judge_save_path(self) -> None:
         """After a restore from a state that does not say (saved before 4.74.2; the draft's file): whether the wizard's
