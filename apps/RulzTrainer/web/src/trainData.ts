@@ -1,0 +1,238 @@
+// The Train page's data: the draft store wired to the real network, the settings list, what this machine offers, the
+// known datasets, the summary, and Start / Add to queue.
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { ApiError, getJson, sendJson } from './api'
+import { DraftStore } from './draftStore'
+import { onTopic } from './liveBus'
+import { currentState, useLiveTopics } from './store'
+import { toast } from './toast'
+import { buildLayout, draftKey, summaryWait, type Layout } from './trainModel'
+import type { DatasetInfo, Draft, Schema, Summary, TrainOptions } from './trainTypes'
+
+export const draftStore = new DraftStore({
+  net: { get: (p) => getJson(p), send: (m, p, b) => sendJson(m, p, b) },
+  setTimer: (fn, ms) => setTimeout(fn, ms),
+  clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+  notify: (t, tone) => toast(t, tone)
+})
+
+/** The draft, kept current: fetched on first use, again on a live `draft` event whose id and rev are not ours, and when the window gets the focus. */
+export function useDraft() {
+  useLiveTopics(['draft'])
+  useEffect(() => {
+    void draftStore.load()
+    const off = onTopic('draft', (d) => draftStore.seen(d as { id?: string; rev?: number }))
+    const onFocus = () => void draftStore.load()
+    window.addEventListener('focus', onFocus)
+    return () => {
+      off()
+      window.removeEventListener('focus', onFocus)
+      // leaving the page must not lose a typed change that is still inside its 400 ms
+      void draftStore.flush()
+    }
+  }, [])
+  return useSyncExternalStore(draftStore.subscribe, draftStore.getSnapshot)
+}
+
+// ---------------------------------------------------------------- the settings list
+
+let schemaPromise: Promise<Schema> | null = null
+const layouts = new WeakMap<Schema, Layout>()
+
+export function useSchema(): { schema: Schema | null; layout: Layout | null; error: string | null } {
+  const [st, setSt] = useState<{ schema: Schema | null; error: string | null }>({ schema: null, error: null })
+  useEffect(() => {
+    let dead = false
+    schemaPromise ??= getJson<Schema>('/api/v1/schema').catch((e: unknown) => {
+      schemaPromise = null
+      throw e
+    })
+    schemaPromise.then(
+      (s) => { if (!dead) setSt({ schema: s, error: null }) },
+      (e: unknown) => { if (!dead) setSt({ schema: null, error: e instanceof Error ? e.message : 'The settings list could not be read' }) }
+    )
+    return () => { dead = true }
+  }, [])
+  let layout: Layout | null = null
+  if (st.schema) {
+    layout = layouts.get(st.schema) ?? null
+    if (!layout) {
+      layout = buildLayout(st.schema)
+      layouts.set(st.schema, layout)
+    }
+  }
+  return { schema: st.schema, layout, error: st.error }
+}
+
+// ---------------------------------------------------------------- what this machine offers
+
+let optionsPromise: Promise<TrainOptions | null> | null = null
+
+/** GET /api/v1/train/options once; null while loading and on a server that has no such route. */
+export function useTrainOptions(): TrainOptions | null {
+  const [o, setO] = useState<TrainOptions | null>(null)
+  useEffect(() => {
+    let dead = false
+    optionsPromise ??= getJson<TrainOptions>('/api/v1/train/options').catch(() => null)
+    void optionsPromise.then((v) => { if (!dead) setO(v) })
+    return () => { dead = true }
+  }, [])
+  return o
+}
+
+export interface DatasetsState {
+  list: DatasetInfo[] | null
+  /** The route is missing (404) or the server has none (503): the picker shows the draft's own rows. */
+  unavailable: boolean
+  loading: boolean
+  reload: () => void
+  add: (path: string) => Promise<string | null>
+}
+
+export function useDatasets(): DatasetsState {
+  const [st, setSt] = useState<{ list: DatasetInfo[] | null; unavailable: boolean; loading: boolean }>({ list: null, unavailable: false, loading: true })
+  const seq = useRef(0)
+  const load = useCallback(() => {
+    const n = ++seq.current
+    setSt((s) => ({ ...s, loading: true }))
+    getJson<{ datasets: DatasetInfo[] }>('/api/v1/train/datasets')
+      .then((d) => { if (n === seq.current) setSt({ list: d.datasets ?? [], unavailable: false, loading: false }) })
+      .catch(() => { if (n === seq.current) setSt((s) => ({ list: s.list, unavailable: true, loading: false })) })
+  }, [])
+  useEffect(() => load(), [load])
+  const add = useCallback(async (path: string): Promise<string | null> => {
+    try {
+      await sendJson('POST', '/api/v1/train/datasets', { path })
+      load()
+      return null
+    } catch (e) {
+      return e instanceof Error ? e.message : 'The folder could not be added'
+    }
+  }, [load])
+  return { ...st, reload: load, add }
+}
+
+// ---------------------------------------------------------------- the summary
+
+export const SUMMARY_MS = 300
+
+export interface SummaryState {
+  summary: Summary | null
+  /** The server has no summary route (404): the panel shows the draft's own issues only. */
+  unsupported: boolean
+  loading: boolean
+  /** The 300 ms wait before a request is not over. */
+  waiting?: boolean
+  /** The draft key (id:rev) of the latest finished request. */
+  forKey?: string | null
+  /** The latest request failed (text). */
+  error?: string | null
+  /** Why Start and Add to queue must wait (the summary is not the draft's), or null. */
+  wait?: string | null
+}
+
+/**
+ * What of the live `current` topic can change what blocks Start or the queue: the run's id, whether a run is going, and
+ * the queue's entries. (The run's step changes every second and does not.)
+ */
+export function currentKey(d: unknown): string {
+  const o = (d && typeof d === 'object' ? d : {}) as { run?: { id?: string | null; state?: string } | null; queue?: { waiting?: number; paused?: boolean } | null }
+  return `${o.run?.id ?? ''}|${o.run?.state === 'running' ? 1 : 0}|${o.queue?.waiting ?? ''}|${o.queue?.paused ? 1 : 0}`
+}
+
+/** GET /api/v1/draft/summary 300 ms after the draft last changed and when a live `current` change matters (currentKey). */
+export function useSummary(draft: Draft | null, busy = false): SummaryState {
+  const [st, setSt] = useState<SummaryState>({ summary: null, unsupported: false, loading: false, waiting: false, forKey: null, error: null })
+  const keyRef = useRef('')
+  const seq = useRef(0)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const dead = useRef(false)
+  const unsupported = useRef(false)
+  const quiet = useRef(false)
+  const lastCurrent = useRef<string | null>(null)
+  const fetchNow = useCallback(() => {
+    if (unsupported.current) return
+    const n = ++seq.current
+    const asked = keyRef.current
+    // a refetch for a change of `current` leaves the buttons alone: the summary held is still for the draft's id and rev
+    const q = quiet.current
+    quiet.current = false
+    if (!q) setSt((s) => ({ ...s, loading: true, waiting: false }))
+    getJson<Summary>('/api/v1/draft/summary')
+      .then((s) => { if (!dead.current && n === seq.current) setSt({ summary: s, unsupported: false, loading: false, waiting: false, forKey: asked, error: null }) })
+      .catch((e: unknown) => {
+        if (dead.current || n !== seq.current) return
+        if (e instanceof ApiError && e.status === 404) unsupported.current = true
+        const old = unsupported.current || (e instanceof ApiError && e.status === 503)
+        const text = old ? null : e instanceof Error ? e.message : 'The summary could not be read'
+        // a route that is gone ends the permissions of an earlier summary: drop it
+        setSt((s) => ({ summary: old ? null : s.summary, unsupported: old, loading: false, waiting: false, forKey: asked, error: text }))
+      })
+  }, [])
+  const schedule = useCallback((isQuiet = false) => {
+    const q = isQuiet && (timer.current == null || quiet.current)
+    if (timer.current != null) clearTimeout(timer.current)
+    quiet.current = q
+    if (!q) setSt((s) => (s.waiting ? s : { ...s, waiting: true }))
+    timer.current = setTimeout(() => { timer.current = null; fetchNow() }, SUMMARY_MS)
+  }, [fetchNow])
+  useLiveTopics(['current'])
+  useEffect(() => {
+    dead.current = false
+    // the baseline is what the app's store holds for `current` now (what the first summary request sees), else the first event
+    const held = currentState()
+    if (held && lastCurrent.current === null) lastCurrent.current = currentKey(held)
+    const off = onTopic('current', (d) => {
+      const k = currentKey(d)
+      const before = lastCurrent.current
+      lastCurrent.current = k
+      if (before !== null && before !== k) schedule(true)
+    })
+    return () => {
+      dead.current = true
+      off()
+      if (timer.current != null) clearTimeout(timer.current)
+    }
+  }, [schedule])
+  const key = draftKey(draft)
+  keyRef.current = key
+  useEffect(() => {
+    if (key) schedule(false)
+  }, [key, schedule])
+  const wait = st.unsupported ? null : summaryWait({ summary: st.summary, forKey: st.forKey ?? null, waiting: !!st.waiting, loading: st.loading, error: st.error ?? null }, draft, busy)
+  return { ...st, wait }
+}
+
+// ---------------------------------------------------------------- Start and Add to queue
+
+export interface ActionResult {
+  ok: boolean
+  message: string
+  run?: string
+}
+
+/** Send what waits, then POST /draft/start or /draft/queue on the draft's id and rev. A refusal's text is the result's message. */
+export async function runAction(kind: 'start' | 'queue'): Promise<ActionResult> {
+  if (!(await draftStore.settle())) return { ok: false, message: 'A change of yours could not be sent, so nothing was started. Look at the setting, then press the button again.' }
+  const d = draftStore.current()
+  if (!d) return { ok: false, message: 'The settings are not loaded yet.' }
+  const body: Record<string, unknown> = { rev: d.rev }
+  if (d.id != null) body.id = d.id
+  const at = draftStore.startTick()
+  try {
+    const r = await sendJson<{ started?: boolean; queued?: boolean; run?: string; message?: string }>('POST', `/api/v1/draft/${kind}`, body)
+    return { ok: true, message: r.message ?? (kind === 'start' ? 'Started.' : 'Added to the queue.'), run: r.run }
+  } catch (e) {
+    if (e instanceof ApiError) {
+      if (e.status === 404 || e.status === 405) return { ok: false, message: `This server is too old to ${kind === 'start' ? 'start' : 'queue'} a run from this page. Use the classic page.` }
+      if (e.status === 409 && e.code === 'rev') {
+        const newer = (e.body as { draft?: Draft } | undefined)?.draft
+        if (newer) draftStore.adoptFrom(newer, at)
+        else void draftStore.load()
+        return { ok: false, message: 'The settings changed while you clicked. Look at the summary, then press the button again.' }
+      }
+      return { ok: false, message: e.message }
+    }
+    return { ok: false, message: e instanceof Error ? e.message : 'The request failed.' }
+  }
+}
