@@ -200,6 +200,60 @@ def test_loaded_settings_without_a_field_survive_to_config():
     assert webui.Form().w == {}  # (a fresh page without a loaded config: the defaults, as before)
 
 
+def _reloaded(f: webui.Form) -> webui.Form:
+    """What a reload makes of `f`: persist() writes the form and the loaded config as JSON, restore_page puts the loaded
+    config back first, then the form."""
+    saved = json.loads(json.dumps({"form": f.snapshot(), "base": f.base_state()}, indent=1, default=str))
+    g = webui.headless_form()
+    g.restore_base(saved["base"])
+    g.restore(saved["form"])
+    g.rules.settle()
+    return g
+
+
+def test_the_loaded_config_survives_a_reload():
+    """Before 4.74.1 a reload (or a restarted Trainer) forgot the loaded config, so the settings without a field on the
+    Train page (LoRA dropout, the minimum bucket side, the caption extension, ...) fell back to their defaults at the
+    next Start or Save. A field's own value still wins over the loaded one."""
+    f = webui.headless_form()
+    f.from_config(TrainConfig(lora_dropout=0.1, min_bucket_side=384, caption_ext=".caption", learning_rate=0.0003))
+    f.rules.settle()
+    f.w["learning_rate"].value = 0.0002
+    out = _reloaded(_reloaded(f)).to_config()
+    assert (out.lora_dropout, out.min_bucket_side, out.caption_ext) == (0.1, 384, ".caption")
+    assert out.learning_rate == 0.0002
+
+
+def test_reset_and_a_page_without_a_load_have_no_loaded_config():
+    """A fresh page has nothing loaded; Reset puts the fresh page's state back (base None), so the settings without a
+    field go back to their defaults too, as "Settings reset to their defaults" says."""
+    f = webui.headless_form()
+    assert f.base_state() is None
+    f.from_config(TrainConfig(lora_dropout=0.1))
+    f.restore_base(None)
+    assert f.base_state() is None and f.to_config().lora_dropout == TrainConfig().lora_dropout
+
+
+def test_a_saved_config_from_another_version_is_read_as_load_reads_it():
+    """A setting this version no longer has is dropped and a new one takes its default, as Load does."""
+    data = TrainConfig(lora_dropout=0.1).to_dict()
+    data["a_removed_setting"] = 1
+    del data["race_drop_margin"]
+    f = webui.headless_form()
+    f.restore_base(json.loads(json.dumps(data)))
+    base = f.base_state()
+    assert base["lora_dropout"] == 0.1 and "a_removed_setting" not in base
+    assert base["race_drop_margin"] == TrainConfig().race_drop_margin
+
+
+@pytest.mark.parametrize("data", ["text", 5, ["a"], True])
+def test_a_saved_config_that_is_not_one_leaves_nothing_loaded(data):
+    f = webui.headless_form()
+    f.from_config(TrainConfig(lora_dropout=0.1))
+    f.restore_base(data)
+    assert f.base_state() is None and f.to_config().lora_dropout == TrainConfig().lora_dropout
+
+
 def test_the_prompt_check_settings_round_trip_through_the_page():
     """The probe presets' subject, each probe's expected frame, the extra prompts and the two settings that act on
     the check go to the page and back; a prompt of one's own (a mapping in the config file) has no field and is

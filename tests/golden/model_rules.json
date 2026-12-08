@@ -1225,6 +1225,138 @@
     "step": "model_preset=Ideogram-4"
    }
   ],
+  "load_reload": [
+   {
+    "cfg": {
+     "caption_ext": ".caption",
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "lora_dropout": 0.1,
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "min_bucket_side": 384,
+     "model_path": "krea/Krea-2-Raw",
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Krea-2-Raw",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "load caption_ext=.caption, lora_dropout=0.1, min_bucket_side=384, model_path=krea/Krea-2-Raw"
+   },
+   {
+    "cfg": {
+     "caption_ext": ".caption",
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "lora_dropout": 0.1,
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "min_bucket_side": 384,
+     "model_path": "krea/Krea-2-Raw",
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Krea-2-Raw",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "reload"
+   },
+   {
+    "cfg": {
+     "caption_ext": ".caption",
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "learning_rate": 0.0002,
+     "lora_dropout": 0.1,
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "min_bucket_side": 384,
+     "model_path": "krea/Krea-2-Raw",
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Krea-2-Raw",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "learning_rate=0.0002"
+   },
+   {
+    "cfg": {
+     "caption_ext": ".caption",
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "learning_rate": 0.0002,
+     "lora_dropout": 0.1,
+     "min_bucket_side": 384,
+     "model_path": "briaai/Fibo-2.0-dev",
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "model_path": "krea/Krea-2-Raw",
+     "model_preset": "FIBO-2.0-dev",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "model_preset=FIBO-2.0-dev"
+   },
+   {
+    "cfg": {
+     "caption_ext": ".caption",
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "learning_rate": 0.0002,
+     "lora_dropout": 0.1,
+     "min_bucket_side": 384,
+     "model_path": "briaai/Fibo-2.0-dev",
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "model_path": "krea/Krea-2-Raw",
+     "model_preset": "FIBO-2.0-dev",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "reload"
+   },
+   {
+    "cfg": {
+     "caption_ext": ".caption",
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "learning_rate": 0.0002,
+     "lora_dropout": 0.1,
+     "min_bucket_side": 384,
+     "model_path": "briaai/Fibo-2.0-dev",
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "model_path": "krea/Krea-2-Raw",
+     "model_preset": "FIBO-2.0-dev",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "reload"
+   }
+  ],
   "loads": [
    {
     "cfg": {

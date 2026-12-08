@@ -3181,6 +3181,23 @@ class Form:
                      if f.name not in kw and f.name != "model_arch"}, **kw}
         return TrainConfig(**kw)
 
+    def base_state(self) -> dict | None:
+        """The loaded config to_config takes the settings without a field from, as a reload keeps it (the page saves
+        it with the form in .webui_form.json); None while nothing was loaded."""
+        base = getattr(self, "_base", None)
+        return base.to_dict() if base is not None else None
+
+    def restore_base(self, data) -> None:
+        """Put back what base_state() gave, before the form's own values (a reload; Reset gives None: nothing
+        loaded). Read as Load reads a config: settings this version no longer has are dropped, new ones take their
+        defaults; anything else leaves nothing loaded, as a page before 4.74.1 had after a reload."""
+        self._base = None
+        if isinstance(data, dict):
+            try:
+                self._base = config_from_dict(data)[0]
+            except Exception:  # noqa: BLE001 - a saved state this version cannot read: nothing loaded
+                self._base = None
+
     def from_config(self, cfg: TrainConfig) -> None:
         self._base = copy.deepcopy(cfg)  # what to_config keeps of the settings this page has no field for
         self.loads = getattr(self, "loads", 0) + 1  # the wizard reads it: values it put in the form are now the config's
@@ -25346,17 +25363,19 @@ def build_page(local: bool = True):
         " emitEvent('rz_width', innerWidth);"), once=True)
 
     def page_state() -> dict:
-        """What a reload keeps: the form, the rules engine's page state (the Advanced switch, the settings from before
-        the Identity preset, the values prodigyplus holds while it locks their boxes) and the page's own state around
-        it."""
+        """What a reload keeps: the form, the loaded config (the settings the page has no field for come from it), the
+        rules engine's page state (the Advanced switch, the settings from before the Identity preset, the values
+        prodigyplus holds while it locks their boxes) and the page's own state around it."""
         engine = f.rules.page_state()
-        return {"form": f.snapshot(form_state.get("form")), "advanced": engine["advanced"],
+        return {"form": f.snapshot(form_state.get("form")), "base": f.base_state(), "advanced": engine["advanced"],
                 "wizard_set_up": wizard.set_up, "wizard_goal": wizard.goal, "preset_note": preset_note.text,
                 "preset_snapshot": engine["preset_snapshot"], "prodigyplus_held": engine["prodigyplus_held"]}
 
     def restore_page(state: dict) -> None:
         wizard.set_up = False  # its follow-the-form reactions stay out of the restoring
         wizard.racers_loaded = False  # it reads the race rows in again
+        if "base" in state:  # the loaded config first, as it was while the form's values were set (Reset: nothing
+            f.restore_base(state["base"])  # loaded); a state saved before 4.74.1 has none and leaves it as it is
         f.restore(state.get("form") or {})
         train_adv_switch.value = bool(state.get("advanced"))  # (its handler sets the engine's Advanced state)
         wizard.set_up = bool(state.get("wizard_set_up"))  # false would put the recipe over the form on its first page
