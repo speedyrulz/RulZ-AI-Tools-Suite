@@ -98,6 +98,8 @@ function Card({ group, open, onToggle, ctx }: { group: Group; open: boolean; onT
   if (!items.length) return null
   const yours = groupYoursCount(group, ctx.changed)
   const sum = open ? '' : groupSummary(group, ctx.draft, ctx.layout, ctx.schema)
+  // a setting of this card holds text that was never sent: the head says so, open or closed
+  const fix = group.items.some((it) => it.controls.some((k) => k in ctx.unsent))
   return (
     <section className="tc" data-open={open}>
       <h3 className="tc__h">
@@ -105,6 +107,7 @@ function Card({ group, open, onToggle, ctx }: { group: Group; open: boolean; onT
           <I.ChevronRight className="rz-icon tc__chev" aria-hidden />
           <span className="tc__t">{group.name}</span>
           {yours > 0 && <span className="rz-badge rz-badge--sm rz-badge--accent tc__yours">{yours} yours</span>}
+          {fix && <span className="tp-mark tp-mark--warn tc__fix"><I.Warn className="rz-icon" aria-hidden />Needs fixing</span>}
           <span className="tc__s">{sum}</span>
           <span className="tc__n">{items.length}</span>
         </button>
@@ -156,8 +159,8 @@ export function TrainPage() {
   const draft = snap.draft
   const changed = useMemo(() => changedKeys(sum.summary?.changes), [sum.summary])
   const ctx: TrainCtx | null = useMemo(
-    () => (draft && layout ? { schema, layout, draft, shown: snap.shown, marks: snap.marks, options, changed, unsent: snap.unsent, epochs: snap.epochs } : null),
-    [draft, layout, schema, snap.shown, snap.marks, options, changed, snap.unsent, snap.epochs]
+    () => (draft && layout ? { schema, layout, draft, shown: snap.shown, marks: snap.marks, options, changed, unsent: snap.unsent, epochs: snap.epochs, resetting: snap.resetting } : null),
+    [draft, layout, schema, snap.shown, snap.marks, options, changed, snap.unsent, snap.epochs, snap.resetting]
   )
 
   if (!ctx || !draft || !layout) {
@@ -178,7 +181,7 @@ export function TrainPage() {
   }
 
   const skipped = Object.entries(snap.marks).filter(([, m]) => m.some((x) => x.kind === 'skipped')).map(([k]) => k)
-  const counts = sectionCounts(draft, sum.summary?.changes, layout, skipped)
+  const counts = sectionCounts(draft, sum.summary?.changes, layout, [...skipped, ...Object.keys(snap.unsent)])
   const section = layout.sections.find((s) => s.id === sectionId) ?? null
   const groupIds = section ? section.groups.filter((g) => shownItems(g, draft, layout).length > 0).map((g) => g.id) : []
   const openIds = route.open ?? groupIds.slice(0, 1)

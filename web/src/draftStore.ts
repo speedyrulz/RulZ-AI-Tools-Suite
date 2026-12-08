@@ -46,6 +46,8 @@ export interface DraftSnap {
   unsent: Record<string, string>
   /** Per key: how many times it was reset. An editor that holds rows of its own takes the draft's rows when it changes. */
   epochs: Record<string, number>
+  /** Keys whose reset waits or is out: their editors are switched off until the answer is taken. */
+  resetting: Record<string, true>
 }
 
 export const TYPED_MS = 400
@@ -85,6 +87,8 @@ export class DraftStore {
   private streak = new Set<string>()
   private holds = new Map<string, { label: string; owners: Set<unknown> }>()
   private epochs: Record<string, number> = {}
+  /** Rows an editor holds that were never sent (not valid yet), per key: they stay when the editor goes and come back with the next one. */
+  private kept = new Map<string, { label: string; rows: unknown }>()
   private pump: Promise<void> | null = null
   private fetching: Promise<void> | null = null
   private listeners = new Set<() => void>()
@@ -109,8 +113,9 @@ export class DraftStore {
         shown: { ...this.sending, ...this.pending },
         busy: this.hasPending() || this.pump != null,
         marks: this.marks,
-        unsent: Object.fromEntries([...this.holds].map(([k, h]) => [k, h.label])),
-        epochs: this.epochs
+        unsent: Object.fromEntries([...[...this.kept].map(([k, h]) => [k, h.label]), ...[...this.holds].map(([k, h]) => [k, h.label])]),
+        epochs: this.epochs,
+        resetting: Object.fromEntries([...this.resets, ...this.resetting].map((k) => [k, true as const]))
       }
     }
     return this.snapCache
@@ -149,6 +154,8 @@ export class DraftStore {
     } else if (startedAt !== undefined && startedAt < this.adoptedAt) return 'stale'
     this.adoptedAt = ++this.clock
     this.draft = { ...d, issues: d.issues ?? [], fields: d.fields ?? {}, values: d.values ?? {} }
+    // a setting that is greyed out cannot be fixed: what an editor held for it is given up, mounted or not
+    for (const key of new Set([...this.holds.keys(), ...this.kept.keys()])) if (this.draft.fields[key]?.enabled === false) this.dropHeld(key)
     this.loaded = true
     this.error = null
     this.unavailable = false
@@ -247,6 +254,42 @@ export class DraftStore {
     this.emit()
   }
 
+  /**
+   * An editor's rows that were never sent (a row is not valid yet), or null when it has none. They are the hold too: they
+   * stay when the editor unmounts, so Start keeps waiting and the next editor of the key starts from them.
+   */
+  keepRows(key: string, label: string, rows: unknown | null): void {
+    const had = this.kept.get(key)
+    if (rows == null) {
+      if (!had) return
+      this.kept.delete(key)
+    } else {
+      this.kept.set(key, { label, rows })
+      if (had && had.label === label) return // the text changed, what Start waits for did not
+    }
+    this.emit()
+  }
+
+  /** The rows kept for a key, or undefined. */
+  keptRows(key: string): unknown {
+    return this.kept.get(key)?.rows
+  }
+
+  /** What an editor held for a key is given up (a reset, a greyed-out setting): its hold goes, and editors take the draft's rows. */
+  private dropHeld(key: string): void {
+    this.holds.delete(key)
+    this.kept.delete(key)
+    this.retake([key])
+  }
+
+  /** Editors of these keys take the server's rows. */
+  private retake(keys: string[]): void {
+    if (!keys.length) return
+    const next = { ...this.epochs }
+    for (const k of keys) next[k] = (next[k] ?? 0) + 1
+    this.epochs = next
+  }
+
   /** PATCH reset: the app's value again ("Follow rank again", the summary's resets). One request for all the keys. */
   reset(...keys: string[]): void {
     if (!this.draft || this.draft.id == null) {
@@ -259,9 +302,9 @@ export class DraftStore {
       this.streak.delete(key)
       this.unwait(key)
       this.resets.add(key)
-      // an editor with rows of its own drops what it holds (its unsent text) and takes the server's rows
+      // what an editor holds (its unsent text) is given up; the editor takes the server's rows when the answer comes
       this.holds.delete(key)
-      this.epochs = { ...this.epochs, [key]: (this.epochs[key] ?? 0) + 1 }
+      this.kept.delete(key)
     }
     this.emit()
     this.start()
@@ -341,6 +384,7 @@ export class DraftStore {
         if (this.hasPending()) {
           const keys = [...Object.keys(this.pending), ...this.resets]
           this.pending = {}
+          this.retake([...this.resets])
           this.resets.clear()
           for (const k of [...this.typed]) this.unwait(k)
           this.failures++
@@ -353,12 +397,12 @@ export class DraftStore {
       if (!body) return
       if (replays === 0) this.streak = new Set([...Object.keys(body.set), ...body.reset])
       this.sending = body.set
+      this.resetting = new Set(body.reset) // before the update: the reset counts as waiting until it counts as out
       this.emit()
       const payload: Record<string, unknown> = { rev: this.draft!.rev }
       if (this.draft!.id != null) payload.id = this.draft!.id
       if (Object.keys(body.set).length) payload.set = body.set
       if (body.reset.length) payload.reset = body.reset
-      this.resetting = new Set(body.reset)
       const at = this.startTick()
       try {
         const answer = await this.env.net.send<PatchAnswer>('PATCH', '/api/v1/draft', payload)
@@ -366,6 +410,9 @@ export class DraftStore {
         this.resetting = new Set()
         // a change that went through ends the "Not saved" of its keys
         this.clearFailed([...Object.keys(body.set), ...body.reset])
+        // the reset's answer is in: an editor with rows of its own takes the server's rows now (with the draft, in one
+        // update), not at the click
+        this.retake(body.reset)
         this.adoptFrom(answer, at)
         this.answered(answer)
         replays = 0
@@ -406,6 +453,7 @@ export class DraftStore {
           if (keys.length) continue
         }
         this.failures++
+        this.retake(body.reset) // the reset did not go through: its editor shows the draft's rows again and can be used
         const text = e instanceof Error ? e.message : 'The change could not be sent.'
         this.failed([...Object.keys(mine), ...body.reset], text)
         this.env.notify(text, 'error')

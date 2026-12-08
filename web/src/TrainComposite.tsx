@@ -7,7 +7,7 @@ import {
   editorShouldTake, expertOptions, hasExperts, moveRow, normPath, numText, parseNumberText, raceRowsFromValue, raceValueFromRows, setRowMember,
   tickDataset, untickDataset, type RaceDraftRow
 } from './trainModel'
-import { BufferedBox, KeyText, TickBox, useHold, useReset, useTrain, valueOf } from './trainCtx'
+import { BufferedBox, KeyText, TickBox, useHold, useKeepRows, useReset, useTrain, valueOf } from './trainCtx'
 import type { DatasetInfo, MergeRow } from './trainTypes'
 
 const FALLBACK_MP = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]
@@ -240,7 +240,13 @@ export function RaceBody({ enabled }: { enabled: boolean }) {
   const allowed = groups.length ? new Set(groups.flatMap((g) => g.keys)) : null
   const nid = useRef(0)
   const fresh = (v: unknown): RaceRow[] => raceRowsFromValue(v).map((r) => ({ ...r, id: ++nid.current }))
-  const [rows, setRows] = useState<RaceRow[]>(() => fresh(value))
+  // an editor that comes back finds the rows that were never sent (not valid yet) and starts from them
+  const [rows, setRows] = useState<RaceRow[]>(() => {
+    const kept = draftStore.keptRows('race_configs') as RaceRow[] | undefined
+    if (!kept) return fresh(value)
+    nid.current = Math.max(0, ...kept.map((r) => r.id))
+    return kept
+  })
   const last = useRef<unknown>(value)
   const [focused, setFocused] = useState(false)
   const box = useRef<HTMLDivElement>(null)
@@ -248,7 +254,7 @@ export function RaceBody({ enabled }: { enabled: boolean }) {
   const parsed = raceValueFromRows(rows, allowed)
   /** The rows hold text that cannot be read, so it was never sent: the draft's rows do not replace it, and Start waits. */
   const unsent = parsed.errors.some((e) => !!e)
-  useHold('race_configs', unsent)
+  useKeepRows('race_configs', unsent, rows)
   const focusAfter = useFocusAfter(box, rows)
   useEffect(() => {
     if (editorShouldTake(value, last.current, focused, waiting, unsent)) {
@@ -330,13 +336,18 @@ export function MergeBody({ enabled }: { enabled: boolean }) {
   const nid = useRef(0)
   const fresh = (v: unknown): LocalMerge[] =>
     (Array.isArray(v) ? (v as Partial<MergeRow>[]) : []).map((r) => ({ id: ++nid.current, path: String(r?.path ?? ''), strength: numText(r?.strength ?? 1), expert: String(r?.expert ?? 'both') }))
-  const [rows, setRows] = useState<LocalMerge[]>(() => fresh(value))
+  const [rows, setRows] = useState<LocalMerge[]>(() => {
+    const kept = draftStore.keptRows('merge_loras') as LocalMerge[] | undefined
+    if (!kept) return fresh(value)
+    nid.current = Math.max(0, ...kept.map((r) => r.id))
+    return kept
+  })
   const last = useRef<unknown>(value)
   const [focused, setFocused] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   const waiting = 'merge_loras' in ctx.shown
   const unsent = rows.some((r) => strengthError(r.strength) != null)
-  useHold('merge_loras', unsent)
+  useKeepRows('merge_loras', unsent, rows)
   const focusAfter = useFocusAfter(box, rows)
   const experts = hasExperts(valueOf(ctx, 'model_preset'))
   const expertOpts = expertOptions(ctx.options?.merge_experts)

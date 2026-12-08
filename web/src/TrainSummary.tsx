@@ -48,7 +48,7 @@ export function useActions(rev?: number): Actions {
     }
     setBusy(null)
     if (!r.ok) {
-      setRefusal({ text: r.message, rev: draftStore.current()?.rev })
+      setRefusal({ text: r.message, rev: r.rev })
       return
     }
     toast(r.message, 'ok')
@@ -219,14 +219,18 @@ function Sheet({ st, a, onClose }: { st: SummaryState; a: Actions; onClose: () =
 /** The bar above the bottom bar: the first issue or "Ready", and Start. */
 export function SummaryBar({ st, a, onOpen, btn }: { st: SummaryState; a: Actions; onOpen: () => void; btn?: Ref<HTMLButtonElement> }) {
   const ctx = useTrain()
-  const g = gate(st.summary, st.unsupported, ctx.draft.issues, holdText(ctx.unsent) ?? st.wait ?? null)
-  const first = g.issues[0]
-  const text = first ? first.message : g.startCan ? 'Ready' : g.startWhy
-  const Icon = first ? LEVEL_ICON[first.level] : g.startCan ? I.Check : I.Info
-  const more = g.issues.length > 1 ? `and ${g.issues.length - 1} more` : ''
+  const hold = holdText(ctx.unsent)
+  const g = gate(st.summary, st.unsupported, ctx.draft.issues, hold ?? st.wait ?? null)
+  // what blocks Start comes first: the hold's "Fix <setting> first", then the first issue
+  const first = hold ? undefined : g.issues[0]
+  const text = hold ?? (first ? first.message : g.startCan ? 'Ready' : g.startWhy)
+  const Icon = hold ? I.Warn : first ? LEVEL_ICON[first.level] : g.startCan ? I.Check : I.Info
+  const rest = hold ? g.issues.length : g.issues.length - 1
+  const more = rest > 0 ? `and ${rest} more` : ''
+  const level = hold ? 'warning' : first?.level
   return (
     <div className="tp-bar">
-      <button ref={btn} type="button" className={`tp-bar__txt${first ? ` tp-bar__txt--${first.level}` : ''}`} onClick={onOpen} aria-label={`Open the summary: ${text}${more ? ` ${more}` : ''}`}>
+      <button ref={btn} type="button" className={`tp-bar__txt${level ? ` tp-bar__txt--${level}` : ''}`} onClick={onOpen} aria-label={`Open the summary: ${text}${more ? ` ${more}` : ''}`}>
         <Icon className="rz-icon" aria-hidden />
         <span className="tp-bar__line">{text}</span>
         {more && <span className="tp-bar__more">{more}</span>}
