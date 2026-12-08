@@ -128,24 +128,30 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
 
 const TABBABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])'
 
+/** The open modals, the last one on top: only it handles Escape and Tab, and the page is inert for it alone. */
+const modalStack: { el: HTMLElement | null }[] = []
+/** What the modals made inert (not what was inert before them). */
+const madeInert = new Set<Element>()
+
 /**
- * Everything on the page that is not the box (and not on its way to the root) is made `inert`; the undo puts back only
- * what this call made inert (a modal opened over another leaves the lower one's work alone). Toasts and live regions stay live.
+ * After any change of the stack the page is inert for exactly the modal on top: what the modals made inert is put back
+ * and worked out again for it, so a lower modal that goes first cannot free the page behind the upper one.
+ * Everything that is not the top box (and not on its way to the root) becomes `inert`. Toasts and live regions stay
+ * live, so a live region must hold no control other than a dismissal.
  */
-function inertOutside(box: HTMLElement): () => void {
-  const done: Element[] = []
+function refreshInert(): void {
+  madeInert.forEach((e) => e.removeAttribute('inert'))
+  madeInert.clear()
+  const box = modalStack[modalStack.length - 1]?.el
+  if (!box) return
   for (let node: HTMLElement | null = box; node && node !== document.body; node = node.parentElement) {
     for (const sib of Array.from(node.parentElement?.children ?? [])) {
       if (sib === node || sib.hasAttribute('inert') || sib.matches('.rz-toasts, [aria-live], script, style')) continue
       sib.setAttribute('inert', '')
-      done.push(sib)
+      madeInert.add(sib)
     }
   }
-  return () => done.forEach((e) => e.removeAttribute('inert'))
 }
-
-/** The open modals, the last one on top: only it handles Escape and Tab. */
-const modalStack: object[] = []
 
 /**
  * What a modal box needs: focus moves into it when it opens (the `data-autofocus` element, else the first button), Escape
@@ -156,12 +162,12 @@ export function useModal(box: RefObject<HTMLElement | null>, onClose: () => void
   const close = useRef(onClose)
   close.current = onClose
   useEffect(() => {
-    const me = {}
-    modalStack.push(me)
     const el = box.current
+    const me = { el }
+    modalStack.push(me)
     const back = document.activeElement as HTMLElement | null
     el?.querySelector<HTMLElement>('[data-autofocus], button')?.focus()
-    const undo = el ? inertOutside(el) : () => undefined
+    refreshInert()
     const key = (e: KeyboardEvent) => {
       if (modalStack[modalStack.length - 1] !== me) return // only the modal on top answers
       if (e.key === 'Escape') {
@@ -186,9 +192,11 @@ export function useModal(box: RefObject<HTMLElement | null>, onClose: () => void
     document.addEventListener('keydown', key)
     return () => {
       document.removeEventListener('keydown', key)
+      const wasTop = modalStack[modalStack.length - 1] === me
       modalStack.splice(modalStack.indexOf(me), 1)
-      undo()
-      if (back?.isConnected) back.focus?.()
+      refreshInert()
+      // only the modal on top gives the focus back: a lower one that goes first must not pull it out of the upper one
+      if (wasTop && back?.isConnected) back.focus?.()
     }
   }, [box])
 }

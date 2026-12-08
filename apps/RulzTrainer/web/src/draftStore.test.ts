@@ -627,3 +627,96 @@ describe('DraftStore, fix round 6', () => {
     expect(m.sends).toHaveLength(2)
   })
 })
+describe('DraftStore, fix round 7', () => {
+  const rows = [{ id: 1, text: 'bogus' }]
+  const dropText = 'Configurations: your rows that were not saved yet were dropped, because the setting changed elsewhere.'
+
+  it('(a) a draft with another id gives the kept rows up with one word to the person, and a mounted editor takes the server\'s rows', () => {
+    const d = draftFixture()
+    const r = rig(d, [])
+    r.store.keepRows('race_configs', 'Configurations', rows)
+    r.store.adopt(draftFixture({ id: 'bbbb', rev: 1 }))
+    expect(r.store.getSnapshot().unsent).toEqual({})
+    expect(r.store.keptRows('race_configs')).toBeUndefined()
+    expect(r.store.getSnapshot().epochs).toEqual({ race_configs: 1 })
+    expect(r.toasts).toEqual([dropText])
+  })
+
+  it('(b) the same draft with another value of the key gives them up too', () => {
+    const d = draftFixture()
+    const r = rig(d, [])
+    r.store.keepRows('race_configs', 'Configurations', rows)
+    r.store.adopt({ ...d, rev: 13, values: { ...d.values, race_configs: [{ name: 'c1' }] } })
+    expect(r.store.getSnapshot().unsent).toEqual({})
+    expect(r.toasts).toEqual([dropText])
+  })
+
+  it('(c) a setting that is not shown any more gives them up, and the hold of an owner too, without a word', () => {
+    const d = draftFixture()
+    const r = rig(d, [])
+    r.store.keepRows('race_configs', 'Configurations', rows)
+    r.store.hold('datasets', {}, true, 'Datasets')
+    r.store.adopt({ ...d, rev: 13, fields: { ...d.fields, race_configs: { visible: false }, datasets: { visible: false } } })
+    expect(r.store.getSnapshot().unsent).toEqual({})
+    expect(r.store.getSnapshot().epochs).toEqual({ race_configs: 1, datasets: 1 })
+    expect(r.toasts).toEqual([])
+  })
+
+  it('a change of another key, or the same value arriving again, drops nothing', () => {
+    const d = draftFixture()
+    const r = rig(d, [])
+    r.store.keepRows('race_configs', 'Configurations', rows)
+    r.store.adopt({ ...d, rev: 13, values: { ...d.values, lora_rank: 64 } })
+    r.store.adopt({ ...d, rev: 14, values: { ...d.values, lora_rank: 64 } })
+    expect(r.store.getSnapshot().unsent).toEqual({ race_configs: 'Configurations' })
+    expect(r.store.keptRows('race_configs')).toEqual(rows)
+    expect(r.toasts).toEqual([])
+  })
+
+  it('the editor\'s own valid save does not trip it: the rows leave because they were sent, with no word', async () => {
+    const d = draftFixture()
+    const m = manual(d)
+    const ok = [{ name: 'c1' }]
+    // the valid list goes out; then the person breaks a row: the rows are kept over the value that is on its way
+    m.store.set('race_configs', ok)
+    m.store.keepRows('race_configs', 'Configurations', rows)
+    m.sends[0].ok(bumped(d, { race_configs: ok }, 13))
+    await tick()
+    expect(m.store.getSnapshot().unsent).toEqual({ race_configs: 'Configurations' })
+    expect(m.toasts).toEqual([])
+    // and rows that leave because they became valid are sent and gone
+    m.store.keepRows('race_configs', 'Configurations', null)
+    m.store.set('race_configs', [{ name: 'c2' }])
+    m.sends[1].ok(bumped(d, { race_configs: [{ name: 'c2' }] }, 14))
+    await tick()
+    expect(m.store.getSnapshot().unsent).toEqual({})
+    expect(m.toasts).toEqual([])
+  })
+
+  it('(3) an editor clears only what it holds itself; a reset and a new draft clear regardless; a taking-over editor owns the entry', () => {
+    const d = draftFixture()
+    const r = rig(d, [])
+    const a = {}
+    const b = {}
+    r.store.keepRows('race_configs', 'Configurations', rows, a)
+    r.store.keepRows('race_configs', 'Configurations', null, b)
+    expect(r.store.getSnapshot().unsent).toEqual({ race_configs: 'Configurations' })
+    r.store.keepRows('race_configs', 'Configurations', rows, b) // takes it over
+    r.store.keepRows('race_configs', 'Configurations', null, a)
+    expect(r.store.getSnapshot().unsent).toEqual({ race_configs: 'Configurations' })
+    r.store.keepRows('race_configs', 'Configurations', null, b)
+    expect(r.store.getSnapshot().unsent).toEqual({})
+  })
+
+  it('(2) a reset given up after the 409 limit moves the epoch and clears resetting', async () => {
+    const d = draftFixture()
+    const hs: ((c: Call) => unknown)[] = Array.from({ length: 6 }, (_, i) => () => rev409(bumped(d, {}, 20 + i)))
+    const r = rig(d, hs)
+    r.store.keepRows('race_configs', 'Configurations', rows)
+    r.store.reset('race_configs')
+    await r.store.settle()
+    expect(r.store.getSnapshot().epochs).toEqual({ race_configs: 1 })
+    expect(r.store.getSnapshot().resetting).toEqual({})
+    expect(r.store.getSnapshot().unsent).toEqual({})
+  })
+})
