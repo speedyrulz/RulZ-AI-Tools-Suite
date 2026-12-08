@@ -8,7 +8,7 @@ import { emitTopic } from './liveBus'
 import { TrainPage } from './TrainPage'
 import { PhoneSummary } from './TrainSummary'
 import { Dialog } from './ui'
-import { Ctx, type TrainCtx } from './trainCtx'
+import { Ctx, useKeepRows, type TrainCtx } from './trainCtx'
 import { draftStore, forgetFetched, runAction } from './trainData'
 import { draftFixture, optionsFixture, schemaFixture, setting, summaryFixture } from './trainFixtures'
 import { buildLayout } from './trainModel'
@@ -212,7 +212,7 @@ describe('leaving the page', () => {
 describe('the race rows editor', () => {
   const raceDraft = (id: string) => draftFixture({ id, values: { ...draftFixture().values, race: true, race_configs: [{ name: 'c1' }] } })
 
-  it('keeps text that could not be sent while the draft rows change, and does not lose it on another edit (a list is sent whole: with two devices on one list the later one wins, a known limit)', async () => {
+  it('keeps text that could not be sent while the draft is the same, and gives it up when another device changes the same list (round 7)', async () => {
     const s = new Server(raceDraft('t3a'))
     install(s)
     await mount(RACE)
@@ -220,25 +220,23 @@ describe('the race rows editor', () => {
     await act(async () => { text().focus() })
     await act(async () => { typeInto(text(), 'bogus') })
     expect(document.body.textContent).toContain('is not setting=value')
-    // another device adds a row
-    s.draft = { ...s.draft, rev: 13, values: { ...s.draft.values, race_configs: [{ name: 'c1' }, { name: 'c2' }] } }
+    // another device changes a different setting: the text stays, also over a later edit of another box
+    s.draft = { ...s.draft, rev: 13, values: { ...s.draft.values, lora_rank: 64 } }
     await act(async () => { emitTopic('draft', { id: 't3a', rev: 13 }) })
     await until(() => draftStore.current()?.rev === 13, 'the newer draft')
     expect(text().value).toBe('bogus')
-    expect(document.querySelectorAll('[aria-label^="Name of configuration"]')).toHaveLength(1)
-    // a later edit of another field keeps it
     await act(async () => { byLabel('Name of configuration 1').focus() })
     await act(async () => { typeInto(byLabel('Name of configuration 1'), 'first') })
     expect(text().value).toBe('bogus')
-    expect(document.body.textContent).toContain('is not setting=value')
     expect(s.patches).toHaveLength(0)
-    // valid and sent: the whole list goes, the row the other device added is not in it (the known whole-list behaviour)
-    await act(async () => { typeInto(text(), 'learning_rate=0.5') })
-    await advance(400)
-    await until(() => s.patches.length === 1, 'the PATCH')
-    expect(s.patches[0].set).toEqual({ race_configs: [{ name: 'first', learning_rate: 0.5 }] })
+    // another device adds a row to the same list: what was typed over the old list is not meant any more
+    s.draft = { ...s.draft, rev: 14, values: { ...s.draft.values, race_configs: [{ name: 'c1' }, { name: 'c2' }] } }
+    await act(async () => { emitTopic('draft', { id: 't3a', rev: 14 }) })
+    await until(() => draftStore.current()?.rev === 14, 'the newer list')
+    await until(() => document.querySelectorAll('[aria-label^="Name of configuration"]').length === 2, 'the server\'s rows')
+    expect(text().value).toBe('')
+    expect(draftStore.getSnapshot().unsent).toEqual({})
   })
-
   it('ends on the draft rows after blur when the server skipped the rows', async () => {
     const s = new Server(raceDraft('t3b'))
     s.onPatch = () => {
@@ -1073,5 +1071,94 @@ describe('round 6: the phone bar says why Start is off', () => {
     await until(() => q('.tp-bar__line').textContent === 'Fix Configurations first', 'the hold first')
     expect(q('.tp-bar__more').textContent).toBe('and 1 more')
     expect(q<HTMLButtonElement>('.tp-bar__start').disabled).toBe(true)
+  })
+})
+// ================================================================ fix round 7
+
+describe('round 7: kept rows and the draft', () => {
+  it('a merge editor that comes back after a whole new draft starts from the server\'s rows, not the old ones', async () => {
+    const s = new Server(draftFixture({ id: 'r7a' }))
+    extended(s)
+    install(s)
+    await mount(MERGE)
+    await ready(s)
+    await act(async () => { byLabel('Strength of LoRA 2').focus() })
+    await act(async () => { typeInto(byLabel('Strength of LoRA 2'), '') })
+    await act(async () => { byLabel('Strength of LoRA 2').blur() })
+    const card = () => [...document.querySelectorAll<HTMLButtonElement>('.tc__btn')].find((b) => /merge/i.test(b.textContent ?? ''))!
+    await click(card())
+    await until(() => document.querySelector('.tf-merge') == null, 'the editor gone')
+    // the server restarted with a fresh draft
+    await act(async () => { draftStore.adopt({ ...s.draft, id: 'fresh', rev: 1 }) })
+    expect(draftStore.getSnapshot().unsent).toEqual({})
+    await click(card())
+    await until(() => document.querySelector('.tf-merge') != null, 'the editor back')
+    expect(byLabel('Strength of LoRA 2').value).toBe('0.5')
+  })
+})
+
+describe('round 7: a reset that gives up after the 409 limit', () => {
+  it('a mounted editor shows the server\'s rows and can be used again', async () => {
+    const s = new Server(race3('r7b'))
+    s.summary = summaryFixture({ id: 'r7b', rev: 12, start: { can: true, why: '' }, queue: { can: true, why: '' }, issues: [], changes: [{ key: 'race_configs', label: 'Configurations', value: [], app: [] }] })
+    let rev = 12
+    s.onPatch = () => ({ status: 409, body: { error: 'rev', message: 'changed', draft: { ...s.draft, rev: ++rev } } })
+    install(s)
+    await mount(RACE)
+    await ready(s)
+    await act(async () => { rowText(2).focus() })
+    await act(async () => { typeInto(rowText(2), 'bogus') })
+    await act(async () => { rowText(2).blur() })
+    await click(q('[aria-label="Reset Configurations to the app\'s value"]'))
+    await until(() => s.patches.length >= 6, 'the 409s')
+    await until(() => !draftStore.getSnapshot().busy, 'the reset given up')
+    expect(rowText(2).value).toBe('')
+    expect(rowText(2).disabled).toBe(false)
+    expect(draftStore.getSnapshot().unsent).toEqual({})
+  })
+})
+
+describe('round 7: two editors of one key', () => {
+  const ctxOf = (): TrainCtx => {
+    const schema = schemaFixture()
+    return { schema, layout: buildLayout(schema), draft: draftFixture(), shown: {}, marks: {}, options: optionsFixture, changed: new Set(), unsent: {}, epochs: {}, resetting: {} }
+  }
+  const Pair = () => createElement(Ctx.Provider, { value: ctxOf() }, createElement('div', { className: 'tp' }, createElement(Keeper, { id: 'a', bad: true }), createElement(Keeper, { id: 'b', bad: false })))
+  const Keeper = ({ id, bad }: { id: string; bad: boolean }) => {
+    useKeepRows('race_configs', bad, [id])
+    return createElement('i', { id })
+  }
+
+  it('the one with valid rows does not clear the rows and the hold of the other', async () => {
+    await mount('/app/train', createElement(Pair), '#b')
+    expect(draftStore.getSnapshot().unsent).toEqual({ race_configs: 'Configurations' })
+    expect(draftStore.keptRows('race_configs')).toEqual(['a'])
+  })
+})
+
+describe('round 7: the lower modal goes first', () => {
+  let setA: (v: boolean) => void = () => undefined
+  const Two = () => {
+    const [a, sa] = useState(true)
+    setA = sa
+    const [b, setB] = useState(false)
+    return createElement('div', { className: 'tp' },
+      createElement('button', { id: 'outside' }, 'outside'),
+      a && createElement(Dialog, { title: 'A', foot: createElement('button', { id: 'open-b', onClick: () => setB(true) }, 'more'), onClose: () => sa(false) }),
+      b && createElement(Dialog, { title: 'B', foot: createElement('button', { id: 'in-b' }, 'ok'), onClose: () => setB(false) }))
+  }
+
+  it('the page stays inert for the upper one, the focus stays inside it, and closing it leaves nothing inert', async () => {
+    await mount('/app/train', createElement(Two), '.rz-dialog')
+    await click(q('#open-b'))
+    const inB = q<HTMLButtonElement>('#in-b')
+    await act(async () => { inB.focus() })
+    await act(async () => { setA(false) })
+    expect([...document.querySelectorAll('.rz-dialog')].map((d) => d.getAttribute('aria-label'))).toEqual(['B'])
+    expect(q('#outside').hasAttribute('inert')).toBe(true)
+    expect(active()).toBe(inB)
+    await press(document.body, 'Escape')
+    expect(document.querySelector('.rz-dialog')).toBeNull()
+    expect(document.querySelector('[inert]')).toBeNull()
   })
 })

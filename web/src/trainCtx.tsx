@@ -70,9 +70,12 @@ function useHeldLabel(key: string): string {
  */
 export function useKeepRows(key: string, unsent: boolean, rows: unknown): void {
   const label = useHeldLabel(key)
+  // the entry carries this editor's token: another editor of the key clearing its own (valid) rows leaves it alone, and an
+  // editor that starts from the kept rows takes the entry over with its first write
+  const owner = useRef({}).current
   useEffect(() => {
-    draftStore.keepRows(key, label, unsent ? rows : null)
-  }, [key, label, unsent, rows])
+    draftStore.keepRows(key, label, unsent ? rows : null, owner)
+  }, [key, label, unsent, rows, owner])
 }
 
 /** Runs `retake` when the setting was reset (its "yours" mark, the summary's reset): the editor takes the server's rows. */

@@ -88,7 +88,7 @@ export class DraftStore {
   private holds = new Map<string, { label: string; owners: Set<unknown> }>()
   private epochs: Record<string, number> = {}
   /** Rows an editor holds that were never sent (not valid yet), per key: they stay when the editor goes and come back with the next one. */
-  private kept = new Map<string, { label: string; rows: unknown }>()
+  private kept = new Map<string, { label: string; rows: unknown; owner: unknown; id: string | undefined; base: unknown }>()
   private pump: Promise<void> | null = null
   private fetching: Promise<void> | null = null
   private listeners = new Set<() => void>()
@@ -155,7 +155,20 @@ export class DraftStore {
     this.adoptedAt = ++this.clock
     this.draft = { ...d, issues: d.issues ?? [], fields: d.fields ?? {}, values: d.values ?? {} }
     // a setting that is greyed out cannot be fixed: what an editor held for it is given up, mounted or not
-    for (const key of new Set([...this.holds.keys(), ...this.kept.keys()])) if (this.draft.fields[key]?.enabled === false) this.dropHeld(key)
+    for (const key of new Set([...this.holds.keys(), ...this.kept.keys()])) {
+      const f = this.draft.fields[key]
+      // a setting that cannot be reached (greyed out, not shown) cannot be fixed: it is given up without a word
+      if (f?.enabled === false || f?.visible === false) {
+        this.dropHeld(key)
+        continue
+      }
+      // kept rows were typed over one draft and one value of the key: when either is gone they are not meant any more
+      const k = this.kept.get(key)
+      if (k && (d.id !== k.id || !sameValue(k.base, this.draft.values[key]))) {
+        this.dropHeld(key)
+        this.env.notify(`${k.label}: your rows that were not saved yet were dropped, because the setting changed elsewhere.`, 'info')
+      }
+    }
     this.loaded = true
     this.error = null
     this.unavailable = false
@@ -258,13 +271,16 @@ export class DraftStore {
    * An editor's rows that were never sent (a row is not valid yet), or null when it has none. They are the hold too: they
    * stay when the editor unmounts, so Start keeps waiting and the next editor of the key starts from them.
    */
-  keepRows(key: string, label: string, rows: unknown | null): void {
+  keepRows(key: string, label: string, rows: unknown | null, owner?: unknown): void {
     const had = this.kept.get(key)
     if (rows == null) {
       if (!had) return
+      // an editor clears only what it holds itself (a reset and a new draft clear regardless)
+      if (owner !== undefined && had.owner !== undefined && had.owner !== owner) return
       this.kept.delete(key)
     } else {
-      this.kept.set(key, { label, rows })
+      // the draft and the server's value the rows were typed over are noted once, when they are first held
+      this.kept.set(key, had ? { ...had, label, rows, owner } : { label, rows, owner, id: this.draft?.id, base: this.valueOf(key) })
       if (had && had.label === label) return // the text changed, what Start waits for did not
     }
     this.emit()
@@ -427,6 +443,7 @@ export class DraftStore {
           if (++replays > MAX_REPLAYS) {
             // give up on the change that kept failing; what was added since goes on, with a fresh count
             const dropped = [...Object.keys(mine), ...body.reset].filter((k) => this.streak.has(k))
+            this.retake(body.reset.filter((k) => this.streak.has(k))) // a reset that ends here: its editor shows the server's rows
             this.putBack(Object.fromEntries(Object.entries(mine).filter(([k]) => !this.streak.has(k))), body.reset.filter((k) => !this.streak.has(k)))
             if (dropped.length) {
               this.failures++
