@@ -13156,7 +13156,7 @@ class Wizard:
                      + (", unless its likeness is rising again." if cfg.race_patience_rising else "."))
         self.race_estimate.text = text
 
-    def save(self):
+    async def save(self):
         try:
             cfg = self.f.to_config()
         except (TypeError, ValueError) as e:
@@ -13166,8 +13166,8 @@ class Wizard:
         if _is_repo_example(path):
             ui.notify("configs/example.yaml ships with RulZ AI Trainer; save under another name", type="warning")
             return
-        cfg.save(path)
-        ui.notify(f"Saved {path}", type="positive")
+        if await save_config_file(cfg, path):  # a file already there is replaced only after a yes
+            ui.notify(f"Saved {path}", type="positive")
 
     async def render_review(self):
         if not hasattr(self, "review_box"):
@@ -18717,6 +18717,32 @@ async def confirm_clear_queue(detail: str) -> bool:
     return bool(go)
 
 
+async def confirm_replace_config(path: str) -> bool:
+    """Ask before Save writes over a config file that is already there (the style of the Reset dialog); True when the
+    user confirms. Cancel, or closing the dialog, is a no."""
+    with ui.dialog() as dlg, ui.card().classes("w-[28rem] max-w-full"):
+        ui.label(f"Replace {path}?").classes("text-base font-medium")
+        ui.label(f"{path} already exists. Saving replaces the settings in it with the ones on this page.") \
+            .classes("rz-hint")
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat")
+            ui.button("Replace it", icon="save", on_click=lambda: dlg.submit(True)).props("flat")
+    go = await dlg
+    dlg.delete()
+    return bool(go)
+
+
+async def save_config_file(cfg: TrainConfig, path: str, confirm=None) -> bool:
+    """Write cfg to path, as the wizard's Save config and the Config file row's Save do: a file that is already there
+    is replaced only after a yes (confirm, by default confirm_replace_config). True when the file was written. The
+    path is checked as cfg.save opens it (relative to the working folder); a folder there is not asked about, and
+    cfg.save fails on it as before."""
+    if Path(path).is_file() and not await (confirm or confirm_replace_config)(path):
+        return False
+    cfg.save(path)
+    return True
+
+
 def fleet_upload_lines(rows: list[dict]) -> tuple[list[str], str]:
     """The upload confirm dialog's text for rulz_fleet.uploads_of's rows: one line per file or folder (its full path
     and size) and the total line."""
@@ -20537,14 +20563,14 @@ def build_page(local: bool = True):
                                     msg += f". Ignored options this version no longer has: {', '.join(unknown)}"
                                 status_msg.text = msg
 
-                            def on_save():
+                            async def on_save():
                                 cfg = f.to_config()
                                 path = cfg_path.value.strip() or f"configs/{cfg.job_name}.yaml"
                                 if _is_repo_example(path):
                                     status_msg.text = "configs/example.yaml ships with RulZ AI Trainer; save under another name."
                                     return
-                                cfg.save(path)
-                                status_msg.text = f"Saved {path}"
+                                if await save_config_file(cfg, path):  # a file already there: only after a yes
+                                    status_msg.text = f"Saved {path}"
 
                             async def browse_cfg():
                                 start = cfg_path.value.strip()
