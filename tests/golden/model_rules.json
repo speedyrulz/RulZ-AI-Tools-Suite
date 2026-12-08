@@ -8,9 +8,14 @@
    "resolutions": [1.0]
   },
   "disabled": ["lr_alpha_scale", "sweep_split"],
+  "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
   "options": {
    "model_file_quant": ["int8_convrot", "bf16"],
-   "text_encoder_file_quant": ["int8_convrot", "bf16"]
+   "sdxl_prediction": ["auto", "epsilon", "v_prediction"],
+   "still_lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down"],
+   "text_encoder_file_quant": ["int8_convrot", "bf16"],
+   "train_video_mode": ["fps", "spread"],
+   "zimage_variant": ["auto", "base", "turbo"]
   }
  },
  "scenarios": {
@@ -19,6 +24,7 @@
     "cfg": {
      "model_path": "OpenMOSS-Team/MOSS-Image-SFT"
     },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "snapshot": {
      "model_preset": "MOSS-Image-SFT"
     },
@@ -42,6 +48,7 @@
      "sample_cfg": 5.0,
      "sample_steps": 40
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "max_token_length", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -80,6 +87,7 @@
      "sample_steps": 8,
      "text_encoder_file_quant": "fp8_scaled"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -121,6 +129,7 @@
      "model_path": "MiniMaxAI/MiniMax-H3",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -157,6 +166,7 @@
      "sample_cfg": 2.5,
      "sample_steps": 50
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"]
@@ -190,6 +200,7 @@
      "sample_steps": 4,
      "text_encoder_file_quant": "fp8_scaled"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -232,6 +243,7 @@
      "sample_steps": 8,
      "text_encoder_file_quant": "bf16"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -262,6 +274,7 @@
      "sample_steps": 25,
      "text_encoder_file_quant": "bf16"
     },
+    "enabled": ["zimage_variant"],
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "options": {
      "model_file_quant": ["int8_convrot", "nvfp4", "bf16"],
@@ -279,6 +292,7 @@
      "sample_steps": 8,
      "text_encoder_file_quant": "bf16"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -318,6 +332,7 @@
      "sample_steps": 4,
      "text_encoder_file_quant": "bf16"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -388,6 +403,7 @@
      "sample_steps": 8,
      "text_encoder_file_quant": "bf16"
     },
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
     "options": {
@@ -512,6 +528,7 @@
      "sample_steps": 25,
      "text_encoder_file_quant": "bf16"
     },
+    "enabled": ["zimage_variant"],
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "options": {
      "model_file_quant": ["int8_convrot", "nvfp4", "bf16"],
@@ -656,6 +673,7 @@
      "turbo_lora_2": ""
     },
     "disabled": ["learning_rate", "lora_ema", "lr_cycles", "lr_min_factor", "lr_scheduler", "max_grad_norm", "warmup_fraction", "warmup_steps"],
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
     "notices": [["info", "Target layers set to SDXL's defaults: the choices made for Krea 2 do not carry over to another model"]],
@@ -688,6 +706,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
     "options": {
@@ -764,6 +783,556 @@
     "step": "model_preset=MOSS-Image-Base"
    }
   ],
+  "explicit_arch_away_back": [
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "model_path": "me/my-finetune",
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "load model_arch=krea2, model_path=me/my-finetune"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "model_path": "me/my-finetune",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "model_preset=MOSS-Image-Base"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "model_path": "me/my-finetune",
+     "optimizer": "adamw",
+     "sample_steps": 8
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "model_preset=Custom path / repo id"
+   }
+  ],
+  "explicit_arch_away_reload_back": [
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "model_path": "me/my-finetune",
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "load model_arch=krea2, model_path=me/my-finetune"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "model_path": "me/my-finetune",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "model_preset=MOSS-Image-Base"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "model_path": "me/my-finetune",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "reload"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "model_path": "me/my-finetune",
+     "optimizer": "adamw",
+     "sample_steps": 8
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "model_preset=Custom path / repo id"
+   }
+  ],
+  "explicit_arch_reload": [
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "model_path": "me/my-finetune",
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "load model_arch=krea2, model_path=me/my-finetune"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "model_path": "me/my-finetune",
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "reload"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "model_path": "krea/Krea-2-Raw",
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_path": "me/my-finetune",
+     "model_preset": "Krea-2-Raw",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "model_preset=Krea-2-Raw"
+   }
+  ],
+  "explicit_arch_rules": [
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "model_file_quant": null,
+     "model_path": "me/my-finetune",
+     "optimizer": "adamw",
+     "probe_frames": 9,
+     "sample_frames": 17,
+     "train_frames": 17
+    },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
+    "family_limited": ["background_kept", "max_token_length", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
+    "options": {
+     "background_kept": ["all"],
+     "model_file_quant": ["bf16"],
+     "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
+    },
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "load model_arch=wan22_5b, model_path=me/my-finetune, probe_frames=9, sample_frames=17, train_frames=17"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "model_file_quant": null,
+     "model_path": "me/my-finetune",
+     "probe_frames": 9,
+     "sample_frames": 17,
+     "train_frames": 17
+    },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
+    "family_limited": ["background_kept", "max_token_length", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
+    "options": {
+     "background_kept": ["all"],
+     "model_file_quant": ["bf16"],
+     "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
+    },
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "optimizer=adamw8bit"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "model_path": "me/my-finetune",
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "load model_arch=krea2, model_path=me/my-finetune"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "model_path": "me/my-finetune",
+     "optimizer": "adamw",
+     "turbo_lora": "",
+     "turbo_lora_2": ""
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "turbo_mode": "none",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "turbo_mode=none"
+   }
+  ],
+  "explicit_arch_video_reload": [
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "model_file_quant": null,
+     "model_path": "me/my-finetune",
+     "optimizer": "adamw",
+     "probe_frames": 9,
+     "sample_frames": 17,
+     "train_frames": 17
+    },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
+    "family_limited": ["background_kept", "max_token_length", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
+    "options": {
+     "background_kept": ["all"],
+     "model_file_quant": ["bf16"],
+     "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
+    },
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "load model_arch=wan22_5b, model_path=me/my-finetune, probe_frames=9, sample_frames=17, train_frames=17"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "model_file_quant": null,
+     "model_path": "me/my-finetune",
+     "optimizer": "adamw",
+     "probe_frames": 9,
+     "sample_frames": 17,
+     "train_frames": 17
+    },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
+    "family_limited": ["background_kept", "max_token_length", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
+    "options": {
+     "background_kept": ["all"],
+     "model_file_quant": ["bf16"],
+     "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
+    },
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "reload"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "model_file_quant": null,
+     "model_path": "me/my-finetune",
+     "optimizer": "adamw",
+     "probe_frames": 9,
+     "sample_frames": 17,
+     "train_frames": 17
+    },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
+    "family_limited": ["background_kept", "max_token_length", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
+    "options": {
+     "background_kept": ["all"],
+     "model_file_quant": ["bf16"],
+     "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
+    },
+    "snapshot": {
+     "model_preset": "Custom path / repo id",
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "reload"
+   }
+  ],
+  "finetune_load": [
+   {
+    "cfg": {
+     "finetune": true,
+     "learning_rate": 1e-05,
+     "optimizer": "adafactor"
+    },
+    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "notices": [["info", "Fine-tune: learning rate set to 1e-5 and optimizer to adafactor (Fizgig's measured settings)"]],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "finetune=True"
+   },
+   {
+    "cfg": {
+     "finetune": true,
+     "learning_rate": 0.0002,
+     "optimizer": "adafactor"
+    },
+    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "learning_rate=0.0002"
+   },
+   {
+    "cfg": {
+     "finetune": true,
+     "learning_rate": 0.0002,
+     "optimizer": "adamw"
+    },
+    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "optimizer=adamw"
+   },
+   {
+    "cfg": {
+     "finetune": true,
+     "learning_rate": 0.0002,
+     "optimizer": "adamw"
+    },
+    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "reload"
+   },
+   {
+    "cfg": {
+     "learning_rate": 0.0002,
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "finetune=False"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "finetune": true,
+     "learning_rate": 0.0003,
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "model_path": "krea/Krea-2-Raw",
+     "optimizer": "adamw"
+    },
+    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Krea-2-Raw",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "load finetune=True, learning_rate=0.0003, model_path=krea/Krea-2-Raw, optimizer=adamw"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "learning_rate": 0.0003,
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "model_path": "krea/Krea-2-Raw",
+     "optimizer": "adamw"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Krea-2-Raw",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "finetune=False"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "learning_rate": 1.0,
+     "lora_ema": 0.0,
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "max_grad_norm": 0.0,
+     "model_path": "krea/Krea-2-Raw",
+     "optimizer": "prodigyplus"
+    },
+    "disabled": ["learning_rate", "lora_ema", "lr_cycles", "lr_min_factor", "lr_scheduler", "max_grad_norm", "warmup_fraction", "warmup_steps"],
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Krea-2-Raw",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "optimizer=prodigyplus"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "finetune": true,
+     "learning_rate": 1.0,
+     "lora_ema": 0.0,
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "max_grad_norm": 0.0,
+     "model_path": "krea/Krea-2-Raw",
+     "optimizer": "prodigyplus"
+    },
+    "disabled": ["learning_rate", "lora_ema", "lr_cycles", "lr_min_factor", "lr_scheduler", "max_grad_norm", "warmup_fraction", "warmup_steps", "weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Krea-2-Raw",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "load finetune=True, learning_rate=1.0, lora_ema=0.0, max_grad_norm=0.0, model_path=krea/Krea-2-Raw, optimizer=prodigyplus"
+   },
+   {
+    "cfg": {
+     "dataset_dir": "datasets/my_dataset",
+     "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
+     "finetune": true,
+     "learning_rate": 0.0003,
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "model_path": "krea/Krea-2-Raw",
+     "optimizer": "adamw"
+    },
+    "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Krea-2-Raw",
+     "target_attn_gate": true,
+     "target_text_fusion": true,
+     "wizard_cfg_path": "configs/my_lora.yaml"
+    },
+    "step": "optimizer=adamw"
+   }
+  ],
   "h3_video_image": [
    {
     "cfg": {
@@ -771,6 +1340,7 @@
      "model_path": "MiniMaxAI/MiniMax-H3",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -799,6 +1369,7 @@
      "model_path": "MiniMaxAI/MiniMax-H3",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -818,6 +1389,7 @@
      "model_path": "MiniMaxAI/MiniMax-H3",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "notices": [["info", "Photos only: pictures only; the feed-forward layers of every block train, the attention (motion) is left alone"]],
     "options": {
@@ -857,6 +1429,7 @@
      "model_path": "MiniMaxAI/MiniMax-H3#ref2va",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -875,6 +1448,7 @@
      "sample_steps": 8,
      "train_frames": 39
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "notices": [["info", "Video only: clips of 39 frames train every LoRA layer on every block"]],
     "options": {
@@ -895,6 +1469,7 @@
      "sample_steps": 50,
      "train_frames": 39
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"]
@@ -914,6 +1489,7 @@
      "text_encoder_file_quant": "fp8_scaled",
      "train_frames": 39
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -944,6 +1520,7 @@
     "cfg": {
      "learning_rate": 0.0002
     },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "step": "learning_rate=0.0002"
    },
    {
@@ -1187,10 +1764,7 @@
     "cfg": {
      "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
      "model_path": "krea/Krea-2-Raw",
-     "sample_cfg": 5.5,
-     "sample_steps": 28,
-     "turbo_lora": "",
-     "turbo_lora_2": ""
+     "sample_steps": 8
     },
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "options": {
@@ -1200,8 +1774,7 @@
     "snapshot": {
      "model_preset": "Krea-2-Raw",
      "target_attn_gate": true,
-     "target_text_fusion": true,
-     "turbo_mode": "none"
+     "target_text_fusion": true
     },
     "step": "model_preset=Krea-2-Raw"
    },
@@ -1485,7 +2058,6 @@
     },
     "disabled": ["weight_noise", "weight_noise_bound_norm", "weight_noise_mode"],
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
-    "notices": [["info", "Fine-tune: learning rate set to 1e-5 and optimizer to adafactor (Fizgig's measured settings)"]],
     "snapshot": {
      "model_preset": "Qwen-Image-2.1",
      "wizard_cfg_path": "configs/my_lora.yaml"
@@ -1500,9 +2072,10 @@
      "model_path": "stabilityai/stable-diffusion-xl-base-1.0",
      "optimizer": "adamw"
     },
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
-    "notices": [["info", "finetune reset: not available for SDXL"]],
+    "notices": [["info", "Fine-tune the whole model, then extract a LoRA reset: not available for SDXL"]],
     "options": {
      "adapter_mode": ["auto", "none"],
      "background_kept": ["all"],
@@ -1640,6 +2213,7 @@
      "text_encoder_file_quant": "bf16"
     },
     "disabled": ["lr_cycles", "lr_min_factor", "lr_scheduler", "warmup_fraction", "warmup_steps"],
+    "enabled": ["zimage_variant"],
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "options": {
      "model_file_quant": ["int8_convrot", "nvfp4", "bf16"],
@@ -1661,6 +2235,7 @@
      "text_encoder_file_quant": null,
      "zimage_variant": "turbo"
     },
+    "enabled": ["zimage_variant"],
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "options": {
      "model_file_quant": ["int8_convrot", "nvfp4", "bf16"],
@@ -1731,6 +2306,7 @@
      "model_source": "hf",
      "optimizer": "adamw"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -1763,6 +2339,7 @@
      "optimizer": "adamw",
      "train_frames": 17
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -1784,7 +2361,7 @@
      "optimizer": "adamw"
     },
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
-    "notices": [["info", "train_frames reset: not available for P-H3-Image"]],
+    "notices": [["info", "Frames per training clip reset: not available for P-H3-Image"]],
     "snapshot": {
      "model_path": "MiniMaxAI/MiniMax-H3",
      "model_preset": "P-H3-Image",
@@ -1891,6 +2468,7 @@
      "model_path": "MiniMaxAI/MiniMax-H3",
      "optimizer": "adamw"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -1911,6 +2489,7 @@
      "model_path": "IFM/PAN2",
      "optimizer": "adamw"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"]
@@ -1929,6 +2508,7 @@
      "model_path": "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
      "optimizer": "adamw"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "max_token_length", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -1950,6 +2530,7 @@
      "model_path": "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
      "optimizer": "adamw"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "max_token_length", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -1970,6 +2551,7 @@
      "model_path": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
      "optimizer": "adamw"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -1995,6 +2577,7 @@
      "model_path": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
      "optimizer": "adamw"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "notices": [["warning", "The soup and noise check are not available for Wan 2.2 A14B: the soup and noise files of this config were cleared"]],
@@ -2020,6 +2603,7 @@
      "model_path": "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
      "optimizer": "adamw"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -2047,6 +2631,7 @@
      "turbo_lora": "",
      "turbo_lora_2": "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/low_noise_model.safetensors"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -2074,6 +2659,7 @@
      "turbo_lora": "",
      "turbo_lora_2": "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/low_noise_model.safetensors"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -2102,6 +2688,7 @@
      "optimizer": "adamw",
      "text_encoder_file_quant": null
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -2135,6 +2722,7 @@
      "model_source": "hf",
      "optimizer": "adamw"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -2168,9 +2756,10 @@
      "model_source": "hf",
      "optimizer": "adamw"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
-    "notices": [["warning", "ltx25 reads Hugging Face only: the model source was moved from single files to Hugging Face"]],
+    "notices": [["warning", "LTX-2.5 reads Hugging Face only: the model source was moved from single files to Hugging Face"]],
     "options": {
      "background_kept": ["all"],
      "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
@@ -2216,9 +2805,10 @@
      "optimizer": "keel"
     },
     "disabled": ["lr_cycles", "lr_min_factor", "lr_scheduler", "warmup_fraction", "warmup_steps"],
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "keel_face_gain", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
-    "notices": [["info", "Fine-tune: learning rate set to 1e-5 and optimizer to adafactor (Fizgig's measured settings)"], ["info", "finetune, keel_face_gain reset: not available for SDXL"]],
+    "notices": [["info", "Fine-tune the whole model, then extract a LoRA; Face gain reset: not available for SDXL"]],
     "options": {
      "adapter_mode": ["auto", "none"],
      "background_kept": ["all"],
@@ -2269,6 +2859,7 @@
      "model_source": "hf",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -2302,6 +2893,7 @@
      "model_source": "hf",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -2369,6 +2961,7 @@
      "model_source": "hf",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -2412,6 +3005,7 @@
      "model_source": "hf",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -2441,6 +3035,7 @@
      "model_source": "hf",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -2464,18 +3059,8 @@
     "step": "reload"
    },
    {
-    "cfg": {
-     "model_source": "hf"
-    },
     "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
-    "snapshot": {
-     "model_source": "Hugging Face repo / diffusers folder"
-    },
     "step": "model_preset=MOSS-Image-Base"
-   },
-   {
-    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
-    "step": "model_source=Single safetensors files (ComfyUI)"
    },
    {
     "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
@@ -2492,6 +3077,7 @@
      "model_source": "hf",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -2532,6 +3118,7 @@
      "model_source": "hf",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -2581,6 +3168,7 @@
      "model_source": "hf",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -2610,6 +3198,7 @@
     "cfg": {
      "learning_rate": 0.0003
     },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "step": "learning_rate=0.0003"
    },
    {
@@ -2617,6 +3206,7 @@
      "learning_rate": 0.0003,
      "max_grad_norm": 2.0
     },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "step": "max_grad_norm=2.0"
    },
    {
@@ -2625,6 +3215,7 @@
      "lora_ema": 0.95,
      "max_grad_norm": 2.0
     },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "step": "lora_ema=0.95"
    },
    {
@@ -2729,6 +3320,7 @@
      "lora_alpha": 32.0,
      "lora_rank": 32
     },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "step": "lora_rank=32"
    },
    {
@@ -2736,6 +3328,7 @@
      "lora_alpha": 32.0,
      "lora_rank": 32
     },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "step": "Advanced=on"
    },
    {
@@ -2744,6 +3337,7 @@
      "lora_rank": 64
     },
     "enabled": ["lr_alpha_scale"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "step": "lora_rank=64"
    },
    {
@@ -2782,11 +3376,134 @@
     "step": "lora_rank=24"
    }
   ],
+  "reload_flags": [
+   {
+    "cfg": {
+     "lora_targets": ["q", "k", "v", "o", "audio_q", "audio_k", "audio_v", "audio_o", "av_q", "av_k", "av_v", "av_o"],
+     "model_path": "Lightricks/LTX-2.5-Diffusers",
+     "model_source": "hf",
+     "sample_steps": 8
+    },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "limited_enabled": ["optimizer"],
+    "options": {
+     "background_kept": ["all"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+    },
+    "snapshot": {
+     "model_preset": "LTX-2.5",
+     "model_source": "Hugging Face repo / diffusers folder",
+     "target_audio_k": true,
+     "target_audio_o": true,
+     "target_audio_q": true,
+     "target_audio_v": true,
+     "target_av_k": true,
+     "target_av_o": true,
+     "target_av_q": true,
+     "target_av_v": true,
+     "target_ffn_down": false,
+     "target_ffn_up_gate": false
+    },
+    "step": "model_preset=LTX-2.5"
+   },
+   {
+    "cfg": {
+     "lora_targets": ["q", "k", "v", "o", "audio_q", "audio_k", "audio_v", "audio_o", "av_q", "av_k", "av_v", "av_o"],
+     "model_path": "Lightricks/LTX-2.5-Diffusers",
+     "model_source": "hf",
+     "sample_steps": 8
+    },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
+    "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
+    "limited_enabled": ["optimizer"],
+    "options": {
+     "background_kept": ["all"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+    },
+    "snapshot": {
+     "model_preset": "LTX-2.5",
+     "model_source": "Hugging Face repo / diffusers folder",
+     "target_audio_k": true,
+     "target_audio_o": true,
+     "target_audio_q": true,
+     "target_audio_v": true,
+     "target_av_k": true,
+     "target_av_o": true,
+     "target_av_q": true,
+     "target_av_v": true,
+     "target_ffn_down": false,
+     "target_ffn_up_gate": false
+    },
+    "step": "reload"
+   },
+   {
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "model_preset=MOSS-Image-Base"
+   },
+   {
+    "cfg": {
+     "model_path": "ideogram-ai/ideogram-4-fp8",
+     "sample_cfg": 7.0,
+     "sample_steps": 20,
+     "turbo_lora": "",
+     "turbo_lora_2": ""
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "nvfp4_mixed"],
+     "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
+    },
+    "snapshot": {
+     "model_preset": "Ideogram-4",
+     "turbo_mode": "none"
+    },
+    "step": "model_preset=Ideogram-4"
+   },
+   {
+    "cfg": {
+     "model_path": "ideogram-ai/ideogram-4-fp8",
+     "sample_cfg": 7.0,
+     "sample_steps": 20,
+     "turbo_lora": "",
+     "turbo_lora_2": ""
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "nvfp4_mixed"],
+     "text_encoder_file_quant": ["int8_convrot", "bf16", "fp8_scaled", "nvfp4"]
+    },
+    "snapshot": {
+     "model_preset": "Ideogram-4",
+     "turbo_mode": "none"
+    },
+    "step": "reload"
+   },
+   {
+    "cfg": {
+     "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "attn_gate", "text_fusion"],
+     "model_path": "krea/Krea-2-Raw",
+     "sample_steps": 8
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "options": {
+     "model_file_quant": ["int8_convrot", "fp8_scaled", "bf16"],
+     "text_encoder_file_quant": ["int8_convrot", "fp8_scaled", "bf16"]
+    },
+    "snapshot": {
+     "model_preset": "Krea-2-Raw",
+     "target_attn_gate": true,
+     "target_text_fusion": true
+    },
+    "step": "model_preset=Krea-2-Raw"
+   }
+  ],
   "same_family_variants": [
    {
     "cfg": {
      "lora_targets": ["k", "v", "o", "ffn_up_gate", "ffn_down"]
     },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "snapshot": {
      "target_q": false
     },
@@ -2797,6 +3514,7 @@
      "lora_targets": ["k", "v", "o", "ffn_up_gate", "ffn_down"],
      "model_path": "OpenMOSS-Team/MOSS-Image-SFT"
     },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "snapshot": {
      "model_preset": "MOSS-Image-SFT",
      "target_q": false
@@ -3042,6 +3760,7 @@
      "sample_steps": 10,
      "text_encoder_file_quant": "bf16"
     },
+    "enabled": ["zimage_variant"],
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "options": {
      "model_file_quant": ["int8_convrot", "nvfp4", "bf16"],
@@ -3059,6 +3778,7 @@
      "sample_steps": 10,
      "text_encoder_file_quant": "bf16"
     },
+    "enabled": ["zimage_variant"],
     "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "options": {
      "model_file_quant": ["int8_convrot", "nvfp4", "bf16"],
@@ -3116,6 +3836,7 @@
      "sample_steps": 10,
      "text_encoder_file_quant": "bf16"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -3134,6 +3855,7 @@
      "sample_steps": 10,
      "text_encoder_file_quant": "bf16"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -3151,6 +3873,7 @@
     "cfg": {
      "job_name": "jobA"
     },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "step": "job_name=jobA"
    },
    {
@@ -3205,6 +3928,7 @@
      "model_path": "stabilityai/stable-diffusion-xl-base-1.0",
      "sample_steps": 8
     },
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
     "options": {
@@ -3248,6 +3972,7 @@
      "model_path": "stabilityai/stable-diffusion-xl-base-1.0",
      "sample_steps": 8
     },
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
     "options": {
@@ -3276,6 +4001,7 @@
      "sample_steps": 8
     },
     "disabled": ["lr_cycles", "lr_min_factor", "lr_scheduler", "warmup_fraction", "warmup_steps"],
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "keel_face_gain", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
     "options": {
@@ -3305,6 +4031,7 @@
      "sample_steps": 6
     },
     "disabled": ["lr_cycles", "lr_min_factor", "lr_scheduler", "warmup_fraction", "warmup_steps"],
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "keel_face_gain", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
     "options": {
@@ -3375,9 +4102,10 @@
      "sample_steps": 6
     },
     "disabled": ["lr_cycles", "lr_min_factor", "lr_scheduler", "warmup_fraction", "warmup_steps"],
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "keel_face_gain", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
-    "notices": [["info", "keel_face_gain reset: not available for SDXL"]],
+    "notices": [["info", "Face gain reset: not available for SDXL"]],
     "options": {
      "adapter_mode": ["auto", "none"],
      "background_kept": ["all"],
@@ -3403,6 +4131,7 @@
      "model_path": "stabilityai/stable-diffusion-xl-base-1.0",
      "sample_steps": 6
     },
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
     "options": {
@@ -3435,6 +4164,7 @@
      "sample_steps": 6
     },
     "disabled": ["learning_rate", "lora_ema", "lr_cycles", "lr_min_factor", "lr_scheduler", "max_grad_norm", "warmup_fraction", "warmup_steps"],
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
     "options": {
@@ -3548,9 +4278,10 @@
      "optimizer": "adafactor",
      "sample_steps": 6
     },
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
-    "notices": [["info", "Blocks to train set to SDXL's defaults: the choices made for FLUX.2 Klein 9B do not carry over to another model"], ["info", "finetune reset: not available for SDXL"]],
+    "notices": [["info", "Blocks to train set to SDXL's defaults: the choices made for FLUX.2 Klein 9B do not carry over to another model"], ["info", "Fine-tune the whole model, then extract a LoRA reset: not available for SDXL"]],
     "options": {
      "adapter_mode": ["auto", "none"],
      "background_kept": ["all"],
@@ -3597,6 +4328,7 @@
      "sweep_async": true
     },
     "enabled": ["sweep_split"],
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "step": "sweep_async=True"
    },
    {
@@ -3625,9 +4357,10 @@
      "model_path": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
      "sample_steps": 4
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
-    "notices": [["info", "sweep_async reset: not available for Wan 2.2 T2V-A14B"]],
+    "notices": [["info", "Region sweeps on the second GPU reset: not available for Wan 2.2 T2V-A14B"]],
     "options": {
      "background_kept": ["all"],
      "compile_model": ["auto", false],
@@ -3821,6 +4554,7 @@
      "model_path": "MiniMaxAI/MiniMax-H3",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -3841,6 +4575,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -3862,6 +4597,7 @@
      "turbo_lora": "loras/fibo_2.0_turbo_lora_avg_rank_270_bf16.safetensors",
      "turbo_lora_2": ""
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -4000,6 +4736,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -4026,6 +4763,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -4049,6 +4787,7 @@
      "sample_steps": 4,
      "text_encoder_file_quant": "fp8_scaled"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -4071,6 +4810,7 @@
      "sample_steps": 4,
      "text_encoder_file_quant": "fp8_scaled"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -4095,6 +4835,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -4121,6 +4862,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -4148,6 +4890,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -4180,6 +4923,7 @@
      "sample_steps": 8,
      "text_encoder_file_quant": "fp8_scaled"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -4213,6 +4957,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -4247,6 +4992,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -4281,6 +5027,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -4312,6 +5059,7 @@
      "model_source": "hf",
      "sample_steps": 8
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["attn_localize", "background_kept", "body_align", "element_boost", "holdout_images", "id_align", "id_loss_weight", "max_token_length", "optimizer", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["optimizer"],
     "options": {
@@ -4341,6 +5089,7 @@
      "model_path": "stabilityai/stable-diffusion-xl-base-1.0",
      "sample_steps": 8
     },
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
     "options": {
@@ -4370,6 +5119,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
     "options": {
@@ -4401,6 +5151,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
+    "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
     "family_limited": ["activation_offload", "adapter_mode", "attn_localize", "background_kept", "block_swap", "body_align", "checkpoint_keep_blocks", "checkpoint_save_attention", "dora", "finetune", "id_align", "loss_type", "loss_weighting", "multi_gpu", "network_type", "optimizer", "probe_frames", "resolution_shift", "sample_frames", "sample_lora_mode", "sample_model_quant", "sample_shift", "sample_skip_layer", "still_lora_blocks", "still_lora_targets", "text_encoder_quant", "train_frames", "train_text_embedder", "train_video_mode", "training_maps", "transformer_quant", "zimage_variant"],
     "limited_enabled": ["adapter_mode", "loss_weighting", "multi_gpu", "network_type", "optimizer", "sample_lora_mode", "sample_model_quant", "transformer_quant"],
     "options": {
@@ -4510,6 +5261,7 @@
      "model_path": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
      "sample_steps": 4
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -4532,6 +5284,7 @@
      "sample_cfg": 5.0,
      "sample_steps": 40
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "max_token_length", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -4549,6 +5302,7 @@
      "model_path": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
      "sample_steps": 4
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -4572,6 +5326,7 @@
      "model_path": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
      "sample_steps": 4
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "notices": [["info", "Photos only: pictures only; the feed-forward layers of every block train, the attention (motion) is left alone"]],
@@ -4603,6 +5358,7 @@
      "turbo_lora": "",
      "turbo_lora_2": ""
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -4634,6 +5390,7 @@
      "turbo_lora": "Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V1.1/high_noise_model.safetensors",
      "turbo_lora_2": ""
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -4665,6 +5422,7 @@
      "turbo_lora": "Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V1.1/high_noise_model.safetensors",
      "turbo_lora_2": "Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V1.1/low_noise_model.safetensors"
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "options": {
@@ -4692,6 +5450,7 @@
      "model_path": "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
      "sample_steps": 4
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "notices": [["info", "Target layers set to Wan 2.2 I2V-A14B's defaults: the choices made for Wan 2.2 T2V-A14B do not carry over to another model"], ["info", "The previous model's turbo LoRA cleared (set back to auto) for the new model"]],
@@ -4716,6 +5475,7 @@
      "sample_cfg": 5.0,
      "sample_steps": 40
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "max_token_length", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "options": {
      "background_kept": ["all"],
@@ -4737,6 +5497,7 @@
      "still_lora_targets": ["ffn_up_gate", "ffn_down"],
      "train_frames": 49
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["background_kept", "max_token_length", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "zimage_variant"],
     "notices": [["info", "Photos + video (mixed): clips of 49 frames train every layer; photos train the feed-forward layers only"]],
     "options": {
@@ -4758,6 +5519,7 @@
      "sample_steps": 4,
      "train_frames": 49
     },
+    "enabled": ["probe_frames", "sample_frames", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode"],
     "family_limited": ["activation_offload", "attn_localize", "background_kept", "block_audit_every", "block_swap", "block_swap_compile", "body_align", "checkpoint_keep_blocks", "compile_model", "element_boost", "finetune", "holdout_images", "id_align", "id_loss_weight", "isolation", "lora_ema", "maps_async", "max_token_length", "multi_gpu", "noise_files", "optimizer", "probe_async", "race", "race_configs", "race_follow", "region_class_weights", "region_steer", "region_sweep_every", "region_watch", "region_weights", "reward_steps", "sample_async", "sample_model_path", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "selftrain", "soup_files", "sweep_async", "train_text_embedder", "training_maps", "zimage_variant"],
     "limited_enabled": ["compile_model", "optimizer", "race_configs"],
     "notices": [["info", "Layers photos train set to Wan 2.2 T2V-A14B's defaults: the choices made for Wan 2.2 TI2V-5B do not carry over to another model"]],
