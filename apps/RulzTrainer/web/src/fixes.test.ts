@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { Viewer } from './Viewer'
 import { basisText } from './xaxis'
 import { copyToast, lorablocks } from './FilesView'
 import { afterSaved } from './SettingsPage'
@@ -47,5 +50,16 @@ describe('touch block of runs.css', () => {
   it('lets the run name link paint over the tick box hit area and keeps the card gap wider than its reach', () => {
     expect(touch).toContain('.rn-name, .rn-card__name > a { position: relative;')
     expect(touch).toContain('.rn-card__top { gap: var(--space-4); }')
+  })
+})
+
+describe('Viewer', () => {
+  const show = (media: 'image' | 'video' | 'clip'): string =>
+    renderToStaticMarkup(createElement(Viewer, { items: [{ url: '/s.webp', media, caption: 'c' }], index: 0, onIndex: () => {}, onClose: () => {} }))
+  it('shows a clip (an animated WebP) as a picture, as the classic Samples tab does, and only a video in the player', () => {
+    expect(show('clip')).toContain('<img')
+    expect(show('clip')).not.toContain('<video')
+    expect(show('image')).not.toContain('<video')
+    expect(show('video')).toContain('<video')
   })
 })
