@@ -3146,6 +3146,58 @@
     "step": "model_preset=MiniMax-H3-FL2VA"
    }
   ],
+  "save_path_reload": [
+   {
+    "cfg": {
+     "job_name": "jobA"
+    },
+    "step": "job_name=jobA"
+   },
+   {
+    "cfg": {
+     "job_name": "jobA"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "reload"
+   },
+   {
+    "cfg": {
+     "job_name": "jobB"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "step": "job_name=jobB"
+   },
+   {
+    "cfg": {
+     "job_name": "jobB"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/mine.yaml"
+    },
+    "step": "wizard_cfg_path=configs/mine.yaml"
+   },
+   {
+    "cfg": {
+     "job_name": "jobB"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/mine.yaml"
+    },
+    "step": "reload"
+   },
+   {
+    "cfg": {
+     "job_name": "jobC"
+    },
+    "family_limited": ["probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
+    "snapshot": {
+     "wizard_cfg_path": "configs/mine.yaml"
+    },
+    "step": "job_name=jobC"
+   }
+  ],
   "sdxl_klein_optimizers": [
    {
     "cfg": {

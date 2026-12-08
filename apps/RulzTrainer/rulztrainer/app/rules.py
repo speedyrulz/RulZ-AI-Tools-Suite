@@ -1151,17 +1151,22 @@ class RulesEngine:
 
     def page_state(self) -> dict:
         """The engine's part of what a reload keeps (the page saves it with the form's snapshot): the Advanced state,
-        the settings from before the Identity preset, and the values prodigyplus holds while it locks their boxes."""
+        the settings from before the Identity preset, the values prodigyplus holds while it locks their boxes, and
+        whether the wizard's Save as path is one the user typed (with the job's default the wizard last put there)."""
         snapshot = self.preset_snapshot
         return {"advanced": bool(self.advanced),
                 "preset_snapshot": snapshot.to_dict() if snapshot is not None else None,
-                "prodigyplus_held": dict(self.prodigyplus_held)}
+                "prodigyplus_held": dict(self.prodigyplus_held),
+                "save_path_typed": bool(self.save_path_typed), "last_save_path": str(self.last_save_path)}
 
     def restore_page_state(self, state: dict) -> None:
         """After form.restore(snapshot), as the page's restore_page does: the Advanced state, the settings from before
         the Identity preset (switching it off still brings them back), and the values prodigyplus holds. restore()
         puts the locked values back before the optimizer, whose sync then holds those: the saved ones replace them,
-        so leaving prodigyplus gives the user's values back. A state saved before 4.74.0 has none: restore's own."""
+        so leaving prodigyplus gives the user's values back. A state saved before 4.74.0 has none: restore's own. Then
+        whether the wizard's Save as path is the user's: as the page knew it (restore() set the field while
+        last_save_path was still empty, and on_save_path_change took any restored path for a typed one); a state saved
+        before 4.74.2 has none, so it is judged from the restored values (judge_save_path)."""
         self.set_advanced(bool(state.get("advanced")))
         try:
             snapshot = state.get("preset_snapshot")
@@ -1173,6 +1178,29 @@ class RulesEngine:
             for key in PRODIGYPLUS_LOCKS:
                 if key in held and held_value(held[key]):
                     self.prodigyplus_held[key] = held[key]
+        if "save_path_typed" in state:
+            self.save_path_typed = bool(state.get("save_path_typed"))
+            self.last_save_path = str(state.get("last_save_path") or "")
+        else:
+            self.judge_save_path()
+
+    def judge_save_path(self) -> None:
+        """After a restore from a state that does not say (saved before 4.74.2; the draft's file): whether the wizard's
+        Save as path is one the user typed, judged as on_save_path_change judges a change, against the restored job's
+        own default (configs/<job>.yaml). Before 4.74.2 a restored path counted as typed, so after a reload and a rename
+        it stayed on the old job's file and the wizard's Save config wrote the renamed job over it. (A default the
+        review had not moved to a renamed job yet, a setting being unreadable, counts as typed here: the saved state
+        says it right.)"""
+        ctl = self.extras.get("wizard_cfg_path")
+        if ctl is None:
+            return
+        try:
+            job_name = self.to_config().job_name
+        except (TypeError, ValueError):  # a setting that cannot be read right now: the job name as to_config reads it
+            job_name = str(self.w["job_name"].value or "").strip() or TrainConfig().job_name
+        self.last_save_path = f"configs/{job_name}.yaml"
+        value = (ctl.value or "").strip()
+        self.save_path_typed = bool(value) and value != self.last_save_path
 
     # ---- moved from the wizard and build_page in 4.74.0 (recorded first on the code before the move)
     def follow_rank(self, e) -> None:

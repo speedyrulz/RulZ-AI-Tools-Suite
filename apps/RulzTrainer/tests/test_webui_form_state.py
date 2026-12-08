@@ -200,13 +200,18 @@ def test_loaded_settings_without_a_field_survive_to_config():
     assert webui.Form().w == {}  # (a fresh page without a loaded config: the defaults, as before)
 
 
-def _reloaded(f: webui.Form) -> webui.Form:
-    """What a reload makes of `f`: persist() writes the form and the loaded config as JSON, restore_page puts the loaded
-    config back first, then the form."""
-    saved = json.loads(json.dumps({"form": f.snapshot(), "base": f.base_state()}, indent=1, default=str))
+def _reloaded(f: webui.Form, drop: tuple = ()) -> webui.Form:
+    """What a reload makes of `f`: persist() writes the form, the loaded config and the engine's page state as JSON;
+    restore_page puts the loaded config back first, then the form, then the engine's page state. `drop`: keys an
+    older version did not save."""
+    saved = json.loads(json.dumps({"form": f.snapshot(), "base": f.base_state(), **f.rules.page_state()}, indent=1,
+                                  default=str))
+    for key in drop:
+        del saved[key]
     g = webui.headless_form()
     g.restore_base(saved["base"])
     g.restore(saved["form"])
+    g.rules.restore_page_state(saved)
     g.rules.settle()
     return g
 
@@ -252,6 +257,82 @@ def test_a_saved_config_that_is_not_one_leaves_nothing_loaded(data):
     f.from_config(TrainConfig(lora_dropout=0.1))
     f.restore_base(data)
     assert f.base_state() is None and f.to_config().lora_dropout == TrainConfig().lora_dropout
+
+
+def _renamed(f: webui.Form, job: str) -> str:
+    """The job renamed on the page; the wizard's review (it runs after every change) moves its Save as path along."""
+    f.w["job_name"].value = job
+    f.rules.review_save_path()
+    f.rules.settle()
+    return f.extras["wizard_cfg_path"].value
+
+
+def test_the_save_as_path_follows_a_renamed_job_after_a_reload():
+    """Before 4.74.2 a reload took the restored Save as path for one the user typed, so after a rename the wizard's
+    Save config wrote the renamed job's settings over the old job's config file, without asking."""
+    f = webui.headless_form()
+    assert _renamed(f, "jobA") == "configs/jobA.yaml"
+    g = _reloaded(f)
+    assert g.extras["wizard_cfg_path"].value == "configs/jobA.yaml" and not g.rules.save_path_typed
+    assert _renamed(g, "jobB") == "configs/jobB.yaml"
+    assert _renamed(_reloaded(g), "jobC") == "configs/jobC.yaml"
+
+
+def test_a_typed_save_as_path_stays_over_a_reload_and_a_rename():
+    f = webui.headless_form()
+    _renamed(f, "jobA")
+    f.extras["wizard_cfg_path"].value = "configs/mine.yaml"
+    f.rules.settle()
+    g = _reloaded(f)
+    assert g.rules.save_path_typed and _renamed(g, "jobB") == "configs/mine.yaml"
+
+
+def test_an_emptied_save_as_path_follows_the_job_after_a_reload():
+    f = webui.headless_form()
+    _renamed(f, "jobA")
+    f.extras["wizard_cfg_path"].value = ""
+    f.rules.settle()
+    assert _renamed(_reloaded(f), "jobB") == "configs/jobB.yaml"
+
+
+def test_a_default_path_the_review_had_not_moved_yet_follows_after_a_reload():
+    """The job renamed while the review could not run (a half-typed number), then a reload: the path is still the
+    wizard's own default, so once the review runs it follows the new name (the saved state says so; the path's text
+    alone would look typed)."""
+    f = webui.headless_form()
+    _renamed(f, "jobA")
+    f.w["job_name"].value = "jobB"  # (no review: it could not read the form)
+    g = _reloaded(f)
+    assert not g.rules.save_path_typed and g.extras["wizard_cfg_path"].value == "configs/jobA.yaml"
+    g.rules.review_save_path()
+    g.rules.settle()
+    assert g.extras["wizard_cfg_path"].value == "configs/jobB.yaml"
+
+
+def test_a_state_saved_before_4_74_2_is_judged_from_its_values():
+    """A .webui_form.json from before 4.74.2 does not say whether the path was typed: the job's own default is the
+    wizard's, any other path the user's."""
+    old = ("save_path_typed", "last_save_path")
+    f = webui.headless_form()
+    _renamed(f, "jobA")
+    assert _renamed(_reloaded(f, drop=old), "jobB") == "configs/jobB.yaml"
+    f.extras["wizard_cfg_path"].value = "configs/mine.yaml"
+    f.rules.settle()
+    assert _renamed(_reloaded(f, drop=old), "jobC") == "configs/mine.yaml"
+
+
+def test_an_old_state_is_judged_by_the_job_name_while_a_setting_cannot_be_read(monkeypatch):
+    """A state from before 4.74.2 with a half-typed number on the page (the headless boxes refuse one, so to_config
+    fails here instead): the job name box still decides."""
+    f = webui.headless_form()
+    _renamed(f, "jobA")
+
+    def unreadable(self):
+        raise ValueError("could not convert string to float: 'x'")
+
+    monkeypatch.setattr(webui.Form, "to_config", unreadable)
+    g = _reloaded(f, drop=("save_path_typed", "last_save_path"))
+    assert not g.rules.save_path_typed and g.rules.last_save_path == "configs/jobA.yaml"
 
 
 def test_the_prompt_check_settings_round_trip_through_the_page():
