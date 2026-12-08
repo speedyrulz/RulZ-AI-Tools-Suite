@@ -43,7 +43,10 @@ Identity preset switch and Split the region sweeps' greying over (the older step
 "prodigyplus_reload" was recorded first on the code before the engine's page state kept the values prodigyplus holds
 (the user's values came back only after that fix: the two steps that leave prodigyplus after a reload changed).
 "load_reload" (added in 4.74.1) was recorded first on the code before the page saved the loaded config with the form
-(after its first reload the loaded settings without a field fell back to their defaults).
+(after its first reload the loaded settings without a field fell back to their defaults). "save_path_reload" (added in
+4.74.2) records the wizard's Save as path over reloads; the page's Save as follows the job name only from the wizard's
+review, which a page that never opened that step does not run, so the rename after a reload is checked by
+tests/test_webui_form_state.py on the headless form.
 
 --dump-controls writes rulztrainer/app/form_controls.json, the control spec the headless form is built from: every
 Form.w and Form.extras key of the fresh classic page in order (kind, value, choices, greyed out) and the rules
@@ -218,6 +221,9 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
     ("load_reload", [("load", {"model_path": "krea/Krea-2-Raw", "lora_dropout": 0.1, "min_bucket_side": 384,
                                "caption_ext": ".caption"}), ("reload",), ("set", "learning_rate", 0.0002),
                      preset("FIBO-2.0-dev"), ("reload",), ("reload",)]),
+    # the wizard's Save as path over a reload: the job's own default follows a rename after it, a typed one stays
+    ("save_path_reload", [("set", "job_name", "jobA"), ("reload",), ("set", "job_name", "jobB"),
+                          ("extra", "wizard_cfg_path", "configs/mine.yaml"), ("reload",), ("set", "job_name", "jobC")]),
 ]
 
 # the scenario run once through .value and once through NiceGUI's User API (UserInteraction): both must record alike

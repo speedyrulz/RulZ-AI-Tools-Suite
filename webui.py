@@ -25369,7 +25369,8 @@ def build_page(local: bool = True):
         engine = f.rules.page_state()
         return {"form": f.snapshot(form_state.get("form")), "base": f.base_state(), "advanced": engine["advanced"],
                 "wizard_set_up": wizard.set_up, "wizard_goal": wizard.goal, "preset_note": preset_note.text,
-                "preset_snapshot": engine["preset_snapshot"], "prodigyplus_held": engine["prodigyplus_held"]}
+                "preset_snapshot": engine["preset_snapshot"], "prodigyplus_held": engine["prodigyplus_held"],
+                "save_path_typed": engine["save_path_typed"], "last_save_path": engine["last_save_path"]}
 
     def restore_page(state: dict) -> None:
         wizard.set_up = False  # its follow-the-form reactions stay out of the restoring
