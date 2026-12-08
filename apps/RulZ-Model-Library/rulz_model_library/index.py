@@ -313,6 +313,24 @@ class Index:
             conn.commit()
         self._bump()
 
+    def upsert_files(self, recs: list[dict], scan_id: int) -> None:
+        """Write a batch of scanned files in one short transaction (the write lock is taken first, so the old hash
+        each row carries over is read under it). Nothing is left open: all rows are written or none."""
+        if not recs:
+            return
+        conn = self._conn()
+        if conn.in_transaction:
+            conn.commit()
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            for rec in recs:
+                self.upsert_file(rec, scan_id, commit=False)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        self._bump()
+
     def commit(self) -> None:
         self._conn().commit()
         self._bump()

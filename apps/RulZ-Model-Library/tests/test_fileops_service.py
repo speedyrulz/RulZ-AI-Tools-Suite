@@ -4,6 +4,7 @@ test turns it on."""
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -14,6 +15,10 @@ from rulz_model_library import config, fileops, fsops, hashing, hostcheck, servi
 from rulz_model_library.config import Root, Settings
 from rulz_model_library.index import Index
 from rulz_model_library.service import Library
+
+IS_WIN = sys.platform.startswith('win')
+NEEDS_WIN_HOST = pytest.mark.skipif(
+    not IS_WIN, reason='a copy between Windows and WSL needs a Windows host (drive-letter paths)')
 
 
 def wait_until(cond, timeout=20.0):
@@ -634,6 +639,7 @@ def test_wsl_delete_passes_the_holding_override(libs, monkeypatch):
     assert lib.file('wsl:' + fake.path) is None
 
 
+@NEEDS_WIN_HOST
 def test_wsl_to_windows_move_copies_through_the_agent_and_holds_in_wsl(libs, monkeypatch, tree):
     fake = FakeAgent(monkeypatch)
     lib = libs([WROOT] + roots_for(tree), wsl_distro='Ubuntu-24.04')
@@ -656,6 +662,7 @@ def test_wsl_to_windows_move_copies_through_the_agent_and_holds_in_wsl(libs, mon
     assert lib.file(key) is None
 
 
+@NEEDS_WIN_HOST
 def test_windows_to_wsl_move_holds_the_windows_original(libs, monkeypatch, tree):
     fake = FakeAgent(monkeypatch)
     lib = libs([WROOT] + roots_for(tree), wsl_distro='Ubuntu-24.04')
@@ -672,6 +679,7 @@ def test_windows_to_wsl_move_holds_the_windows_original(libs, monkeypatch, tree)
     assert rec['side'] == 'wsl' and rec['mtime'] == 1733000001.0 and rec['hash_state'] == 'done'
 
 
+@NEEDS_WIN_HOST
 def test_a_failed_wsl_copy_cleans_up_only_what_it_made(libs, monkeypatch, tree):
     """A killed helper may leave partials and folders behind: the Library removes exactly the ones the helper said
     it created and did not remove, never every planned partial (one may have been someone else's file)."""
@@ -696,6 +704,7 @@ def test_a_failed_wsl_copy_cleans_up_only_what_it_made(libs, monkeypatch, tree):
     assert ('copy', fileops.CANCEL_GRACE, True) in fake.graces  # a real copy can be cancelled cleanly
 
 
+@NEEDS_WIN_HOST
 def test_a_failed_wsl_copy_that_made_nothing_removes_nothing(libs, monkeypatch, tree):
     """An exclusive-create collision (a file already had the partial's name) reports no partial: nothing is removed."""
     fake = FakeAgent(monkeypatch)

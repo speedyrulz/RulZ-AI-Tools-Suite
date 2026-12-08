@@ -2,6 +2,8 @@
 import dataclasses
 import hashlib
 import json
+import os
+import sys
 import threading
 import time
 
@@ -10,6 +12,8 @@ import pytest
 from rulz_model_library import civitai, hashing, scan, service, sources, wsl
 from rulz_model_library.config import Root, Settings
 from rulz_model_library.service import Library
+
+IS_WIN = sys.platform.startswith('win')
 
 
 def wait_until(cond, timeout=20.0):
@@ -758,12 +762,21 @@ def test_overlapping_roots_are_refused(libs, tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='inside LLM models, which is already scanned'):
         lib.add_root('win', str(child))
     with pytest.raises(ValueError, match='already in the list'):
-        lib.add_root('win', str(parent).upper())
+        lib.add_root('win', str(parent) + os.sep)  # the same folder, with a trailing separator
     assert lib.add_root('win', str(sibling)).path == str(sibling)
     lib2 = libs([Root('win-x', 'Child root', 'win', str(child), 'custom')])
     with pytest.raises(ValueError, match='contains Child root, which is already scanned'):
         lib2.add_root('win', str(parent))
     assert len(lib2.roots()) == 1
+
+
+@pytest.mark.skipif(not IS_WIN, reason='case-insensitive file system')
+def test_the_same_folder_in_another_case_is_refused(libs, tmp_path):
+    parent = tmp_path / 'models'
+    parent.mkdir()
+    lib = libs([Root('win-llm', 'LLM models', 'win', str(parent), 'llm')])
+    with pytest.raises(ValueError, match='already in the list'):
+        lib.add_root('win', str(parent).upper())
 
 
 def test_overlapping_wsl_roots_are_refused_and_other_side_is_free(libs, tmp_path, monkeypatch):

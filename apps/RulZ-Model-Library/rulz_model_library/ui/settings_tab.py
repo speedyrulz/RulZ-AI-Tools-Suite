@@ -39,6 +39,7 @@ class SettingsTab:
         self._theme_toggle: Any = None
         self._holding_days_input: Any = None
         self._civitai_button: Any = None
+        self._civitai_status: Any = None
         self._syncing_theme = False
 
     def _settings_problem(self) -> bool:
@@ -142,6 +143,10 @@ class SettingsTab:
                         icon='travel_explore',
                         on_click=self._civitai_lookup_all,
                     ).props('outline dense no-caps color=primary')
+                # the count while a run goes, the reason after a run that stopped (the page's own timer refreshes it)
+                self._civitai_status = ui.label('').classes('text-xs rulz-muted')
+                self._civitai_status.set_visibility(False)
+                ui.timer(1.0, self._poll_civitai)
 
             # Deleted files
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
@@ -406,6 +411,27 @@ class SettingsTab:
     async def _save_bool(self, field: str, value: bool, switch: Any = None) -> None:
         if not await self._save_fields({field: value}) and switch is not None:
             switch.set_value(bool(getattr(self.library.settings(), field, not value)))
+
+    def _poll_civitai(self) -> None:
+        label = self._civitai_status
+        status_fn = getattr(self.library, 'civitai_status', None)
+        if label is None or status_fn is None:
+            return
+        try:
+            st = status_fn() or {}
+        except Exception:
+            return
+        stopped = str(st.get('stopped') or '')
+        if st.get('running'):
+            text = 'Looked up %d of %d' % (int(st.get('done') or 0), int(st.get('total') or 0))
+            if st.get('errors'):
+                text += ', %d failed' % int(st['errors'])
+        else:
+            text = stopped
+        warn = bool(stopped) and not st.get('running')
+        label.set_text(text)
+        label.classes(add='rz-warn' if warn else 'rulz-muted', remove='rulz-muted' if warn else 'rz-warn')
+        label.set_visibility(bool(text))
 
     def _civitai_lookup_all(self) -> None:
         try:
