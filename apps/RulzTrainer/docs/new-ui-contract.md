@@ -1,11 +1,12 @@
-# New UI contract (phase 1, release 1)
+# New UI contract (phase 1, releases 1 and 2)
 
 The new React front end (`web/`) and the Python server talk only through what this file names. It is the contract
 between the two halves of the UI rewrite (plan: phase 1 "Foundations"). Change it here first, then on both sides.
 
 Release 1 of phase 1 ships the frame (top bar, five places, run pill, theme), the job-state move, the run address,
 the API, the live connection and the safety checks. Release 2 adds the settings schema, the server-owned settings
-draft and the shared Model rules; its routes are listed at the end and are not built in release 1.
+draft and the shared Model rules; their contract is at the end ("Release 2"). The draft's link to the classic form
+(from-classic, to-classic) and Start from the draft come in phase 3.
 
 ## Where things live
 
@@ -149,7 +150,8 @@ across restarts, and never holds a file path.
 ### Errors
 
 `{"error": "<code>", "message": "<one sentence>"}` with the HTTP status. Codes: `token` 401, `host` 403, `local_only`
-403, `run` 404, `bad_request` 400.
+403, `run` 404, `bad_request` 400; and for the draft (release 2): `rev` 409, `too_large` 413, `draft` 500 (a change
+that could not be applied) and 503 (no draft in this server).
 
 ## Live connection: `GET /api/v1/live` (WebSocket)
 
@@ -217,7 +219,199 @@ and `queue`; phase 6 adds `fleet`, `task` and `vast.credit`.
   (`rulztrainer/app/buildstamp.py`) and in `web/scripts/stamp.mjs`.
 - Alarm when `web/dist/` is over 3 MB uncompressed (a pytest).
 
-## Release 2 (not built in release 1)
+## Release 2: the settings list and the draft
 
-`GET /api/v1/schema`, `GET /api/v1/draft`, `PATCH /api/v1/draft {rev, set}` (stale rev: 409 with the current state),
-`POST /api/v1/draft/from-classic`, `POST /api/v1/draft/to-classic`. Their contract is written before release 2 starts.
+### `GET /api/v1/schema` (built)
+
+The settings list the Train page is built from: one entry per `TrainConfig` field. A GET needs no token; the Host check
+applies. The body is built once per process (`rulztrainer/app/schema.py`) from `rulztrainer/app/settings_schema.json`
+(edited by hand; `scripts/import_settings_catalogue.py` made it once from the phase 0 catalogue).
+
+- `ETag`: a strong tag over the body (`"<32 hex>"`); `Cache-Control: no-cache`. A matching `If-None-Match` (also `W/`
+  forms, a list, or `*`) gets 304 with the same ETag and no body.
+- Body: `{"version": 1, "sections": [...], "families": [...], "levels": [...], "settings": [...]}`.
+  - `sections`: `{"name", "order"}` in order: 1 Goal and model, 2 Dataset, 3 Training, 4 Adapter, 5 Likeness,
+    6 Previews and saving, 7 Experiment, 8 Where to run, then 9 "Tool (not a setting)" and 10 "Summary panel" (the
+    latter two hold fields the page shows in tools or the summary, not on the settings sheet).
+  - `families`: `{"name", "label", "video"}` for every model family (`rulztrainer.archs.ARCH_NAMES`, in that order).
+  - `levels`: `["guided", "all", "experimental", "config"]` (the catalogue's four levels; the front end decides which
+    it shows).
+  - `settings`, sorted by `section_order` then `order`; each:
+
+| Field | Meaning |
+| --- | --- |
+| `key` | the `TrainConfig` field name |
+| `type` | `str`, `int`, `float`, `bool`, `list`, `list[str]`, `list[int]`, `list[float]`, `list[dict]` or `bool \| str` |
+| `default` | read from `TrainConfig()` when the list is built (not stored), as JSON |
+| `level` | one of `levels` |
+| `section`, `section_order` | the sheet section (names and numbers as in `sections`) |
+| `subgroup`, `order` | the group inside the section; `order` is unique inside the section |
+| `label`, `hint` | the text (`label` is the classic page's; empty for a setting that page has no control for) |
+| `classic_section`, `classic_advanced_only`, `in_wizard` | where the classic page shows it, and whether it is behind Advanced / in the Wizard |
+| `family_note`, `notes` | the catalogue's human notes (kept as text; a test checks `family_note` against capabilities) |
+| `restricted` | `{family: {...}}`, computed from `rulztrainer/capabilities.py` (below); `{}` when no family restricts it |
+| `form_keys` | the draft's keys (the classic form's controls) that edit the setting, in the page's order; `[]` when the page has no control for it (a loaded config's value is kept) |
+| `form_key` | the one control that holds the setting: the one of its own name, else the only one; `null` when there is none or several hold it together |
+
+- `restricted[family]` is `{"kind", "reason", "default", "only"?, "forbid"?, "when"?}`:
+  - `kind` `"refused"`: the family refuses some value of the setting whatever else is set; `only` lists the values it
+    accepts, or `forbid` the values it refuses; `default` is the value the page puts back.
+  - `kind` `"ignored"`: the run never reads the setting for that family; any value passes (the page greys it out).
+  - `kind` `"limited"`: the rule holds only while another setting has one of some values: `when` is `{"field",
+    "values"}` (a Keel optimizer, for the face gain). Outside that, any value passes.
+  - `reason` is the classic page's text ("Not available for Krea 2: ..."). Families with no entry have no restriction.
+  - A family that is not a video model also holds the frame settings at 1 (`only: [1]`).
+- No options list (the choices of a control come with the draft: `fields[key].options`).
+- Every new `TrainConfig` field gets an entry in `settings_schema.json`: `tests/test_settings_schema.py` fails without
+  one and says what to add.
+- **`form_keys` and `form_key`** come from `rulztrainer/app/settings_form_keys.json`, which
+  `tests/golden/form_keys.py --write` computes and nobody edits: on a headless classic form with no Model rule wired, a
+  config with one field changed is loaded (`Form.from_config`) and the controls that change are the candidates; each is
+  put back alone and kept only when that moves the field in `Form.to_config()`. A field the default model does not
+  settle is tried on other models (a video model for the frame settings, SDXL, Z-Image, the Wan 2.2 experts, MiniMax
+  H3); a few need another setting first (`sweep_split` with `sweep_async` on, `race_pick` with `race_follow`,
+  `nvfp4_backward_cache` with the FP4 backward, `turbo_lora_2` on the Wan 2.2 experts). A hand-written exceptions table
+  (with reasons) takes what neither direction settles; it is empty today. The schema test recomputes the map and fails
+  when the file is stale. One control may hold several settings (`datasets`: `datasets` and `dataset_dir`); one
+  setting may need several controls (`lora_targets`: the `target_*` boxes; `sample_width` and `sample_height`:
+  `sample_aspect` and `sample_mp`; `turbo_lora`: `turbo_mode` and `turbo_lora`; `model_path`: `model_preset` and
+  `model_path`, the latter read only while the model is "Custom path / repo id").
+
+### The settings draft (built)
+
+One draft per server, held by the server, so a phone and a desktop edit one set of settings. It is the classic Train
+form without a page (`webui.headless_form`, through `Hooks.form_factory`) with the classic form's Model rules
+(`rulztrainer/app/rules.py`): a change sent here runs every rule the classic form runs on that change, **as on a
+classic form whose wizard was never set up**. The draft is the form with the wizard untouched: once a person has set
+up the classic wizard (which `.webui_form.json` keeps across restarts), the classic page also puts the wizard goal's
+recipe over a model switch; the draft does not. Its engine keeps the **Advanced state off** (Alpha follows Rank): the
+Advanced state is not a draft value (one draft, many viewers, each with their own view level), it is never saved, and
+phase 3 decides how a viewer's level reaches the engine. The draft is made on the first request that needs it.
+
+#### `GET /api/v1/draft`
+
+No token; the Host check applies. `Cache-Control: no-store`.
+
+```json
+{"version": 1, "rev": 3,
+ "values": {"model_preset": "Krea-2-Raw", "lora_rank": 32.0, "datasets": [{"path": "D:/datasets/subject", "resolutions": [1.0], "repeats": 1}], "...": "..."},
+ "fields": {"optimizer": {"enabled": true, "options": [["adamw", "adamw"], ["prodigyplus", "prodigyplus"]]},
+            "block_swap": {"enabled": false, "note": "Not available for SDXL: ..."}, "...": {}},
+ "config": {"seed": 42, "...": "..."},
+ "issues": [{"message": "No dataset: pick at least one (datasets), or set dataset_dir"}],
+ "notices": [], "errors": []}
+```
+
+- `values`: every control of the classic form (Form.w and Form.extras: 440 keys, the control spec
+  `rulztrainer/app/form_controls.json`) by key, as the form holds it (`Form.snapshot()`): what the classic form holds,
+  including what `to_config` refuses (an emptied number box is `null`). The composite controls as their stand-ins keep
+  them: `datasets` the ticked rows (`{"path", "resolutions", "repeats", "trigger"?, "class"?, "kind"?, "weight"?,
+  "samples"?, "control_dir"?, "probe_face_prompt"?, "probe_body_prompt"?}`), `race_configs` and `merge_loras` their
+  row lists. A number that is not finite comes as text. `device` and `text_encoder_device` hold the control spec's
+  neutral values (`cpu`, `auto`) until phase 3 fills them from this machine; `config` shows the same.
+- `fields`: every key of `values`: `enabled` (false: greyed out on the classic page right now); `options` for a select
+  or radio only, as `[value, label]` pairs (the model's refused choices already taken out); `note` where the engine
+  holds a reason text for the key: the picked model's "Not available for <model>: ..." under a setting it does not
+  take, and the greying rules' texts (Scale LR to alpha = rank; the weight noise controls; the schedule, warm-up and
+  final share). The other reasons come in phase 3: the prodigyplus locks (`learning_rate`, `lora_ema`,
+  `max_grad_norm`: the classic page's note under Optimizer), `sweep_split` (greyed out while `sweep_async` is off),
+  the controls the classic page hides for a model (visibility), and the Identity preset's status note (kept by the
+  classic page, not saved with the draft).
+- `config`: `Form.to_config().to_dict()`, or `null` when `to_config` refuses the form.
+- `issues`: `[{"field"?, "key"?, "message"}]`, what the classic page would refuse now. When `to_config` refuses the
+  form (what classic Save and Start refuse with "A setting is invalid: ..."), that is the one issue and `config` is
+  null. Otherwise the run's own check, `TrainConfig.validate()` on a copy (which includes a race's checks, the part
+  of it classic Start runs before starting; the wizard's review and the job run all of it): its first refusal, with
+  `field` and `key` (the `form_key`) when a model's table (`capabilities.py`) raised it. Not in `issues`: what classic
+  Start checks on this machine at that moment (`webui._start_training`: a job or LoRA test already running, Hugging
+  Face access, the Merge LoRAs files, the dataset, model and Turbo LoRA files existing, the job name taken by the
+  queue): that comes with the Start route (phase 3). `validate()` resolves the dataset paths, so an
+  issue can depend on the machine. Issues describe the draft's state and are computed on every answer. Working them
+  out never fails an answer: whatever goes wrong while checking (a saved value the check cannot take, say a file name
+  with a NUL character in a draft file from before the PATCH check) is itself the issue.
+- `notices`: the notices the classic page would show (`ui.notify`: `{"type", "message"}`) raised while answering
+  this request; `errors`: a Model rule handler that raised while answering it (`"<Type>: <message>"`, as NiceGUI
+  logs it; the other handlers still ran), and a draft file that could not be written. Both belong to the one request:
+  a GET never leaves them for the next PATCH.
+
+#### `PATCH /api/v1/draft`
+
+Needs the token. Body `{"rev": <the rev the change was made on>, "set": {<key>: <value>, ...}}`, at most 256 KB (more:
+413 `too_large`).
+
+- **400 `bad_request`**, nothing applied and the rev unchanged: a body that is not that object (another member, `rev`
+  not a whole number of 0 or more, `set` not an object, not JSON, `NaN` or `Infinity`, a number too large for a float
+  such as `1e309`, nested too deep to parse), or a key that is not a control of the draft or that PATCH does not
+  take. `keys` lists the keys refused. A `Content-Length` that is not ASCII digits is left to the read's own 256 KB
+  cap.
+- **409 `rev`** when `rev` is not the draft's: `{"error": "rev", "message", "draft": <the draft as GET answers it>}`.
+  Nothing is applied; the browser applies its change to that draft again.
+- **The order**: the model first (`model_preset`, then `model_path`, which acts under "Custom path / repo id"), then
+  `model_source` (the page offers single files only for a model that takes them, so the source is checked on the
+  model this PATCH picks), then `turbo_mode`, then `optimizer` (their rules follow the model), then the rest in the
+  page's order (the control spec's order). Each value is set as a person's change (`.value = `), so every rule
+  wired to it runs; deferred work then settles.
+- **`skipped`**: `[{"key", "reason"}]`, values a person could not give on the page at that moment, checked as each key
+  comes (after the keys before it have applied): a greyed-out control (`greyed out`), a choice not among its options,
+  a number box given anything but a finite number a float can hold or `null` (`null`: an emptied box, which is set;
+  a JSON integer of 400 digits is `not a number`), a switch or checkbox given anything but `true` / `false`, a text
+  box given anything but text, or text with a C0 control character other than tab, line feed and carriage return
+  (code points 0 to 31: NUL above all, which no path or name can hold; a box of several lines takes the other three,
+  and the control spec does not tell the kinds of box apart, so a one-line box takes them too) or a lone surrogate
+  (a JSON escape of U+D800 to U+DFFF: UTF-8 cannot hold it, so no answer or file could), a `datasets` value that is not a list of objects with
+  a `path` the picker can hold (also a row whose text holds such a control character, or whose number is not finite
+  or too large, as given or as the picker reads it: `"weight": "inf"`), and single files (`model_source`) for a
+  model that reads Hugging Face only (the page hides that radio). The other keys still apply. A skipped value is this request's answer, never an
+  issue. Number boxes take numbers as the browser sends them (as floats: `32` is kept as `32.0`). Any other control
+  the classic page hides for the picked model is still taken in release 2 (phase 3 brings the page's visibility
+  rules to the draft).
+- **`overridden`**: keys of `set` that no longer hold the value asked for once the whole PATCH has applied (a later
+  key's rule changed them: `optimizer` adamw with `finetune` on, whose rule sets adafactor). A `datasets` value is
+  compared as the picker keeps it: the picker keeps its rows in the order it first saw them and the spelling of a
+  path it has seen (the classic list cannot be reordered), so a PATCH that asks for another order or spelling of the
+  same folders is applied as the picker holds it and listed in `overridden`.
+- **The answer**: 200 with the draft as GET answers it (its `notices` and `errors` are this PATCH's), plus `skipped`
+  and `overridden`. The rev goes up by one only when the draft changed (the saved state before and after); a PATCH
+  that changes nothing keeps the rev and writes no file.
+- **500 `draft`**: a change that raised although it was checked first: the draft goes back to its state before this
+  PATCH, at the same rev ("the draft is as it was"). A state that cannot be put back either gives a fresh draft (the
+  defaults) at a new rev, saved at once so a restart does not bring back an older file, and the message says the
+  draft was reset. If that save fails too, the message says so: until a change is saved, a restart can bring back
+  the older saved draft.
+- **The keys PATCH takes**: every control of the form (Form.w and Form.extras) except `device` and
+  `text_encoder_device` (this machine's GPUs: phase 3 fills them), `race_configs` and `merge_loras` (row lists the
+  classic page's own row editors check row by row, which the key sweep that proved the draft's form matches the page
+  left out; phase 3 brings their editors). No key served or taken is a secret: no control or `TrainConfig` field holds
+  a token, key or password (a test checks the names; `tokenizer_path`, `max_token_length` and
+  `target_token_refiner` match the pattern and are none).
+
+#### Persistence
+
+- The draft is kept in `.webui_draft.json` beside `.webui_form.json` (`Hooks.draft_file`; git-ignored), written whole
+  (a temporary file, then a replace) after every PATCH that changed it: `{"version": 1, "rev", "form": <values>,
+  "preset_snapshot": <the settings from before the Identity preset, or null>, "prodigyplus_held": <the values of
+  learning_rate, lora_ema and max_grad_norm from before prodigyplus locked them, {} while it is not the optimizer>}`.
+  The Advanced state is never in it.
+- On the first request after a start the server reads it back: a new form, `restore(form)`, then the engine's page
+  state: the settings from before the Identity preset (switching it off still brings them back) and the values
+  prodigyplus holds (restore puts the locked values back before the optimizer, whose rule would then hold those:
+  leaving prodigyplus gives the user's values back), with the Advanced state off. A file written before
+  `prodigyplus_held` (4.74.0 before its fix) loads as before. The classic page keeps the same in `.webui_form.json`.
+  The rev goes on from the saved one.
+- A fresh draft is not a restored one in one way: a fresh classic page never applies the default model's own limits
+  (MOSS-Image's rules: known classic bug 1, kept for the owner's decision), and a fresh draft does as the page does;
+  `restore()` applies the restored model's limits (`apply_family_support`), so a restart does. Until that is
+  decided, a draft's `fields` can differ before and after its first restart without any change of the user's (on
+  the default model: nine settings only video, SDXL or Z-Image models take come back greyed out, with their notes;
+  the values and the config stay the same). A file that cannot be read or used is moved to `.webui_draft.json.bad`, a line in the server's
+  log says so, and a fresh draft starts at rev 0 (a page still holding a rev of the old draft could match it by
+  chance; phase 3 adds a draft id to the rev check).
+- One lock around every read and change: two PATCHes on one rev, one wins and the other gets 409. The issues check
+  (`validate()`, which resolves the dataset paths) runs inside it, so a slow or missing drive slows every request to
+  the draft (not the classic page); phase 3, with viewers that ask often, moves it out of the lock.
+
+#### Still to come (phase 3)
+
+`POST /api/v1/draft/from-classic` and `POST /api/v1/draft/to-classic` (the classic form's `.webui_form.json` is a
+snapshot in the same keys), loading a config into the draft, Start from the draft, and the reasons and keys listed
+above as phase 3's.

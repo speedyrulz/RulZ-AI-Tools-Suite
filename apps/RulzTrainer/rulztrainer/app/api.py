@@ -4,14 +4,20 @@ mount(app, hooks) is called once from webui.py's __main__ block, never at import
 It adds
 - GET /app (a redirect to /app/), /app/ and any other path under /app/ (web/dist/index.html with a fresh token, or a
   file of web/dist when the path names one), /app/assets/* (files of web/dist/assets only);
-- GET /api/v1/state, /api/v1/runs/{id}, /api/v1/runs/{id}/files/{path}, and a JSON 404 for any other /api/v1 path;
+- GET /api/v1/state, /api/v1/schema, /api/v1/runs/{id}, /api/v1/runs/{id}/files/{path}, and a JSON 404 for any
+  other /api/v1 path;
+- GET and PATCH /api/v1/draft: the server-owned settings draft (draft.py; made on the first request, from
+  hooks.form_factory, kept in hooks.draft_file); a PATCH body is read up to 256 KB;
 - the /api/v1/live WebSocket (live.py).
 Every route here checks the Host header (security.HostPolicy), and every non-GET request under /api/v1 needs the
-page's token (X-RulZ-Token). The classic page's routes get none of this. Handlers that read job state or files are
-plain def: FastAPI runs them in its worker pool, off the event loop the classic page shares.
+page's token (X-RulZ-Token). The classic page's routes get none of this. Handlers that read job state or files, or
+the draft, are plain def: FastAPI runs them in its worker pool, off the event loop the classic page shares.
 """
 from __future__ import annotations
 
+import json
+import math
+import threading
 from pathlib import Path
 
 from fastapi import APIRouter, Depends
@@ -20,7 +26,8 @@ from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, Plain
                                  Response)
 from starlette.websockets import WebSocket
 
-from . import live, security, state
+from . import live, schema, security, state
+from .draft import MAX_BODY, Draft
 from .runs import Resolver, contained
 from .security import ApiError, HostPolicy, TokenStore, is_local_viewer
 from .state import Hooks
@@ -58,6 +65,39 @@ async def api_error_handler(request: Request, exc: ApiError) -> Response:
     if exc.plain:
         return PlainTextResponse(exc.message, status_code=exc.status, headers=NO_STORE)
     return error(exc.status, exc.code, exc.message)
+
+
+def _no_constant(name: str):
+    raise ValueError(f"{name} is not a JSON number")
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):  # (1e309: a number too large for a float reads as infinity)
+        raise ValueError(f"{text} is too large for a number")
+    return value
+
+
+async def json_body(request: Request):
+    """The request's JSON body, read up to draft.MAX_BODY (256 KB; more: 413). NaN and Infinity are refused (JSON has
+    neither), and so is a number too large for a float (1e309). A dependency, so the route itself stays a plain def
+    that runs in the worker pool. A Content-Length that is not a number is left to the read's own cap."""
+    length = request.headers.get("content-length") or ""
+    too_large = ApiError(413, "too_large", f"The body is larger than {MAX_BODY // 1024} KB.")
+    # (a superscript two is a digit to isdigit; int() refuses more than 4,300 digits, which are too large anyway;
+    # leading zeros are allowed in HTTP and do not make a length larger)
+    digits = length.lstrip("0") or "0"
+    if length.isascii() and length.isdigit() and (len(digits) > 12 or int(digits) > MAX_BODY):
+        raise too_large
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_BODY:
+            raise too_large
+    try:
+        return json.loads(data.decode("utf-8"), parse_constant=_no_constant, parse_float=_finite_float)
+    except (ValueError, RecursionError) as e:  # (UnicodeDecodeError is a ValueError; RecursionError: nested too deep)
+        raise ApiError(400, "bad_request", f"The body is not JSON: {e}") from e
 
 
 def _etag_matches(if_none_match: str | None, etag: str) -> bool:
@@ -102,6 +142,17 @@ class NewUI:
                                  fleet=hooks.fleet, where=f"vast.ai {inst['id']}" if inst else "this PC")
         self.cache = live.TopicCache({"current": lambda: state.current_topic(hooks, self.resolver.local_id),
                                       "machine": lambda: state.machine_topic(hooks)}, timing)
+        self._draft: Draft | None = None
+        self._draft_lock = threading.Lock()
+
+    def draft(self) -> Draft:
+        """The settings draft, made (or read back from its file) on the first request that needs it."""
+        with self._draft_lock:
+            if self._draft is None:
+                if self.hooks.form_factory is None:
+                    raise ApiError(503, "draft", "The settings draft is not available here.")
+                self._draft = Draft(self.hooks.form_factory, self.hooks.draft_file)
+            return self._draft
 
     def index(self) -> Response:
         try:
@@ -171,6 +222,15 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
         return JSONResponse(state.full_state(hooks, ui.resolver.local_id, local=is_local_viewer(request)),
                             headers=NO_STORE)
 
+    @api.get("/schema")
+    def api_schema(request: Request) -> Response:
+        """The settings list (schema.py): built once per process, revalidated with its ETag."""
+        body, etag = schema.served()
+        headers = {"ETag": etag, "Cache-Control": "no-cache"}
+        if _etag_matches(request.headers.get("if-none-match"), etag):
+            return Response(status_code=304, headers=headers)
+        return Response(body, media_type="application/json", headers=headers)
+
     @api.get("/runs/{run_id}")
     def api_run(run_id: str) -> Response:
         run = ui.resolver.resolve(run_id)
@@ -187,6 +247,17 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
         media = RUN_INLINE_TYPES.get(Path(f.name).suffix.lower())
         return send_file(f.path, request, media or "application/octet-stream", RUN_FILE_HEADERS,
                          download=media is None)
+
+    @api.get("/draft")
+    def api_draft() -> Response:
+        """The settings draft (draft.py): its values, what each control offers, the config and its issues."""
+        return JSONResponse(ui.draft().get(), headers=NO_STORE)
+
+    @api.patch("/draft")
+    def api_draft_patch(body=Depends(json_body)) -> Response:
+        """{"rev", "set"}: the changes, applied as a person's, in the classic order (draft.Draft.patch)."""
+        status, out = ui.draft().patch(body)
+        return JSONResponse(out, status_code=status, headers=NO_STORE)
 
     @api.api_route("/{rest:path}", methods=ALL_METHODS, include_in_schema=False)
     def api_unknown(rest: str) -> Response:
