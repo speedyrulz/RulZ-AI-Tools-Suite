@@ -288,7 +288,7 @@ def test_run_summary_and_unknown_runs(world):
     r = world.client.get(f"/api/v1/runs/{rid}")
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     assert r.json() == {"id": rid, "kind": "local", "job": "elena", "state": "finished", "step": 3, "total": 10,
-                        "where": "this PC"}
+                        "where": "this PC", "canonical": rid}  # (phase 2: every run answer names its canonical id)
     for bad in ("local:" + "0" * 24, "history:nope", "fleet:nope", "nonsense"):
         r = world.client.get(f"/api/v1/runs/{bad}")
         assert r.status_code == 404 and r.json()["error"] == "run", bad
@@ -333,9 +333,26 @@ def test_fleet_runs_answer_a_summary_and_no_files(world):
     world.ui.resolver.fleet = lambda: SimpleNamespace(load_run=lambda key: rec if key == rec["key"] else None)
     r = world.client.get("/api/v1/runs/fleet:7-elena-1")
     assert r.json() == {"id": "fleet:7-elena-1", "kind": "fleet", "job": "elena", "state": "finished", "step": 9,
-                        "total": 9, "where": "vast.ai 7"}
+                        "total": 9, "where": "vast.ai 7", "canonical": "fleet:7-elena-1"}
     r = world.client.get("/api/v1/runs/fleet:7-elena-1/files/status.json")
     assert r.status_code == 404 and r.json()["error"] == "run"
+
+
+def test_a_running_fleet_run_is_on_vast_and_cannot_be_stopped_here(world):
+    # The run page offers Stop and Kill only for a run whose place is this PC: a fleet run has no Previous Runs
+    # record (no "source"), and must still say vast.ai, with its GPU when the fleet record has one.
+    rec = {"key": "7-elena-1", "instance": 7, "job": "elena", "state": "running", "step": 3, "total": 9,
+           "gpu": "RTX 5090"}
+    world.ui.resolver.fleet = lambda: SimpleNamespace(load_run=lambda key: rec if key == rec["key"] else None)
+    st = world.client.get("/api/v1/runs/fleet:7-elena-1/status").json()
+    assert st["state"] == "running" and st["where"] == {"place": "vast.ai", "detail": "RTX 5090"}
+    rec.pop("gpu")
+    assert world.client.get("/api/v1/runs/fleet:7-elena-1/status").json()["where"] == {"place": "vast.ai",
+                                                                                        "detail": ""}
+    token = token_of(world.client.get("/app/").text)
+    for what in ("stop", "kill"):
+        r = world.client.post(f"/api/v1/runs/fleet:7-elena-1/{what}", headers={security.TOKEN_HEADER: token})
+        assert r.status_code == 409, (what, r.status_code, r.text)
 
 
 def test_mount_twice_is_refused(world):

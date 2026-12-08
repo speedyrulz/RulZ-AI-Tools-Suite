@@ -35,3 +35,44 @@ export function creditText(dollars: number, hoursLeft: number | null): string {
   const money = `$${dollars.toFixed(2)}`
   return hoursLeft == null ? money : `${money} · ${Math.round(hoursLeft)} h`
 }
+
+/** The classic's `f"{lr:.2e}"`: 1e-4 -> "1.00e-04". "-" when there is no number. */
+export function sciText(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return '-'
+  if (v === 0) return '0.00e+00'
+  const [m, e] = v.toExponential(2).split('e')
+  const sign = e.startsWith('-') ? '-' : '+'
+  return `${m}e${sign}${e.replace(/^[+-]/, '').padStart(2, '0')}`
+}
+
+/** One decimal, "n/a" when there is no number (the classic's likeness text, without a percent sign unless asked). */
+export function oneDecimal(v: number | null | undefined, suffix = ''): string {
+  return v == null || !Number.isFinite(v) ? 'n/a' : `${v.toFixed(1)}${suffix}`
+}
+
+/** 4 decimals for loss; "-" when unknown. */
+export function fourDecimals(v: number | null | undefined): string {
+  return v == null || !Number.isFinite(v) ? '-' : v.toFixed(4)
+}
+
+/** "21 min", "2 h 05 min", "40 s": a span of seconds as the classic's `duration_text`. */
+export function durationText(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return ''
+  const s = Math.round(seconds)
+  if (s < 60) return `${s} s`
+  return etaText(s) || '1 min'
+}
+
+const WHEN = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+
+/** Epoch seconds -> "Dec 8, 09:12"; "" when unknown. */
+export function whenText(epoch: number | null | undefined): string {
+  if (epoch == null || !Number.isFinite(epoch) || epoch <= 0) return ''
+  return WHEN.format(new Date(epoch * 1000))
+}
+
+/** A whole-number percent of step over total, or null. */
+export function percentOf(step: number | null | undefined, total: number | null | undefined): number | null {
+  if (step == null || total == null || !(total > 0)) return null
+  return Math.max(0, Math.min(100, Math.round((100 * step) / total)))
+}

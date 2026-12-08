@@ -18,6 +18,8 @@ export default defineConfig({
         chunkFileNames: 'assets/[name].js',
         assetFileNames: (info) => (info.names?.[0]?.endsWith('.css') ? 'assets/index.css' : 'assets/[name][extname]'),
         manualChunks(id) {
+          // ECharts and its renderer load only when the first chart is drawn: assets/charts.js
+          if (id.includes('node_modules/echarts') || id.includes('node_modules/zrender') || id.endsWith('/src/charts.ts')) return 'charts'
           if (id.includes('node_modules')) return 'vendor'
           return undefined
         }

@@ -1,0 +1,317 @@
+"""What the new UI's buttons do on a run, the queue and the settings (docs/new-ui-contract.md, "Phase 2: Runs"). Each
+function checks the state on the server first and raises ApiError(409, "state", ...) when the action does not fit; the
+real work is webui's own functions through `Hooks`. They block (disk, processes): call them off the event loop."""
+from __future__ import annotations
+
+import contextlib
+import os
+from pathlib import Path
+from typing import Any
+
+from .runs import Resolver, Run
+from .security import ApiError
+from .state import Hooks
+
+LABEL_MAX = 200
+KEEP_MAX = 10000
+
+
+def state_error(message: str) -> ApiError:
+    return ApiError(409, "state", message)
+
+
+def bad(message: str) -> ApiError:
+    return ApiError(400, "bad_request", message)
+
+
+def _need(fn, what: str):
+    if fn is None:
+        raise ApiError(503, "unavailable", f"{what} is not available in this server.")
+    return fn
+
+
+def _live_run(run: Run, what: str) -> None:
+    if not run.live():
+        raise state_error(f"{what}: this run is not running now.")
+
+
+def _job_lock(hooks: Hooks):
+    """The job's start lock (an RLock the classic stop/kill take again in this thread): held around the check that the
+    run is live and the hook that acts on "the live job", so the queue cannot start the next job in between."""
+    lock = getattr(hooks.job, "start_lock", None)
+    return lock if lock is not None else contextlib.nullcontext()
+
+
+def _status(run: Run) -> dict:
+    st = run.status()
+    return st if isinstance(st, dict) else {}
+
+
+# ---------------------------------------------------------------- the live job
+
+
+def stop(run: Run, hooks: Hooks) -> dict:
+    with _job_lock(hooks):
+        _live_run(run, "Stop")
+        return {"ok": True, "message": _need(hooks.stop_training, "Stop")()}
+
+
+def kill(run: Run, hooks: Hooks) -> dict:
+    with _job_lock(hooks):
+        _live_run(run, "Kill")
+        return {"ok": True, "message": _need(hooks.kill_training, "Kill")()}
+
+
+def race_names(status: dict) -> list[str]:
+    return [str(n) for n in ((status.get("race") or {}).get("names") or [])]
+
+
+def race_drop(run: Run, hooks: Hooks, name) -> dict:
+    """The classic Drop button's rule: running, the name is a racer not dropped yet, no winner, not waiting for a pick."""
+    if not isinstance(name, str) or not name.strip():
+        raise bad("name: the configuration to drop.")
+    with _job_lock(hooks):
+        _live_run(run, "Drop")
+        rc = _status(run).get("race") or {}
+        if name not in race_names({"race": rc}):
+            raise bad(f"{name} is not a configuration of this race.")
+        if name in (rc.get("dropped") or {}) or rc.get("winner") or rc.get("awaiting"):
+            raise state_error(f"{name} cannot be dropped now (already out, the race is decided, or it waits for a pick).")
+        _need(hooks.request_race_drop, "Drop")(run.disk_folder(), name)
+    return {"ok": True, "message": f"{name} will be dropped after the current step."}
+
+
+def race_pick(run: Run, hooks: Hooks, name) -> dict:
+    """A relay race waiting for your pick (the classic Continue from button)."""
+    if not isinstance(name, str) or not name.strip():
+        raise bad("name: the configuration to go on from.")
+    with _job_lock(hooks):
+        _live_run(run, "Continue from")
+        rc = _status(run).get("race") or {}
+        if not rc.get("awaiting"):
+            raise state_error("This race is not waiting for a pick.")
+        if name not in (rc.get("alive") or []):
+            raise bad(f"{name} is not one of the configurations still in the race.")
+        _need(hooks.request_race_pick, "Continue from")(run.disk_folder(), name)
+    return {"ok": True, "message": f"Everyone continues from {name}."}
+
+
+# ---------------------------------------------------------------- the records
+
+
+def _history_root(res: Resolver) -> Path:
+    if res.history_root is None:
+        raise ApiError(503, "unavailable", "There is no Previous Runs folder in this server.")
+    return Path(res.history_root())
+
+
+def rename(run: Run, res: Resolver, label) -> dict:
+    """PATCH /runs/{id} {"label"}: a record only; "" gives the job and date back."""
+    from rulztrainer import history as H
+
+    if run.kind != "history" or run.record is None:
+        raise state_error("Only a run in Previous Runs can be renamed.")
+    if not isinstance(label, str) or len(label) > LABEL_MAX or any(ord(c) < 32 for c in label):
+        raise bad(f"label: text of at most {LABEL_MAX} characters.")
+    if not H.set_label(run.record["id"], label, _history_root(res)):
+        raise state_error("The label could not be saved now (the save folder is missing or being moved).")
+    return {"ok": True, "label": label.strip()}
+
+
+def remove(res: Resolver, ids) -> dict:
+    """POST /runs/remove {"ids"}: records only; the files stay."""
+    from rulztrainer import history as H
+
+    if not isinstance(ids, list) or not ids or len(ids) > 500 or not all(isinstance(i, str) for i in ids):
+        raise bad("ids: a list of run ids.")
+    rids = []
+    for i in ids:
+        run = res.resolve(i)
+        if run is None:
+            raise ApiError(404, "run", f"No such run: {i}")
+        if run.kind != "history" or run.record is None:
+            raise state_error(f"{i}: only runs in Previous Runs can be removed from the list.")
+        if run.live():
+            raise state_error(f"{i}: this run is running now.")
+        rids.append(run.record["id"])
+    n = H.delete_runs(list(dict.fromkeys(rids)), _history_root(res))
+    if rids and n == 0 and not H._can_write(_history_root(res)):
+        raise state_error("The save folder is missing or being moved: nothing was removed.")
+    return {"ok": True, "removed": n}
+
+
+# ---------------------------------------------------------------- files
+
+
+def _files_run(run: Run, what: str) -> Path:
+    folder = run.disk_folder()
+    if folder is None or not Path(folder).is_dir():
+        raise state_error(f"{what}: this run's job folder is gone or holds a later run.")
+    st = run.status()
+    rid = (st or {}).get("run_id")
+    if run.record is not None and rid and rid != run.record.get("id"):
+        raise state_error(f"{what}: this run's job folder holds a later run.")
+    return Path(folder)
+
+
+def trim_plan_view(plan) -> dict:
+    return {"refused": plan.refused or None, "keep": plan.keep, "count": plan.count, "bytes": plan.bytes,
+            "gb": round(plan.gb, 3), "target": plan.target.name if plan.target else None,
+            "files": [p.name for p in plan.move][:200], "kept_steps": plan.kept_steps, "moved": bool(plan.moved),
+            "summary": plan.summary()}
+
+
+def trim(run: Run, hooks: Hooks, keep, apply) -> dict:
+    from rulztrainer import trim as T
+
+    if isinstance(keep, bool) or not isinstance(keep, int) or not 1 <= keep <= KEEP_MAX:
+        raise bad(f"keep: a whole number from 1 to {KEEP_MAX}.")
+    if not isinstance(apply, bool):
+        raise bad("apply: true or false.")
+    if run.live():
+        raise state_error("Keep newest: this run is running now.")
+    folder = _files_run(run, "Keep newest")
+    busy = _need(hooks.busy_job_names, "Keep newest")()
+    plan = T.trim_checkpoints(folder, keep, busy, not apply)
+    if apply and plan.refused and not plan.moved and not plan.move:
+        raise state_error(plan.refused)
+    return trim_plan_view(plan)
+
+
+def report(run: Run, hooks: Hooks) -> dict:
+    from urllib.parse import quote
+
+    from rulztrainer import runreport
+
+    if run.live():
+        raise state_error("Report: this run is running now.")
+    folder = _files_run(run, "Report")
+    try:
+        done = runreport.generate(folder)
+    except runreport.ReportError as e:
+        raise state_error(f"No report: {e}") from e
+    except Exception as e:  # noqa: BLE001
+        raise ApiError(500, "report", f"No report ({e})") from e
+    files = []
+    for kind, path in done.items():
+        try:
+            rel = Path(path).relative_to(folder).as_posix()
+        except ValueError:
+            continue
+        files.append({"kind": kind, "name": Path(path).name,
+                      "url": f"/api/v1/runs/{quote(run.canonical, safe=':')}/files/{quote(rel)}"})
+    return {"ok": True, "files": files}
+
+
+def comfyui(run: Run, hooks: Hooks, name, how) -> dict:
+    """Copy to ComfyUI, as the classic Files box does (rulztrainer.comfycopy). name: a file's name or a pair's stem.
+    how: None (a conflict answers 409 `exists`), "replace" or "both"."""
+    from rulztrainer import comfycopy
+
+    if hooks.instance is not None and hooks.instance():
+        raise state_error("There is no ComfyUI beside a vast.ai instance.")
+    if not isinstance(name, str) or not name:
+        raise bad("name: the file to copy.")
+    if how not in (None, "replace", "both"):
+        raise bad("how: replace or both.")
+    folder = _files_run(run, "Copy to ComfyUI")
+    loras = _need(hooks.job_loras, "Copy to ComfyUI")(folder)
+    rows = _need(hooks.group_job_loras, "Copy to ComfyUI")(loras)
+    row = next((r for r in rows if Path(str(r["key"])).name == name or any(Path(f).name == name for f in r["files"])),
+               None)
+    if row is None:
+        raise ApiError(404, "run", "No such LoRA file in this run.")
+    files = [Path(f) for f in row["files"]]
+    settings = comfycopy.load_settings(_need(lambda: hooks.comfy_settings_path, "ComfyUI settings")() or "")
+    target_folder = settings["comfy_loras"].strip()
+    if not target_folder:
+        raise ApiError(409, "comfyui_folder", "Set the ComfyUI LoRA folder first (Settings > ComfyUI).")
+    if not Path(target_folder).is_dir():
+        raise ApiError(409, "comfyui_folder", f"Not a folder: {target_folder}. Set the ComfyUI LoRA folder again.")
+    arch = ""
+    try:
+        from rulztrainer.config import TrainConfig
+
+        arch = TrainConfig.load(folder / "config.yaml").arch_name()
+    except Exception:  # noqa: BLE001
+        arch = ""
+    pairs = [(src, comfycopy.target_path(target_folder, arch, src.name, settings["comfy_subfolders"]))
+             for src in files]
+    results: list[tuple[str, Path]] = []
+    try:
+        if len(pairs) == 1:
+            src, target = pairs[0]
+            if how == "both":
+                target = comfycopy.free_name(target)
+            try:
+                results.append((comfycopy.copy_lora(src, target, how == "replace"), target))
+            except FileExistsError:
+                raise ApiError(409, "exists", f"{target.name} is already in {target.parent} with other contents: "
+                               "replace it or keep both.") from None
+        else:
+            differ, same = _need(hooks.pair_conflicts, "Copy to ComfyUI")(pairs)
+            if differ and how is None:
+                raise ApiError(409, "exists", ", ".join(t.name for t in differ) +
+                               f" already exist in {differ[0].parent} with other contents: replace them or keep both.")
+            if how == "replace":
+                results, _left = _need(hooks.replace_pair, "Copy to ComfyUI")(pairs)
+            else:
+                targets = _need(hooks.keep_both_pair_targets, "Copy to ComfyUI")(pairs) if how == "both" else pairs
+                created = []
+                try:
+                    for src, dst in targets:
+                        existed = dst.exists()
+                        res = comfycopy.copy_lora(src, dst, False)
+                        results.append((res, dst))
+                        if res == "copied" and not existed:
+                            created.append(dst)
+                except OSError:
+                    for p in created:
+                        try:
+                            p.unlink()
+                        except OSError:
+                            pass
+                    raise
+    except ApiError:
+        raise
+    except OSError as e:
+        raise ApiError(500, "copy", f"Could not copy: {e}") from e
+    copied = [t for r, t in results if r != "same"]
+    return {"ok": True, "result": "copied" if copied else "same", "targets": [str(t) for _, t in results],
+            "copied": [str(t) for t in copied], "note": comfycopy.family_note(arch)}
+
+
+# ---------------------------------------------------------------- the queue
+
+
+def _queue(hooks: Hooks):
+    return _need(hooks.queue, "The queue")()
+
+
+def queue_pause(hooks: Hooks, paused) -> dict:
+    if not isinstance(paused, bool):
+        raise bad("paused: true or false.")
+    _queue(hooks).set_paused(paused)
+    return {"ok": True, "paused": paused}
+
+
+def queue_clear(hooks: Hooks) -> dict:
+    _queue(hooks).clear()
+    return {"ok": True}
+
+
+def queue_remove(hooks: Hooks, entry: str) -> dict:
+    if not _queue(hooks).remove(entry):
+        raise ApiError(404, "run", "No such waiting run.")
+    return {"ok": True}
+
+
+def queue_move(hooks: Hooks, entry: str, to) -> dict:
+    q = _queue(hooks)
+    if isinstance(to, bool) or not isinstance(to, int) or to < 0:
+        raise bad("to: a position, 0 for first.")
+    ids = [e.get("id") for e in q.snapshot().get("waiting", [])]
+    if entry not in ids:
+        raise ApiError(404, "run", "No such waiting run.")
+    q.move_to(entry, to)
+    return {"ok": True}

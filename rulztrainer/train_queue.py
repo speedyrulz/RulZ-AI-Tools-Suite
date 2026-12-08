@@ -161,6 +161,21 @@ class TrainQueue:
             self._write(data)
             return True
 
+    def move_to(self, entry_id: str, position: int) -> bool:
+        """Move a waiting run to a position (0 first; past the end means last). False when nothing changed."""
+        with self.lock:
+            data = self._read()
+            ids = [e["id"] for e in data["waiting"]]
+            if entry_id not in ids:
+                return False
+            i = ids.index(entry_id)
+            j = max(0, min(len(ids) - 1, int(position)))
+            if i == j:
+                return False
+            data["waiting"].insert(j, data["waiting"].pop(i))
+            self._write(data)
+            return True
+
     def clear(self) -> None:
         with self.lock:
             data = self._read()

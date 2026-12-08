@@ -1,0 +1,319 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Chart } from './Chart'
+import { buildOption } from './chartOptions'
+import { Left, lossSpecs, likenessSpecs, Metric, placeSpecs } from './chartsModel'
+import { useXMode } from './xaxis'
+import * as I from './icons'
+import { AppLink } from './components'
+import { Dialog, XSwitch } from './ui'
+import { Viewer, ViewerItem } from './Viewer'
+import { ApiError, runPath, sendJson } from './api'
+import { runHref } from './route'
+import { toast } from './toast'
+import { groupInt, oneDecimal } from './format'
+import {
+  Banner, banners, gpuLines, keyNumbers, likenessNow, racerRows, raceNote, workingRate
+} from './statusModel'
+import type { GpusData, PictureImage, PictureStep, Pictures, RunActivity, StatusAnswer } from './runTypes'
+import type { Machine, Run } from './types'
+import type { Loaded } from './useRuns'
+
+const SMOOTHING = 0.8
+
+export interface OverviewProps {
+  answer: StatusAnswer
+  /** The `current` topic's run when it is this run (its numbers are newer than the answer's). */
+  live: Run | null
+  isLive: boolean
+  job: string
+  state: string
+  rowError: string | null
+  placeholderWhen: string
+  machine: Machine | null
+  gpus: GpusData | null
+  pictures: Loaded<Pictures>
+  activity: RunActivity | null
+}
+
+function Banners({ list }: { list: Banner[] }) {
+  const [open, setOpen] = useState<string | null>(null)
+  if (!list.length) return null
+  const shown = list.slice(0, 2)
+  const more = list.slice(2)
+  return (
+    <div className="rp-banners" role="region" aria-label="Notices">
+      {shown.map((b) => (
+        <div key={b.id} className={`rp-bwrap${b.id === 'error' ? ' rp-bwrap--tall' : ''}`}>
+          <button type="button" className={`rp-banner rp-banner--${b.tone}`} data-open={open === b.id || undefined} title={b.text} aria-expanded={open === b.id} onClick={() => setOpen(open === b.id ? null : b.id)}>
+            {b.tone === 'info' ? <I.Info className="rz-icon" aria-hidden /> : <I.Warn className="rz-icon" aria-hidden />}
+            <span className="rp-banner__t">{b.text}</span>
+          </button>
+        </div>
+      ))}
+      {more.length > 0 && (
+        <div className="rp-bwrap">
+          <button type="button" className="rp-banner rp-banner--info" data-open={open === 'more' || undefined} aria-expanded={open === 'more'} onClick={() => setOpen(open === 'more' ? null : 'more')}>
+            <I.Info className="rz-icon" aria-hidden />
+            <span className="rp-banner__t">{open === 'more' ? more.map((b) => b.text).join('\n') : `${more.length} more ${more.length === 1 ? 'notice' : 'notices'}`}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function RaceStrip({ answer, job, running }: { answer: StatusAnswer; job: string; running: boolean }) {
+  const race = answer.status?.race
+  const rows = useMemo(() => racerRows(race, running), [race, running])
+  const [drop, setDrop] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [all, setAll] = useState(false)
+  const [cut, setCut] = useState(false)
+  const noteEl = useRef<HTMLParagraphElement>(null)
+  const note = race ? raceNote(race) : ''
+  const whole = all || !!race?.awaiting
+  // Never cut a line: the clamp is whole lines (the box is as tall as they are); "Show all" appears only when text is hidden.
+  useEffect(() => {
+    const el = noteEl.current
+    if (!el || whole) return
+    const measure = () => setCut(el.scrollHeight > el.clientHeight + 1)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [note, whole, rows.length])
+  if (!race || !rows.length) return null
+  const call = async (what: 'drop' | 'pick', name: string) => {
+    setBusy(true)
+    try {
+      await sendJson('POST', runPath(answer.canonical, `/race/${what}`), { name })
+      toast(what === 'drop' ? `Asked to drop ${name} after the current step.` : `Everyone continues from ${name}.`)
+    } catch (e) {
+      toast(e instanceof ApiError ? e.message : 'The request failed', 'error')
+    } finally {
+      setBusy(false)
+      setDrop(null)
+    }
+  }
+  return (
+    <section className="rp-race" aria-label="Configuration race">
+      <div className="rp-race__notebox">
+        <p ref={noteEl} className={`rp-race__note${whole ? ' rp-race__note--all' : ''}`}>{note}</p>
+        {!race.awaiting && (cut || all) && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : 'Show all'}</button>}
+      </div>
+      <div className="rp-race__rows">
+        {rows.map((r) => (
+          <div key={r.name} className={`rp-racer rp-racer--${r.tone}`} title={r.settings ? `${r.name}: ${r.settings}` : r.name}>
+            <div className="rp-racer__top">
+              <b className="rp-racer__name">{r.name}</b>
+              <span className="rp-racer__score rz-tnum">{oneDecimal(r.score, r.score == null ? '' : '%')}</span>
+            </div>
+            <div className="rp-racer__state">
+              {r.tone === 'win' ? <I.Trophy className="rz-icon" aria-hidden /> : r.tone === 'out' ? <I.Stop className="rz-icon" aria-hidden /> : r.tone === 'live' ? <I.Play className="rz-icon" aria-hidden /> : <I.Clock className="rz-icon" aria-hidden />}
+              <span>{r.state}</span>
+              {r.canPick && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy} onClick={() => call('pick', r.name)}>Continue from</button>}
+              {r.canDrop && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy} onClick={() => setDrop(r.name)}>Drop</button>}
+            </div>
+          </div>
+        ))}
+      </div>
+      {drop && (
+        <Dialog
+          title={`Drop ${drop} from the race?`}
+          desc={`It stops training now and its LoRA is saved as ${job}_${drop}_dropped; the race goes on without it. This cannot be undone.`}
+          onClose={() => setDrop(null)}
+          foot={<>
+            <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setDrop(null)}>Keep it</button>
+            <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy} onClick={() => call('drop', drop)}>Drop it</button>
+          </>}
+        />
+      )}
+    </section>
+  )
+}
+
+function GpuStrip({ answer, gpus, isLive }: { answer: StatusAnswer; gpus: GpusData | null; isLive: boolean }) {
+  if (!isLive) return null
+  const lines = gpuLines(gpus)
+  const note = answer.notes?.second_gpu
+  const ram = gpus?.ram
+  return (
+    <section className="rp-gpus" aria-label="GPUs">
+      {!gpus && <span className="rp-gpu rz-muted">Reading the GPUs.</span>}
+      {lines.map((g) => (
+        <span key={g.key} className="rp-gpu">
+          <I.Cpu className="rz-icon" aria-hidden />
+          <b>{g.label}</b>
+          <span className="rz-muted">VRAM {g.vram}</span>
+          <span className="rp-mini" aria-hidden><i style={{ width: `${Math.round((g.vramFrac ?? 0) * 100)}%` }} /></span>
+          <span className="rz-muted">Load {g.load}</span>
+        </span>
+      ))}
+      {ram && ram.total ? <span className="rp-gpu"><span className="rz-muted">Memory {oneDecimal(ram.used ?? 0)} / {Math.round(ram.total)} GB</span></span> : null}
+      {note && (
+        <span className="rp-gpu" title={[note.title, note.value, note.detail, note.sub].filter(Boolean).join(' · ')}>
+          <span className={`rz-dot ${note.dot}`.trim()} aria-hidden />
+          <b>{note.title}</b>
+          <span className="rz-muted">{[note.value, note.detail].filter(Boolean).join(' · ')}</span>
+        </span>
+      )}
+    </section>
+  )
+}
+
+function pictureCaption(i: PictureImage, n: number, kind: 'sample' | 'probe'): string {
+  if (kind === 'sample') return i.prompt ? i.prompt : `Sample ${n + 1}`
+  return [i.person, i.racer, i.kind ?? 'probe', i.seed != null ? `#${i.seed}` : ''].filter(Boolean).join(' ')
+}
+
+function scoreOf(i: PictureImage): number | null {
+  const v = i.combined ?? i.score ?? null
+  return v != null && Number.isFinite(v) ? v : null
+}
+
+function Newest({ pictures, answer, job, isLive, state }: { pictures: Loaded<Pictures>; answer: StatusAnswer; job: string; isLive: boolean; state: string }) {
+  const [at, setAt] = useState<number | null>(null)
+  const d = pictures.data
+  const sample: PictureStep | undefined = d?.samples[d.samples.length - 1]
+  const probe: PictureStep | undefined = d?.probes[d.probes.length - 1]
+  const items = useMemo<ViewerItem[]>(() => {
+    const out: ViewerItem[] = []
+    sample?.images.forEach((i, n) => out.push({ url: i.url, media: i.media, caption: `Sample ${n + 1}, step ${groupInt(sample.step)}${i.prompt ? `: ${i.prompt}` : ''}` }))
+    probe?.images.forEach((i, n) => { const s = scoreOf(i); out.push({ url: i.url, caption: `${pictureCaption(i, n, 'probe')}, step ${groupInt(probe.step)}`, score: s != null ? `likeness ${s.toFixed(1)}` : undefined }) })
+    return out
+  }, [sample, probe])
+  const step = Math.max(sample?.step ?? 0, probe?.step ?? 0)
+  const empty = !sample && !probe
+  let emptyText = 'Pictures appear after the first samples and probes.'
+  if (state === 'queued') emptyText = 'Pictures appear when the run starts.'
+  else if (!pictures.loaded) emptyText = 'Loading the pictures.'
+  else if (pictures.error) emptyText = `The pictures could not be read: ${pictures.error}`
+  else if (d && d.source === 'none' && !isLive && state !== 'queued') emptyText = 'This run kept no pictures.'
+  else if (!isLive && state === 'failed') emptyText = 'This run ended before its first pictures.'
+  return (
+    <aside className="rp-card rp-newest" aria-label="Newest pictures">
+      <div className="rp-card__h">
+        <h2>Newest pictures</h2>
+        {step > 0 && <span className="rz-faint rz-tnum rp-small">Step {groupInt(step)}</span>}
+        <span className="grow" />
+        <AppLink href={runHref(answer.canonical, 'pictures')} className="rz-btn rz-btn--ghost rz-btn--sm">All pictures<I.ChevronRight className="rz-icon" aria-hidden /></AppLink>
+      </div>
+      {empty ? (
+        <div className="rp-empty"><I.Image className="rz-icon" aria-hidden /><span>{emptyText}</span></div>
+      ) : (
+        <div className="rp-both">
+          {sample && (
+            <div className="rp-grp">
+              <div className="rp-grplabel">Samples ({sample.images.length})</div>
+              <div className="rp-pics rp-samples">
+                {sample.images.map((i, n) => (
+                  <button key={i.url} type="button" className="rp-pic" aria-label={`Sample ${n + 1}, step ${sample.step}`} onClick={() => setAt(n)}>
+                    <img src={i.poster ?? i.url} alt="" loading="lazy" />
+                    {(i.media === 'video' || i.media === 'clip') && <span className="rp-pic__cap">{i.media}</span>}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {probe && (
+            <div className="rp-grp">
+              <div className="rp-grplabel">Probes ({probe.images.length}), with likeness</div>
+              <div className="rp-pics rp-probes">
+                {probe.images.map((i, n) => {
+                  const s = scoreOf(i)
+                  return (
+                    <button key={i.url} type="button" className="rp-pic" aria-label={`${pictureCaption(i, n, 'probe')}, step ${probe.step}`} onClick={() => setAt((sample?.images.length ?? 0) + n)}>
+                      <img src={i.url} alt="" loading="lazy" />
+                      {s != null && <span className="rp-pic__score">{s.toFixed(1)}</span>}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {at != null && <Viewer items={items} index={at} onIndex={setAt} onClose={() => setAt(null)} />}
+      <span className="rz-sr">{job}</span>
+    </aside>
+  )
+}
+
+export function Overview(p: OverviewProps) {
+  const st = p.answer.status
+  const record = p.answer.record
+  // The live job's numbers (the `current` topic, every second) are newer than the answer's diffs only for step and total.
+  const mode = useXMode()
+  const src = (st ?? record ?? {}) as Record<string, unknown>
+  const lossP = useMemo(() => {
+    const raw = lossSpecs(st, SMOOTHING, 'step')
+    return { had: raw[0].data.length > 0, specs: placeSpecs(lossSpecs(st, SMOOTHING, mode), mode, src, {} as Left) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [st?.losses, st?.id_losses, st?.step, st?.race_step, st?.clock, st?.clock_racers, mode])
+  const likeP = useMemo(() => {
+    const all = new Set<Metric>(['combined', 'face', 'body'])
+    const raw = likenessSpecs(st, record, all, true)
+    return { had: raw.some((s) => s.data.length > 0), specs: placeSpecs(raw, mode, src, {} as Left) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [st?.probes, st?.likeness, st?.race?.names, st?.clock, st?.clock_racers, record, mode])
+  const now = likenessNow(st, record)
+  const nums = keyNumbers(st, p.activity, workingRate(st, p.answer.notes?.working_rate ?? ''))
+  const bannerList = banners({ status: st, rowError: p.rowError, notes: p.answer.notes, machine: p.machine, bucket: p.gpus?.bucket_download ?? null, live: p.isLive })
+  const hasLoss = lossP.specs.some((s) => s.data.length > 0)
+  const hasLike = likeP.specs.some((s) => s.data.length > 0)
+  const noClock = (had: boolean, has: boolean): string => (had && !has && mode === 'time' ? 'This run has no training time recorded, so it cannot be drawn by time. Switch the charts to Steps.' : '')
+  const queued = p.state === 'queued'
+  const kept = !st && !!record
+  const lossWhy = noClock(lossP.had, hasLoss) || queued ? 'The loss chart appears when the run starts.' : kept ? 'The loss chart is not kept once the run\'s folder is gone.' : p.isLive ? 'The loss chart appears after the first steps.' : 'This run did not record a loss.'
+  const likeWhy = noClock(likeP.had, hasLike) || queued ? 'Likeness is measured once the run has started.' : p.isLive ? 'Likeness appears after the first probe.' : 'This run did not measure likeness.'
+  return (
+    <div className="rp-ov">
+      <div className="rp-left">
+        <dl className="rp-nums">
+          <div className="rp-num"><dt>Step</dt><dd>{st ? nums.step : record?.step != null ? groupInt(record.step) : '-'} {(st ? nums.of : record?.total ? `of ${groupInt(record.total)}` : '') && <small>{st ? nums.of : `of ${groupInt(record?.total ?? 0)}`}</small>}</dd></div>
+          <div className="rp-num"><dt>Loss</dt><dd>{nums.loss}</dd>{nums.lossSub ? <p className="rp-plain">{nums.lossSub}</p> : kept ? <p className="rp-plain">Not kept</p> : null}</div>
+          <div className="rp-num"><dt>Learning rate</dt><dd>{nums.lr}</dd>{nums.lrSub && <p className="rp-plain">{nums.lrSub}</p>}</div>
+          <div className="rp-num rp-num--stage"><dt>Stage</dt><dd className="rp-stage" title={nums.stage}>{nums.stage}</dd>{nums.stageSub && <p className="rp-plain">{nums.stageSub}</p>}</div>
+          <div className="rp-num rp-num--like">
+            <dt>Likeness</dt>
+            {now.has ? (
+              <>
+                <dd>{oneDecimal(now.combined)}</dd>
+                <div className="rp-like">
+                  <span>Face <b>{oneDecimal(now.face)}</b></span>
+                  <span>Body <b>{oneDecimal(now.body)}</b></span>
+                  {now.best != null && <span>Best <b>{oneDecimal(now.best)}</b>{now.bestStep != null && <> at step <b>{groupInt(now.bestStep)}</b></>}</span>}
+                </div>
+                {now.normalized && <p className="rp-plain">0 = a stranger, 100 = your references</p>}
+              </>
+            ) : (
+              <>
+                <dd>-</dd>
+                <p className="rp-plain">{likeWhy}</p>
+              </>
+            )}
+          </div>
+        </dl>
+        <Banners list={bannerList} />
+        <RaceStrip answer={p.answer} job={p.job} running={p.isLive} />
+        <GpuStrip answer={p.answer} gpus={p.gpus} isLive={p.isLive} />
+        <div className="rp-charts">
+          <section className="rp-card" aria-label="Loss">
+            <div className="rp-card__h"><h2>Loss</h2><span className="grow" /><XSwitch /></div>
+            {hasLoss
+              ? <Chart label={`Loss by ${mode === 'time' ? 'training time' : 'step'}`} deps={[lossP]} make={(c) => buildOption({ specs: lossP.specs, mode }, c)} />
+              : <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>{lossWhy}</span></div>}
+          </section>
+          <section className="rp-card" aria-label="Likeness">
+            <div className="rp-card__h"><h2>Likeness</h2></div>
+            {hasLike
+              ? <Chart label={`Likeness by ${mode === 'time' ? 'training time' : 'step'}`} deps={[likeP]} make={(c) => buildOption({ specs: likeP.specs, mode, y: { min: 0, max: 100, decimals: 0 }, xFromZero: true }, c)} />
+              : <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>{likeWhy}</span></div>}
+          </section>
+        </div>
+      </div>
+      <Newest pictures={p.pictures} answer={p.answer} job={p.job} isLive={p.isLive} state={p.state} />
+    </div>
+  )
+}

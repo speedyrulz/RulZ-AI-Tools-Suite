@@ -14,22 +14,22 @@ new UI.
 | Old place | Feature | New place | Phase | Status |
 | --- | --- | --- | --- | --- |
 | Header W:20745 | Disk chip, credit chip V:1669, theme | Top bar machine chip, theme | 1 | done |
-| Run strip W:20782 | State, progress, ETA, live line | Run pill; the full line on the run page | 1 | pill done |
-| Footer W:25626 | Run on, Add to queue, Start/Send, Stop, Kill | Train summary (Start, Queue, Send); run page (Stop, Kill) | 2-3 | |
-| Monitor W:24506 | Stat tiles, machine tiles | Run page Overview; GPUs > This PC | 2 | |
-| Monitor | Loss, gradient norm, identity, likeness probes and controller chips | Run page Overview and Charts | 2 | |
-| Monitor | Probe and sample galleries (`StepGallery` W:7731) | Run page Pictures | 2 | |
-| Monitor | Region watch (hand copy W:24827, `RegionBlock` W:18635) | One region component, run page Charts | 2 | |
-| Monitor | Per-image loss watch table | Run page Charts | 2 | |
-| Monitor | Configuration race table, Continue from, Drop | Run page Overview (race strip) | 2 | |
-| Monitor | Queue, Notifications, when the queue is empty | Runs > Queued; first Settings page | 2 | |
-| Monitor | Saved files (`JobFiles` W:5569), Log | Run page Files, Log | 2 | |
-| Samples tab W:9243 | Newest 120 samples, videos, columns | Run page Pictures (any run, no folder box) | 2 | |
-| Training maps tab W:9377 | Map viewer, play | Run page Training maps | 2 | |
-| Previous Runs W:16754 | Run table, rename, remove, change save folder | Runs list | 2 | |
-| Previous Runs | Open in Train tab, Queue again, Continue | Run page: Run again, Continue | 2-3 | |
-| Previous Runs | Keep newest N, Make report, Export spreadsheet | Run page Files and actions | 2 | |
-| Classic header | "Try the new UI" button; "Back to the classic UI" link in the new UI | Classic header; new UI settings menu | 2 (link: 1) | link done |
+| Run strip W:20782 | State, progress, ETA, live line | Run pill; the full line on the run page | 1 | done (run page line: phase 2) |
+| Footer W:25626 | Run on, Add to queue, Start/Send, Stop, Kill | Train summary (Start, Queue, Send); run page (Stop, Kill) | 2-3 | Stop, Kill done |
+| Monitor W:24506 | Stat tiles, machine tiles | Run page Overview; GPUs > This PC | 2 | run page done (GPUs place: phase 6) |
+| Monitor | Loss, gradient norm, identity, likeness probes and controller chips | Run page Overview and Charts | 2 | done |
+| Monitor | Probe and sample galleries (`StepGallery` W:7731) | Run page Pictures | 2 | done |
+| Monitor | Region watch (hand copy W:24827, `RegionBlock` W:18635) | One region component, run page Charts | 2 | done |
+| Monitor | Per-image loss watch table | Run page Charts | 2 | done |
+| Monitor | Configuration race table, Continue from, Drop | Run page Overview (race strip) | 2 | done |
+| Monitor | Queue, Notifications, when the queue is empty | Runs > Queued; first Settings page | 2 | done |
+| Monitor | Saved files (`JobFiles` W:5569), Copy to ComfyUI and its folder, Log | Run page Files, Log; Settings > ComfyUI | 2 | done |
+| Samples tab W:9243 | Newest 120 samples, videos, columns | Run page Pictures (any run, no folder box) | 2 | done |
+| Training maps tab W:9377 | Map viewer, play | Run page Training maps | 2 | done |
+| Previous Runs W:16754 | Run table, rename, remove, change save folder | Runs list; Settings (save folder) | 2 | done |
+| Previous Runs | Open in Train tab, Queue again, Continue | Run page: Run again, Continue | 3 (moved from 2: they need the Train page's logic) | |
+| Previous Runs | Keep newest N, Make report, Export spreadsheet | Run page Files and actions | 2 | done |
+| Classic header | "Try the new UI" button; "Back to the classic UI" link in the new UI | Classic header (opens Runs until phase 3); new UI settings menu | 2 (link: 1) | done |
 | Wizard W:11992 (7 pages) | Goal, model cards, photos, training, samples and probes, extras, review | Train, Guided | 3 | |
 | Train tab W:20884 (17 sections) | Every setting | Train, All settings (schema-driven) | 3 | |
 | Train > Job | Config load/save/upload/download/reset, identity preset | Train: recipes, the config menu | 3 | |

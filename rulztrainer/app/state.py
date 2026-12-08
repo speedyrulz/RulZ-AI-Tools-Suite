@@ -33,6 +33,41 @@ class Hooks:
     form_factory: Callable[..., Any] | None = None
     draft_file: Any = None  # webui.DRAFT_FILE (.webui_draft.json): where the draft is kept (None: in memory only)
     job: JobState = field(default_factory=lambda: JOB)
+    # ---- phase 2 (Runs): what the run list, the run page, the queue and Settings read and do (webui.new_ui_hooks)
+    runs_folders: Callable[[], list] | None = None  # the folders whose sub-folders are job folders (output, output_dir)
+    models_dir: Callable[[], Any] | None = None  # the models folder (the model download banner)
+    history_rows: Callable[[list], list] | None = None  # webui.history_rows (the Adapter text)
+    history_label: Callable[[dict], str] | None = None  # webui.history_label
+    vast_run_costs: Callable[[], dict] | None = None  # webui.vast_run_costs
+    probe_steps: Callable[[list, list], dict] | None = None  # webui.probe_steps
+    sample_steps: Callable[[list, list, list], dict] | None = None  # webui.sample_steps
+    sample_media: Callable[[Any], tuple] | None = None  # webui.sample_media
+    job_loras: Callable[[Any], list] | None = None  # webui.job_loras
+    group_job_loras: Callable[[list], list] | None = None  # webui.group_job_loras
+    job_zip: Callable[[str, str], Any] | None = None  # webui._serve_job_zip(job, kind): a FileResponse
+    likeness_xlsx: Callable[[str], Any] | None = None  # webui._serve_likeness_xlsx(job): a FileResponse
+    history_xlsx: Callable[[str], Any] | None = None  # webui._serve_history_xlsx(run): a FileResponse
+    near_duplicate_note: Callable[[Any], str] | None = None
+    working_rate_text: Callable[[dict], str] | None = None
+    second_gpu_text: Callable[[Any, bool, float], Any] | None = None
+    stop_training: Callable[[], str] | None = None
+    kill_training: Callable[[], str] | None = None
+    request_race_drop: Callable[[Any, str], None] | None = None
+    request_race_pick: Callable[[Any, str], None] | None = None
+    busy_job_names: Callable[[], set] | None = None
+    queue: Callable[[], Any] | None = None  # webui.QUEUE (train_queue.TrainQueue)
+    after_queue: Callable[[], Any] | None = None  # webui.AFTER_QUEUE (power.AfterQueue)
+    settings_file: Any = None  # webui.SETTINGS_FILE (.rulz_settings.json)
+    notifier: Callable[[], Any] | None = None  # webui.notifier()
+    history_blocked: Callable[[], str] | None = None  # why the history folder cannot change now ("" when it can)
+    tk_dialog: Callable[[str, str], str] | None = None  # webui.tk_dialog(kind, initial): the native folder dialog
+    native_dialogs: bool = False  # webui.HAS_DISPLAY
+    comfy_settings_path: Any = None  # webui.JobFiles.comfy_settings_path()
+    pair_conflicts: Callable[[list], tuple] | None = None
+    keep_both_pair_targets: Callable[[list], list] | None = None
+    replace_pair: Callable[[list], tuple] | None = None
+    gpu_stats: Callable[[], list] | None = None  # webui.gpu_stats_cached
+    comfy_detect: Callable[[], list] | None = None  # comfycopy.detect(launcher config, wsl user): ComfyUI folders
 
 
 IDLE_RUN = {"id": None, "job": "", "state": "idle", "stage": None, "step": None, "total": None, "frac": None,
@@ -152,6 +187,29 @@ def current_topic(hooks: Hooks, run_id: Callable[[Any], str | None]) -> dict:
 
 def machine_topic(hooks: Hooks) -> dict:
     return {"machine": _safe(lambda: machine_view(hooks), None), "credit": _safe(lambda: credit_view(hooks), None)}
+
+
+def gpus_topic(hooks: Hooks) -> dict:
+    """The `gpus` topic: this PC's GPUs (nvidia-smi through the hook; memory in MB, load in percent), memory in GB, and
+    the model download banner's state ({"state", "gb"} while there is one, else null)."""
+    stats = _safe(lambda: hooks.gpu_stats() if hooks.gpu_stats is not None else [], [])
+    gpus = [{"index": g.get("index"), "name": str(g.get("name") or ""), "vram_used": _num(g.get("used")),
+             "vram_total": _num(g.get("total")), "load": _num(g.get("util"))} for g in stats or []]
+
+    def ram():
+        from rulztrainer import machine
+
+        mem = machine.memory()
+        return {"used": round(mem["used"], 1), "total": round(mem["total"], 1)} if mem else None
+
+    def bucket():
+        from rulztrainer import machine
+
+        models = hooks.models_dir() if hooks.models_dir is not None else None
+        dl = machine.bucket_download(models) if models is not None else None
+        return {"state": dl["state"], "gb": round(float(dl.get("gb") or 0), 1)} if dl else None
+
+    return {"gpus": gpus, "ram": _safe(ram, None), "bucket_download": _safe(bucket, None)}
 
 
 def full_state(hooks: Hooks, run_id: Callable[[Any], str | None], local: bool) -> dict:

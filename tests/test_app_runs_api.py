@@ -1,0 +1,691 @@
+"""Phase 2 (Runs) of the new UI: canonical run ids, the run list, a run's status, pictures, maps, log, saved files and
+settings, the writes, the queue, the Settings routes and the live run topics, on the fake runs of scripts/demo_runs.py
+(in a temporary folder; nothing of the user's is read or written)."""
+import json
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import demo_runs  # noqa: E402
+
+from rulztrainer.app import api, live, runs, runview, security  # noqa: E402
+
+BASE = "http://127.0.0.1:7870"
+HERE = ("127.0.0.1", 50000)
+URL = "ws://127.0.0.1:7870/api/v1/live"
+ORIGIN = {"origin": BASE}
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path, monkeypatch):
+    """The trainer's per-user files go to the temporary folder, never the real home."""
+    for k, v in demo_runs.env_for(tmp_path / "demo").items():
+        monkeypatch.setenv(k, v)
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    root = tmp_path / "demo"
+    info = demo_runs.build(root)
+    hooks = demo_runs.make_hooks(root, info)
+    hooks.stop_training = lambda: "Stopping after this step."
+    hooks.kill_training = lambda: "Killed."
+    calls = []
+    hooks.request_race_drop = lambda d, n: calls.append(("drop", Path(d).name, n))
+    hooks.request_race_pick = lambda d, n: calls.append(("pick", Path(d).name, n))
+    app = FastAPI()
+    ui = api.mount(app, hooks, dist_dir=tmp_path / "dist", names=set(),
+                   timing=live.Timing(hello_timeout=10.0, runs_every=0.05, queue_every=0.05, run_status_every=0.05,
+                                      run_log_every=0.05, run_images_every=0.05, gpus_every=0.05, current_every=0.05,
+                                      machine_every=0.5, ping_every=0.2))
+    client = TestClient(app, base_url=BASE, client=HERE)
+    return SimpleNamespace(root=root, info=info, hooks=hooks, ui=ui, client=client, calls=calls,
+                           token={security.TOKEN_HEADER: ui.tokens.issue()})
+
+
+def rid_of(world, name: str) -> str:
+    r = world.info["runs"][name]
+    return r.get("id") or runs.local_id(r["folder"])
+
+
+def get(world, path, **kw):
+    return world.client.get("/api/v1" + path, **kw)
+
+
+def post(world, path, body=None, method="POST", headers=None):
+    return world.client.request(method, "/api/v1" + path, json={} if body is None else body,
+                                headers={**world.token, **(headers or {})})
+
+
+def rows(world) -> dict:
+    return {r["id"]: r for r in get(world, "/runs").json()["runs"]}
+
+
+# ---------------------------------------------------------------- canonical ids and the list
+
+
+def test_a_run_with_a_record_goes_by_its_history_id_everywhere(world):
+    listed = rows(world)
+    for name in ("finished", "failed", "stopped", "race", "watch", "big"):
+        rid = world.info["runs"][name]["id"]
+        assert rid in listed
+        assert get(world, f"/runs/{rid}").json()["canonical"] == rid
+    # the job folder of a record is the same run under its local: id: it answers with the history id
+    local = runs.local_id(world.info["runs"]["finished"]["folder"])
+    assert get(world, f"/runs/{local}").json()["canonical"] == world.info["runs"]["finished"]["id"]
+    assert local not in listed
+
+
+def test_a_record_less_folder_is_a_local_run(world):
+    rid = rid_of(world, "local")
+    assert rid.startswith("local:")
+    row = rows(world)[rid]
+    assert row["state"] == "finished"
+
+
+def test_the_list_has_the_interrupted_rule_and_the_queue(world):
+    data = get(world, "/runs").json()
+    assert set(data) >= {"rev", "runs", "queue", "history"}
+    listed = {r["id"]: r for r in data["runs"]}
+    inter = listed[world.info["runs"]["interrupted"]["id"]]
+    assert inter["state"] == "stopped" and inter["interrupted"] is True
+    assert listed[world.info["runs"]["vast"]["id"]]["state"] == "running"  # a vast.ai record: running is true
+    assert listed[world.info["runs"]["failed"]["id"]]["state"] == "failed"
+    assert [e["id"] for e in data["queue"]["waiting"]] == [f"queue:{i}" for i in world.info["queue"]]
+    assert data["queue"]["paused"] is True
+
+
+def test_the_list_rev_changes_with_the_runs(world):
+    a = get(world, "/runs").json()["rev"]
+    assert get(world, "/runs").json()["rev"] == a
+    rid = world.info["runs"]["finished"]["id"]
+    assert post(world, f"/runs/{rid}", {"label": "renamed"}, method="PATCH").status_code == 200
+    assert get(world, "/runs").json()["rev"] != a
+
+
+def test_a_queue_entry_is_a_run(world):
+    q = f"queue:{world.info['queue'][0]}"
+    body = get(world, f"/runs/{q}/status").json()
+    assert body["state"] == "queued" and body["canonical"] == q and body["status"] is None
+    assert get(world, f"/runs/{q}/config").status_code == 200
+
+
+@pytest.mark.parametrize("rid", ["history:nope", "queue:nope", "local:0123456789abcdef01234567", "history:..",
+                                 "bad"])
+def test_an_unknown_run_is_404(world, rid):
+    for ep in ("", "/status", "/pictures", "/maps", "/log", "/saved", "/config"):
+        r = get(world, f"/runs/{rid}{ep}")
+        assert r.status_code == 404, (rid, ep)
+
+
+# ---------------------------------------------------------------- status, pictures, maps, log, saved, config
+
+
+def test_status_is_cleaned_and_paths_are_relative(world):
+    folder = Path(world.info["runs"]["finished"]["folder"])
+    st = folder / "status.json"
+    raw = json.loads(st.read_text(encoding="utf-8"))
+    raw["losses"][0] = float("nan")
+    raw["lr"] = float("inf")
+    raw["stray"] = str(world.root.parent / "elsewhere" / "x.png")
+    raw["samples"].append(str(world.root.parent / "outside" / "s.png"))
+    st.write_text(json.dumps(raw), encoding="utf-8")  # (python writes NaN/Infinity literals)
+    rid = world.info["runs"]["finished"]["id"]
+    body = get(world, f"/runs/{rid}/status").json()
+    s = body["status"]
+    assert s["losses"][0] is None and s["lr"] is None
+    assert all(not os.path.isabs(p) for p in s["samples"]) and "outside" not in json.dumps(s["samples"])
+    assert s["samples"][0].startswith("samples/") and s["saved"][0].endswith(".safetensors")
+    assert s["probes"][0]["images"][0].startswith("probes/")
+    assert "elsewhere" not in json.dumps(s["stray"])  # a stray absolute path outside the folder is dropped
+    assert body["state"] == "finished" and body["interrupted"] is False
+
+
+def test_status_of_the_big_run_is_small_and_capped(world):
+    rid = world.info["runs"]["big"]["id"]
+    s = get(world, f"/runs/{rid}/status").json()["status"]
+    assert s["step"] == 3000 and len(s["losses"]) == 2000
+    assert len(json.dumps(s, separators=(",", ":"))) < 120_000
+
+
+def test_pictures_samples_and_clips(world):
+    rid = world.info["runs"]["video"]["id"]
+    p = get(world, f"/runs/{rid}/pictures").json()
+    assert p["source"] == "folder" and p["samples"] and p["probes"]
+    first = p["samples"][0]["images"][0]
+    assert first["media"] in ("image", "video", "clip")
+    url = first["url"]
+    assert url.startswith("/api/v1/runs/") and get(world, url[len("/api/v1"):]).status_code == 200
+
+
+def test_pictures_of_a_record_whose_folder_is_gone_come_from_the_kept_copies(world):
+    rid = world.info["runs"]["gone"]["id"]
+    p = get(world, f"/runs/{rid}/pictures").json()
+    assert p["source"] == "kept" and p["probes"] and p["samples"] == []
+    url = p["probes"][0]["url"] if "url" in p["probes"][0] else p["probes"][0]["images"][0]["url"]
+    assert "/kept/" in url
+    r = get(world, url[len("/api/v1"):])
+    assert r.status_code == 200 and r.headers["cache-control"]
+    assert r.headers.get("x-content-type-options") == "nosniff"
+
+
+def test_the_kept_route_refuses_escapes_and_unknown_runs(world):
+    rid = world.info["runs"]["gone"]["id"]
+    for bad in ("..%2f..%2fx.json", "%2e%2e/x", "a%5cb", "C:/x", ""):
+        assert get(world, f"/runs/{rid}/kept/{bad}").status_code == 404, bad
+    local = rid_of(world, "local")
+    assert get(world, f"/runs/{local}/kept/x.jpg").status_code == 404  # a local run has no kept folder
+
+
+def test_maps_come_from_the_folder_or_the_kept_copy(world):
+    live_folder = get(world, f"/runs/{world.info['runs']['maps']['id']}/maps").json()
+    assert live_folder["source"] == "folder" and live_folder["steps"] == [100, 200, 300]
+    kept = get(world, f"/runs/{world.info['runs']['gone']['id']}/maps").json()
+    assert kept["source"] == "kept" and kept["probes"][0]["url"].find("/kept/maps/") > 0
+    assert get(world, f"/runs/{world.info['runs']['maps']['id']}/maps?step=200").json()["captures"][0]["step"] == 200
+    assert get(world, f"/runs/{world.info['runs']['failed']['id']}/maps").json()["source"] == "none"
+
+
+def test_log_lines_and_the_console_of_a_run_that_did_not_finish(world):
+    rid = world.info["runs"]["finished"]["id"]
+    body = get(world, f"/runs/{rid}/log?lines=5").json()
+    assert len(body["lines"]) == 5 and "console" not in body or body["console"] in ([], None)
+    failed = Path(world.info["runs"]["failed"]["folder"])
+    (failed / "console.log").write_text("\n".join(f"c{i}" for i in range(50)) + "\n", encoding="utf-8")
+    body = get(world, f"/runs/{world.info['runs']['failed']['id']}/log").json()
+    assert body["console"][-1] == "c49" and len(body["console"]) == 30
+
+
+def test_saved_files_and_zip(world):
+    rid = world.info["runs"]["finished"]["id"]
+    saved = get(world, f"/runs/{rid}/saved").json()
+    names = {f["name"] for g in saved["groups"] for f in g["files"]}
+    assert "finished-elena_best.safetensors" in names
+    assert saved["zips"]["loras"].endswith("/zip/loras")
+    assert get(world, f"/runs/{rid}/zip/nonsense").status_code == 404
+    assert get(world, f"/runs/{rid}/zip/%2e%2e").status_code == 404
+
+
+def test_copy_to_comfyui_says_what_it_copied(world, tmp_path):
+    """The answer names the files it wrote (`copied`), so the page can say "Copied X to <folder>" or "Already in
+    ComfyUI" as the classic Files box does; Keep both writes a new name and says so."""
+    rid = world.info["runs"]["finished"]["id"]
+    name = "finished-elena_best.safetensors"
+    folder = tmp_path / "comfy-copy"
+    folder.mkdir()
+    assert post(world, "/settings/comfyui", {"folder": str(folder), "subfolders": False}, method="PUT").status_code == 200
+    try:
+        first = post(world, f"/runs/{rid}/comfyui", {"name": name}).json()
+        assert first["result"] == "copied" and [Path(p).name for p in first["copied"]] == [name]
+        again = post(world, f"/runs/{rid}/comfyui", {"name": name}).json()
+        assert again["result"] == "same" and again["copied"] == [] and [Path(p).name for p in again["targets"]] == [name]
+        (folder / name).write_bytes(b"other contents")
+        clash = post(world, f"/runs/{rid}/comfyui", {"name": name})
+        assert clash.status_code == 409 and clash.json()["error"] == "exists"
+        both = post(world, f"/runs/{rid}/comfyui", {"name": name, "how": "both"}).json()
+        assert both["result"] == "copied" and Path(both["copied"][0]).name != name and Path(both["copied"][0]).is_file()
+        assert (folder / name).read_bytes() == b"other contents"
+    finally:
+        post(world, "/settings/comfyui", {"folder": "", "subfolders": False}, method="PUT")
+
+
+def test_config_of_a_run_and_of_a_record_without_a_folder(world):
+    cfg = get(world, f"/runs/{world.info['runs']['finished']['id']}/config").json()
+    assert cfg["config"]["steps"] == 300 or "steps" in json.dumps(cfg)
+    gone = get(world, f"/runs/{world.info['runs']['gone']['id']}/config")
+    assert gone.status_code == 200  # the record keeps the whole config
+
+
+def test_likeness_xlsx_needs_probes(world):
+    ok = get(world, f"/runs/{world.info['runs']['finished']['id']}/likeness.xlsx")
+    assert ok.status_code in (200, 404)  # 200 where openpyxl is there; never a 500
+    assert get(world, f"/runs/{rid_of(world, 'failed')}/likeness.xlsx").status_code in (200, 404)
+
+
+# ---------------------------------------------------------------- writes
+
+
+def test_every_write_needs_the_token(world):
+    rid = world.info["runs"]["finished"]["id"]
+    for method, path in (("POST", f"/runs/{rid}/stop"), ("POST", f"/runs/{rid}/kill"),
+                         ("PATCH", f"/runs/{rid}"), ("POST", "/runs/remove"), ("POST", f"/runs/{rid}/trim"),
+                         ("POST", f"/runs/{rid}/report"), ("POST", "/queue/clear"), ("POST", "/queue/pause"),
+                         ("PUT", "/settings/autostop")):
+        r = world.client.request(method, "/api/v1" + path, json={})
+        assert r.status_code == 401, (method, path)
+
+
+def test_stop_and_kill_need_a_running_job(world):
+    rid = world.info["runs"]["finished"]["id"]
+    for what in ("stop", "kill"):
+        r = post(world, f"/runs/{rid}/{what}")
+        assert r.status_code == 409 and r.json()["error"] == "state"
+
+
+def test_race_drop_and_pick_check_the_state_first(world):
+    rid = world.info["runs"]["race"]["id"]
+    assert post(world, f"/runs/{rid}/race/drop", {"name": "lr_low"}).status_code == 409  # not running
+    assert post(world, f"/runs/{rid}/race/pick", {"name": "lr_low"}).status_code == 409
+    assert post(world, f"/runs/{rid}/race/drop", {}).status_code == 400
+    assert world.calls == []
+
+
+def test_rename_and_remove_touch_the_record_only(world):
+    rid = world.info["runs"]["failed"]["id"]
+    assert post(world, f"/runs/{rid}", {"label": "  my label "}, method="PATCH").json() == \
+        {"ok": True, "label": "my label"}
+    assert rows(world)[rid]["label"] == "my label"
+    assert post(world, f"/runs/{rid}", {"label": 5}, method="PATCH").status_code == 400
+    assert post(world, f"/runs/{rid}", {"label": "x" * 300}, method="PATCH").status_code == 400
+    folder = Path(world.info["runs"]["failed"]["folder"])
+    assert post(world, "/runs/remove", {"ids": [rid]}).json() == {"ok": True, "removed": 1}
+    assert folder.is_dir() and rid not in rows(world) or rows(world).get(rid, {}).get("canonical") != rid
+    assert post(world, "/runs/remove", {"ids": []}).status_code == 400
+    assert post(world, "/runs/remove", {"ids": ["history:nope"]}).status_code == 404
+    local = rid_of(world, "local")
+    assert post(world, "/runs/remove", {"ids": [local]}).status_code == 409
+
+
+def test_trim_plans_then_applies(world):
+    rid = world.info["runs"]["finished"]["id"]
+    folder = Path(world.info["runs"]["finished"]["folder"])
+    before = sorted(p.name for p in folder.glob("*.safetensors"))
+    plan = post(world, f"/runs/{rid}/trim", {"keep": 1, "apply": False})
+    assert plan.status_code == 200 and sorted(p.name for p in folder.glob("*.safetensors")) == before
+    assert post(world, f"/runs/{rid}/trim", {"keep": 0, "apply": False}).status_code == 400
+    assert post(world, f"/runs/{rid}/trim", {"keep": 1, "apply": "yes"}).status_code == 400
+    done = post(world, f"/runs/{rid}/trim", {"keep": 1, "apply": True})
+    assert done.status_code in (200, 409)
+
+
+def test_report_comfyui_and_exports_answer_errors_not_500s(world):
+    rid = world.info["runs"]["finished"]["id"]
+    assert post(world, f"/runs/{rid}/report").status_code in (200, 409)
+    assert post(world, f"/runs/{rid}/comfyui", {"name": "x.safetensors"}).status_code in (404, 409)
+    assert post(world, f"/runs/{rid}/comfyui", {"how": "bad", "name": "x"}).status_code == 400
+    gone = world.info["runs"]["gone"]["id"]
+    assert post(world, f"/runs/{gone}/trim", {"keep": 1, "apply": False}).status_code == 409
+    assert post(world, f"/runs/{gone}/report").status_code == 409
+
+
+class FakeProc:
+    pid = 4242
+
+    def poll(self):
+        return None
+
+
+def go_live(world, name="stopped"):
+    """The job this WebUI looks after is a running process in that demo run's folder."""
+    world.hooks.job.proc = FakeProc()
+    world.hooks.job.job_dir = Path(world.info["runs"][name]["folder"])
+    return world.info["runs"][name]["id"]
+
+
+def test_a_live_run_that_has_a_record_is_listed_running_once(world):
+    rid = go_live(world)
+    listed = get(world, "/runs").json()["runs"]
+    mine = [r for r in listed if r["id"] == rid or r["job"] == "stopped-run"]
+    assert len(mine) == 1 and mine[0]["id"] == rid
+    assert mine[0]["state"] == "running" and mine[0]["interrupted"] is False
+    assert get(world, f"/runs/{rid}/status").json()["state"] == "running"
+
+
+def test_stop_kill_and_race_actions_hold_the_job_start_lock(world):
+    import threading
+
+    rid = go_live(world)
+    lock = world.hooks.job.start_lock
+    seen = []
+
+    def held_by_us() -> bool:
+        got = []
+        t = threading.Thread(target=lambda: got.append(lock.acquire(blocking=False)))
+        t.start()
+        t.join()
+        if got[0]:
+            lock.release()
+        return not got[0]  # another thread could not take it: this thread holds it
+
+    def hook(what):
+        def run(*a):
+            seen.append((what, held_by_us()))
+            return "ok"
+        return run
+
+    world.hooks.stop_training = hook("stop")
+    world.hooks.kill_training = hook("kill")
+    world.hooks.request_race_drop = hook("drop")
+    world.hooks.request_race_pick = hook("pick")
+    assert post(world, f"/runs/{rid}/stop").status_code == 200
+    assert post(world, f"/runs/{rid}/kill").status_code == 200
+    # a race in the live run's status
+    folder = Path(world.info["runs"]["stopped"]["folder"])
+    raw = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+    raw["race"] = demo_runs.race_block(["a", "b"], round_=1, awaiting="a", follow=True)
+    (folder / "status.json").write_text(json.dumps(raw), encoding="utf-8")
+    assert post(world, f"/runs/{rid}/race/pick", {"name": "a"}).status_code == 200
+    raw["race"] = demo_runs.race_block(["a", "b"], round_=1)
+    (folder / "status.json").write_text(json.dumps(raw), encoding="utf-8")
+    assert post(world, f"/runs/{rid}/race/drop", {"name": "b"}).status_code == 200
+    assert seen == [("stop", True), ("kill", True), ("pick", True), ("drop", True)]
+    assert world.hooks.job.start_lock.acquire(blocking=False)  # (and released afterwards)
+    world.hooks.job.start_lock.release()
+
+
+# ---------------------------------------------------------------- the queue
+
+
+def queue_ids(world) -> list[str]:
+    return [e["id"] for e in world.hooks.queue().snapshot()["waiting"]]
+
+
+def test_queue_pause_move_remove_clear(world):
+    a, b = world.info["queue"]
+    assert post(world, "/queue/pause", {"paused": False}).json() == {"ok": True, "paused": False}
+    assert post(world, "/queue/pause", {"paused": "no"}).status_code == 400
+    assert post(world, f"/queue/{b}/move", {"to": 0}).status_code == 200
+    assert queue_ids(world) == [b, a]
+    assert post(world, f"/queue/{a}/move", {"to": -1}).status_code == 400
+    assert post(world, "/queue/nope/move", {"to": 0}).status_code == 404
+    assert post(world, f"/queue/{a}", method="DELETE").status_code == 200
+    assert post(world, f"/queue/{a}", method="DELETE").status_code == 404
+    assert post(world, "/queue/clear").status_code == 200 and queue_ids(world) == []
+
+
+def test_move_to_puts_an_entry_at_a_position(world):
+    q = world.hooks.queue()
+    third = q.add({"job_name": "queued-three"}, "third")
+    a, b = world.info["queue"]
+    assert q.move_to(third["id"], 0) is True
+    assert queue_ids(world) == [third["id"], a, b]
+    assert q.move_to(third["id"], 99) is True and queue_ids(world)[-1] == third["id"]
+    assert q.move_to("nope", 0) is False
+
+
+# ---------------------------------------------------------------- settings
+
+
+def test_settings_overview_has_no_address(world):
+    s = get(world, "/settings").json()
+    assert s["local"] is True and "history" in s and s["notify"] == {"configured": False, "channels": 0}
+    assert s["native_dialog"] is False
+
+
+def test_notify_roundtrip_masks_the_address_and_keeps_it_on_an_empty_save(world):
+    url = "https://ntfy.example/very-secret-topic"
+    r = post(world, "/settings/notify", {"channels": [{"id": "c1", "kind": "ntfy", "url": url, "enabled": True}]},
+             method="PUT")
+    assert r.status_code == 200
+    ch = r.json()["channels"][0]
+    assert ch["has_url"] and "very-secret-topic" not in json.dumps(r.json())
+    again = post(world, "/settings/notify", {"channels": [{"id": "c1", "kind": "ntfy", "url": ""}]}, method="PUT")
+    assert again.json()["channels"][0]["has_url"] is True  # (the saved address stayed)
+    assert "very-secret-topic" not in get(world, "/settings/notify").text
+    assert post(world, "/settings/notify", {"channels": [{"kind": "ntfy", "url": "ftp://x"}]},
+                method="PUT").status_code == 400
+    assert post(world, "/settings/notify", {"nope": 1}, method="PUT").status_code == 400
+
+
+def test_after_queue_and_pick_folder(world):
+    from rulztrainer import power
+
+    assert post(world, "/settings/after", {"action": "nonsense"}, method="PUT").status_code == 400
+    assert post(world, "/settings/after", {"action": power.ACTIONS[0]}, method="PUT").status_code == 200
+    assert post(world, "/settings/after/cancel").status_code == 200
+    assert post(world, "/settings/pick-folder", {}).status_code == 503  # no desktop in the demo
+
+
+def test_comfyui_folder_settings(world, tmp_path):
+    first = get(world, "/settings/comfyui").json()
+    assert first == {"folder": "", "subfolders": first["subfolders"], "available": True}
+    folder = tmp_path / "comfy-loras"
+    folder.mkdir()
+    r = post(world, "/settings/comfyui", {"folder": str(folder), "subfolders": True}, method="PUT")
+    assert r.status_code == 200 and r.json() == {"ok": True, "message": "ComfyUI LoRA folder saved"}
+    assert get(world, "/settings/comfyui").json() == {"folder": str(folder), "subfolders": True, "available": True}
+    # not a folder: 400 and nothing saved
+    bad = post(world, "/settings/comfyui", {"folder": str(tmp_path / "nope"), "subfolders": False}, method="PUT")
+    assert bad.status_code == 400 and bad.json()["error"] == "bad_request" and "Nothing was saved" in bad.json()["message"]
+    assert get(world, "/settings/comfyui").json()["folder"] == str(folder)
+    assert post(world, "/settings/comfyui", {"folder": 3, "subfolders": True}, method="PUT").status_code == 400
+    # an empty folder clears it
+    assert post(world, "/settings/comfyui", {"folder": "", "subfolders": False}, method="PUT").status_code == 200
+    assert get(world, "/settings/comfyui").json()["folder"] == ""
+    # detect
+    world.hooks.comfy_detect = lambda: [str(folder)]
+    assert post(world, "/settings/comfyui/detect").json() == {"found": [str(folder)]}
+    world.hooks.comfy_detect = lambda: (_ for _ in ()).throw(OSError("no wsl"))
+    assert post(world, "/settings/comfyui/detect").json() == {"found": []}
+
+
+def test_comfyui_folder_writes_need_the_token_and_are_refused_on_an_instance(world):
+    for method, path in (("PUT", "/settings/comfyui"), ("POST", "/settings/comfyui/detect")):
+        assert world.client.request(method, "/api/v1" + path, json={}).status_code == 401
+    world.hooks.instance = lambda: {"id": 7}
+    assert get(world, "/settings/comfyui").status_code == 409
+    assert post(world, "/settings/comfyui", {"folder": "", "subfolders": False}, method="PUT").status_code == 409
+    assert post(world, "/settings/comfyui/detect").status_code == 409
+    assert get(world, "/settings/comfyui").json()["error"] == "state"
+
+
+def test_history_folder_plan_does_not_change_anything(world):
+    target = world.root.parent / "elsewhere-history"
+    r = post(world, "/settings/history", {"folder": str(target)}, method="PUT")
+    assert r.status_code == 200 and "plan" in r.json()
+    assert not target.exists() or not any(target.iterdir())
+    assert post(world, "/settings/history", {"folder": ""}, method="PUT").status_code == 400
+    assert post(world, "/settings/history", {"folder": str(target), "mode": "x"}, method="PUT").status_code == 400
+
+
+def test_autostop_is_for_an_instance_only(world):
+    assert post(world, "/settings/autostop", {"armed": True}, method="PUT").status_code == 409
+    assert post(world, "/settings/autostop/stop-now").status_code == 409
+    assert post(world, "/settings/autostop", {"armed": "x"}, method="PUT").status_code == 400
+
+
+LOCAL_ROUTES = [("GET", "/settings/notify"), ("PUT", "/settings/notify"), ("POST", "/settings/notify/test"),
+                ("PUT", "/settings/after"), ("POST", "/settings/after/cancel"), ("POST", "/settings/pick-folder")]
+
+
+def test_the_local_only_routes_are_registered_and_refuse_a_proxied_request(world):
+    for method, path in LOCAL_ROUTES:
+        assert (method, "/api/v1" + path) in security.LOCAL_ONLY_ROUTES
+        r = world.client.request(method, "/api/v1" + path, json={},
+                                 headers={"x-forwarded-for": "100.64.0.9", **world.token})
+        assert r.status_code == 403 and r.json()["error"] == "local_only", (method, path)
+    r = get(world, "/settings", headers={"x-forwarded-for": "100.64.0.9"})
+    assert r.status_code == 200 and r.json()["local"] is False and r.json()["after"] is None
+
+
+def test_a_proxied_run_list_has_no_after_queue_command(world):
+    q = get(world, "/runs", headers={"x-forwarded-for": "100.64.0.9"}).json()["queue"]
+    assert q["after"] is None
+
+
+# ---------------------------------------------------------------- the status diff
+
+
+def test_slide_of_finds_a_list_that_moved_on():
+    old = list(range(10))
+    assert runview.slide_of(old, list(range(3, 13))) == (3, [10, 11, 12])
+    assert runview.slide_of(old, old + [10]) == (0, [10])
+    assert runview.slide_of(old, [99, 98]) is None
+    assert runview.slide_of([], [1]) is None
+
+
+def test_diff_and_apply_roundtrip():
+    old = {"step": 5, "losses": list(range(2000)), "gone": 1, "same": {"a": 1}, "samples": ["a", "b"]}
+    new = {"step": 6, "losses": list(range(1, 2001)), "same": {"a": 1}, "samples": ["c", "a", "b"],
+           "added": [1]}
+    d = runview.diff_status(old, new)
+    assert d["drop"] == ["gone"] and d["set"]["step"] == 6 and d["set"]["added"] == [1]
+    assert d["slide"]["losses"] == {"drop": 1, "append": [2000]}
+    assert "same" not in d["set"]
+    assert runview.apply_diff(old, d) == new
+    assert len(json.dumps(d)) < 400  # the point: a tick is small
+
+
+def test_a_tick_of_the_big_run_is_small(world):
+    folder = Path(world.info["runs"]["big"]["folder"])
+    raw = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+    old = runview.clean_status(raw, folder)
+    raw["step"] += 1
+    raw["losses"] = raw["losses"][1:] + [0.1234]
+    raw["step_times"] = raw["step_times"][1:] + [1.2]
+    raw["grad_norms"] = raw["grad_norms"][1:] + [0.3]
+    new = runview.clean_status(raw, folder)
+    d = runview.diff_status(old, new)
+    assert set(d["slide"]) == {"losses", "step_times", "grad_norms"} and len(json.dumps(d)) < 600
+    assert runview.apply_diff(old, d) == new
+
+
+def test_the_watch_tables_keep_their_image_names(tmp_path):
+    """losswatch/regionwatch rows carry `image` as a bare file name (Path(key).name) beside the full `path`: the name
+    stays, the dataset path outside the run's folder goes, and a name that could point somewhere is still refused."""
+    folder = tmp_path / "run"
+    (folder / "samples").mkdir(parents=True)
+    (folder / "samples" / "step000010_0.png").write_bytes(b"x")
+    outside = (tmp_path / "dataset" / "img_001.png").as_posix()
+    raw = {"loss_watch": {"rows": [{"image": "img_001.png", "path": outside, "verdict": "stuck"},
+                                   {"image": "..", "path": outside}, {"image": "NUL.png", "path": outside}]},
+           "region_watch": {"rows": [{"image": "img_001.png", "path": outside, "background": 1.1}]},
+           "face_scores": [{"image": (folder / "samples" / "step000010_0.png").as_posix(), "face": 0.9}]}
+    out = runview.clean_status(raw, folder)
+    rows = out["loss_watch"]["rows"]
+    assert rows[0]["image"] == "img_001.png" and rows[0]["path"] is None
+    assert rows[1]["image"] is None and rows[2]["image"] is None
+    assert out["region_watch"]["rows"][0]["image"] == "img_001.png"
+    assert out["face_scores"][0]["image"] == "samples/step000010_0.png"
+
+
+# ---------------------------------------------------------------- live topics
+
+
+def next_event(ws, topic=None, limit=300) -> dict:
+    for _ in range(limit):
+        msg = ws.receive_json()
+        if msg["type"] == "event" and (topic is None or msg["topic"] == topic):
+            return msg
+    raise AssertionError(f"no {topic} event")
+
+
+def collect(ws, wanted: set, limit=400) -> dict:
+    """The next event of each wanted topic (they may arrive in any order)."""
+    got = {}
+    for _ in range(limit):
+        msg = ws.receive_json()
+        if msg["type"] == "event" and msg["topic"] in wanted:
+            got[msg["topic"]] = msg["data"]
+            if set(got) == wanted:
+                return got
+    raise AssertionError(f"only {sorted(got)} of {sorted(wanted)}")
+
+
+def hello(world, ws):
+    ws.send_json({"type": "hello", "token": world.ui.tokens.issue()})
+    assert ws.receive_json()["type"] == "hello"
+
+
+def test_live_runs_queue_and_gpus_topics(world):
+    with world.client.websocket_connect(URL, headers=ORIGIN) as ws:
+        hello(world, ws)
+        ws.send_json({"type": "subscribe", "topics": ["runs", "queue", "gpus"]})
+        seen = {}
+        for _ in range(60):
+            m = ws.receive_json()
+            if m["type"] == "event":
+                seen[m["topic"]] = m["data"]
+            if len(seen) == 3:
+                break
+        assert set(seen) == {"runs", "queue", "gpus"}
+        assert seen["runs"]["rev"] == get(world, "/runs").json()["rev"]
+        assert "bucket_download" in seen["gpus"] and "gpus" in seen["gpus"] and "ram" in seen["gpus"]
+        assert "waiting" in seen["queue"]
+
+
+def test_the_queue_topic_hides_the_after_queue_command_from_a_proxied_socket(world):
+    from rulztrainer import power
+
+    world.hooks.after_queue().configure(power.ACTIONS[-1], "secret-command --now")
+    for headers, expect_block in ((ORIGIN, True), ({**ORIGIN, "x-forwarded-for": "100.64.0.9"}, False)):
+        with world.client.websocket_connect(URL, headers=headers) as ws:
+            hello(world, ws)
+            ws.send_json({"type": "subscribe", "topics": ["queue"]})
+            data = collect(ws, {"queue"})["queue"]
+            assert (data["after"] is not None) == expect_block
+            if expect_block:
+                assert data["after"]["command"] == "secret-command --now"
+            else:
+                assert "secret-command" not in json.dumps(data)
+
+
+def test_live_run_status_is_full_then_diffs_and_the_log_appends(world):
+    folder = Path(world.info["runs"]["stopped"]["folder"])
+    rid = world.info["runs"]["stopped"]["id"]
+    with world.client.websocket_connect(URL, headers=ORIGIN) as ws:
+        hello(world, ws)
+        ws.send_json({"type": "subscribe", "topics": ["run.status", "run.log"], "run": rid})
+        got = collect(ws, {"run.status", "run.log"})
+        first, log0 = got["run.status"], got["run.log"]
+        assert first["id"] == rid and "full" in first and first["full"]["status"]["step"] == 200
+        assert log0["reset"] is True and log0["lines"]
+        raw = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+        raw["step"] = 201
+        raw["losses"] = raw["losses"][1:] + [0.5] if len(raw["losses"]) >= 2000 else raw["losses"] + [0.5]
+        (folder / "status.json").write_text(json.dumps(raw), encoding="utf-8")
+        with open(folder / "train.log", "a", encoding="utf-8") as f:
+            f.write("[stopped-run] one more line\n")
+        got = collect(ws, {"run.status", "run.log"})
+        diff, app = got["run.status"], got["run.log"]
+        assert diff["id"] == rid and "diff" in diff and diff["diff"]["set"]["step"] == 201
+        assert app["append"] == ["[stopped-run] one more line"]
+
+
+def test_the_per_run_cache_keeps_at_most_eight_runs(world):
+    cache = world.ui.cache
+    ids = [f"history:r{i}" for i in range(12)]
+    for rid in ids:
+        cache.get("run.status", rid)
+    assert len(cache.run_ids()) <= live.RUN_CACHE_KEEP == 8
+
+
+def test_a_run_topic_without_a_run_id_is_ignored(world):
+    with world.client.websocket_connect(URL, headers=ORIGIN) as ws:
+        hello(world, ws)
+        ws.send_json({"type": "subscribe", "topics": ["run.status", "queue"]})
+        assert next_event(ws)["topic"] == "queue"
+
+
+# ---------------------------------------------------------------- the pill and the demo
+
+
+def test_the_state_answer_gives_the_canonical_id_of_the_live_job(world):
+    job = world.hooks.job
+    folder = Path(world.info["runs"]["finished"]["folder"])
+    job.job_dir = folder
+    body = get(world, "/state").json()
+    assert body["run"]["id"] in (None, world.info["runs"]["finished"]["id"])
+    assert body["run"]["state"] in ("finished", "idle")
+
+
+def test_the_demo_has_every_kind_of_run(world):
+    assert set(world.info["runs"]) >= {"finished", "failed", "stopped", "interrupted", "race", "local", "gone", "maps",
+                                       "watch", "video", "vast", "big"}
+    assert len(world.info["queue"]) == 2
+    env = demo_runs.env_for(world.root)
+    assert env["RULZ_TRAINER_HOME"].startswith(str(world.root))
+
+
+def test_the_classic_header_has_the_try_the_new_ui_button():
+    src = (ROOT / "webui.py").read_text(encoding="utf-8")
+    assert 'ui.button("Try the new UI", icon="open_in_new"' in src and 'ui.navigate.to("/app/runs")' in src

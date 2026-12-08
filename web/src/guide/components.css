@@ -1,6 +1,6 @@
 /* Copied from the RulZ design guide export of 2026-12-06 (the copy the owner chose). Do not edit by hand: change the guide, then copy again.
    This file is exempt from the "no raw colour values" test; nothing else in web/src is. */
-/* Parts used by the frame: base, Button, IconButton, Badge, ProgressBar, Chip, SearchField, Menu. */
+/* Parts used by the frame and the Runs pages: base, Button, IconButton, Badge, ProgressBar, Checkbox, Chip, SearchField, Dialog, Menu. */
 
 body {
   margin: 0;
@@ -97,3 +97,23 @@ body {
 .rz-menu__item--danger { color: var(--danger-text); }
 .rz-menu__sep { height: 1px; margin: var(--space-1) 0; background: var(--border); }
 
+/* Checkbox */
+.rz-check { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-1\.5) 0; cursor: pointer; }
+.rz-check__box {
+  margin-top: 2px; width: 18px; height: 18px; flex: none; display: flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--panel-2); color: #ffffff; padding: 0; cursor: pointer;
+}
+.rz-check__box[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
+.rz-check__box .rz-icon { width: 14px; height: 14px; stroke-width: 3; }
+.rz-check__label { display: block; font-size: 14px; color: var(--text); }
+.rz-check__hint { display: block; font-size: 12px; color: var(--faint); }
+
+
+/* Dialog */
+.rz-dialog-scrim { position: relative; padding: var(--space-6); background: var(--scrim); display: flex; justify-content: center; }
+.rz-dialog { width: 520px; max-width: 100%; display: flex; flex-direction: column; border-radius: var(--radius-xl); border: 1px solid var(--border); background: var(--panel); box-shadow: var(--shadow-dialog); }
+.rz-dialog__head { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-4) var(--space-5) var(--space-3); border-bottom: 1px solid var(--border); }
+.rz-dialog__title { margin: 0; font-family: var(--font-display); font-size: 18px; line-height: 28px; font-weight: 600; }
+.rz-dialog__desc { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+.rz-dialog__body { padding: var(--space-4) var(--space-5); }
+.rz-dialog__foot { display: flex; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5); border-top: 1px solid var(--border); }

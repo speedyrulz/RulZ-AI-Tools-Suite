@@ -1,0 +1,244 @@
+"""The phase 2 routes of the new UI (docs/new-ui-contract.md, "Phase 2: Runs"): the run list, the run page's data, the
+writes on a run and the queue, and the Settings page. api.mount calls register(); the helpers it owns (errors, the
+JSON body, sending a file) are handed in so this module never imports api. Every handler that reads files or does
+something is a plain def (the worker pool, never the event loop)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import Depends
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+
+from . import actions, runview, security, settings
+from .runs import Run
+from .security import ApiError, is_local_viewer, local_only
+
+ZIP_KINDS = ("loras", "logs", "probes", "samples")
+
+
+def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_headers: dict, no_store: dict) -> None:
+    hooks = ui.hooks
+
+    def reply(data, status: int = 200) -> Response:
+        return JSONResponse(data, status_code=status, headers=no_store)
+
+    def get_run(run_id: str) -> Run:
+        run = ui.resolver.resolve(run_id)
+        if run is None:
+            raise ApiError(404, "run", "No such run.")
+        return run
+
+    def as_dict(body) -> dict:
+        if not isinstance(body, dict):
+            raise actions.bad("The body must be a JSON object.")
+        return body
+
+    def local_route(method: str, path: str) -> None:
+        security.register_local_only(method, "/api/v1" + path)
+
+    # ---- the list and the pages' data
+
+    @api.get("/runs")
+    def api_runs(request: Request) -> Response:
+        return reply(ui.lister.build(local=is_local_viewer(request)))
+
+    @api.get("/runs/{run_id}")
+    def api_run(run_id: str) -> Response:
+        run = get_run(run_id)
+        return reply({**run.summary(), "canonical": run.canonical})
+
+    @api.get("/runs/{run_id}/status")
+    def api_run_status(run_id: str) -> Response:
+        return reply(runview.status_answer(get_run(run_id), hooks))
+
+    @api.get("/runs/{run_id}/pictures")
+    def api_run_pictures(run_id: str) -> Response:
+        return reply(runview.pictures_answer(get_run(run_id), hooks))
+
+    @api.get("/runs/{run_id}/maps")
+    def api_run_maps(run_id: str, step: int | None = None) -> Response:
+        return reply(runview.maps_answer(get_run(run_id), step))
+
+    @api.get("/runs/{run_id}/log")
+    def api_run_log(run_id: str, lines: int = runview.LOG_DEFAULT) -> Response:
+        return reply(runview.log_answer(get_run(run_id), hooks, lines))
+
+    @api.get("/runs/{run_id}/saved")
+    def api_run_saved(run_id: str) -> Response:
+        return reply(runview.saved_answer(get_run(run_id), hooks))
+
+    @api.get("/runs/{run_id}/config")
+    def api_run_config(run_id: str) -> Response:
+        data = runview.config_answer(get_run(run_id))
+        if data is None:
+            raise ApiError(404, "run", "This run has no settings here.")
+        return reply(data)
+
+    @api.get("/runs/{run_id}/kept/{path:path}")
+    def api_run_kept(run_id: str, path: str, request: Request) -> Response:
+        run = ui.resolver.resolve(run_id)
+        f = run.open_kept(path) if run is not None else None
+        if f is None:
+            return error(404, "run", "No such file kept for this run.")
+        media = inline_types.get(Path(f.name).suffix.lower())
+        return send_file(f.path, request, media or "application/octet-stream", file_headers, download=media is None)
+
+    def packed(response):
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def hook_file(call, *args):
+        """A hook that answers like a route of webui: a FileResponse, or an HTTPException for a refusal."""
+        try:
+            return packed(call(*args))
+        except Exception as e:  # noqa: BLE001
+            code = getattr(e, "status_code", None)
+            if code in (404, 400):
+                raise ApiError(404, "run", str(getattr(e, "detail", "") or "Nothing to send.")) from e
+            raise ApiError(500, "export", f"Could not make the file: {getattr(e, 'detail', None) or e}") from e
+
+    @api.get("/runs/{run_id}/zip/{kind}")
+    def api_run_zip(run_id: str, kind: str) -> Response:
+        run = get_run(run_id)
+        folder = run.disk_folder()
+        if kind not in ZIP_KINDS or folder is None or hooks.job_zip is None:
+            raise ApiError(404, "run", "Nothing to pack.")
+        return hook_file(hooks.job_zip, str(folder), kind)
+
+    @api.get("/runs/{run_id}/likeness.xlsx")
+    def api_run_likeness(run_id: str) -> Response:
+        run = get_run(run_id)
+        folder = run.disk_folder()
+        if folder is not None and (Path(folder) / "likeness.jsonl").is_file() and hooks.likeness_xlsx is not None \
+                and (run.live() or run.record is None or runview._holds(run, run.status() or {})):
+            return hook_file(hooks.likeness_xlsx, str(folder))
+        if run.record is not None and (run.record.get("probe_raw") or {}).get("records") \
+                and hooks.history_xlsx is not None:
+            return hook_file(hooks.history_xlsx, run.record["id"])
+        raise ApiError(404, "run", "No likeness probes in this run.")
+
+    # ---- writes on a run
+
+    @api.post("/runs/{run_id}/stop")
+    def api_run_stop(run_id: str) -> Response:
+        return reply(actions.stop(get_run(run_id), hooks))
+
+    @api.post("/runs/{run_id}/kill")
+    def api_run_kill(run_id: str) -> Response:
+        return reply(actions.kill(get_run(run_id), hooks))
+
+    @api.post("/runs/{run_id}/race/drop")
+    def api_race_drop(run_id: str, body=Depends(json_body)) -> Response:
+        return reply(actions.race_drop(get_run(run_id), hooks, as_dict(body).get("name")))
+
+    @api.post("/runs/{run_id}/race/pick")
+    def api_race_pick(run_id: str, body=Depends(json_body)) -> Response:
+        return reply(actions.race_pick(get_run(run_id), hooks, as_dict(body).get("name")))
+
+    @api.patch("/runs/{run_id}")
+    def api_run_rename(run_id: str, body=Depends(json_body)) -> Response:
+        return reply(actions.rename(get_run(run_id), ui.resolver, as_dict(body).get("label")))
+
+    @api.post("/runs/remove")
+    def api_runs_remove(body=Depends(json_body)) -> Response:
+        return reply(actions.remove(ui.resolver, as_dict(body).get("ids")))
+
+    @api.post("/runs/{run_id}/trim")
+    def api_run_trim(run_id: str, body=Depends(json_body)) -> Response:
+        b = as_dict(body)
+        return reply(actions.trim(get_run(run_id), hooks, b.get("keep"), b.get("apply", False)))
+
+    @api.post("/runs/{run_id}/report")
+    def api_run_report(run_id: str) -> Response:
+        return reply(actions.report(get_run(run_id), hooks))
+
+    @api.post("/runs/{run_id}/comfyui")
+    def api_run_comfyui(run_id: str, body=Depends(json_body)) -> Response:
+        b = as_dict(body)
+        return reply(actions.comfyui(get_run(run_id), hooks, b.get("name"), b.get("how")))
+
+    # ---- the queue
+
+    @api.post("/queue/pause")
+    def api_queue_pause(body=Depends(json_body)) -> Response:
+        return reply(actions.queue_pause(hooks, as_dict(body).get("paused")))
+
+    @api.post("/queue/clear")
+    def api_queue_clear() -> Response:
+        return reply(actions.queue_clear(hooks))
+
+    @api.delete("/queue/{entry}")
+    def api_queue_remove(entry: str) -> Response:
+        return reply(actions.queue_remove(hooks, entry))
+
+    @api.post("/queue/{entry}/move")
+    def api_queue_move(entry: str, body=Depends(json_body)) -> Response:
+        return reply(actions.queue_move(hooks, entry, as_dict(body).get("to")))
+
+    # ---- settings
+
+    @api.get("/settings")
+    def api_settings(request: Request) -> Response:
+        return reply(settings.overview(ui.lister, hooks, is_local_viewer(request)))
+
+    @api.get("/settings/notify", dependencies=[Depends(local_only)])
+    def api_notify_get() -> Response:
+        return reply(settings.notify_get(hooks))
+
+    @api.put("/settings/notify", dependencies=[Depends(local_only)])
+    def api_notify_put(body=Depends(json_body)) -> Response:
+        return reply(settings.notify_put(hooks, body))
+
+    @api.post("/settings/notify/test", dependencies=[Depends(local_only)])
+    def api_notify_test(body=Depends(json_body)) -> Response:
+        return reply(settings.notify_test(hooks, as_dict(body).get("channel")))
+
+    @api.put("/settings/after", dependencies=[Depends(local_only)])
+    def api_after_put(body=Depends(json_body)) -> Response:
+        return reply(settings.after_put(hooks, body))
+
+    @api.post("/settings/after/cancel", dependencies=[Depends(local_only)])
+    def api_after_cancel() -> Response:
+        return reply(settings.after_cancel(hooks))
+
+    @api.post("/settings/pick-folder", dependencies=[Depends(local_only)])
+    def api_pick_folder(body=Depends(json_body)) -> Response:
+        return reply(settings.pick_folder(hooks, as_dict(body).get("initial")))
+
+    for method, path in (("GET", "/settings/notify"), ("PUT", "/settings/notify"), ("POST", "/settings/notify/test"),
+                         ("PUT", "/settings/after"), ("POST", "/settings/after/cancel"),
+                         ("POST", "/settings/pick-folder")):
+        local_route(method, path)
+
+    @api.get("/settings/comfyui")
+    def api_comfy_get() -> Response:
+        return reply(settings.comfy_get(hooks))
+
+    @api.put("/settings/comfyui")
+    def api_comfy_put(body=Depends(json_body)) -> Response:
+        return reply(settings.comfy_put(hooks, body))
+
+    @api.post("/settings/comfyui/detect")
+    def api_comfy_detect() -> Response:
+        return reply(settings.comfy_detect(hooks))
+
+    @api.put("/settings/history")
+    def api_history_put(body=Depends(json_body)) -> Response:
+        return reply(settings.history_put(hooks, body))
+
+    @api.post("/settings/history/resume")
+    def api_history_resume() -> Response:
+        return reply(settings.history_move("resume"))
+
+    @api.post("/settings/history/cancel")
+    def api_history_cancel() -> Response:
+        return reply(settings.history_move("cancel"))
+
+    @api.put("/settings/autostop")
+    def api_autostop_put(body=Depends(json_body)) -> Response:
+        return reply(settings.autostop_put(hooks, as_dict(body).get("armed")))
+
+    @api.post("/settings/autostop/stop-now")
+    def api_autostop_stop() -> Response:
+        return reply(settings.autostop_stop_now(hooks))

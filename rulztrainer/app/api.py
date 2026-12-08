@@ -26,8 +26,9 @@ from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, Plain
                                  Response)
 from starlette.websockets import WebSocket
 
-from . import live, schema, security, state
+from . import live, runroutes, runview, schema, security, state
 from .draft import MAX_BODY, Draft
+from .runlist import RunLister
 from .runs import Resolver, contained
 from .security import ApiError, HostPolicy, TokenStore, is_local_viewer
 from .state import Hooks
@@ -138,12 +139,37 @@ class NewUI:
             def history_root():  # (looked up at each call: the folder the user chose, read fresh like webui does)
                 return history.history_dir()
         inst = state.instance_view(hooks)
+        def queue_waiting():
+            snap = hooks.queue().snapshot() if hooks.queue is not None else                 hooks.queue_snapshot() if hooks.queue_snapshot is not None else {}
+            return (snap or {}).get("waiting") or []
+
         self.resolver = Resolver(job=hooks.job, history_root=history_root, history_job_dir=hooks.history_job_dir,
-                                 fleet=hooks.fleet, where=f"vast.ai {inst['id']}" if inst else "this PC")
-        self.cache = live.TopicCache({"current": lambda: state.current_topic(hooks, self.resolver.local_id),
-                                      "machine": lambda: state.machine_topic(hooks)}, timing)
+                                 fleet=hooks.fleet, where=f"vast.ai {inst['id']}" if inst else "this PC",
+                                 runs_folders=hooks.runs_folders, queue_waiting=queue_waiting)
+        self.lister = RunLister(self.resolver, hooks)
+        self.cache = live.TopicCache(
+            {"current": lambda: state.current_topic(hooks, self.resolver.local_id),
+             "machine": lambda: state.machine_topic(hooks),
+             "runs": lambda: {"rev": self.lister.build(local=True)["rev"]},
+             "queue": lambda: self.lister.queue_view(local=True) or {},
+             "gpus": lambda: state.gpus_topic(hooks)},
+            timing, compute_run={"run.status": self.run_status_topic, "run.log": self.run_log_topic,
+                                 "run.images": self.run_images_topic})
         self._draft: Draft | None = None
         self._draft_lock = threading.Lock()
+
+    def run_status_topic(self, run_id: str) -> dict:
+        run = self.resolver.resolve(run_id)
+        return runview.status_answer(run, self.hooks) if run is not None else {"missing": True}
+
+    def run_log_topic(self, run_id: str) -> dict:
+        run = self.resolver.resolve(run_id)
+        return runview.log_answer(run, self.hooks, runview.LOG_DEFAULT) if run is not None else {"missing": True,
+                                                                                                "lines": []}
+
+    def run_images_topic(self, run_id: str) -> dict:
+        run = self.resolver.resolve(run_id)
+        return {"rev": runview.images_rev(run, self.hooks)} if run is not None else {"missing": True}
 
     def draft(self) -> Draft:
         """The settings draft, made (or read back from its file) on the first request that needs it."""
@@ -231,13 +257,6 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
             return Response(status_code=304, headers=headers)
         return Response(body, media_type="application/json", headers=headers)
 
-    @api.get("/runs/{run_id}")
-    def api_run(run_id: str) -> Response:
-        run = ui.resolver.resolve(run_id)
-        if run is None:
-            return error(404, "run", "No such run.")
-        return JSONResponse(run.summary(), headers=NO_STORE)
-
     @api.get("/runs/{run_id}/files/{path:path}")
     def api_run_file(run_id: str, path: str, request: Request) -> Response:
         run = ui.resolver.resolve(run_id)
@@ -258,6 +277,9 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
         """{"rev", "set"}: the changes, applied as a person's, in the classic order (draft.Draft.patch)."""
         status, out = ui.draft().patch(body)
         return JSONResponse(out, status_code=status, headers=NO_STORE)
+
+    runroutes.register(api, ui, json_body=json_body, error=error, send_file=send_file, inline_types=RUN_INLINE_TYPES,
+                       file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)
 
     @api.api_route("/{rest:path}", methods=ALL_METHODS, include_in_schema=False)
     def api_unknown(rest: str) -> Response:

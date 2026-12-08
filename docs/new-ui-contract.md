@@ -1,4 +1,4 @@
-# New UI contract (phase 1, releases 1 and 2)
+# New UI contract (phase 1, releases 1 and 2; phase 2)
 
 The new React front end (`web/`) and the Python server talk only through what this file names. It is the contract
 between the two halves of the UI rewrite (plan: phase 1 "Foundations"). Change it here first, then on both sides.
@@ -6,7 +6,8 @@ between the two halves of the UI rewrite (plan: phase 1 "Foundations"). Change i
 Release 1 of phase 1 ships the frame (top bar, five places, run pill, theme), the job-state move, the run address,
 the API, the live connection and the safety checks. Release 2 adds the settings schema, the server-owned settings
 draft and the shared Model rules; their contract is at the end ("Release 2"). The draft's link to the classic form
-(from-classic, to-classic) and Start from the draft come in phase 3.
+(from-classic, to-classic) and Start from the draft come in phase 3. Phase 2 (4.75.0) adds the Runs list, the run
+page, the queue and the first Settings page: their routes and live topics are at the end ("Phase 2: Runs").
 
 ## Where things live
 
@@ -421,3 +422,234 @@ Needs the token. Body `{"rev": <the rev the change was made on>, "set": {<key>: 
 `POST /api/v1/draft/from-classic` and `POST /api/v1/draft/to-classic` (the classic form's `.webui_form.json` is a
 snapshot in the same keys), loading a config into the draft, Start from the draft, and the reasons and keys listed
 above as phase 3's.
+
+## Phase 2: Runs (runs on this PC)
+
+Phase 2 adds the Runs list, the run page, the queue and a first Settings page. Everything here is for runs on this PC
+and the Previous Runs records; vast.ai runs are listed from their records only (their live pages are phase 6). Every
+rule of phase 1 holds: GETs need no token, every other method needs `X-RulZ-Token`, the Host check applies, handlers
+that read files are plain `def`, nothing under `rulztrainer/app/` imports `webui` (webui's functions come as `Hooks`).
+
+### Run ids: one id per run
+
+- A run that has a Previous Runs record is `history:<record id>` everywhere: in the list, on its page and in the pill.
+  The record that belongs to a job folder is the one its status.json's `run_id` names (the trainer writes it); for an
+  older status.json without `run_id`, webui's `history_job_dir` rule decides.
+- A job folder with no record (a run with no likeness data yet, or ever) is `local:<token>`. `local:` resolves for the
+  current job's folder, the job folders of local records, and **job folders in the runs folders**: the folders with a
+  `status.json` directly under `ROOT/output` and under the `output_dir` the classic page saved last (both, without
+  duplicates; names starting with `_` skipped: `_history`, `_crops`, `_queue.json` ...).
+- New kind **`queue:<entry id>`**: a run waiting in this PC's queue (the queue entry's own `id`). It has a summary and
+  its settings, no files.
+- `GET /api/v1/state`'s `run.id` and the `current` topic's are the canonical id. `GET /api/v1/runs/{id}` (and every
+  run route) answers for any id that names the run, and adds `"canonical"`: when the page's id is not the canonical
+  one (a `local:` run whose first record was just written), the page replaces its address with the canonical one.
+
+### `GET /api/v1/runs`: the list
+
+```json
+{"rev": "<opaque>", "runs": [Row], "queue": Queue, "history": {"folder": "E:/runs/_history", "missing": false, "moving": false}}
+```
+
+`runs` is newest `started` first: every Previous Runs record, every `local:` job folder without a record, and the
+current job (the canonical row, never twice). `Row`:
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `kind` | the canonical id and its kind (`history`, `local`) |
+| `job`, `label`, `name` | the job name; the label the user gave (or ""); the name shown (`label`, else job and start time, as `history_label`) |
+| `state` | `running`, `finished`, `failed` or `stopped`. **`running` only for the live job** of this PC (its process runs) and, from phase 6, a fleet run. A record still saying `running` that is not live is `stopped` with `interrupted: true` (the WebUI or the PC stopped under it; the classic table shows it as running). Exception: a vast.ai record (`where.place` vast.ai) keeps the state its last download said, because this PC cannot tell whether the instance still trains (phase 6's fleet view answers that). |
+| `interrupted` | see `state` |
+| `step`, `total` | numbers or null |
+| `where` | `{"place": "this PC" \| "vast.ai", "detail": "RTX 5090 · $1.23" \| ""}` (the classic Where column) |
+| `adapter`, `lr`, `model` | the classic table's Adapter text, the learning rate as a number, the model's name (`arch` label) |
+| `best` | `{"score", "step"}` from the record's `probes.combined` (the highest point), or null |
+| `last` | `{"face", "body", "combined"}` last smoothed probe scores (numbers or null) |
+| `started`, `updated` | epoch seconds or null |
+| `error` | the run's error line when it failed, else null |
+| `experiment` | `{"name", "arm"}` or null |
+| `files` | true while a job folder on this PC holds this run (Files, Log, Samples, the loss chart need it) |
+
+`Queue` (also the `queue` topic): `{"paused": bool, "waiting": [QueueRow], "recent": [{"job", "started"? , "error"?}],
+"after": After | null, "autostop": Autostop | null}`. `QueueRow`: `{"id": "queue:<entry>", "entry": "<entry id>",
+"job", "label", "added", "position" (0 first), "steps", "model", "adapter"}`. `After` (only to a browser on this PC,
+null otherwise, as the classic page shows it only there): `{"action": "nothing|sleep|hibernate|shutdown|command",
+"counting": bool, "seconds_left": int|null, "notice": "<last notice>"}`. `Autostop` (vast.ai instance only, else null):
+the Monitor's autostop box (`armed`, `seconds_left`, `can_stop`, the box's text).
+
+`rev` changes when anything in the answer except the live job's progress changes; the live job's progress comes from
+the `current` topic, which the list lays over its row.
+
+### `GET /api/v1/runs/{id}/status`: what the run page draws
+
+```json
+{"id", "canonical", "kind", "state", "interrupted", "where", "files": true,
+ "status": {...} | null, "record": {...} | null, "activity": {...} | null,
+ "notes": {"near_duplicates": "", "working_rate": "", "region_watch": "", "second_gpu": {...} | null}}
+```
+
+- `status`: the job folder's `status.json` (only while that folder holds this run), cleaned: a number that is not finite
+  becomes null; every path the trainer wrote (`samples`, `saved`, `states`, `probes[].images`, and any other path) is
+  made relative to the run's folder (`samples/x.png`), and a path outside the folder is dropped. A bare file name in
+  one of those keys (the watch tables' `image`, beside their dropped `path`) has no folder in it and stays. A `queue:` run has
+  none. The page computes the Monitor's charts, chips, tables and banners from it, as the classic Monitor does.
+- `record`: for a `history:` run, the record without `config_all`: `identity`, `probes`, `probe_raw`, `sweeps`,
+  `clock`, `clock_racers`, `clock_of`, `config`, `maps`, `state`, `step`, `total`, `source`. When `status` is null (the
+  job folder is gone or holds a later run) the page draws the likeness and identity charts and the region sweeps from
+  it, and says what was not kept (loss chart, samples, log, files).
+- `activity`: the classic run strip's line while the run is live (`run_activity`), else null.
+- `where`: `{"place": "this PC"|"vast.ai", "detail"}`: vast.ai for a `fleet:` run and for a record whose `source` is a
+  vast.ai instance (`detail` is its GPU, when known). The page offers Stop and Kill only for a running run on this PC;
+  for a running vast.ai run it points to the classic Fleet tab (the server refuses Stop and Kill on it with 409).
+- `notes`: texts the classic Monitor shows, made by its own functions (`near_duplicate_note`, `working_rate_text`,
+  `regionwatch.describe`, `second_gpu_text`), "" or null when there is nothing to say.
+
+### `GET /api/v1/runs/{id}/pictures`
+
+```json
+{"rev", "source": "folder" | "kept" | "none",
+ "probes":  [{"step", "summary", "images": [{"url", "kind", "seed", "person"?, "racer"?, "prompt"?, "face"?, "body"?, "combined"?}]}],
+ "samples": [{"step", "summary", "images": [{"url", "media": "image|video|clip", "poster"?, "prompt_index"?, "racer"?, "score"?}]}],
+ "newest":  [{"url", "media", "poster"?, "name", "modified", "score"?}]}
+```
+
+- `probes` and `samples`: newest step last, grouped as the classic galleries group them (webui's `probe_steps` and
+  `sample_steps`, through hooks), with each image's own scores. `newest`: the Samples tab's list (the folder's
+  `samples/` pictures, newest first, at most 120; a video or clip beside a still as `sample_media` pairs them).
+- `url` is opaque to the page: `/api/v1/runs/{id}/files/<path>` for a job folder's files, `/api/v1/runs/{id}/kept/<path>`
+  for what the Previous Runs record kept (`<history folder>/<record id>/`: probe copies, maps). `kept` follows every
+  rule of `files` (the same path checks, headers and types), inside that record's own folder only.
+
+### `GET /api/v1/runs/{id}/maps`
+
+The Training maps tab's data for the run (from the job folder's `training_maps/`, else the record's kept copy): the
+steps, the probes and each map's picture `url`, in the shape `rulztrainer/trainmaps.py` reads them, so the page can show
+one step and play through them. `{"steps": [], ...}` when the run made none.
+
+### `GET /api/v1/runs/{id}/log?lines=N`
+
+`{"lines": [...], "size": <bytes>, "url": "<download url of train.log>" | null}`: the last N lines of `train.log`
+(default 400, at most 2,000).
+
+### `GET /api/v1/runs/{id}/saved`
+
+The Monitor's saved files (`JobFiles`, through `job_loras` and `group_job_loras`):
+`{"groups": [{"title", "files": [{"name", "url", "size", "modified", "step", "kind", "likeness", "best"}]}],
+"states": [{"name", "size"}], "zips": {"loras", "logs", "probes", "samples"}, "comfyui": bool}`. `url` downloads the
+file (`files`, as an attachment); each `zips` entry is the URL of that ZIP (`/api/v1/runs/{id}/zip/<kind>`) or null when
+there is nothing to put in it; `comfyui` says whether Copy to ComfyUI works here (not on a vast.ai instance).
+
+### `GET /api/v1/runs/{id}/config`
+
+`{"config": {...}, "missing": [keys the record did not keep], "changed": [keys whose value differs from TrainConfig()'s
+default]}` (`history.full_config`). The page labels keys with `/api/v1/schema`.
+
+### Writes (token; `409 {"error": "state"}` when the run's state does not allow it)
+
+| Route | Does |
+| --- | --- |
+| `POST /api/v1/runs/{id}/stop` | the live job only: the classic `stop_training` (a `STOP` file; saved after the step) |
+| `POST /api/v1/runs/{id}/kill` | the live job only: `kill_training` (pauses a waiting queue, disarms autostop). The page asks first, with the classic text |
+| `POST /api/v1/runs/{id}/race/drop` `{"name"}` | the live race only, `name` one of its configurations: `request_race_drop`. The page asks first |
+| `POST /api/v1/runs/{id}/race/pick` `{"name"}` | a relay race waiting for a pick: `request_race_pick` |
+| `PATCH /api/v1/runs/{id}` `{"label"}` | a record only: rename (`history.set_label`; "" gives the job and date back) |
+| `POST /api/v1/runs/remove` `{"ids": [...]}` | records only: remove from the list (`history.delete_runs`); the files stay. The page asks first, with the classic text |
+| `POST /api/v1/runs/{id}/trim` `{"keep": N, "apply": false}` | Keep newest N (`trim.trim_checkpoints`): `apply: false` answers the plan (files, bytes, refusal), `apply: true` moves them. The page shows the plan before it applies |
+| `POST /api/v1/runs/{id}/report` | the run report (`runreport.generate`) into the run folder; answers the files' URLs |
+| `GET /api/v1/runs/{id}/likeness.xlsx` | the likeness spreadsheet (`likeness_export.export`), for a run with probes |
+| `POST /api/v1/runs/{id}/comfyui` `{"name", "how"?: "replace"\|"both"}` | Copy to ComfyUI, as the classic Files box does: `{"result": "copied"\|"same", "targets", "copied", "note"}` (`copied`: the files it wrote; the page words it as the classic: "Copied X to <folder>" or "Already in ComfyUI: X", then the `note`) |
+| `GET /api/v1/runs/{id}/zip/{kind}` | `loras`, `logs`, `probes`, `samples`: the classic ZIP downloads, by run id |
+| `POST /api/v1/queue/pause` `{"paused"}` | pause or resume the queue |
+| `POST /api/v1/queue/clear` | remove every waiting run (the page asks first: "Remove every waiting run? The running one keeps going.") |
+| `DELETE /api/v1/queue/{entry}` | remove one waiting run |
+| `POST /api/v1/queue/{entry}/move` `{"to": <position>}` | move a waiting run (up, down or dragged) |
+
+Run again, Continue, Open in Train and Queue again open the Train page, which phase 3 brings; Intruder reduction and
+Model card are phase 4.
+
+### Settings (`/app/settings`)
+
+- `GET /api/v1/settings`: `{"local": bool, "history": {"folder", "missing", "moving"}, "notify": {"configured": bool,
+  "channels": n} , "after": After | null, "autostop": Autostop | null}`. No notification address is in it.
+- Notifications, exactly as the classic dialog (`rulztrainer/notify.py`, `.rulz_settings.json` key `notify`), **local
+  only**: `GET /api/v1/settings/notify` (the full settings, addresses included), `PUT /api/v1/settings/notify`,
+  `POST /api/v1/settings/notify/test` `{"channel"}`.
+- When the queue ends, **local only**: `PUT /api/v1/settings/after` `{"action", "command"}`,
+  `POST /api/v1/settings/after/cancel`.
+- The save folder of the Previous Runs (`history.plan_save_folder` / `apply_save_folder`): `PUT
+  /api/v1/settings/history` `{"folder", "mode"}`, answered with the plan first as the classic does. Only the native
+  folder dialog is local-only; a typed path is not.
+- On a vast.ai instance: the autostop switch and "Stop the instance now", as the Monitor offers them there.
+- The ComfyUI LoRA folder, exactly as the classic Files box's gear dialog (`JobFiles.open_comfy_settings`,
+  `rulztrainer/comfycopy.py`, `.rulz_settings.json` keys `comfy_loras` and `comfy_subfolders`). Not local-only (the
+  classic dialog is not); not offered on a vast.ai instance (the classic hides it there: these routes answer 409
+  `state` on one).
+  - `GET /api/v1/settings/comfyui` → `{"folder": str, "subfolders": bool, "available": bool}` (`available` false on a
+    vast.ai instance).
+  - `PUT /api/v1/settings/comfyui` `{"folder", "subfolders"}` → `{"ok": true, "message": "ComfyUI LoRA folder saved"}`;
+    a folder that is not empty and not a directory answers 400 `bad_request` "Not a folder: <folder>. Nothing was saved." (an
+    empty folder clears the setting, as the classic Save does).
+  - `POST /api/v1/settings/comfyui/detect` → `{"found": [folder, ...]}` from `comfycopy.detect` (the RulZ ComfyUI
+    Launcher's config); an empty list means "No ComfyUI found through the RulZ ComfyUI Launcher; type the folder."
+  - `POST /runs/{id}/comfyui` answers 409 `comfyui_folder` while no folder is set or it is not a folder; the page then
+    opens the same folder form (as the classic Copy opens the dialog).
+- Every local-only route is in `security.LOCAL_ONLY_ROUTES` and refuses a proxied request (403 `local_only`). The set
+  stays exactly the classic one.
+
+### Live topics (phase 2)
+
+`subscribe` may carry `"run": "<id>"` for the run topics: `{"type": "subscribe", "topics": ["current", "machine",
+"run.status", "run.log", "run.images"], "run": "history:elena_v3-20261208-091200"}`. A topic's value is read only while
+a connection subscribes to it, at most once per its interval however many pages ask (per run id for the run topics).
+
+| Topic | `data` | Checked |
+| --- | --- | --- |
+| `runs` | `{"rev"}` of `GET /api/v1/runs`; the page fetches the list again when it changes | every 2 s |
+| `queue` | `Queue` (above) | every 1 s |
+| `run.status` | first `{"id", "full": <GET status answer>}`, then `{"id", "diff": {"set": {k: v}, "drop": [k], "slide": {k: {"drop": n, "append": [...]}}}}` over `status`'s top-level keys; `slide` carries a capped list (`losses`, `step_times`, `grad_norms`, `id_losses`, `probes` ...) that moved on by `drop` items at its start and `append` at its end; any other change of a list is a `set` | every 1 s |
+| `run.log` | `{"id", "append": [lines]}`, or `{"id", "reset": true, "lines": [...]}` when train.log was replaced | every 1 s |
+| `run.images` | `{"id", "rev"}`: the pictures, maps or saved files changed; the page fetches what it shows again | every 3 s |
+| `gpus` | this PC's GPUs and memory, as the Monitor's machine tiles show them (`{"gpus": [{"index", "name", "vram_used", "vram_total", "load", ...}], "ram": {...}}`) | every 2 s |
+
+### As built (server notes, phase 2)
+
+Where the server differs from or adds to the text above:
+
+- **`rest` in `run.status` diffs.** A diff is `{"id", "diff": {set, drop, slide}, "rest": {...}}`: `rest` holds the
+  changed members of the answer other than `status` (`state`, `interrupted`, `activity`, `notes` ...), whole. The first
+  message is `{"id", "full": <the status answer>}`; a run that cannot be read is `{"id", "missing": true}`.
+- **`run.log`** is `{"id", "reset": true, "lines": [...]}` first (and again when train.log was replaced), then
+  `{"id", "append": [lines]}`.
+- **`gpus`** is `{"gpus": [...], "ram": {"used", "total"} | null, "bucket_download": {"state", "gb"} | null}`:
+  `bucket_download` is the model download banner (from `machine.bucket_download` on the models folder), null when no
+  download is going. Units: `vram_used` and `vram_total` in MiB (nvidia-smi), `load` in percent, `ram` in GB.
+  `bucket_download.state` is `running`, `failed` or `done` (no banner for `done`, as the Monitor).
+- **`GET /runs/{id}/log` has `console`**: the last 30 lines of `console.log`, only when the run is not live and its
+  status has an `error` or no `done`; otherwise absent or empty. The `run.log` topic does not carry it.
+- **`GET /runs/{id}/kept/{path}`**: the second file root of a `history:` run, the kept folder `<history>/<id>/` (kept
+  probe pictures, `maps/`), with the same containment checks and headers as `files`. A run without a kept folder
+  answers 404. Kept pictures and maps carry `.../kept/...` urls.
+- **Row `id` is always canonical**; the run answers add `canonical`. `queue:<entry>` answers `state: "queued"`.
+- **A `history:` run whose job folder now holds a later run** answers from its record and kept copies only (status
+  null, no files); `trim`, `report` and `comfyui` answer 409 for it.
+- **Local-only routes** (registered in `security.LOCAL_ONLY_ROUTES`, a proxied request gets 403 `local_only`):
+  `GET|PUT /settings/notify`, `POST /settings/notify/test`, `PUT /settings/after`, `POST /settings/after/cancel`,
+  `POST /settings/pick-folder`. A notification address is never sent back: `GET` shows `url_masked` and `has_url`, and
+  a save with an empty `url` keeps the saved one.
+- **Queue move**: `POST /queue/{entry}/move {"to": n}` (position, 0 first) uses the new `TrainQueue.move_to`.
+- **Per-run cache**: the server keeps the last 8 run ids' topic values (`live.RUN_CACHE_KEEP`); a ninth drops the
+  oldest.
+- **Measured** (scripts/demo_runs.py, the `big` run, 3,000 steps, `losses`/`step_times`/`grad_norms` capped at 2,000,
+  samples every 500 steps, probes every 250): the cleaned status is 47,922 bytes; one `run.status` tick that adds a
+  step to each capped series is 191 bytes.
+
+### Pages
+
+- `/app/runs`: the list, grouped Running, Queued, Finished, Stopped or failed; filter by state, place and text; tick
+  runs (Remove; Compare opens `/app/compare?runs=...`, which phase 4 fills). A phone shows each run as a card.
+- `/app/runs/<id>` and `/app/runs/<id>/<view>`, `view` one of `overview`, `pictures`, `charts`, `maps`, `log`,
+  `files`, `settings`.
+- `/app/settings`: the first Settings page.
+- The classic header has a **Try the new UI** button (to `/app/runs`: the Runs pages are the first finished part; it
+  may move to `/app/` once Train is built in phase 3); the new UI keeps **Back to the classic UI** in the gear menu
+  and on the placeholder pages.

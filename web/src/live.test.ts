@@ -168,3 +168,21 @@ describe('stale', () => {
     expect(isStale(false, true)).toBe(false)
   })
 })
+
+describe('LiveClient subscriptions', () => {
+  it('sends a changed subscription at once after the hello, with the run id, and nothing for the same one', () => {
+    const h = harness()
+    h.c.start()
+    h.socks[0].onopen?.({})
+    h.c.setSubscription(['current', 'machine', 'run.status'], 'history:a') // before the hello: held back
+    expect(h.socks[0].sent).toEqual([{ type: 'hello', token: 'tok' }])
+    h.socks[0].recv({ type: 'hello', version: '4.72.0' })
+    expect(h.socks[0].sent[1]).toEqual({ type: 'subscribe', topics: ['current', 'machine', 'run.status'], run: 'history:a' })
+    h.c.setSubscription(['current', 'machine', 'run.status'], 'history:a')
+    expect(h.socks[0].sent).toHaveLength(2)
+    h.c.setSubscription(['current', 'machine'])
+    expect(h.socks[0].sent[2]).toEqual({ type: 'subscribe', topics: ['current', 'machine'] })
+    h.c.setSubscription(['current', 'machine'], 'history:b')
+    expect(h.socks[0].sent[3]).toEqual({ type: 'subscribe', topics: ['current', 'machine'], run: 'history:b' })
+  })
+})

@@ -85,11 +85,11 @@ def test_index_html_has_token_placeholder_and_stable_assets():
     assert '<meta name="rulz-token" content="__RULZ_TOKEN__"' in index
     assert "/app/assets/index.js" in index
     assert "/app/assets/index.css" in index
-    for name in ("index.js", "vendor.js", "index.css"):
+    for name in ("index.js", "vendor.js", "index.css", "charts.js"):
         assert (DIST / "assets" / name).is_file(), name
     assert (DIST / "mark.png").is_file() and (DIST / "mark-light.png").is_file()
-    # no content hashes in the file names
-    assert sorted(p.name for p in (DIST / "assets").iterdir()) == ["index.css", "index.js", "vendor.js"]
+    # no content hashes in the file names; charts.js is the lazily loaded ECharts chunk (phase 2)
+    assert sorted(p.name for p in (DIST / "assets").iterdir()) == ["charts.js", "index.css", "index.js", "vendor.js"]
 
 
 def test_dist_stays_under_three_megabytes():

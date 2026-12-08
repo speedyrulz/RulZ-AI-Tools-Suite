@@ -1,5 +1,8 @@
 // Lucide icons at 16 px (the guide's --icon-md); lucide-react 0.544.
 export {
-  Cloud, CircleHelp as Help, Cpu, Database, Dumbbell, ExternalLink, GitCompare, ListChecks, Moon, Search, Settings,
-  Sun, X
+  ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert as Error, Clock, Cloud,
+  CircleHelp as Help, Cpu, Database, Dumbbell, ExternalLink, FileSpreadsheet, FileText, GitCompare, GripVertical,
+  Image, Info, Layers, ListChecks, Monitor as Pc, Moon, Ellipsis as More, OctagonX, Pause, Pencil, Play, Plus,
+  Search, Settings, Square as Stop, Sun, Trash2 as Trash, TriangleAlert as Warn, X, Download, Trophy, Copy, Bell, Folder,
+  FolderOpen, Power, ChevronsUp, ListPlus, ListX, Send, Archive
 } from 'lucide-react'
