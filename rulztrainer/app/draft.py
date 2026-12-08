@@ -512,8 +512,11 @@ class Draft:
                     self.log(f"[new ui] the settings draft could not be saved: {failed}")
                 self.log(f"[new ui] the settings draft was reset: {why}, and the state before it could not be put "
                          "back")
+                unsaved = (f" The fresh draft could not be saved ({failed}): until a change is saved, a restart can "
+                           "bring back the older saved draft." if failed else "")
                 return 500, {"error": "draft", "message": f"{why}, and the draft could not be put back as it was: it "
-                                                          "was reset to a fresh draft (the settings are the defaults)."}
+                                                          "was reset to a fresh draft (the settings are the defaults)."
+                                                          + unsaved}
             after = self._state()
             if after != before:
                 self.rev += 1
