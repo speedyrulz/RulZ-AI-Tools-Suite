@@ -20,6 +20,8 @@ export interface TrainCtx {
   unsent: Record<string, string>
   /** How many times each key was reset (the store's `epochs`). */
   epochs: Record<string, number>
+  /** Keys whose reset waits or is out (the store's `resetting`): their editors are switched off meanwhile. */
+  resetting: Record<string, true>
 }
 
 export const Ctx = createContext<TrainCtx | null>(null)
@@ -52,6 +54,25 @@ export function useHold(key: string, on: boolean): void {
     draftStore.hold(key, owner, true, label)
     return () => draftStore.hold(key, owner, false, label)
   }, [key, on, label, owner])
+}
+
+/** The setting's label for the "Fix <label> first" text. */
+function useHeldLabel(key: string): string {
+  const ctx = useTrain()
+  const item = ctx.layout.byControl.get(key)
+  return (item && itemLabel(item, ctx.schema)) || key
+}
+
+/**
+ * An editor with rows of its own: while they are not valid (`unsent`) they live in the store beside the hold, so they
+ * outlast the editor (a closed card, a left section). The next editor of the key starts from `draftStore.keptRows(key)`.
+ * They leave the store when they are valid again, on a reset, or when the setting is greyed out; unmounting does not.
+ */
+export function useKeepRows(key: string, unsent: boolean, rows: unknown): void {
+  const label = useHeldLabel(key)
+  useEffect(() => {
+    draftStore.keepRows(key, label, unsent ? rows : null)
+  }, [key, label, unsent, rows])
 }
 
 /** Runs `retake` when the setting was reset (its "yours" mark, the summary's reset): the editor takes the server's rows. */

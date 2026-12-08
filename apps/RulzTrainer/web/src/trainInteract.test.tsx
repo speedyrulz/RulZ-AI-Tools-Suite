@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emitTopic } from './liveBus'
 import { TrainPage } from './TrainPage'
 import { PhoneSummary } from './TrainSummary'
+import { Dialog } from './ui'
 import { Ctx, type TrainCtx } from './trainCtx'
 import { draftStore, forgetFetched, runAction } from './trainData'
 import { draftFixture, optionsFixture, schemaFixture, setting, summaryFixture } from './trainFixtures'
@@ -116,6 +117,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   await unmount()
+  // rows an editor kept for a key outlive it (round 6): one test's must not reach the next
+  for (const k of ['race_configs', 'merge_loras']) draftStore.keepRows(k, k, null)
   await draftStore.settle()
   ;(window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 1280, height: 800 })
   held.state = null
@@ -399,7 +402,7 @@ describe('round 5: an editor that holds unsent text', () => {
     expect(why()).toBe('Fix Configurations first')
     expect(s.patches).toHaveLength(0)
     const r = await runAction('start')
-    expect(r).toEqual({ ok: false, message: 'Fix Configurations first.' })
+    expect(r).toMatchObject({ ok: false, message: 'Fix Configurations first.' })
     expect(s.posts).toHaveLength(0)
     // the row reads: sent, and Start comes back with the summary of the new rev
     await act(async () => { typeInto(rowText(2), 'learning_rate=0.5') })
@@ -499,7 +502,7 @@ describe('round 5: a number box', () => {
 })
 
 describe('round 5: the yours mark of a setting with several controls', () => {
-  it('shows for a change to any control and resets every changed one in one request', async () => {
+  it('shows for a change to any control and resets every control of the setting in one request (round 6: not only the ones the summary lists)', async () => {
     const s = new Server(draftFixture({ id: 'r5f' }))
     s.summary = summaryFixture({ id: 'r5f', rev: 12, issues: [], changes: [{ key: 'target_k', label: 'k', value: true, app: false }] })
     install(s)
@@ -508,7 +511,7 @@ describe('round 5: the yours mark of a setting with several controls', () => {
     const reset = () => q<HTMLButtonElement>('[data-key="target_q"] [aria-label="Reset Layers to the app\'s value"]')
     await click(reset())
     await until(() => s.patches.length === 1, 'the reset PATCH')
-    expect(s.patches[0].reset).toEqual(['target_k'])
+    expect(s.patches[0].reset).toEqual(['target_q', 'target_k'])
   })
 
   it('resets both layer controls in one PATCH when both are the owner\'s', async () => {
@@ -735,7 +738,7 @@ describe('round 5: keyboard and screen reader', () => {
 describe('round 5: the summary as a sheet', () => {
   const ctxOf = (): TrainCtx => {
     const schema = schemaFixture()
-    return { schema, layout: buildLayout(schema), draft: draftFixture(), shown: {}, marks: {}, options: optionsFixture, changed: new Set(), unsent: {}, epochs: {} }
+    return { schema, layout: buildLayout(schema), draft: draftFixture(), shown: {}, marks: {}, options: optionsFixture, changed: new Set(), unsent: {}, epochs: {}, resetting: {} }
   }
   const Harness = () => {
     const [open, setOpen] = useState(false)
@@ -805,5 +808,270 @@ describe('round 5: the width of the window', () => {
       if (was) Object.defineProperty(HTMLElement.prototype, 'scrollTo', was)
       else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTo
     }
+  })
+})
+
+// ================================================================ fix round 6
+
+const raceCard = () => [...document.querySelectorAll<HTMLButtonElement>('.tc__btn')].find((b) => /race/i.test(b.textContent ?? ''))!
+const view6 = (w: number) => (window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width: w, height: 800 })
+
+describe('round 6: text that could not be sent outlives its editor', () => {
+  it('Start stays off with the card closed, the row is back when it opens again, and a valid row is sent and lets the hold go', async () => {
+    const s = new Server(race3('r6a'))
+    install(s)
+    await mount(RACE)
+    await ready(s)
+    await act(async () => { rowText(2).focus() })
+    await act(async () => { typeInto(rowText(2), 'bogus') })
+    await until(() => startBtn().disabled, 'Start off')
+    await act(async () => { rowText(2).blur() })
+    // the card and its warn mark: the head and the outline's count say that something there needs fixing
+    expect(raceCard().querySelector('.tc__fix')).not.toBeNull()
+    expect(document.querySelector('.tp-sec[data-id="experiment"] .tp-mark--warn')).not.toBeNull()
+    // close the card: the editor is gone
+    await click(raceCard())
+    await until(() => document.querySelector('.tf-race') == null, 'the editor gone')
+    expect(startBtn().disabled).toBe(true)
+    expect(why()).toBe('Fix Configurations first')
+    expect(raceCard().querySelector('.tc__fix')).not.toBeNull()
+    expect((await runAction('start')).message).toBe('Fix Configurations first.')
+    expect(s.posts).toHaveLength(0)
+    // open it again: the text is there
+    await click(raceCard())
+    await until(() => document.querySelector('.tf-race') != null, 'the editor back')
+    expect(rowText(2).value).toBe('bogus')
+    expect(startBtn().disabled).toBe(true)
+    // make it valid: sent, and the hold is gone
+    await act(async () => { rowText(2).focus() })
+    await act(async () => { typeInto(rowText(2), 'learning_rate=0.5') })
+    await advance(400)
+    await until(() => s.patches.length === 1, 'the PATCH')
+    expect(draftStore.getSnapshot().unsent).toEqual({})
+    expect(raceCard().querySelector('.tc__fix')).toBeNull()
+  })
+
+  it('the same for a merge list: the strength typed empty is still there after the editor came back', async () => {
+    const s = new Server(draftFixture({ id: 'r6b' }))
+    extended(s)
+    install(s)
+    await mount(MERGE)
+    await ready(s)
+    await act(async () => { byLabel('Strength of LoRA 2').focus() })
+    await act(async () => { typeInto(byLabel('Strength of LoRA 2'), '') })
+    await act(async () => { byLabel('Strength of LoRA 2').blur() })
+    const card = () => [...document.querySelectorAll<HTMLButtonElement>('.tc__btn')].find((b) => /merge/i.test(b.textContent ?? ''))!
+    await click(card())
+    await until(() => document.querySelector('.tf-merge') == null, 'the editor gone')
+    expect(draftStore.getSnapshot().unsent).toEqual({ merge_loras: 'Merge LoRAs' })
+    await click(card())
+    await until(() => document.querySelector('.tf-merge') != null, 'the editor back')
+    expect(byLabel('Strength of LoRA 2').value).toBe('')
+    expect(byLabel('Strength of LoRA 2').getAttribute('aria-invalid')).toBe('true')
+    expect(s.patches).toHaveLength(0)
+  })
+})
+
+describe('round 6: a setting that is greyed out gives up what was held', () => {
+  const grey = (s: Server) => act(async () => {
+    draftStore.adopt({ ...s.draft, rev: s.draft.rev + 1, fields: { ...s.draft.fields, race_configs: { enabled: false } } })
+  })
+
+  it('mounted: the editor shows the server\'s rows and the hold is gone', async () => {
+    const s = new Server(race3('r6c'))
+    install(s)
+    await mount(RACE)
+    await ready(s)
+    await act(async () => { rowText(2).focus() })
+    await act(async () => { typeInto(rowText(2), 'bogus') })
+    expect(draftStore.getSnapshot().unsent).toEqual({ race_configs: 'Configurations' })
+    await grey(s)
+    expect(draftStore.getSnapshot().unsent).toEqual({})
+    await until(() => rowText(2).value === '', 'the server\'s rows')
+  })
+
+  it('not mounted: the hold is gone too, and the editor that comes later starts from the server\'s rows', async () => {
+    const s = new Server(race3('r6d'))
+    install(s)
+    await mount(RACE)
+    await ready(s)
+    await act(async () => { rowText(2).focus() })
+    await act(async () => { typeInto(rowText(2), 'bogus') })
+    await act(async () => { rowText(2).blur() })
+    await click(raceCard())
+    await until(() => document.querySelector('.tf-race') == null, 'the editor gone')
+    expect(draftStore.getSnapshot().unsent).toEqual({ race_configs: 'Configurations' })
+    await grey(s)
+    expect(draftStore.getSnapshot().unsent).toEqual({})
+    expect(draftStore.keptRows('race_configs')).toBeUndefined()
+    expect((await runAction('start')).message).not.toContain('Fix')
+  })
+})
+
+describe('round 6: Start looks at the holds again after the saves', () => {
+  it('a hold that appears while the saves are awaited refuses the action', async () => {
+    const s = new Server(draftFixture({ id: 'r6e' }))
+    let answer: () => void = () => undefined
+    s.onPatch = (b) => new Promise<Reply>((res) => { answer = () => res(s.apply(b)) })
+    install(s)
+    await mount(ADAPTER)
+    await ready(s)
+    await click(q('button[aria-label="DoRA"]'))
+    await until(() => s.patches.length === 1, 'the PATCH')
+    let result: { ok: boolean; message: string } | null = null
+    void runAction('start').then((r) => { result = r })
+    await flush()
+    expect(result).toBeNull()
+    // an editor holds text while settle waits
+    draftStore.keepRows('merge_loras', 'Merge LoRAs', [{ id: 1 }])
+    await act(async () => { answer() })
+    await until(() => result != null, 'the answer of runAction')
+    expect(result).toMatchObject({ ok: false, message: 'Fix Merge LoRAs first.' })
+    expect(s.posts).toHaveLength(0)
+  })
+})
+
+describe('round 6: a reset while a PATCH of the same key is out', () => {
+  it('switches the editor off, takes the reset\'s rows with its answer, and no set of the key goes out after it', async () => {
+    const s = new Server(race3('r6f'))
+    s.defaults = { race_configs: [{ name: 'z1' }, { name: 'z2' }] }
+    const gates: (() => void)[] = []
+    s.onPatch = (b) => new Promise<Reply>((res) => { gates.push(() => res(s.apply(b))) })
+    install(s)
+    await mount(RACE)
+    await ready(s)
+    await act(async () => { rowText(1).focus() })
+    await act(async () => { typeInto(rowText(1), 'learning_rate=0.5') })
+    await advance(400)
+    await until(() => s.patches.length === 1, 'the PATCH of the row')
+    await act(async () => { rowText(1).blur() })
+    await click(q('[aria-label="Reset Configurations to the app\'s value"]'))
+    // from the click on, nothing can be typed over the reset
+    expect(rowText(1).disabled).toBe(true)
+    expect(byLabel('Name of configuration 1').disabled).toBe(true)
+    await act(async () => { gates.shift()!() })
+    await until(() => s.patches.length === 2, 'the reset PATCH')
+    expect(s.patches[1].reset).toEqual(['race_configs'])
+    expect(rowText(1).disabled).toBe(true)
+    await act(async () => { gates.shift()!() })
+    await until(() => byLabel('Name of configuration 1').value === 'z1', 'the reset\'s rows')
+    expect(byLabel('Name of configuration 2').value).toBe('z2')
+    expect(rowText(1).disabled).toBe(false)
+    expect(s.patches.slice(1).some((p) => p.set && 'race_configs' in p.set)).toBe(false)
+  })
+})
+
+describe('round 6: the reset of a setting with several controls', () => {
+  it('a change to the second control shows the mark at once, and the reset carries both keys before a new summary arrives', async () => {
+    const s = new Server(draftFixture({ id: 'r6g' }))
+    s.summary = summaryFixture({ id: 'r6g', rev: 12, issues: [], changes: [] })
+    const gates: (() => void)[] = []
+    s.onPatch = (b) => new Promise<Reply>((res) => { gates.push(() => res(s.apply(b))) })
+    install(s)
+    await mount('/app/train/adapter?open=layers-and-blocks')
+    await summaryIn(s)
+    expect(document.querySelector('[data-key="target_q"] [aria-label="Reset Layers to the app\'s value"]')).toBeNull()
+    await click(q('button[aria-label="k"]'))
+    const reset = () => q<HTMLButtonElement>('[data-key="target_q"] [aria-label="Reset Layers to the app\'s value"]')
+    await click(reset())
+    await act(async () => { gates.shift()!() })
+    await until(() => s.patches.some((p) => p.reset), 'the reset PATCH')
+    expect(s.patches.find((p) => p.reset)!.reset).toEqual(['target_q', 'target_k'])
+    await act(async () => { gates.shift()!() })
+  })
+})
+
+describe('round 6: two modals', () => {
+  const Two = () => {
+    const [a, setA] = useState(true)
+    const [b, setB] = useState(false)
+    return createElement('div', { className: 'tp' },
+      createElement('button', { id: 'outside' }, 'outside'),
+      a && createElement(Dialog, { title: 'A', foot: createElement('button', { id: 'open-b', onClick: () => setB(true) }, 'more'), onClose: () => setA(false) }),
+      b && createElement(Dialog, { title: 'B', foot: createElement('button', { id: 'in-b' }, 'ok'), onClose: () => setB(false) }))
+  }
+  const dialogs = () => [...document.querySelectorAll('.rz-dialog')].map((d) => d.getAttribute('aria-label'))
+
+  it('only the top one answers Escape; closing it leaves what the lower one made inert alone', async () => {
+    await mount('/app/train', createElement(Two), '.rz-dialog')
+    await click(q('#open-b'))
+    expect(dialogs()).toEqual(['A', 'B'])
+    expect(q('#outside').hasAttribute('inert')).toBe(true)
+    await press(document.body, 'Escape')
+    expect(dialogs()).toEqual(['A'])
+    expect(q('#outside').hasAttribute('inert')).toBe(true) // still the lower dialog's work
+    expect(q('.rz-dialog').closest('.rz-overlay')!.hasAttribute('inert')).toBe(false)
+    await press(document.body, 'Escape')
+    expect(dialogs()).toEqual([])
+    expect(q('#outside').hasAttribute('inert')).toBe(false)
+  })
+
+  it('Tab is trapped by the top one only', async () => {
+    await mount('/app/train', createElement(Two), '.rz-dialog')
+    await click(q('#open-b'))
+    const inB = q<HTMLButtonElement>('#in-b')
+    await act(async () => { inB.focus() })
+    const ev = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    await act(async () => { inB.dispatchEvent(ev) })
+    expect(active()).toBe(inB) // the one tab stop of B: wrapped to itself, not pulled into A
+    expect(ev.defaultPrevented).toBe(true)
+  })
+
+  it('the live region of the page stays live while the sheet is open', async () => {
+    view6(800)
+    const s = new Server(draftFixture({ id: 'r6h' }))
+    install(s)
+    await mount(ADAPTER)
+    await click(q('.tp-bar__txt'))
+    expect(document.querySelector('.tp-sheet')).not.toBeNull()
+    expect(q('.tp-cols').hasAttribute('inert')).toBe(true)
+    expect(q('.tp-live').hasAttribute('inert')).toBe(false)
+  })
+})
+
+describe('round 6: a late refusal belongs to the draft it was made for', () => {
+  it('the person changes a setting while the request is out: the refusal is not shown against the new settings', async () => {
+    const s = new Server(draftFixture({ id: 'r6i' }))
+    let answer: (r: Reply) => void = () => undefined
+    s.onPost = () => new Promise<Reply>((res) => { answer = res })
+    install(s)
+    await mount(ADAPTER)
+    await ready(s)
+    await click(startBtn())
+    await until(() => s.posts.length === 1, 'the POST')
+    await click(q('button[aria-label="DoRA"]'))
+    await until(() => draftStore.current()?.rev === 13, 'the change is in')
+    await act(async () => { answer({ status: 409, body: { error: 'refused', message: 'A job is already running.' } }) })
+    await flush()
+    expect(document.querySelector('.sp-refusal')).toBeNull()
+  })
+
+  it('a 409 whose own draft was adopted: the refusal belongs to that draft and is shown', async () => {
+    const s = new Server(draftFixture({ id: 'r6j' }))
+    s.onPost = () => ({ status: 409, body: { error: 'rev', message: 'rev', draft: { ...s.draft, rev: 14 } } })
+    install(s)
+    await mount(ADAPTER)
+    await ready(s)
+    await click(startBtn())
+    await until(() => document.querySelector('.sp-refusal') != null, 'the refusal')
+    expect(q('.sp-refusal').textContent).toContain('The settings changed while you clicked')
+    expect(draftStore.current()?.rev).toBe(14)
+  })
+})
+
+describe('round 6: the phone bar says why Start is off', () => {
+  it('the hold comes first and the summary\'s issues are counted after it', async () => {
+    view6(800)
+    const s = new Server(race3('r6k'))
+    s.summary = summaryFixture({ id: 'r6k', rev: 12, start: { can: true, why: '' }, queue: { can: true, why: '' }, issues: [{ level: 'warning', message: 'Rank is high.', blocks: [] }] })
+    install(s)
+    await mount(RACE)
+    await summaryIn(s)
+    expect(q('.tp-bar__line').textContent).toBe('Rank is high.')
+    await act(async () => { rowText(2).focus() })
+    await act(async () => { typeInto(rowText(2), 'bogus') })
+    await until(() => q('.tp-bar__line').textContent === 'Fix Configurations first', 'the hold first')
+    expect(q('.tp-bar__more').textContent).toBe('and 1 more')
+    expect(q<HTMLButtonElement>('.tp-bar__start').disabled).toBe(true)
   })
 })

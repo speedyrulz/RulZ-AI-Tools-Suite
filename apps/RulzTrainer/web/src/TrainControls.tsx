@@ -201,8 +201,10 @@ export function YoursMark({ keys, label }: { keys: string[]; label: string }) {
       <span className="tf-follows">{fl.replace(/^./, (c) => c.toUpperCase())}</span>
     )
   }
-  const owned = keys.filter((k) => ctx.changed.has(k))
-  if (!owned.length) return null
+  // the summary's list can be a second old: a key is also the owner's by the draft, or has a change of its own waiting
+  const yours = (k: string) => ctx.changed.has(k) || ctx.draft.fields[k]?.yours === true || k in ctx.shown
+  if (!keys.some(yours)) return null
+  const owned = keys // the server leaves a key that is not the owner's as it is, and skips one that is greyed out
   return (
     <span className="tf-yours">
       <span className="tf-yours__dot" aria-hidden />yours
@@ -267,7 +269,9 @@ function CompositeItem({ item, keys, enabled }: { item: Item; keys: string[]; en
   const label = itemLabel(item, ctx.schema)
   const marks = keys.flatMap((k) => ctx.marks[k] ?? [])
   const notes = keys.map((k) => ctx.draft.fields[k]?.note).filter((n, i, a): n is string => !!n && a.indexOf(n) === i)
-  const body = item.composite === 'datasets' ? <DatasetsBody enabled={enabled} /> : item.composite === 'race' ? <RaceBody enabled={enabled} /> : item.composite === 'merge' ? <MergeBody enabled={enabled} /> : <TargetsBody keys={keys} enabled={enabled} />
+  // while a reset of the setting waits or is out, its editor is switched off: nothing typed meanwhile can undo the reset
+  const on = enabled && !keys.some((k) => ctx.resetting[k])
+  const body = item.composite === 'datasets' ? <DatasetsBody enabled={on} /> : item.composite === 'race' ? <RaceBody enabled={on} /> : item.composite === 'merge' ? <MergeBody enabled={on} /> : <TargetsBody keys={keys} enabled={on} />
   const hint = item.setting.hint
   return (
     <div className={`tf tf--wide${enabled ? '' : ' tf--off'}`} data-key={first} id={`set-${first}`} role="group" aria-labelledby={`${id}-l`} aria-describedby={ids(!!hint && `${id}-h`, ...notes.map((_, i) => `${id}-n${i}`))}>

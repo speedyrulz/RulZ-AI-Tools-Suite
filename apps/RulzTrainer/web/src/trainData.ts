@@ -216,14 +216,24 @@ export interface ActionResult {
   ok: boolean
   message: string
   run?: string
+  /** A refusal belongs to the draft it was made for: this rev. */
+  rev?: number
 }
 
 /** Send what waits, then POST /draft/start or /draft/queue on the draft's id and rev. A refusal's text is the result's message. */
 export async function runAction(kind: 'start' | 'queue'): Promise<ActionResult> {
   // an editor still holds text that was never sent: the server's older list would run (a click that got past the buttons)
-  const hold = holdText(draftStore.getSnapshot().unsent)
-  if (hold) return { ok: false, message: `${hold}.` }
-  if (!(await draftStore.settle())) return { ok: false, message: 'A change of yours could not be sent, so nothing was started. Look at the setting, then press the button again.' }
+  const held = () => {
+    const hold = holdText(draftStore.getSnapshot().unsent)
+    return hold ? { ok: false, message: `${hold}.`, rev: draftStore.current()?.rev } : null
+  }
+  const before = held()
+  if (before) return before
+  const settled = await draftStore.settle()
+  // a hold can appear while the saves are awaited: look again just before the request
+  const after = held()
+  if (after) return after
+  if (!settled) return { ok: false, message: 'A change of yours could not be sent, so nothing was started. Look at the setting, then press the button again.', rev: draftStore.current()?.rev }
   const d = draftStore.current()
   if (!d) return { ok: false, message: 'The settings are not loaded yet.' }
   const body: Record<string, unknown> = { rev: d.rev }
@@ -234,15 +244,16 @@ export async function runAction(kind: 'start' | 'queue'): Promise<ActionResult> 
     return { ok: true, message: r.message ?? (kind === 'start' ? 'Started.' : 'Added to the queue.'), run: r.run }
   } catch (e) {
     if (e instanceof ApiError) {
-      if (e.status === 404 || e.status === 405) return { ok: false, message: `This server is too old to ${kind === 'start' ? 'start' : 'queue'} a run from this page. Use the classic UI.` }
+      if (e.status === 404 || e.status === 405) return { ok: false, message: `This server is too old to ${kind === 'start' ? 'start' : 'queue'} a run from this page. Use the classic UI.`, rev: d.rev }
       if (e.status === 409 && e.code === 'rev') {
         const newer = (e.body as { draft?: Draft } | undefined)?.draft
         if (newer) draftStore.adoptFrom(newer, at)
         else void draftStore.load()
-        return { ok: false, message: 'The settings changed while you clicked. Look at the summary, then press the button again.' }
+        // the refusal is about the draft the server named, else about the one the request was made on
+        return { ok: false, message: 'The settings changed while you clicked. Look at the summary, then press the button again.', rev: newer ? newer.rev : d.rev }
       }
-      return { ok: false, message: e.message }
+      return { ok: false, message: e.message, rev: d.rev }
     }
-    return { ok: false, message: e instanceof Error ? e.message : 'The request failed.' }
+    return { ok: false, message: e instanceof Error ? e.message : 'The request failed.', rev: d.rev }
   }
 }

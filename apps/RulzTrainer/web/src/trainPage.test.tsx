@@ -12,7 +12,7 @@ const schema = schemaFixture()
 const layout = buildLayout(schema)
 
 function ctx(over: Partial<TrainCtx> = {}): TrainCtx {
-  return { schema, layout, draft: draftFixture(), shown: {}, marks: {}, options: optionsFixture, changed: new Set(['lora_rank']), unsent: {}, epochs: {}, ...over }
+  return { schema, layout, draft: draftFixture(), shown: {}, marks: {}, options: optionsFixture, changed: new Set(['lora_rank']), unsent: {}, epochs: {}, resetting: {}, ...over }
 }
 
 const html = (el: ReturnType<typeof createElement>, c: TrainCtx = ctx()) => renderToStaticMarkup(createElement(Ctx.Provider, { value: c }, el))
