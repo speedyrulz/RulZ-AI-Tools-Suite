@@ -186,7 +186,8 @@ export function useSummary(draft: Draft | null, busy = false): SummaryState {
       const k = currentKey(d)
       const before = lastCurrent.current
       lastCurrent.current = k
-      if (before !== null && before !== k) schedule(true)
+      // with no baseline from the store the first event is the baseline, and it asks once more: something may have changed since the first request
+      if (before === null || before !== k) schedule(true)
     })
     return () => {
       dead.current = true

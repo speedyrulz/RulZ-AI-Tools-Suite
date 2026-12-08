@@ -667,3 +667,299 @@ Where the server differs from or adds to the text above:
 - The classic header has a **Try the new UI** button (to `/app/runs`: the Runs pages are the first finished part; it
   may move to `/app/` once Train is built in phase 3); the new UI keeps **Back to the classic UI** in the gear menu
   and on the placeholder pages.
+
+## Phase 3, release 2: Train with All settings
+
+Release 2 of phase 3 makes the draft the whole Train form and adds the Train page's routes. Everything of phases 1
+and 2 holds: GETs need no token, every other method needs `X-RulZ-Token`, the Host check applies, handlers that read
+files are plain `def`, nothing under `rulztrainer/app/` imports `webui` (its functions come as `Hooks`). **No route of
+this release is local-only** except the native file dialog (`POST /settings/pick-folder`, phase 2): the classic Start,
+Add to queue, Load and Save buttons work from a phone today, and the set of local-only actions stays exactly the
+classic one.
+
+This section replaces, where they differ, the "Release 2" text above: the draft answer is version 2, PATCH needs the
+draft id, takes every control and skips hidden ones, and the "Still to come (phase 3)" list is closed except for what
+"Release 3" below names.
+
+### The draft, version 2
+
+```json
+{"version": 2, "id": "9f2c41d07ab35e61", "rev": 12,
+ "values": {"...": "..."},
+ "fields": {"lora_alpha": {"enabled": true, "visible": true, "yours": false, "follows": "lora_rank"},
+            "lora_rank": {"enabled": true, "visible": true, "yours": true},
+            "learning_rate": {"enabled": false, "visible": true, "yours": true, "note": "prodigyplus sets ..."}},
+ "config": {"...": "..."},
+ "issues": [],
+ "base": {"source": "file", "name": "configs/elena_v3.yaml"},
+ "undo": {"what": "Loaded configs/elena_v3.yaml", "rev": 9},
+ "notices": [], "errors": []}
+```
+
+- **`id`**: 16 hex digits, made when a draft starts from nothing: no draft file, a file that could not be read (set
+  aside as `.bad`), or a state that could not be put back. It is kept in the draft file, so a restart keeps it; a
+  version 1 file gets one on its first load. Every changing draft route carries `{"id", "rev"}`; an id that is not
+  the draft's is answered like a stale rev (409 `rev` with the draft). This closes "rev 0 after a `.bad` file".
+- **`fields[key].visible`**: false while the classic page hides the control for the values the draft holds (the
+  model family, another setting's value). The Advanced switch is not part of it: the new UI's levels come from the
+  settings list (`level`). The page never shows a control whose `visible` is false. Source: the table
+  `rules.VISIBLE`; a test on the real classic page fails when the page and the table disagree (below).
+- **`fields[key].yours`**: whose value the control holds: true = the owner's, false = the app's ("Whose value" below).
+- **`fields[key].follows`**: on a control that follows another while its value is the app's, the key it follows
+  (`lora_alpha`: `lora_rank`). The page says "Follows rank" while `yours` is false and offers "Follow rank again"
+  (a reset) while it is true.
+- **`fields[key].note`** now also carries: the prodigyplus locks (`learning_rate`, `lora_ema`, `max_grad_norm`),
+  `sweep_split` while `sweep_async` is off, and the Identity preset's status note (on `preset_toggle`).
+- **The controls this machine fills** hold what a fresh classic page holds on this PC (`Hooks.gpus`, webui's
+  `_gpus()`): `device` (the choices are the GPUs, or `cpu`; the value the first), `devices` (the first two GPUs,
+  comma separated, when there are two or more; else the setting's default) and `text_encoder_device` (`auto`, the
+  GPUs, `cpu`; the value `auto`). A fresh draft and a fresh classic page on one PC therefore save the same file. The
+  same-file tests run with one, two and no GPU faked on both sides (CI has none).
+- **`issues`**: as before (what `to_config` refuses, else the first refusal of `TrainConfig.validate()`), but worked
+  out on a copy of the config **after the draft's lock is released**: a slow or missing drive slows the one request,
+  not every request to the draft.
+- **`base`**: where the draft's settings came from, or null for a draft built from the defaults: `source` is `file`
+  (Load), `upload`, `run` (Run again, Continue) or `classic` (Bring from the classic page); `name` is the file's path
+  as typed, the uploaded file's name, the run's name, or "". The settings without a control keep the loaded values
+  (`Form.base_state`), as on the classic page since 4.74.1.
+- **`undo`**: null, or what the last whole-draft replacement was and the rev before it. See "Undo".
+
+### Whose value: the owner's or the app's
+
+One record per control (`origins`), kept in the draft file and over a restart. It decides two things in this
+release: whether Alpha follows Rank, and what the summary lists as "your changes" with a reset. Release 3 uses the
+same record for a model switch.
+
+1. A fresh draft: every value is the app's.
+2. `PATCH set`: every key that is applied becomes the owner's, also when it is set to the value it already holds. A
+   skipped key keeps what it was.
+3. After a request has applied and settled, a key whose value a rule changed without being asked to becomes the
+   app's: a key that was not in `set`, or a key of `set` that ended at another value than the one asked for. A
+   `set` key whose control holds what was asked as the control keeps it (the `datasets` picker's own order and
+   spelling of the same folders, which `overridden` lists) stays the owner's. Two exceptions, both "the value comes
+   back, so whose it was comes back with it":
+   - a key the engine holds the owner's value for (`prodigyplus_held`: `learning_rate`, `lora_ema`, `max_grad_norm`
+     while prodigyplus is the optimizer) keeps what it was;
+   - a value a rule gives back on leaving a model (`model_source` after a Hugging Face only model, `turbo_mode` after
+     a model whose turbo is off by default) is again whose it was before the rule took it.
+4. Load, upload, Run again, Continue and Bring from the classic page: every key becomes the owner's, except
+   `lora_alpha` when it equals `lora_rank` (the app's, so it goes on following). This is done by those routes, not by
+   `Form.from_config`: the Identity preset also goes through `from_config` and follows rules 3 and 6.
+5. `PATCH reset`, Reset of the whole draft: the app's. A `reset` of a key that is greyed out or hidden is skipped
+   like a `set` of it (`greyed out`, `hidden`). A `reset` of a key with `follows` takes the followed key's value in
+   the draft.
+6. The record travels with every whole copy of the values: the draft file, Undo, and the snapshot the Identity
+   preset keeps (switching the preset off gives back the values and whose they were).
+7. After a restart the record is read before the form is restored (the Alpha rule reads it while Rank is restored).
+8. A version 1 draft file (4.74.0 to 4.75.x, which no page could edit) loads with: the owner's = every key whose
+   value differs from a fresh form's.
+
+**Alpha follows Rank** (the owner's answer 3): a Rank change sets Alpha to the same value while Alpha is the app's,
+for every adapter type; it leaves Alpha alone while Alpha is the owner's. In the engine `follow_rank` asks a predicate
+instead of reading the Advanced state: the classic page's predicate is "Advanced is off" (unchanged), the draft's is
+"`lora_alpha` is not the owner's". The draft's Advanced state no longer reaches any rule.
+
+**The app's value of a key** (what `reset` puts back and what the summary shows as "the app would use"): the value the
+key holds on a second form that never reaches the draft: a fresh form with this machine's devices, onto which the
+owner's values of the **driver keys** are set in the PATCH order. The driver keys are the keys the engine has a rule
+wired to (the model, the source, turbo, the optimizer, fine-tune, Rank, the Identity preset ...): the set is read
+from the engine's wiring, and a test fails when a wired key is missing from it. One such form gives the app's value of
+every key that is not a driver; for a driver key the form is built once more without that key. It uses the same
+engine, so there is no second copy of any rule. Measured 2026-12-08: a fresh form is 5 ms, a fresh form with 14
+changes 15 ms.
+
+### `PATCH /api/v1/draft`
+
+Body `{"id", "rev", "set"?: {key: value}, "reset"?: [key]}`. A key in both is 400.
+
+- `set` first, in the order release 2 of phase 1 fixed; then `reset`, each key taking the app's value as a person's
+  change (its own rules run).
+- **Every control is taken**, also `device`, `text_encoder_device`, `race_configs` and `merge_loras`. A
+  `race_configs` or `merge_loras` value is checked by the classic row editors' own checks, moved to shared code that
+  the editors call too; a value a row editor could not hold is skipped with the editor's text as the reason ("A race
+  shares these, so a configuration cannot change them: ...").
+- **A hidden control is skipped** (`reason`: `hidden`), checked as each key comes, like a greyed-out one. This
+  closes "a control the page hides is still taken".
+- A person's tick of a dataset that was not ticked before clears the last run's subject settings, as on the classic
+  page (`new_training`, now an engine rule).
+- The answer is the draft, with `skipped` and `overridden` as before.
+
+### `GET /api/v1/schema`: every control described
+
+- New member `controls`: `{form key: {"kind", "label", "min"?, "max"?, "step"?, "suffix"?, "rows"?, "placeholder"?}}`
+  for every control of the form, read from the real classic page into `form_controls.json` by the spec recorder and
+  checked live like the rest of the spec. `kind` is `number`, `text`, `textarea`, `select`, `radio`, `switch`,
+  `checkbox`, `datasets`, `race_rows`, `merge_rows`, `path` (a text box with a file or folder button on the page).
+- Every setting has a `label` and a one-line `hint` (the 28 settings without a label get one; a test fails on an
+  empty label or hint).
+
+### What this machine offers
+
+- `GET /api/v1/train/options`: `{"gpus": [{"id": "cuda:0", "name", "vram_gb"}], "configs": ["configs/elena.yaml"],
+  "megapixels": [0.25, ...], "dataset_kinds": ["auto", "person", "thing", "style"], "race": {"groups": [{"name",
+  "keys": [setting]}]}, "merge_experts": [...]}`. `configs`: the YAML files under `configs/`. `race.groups`: what a
+  race configuration may change (`race.RACE_KEYS`).
+- `GET /api/v1/train/datasets`: `{"datasets": [{"path", "name", "images", "captioned", "mark", "check": {"warnings",
+  "stale"} | null}]}`: the list the classic picker shows (`known_datasets` with the draft's own rows as `extra`), the
+  counts (`dataset_counts`), the Hugging Face mark, and the saved dataset check. The first call can take a moment
+  (it counts files); answers are cached by the folders' change times.
+- `POST /api/v1/train/datasets` `{"path"}`: add a folder that already holds a dataset to the list
+  (`register_dataset`, its refusals as 400 with the classic text). Creating, uploading and editing datasets is
+  phase 5.
+
+### Config files
+
+Every body carries `{"id", "rev"}`; a wrong one is 409 `rev`.
+
+| Route | Does |
+| --- | --- |
+| `POST /api/v1/draft/load` `{"path"}` or `{"name", "text"}` | Load a config file of this machine, or an uploaded YAML text (at most 2 MB, else 413). The classic Load: `TrainConfig.load_report` / `parse_report`, `Form.from_config`; a local file that lacks newer options gets them appended, as the classic does (not `configs/example.yaml`, not an upload). 400 `config` "Could not load config: ..." changes nothing. Answer: the draft and `"loaded": {"message", "appended": [keys], "defaults": [keys], "ignored": [keys]}` (`message` is the classic sentence). |
+| `POST /api/v1/draft/save` `{"path", "replace"?: false}` | Save `to_config()` as YAML (`path` "" = `configs/<job>.yaml`). **409 `exists`** `{"path"}` when the file exists and `replace` is not true: the page asks "Replace <path>?" every time, with the classic text. 400 `invalid` ("A setting is invalid: ..."); 400 `example` for `configs/example.yaml`. Answer `{"saved": true, "path", "message": "Saved <path>"}`. The draft does not change. |
+| `GET /api/v1/draft/config.yaml` | The same YAML as an attachment named as the classic Download names it; 409 `invalid` when the form cannot be read. |
+| `POST /api/v1/draft/reset` | Every setting back to its default, the loaded config forgotten, every value the app's. The page asks first: "Reset every setting to its default? Config files you saved are not touched." |
+| `POST /api/v1/draft/undo` | Puts back the draft as it was before the last whole-draft replacement (Load, upload, Run again, Continue, Reset, Bring from the classic page): values, whose they were, the loaded config. One step; kept in memory until the next replacement, an Undo or a server restart. 409 `state` when there is nothing to undo. The page offers Undo for 30 s after the replacement and in the config menu while `undo` is not null, and asks first when the rev moved on since. |
+| `POST /api/v1/draft/from-classic` | Bring the classic page's settings (`.webui_form.json`: its values, its loaded config, the engine's saved state) into the draft. 404 `classic` when that file does not exist. |
+| `POST /api/v1/draft/to-classic` | Write the draft as the classic page's saved state, keeping that file's own wizard state (no such file yet: the wizard not set up, no goal). Answer `{"message": "The classic page now holds these settings. Reload it if it is open."}`. An open classic page that is changed afterwards writes its own state over it. |
+
+### The summary: `GET /api/v1/draft/summary`
+
+What the right-hand panel shows, worked out on a copy of the config outside the draft's lock. The page asks for it
+after each draft change (300 ms after the last one) and when something of the `current` topic that can change what
+blocks has changed: the run's id, whether a run is going, the queue's entries (not on every step of a run).
+
+```json
+{"id", "rev",
+ "rows": [{"label": "Job", "text": "elena_v4"}, {"label": "Dataset", "text": "nvrss_elena: 62 images, 62 captioned"}],
+ "notes": {"steps": "About 96 epochs: ...", "race": "", "noise": ""},
+ "issues": [{"level": "error", "message": "Dataset folder not found: D:/x", "blocks": ["start"]}],
+ "changes": [{"key": "lora_rank", "label": "Rank", "value": 64, "app": 32}],
+ "start": {"can": false, "why": "Dataset folder not found: D:/x"},
+ "queue": {"can": true, "why": ""}}
+```
+
+- `rows`: the classic wizard's review rows, from its own text builders (`datasets_line`, `model_review_text`,
+  `extra_review_rows`, `likeness_review_text`, `race_review_line`).
+- `notes.steps`: the classic epochs readout (`steps_readout`); `notes.race`: the race summary line; `notes.noise`:
+  the noise check's line when the noise switch is on.
+- The VRAM fit line and the time and disk estimates come with release 3 (the classic "Fits your GPU" badge judges
+  the model alone, not this config's quantization and block swap; the memory plan that does is part of the
+  recommendations).
+- **One function decides what blocks** (`blocking(config) -> {"start": [text], "queue": [text]}`), and the summary,
+  `POST /draft/start` and `POST /draft/queue` all call it, so the page can never start what the summary forbids:
+  - both: `to_config` refusing the form, `validated_config` (a race's checks), `TrainConfig.validate()` (the trainer
+    itself stops on it);
+  - Start only: classic Start's own checks at that moment (a job or LoRA test already running, Hugging Face
+    downloads, the Merge LoRAs files, the dataset, regularisation, model and Turbo LoRA files, another model's
+    sampling files, the job name);
+  - Add to queue only: `queue_run`'s own checks (the training state paths, Hugging Face downloads, the Merge LoRAs
+    files, a job name that is running, queued or taken). It does not check that the files exist now, and a running
+    job does not stop it.
+- `issues`, sorted error, warning, info: what blocks, then what `review_issues` and `start_warnings` say (a text is
+  listed once). `blocks` lists what the issue stops (`start`, `queue`), `[]` for none. An error of the review that
+  blocks nothing is still shown as an error: the classic Train tab starts such a run, so this page does too.
+- `changes`: the owner's keys whose value differs from the app's value, in the settings list's order, without keys
+  that are hidden or greyed out now. The page shows four and "and N more", each with a reset (`PATCH reset`).
+- `start.can` / `queue.can`: false while something blocks; `why` is the first text.
+- **Cost.** The parts that read the disk are cached: the dataset scan, captions and the saved dataset check by the
+  dataset folders' change times; the Merge LoRAs and model file checks by those files' sizes and change times; the
+  job and queue state is read on every request. The click's own check (the two routes) is the one that counts; the
+  summary can be up to one request behind.
+
+### Start and Add to queue
+
+| Route | Does |
+| --- | --- |
+| `POST /api/v1/draft/start` `{"id", "rev"}` | Checks with the summary's `blocking` function, then the classic Start (`start_training`, which makes its own checks once more as it starts). Answer `{"started": true, "run": "<run id>", "message": "Started job ..."}`; the page opens the run page. Refused: 409 `refused` with the text as `message` (the classic's own for its checks); 400 `invalid` "A setting is invalid: ..." when the form cannot be read. Emptied number boxes are named in `notices`, as the classic warns. |
+| `POST /api/v1/draft/queue` `{"id", "rev"}` | The same check for queueing, then the classic Add to queue (`queue_run`): `{"queued": true, "entry": "queue:<id>", "message"}`, or 409 `refused`. |
+
+Warnings never ask a second time: they are in the summary beside the button all the time (the classic "Before you
+start" dialog showed them only on the click).
+
+### From an old run
+
+- `GET /api/v1/runs/{id}` and each `Row` add `"actions": {"again": bool, "continue": bool, "queue_again": bool}`.
+- `POST /api/v1/runs/{id}/to-draft` `{"mode": "again" | "continue"}`: replaces the draft (Undo keeps the one before)
+  and answers `{"draft": ..., "message", "warnings": [...]}`; the page opens Train.
+  - `again` (Run again; the classic Open in Train): the run's recorded settings under a free job name, with the
+    classic notes (settings the run did not record, cleared network paths of an instance run). 409 `state` "This run
+    has no settings on record."
+  - `continue`: for a run with a saved training state on this PC (the newest state folder of a local run, or the
+    downloaded state of a vast.ai run): the same settings with `resume_state` set and the job name kept. Continue on
+    an instance is phase 6.
+- `POST /api/v1/runs/queue-again` `{"ids": [...], "seeds": "1-4", "experiment": ""}`: the classic Queue again for
+  this PC's queue: per run its recorded settings, one queue entry per seed (`<job>_s<seed>`; no seeds = the same
+  seed and name), tagged with the experiment name. Answer `{"queued": n, "refused": [{"id", "message"}],
+  "message"}`. The Fleet queue is phase 6.
+
+All three use the classic tab's logic moved into module-level functions that the classic buttons call too.
+
+### Persistence, version 2
+
+`.webui_draft.json`: `{"version": 2, "id", "rev", "form", "origins": [keys that are the owner's], "base": <the loaded
+config or null>, "base_source": {...} | null, "engine": <the engine's page state without the Advanced state>}`.
+A version 1 file loads (rule 8 above; its `preset_snapshot`, `prodigyplus_held` and, in a file of 4.75.1,
+`hf_source_by_family`, `turbo_none_by_family` and `explicit_arch` move into `engine`). Every whole copy of the draft
+(the roll-back of a failed PATCH, Undo, the Identity preset's snapshot) carries the engine's page state with the
+values. Undo is not in the file.
+
+### Visibility: one table, checked against the classic page
+
+The classic page keeps its own show and hide bindings until phase 8 removes the page; the draft reads
+`rules.VISIBLE` (conditions as data: the family in or not in a list, another key's value in a list, all / any).
+This is a second copy of the visibility rules only (never of a rule that changes a value), kept honest three ways:
+a test builds the real page and compares every control's effective visibility with the table for a sweep of states
+(every model; each select, radio and switch moved once; every truth assignment of each condition's own atoms, on one
+family per family group); `tests/test_rules_boundary.py` scans the page's visibility bindings against a list that
+maps each to the table's keys, so a new binding fails until the table has it; and the key sweep sets each key in a
+state where it is visible.
+
+### Errors added
+
+`exists` 409, `refused` 409, `invalid` 400 / 409, `config` 400, `example` 400, `classic` 404.
+
+### The page (`/app/train`)
+
+- **Layout** (looks T1, F1, S1 of the plan): an outline of the eight sections on the left; the open section in the
+  middle with its sub-groups as cards, each closed card showing a one-line summary of what it holds; the summary on
+  the right with Start (the one red button), Add to queue and the config menu. Targets: a section with its
+  sub-groups closed is at most two screens, an open sub-group at most one (1600 x 960 and 1920 x 1080).
+- **Phone** (390 x 844): the sections as a list, one section per screen; the summary as a bar above the bottom bar
+  that opens as a sheet; Start in the bar, or in the sheet while it is open (one primary button at any time).
+- **The address** holds the open section and the open cards, so a reload keeps the place. Changing the section makes
+  a history entry (Back returns to the section before); opening or closing a card does not.
+- **Levels**: release 2 shows All settings (every `level` except `config`; `experimental` settings behind the
+  switch that owns them), without the five tool settings of the settings list's section 9 (the seed soup and the
+  probe noise check: phase 4 and release 3). `datasets` and `sample_height` have no entry of their own: they are
+  drawn with `dataset_dir` (the datasets control) and `sample_width` (the samples' size). Guided is release 3.
+- **A setting**: its control by `controls[key].kind`, its label and hint from the settings list, the engine's `note`
+  under it, greyed out while `enabled` is false, not drawn while `visible` is false, and a "yours" mark with a reset
+  while it is in the summary's `changes` (or, for a control with `follows`, while `yours` is true).
+- **Changes** go out as PATCH on the current `id` and `rev`: at once for a switch, select or radio; 400 ms after the
+  last key for a typed box and when the box loses focus. **A box that holds what the draft holds sends nothing**
+  (numbers compared as numbers: `32` is `32.0`), so tabbing through Alpha never makes it yours. A 409 `rev` replays
+  the pending change on the draft it brings. `skipped`, `overridden`, `notices` and `errors` are shown where they
+  belong (under the control, or as a toast). A change that could not be sent (an error, or given up after six 409s
+  in a row) is marked under its control ("Not saved: ..."), and the control shows the draft's value again. Leaving
+  the page sends a typed change that is still waiting.
+- **Start and Add to queue are enabled only** while the summary held is for the draft's `id` and `rev`, no change
+  waits or is on its way, and the last summary request worked; else they are disabled with the reason ("Sending your
+  change...", "Checking the settings...", the request's error). A refetch because of the `current` topic does not
+  disable them. `POST /draft/start` and `/draft/queue` go out only after every waiting change was sent; when one
+  could not be sent, nothing is posted. The click's own check on the server is the one that counts.
+- **The draft is shared** (a phone and a desktop edit the same one): a live topic `draft` carries `{"id", "rev"}`
+  (checked every 1 s, sent when it changed); the page fetches the draft again when the pair is not the one it holds,
+  and when the window gets the focus. For one draft id the higher rev always wins; an answer with another id is
+  taken only when its request started after the newest answer the page took (else the page asks again).
+  **A list setting is sent whole** (`datasets`, `race_configs`, `merge_loras`): when two devices change the same list
+  at the same moment, the later one wins, rows the other added included. Known limit; one person on two devices does
+  not edit one list on both at once.
+- Run again and Continue are on the run page and in the Runs list's row menu; Queue again is on the run page and
+  for the ticked runs of the list.
+
+### Release 3 (next)
+
+Guided and its recipes (character, style, object, your own), recommendations with their reasons and a Use button, a
+model switch moving the app's values (only what the classic Wizard applies by itself: its basic settings and the two
+models with their own, MOSS-Image and Ideogram 4), the experimental extras with their evidence, several seeds as a
+run set, the VRAM fit line with the time and disk estimates, the probe noise check button, and Try the new UI
+opening `/app/`.

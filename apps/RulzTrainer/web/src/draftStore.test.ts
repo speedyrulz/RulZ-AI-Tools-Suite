@@ -493,3 +493,40 @@ describe('DraftStore, fix round 3', () => {
     expect(m.sends[1].body.set).toEqual({ lora_alpha: 32 })
   })
 })
+
+describe('DraftStore, fix round 4', () => {
+  it('puts a reset back with the accepted keys after a version 1 refusal of other keys', async () => {
+    const d = draftFixture()
+    const m = manual(d)
+    m.store.set('dora', true)
+    m.store.set('lora_rank', 64)
+    m.store.set('device', 'cpu')
+    m.store.reset('lora_alpha')
+    m.sends[0].ok(bumped(d, { dora: true }, 13))
+    await tick()
+    expect(m.sends[1].body).toMatchObject({ set: { lora_rank: 64, device: 'cpu' }, reset: ['lora_alpha'] })
+    m.sends[1].fail(new ApiError(400, 'bad_request', 'Refused', { error: 'bad_request', keys: ['device'] }))
+    await tick()
+    expect(m.sends[2].body).toMatchObject({ set: { lora_rank: 64 }, reset: ['lora_alpha'] })
+  })
+
+  it('gives up a waiting change as failed when there is still no draft after the load: one toast, no loop', async () => {
+    const r = rig(null, [() => new ApiError(500, 'x', 'The settings could not be read')])
+    r.store.set('dora', true)
+    expect(await r.store.settle()).toBe(false)
+    expect(r.calls).toHaveLength(1)
+    expect(r.toasts).toEqual(['The settings could not be read'])
+    expect(r.store.getSnapshot().busy).toBe(false)
+  })
+
+  it('a failed GET that started before the newest adoption changes nothing', async () => {
+    const d = draftFixture()
+    const m = manual(d)
+    const p = m.store.load()
+    m.store.adopt({ ...d, rev: 13 })
+    m.gets[0].fail(new ApiError(503, 'draft', 'No draft in this server'))
+    await p
+    expect(m.store.getSnapshot()).toMatchObject({ error: null, unavailable: false })
+    expect(m.store.current()?.rev).toBe(13)
+  })
+})

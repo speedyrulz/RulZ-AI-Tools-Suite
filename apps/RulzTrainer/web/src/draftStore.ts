@@ -167,6 +167,7 @@ export class DraftStore {
       .get<Draft>('/api/v1/draft')
       .then((d) => this.adoptFrom(d, at)) // a fresh GET only after a drop, so the page ends on what the server holds
       .catch((e: unknown) => {
+        if (at < this.adoptedAt) return // started before the newest adoption: the page holds a newer draft than this failure knows
         this.loaded = true
         this.unavailable = e instanceof ApiError && e.status === 503
         this.error = e instanceof Error ? e.message : 'The draft could not be read'
@@ -303,6 +304,19 @@ export class DraftStore {
     let replays = 0
     for (;;) {
       if (!this.draft) await this.load()
+      if (!this.draft) {
+        // still no draft: what waits cannot be sent; give it up as failed, so nothing loops
+        if (this.hasPending()) {
+          const keys = [...Object.keys(this.pending), ...this.resets]
+          this.pending = {}
+          this.resets.clear()
+          for (const k of [...this.typed]) this.unwait(k)
+          this.failures++
+          this.failed(keys, this.error ?? 'the settings could not be read.')
+          this.env.notify(this.error ?? 'The settings could not be read, so the change was not sent.', 'error')
+        }
+        return
+      }
       const body = this.take()
       if (!body) return
       if (replays === 0) this.streak = new Set([...Object.keys(body.set), ...body.reset])
@@ -353,8 +367,8 @@ export class DraftStore {
           const rest = Object.fromEntries(Object.entries(mine).filter(([k]) => !keys.includes(k)))
           this.mark(keys, 'old', 'This server cannot take this setting yet.')
           if (keys.length) this.failures++
-          if (keys.length && Object.keys(rest).length) {
-            this.putBack(rest, [])
+          if (keys.length && (Object.keys(rest).length || body.reset.length)) {
+            this.putBack(rest, body.reset)
             continue
           }
           if (keys.length) continue
