@@ -1,5 +1,5 @@
 """Every setting of the classic Train form changed once, on the real page and on the headless form, key by key: the
-same record, or the difference. Not run in CI (425 keys took 22 minutes in 4.73.0: 17 s headless, the rest on the
+same record, or the difference. Not run in CI (425 keys took 22 minutes in 4.74.0: 17 s headless, the rest on the
 page, a fresh page per key). Run it after a change to the Model rules, the rules engine or the page's handlers, next
 to the golden (tests/test_model_rules_golden.py), which covers chains of steps but only the settings its scenarios
 touch.

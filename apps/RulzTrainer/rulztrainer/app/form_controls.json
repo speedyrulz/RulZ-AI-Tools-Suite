@@ -413,6 +413,7 @@
   {"key": "race_pick_minutes", "in": "w", "kind": "number", "value": 30.0},
   {"key": "race_drop_lowest", "in": "w", "kind": "switch", "value": true},
   {"key": "race_warmup_probes", "in": "w", "kind": "number", "value": 0},
+  {"key": "race_drop_margin", "in": "w", "kind": "number", "value": 7.5},
   {"key": "race_paired", "in": "w", "kind": "switch", "value": false},
   {"key": "race_drop_confidence", "in": "w", "kind": "number", "value": 0.9},
   {"key": "race_max_close_rounds", "in": "w", "kind": "number", "value": 3},

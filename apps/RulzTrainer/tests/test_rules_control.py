@@ -184,7 +184,7 @@ def test_headless_form_survives_a_reload(webui_module):
 
 
 def test_headless_form_owner_state(webui_module):
-    """The rules moved from the wizard and build_page in 4.73.0 on a headless form: Alpha follows Rank while the
+    """The rules moved from the wizard and build_page in 4.74.0 on a headless form: Alpha follows Rank while the
     owner's Advanced state is off (default), Split the region sweeps follows Region sweeps on the second GPU, and the
     Identity preset switch brings back the settings from before it, after a reload too (rules.page_state)."""
     f = webui_module.headless_form()

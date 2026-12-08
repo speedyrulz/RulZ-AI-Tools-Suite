@@ -302,7 +302,7 @@ No token; the Host check applies. `Cache-Control: no-store`.
  "notices": [], "errors": []}
 ```
 
-- `values`: every control of the classic form (Form.w and Form.extras: 439 keys, the control spec
+- `values`: every control of the classic form (Form.w and Form.extras: 440 keys, the control spec
   `rulztrainer/app/form_controls.json`) by key, as the form holds it (`Form.snapshot()`): what the classic form holds,
   including what `to_config` refuses (an emptied number box is `null`). The composite controls as their stand-ins keep
   them: `datasets` the ticked rows (`{"path", "resolutions", "repeats", "trigger"?, "class"?, "kind"?, "weight"?,
@@ -396,7 +396,7 @@ Needs the token. Body `{"rev": <the rev the change was made on>, "set": {<key>: 
   state: the settings from before the Identity preset (switching it off still brings them back) and the values
   prodigyplus holds (restore puts the locked values back before the optimizer, whose rule would then hold those:
   leaving prodigyplus gives the user's values back), with the Advanced state off. A file written before
-  `prodigyplus_held` (4.73.0 before its fix) loads as before. The classic page keeps the same in `.webui_form.json`.
+  `prodigyplus_held` (4.74.0 before its fix) loads as before. The classic page keeps the same in `.webui_form.json`.
   The rev goes on from the saved one.
 - A fresh draft is not a restored one in one way: a fresh classic page never applies the default model's own limits
   (MOSS-Image's rules: known classic bug 1, kept for the owner's decision), and a fresh draft does as the page does;

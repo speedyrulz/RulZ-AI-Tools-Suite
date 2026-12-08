@@ -1161,7 +1161,7 @@ class RulesEngine:
         """After form.restore(snapshot), as the page's restore_page does: the Advanced state, the settings from before
         the Identity preset (switching it off still brings them back), and the values prodigyplus holds. restore()
         puts the locked values back before the optimizer, whose sync then holds those: the saved ones replace them,
-        so leaving prodigyplus gives the user's values back. A state saved before 4.73.0 has none: restore's own."""
+        so leaving prodigyplus gives the user's values back. A state saved before 4.74.0 has none: restore's own."""
         self.set_advanced(bool(state.get("advanced")))
         try:
             snapshot = state.get("preset_snapshot")
@@ -1174,7 +1174,7 @@ class RulesEngine:
                 if key in held and held_value(held[key]):
                     self.prodigyplus_held[key] = held[key]
 
-    # ---- moved from the wizard and build_page in 4.73.0 (recorded first on the code before the move)
+    # ---- moved from the wizard and build_page in 4.74.0 (recorded first on the code before the move)
     def follow_rank(self, e) -> None:
         """Alpha follows Rank while the Advanced switch is off: on any change of Rank (a user's, a rule's, a load's or
         a restore's; the wizard ran it through its bound copy of Rank, so before Rank's own handlers)."""
