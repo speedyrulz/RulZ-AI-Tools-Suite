@@ -294,8 +294,13 @@ describe('Start', () => {
     await mount(ADAPTER)
     await summaryIn(s)
     await until(() => !startBtn().disabled, 'Start enabled')
-    const base = s.summaryGets
+    let base = s.summaryGets
+    // no state in the app store: the first event is the baseline and asks once more, quietly (the buttons stay on)
     await act(async () => { emitTopic('current', cur(1, 0)) })
+    expect(startBtn().disabled).toBe(false)
+    await advance(300)
+    await until(() => s.summaryGets === base + 1, 'the refetch for the first event')
+    base = s.summaryGets
     await act(async () => { emitTopic('current', cur(2, 0)); emitTopic('current', cur(3, 0)) })
     await advance(1000)
     expect(s.summaryGets).toBe(base)
