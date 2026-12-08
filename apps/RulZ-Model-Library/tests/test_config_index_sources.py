@@ -36,13 +36,15 @@ def test_settings_wrong_types_fall_back(tmp_path):
     assert [r.id for r in s.roots] == ['a'] and s.roots[0].kind == 'custom' and s.roots[0].label == 'a'
 
 
-def test_broken_settings_file_is_kept_aside(tmp_path):
+def test_broken_settings_file_is_left_where_it_is(tmp_path):
+    """0.2.1: loading never moves a damaged file; it is moved aside only when the user picks a way out on the page."""
     folder = tmp_path / 'data'
     folder.mkdir()
     (folder / 'settings.json').write_text('{not json')
     assert config.load_settings(folder) == Settings()
-    assert list(folder.glob('settings.json.broken-*'))
-    assert not (folder / 'settings.json').exists()
+    assert config.read_settings(folder)[1].state == 'damaged'
+    assert not list(folder.glob('settings.json.broken-*'))
+    assert (folder / 'settings.json').read_text() == '{not json'
 
 
 def test_missing_settings_is_default(tmp_path):

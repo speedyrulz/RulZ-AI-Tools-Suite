@@ -65,6 +65,48 @@ def sort_files(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(files, key=lambda f: 0 if f.get('model') else 1)
 
 
+def plan_empty(library: Any, entry_ids: list[str], names: dict[str, str] | None = None) -> dict[str, Any]:
+    """Plan emptying many held entries at once: the usable ones go into the plan, the refused ones are listed.
+
+    `entry_ids`, `fingerprint` (one per usable entry, same order), `files` and `warnings` cover only the usable
+    entries, so a confirm sends exactly those. `skipped` is `[{entry, name, reason}]`. The plan is ok when at least
+    one entry is usable. With none usable it is a refusal: for a single entry that entry's own reason."""
+    names = names or {}
+    merged: dict[str, Any] = {'ok': False, 'refusal': '', 'files': [], 'target': '', 'cross': False,
+                              'needs_hash': False, 'warnings': [], 'fingerprint': [], 'entry_ids': [],
+                              'skipped': []}
+    for eid in entry_ids:
+        try:
+            one = library.plan_action('empty', entry=eid)
+        except Exception as exc:  # one entry that cannot be planned must not stop the others
+            one = {'ok': False, 'refusal': str(exc)}
+        if one.get('ok'):
+            merged['entry_ids'].append(eid)
+            merged['files'] += one.get('files') or []
+            merged['fingerprint'].append(one.get('fingerprint'))  # one per entry, in order
+            for w in one.get('warnings') or []:
+                if w not in merged['warnings']:
+                    merged['warnings'].append(w)
+        else:
+            reason = one.get('refusal') or 'Cannot empty this entry.'
+            fallback = str(eid).rsplit('|', 1)[-1]
+            merged['skipped'].append({'entry': eid, 'name': names.get(eid) or fallback, 'reason': reason})
+    n = len(merged['entry_ids'])
+    if n:
+        merged['ok'] = True
+        merged['title'] = 'Remove for good' if n == 1 else f'Remove {n} held entries for good'
+        if merged['skipped']:
+            k = len(merged['skipped'])
+            rest = ('The other one cannot be removed and is left as it is.' if k == 1
+                    else f'The other {k} cannot be removed and are left as they are.')
+            merged['summary'] = f'{n} of {len(entry_ids)} held entries will be removed for good. {rest}'
+    elif len(entry_ids) == 1 and merged['skipped']:
+        merged['refusal'] = merged['skipped'][0]['reason']
+    else:
+        merged['refusal'] = 'None of these held entries can be removed.'
+    return merged
+
+
 class PlanDialog:
     """One confirm dialog: optional inputs, the plan, Cancel and one confirm button.
 
@@ -88,6 +130,7 @@ class PlanDialog:
         self.intro = intro or []
         self.on_done = on_done
         self.dialog: Any = None
+        self.title_label: Any = None
         self.plan_box: Any = None
         self.confirm_btn: Any = None
         self.plan: dict[str, Any] = {}
@@ -99,7 +142,7 @@ class PlanDialog:
 
     def build(self, inputs: Callable[[], None] | None = None) -> PlanDialog:
         with ui.dialog() as dlg, ui.card().classes('rulz-card w-[680px] max-w-full p-5 gap-3'):
-            ui.label(self.title).classes('text-lg font-semibold')
+            self.title_label = ui.label(self.title).classes('text-lg font-semibold')
             for line in self.intro:
                 ui.label(line).classes('text-sm rulz-muted')
             if inputs is not None:
@@ -155,6 +198,8 @@ class PlanDialog:
 
     def render(self, plan: dict[str, Any]) -> None:
         self.plan = plan
+        if plan.get('title') and self.title_label is not None:
+            self.title_label.set_text(str(plan['title']))  # the count of what will really be removed
         self.plan_box.clear()
         with self.plan_box:
             refusal = plan.get('refusal') or ''
@@ -162,6 +207,16 @@ class PlanDialog:
                 with ui.row().classes('w-full items-start gap-2 rz-banner err no-wrap'):
                     ui.icon('block')
                     ui.label(refusal).classes('text-sm')
+            skipped = list(plan.get('skipped') or [])
+            if plan.get('summary'):
+                ui.label(str(plan['summary'])).classes('text-sm font-medium')
+            if skipped and (plan.get('ok') or len(skipped) > 1):
+                with ui.column().classes('w-full gap-1 rz-banner info'):
+                    ui.label(f'Left as they are ({len(skipped)})').classes('text-sm font-semibold')
+                    for s in skipped:
+                        with ui.column().classes('w-full gap-0'):
+                            ui.label(str(s.get('name') or '')).classes('text-xs font-medium break-all')
+                            ui.label(str(s.get('reason') or '')).classes('text-xs rz-warn')
             files = sort_files(list(plan.get('files') or []))
             if files:
                 total = sum(int(f.get('size') or 0) for f in files)
@@ -380,23 +435,18 @@ class ActionDialogs:
         ids = [e['entry'] for e in entries]
         library = self.library
 
+        names: dict[str, str] = {}
+        for e in entries:
+            files = e.get('files') or []
+            names[e['entry']] = str((files[0].get('name') if files else '') or e.get('id') or '')
+
         def planner(entry_ids: list[str]) -> dict:
-            merged: dict[str, Any] = {'ok': True, 'refusal': '', 'files': [], 'target': '', 'cross': False,
-                                      'needs_hash': False, 'warnings': [], 'fingerprint': []}
-            for eid in entry_ids:
-                one = library.plan_action('empty', entry=eid)
-                if not one.get('ok'):
-                    merged.update(ok=False, refusal=one.get('refusal') or 'Cannot empty this entry.')
-                    return merged
-                merged['files'] += one.get('files') or []
-                merged['fingerprint'].append(one.get('fingerprint'))  # one per entry, in order
-                for w in one.get('warnings') or []:
-                    if w not in merged['warnings']:
-                        merged['warnings'].append(w)
-            return merged
+            return plan_empty(library, entry_ids, names)
 
         async def confirm(inputs: dict, plan: dict) -> None:
-            await run.io_bound(library.empty, inputs['entry_ids'], plan.get('fingerprint'))
+            # only the entries that were usable when planned, with their own fingerprints: the Library refuses
+            # the whole call at the first unusable entry
+            await run.io_bound(library.empty, list(plan['entry_ids']), plan.get('fingerprint'))
 
         n = len(ids)
         pd = PlanDialog('Remove for good' if n == 1 else f'Remove {n} held entries for good', 'Remove for good',

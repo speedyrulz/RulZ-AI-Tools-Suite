@@ -6,12 +6,36 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 import threading
 import time
 from pathlib import Path
 
 log = logging.getLogger(__name__)
+
+CONNECT_TIMEOUT = 30.0  # seconds SQLite waits for a lock (connect timeout and busy_timeout)
+PROBE_TIMEOUT = 5.0  # the read-only check at open waits at most this long; a locked file is then opened as before
+DAMAGE_CODES = (11, 26)  # SQLITE_CORRUPT ("malformed"), SQLITE_NOTADB ("not a database")
+DAMAGE_TEXTS = ('file is not a database', 'malformed')  # "database disk image is malformed", "malformed database schema"
+
+
+def _is_damage(e: BaseException) -> bool:
+    """SQLite says the file is damaged (not: locked, cannot be opened, I/O error, read-only). Python 3.11+ carries
+    the error code; 3.10 does not, so the message text is the fallback."""
+    code = getattr(e, 'sqlite_errorcode', None)
+    if isinstance(code, int):
+        return (code & 0xFF) in DAMAGE_CODES
+    text = str(e).lower()
+    return any(t in text for t in DAMAGE_TEXTS)
+
+
+class _Damaged(Exception):
+    pass
+
+
+class IndexMoveError(OSError):
+    """The index is damaged and could not be moved aside; nothing was changed."""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (
@@ -53,7 +77,132 @@ class Index:
         self._lock = threading.Lock()
         self._revision = 0
         self._closed = False
+        self.rebuilt: dict | None = None  # set when a damaged index was moved aside and a new one made
+        self._open()
+
+    # ---- opening, and a damaged file
+
+    def _open(self) -> None:
+        """Open, check and set up the schema. A damaged file (SQLite's "not a database" or "malformed", or a
+        quick_check answer other than ok) is checked again on a fresh connection (this PC has had unreliable reads);
+        damaged twice, it is moved aside with its -wal and -shm (never deleted) and a new index is made. Any other
+        error (locked, cannot be opened, I/O, read-only) is raised as it is.
+
+        The check runs first on a read-only connection: closing a read-write connection to a damaged file makes
+        SQLite delete its -wal and -shm, which are to be kept with it."""
+        state, reason = self._probe()
+        if state == 'damaged':
+            state, again = self._probe()  # a fresh connection: is it really damaged?
+            if state == 'damaged':
+                self._rebuild(again)
+                return
+            log.warning('the index check failed once (%s) and passed on a second read: using the index', reason)
+        try:
+            self._open_checked(check=state != 'ok')
+            return
+        except _Damaged as first:
+            self._drop_conns()
+            reason = str(first)
+        try:
+            self._open_checked(check=True)
+            log.warning('the index check failed once (%s) and passed on a second read: using the index', reason)
+            return
+        except _Damaged as second:
+            self._drop_conns()
+            reason = str(second)
+        self._rebuild(reason)
+
+    def _rebuild(self, reason: str) -> None:
+        kept = self._move_aside()
+        log.warning('the index was damaged (%s): kept as %s, a new index is made', reason, kept)
         self._conn().executescript(SCHEMA)
+        self.rebuilt = {'reason': reason, 'kept': str(kept), 'at': time.time()}
+
+    @staticmethod
+    def _quick_check(conn: sqlite3.Connection) -> list[str]:
+        return [str(r[0]) for r in conn.execute('PRAGMA quick_check').fetchall()]
+
+    def _probe(self) -> tuple[str, str]:
+        """quick_check on a read-only connection: ('ok', ''), ('damaged', reason), or ('unknown', error) when the
+        file is not there or the check could not run for another reason (the read-write open then checks)."""
+        if not self.path.is_file():
+            return 'unknown', ''
+        try:
+            conn = sqlite3.connect(self.path.resolve().as_uri() + '?mode=ro', uri=True,
+                                   timeout=min(CONNECT_TIMEOUT, PROBE_TIMEOUT), check_same_thread=False)
+        except sqlite3.Error as e:
+            return ('damaged' if _is_damage(e) else 'unknown'), str(e)
+        try:
+            answer = self._quick_check(conn)
+        except sqlite3.Error as e:
+            return ('damaged' if _is_damage(e) else 'unknown'), str(e)
+        finally:
+            conn.close()
+        if answer != ['ok']:
+            return 'damaged', 'quick_check: %s' % '; '.join(answer[:5])
+        return 'ok', ''
+
+    def _open_checked(self, check: bool = True) -> None:
+        """Raises _Damaged for damage, anything else as it comes."""
+        try:
+            conn = self._conn()
+            if check:
+                answer = self._quick_check(conn)
+                if answer != ['ok']:
+                    raise _Damaged('quick_check: %s' % '; '.join(answer[:5]))
+            conn.executescript(SCHEMA)
+        except sqlite3.DatabaseError as e:
+            if _is_damage(e):
+                raise _Damaged(str(e)) from e
+            self._drop_conns()
+            raise
+        except _Damaged:
+            raise
+        except BaseException:
+            self._drop_conns()
+            raise
+
+    def _drop_conns(self) -> None:
+        """Close every connection (Windows cannot rename an open file) and forget them."""
+        with self._lock:
+            conns, self._conns = self._conns, []
+        for c in conns:
+            try:
+                c.close()
+            except sqlite3.Error:
+                pass
+        self._local = threading.local()
+
+    def _move_aside(self) -> Path:
+        """index.sqlite -> index.sqlite.broken-<time>, and its -wal / -shm to ...broken-<time>-wal / -shm. A name that
+        is taken is never overwritten. If a rename fails, the ones already done are undone and IndexMoveError is
+        raised."""
+        stamp = time.strftime('%Y%m%d-%H%M%S')
+        base = self.path.with_name('%s.broken-%s' % (self.path.name, stamp))
+        n = 2
+        while any(os.path.lexists(str(base) + s) for s in ('', '-wal', '-shm')):
+            base = self.path.with_name('%s.broken-%s-%d' % (self.path.name, stamp, n))
+            n += 1
+        moves = [(self.path, base)]
+        for s in ('-wal', '-shm'):
+            src = Path(str(self.path) + s)
+            if os.path.lexists(src):
+                moves.append((src, Path(str(base) + s)))
+        done: list[tuple[Path, Path]] = []
+        for src, dst in moves:
+            try:
+                os.rename(src, dst)
+            except OSError as e:
+                for d_src, d_dst in reversed(done):
+                    try:
+                        os.rename(d_dst, d_src)
+                    except OSError:
+                        log.exception('could not put %s back as %s', d_dst, d_src)
+                raise IndexMoveError('The library index %s is damaged and could not be moved aside (%s). Nothing '
+                                     'was changed. Close any program that uses it and start the app again.'
+                                     % (self.path, e)) from e
+            done.append((src, dst))
+        return base
 
     # ---- plumbing
 
@@ -62,11 +211,15 @@ class Index:
         if conn is None:
             if self._closed:
                 raise RuntimeError('the index is closed')
-            conn = sqlite3.connect(str(self.path), timeout=30, check_same_thread=False)
-            conn.row_factory = sqlite3.Row
-            conn.execute('PRAGMA journal_mode=WAL')
-            conn.execute('PRAGMA synchronous=NORMAL')
-            conn.execute('PRAGMA busy_timeout=30000')
+            conn = sqlite3.connect(str(self.path), timeout=CONNECT_TIMEOUT, check_same_thread=False)
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute('PRAGMA journal_mode=WAL')
+                conn.execute('PRAGMA synchronous=NORMAL')
+                conn.execute('PRAGMA busy_timeout=%d' % int(CONNECT_TIMEOUT * 1000))
+            except BaseException:
+                conn.close()  # never leave a half-set-up connection open (it would hold the file)
+                raise
             self._local.conn = conn
             with self._lock:
                 self._conns.append(conn)

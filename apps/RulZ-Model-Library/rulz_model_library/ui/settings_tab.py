@@ -38,13 +38,28 @@ class SettingsTab:
         self._civitai_auto_switch: Any = None
         self._theme_toggle: Any = None
         self._holding_days_input: Any = None
+        self._civitai_button: Any = None
         self._syncing_theme = False
+
+    def _settings_problem(self) -> bool:
+        """True while the settings file could not be read: then nothing here can be changed in this run."""
+        get = getattr(self.library, 'settings_status', None)
+        try:
+            return bool(callable(get) and (get() or {}).get('problem'))
+        except Exception:
+            return False
 
     def build(self) -> None:
         settings = self.library.settings()
         distros = self.library.wsl_distros() or []
+        locked = self._settings_problem()
 
         with ui.column().classes('w-full max-w-[920px] gap-4'):
+            if locked:
+                with ui.row().classes('w-full items-start gap-2 rz-banner err no-wrap'):
+                    ui.icon('warning_amber')
+                    ui.label('The settings cannot be changed until the problem with the settings file, shown at '
+                             'the top of the page, is solved.').classes('text-sm')
             # Folders (roots)
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
                 with ui.row().classes('w-full items-center justify-between flex-wrap gap-2'):
@@ -122,7 +137,7 @@ class SettingsTab:
                 ui.label("Only the file's SHA-256 is sent to civitai.com.").classes('text-xs rulz-muted')
 
                 with ui.row().classes('items-center gap-2 pt-1'):
-                    ui.button(
+                    self._civitai_button = ui.button(
                         'Look up all hashed files on Civitai',
                         icon='travel_explore',
                         on_click=self._civitai_lookup_all,
@@ -158,6 +173,12 @@ class SettingsTab:
                 ).props('unelevated no-caps')
                 self.look.on_change(self._on_look_changed)
 
+        if locked:
+            for control in (self._detect_button, self._side_select, self._path_input, self._label_input,
+                            self._add_button, self._distro_select, self._hash_auto_switch, self._civitai_auto_switch,
+                            self._civitai_button, self._holding_days_input, self._theme_toggle):
+                if control is not None:
+                    control.disable()
         self.refresh()
 
     @staticmethod
@@ -197,10 +218,12 @@ class SettingsTab:
         if self._roots_box is None:
             return
         roots = self.library.roots() or []
+        locked = self._settings_problem()
         self._roots_box.clear()
         with self._roots_box:
             if not roots:
-                ui.label('No folders configured yet. Click Detect folders or add one below.') \
+                ui.label('No folders are listed while the settings file cannot be read.' if locked else
+                         'No folders configured yet. Click Detect folders or add one below.') \
                     .classes('text-sm rulz-muted py-2')
                 return
 
@@ -208,10 +231,12 @@ class SettingsTab:
                 with ui.card().classes('w-full rulz-card rz-subcard p-3'):
                     with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
                         with ui.row().classes('items-center gap-3 min-w-0 flex-1'):
-                            ui.switch(
+                            switch = ui.switch(
                                 value=bool(root.enabled),
                                 on_change=lambda e, rid=root.id: self._toggle_root(rid, bool(e.value)),
                             ).props('dense')
+                            if locked:
+                                switch.disable()
                             with ui.column().classes('gap-0 min-w-0 flex-1'):
                                 with ui.row().classes('items-center gap-2 flex-wrap'):
                                     ui.label(root.label).classes('text-sm font-medium')
@@ -221,12 +246,14 @@ class SettingsTab:
                                         ui.label('Added').classes('rz-badge rz-accent')
                                 ui.label(root.path).classes('text-xs rulz-mono rulz-muted break-all')
 
-                        ui.button(
+                        remove = ui.button(
                             'Remove',
                             icon='delete_outline',
                             on_click=lambda _=None, rid=root.id: self._remove_root(rid),
                             color=None,
                         ).props('flat dense no-caps size=sm').classes('rz-icon-btn')
+                        if locked:
+                            remove.disable()
 
     async def _toggle_root(self, root_id: str, enabled: bool) -> None:
         # saved off the event loop (a locked settings.json can take a second); on failure the switch goes back
