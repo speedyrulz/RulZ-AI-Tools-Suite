@@ -6,7 +6,7 @@ import { DraftStore } from './draftStore'
 import { onTopic } from './liveBus'
 import { currentState, useLiveTopics } from './store'
 import { toast } from './toast'
-import { buildLayout, draftKey, summaryWait, type Layout } from './trainModel'
+import { buildLayout, draftKey, holdText, summaryWait, type Layout } from './trainModel'
 import type { DatasetInfo, Draft, Schema, Summary, TrainOptions } from './trainTypes'
 
 export const draftStore = new DraftStore({
@@ -38,6 +38,12 @@ export function useDraft() {
 
 let schemaPromise: Promise<Schema> | null = null
 const layouts = new WeakMap<Schema, Layout>()
+
+/** Forget what was fetched once (the settings list, what this machine offers): for tests that serve another one. */
+export function forgetFetched(): void {
+  schemaPromise = null
+  optionsPromise = null
+}
 
 export function useSchema(): { schema: Schema | null; layout: Layout | null; error: string | null } {
   const [st, setSt] = useState<{ schema: Schema | null; error: string | null }>({ schema: null, error: null })
@@ -214,6 +220,9 @@ export interface ActionResult {
 
 /** Send what waits, then POST /draft/start or /draft/queue on the draft's id and rev. A refusal's text is the result's message. */
 export async function runAction(kind: 'start' | 'queue'): Promise<ActionResult> {
+  // an editor still holds text that was never sent: the server's older list would run (a click that got past the buttons)
+  const hold = holdText(draftStore.getSnapshot().unsent)
+  if (hold) return { ok: false, message: `${hold}.` }
   if (!(await draftStore.settle())) return { ok: false, message: 'A change of yours could not be sent, so nothing was started. Look at the setting, then press the button again.' }
   const d = draftStore.current()
   if (!d) return { ok: false, message: 'The settings are not loaded yet.' }
@@ -225,7 +234,7 @@ export async function runAction(kind: 'start' | 'queue'): Promise<ActionResult> 
     return { ok: true, message: r.message ?? (kind === 'start' ? 'Started.' : 'Added to the queue.'), run: r.run }
   } catch (e) {
     if (e instanceof ApiError) {
-      if (e.status === 404 || e.status === 405) return { ok: false, message: `This server is too old to ${kind === 'start' ? 'start' : 'queue'} a run from this page. Use the classic page.` }
+      if (e.status === 404 || e.status === 405) return { ok: false, message: `This server is too old to ${kind === 'start' ? 'start' : 'queue'} a run from this page. Use the classic UI.` }
       if (e.status === 409 && e.code === 'rev') {
         const newer = (e.body as { draft?: Draft } | undefined)?.draft
         if (newer) draftStore.adoptFrom(newer, at)

@@ -1,14 +1,18 @@
 // @vitest-environment happy-dom
 // The Train page through the real components: a DOM, React's act, and a fake fetch standing in for the server. The
 // page's module-level draftStore is used as it is (its network is getJson/sendJson over fetch), so no seam is needed.
-import { act, createElement } from 'react'
+import { act, createElement, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emitTopic } from './liveBus'
 import { TrainPage } from './TrainPage'
-import { draftStore } from './trainData'
-import { draftFixture, optionsFixture, schemaFixture, summaryFixture } from './trainFixtures'
-import type { Draft, Summary } from './trainTypes'
+import { PhoneSummary } from './TrainSummary'
+import { Ctx, type TrainCtx } from './trainCtx'
+import { draftStore, forgetFetched, runAction } from './trainData'
+import { draftFixture, optionsFixture, schemaFixture, setting, summaryFixture } from './trainFixtures'
+import { buildLayout } from './trainModel'
+import { useToasts } from './toast'
+import type { Draft, Schema, Summary } from './trainTypes'
 
 // What the app's store holds for `current` when the summary hook mounts (the page's frame has subscribed already).
 const held = vi.hoisted(() => ({ state: null as unknown }))
@@ -28,14 +32,22 @@ class Server {
   /** Answers a PATCH; the default applies it. */
   onPatch: (body: { rev: number; set?: Record<string, unknown> }) => Promise<Reply> | Reply
   onPost: (path: string) => Promise<Reply> | Reply = () => ({ status: 200, body: { started: true, run: 'live:x', message: 'Started.' } })
+  /** The settings list it serves (a test may add settings). */
+  schema: Schema = schemaFixture()
+  /** The app's value of a key: what a reset puts back. */
+  defaults: Record<string, unknown> = {}
 
   constructor(public draft: Draft) {
     this.summary = summaryFixture({ id: draft.id, rev: draft.rev, start: { can: true, why: '' }, queue: { can: true, why: '' }, issues: [] })
     this.onPatch = (body) => this.apply(body)
   }
 
-  apply(body: { rev: number; set?: Record<string, unknown> }): Reply {
-    this.draft = { ...this.draft, rev: this.draft.rev + 1, values: { ...this.draft.values, ...(body.set ?? {}) } }
+  apply(body: { rev: number; set?: Record<string, unknown>; reset?: string[] }): Reply {
+    const before = this.draft.rev
+    const back = Object.fromEntries((body.reset ?? []).map((k) => [k, this.defaults[k]]))
+    this.draft = { ...this.draft, rev: before + 1, values: { ...this.draft.values, ...back, ...(body.set ?? {}) } }
+    // the summary the server would give for the new rev
+    if (this.summary && this.summary.rev === before) this.summary = { ...this.summary, rev: this.draft.rev }
     return { status: 200, body: this.draft }
   }
 
@@ -45,7 +57,7 @@ class Server {
       this.patches.push(body as never)
       return this.onPatch(body as never)
     }
-    if (path === '/api/v1/schema') return { status: 200, body: schemaFixture() }
+    if (path === '/api/v1/schema') return { status: 200, body: this.schema }
     if (path === '/api/v1/train/options') return { status: 200, body: optionsFixture }
     if (path === '/api/v1/draft/summary') {
       this.summaryGets++
@@ -81,13 +93,13 @@ async function until(cond: () => boolean, what: string): Promise<void> {
 let root: Root | null = null
 let host: HTMLElement | null = null
 
-async function mount(path: string, el: ReturnType<typeof createElement> = createElement(TrainPage)): Promise<void> {
+async function mount(path: string, el: ReturnType<typeof createElement> = createElement(TrainPage), ready = '.tf'): Promise<void> {
   history.replaceState(null, '', path)
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
   await act(async () => { root!.render(el) })
-  await until(() => document.querySelector('.tp') != null && document.querySelector('.tf') != null, 'the page')
+  await until(() => document.querySelector('.tp') != null && document.querySelector(ready) != null, 'the page')
 }
 
 async function unmount(): Promise<void> {
@@ -98,12 +110,14 @@ async function unmount(): Promise<void> {
 }
 
 beforeEach(() => {
+  forgetFetched()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
 })
 
 afterEach(async () => {
   await unmount()
   await draftStore.settle()
+  ;(window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 1280, height: 800 })
   held.state = null
   vi.unstubAllGlobals()
   vi.useRealTimers()
@@ -323,5 +337,473 @@ describe('Start', () => {
     await act(async () => { emitTopic('current', cur(6, 0, 'finished')) })
     await advance(300)
     await until(() => s.summaryGets === base + 1, 'the refetch after the run ended')
+  })
+})
+
+// ================================================================ fix round 5
+
+const click = (el: Element) => act(async () => { (el as HTMLElement).click() })
+const press = (el: Element, key: string, init: KeyboardEventInit = {}) =>
+  act(async () => { el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })) })
+const active = () => document.activeElement as HTMLElement | null
+const MERGE = '/app/train/training?open=length-and-learning-rate,merge'
+const DATASETS = '/app/train/dataset?open=datasets'
+/** Start is on and the summary is the draft's. */
+const ready = async (s: Server) => {
+  await summaryIn(s)
+  await until(() => !startBtn().disabled, 'Start enabled')
+}
+/** The page asks for the summary of the newest rev, and it is in. */
+const again = async (s: Server) => {
+  const n = s.summaryGets
+  await advance(300)
+  await until(() => s.summaryGets > n, 'a new summary request')
+  await flush()
+}
+const why = () => document.querySelector('.sp-why')?.textContent ?? ''
+
+/** The settings list with a merge list and a radio added (they are not in the shared fixture). */
+function extended(s: Server): void {
+  s.schema = {
+    ...s.schema,
+    settings: [
+      ...s.schema.settings,
+      setting({ key: 'merge_loras', type: 'list[dict]', section: 'Training', section_order: 3, subgroup: 'Merge', label: 'Merge LoRAs', form_keys: ['merge_loras'] }),
+      setting({ key: 'precision', type: 'str', section: 'Training', section_order: 3, subgroup: 'Length and learning rate', label: 'Precision', level: 'guided' })
+    ],
+    controls: { ...s.schema.controls, merge_loras: { kind: 'merge_rows', label: 'Merge LoRAs' }, precision: { kind: 'radio', label: 'Precision' } }
+  }
+  s.draft = {
+    ...s.draft,
+    values: {
+      ...s.draft.values,
+      precision: 'fp16',
+      merge_loras: [{ path: 'a.safetensors', strength: 1, expert: 'both' }, { path: 'b.safetensors', strength: 0.5, expert: 'both' }, { path: 'c.safetensors', strength: 0.25, expert: 'both' }]
+    },
+    fields: { ...s.draft.fields, precision: { options: [['bf16', 'bf16'], ['fp16', 'fp16'], ['fp8', 'fp8']] } }
+  }
+}
+
+const race3 = (id: string) => draftFixture({ id, values: { ...draftFixture().values, race: true, race_configs: [{ name: 'c1' }, { name: 'c2' }, { name: 'c3' }] } })
+const rowText = (n: number) => byLabel(`Settings that differ in configuration ${n}`)
+
+describe('round 5: an editor that holds unsent text', () => {
+  it('turns Start off with the setting named, until the row reads or is removed; a click that got through is refused too', async () => {
+    const s = new Server(race3('r5a'))
+    install(s)
+    await mount(RACE)
+    await ready(s)
+    await act(async () => { rowText(2).focus() })
+    await act(async () => { typeInto(rowText(2), 'bogus') })
+    await until(() => startBtn().disabled, 'Start off')
+    expect(why()).toBe('Fix Configurations first')
+    expect(s.patches).toHaveLength(0)
+    const r = await runAction('start')
+    expect(r).toEqual({ ok: false, message: 'Fix Configurations first.' })
+    expect(s.posts).toHaveLength(0)
+    // the row reads: sent, and Start comes back with the summary of the new rev
+    await act(async () => { typeInto(rowText(2), 'learning_rate=0.5') })
+    await advance(400)
+    await until(() => s.patches.length === 1, 'the PATCH')
+    await again(s)
+    await until(() => !startBtn().disabled, 'Start on again')
+    // invalid again, then removed: the hold goes with the row
+    await act(async () => { typeInto(rowText(2), 'bogus') })
+    await until(() => startBtn().disabled, 'Start off again')
+    await click(q('[aria-label="Remove configuration 2"]'))
+    await advance(0)
+    await until(() => s.patches.length === 2, 'the PATCH of the removal')
+    await again(s)
+    await until(() => !startBtn().disabled, 'Start on after the removal')
+  })
+
+  it('says so on the phone bar too, and a reset of the setting empties the editor and lets Start go', async () => {
+    const d = race3('r5b')
+    const s = new Server(d)
+    s.defaults = { race_configs: [] }
+    s.summary = summaryFixture({ id: 'r5b', rev: 12, start: { can: true, why: '' }, queue: { can: true, why: '' }, issues: [], changes: [{ key: 'race_configs', label: 'Configurations', value: [{ name: 'c1' }], app: [] }] })
+    install(s)
+    await mount(RACE)
+    await ready(s)
+    await act(async () => { rowText(1).focus() })
+    await act(async () => { typeInto(rowText(1), 'bogus') })
+    await until(() => startBtn().disabled, 'Start off')
+    await act(async () => { rowText(1).blur() })
+    await click(q('[aria-label="Reset Configurations to the app\'s value"]'))
+    await until(() => s.patches.length === 1, 'the reset PATCH')
+    expect(s.patches[0].reset).toEqual(['race_configs'])
+    await until(() => document.querySelectorAll('[aria-label^="Name of configuration"]').length === 0, 'the rows gone')
+    await again(s)
+    await until(() => !startBtn().disabled, 'Start on after the reset')
+  })
+
+  it('marks an empty merge strength as wrong, says what, and sends nothing of the list', async () => {
+    const s = new Server(draftFixture({ id: 'r5c' }))
+    extended(s)
+    install(s)
+    await mount(MERGE)
+    await ready(s)
+    const box = () => byLabel('Strength of LoRA 2')
+    await act(async () => { box().focus() })
+    await act(async () => { typeInto(box(), '') })
+    await advance(400)
+    expect(box().getAttribute('aria-invalid')).toBe('true')
+    const note = document.getElementById(box().getAttribute('aria-describedby') ?? 'none')
+    expect(note?.textContent).toContain('The strength is empty.')
+    expect(s.patches).toHaveLength(0)
+    expect(startBtn().disabled).toBe(true)
+    expect(why()).toBe('Fix Merge LoRAs first')
+    await act(async () => { typeInto(box(), '0.75') })
+    await advance(400)
+    await until(() => s.patches.length === 1, 'the PATCH')
+    expect(s.patches[0].set?.merge_loras).toEqual([
+      { path: 'a.safetensors', strength: 1, expert: 'both' }, { path: 'b.safetensors', strength: 0.75, expert: 'both' }, { path: 'c.safetensors', strength: 0.25, expert: 'both' }
+    ])
+  })
+
+  it('marks an emptied dataset repeats as wrong while it is edited, and gives it up when the box takes the saved value back', async () => {
+    const s = new Server(draftFixture({ id: 'r5d', values: { ...draftFixture().values, datasets: [{ path: 'D:/x/elena', resolutions: [1], repeats: 2 }] } }))
+    install(s)
+    await mount(DATASETS)
+    await ready(s)
+    const box = () => byLabel('Repeats')
+    await act(async () => { box().focus() })
+    await act(async () => { typeInto(box(), '') })
+    await advance(400)
+    expect(box().getAttribute('aria-invalid')).toBe('true')
+    expect(document.getElementById(box().getAttribute('aria-describedby') ?? 'none')?.textContent).toContain('Repeats needs a number')
+    expect(startBtn().disabled).toBe(true)
+    expect(why()).toBe('Fix Datasets first')
+    expect(s.patches).toHaveLength(0)
+    await act(async () => { box().blur() })
+    expect(box().value).toBe('2')
+    expect(box().getAttribute('aria-invalid')).toBeNull()
+    expect(startBtn().disabled).toBe(false)
+  })
+})
+
+describe('round 5: a number box', () => {
+  it('drops its red outline when it takes the saved value back', async () => {
+    const s = new Server(draftFixture({ id: 'r5e' }))
+    install(s)
+    await mount(ADAPTER)
+    const el = byLabel('Rank')
+    Object.defineProperty(el, 'validity', { value: { badInput: true }, configurable: true })
+    await act(async () => { el.focus() })
+    await act(async () => { typeInto(el, '') })
+    expect(el.getAttribute('aria-invalid')).toBe('true')
+    await act(async () => { el.blur() })
+    expect(el.value).toBe('32')
+    expect(el.getAttribute('aria-invalid')).toBeNull()
+  })
+})
+
+describe('round 5: the yours mark of a setting with several controls', () => {
+  it('shows for a change to any control and resets every changed one in one request', async () => {
+    const s = new Server(draftFixture({ id: 'r5f' }))
+    s.summary = summaryFixture({ id: 'r5f', rev: 12, issues: [], changes: [{ key: 'target_k', label: 'k', value: true, app: false }] })
+    install(s)
+    await mount('/app/train/adapter?open=layers-and-blocks')
+    await summaryIn(s)
+    const reset = () => q<HTMLButtonElement>('[data-key="target_q"] [aria-label="Reset Layers to the app\'s value"]')
+    await click(reset())
+    await until(() => s.patches.length === 1, 'the reset PATCH')
+    expect(s.patches[0].reset).toEqual(['target_k'])
+  })
+
+  it('resets both layer controls in one PATCH when both are the owner\'s', async () => {
+    const s = new Server(draftFixture({ id: 'r5g' }))
+    s.summary = summaryFixture({ id: 'r5g', rev: 12, issues: [], changes: [{ key: 'target_q', label: 'q', value: true, app: false }, { key: 'target_k', label: 'k', value: true, app: false }] })
+    install(s)
+    await mount('/app/train/adapter?open=layers-and-blocks')
+    await summaryIn(s)
+    await click(q('[data-key="target_q"] [aria-label="Reset Layers to the app\'s value"]'))
+    await until(() => s.patches.length === 1, 'the reset PATCH')
+    expect(s.patches[0].reset).toEqual(['target_q', 'target_k'])
+  })
+})
+
+describe('round 5: Start and its answer', () => {
+  it('clears a refusal when the draft changes', async () => {
+    const s = new Server(draftFixture({ id: 'r5h' }))
+    s.onPost = () => ({ status: 409, body: { error: 'refused', message: 'A job is already running.' } })
+    install(s)
+    await mount(ADAPTER)
+    await ready(s)
+    await click(startBtn())
+    await until(() => document.querySelector('.sp-refusal') != null, 'the refusal')
+    await click(q('button[aria-label="DoRA"]'))
+    await until(() => document.querySelector('.sp-refusal') == null, 'the refusal gone')
+  })
+
+  it('after the page was left: a toast, no move to the run page', async () => {
+    const s = new Server(draftFixture({ id: 'r5i' }))
+    let answer: (r: Reply) => void = () => undefined
+    s.onPost = () => new Promise<Reply>((res) => { answer = res })
+    install(s)
+    const probe = document.createElement('div')
+    document.body.appendChild(probe)
+    const probeRoot = createRoot(probe)
+    const Probe = () => createElement('output', null, useToasts().map((t) => t.text).join('|'))
+    await act(async () => { probeRoot.render(createElement(Probe)) })
+    await mount(ADAPTER)
+    await ready(s)
+    await click(startBtn())
+    await until(() => s.posts.length === 1, 'the POST')
+    await unmount()
+    await act(async () => { answer({ status: 200, body: { started: true, run: 'live:77', message: 'Started the run.' } }) })
+    await until(() => (probe.textContent ?? '').includes('Started the run.'), 'the toast')
+    expect(location.pathname).toBe('/app/train/adapter')
+    await act(async () => { probeRoot.unmount() })
+    probe.remove()
+  })
+})
+
+describe('round 5: rows keep their own text and the focus', () => {
+  it('removing row 1 leaves the text typed in row 2 in that row, and the focus on the next remove button', async () => {
+    const s = new Server(race3('r5j'))
+    install(s)
+    await mount(RACE)
+    await act(async () => { rowText(2).focus() })
+    await act(async () => { typeInto(rowText(2), 'bogus') })
+    const second = rowText(2)
+    await click(q('[aria-label="Remove configuration 1"]'))
+    expect(rowText(1)).toBe(second) // the box went on with its own row
+    expect(rowText(1).value).toBe('bogus')
+    expect(rowText(2).value).toBe('')
+    expect(document.querySelectorAll('[aria-label^="Name of configuration"]')).toHaveLength(2)
+    expect(active()?.getAttribute('aria-label')).toBe('Remove configuration 1')
+  })
+
+  it('removing the last row puts the focus on Add', async () => {
+    const s = new Server(draftFixture({ id: 'r5k', values: { ...draftFixture().values, race: true, race_configs: [{ name: 'c1' }] } }))
+    install(s)
+    await mount(RACE)
+    await click(q('[aria-label="Remove configuration 1"]'))
+    expect(active()?.textContent).toContain('Add configuration')
+  })
+
+  it('moving a merge row up keeps the focus on its button (or its other arrow at the top)', async () => {
+    const s = new Server(draftFixture({ id: 'r5l' }))
+    extended(s)
+    install(s)
+    await mount(MERGE)
+    const third = byLabel('LoRA file 3')
+    await click(q('[aria-label="Merge LoRA 3 earlier"]'))
+    expect(byLabel('LoRA file 2')).toBe(third) // the box went on with its own row
+    expect(byLabel('LoRA file 2').value).toBe('c.safetensors')
+    expect(active()?.getAttribute('aria-label')).toBe('Merge LoRA 2 earlier')
+    await click(q('[aria-label="Merge LoRA 2 earlier"]'))
+    expect(byLabel('LoRA file 1').value).toBe('c.safetensors')
+    expect(active()?.getAttribute('aria-label')).toBe('Merge LoRA 1 later')
+  })
+
+  it('a blur that only moves inside the list does not end the editing', async () => {
+    const s = new Server(race3('r5m'))
+    install(s)
+    await mount(RACE)
+    const list = () => q('.tf-race')
+    await act(async () => { rowText(1).focus() })
+    expect(list().hasAttribute('data-editing')).toBe(true)
+    // the focus moves from the box to its row's name box (its own act: the page is drawn between the two events)
+    await act(async () => { rowText(1).dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: byLabel('Name of configuration 1') })) })
+    expect(list().hasAttribute('data-editing')).toBe(true)
+    // the focus leaves the list
+    await act(async () => { rowText(1).dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null })) })
+    expect(list().hasAttribute('data-editing')).toBe(false)
+  })
+
+  it('adds a folder with Enter, and the box is off while it is added', async () => {
+    const s = new Server(draftFixture({ id: 'r5n' }))
+    let answer: (r: Reply) => void = () => undefined
+    s.onPost = () => new Promise<Reply>((res) => { answer = res })
+    install(s)
+    await mount(DATASETS)
+    const box = () => byLabel('Folder that holds a dataset')
+    await act(async () => { box().focus() })
+    await act(async () => { typeInto(box(), 'D:/new/set') })
+    await press(box(), 'Enter')
+    await until(() => s.posts.length === 1, 'the POST')
+    expect(s.posts[0]).toEqual({ path: '/api/v1/train/datasets', body: { path: 'D:/new/set' } })
+    expect(box().disabled).toBe(true)
+    await act(async () => { answer({ status: 200, body: {} }) })
+    await until(() => !box().disabled, 'the box back on')
+    expect(box().value).toBe('')
+  })
+
+  it('unticking an extra dataset moves the focus to the next tick box', async () => {
+    const rows = [{ path: 'D:/x/one', resolutions: [1], repeats: 1 }, { path: 'D:/x/two', resolutions: [1], repeats: 1 }]
+    const s = new Server(draftFixture({ id: 'r5o', values: { ...draftFixture().values, datasets: rows } }))
+    install(s)
+    await mount(DATASETS)
+    await click(q('[aria-label="Train on one"]'))
+    await until(() => document.querySelector('[aria-label="Train on one"]') == null, 'the row gone')
+    expect(active()?.getAttribute('aria-label')).toBe('Train on two')
+  })
+})
+
+describe('round 5: keyboard and screen reader', () => {
+  it('a radio has one tab stop, and the arrows move and choose', async () => {
+    const s = new Server(draftFixture({ id: 'r5p' }))
+    extended(s)
+    install(s)
+    await mount('/app/train/training?open=length-and-learning-rate')
+    const radios = () => [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+    expect(radios().map((r) => r.tabIndex)).toEqual([-1, 0, -1])
+    await act(async () => { radios()[1].focus() })
+    await press(radios()[1], 'ArrowDown')
+    await until(() => s.patches.length === 1, 'the PATCH')
+    expect(s.patches[0].set).toEqual({ precision: 'fp8' })
+    expect(active()).toBe(radios()[2])
+    await until(() => radios()[2].getAttribute('aria-checked') === 'true', 'the new choice')
+    expect(radios().map((r) => r.tabIndex)).toEqual([-1, -1, 0])
+  })
+
+  it('tells a screen reader Saved, or Not saved with the reason, in one polite region', async () => {
+    const s = new Server(draftFixture({ id: 'r5q' }))
+    install(s)
+    await mount(ADAPTER)
+    const live = () => q('[role="status"]')
+    expect(live().getAttribute('aria-live')).toBe('polite')
+    await click(q('button[aria-label="DoRA"]'))
+    await until(() => live().textContent === 'Saved', 'Saved')
+    s.onPatch = () => ({ status: 500, body: { error: 'draft', message: 'The change could not be applied' } })
+    await click(q('button[aria-label="DoRA"]'))
+    await until(() => (live().textContent ?? '').startsWith('Not saved'), 'Not saved')
+    expect(live().textContent).toContain('The change could not be applied')
+  })
+
+  it('has an h1 and the summary h2, and ties the hint to the control', async () => {
+    const s = new Server(draftFixture({ id: 'r5r' }))
+    install(s)
+    await mount(ADAPTER)
+    expect(q('h1').textContent).toBe('Train')
+    expect(q('aside h2').textContent).toBe('Summary')
+    const rank = byLabel('Rank')
+    const hint = document.getElementById(rank.getAttribute('aria-describedby') ?? 'none')
+    expect(hint?.textContent).toBe('hint of lora_rank')
+  })
+
+  it('a hint that is cut gets a More button; one that is not cut gets none', async () => {
+    const s = new Server(draftFixture({ id: 'r5s' }))
+    install(s)
+    await mount(ADAPTER)
+    expect(document.querySelector('.tf__more')).toBeNull()
+    await unmount()
+    const proto = HTMLElement.prototype as unknown as Record<string, unknown>
+    const own = (n: string) => Object.getOwnPropertyDescriptor(HTMLElement.prototype, n)
+    const [sh, ch] = [own('scrollHeight'), own('clientHeight')]
+    const isHint = (e: HTMLElement) => e.classList.contains('tf__hint') && !e.classList.contains('tf__hint--open')
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get(this: HTMLElement) { return isHint(this) ? 100 : 20 } })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get(this: HTMLElement) { return isHint(this) ? 32 : 20 } })
+    try {
+      await mount(ADAPTER)
+      const more = q<HTMLButtonElement>('.tf__more')
+      expect(more.textContent).toBe('More')
+      expect(more.getAttribute('aria-expanded')).toBe('false')
+      await click(more)
+      expect(q('.tf__more').textContent).toBe('Less')
+      expect(q('.tf__more').getAttribute('aria-expanded')).toBe('true')
+      expect(document.getElementById(q('.tf__more').getAttribute('aria-controls') ?? 'none')?.className).toContain('tf__hint--open')
+      await click(q('.tf__more'))
+      expect(q('.tf__more').textContent).toBe('More')
+    } finally {
+      for (const [n, d] of [['scrollHeight', sh], ['clientHeight', ch]] as const) {
+        if (d) Object.defineProperty(HTMLElement.prototype, n, d)
+        else delete proto[n]
+      }
+    }
+  })
+
+  it('an outline link with a modifier key or a prevented click is left to the browser', async () => {
+    const s = new Server(draftFixture({ id: 'r5t' }))
+    install(s)
+    await mount(ADAPTER)
+    const link = q<HTMLAnchorElement>('.tp-sec[data-id="training"]')
+    const click1 = async (init: MouseEventInit) => {
+      const ev = new MouseEvent('click', { bubbles: true, cancelable: true, ...init })
+      await act(async () => { link.dispatchEvent(ev) })
+      return ev.defaultPrevented
+    }
+    expect(await click1({ altKey: true })).toBe(false)
+    expect(await click1({ ctrlKey: true })).toBe(false)
+    expect(await click1({})).toBe(true)
+    expect(location.pathname).toBe('/app/train/training')
+  })
+})
+
+describe('round 5: the summary as a sheet', () => {
+  const ctxOf = (): TrainCtx => {
+    const schema = schemaFixture()
+    return { schema, layout: buildLayout(schema), draft: draftFixture(), shown: {}, marks: {}, options: optionsFixture, changed: new Set(), unsent: {}, epochs: {} }
+  }
+  const Harness = () => {
+    const [open, setOpen] = useState(false)
+    const st = { summary: summaryFixture({ start: { can: true, why: '' } }), unsupported: false, loading: false }
+    const a = { busy: null, refusal: null, start: () => undefined, queue: () => undefined, clear: () => undefined }
+    return createElement(Ctx.Provider, { value: ctxOf() }, createElement('div', { className: 'tp' },
+      createElement('button', { id: 'outside' }, 'outside'),
+      createElement(PhoneSummary, { st, a, open, onOpen: () => setOpen(true), onClose: () => setOpen(false) })))
+  }
+
+  it('moves the focus in, keeps Tab inside, makes the page behind inert, closes on Escape and gives the focus back', async () => {
+    await mount('/app/train', createElement(Harness), '.tp-bar')
+    const bar = q<HTMLButtonElement>('.tp-bar__txt')
+    await act(async () => { bar.focus() })
+    await click(bar)
+    const sheet = q('.tp-sheet')
+    expect(sheet.contains(active())).toBe(true)
+    expect(q('#outside').hasAttribute('inert')).toBe(true)
+    // Tab from the last control wraps to the first
+    const tabbable = [...sheet.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')]
+    await act(async () => { tabbable[tabbable.length - 1].focus() })
+    await press(tabbable[tabbable.length - 1], 'Tab')
+    expect(active()).toBe(tabbable[0])
+    await press(document.body, 'Escape')
+    expect(document.querySelector('.tp-sheet')).toBeNull()
+    expect(q('#outside').hasAttribute('inert')).toBe(false)
+    expect(active()).toBe(q('.tp-bar__txt'))
+  })
+})
+
+describe('round 5: the width of the window', () => {
+  const view = (w: number) => (window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width: w, height: 800 })
+
+  it('is a bar and a sheet below 1000 px with the outline still a column, and the three columns from 1000 px', async () => {
+    view(800)
+    const s = new Server(draftFixture({ id: 'r5u' }))
+    install(s)
+    await mount(ADAPTER)
+    expect(document.querySelector('.tp-bar')).not.toBeNull()
+    expect(document.querySelector('aside.tp-sum')).toBeNull()
+    expect(document.querySelector('.tp-outline')).not.toBeNull()
+    await unmount()
+    view(1000)
+    await mount(ADAPTER)
+    expect(document.querySelector('.tp-bar')).toBeNull()
+    expect(document.querySelector('aside.tp-sum')).not.toBeNull()
+  })
+
+  it('on a phone: an opened section scrolls the columns box and moves the focus to its title; going back moves it to the row', async () => {
+    view(390)
+    const scrolled: Element[] = []
+    const was = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo')
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value(this: HTMLElement) { scrolled.push(this) } })
+    try {
+      const s = new Server(draftFixture({ id: 'r5v' }))
+      install(s)
+      await mount('/app/train', createElement(TrainPage), '.tp-sec')
+      scrolled.length = 0
+      await click(q('.tp-sec[data-id="adapter"]'))
+      await until(() => document.querySelector('.tp-title') != null, 'the section')
+      expect(scrolled.some((e) => e.classList.contains('tp-cols'))).toBe(true)
+      expect(active()).toBe(q('.tp-title'))
+      await click(q('.tp-back'))
+      await until(() => document.querySelector('.tp-sec') != null, 'the list')
+      expect(active()).toBe(q('.tp-sec[data-id="adapter"]'))
+    } finally {
+      if (was) Object.defineProperty(HTMLElement.prototype, 'scrollTo', was)
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTo
+    }
   })
 })

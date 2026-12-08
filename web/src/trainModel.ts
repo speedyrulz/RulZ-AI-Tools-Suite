@@ -322,6 +322,13 @@ export function summaryWait(p: SummaryProgress, draft: { id?: string | null; rev
   return null
 }
 
+/** Why Start and Add to queue are off while an editor holds text that was never sent ("Fix Race configurations first"), or null. */
+export function holdText(unsent: Record<string, string>): string | null {
+  const names = Object.values(unsent)
+  if (!names.length) return null
+  return `Fix ${names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`} first`
+}
+
 // ---------------------------------------------------------------- one-line summaries of a closed card
 
 export function followsText(key: string, draft: Draft, layout: Layout): string | null {
@@ -405,7 +412,7 @@ export function sectionCounts(draft: Draft | null, changes: SummaryChange[] | un
 
 // ---------------------------------------------------------------- race configurations: "setting=value, ..." text
 // A port of rulztrainer/race.py (_value, _split, parse_overrides, format_overrides), so a row's text means here what it
-// means on the classic page.
+// means in the classic UI.
 
 function splitTop(text: string): string[] {
   const parts: string[] = []

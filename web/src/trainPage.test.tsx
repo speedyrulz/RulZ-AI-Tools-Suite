@@ -6,13 +6,13 @@ import { Ctx, type TrainCtx } from './trainCtx'
 import { ItemView } from './TrainControls'
 import { DatasetsBody } from './TrainComposite'
 import { gate, PhoneSummary, SummaryBar, SummaryPanel, type Actions } from './TrainSummary'
-import { draftFixture, optionsFixture, schemaFixture, summaryFixture } from './trainFixtures'
+import { draftFixture, optionsFixture, schemaFixture, setting, summaryFixture } from './trainFixtures'
 
 const schema = schemaFixture()
 const layout = buildLayout(schema)
 
 function ctx(over: Partial<TrainCtx> = {}): TrainCtx {
-  return { schema, layout, draft: draftFixture(), shown: {}, marks: {}, options: optionsFixture, changed: new Set(['lora_rank']), ...over }
+  return { schema, layout, draft: draftFixture(), shown: {}, marks: {}, options: optionsFixture, changed: new Set(['lora_rank']), unsent: {}, epochs: {}, ...over }
 }
 
 const html = (el: ReturnType<typeof createElement>, c: TrainCtx = ctx()) => renderToStaticMarkup(createElement(Ctx.Provider, { value: c }, el))
@@ -119,12 +119,12 @@ describe('the summary panel', () => {
     expect(out).not.toMatch(/<button[^>]*sp-queue[^>]*disabled/)
     expect(out).toContain('Job name')
   })
-  it('shows four changes and "and N more"', () => {
+  it('shows four changes and "Show N more"', () => {
     const changes = Array.from({ length: 6 }, (_, i) => ({ key: `k${i}`, label: `Label ${i}`, value: i, app: 0 }))
     const out = html(createElement(SummaryPanel, { st: st({ changes }), a: actions }))
     expect(out).toContain('Label 3')
     expect(out).not.toContain('Label 4')
-    expect(out).toContain('and 2 more')
+    expect(out).toContain('Show 2 more')
   })
   it('shows a refusal under the buttons', () => {
     const out = html(createElement(SummaryPanel, { st: st({ start: { can: true, why: '' } }), a: { ...actions, refusal: 'A job is already running.' } }))
@@ -167,5 +167,83 @@ describe('the fix round', () => {
     const failed = gate(null, false, [], 'The summary could not be read')
     expect(failed.startWhy).toBe('The summary could not be read')
     expect(gate(summaryFixture({ start: { can: true, why: '' } }), false, [], null).startCan).toBe(true)
+  })
+})
+
+describe('fix round 5, markup', () => {
+  const idsOf = (out: string, attr: string) => (out.match(new RegExp(`${attr}="([^"]*)"`)) ?? [])[1]?.split(' ') ?? []
+
+  it('puts a composite in the dimmed control box, and greys a layer box with its reason for a screen reader', () => {
+    const d = draftFixture()
+    d.values.race = true
+    d.fields.race_configs = { enabled: false, visible: true, yours: false }
+    const race = html(createElement(ItemView, { item: item('race_configs') }), ctx({ draft: d }))
+    expect(race).toContain('tf--off')
+    expect(race.indexOf('tf__ctl')).toBeGreaterThan(-1)
+    expect(race.indexOf('tf__ctl')).toBeLessThan(race.indexOf('tf-race'))
+    const e = draftFixture()
+    e.fields.target_q = { enabled: false, visible: true, yours: false, note: 'q is fixed here' }
+    const layers = html(createElement(ItemView, { item: item('target_q') }), ctx({ draft: e }))
+    expect(layers).toContain('tf-multi__row tf-multi__row--off')
+    const noteId = (layers.match(/role="checkbox"[^>]*aria-describedby="([^"]*)"/) ?? [])[1]
+    expect(noteId).toBeTruthy()
+    expect(layers).toContain(`id="${noteId}" class="rz-sr">q is fixed here`)
+  })
+
+  it('names a layer box by its key in code style while the server gives it no label', () => {
+    const sc = schemaFixture()
+    sc.controls!.target_q = { kind: 'checkbox' }
+    const out = html(createElement(ItemView, { item: item('target_q') }), ctx({ schema: sc }))
+    expect(out).toContain('<code class="tf-key">target_q</code>')
+    expect(out).not.toContain('ffn')
+  })
+
+  it('gives a setting with several controls a group role, and the mark shows for a change to the second control', () => {
+    const sc = schemaFixture()
+    sc.settings.push(setting({ key: 'pair', type: 'float', section: 'Adapter', section_order: 4, subgroup: 'Type and size', label: 'Pair', form_keys: ['pa', 'pb'], form_key: null }))
+    sc.controls = { ...sc.controls, pa: { kind: 'number', label: 'First' }, pb: { kind: 'number', label: 'Second' } }
+    const lay = buildLayout(sc)
+    const d = draftFixture()
+    d.values.pa = 1
+    d.values.pb = 2
+    const out = html(createElement(ItemView, { item: lay.byControl.get('pa')! }), ctx({ schema: sc, layout: lay, draft: d, changed: new Set(['pb']) }))
+    expect(out).toContain('role="group"')
+    expect(out).toContain('aria-labelledby=')
+    expect(out).toContain('aria-label="First"')
+    expect(out).toContain('aria-label="Second"')
+    expect(out).toContain('Reset Pair')
+  })
+
+  it('ties the hint and the note to a single control, and names each dataset\'s fields', () => {
+    const rank = html(createElement(ItemView, { item: item('lora_rank') }))
+    const [hintId] = idsOf(rank, 'aria-describedby')
+    expect(rank).toContain(`id="${hintId}"`)
+    const lr = html(createElement(ItemView, { item: item('learning_rate') }))
+    const both = idsOf(lr, 'aria-describedby')
+    expect(both).toHaveLength(2)
+    for (const id of both) expect(lr).toContain(`id="${id}"`)
+    const d = draftFixture()
+    d.values.datasets = [{ path: 'D:/x/elena', resolutions: [1], repeats: 2 }]
+    expect(html(createElement(DatasetsBody, { enabled: true }), ctx({ draft: d }))).toContain('role="group" aria-label="Settings of elena"')
+  })
+
+  it('says why Start is off when an editor holds unsent text, on the panel and on the phone bar', () => {
+    const c = ctx({ unsent: { race_configs: 'Race configurations' } })
+    const st = { summary: summaryFixture({ issues: [], start: { can: true, why: '' }, queue: { can: true, why: '' } }), unsupported: false, loading: false }
+    const panel = html(createElement(SummaryPanel, { st, a: actions }), c)
+    expect(panel).toContain('Fix Race configurations first')
+    expect(panel).toMatch(/<button[^>]*sp-queue[^>]*disabled/)
+    const bar = html(createElement(SummaryBar, { st, a: actions, onOpen: () => undefined }), c)
+    expect(bar).toContain('Fix Race configurations first')
+    expect(bar).toMatch(/<button[^>]*rz-btn--primary[^>]*disabled=""/)
+  })
+
+  it('keeps "and N more" in its own span on the phone bar, and the cut value in the title of a change', () => {
+    const st = { summary: summaryFixture(), unsupported: false, loading: false }
+    const bar = html(createElement(SummaryBar, { st, a: actions, onOpen: () => undefined }))
+    expect(bar).toContain('<span class="tp-bar__more">and 2 more</span>')
+    expect(bar).not.toMatch(/tp-bar__line[^>]*>[^<]*and 2 more/)
+    const panel = html(createElement(SummaryPanel, { st, a: actions }))
+    expect(panel).toContain('title="64 (the app would use 32)"')
   })
 })

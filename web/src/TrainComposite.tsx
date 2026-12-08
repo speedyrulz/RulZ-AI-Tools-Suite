@@ -1,17 +1,40 @@
 // The composite controls of the Train page: the datasets picker, the race configurations, the Merge LoRAs rows and
 // the layer boxes. Each is the body of a setting; TrainControls draws the label, hint and marks around it.
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type FocusEvent, type RefObject } from 'react'
 import * as I from './icons'
 import { draftStore, useDatasets } from './trainData'
 import {
   editorShouldTake, expertOptions, hasExperts, moveRow, normPath, numText, parseNumberText, raceRowsFromValue, raceValueFromRows, setRowMember,
   tickDataset, untickDataset, type RaceDraftRow
 } from './trainModel'
-import { BufferedBox, TickBox, useTrain, valueOf } from './trainCtx'
+import { BufferedBox, KeyText, TickBox, useHold, useReset, useTrain, valueOf } from './trainCtx'
 import type { DatasetInfo, MergeRow } from './trainTypes'
 
 const FALLBACK_MP = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]
 const FALLBACK_KINDS = ['auto', 'person', 'thing', 'style']
+
+/**
+ * After a list changed (a row removed or moved), put the focus where the person was: the first of `acts` that is on and
+ * on for the row with this id, or the "Add" button when there is no row (id null). Ask before the change; it is done once
+ * the list has been drawn.
+ */
+function useFocusAfter(box: RefObject<HTMLElement | null>, dep: unknown): (id: number | null, acts: string[]) => void {
+  const want = useRef<{ id: number | null; acts: string[] } | null>(null)
+  useEffect(() => {
+    const w = want.current
+    want.current = null
+    const root = box.current
+    if (!w || !root) return
+    let el: HTMLElement | null = null
+    if (w.id == null) el = root.querySelector<HTMLElement>('[data-act="add"]')
+    else for (const a of w.acts) el ??= root.querySelector<HTMLElement>(`[data-row="${w.id}"] [data-act="${a}"]:not(:disabled)`)
+    el?.focus()
+  }, [dep, box])
+  return (id, acts) => { want.current = { id, acts } }
+}
+
+/** A blur that only moves the focus inside the same list does not end the editing. */
+const leaves = (e: FocusEvent<HTMLElement>): boolean => !(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
 
@@ -21,25 +44,33 @@ type Row = Record<string, unknown>
 
 function RowNumber({ path, member, label, min, step, value, integer, off }: { path: string; member: string; label: string; min?: number; step?: number; value: unknown; integer?: boolean; off?: boolean }) {
   const ctx = useTrain()
-  const [bad, setBad] = useState(false)
+  const id = useId()
+  /** What is wrong with the text in the box, or null. The box holds it until it loses the focus; Start waits meanwhile. */
+  const [bad, setBad] = useState<string | null>(null)
+  useHold('datasets', bad != null)
+  useReset('datasets', () => setBad(null))
   return (
     <label className="tf-ds__f">
       <span>{label}</span>
       <BufferedBox
         type="number"
         label={label}
+        describedBy={bad ? `${id}-e` : undefined}
         value={numText(value)}
         min={min}
         step={step ?? (integer ? 1 : 'any')}
-        invalid={bad}
+        invalid={bad != null}
         disabled={off}
+        onRevert={() => setBad(null)}
         onText={(t, badInput) => {
           const p = badInput ? 'bad' : parseNumberText(t)
-          setBad(p === 'bad')
-          if (p === 'bad' || (p == null && member === 'repeats')) return
+          if (p === 'bad') return setBad('That is not a number.')
+          if (p == null && member === 'repeats') return setBad('Repeats needs a number: 1 or more.')
+          setBad(null)
           draftStore.set('datasets', setRowMember(valueOf(ctx, 'datasets'), path, member, p), true)
         }}
       />
+      {bad && <small id={`${id}-e`} className="tf-ds__err">{bad}</small>}
     </label>
   )
 }
@@ -62,7 +93,7 @@ function RowText({ path, member, label, value, area, mono, wide, off }: { path: 
   )
 }
 
-function DatasetFields({ row, enabled }: { row: Row; enabled: boolean }) {
+function DatasetFields({ row, name, enabled }: { row: Row; name: string; enabled: boolean }) {
   const ctx = useTrain()
   const path = String(row.path ?? '')
   const mp = ctx.options?.megapixels?.length ? ctx.options.megapixels : FALLBACK_MP
@@ -75,7 +106,7 @@ function DatasetFields({ row, enabled }: { row: Row; enabled: boolean }) {
     draftStore.set('datasets', setRowMember(valueOf(ctx, 'datasets'), path, 'resolutions', next))
   }
   return (
-    <div className="tf-ds__fields">
+    <div className="tf-ds__fields" role="group" aria-label={`Settings of ${name}`}>
       <div className="tf-ds__f tf-ds__f--wide">
         <span>Picture sizes (megapixels)</span>
         <div className="tf-chips" role="group" aria-label="Picture sizes in megapixels">
@@ -113,9 +144,15 @@ function CheckBadge({ d }: { d: DatasetInfo }) {
 export function DatasetsBody({ enabled }: { enabled: boolean }) {
   const ctx = useTrain()
   const ds = useDatasets()
+  const id = useId()
   const [path, setPath] = useState('')
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const list = useRef<HTMLUListElement>(null)
+  const addBox = useRef<HTMLDivElement>(null)
+  /** The place in the list of an extra dataset that was just unticked: its row leaves, the next tick box gets the focus. */
+  const left = useRef<number | null>(null)
+  const wasBusy = useRef(false)
   const rows = (Array.isArray(valueOf(ctx, 'datasets')) ? (valueOf(ctx, 'datasets') as Row[]) : []).filter((r) => r && typeof r === 'object')
   const known = ds.list ?? []
   const knownPaths = new Set(known.map((d) => normPath(d.path)))
@@ -124,9 +161,22 @@ export function DatasetsBody({ enabled }: { enabled: boolean }) {
     return { path: p, name: p.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? p, images: 0, captioned: 0 }
   })
   const all = [...known, ...extra]
+  useEffect(() => {
+    const at = left.current
+    left.current = null
+    if (at == null) return
+    const ticks = list.current?.querySelectorAll<HTMLElement>('.tf-ds__row [role="checkbox"]')
+    const to = ticks && ticks.length ? ticks[Math.min(at, ticks.length - 1)] : addBox.current?.querySelector<HTMLElement>('input')
+    to?.focus()
+  }, [all.length])
+  useEffect(() => {
+    // the box was disabled while the folder was added: the focus comes back to it
+    if (wasBusy.current && !busy) addBox.current?.querySelector<HTMLElement>('input')?.focus()
+    wasBusy.current = busy
+  }, [busy])
   const add = async () => {
     const p = path.trim()
-    if (!p) return
+    if (!p || busy) return
     setBusy(true)
     const e = await ds.add(p)
     setBusy(false)
@@ -138,15 +188,19 @@ export function DatasetsBody({ enabled }: { enabled: boolean }) {
       {ds.loading && !ds.list && <p className="tf__hint">Looking at your datasets...</p>}
       {ds.unavailable && <p className="tf__note"><I.Info className="rz-icon" aria-hidden />The list of known datasets is not available from this server; the ticked ones are shown.</p>}
       {!ds.loading && all.length === 0 && <p className="tf__hint">No datasets yet. Add a folder below.</p>}
-      <ul className="tf-ds__list">
-        {all.map((d) => {
+      <ul className="tf-ds__list" ref={list}>
+        {all.map((d, at) => {
           const row = rows.find((r) => normPath(String(r.path ?? '')) === normPath(d.path))
           const on = !!row
           const hasCounts = d.images > 0 || d.captioned > 0
+          const isExtra = !knownPaths.has(normPath(d.path))
           return (
             <li key={d.path} className={`tf-ds__item${on ? ' tf-ds__item--on' : ''}`}>
               <div className="tf-ds__row">
-                <TickBox on={on} disabled={!enabled} label={`Train on ${d.name}`} onChange={(v) => draftStore.set('datasets', v ? tickDataset(valueOf(ctx, 'datasets'), d.path, ctx.draft.values.resolutions) : untickDataset(valueOf(ctx, 'datasets'), d.path))} />
+                <TickBox on={on} disabled={!enabled} label={`Train on ${d.name}`} onChange={(v) => {
+                  if (!v && isExtra) left.current = at
+                  draftStore.set('datasets', v ? tickDataset(valueOf(ctx, 'datasets'), d.path, ctx.draft.values.resolutions) : untickDataset(valueOf(ctx, 'datasets'), d.path))
+                }} />
                 <div className="tf-ds__name">
                   <b>{d.name}</b>
                   <small title={d.path}>{d.path}</small>
@@ -157,69 +211,84 @@ export function DatasetsBody({ enabled }: { enabled: boolean }) {
                   <CheckBadge d={d} />
                 </div>
               </div>
-              {row && <DatasetFields row={row} enabled={enabled} />}
+              {row && <DatasetFields row={row} name={d.name} enabled={enabled} />}
             </li>
           )
         })}
       </ul>
-      <div className="tf-ds__add">
-        <BufferedBox label="Folder that holds a dataset" placeholder="Add a folder that already holds pictures: D:/datasets/my_set" mono value={path} disabled={!enabled} onText={(t) => { setPath(t); setErr(null) }} />
+      <div className="tf-ds__add" ref={addBox}>
+        <BufferedBox label="Folder that holds a dataset" describedBy={err ? `${id}-e` : undefined} placeholder="Add a folder that already holds pictures: D:/datasets/my_set" mono value={path} disabled={!enabled || busy} onEnter={() => void add()} onText={(t) => { setPath(t); setErr(null) }} />
         <button type="button" className="rz-btn rz-btn--secondary" disabled={!enabled || busy || !path.trim()} onClick={() => void add()}><I.Plus className="rz-icon" aria-hidden />Add folder</button>
       </div>
-      {err && <p className="tf__mark tf__mark--skipped"><I.Warn className="rz-icon" aria-hidden />{err}</p>}
+      {err && <p id={`${id}-e`} className="tf__mark tf__mark--skipped"><I.Warn className="rz-icon" aria-hidden />{err}</p>}
     </div>
   )
 }
 
 // ---------------------------------------------------------------- race configurations
 
+interface RaceRow extends RaceDraftRow {
+  /** Stays with the row through removing and moving, so a box keeps its own text with its own row. */
+  id: number
+}
+
 export function RaceBody({ enabled }: { enabled: boolean }) {
   const ctx = useTrain()
+  const uid = useId()
   const value = valueOf(ctx, 'race_configs')
   const groups = ctx.options?.race?.groups ?? []
   const allowed = groups.length ? new Set(groups.flatMap((g) => g.keys)) : null
-  const [rows, setRows] = useState<RaceDraftRow[]>(() => raceRowsFromValue(value))
+  const nid = useRef(0)
+  const fresh = (v: unknown): RaceRow[] => raceRowsFromValue(v).map((r) => ({ ...r, id: ++nid.current }))
+  const [rows, setRows] = useState<RaceRow[]>(() => fresh(value))
   const last = useRef<unknown>(value)
   const [focused, setFocused] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
   const waiting = 'race_configs' in ctx.shown
-  /** The rows hold text that was never sent (not valid): the draft's rows do not replace it. */
-  const unsent = useRef(false)
+  const parsed = raceValueFromRows(rows, allowed)
+  /** The rows hold text that cannot be read, so it was never sent: the draft's rows do not replace it, and Start waits. */
+  const unsent = parsed.errors.some((e) => !!e)
+  useHold('race_configs', unsent)
+  const focusAfter = useFocusAfter(box, rows)
   useEffect(() => {
-    if (editorShouldTake(value, last.current, focused, waiting, unsent.current)) {
-      setRows(raceRowsFromValue(value))
+    if (editorShouldTake(value, last.current, focused, waiting, unsent)) {
+      setRows(fresh(value))
       last.current = value
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value, focused, waiting])
-  const parsed = raceValueFromRows(rows, allowed)
-  const commit = (next: RaceDraftRow[], typed: boolean) => {
+  useReset('race_configs', () => {
+    setRows(fresh(value))
+    last.current = value
+  })
+  const commit = (next: RaceRow[], typed: boolean) => {
     setRows(next)
     const p = raceValueFromRows(next, allowed)
-    unsent.current = !p.errors.every((e) => !e)
-    if (!unsent.current) {
+    if (p.errors.every((e) => !e)) {
       last.current = p.value
       draftStore.set('race_configs', p.value, typed)
     }
   }
   const edit = (i: number, patch: Partial<RaceDraftRow>) => commit(rows.map((r, n) => (n === i ? { ...r, ...patch } : r)), true)
   return (
-    <div className="tf-race" onFocusCapture={() => setFocused(true)} onBlurCapture={() => setFocused(false)}>
+    <div className="tf-race" ref={box} data-editing={focused || undefined} onFocusCapture={() => setFocused(true)} onBlurCapture={(e) => { if (leaves(e)) setFocused(false) }}>
       {rows.length === 0 && <p className="tf__hint">No configurations yet. A race needs at least two.</p>}
       {rows.map((r, i) => {
         const over = parsed.errors[i] ? '' : Object.keys(parsed.value[i] ?? {}).filter((k) => k !== 'name').join(', ')
         const info = parsed.errors[i] || (parsed.shared[i] ? `A race shares these, so a configuration cannot change them: ${parsed.shared[i]}` : over ? `Changes ${over}` : "The page's own settings")
         const bad = !!parsed.errors[i] || !!parsed.shared[i]
         return (
-          <div key={i} className="tf-race__row">
+          <div key={r.id} className="tf-race__row" data-row={r.id}>
             <div className="tf-race__line">
               <BufferedBox label={`Name of configuration ${i + 1}`} placeholder={`c${i + 1}`} value={r.name} disabled={!enabled} className="tf-race__name" onText={(t) => edit(i, { name: t })} />
-              <BufferedBox label={`Settings that differ in configuration ${i + 1}`} placeholder="setting=value, ..." mono value={r.text} disabled={!enabled} invalid={!!parsed.errors[i]} onText={(t) => edit(i, { text: t })} />
-              <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Remove configuration ${i + 1}`} title="Remove this configuration" disabled={!enabled} onClick={() => commit(rows.filter((_, n) => n !== i), false)}><I.X className="rz-icon" aria-hidden /></button>
+              <BufferedBox label={`Settings that differ in configuration ${i + 1}`} describedBy={`${uid}-r${r.id}`} placeholder="setting=value, ..." mono value={r.text} disabled={!enabled} invalid={!!parsed.errors[i]} onText={(t) => edit(i, { text: t })} />
+              <button type="button" className="rz-iconbtn rz-iconbtn--sm" data-act="remove" aria-label={`Remove configuration ${i + 1}`} title="Remove this configuration" disabled={!enabled} onClick={() => { focusAfter(rows[i + 1]?.id ?? rows[i - 1]?.id ?? null, ['remove']); commit(rows.filter((_, n) => n !== i), false) }}><I.X className="rz-icon" aria-hidden /></button>
             </div>
-            <p className={`tf__hint${bad ? ' tf__hint--bad' : ''}`}>{info}</p>
+            <p id={`${uid}-r${r.id}`} className={`tf__hint${bad ? ' tf__hint--bad' : ''}`}>{info}</p>
           </div>
         )
       })}
-      <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={!enabled} onClick={() => commit([...rows, { name: `c${rows.length + 1}`, text: '' }], false)}><I.Plus className="rz-icon" aria-hidden />Add configuration</button>
+      <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" data-act="add" disabled={!enabled} onClick={() => commit([...rows, { id: ++nid.current, name: `c${rows.length + 1}`, text: '' }], false)}><I.Plus className="rz-icon" aria-hidden />Add configuration</button>
       {groups.length > 0 && (
         <details className="tf-race__may">
           <summary>What a configuration may change</summary>
@@ -240,89 +309,110 @@ export function RaceBody({ enabled }: { enabled: boolean }) {
 // ---------------------------------------------------------------- Merge LoRAs
 
 interface LocalMerge {
+  /** Stays with the row through removing and moving. */
+  id: number
   path: string
   strength: string
   expert: string
 }
 
-const toLocal = (v: unknown): LocalMerge[] =>
-  (Array.isArray(v) ? (v as Partial<MergeRow>[]) : []).map((r) => ({ path: String(r?.path ?? ''), strength: numText(r?.strength ?? 1), expert: String(r?.expert ?? 'both') }))
+/** What is wrong with a strength text, or null: an empty or non-numeric box is not sent, and says so. */
+function strengthError(text: string): string | null {
+  const s = parseNumberText(text)
+  if (s === 'bad') return 'The strength is not a number.'
+  return s == null ? 'The strength is empty.' : null
+}
 
 export function MergeBody({ enabled }: { enabled: boolean }) {
   const ctx = useTrain()
+  const uid = useId()
   const value = valueOf(ctx, 'merge_loras')
-  const [rows, setRows] = useState<LocalMerge[]>(() => toLocal(value))
+  const nid = useRef(0)
+  const fresh = (v: unknown): LocalMerge[] =>
+    (Array.isArray(v) ? (v as Partial<MergeRow>[]) : []).map((r) => ({ id: ++nid.current, path: String(r?.path ?? ''), strength: numText(r?.strength ?? 1), expert: String(r?.expert ?? 'both') }))
+  const [rows, setRows] = useState<LocalMerge[]>(() => fresh(value))
   const last = useRef<unknown>(value)
   const [focused, setFocused] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
   const waiting = 'merge_loras' in ctx.shown
-  const unsent = useRef(false)
+  const unsent = rows.some((r) => strengthError(r.strength) != null)
+  useHold('merge_loras', unsent)
+  const focusAfter = useFocusAfter(box, rows)
   const experts = hasExperts(valueOf(ctx, 'model_preset'))
   const expertOpts = expertOptions(ctx.options?.merge_experts)
   useEffect(() => {
-    if (editorShouldTake(value, last.current, focused, waiting, unsent.current)) {
-      setRows(toLocal(value))
+    if (editorShouldTake(value, last.current, focused, waiting, unsent)) {
+      setRows(fresh(value))
       last.current = value
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value, focused, waiting])
+  useReset('merge_loras', () => {
+    setRows(fresh(value))
+    last.current = value
+  })
   const commit = (next: LocalMerge[], typed: boolean) => {
     setRows(next)
     const out: MergeRow[] = []
     for (const r of next) {
       const s = parseNumberText(r.strength)
-      if (s === 'bad' || s == null) {
-        unsent.current = true
-        return
-      }
+      if (s === 'bad' || s == null) return
       out.push({ path: r.path, strength: s, expert: r.expert })
     }
-    unsent.current = false
     last.current = out
     draftStore.set('merge_loras', out, typed)
   }
   const edit = (i: number, patch: Partial<LocalMerge>, typed = true) => commit(rows.map((r, n) => (n === i ? { ...r, ...patch } : r)), typed)
+  const move = (i: number, step: number) => {
+    focusAfter(rows[i].id, step < 0 ? ['earlier', 'later'] : ['later', 'earlier'])
+    commit(moveRow(rows, i, step), false)
+  }
   return (
-    <div className="tf-merge" onFocusCapture={() => setFocused(true)} onBlurCapture={() => setFocused(false)}>
+    <div className="tf-merge" ref={box} data-editing={focused || undefined} onFocusCapture={() => setFocused(true)} onBlurCapture={(e) => { if (leaves(e)) setFocused(false) }}>
       {rows.length === 0 && <p className="tf__hint">No LoRAs to merge.</p>}
-      {rows.map((r, i) => (
-        <div key={i} className="tf-merge__row">
-          <BufferedBox label={`LoRA file ${i + 1}`} placeholder="Path of a LoRA file" mono value={r.path} disabled={!enabled} className="tf-merge__path" onText={(t) => edit(i, { path: t })} />
-          <BufferedBox type="number" label={`Strength of LoRA ${i + 1}`} min={-10} max={10} step={0.05} value={r.strength} disabled={!enabled} invalid={parseNumberText(r.strength) === 'bad'} className="tf-merge__str" onText={(t, badInput) => (badInput ? (unsent.current = true, setRows(rows.map((x, n) => (n === i ? { ...x, strength: t } : x)))) : edit(i, { strength: t }))} />
-          {experts && (
-            <select className="rz-select tf-in tf-merge__exp" aria-label={`Expert of LoRA ${i + 1}`} disabled={!enabled} value={r.expert} onChange={(e) => edit(i, { expert: e.target.value }, false)}>
-              {expertOpts.map((o) => <option key={String(o[0])} value={String(o[0])}>{o[1]}</option>)}
-            </select>
-          )}
-          <span className="tf-merge__btns">
-            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Merge LoRA ${i + 1} earlier`} title="Merge it earlier" disabled={!enabled || i === 0} onClick={() => commit(moveRow(rows, i, -1), false)}><I.ArrowUp className="rz-icon" aria-hidden /></button>
-            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Merge LoRA ${i + 1} later`} title="Merge it later" disabled={!enabled || i === rows.length - 1} onClick={() => commit(moveRow(rows, i, 1), false)}><I.ArrowDown className="rz-icon" aria-hidden /></button>
-            <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Remove LoRA ${i + 1}`} title="Remove this LoRA" disabled={!enabled} onClick={() => commit(rows.filter((_, n) => n !== i), false)}><I.X className="rz-icon" aria-hidden /></button>
-          </span>
-        </div>
-      ))}
-      <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={!enabled} onClick={() => commit([...rows, { path: '', strength: '1', expert: 'both' }], false)}><I.Plus className="rz-icon" aria-hidden />Add a LoRA</button>
+      {rows.map((r, i) => {
+        const why = strengthError(r.strength)
+        return (
+          <div key={r.id} className="tf-merge__item" data-row={r.id}>
+            <div className="tf-merge__row">
+              <BufferedBox label={`LoRA file ${i + 1}`} placeholder="Path of a LoRA file" mono value={r.path} disabled={!enabled} className="tf-merge__path" onText={(t) => edit(i, { path: t })} />
+              <BufferedBox type="number" label={`Strength of LoRA ${i + 1}`} describedBy={why ? `${uid}-s${r.id}` : undefined} min={-10} max={10} step={0.05} value={r.strength} disabled={!enabled} invalid={why != null} className="tf-merge__str" onText={(t) => edit(i, { strength: t })} />
+              {experts && (
+                <select className="rz-select tf-in tf-merge__exp" aria-label={`Expert of LoRA ${i + 1}`} disabled={!enabled} value={r.expert} onChange={(e) => edit(i, { expert: e.target.value }, false)}>
+                  {expertOpts.map((o) => <option key={String(o[0])} value={String(o[0])}>{o[1]}</option>)}
+                </select>
+              )}
+              <span className="tf-merge__btns">
+                <button type="button" className="rz-iconbtn rz-iconbtn--sm" data-act="earlier" aria-label={`Merge LoRA ${i + 1} earlier`} title="Merge it earlier" disabled={!enabled || i === 0} onClick={() => move(i, -1)}><I.ArrowUp className="rz-icon" aria-hidden /></button>
+                <button type="button" className="rz-iconbtn rz-iconbtn--sm" data-act="later" aria-label={`Merge LoRA ${i + 1} later`} title="Merge it later" disabled={!enabled || i === rows.length - 1} onClick={() => move(i, 1)}><I.ArrowDown className="rz-icon" aria-hidden /></button>
+                <button type="button" className="rz-iconbtn rz-iconbtn--sm" data-act="remove" aria-label={`Remove LoRA ${i + 1}`} title="Remove this LoRA" disabled={!enabled} onClick={() => { focusAfter(rows[i + 1]?.id ?? rows[i - 1]?.id ?? null, ['remove']); commit(rows.filter((_, n) => n !== i), false) }}><I.X className="rz-icon" aria-hidden /></button>
+              </span>
+            </div>
+            {why && <p id={`${uid}-s${r.id}`} className="tf__hint tf__hint--bad">{why} The list is not sent until every strength is a number.</p>}
+          </div>
+        )
+      })}
+      <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" data-act="add" disabled={!enabled} onClick={() => commit([...rows, { id: ++nid.current, path: '', strength: '1', expert: 'both' }], false)}><I.Plus className="rz-icon" aria-hidden />Add a LoRA</button>
     </div>
   )
 }
 
 // ---------------------------------------------------------------- the layer boxes
 
-/** `target_ffn_up_gate` -> "ffn up gate": used while a control has no label of its own. */
-export function targetName(key: string): string {
-  return key.replace(/^target_/, '').replace(/_/g, ' ')
-}
-
 export function TargetsBody({ keys, enabled }: { keys: string[]; enabled: boolean }) {
   const ctx = useTrain()
+  const uid = useId()
   return (
     <div className="tf-targets" role="group" aria-label="Layers to train">
       {keys.map((k) => {
         const spec = ctx.schema?.controls?.[k]
-        const label = spec?.label || targetName(k)
         const off = !enabled || ctx.draft.fields[k]?.enabled === false
+        const note = ctx.draft.fields[k]?.note
         return (
-          <label key={k} className={`tf-multi__row${off ? ' tf-multi__row--off' : ''}`} title={ctx.draft.fields[k]?.note}>
-            <TickBox on={valueOf(ctx, k) === true} disabled={off} label={label} onChange={(v) => draftStore.set(k, v)} />
-            <span>{label}</span>
+          <label key={k} className={`tf-multi__row${off ? ' tf-multi__row--off' : ''}`} title={note}>
+            <TickBox on={valueOf(ctx, k) === true} disabled={off} label={spec?.label || k} describedBy={note ? `${uid}-${k}` : undefined} onChange={(v) => draftStore.set(k, v)} />
+            <span>{spec?.label ? spec.label : <KeyText k={k} />}</span>
+            {note && <span id={`${uid}-${k}`} className="rz-sr">{note}</span>}
           </label>
         )
       })}

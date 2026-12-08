@@ -530,3 +530,32 @@ describe('DraftStore, fix round 4', () => {
     expect(m.store.current()?.rev).toBe(13)
   })
 })
+
+describe('DraftStore, fix round 5', () => {
+  it('counts the owners of a hold per key: on while any box holds, off when the last lets go', () => {
+    const r = rig()
+    const a = {}
+    const b = {}
+    r.store.hold('datasets', a, true, 'Datasets')
+    r.store.hold('datasets', b, true, 'Datasets')
+    expect(r.store.getSnapshot().unsent).toEqual({ datasets: 'Datasets' })
+    r.store.hold('datasets', a, false, 'Datasets')
+    expect(r.store.getSnapshot().unsent).toEqual({ datasets: 'Datasets' })
+    r.store.hold('datasets', b, false, 'Datasets')
+    expect(r.store.getSnapshot().unsent).toEqual({})
+    r.store.hold('datasets', b, false, 'Datasets')
+    expect(r.store.getSnapshot().unsent).toEqual({})
+  })
+
+  it('a reset ends the hold of its key and counts a new epoch, for all the keys in one request', async () => {
+    const d = draftFixture()
+    const r = rig(d, [ok(bumped(d, {}))])
+    r.store.hold('race_configs', {}, true, 'Race configurations')
+    r.store.reset('race_configs', 'lora_alpha')
+    expect(r.store.getSnapshot().unsent).toEqual({})
+    expect(r.store.getSnapshot().epochs).toEqual({ race_configs: 1, lora_alpha: 1 })
+    await r.store.settle()
+    expect(r.calls).toHaveLength(1)
+    expect(r.calls[0].body).toMatchObject({ reset: ['race_configs', 'lora_alpha'] })
+  })
+})

@@ -1,5 +1,5 @@
 // Small shared parts of the Runs pages: state badge, check box, popup menu, dialog.
-import { KeyboardEvent as RKeyboardEvent, ReactNode, useEffect, useRef, useState } from 'react'
+import { KeyboardEvent as RKeyboardEvent, ReactNode, RefObject, useEffect, useRef, useState } from 'react'
 import * as I from './icons'
 import { navigate } from './nav'
 import type { StateLook } from './runsModel'
@@ -126,26 +126,67 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
   )
 }
 
-/** A modal dialog in the guide's Dialog look. Escape and the scrim close it; focus goes to the first button and returns. */
-export function Dialog(props: { title: string; desc?: string; children?: ReactNode; foot: ReactNode; onClose: () => void }) {
-  const box = useRef<HTMLDivElement>(null)
-  const close = useRef(props.onClose)
-  close.current = props.onClose
+const TABBABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])'
+
+/** Everything on the page that is not the box (and not on its way to the root) is made `inert`; the undo puts it back. Toasts stay live. */
+function inertOutside(box: HTMLElement): () => void {
+  const done: Element[] = []
+  for (let node: HTMLElement | null = box; node && node !== document.body; node = node.parentElement) {
+    for (const sib of Array.from(node.parentElement?.children ?? [])) {
+      if (sib === node || sib.hasAttribute('inert') || sib.matches('.rz-toasts, script, style')) continue
+      sib.setAttribute('inert', '')
+      done.push(sib)
+    }
+  }
+  return () => done.forEach((e) => e.removeAttribute('inert'))
+}
+
+/**
+ * What a modal box needs: focus moves into it when it opens (the `data-autofocus` element, else the first button), Escape
+ * closes it, Tab stays inside, the page behind is inert, and the focus goes back to where it was when it closes (when
+ * that element is still there).
+ */
+export function useModal(box: RefObject<HTMLElement | null>, onClose: () => void): void {
+  const close = useRef(onClose)
+  close.current = onClose
   useEffect(() => {
+    const el = box.current
     const back = document.activeElement as HTMLElement | null
-    box.current?.querySelector<HTMLElement>('[data-autofocus], button')?.focus()
-    const esc = (e: KeyboardEvent) => {
+    el?.querySelector<HTMLElement>('[data-autofocus], button')?.focus()
+    const undo = el ? inertOutside(el) : () => undefined
+    const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
         close.current()
+        return
+      }
+      if (e.key !== 'Tab' || !el) return
+      const tabbable = Array.from(el.querySelectorAll<HTMLElement>(TABBABLE))
+      const first = tabbable[0]
+      const lastOne = tabbable[tabbable.length - 1]
+      if (!first) {
+        e.preventDefault()
+        return
+      }
+      const at = document.activeElement
+      if (!el.contains(at) || (e.shiftKey && at === first) || (!e.shiftKey && at === lastOne)) {
+        e.preventDefault()
+        ;(e.shiftKey ? lastOne : first).focus()
       }
     }
-    document.addEventListener('keydown', esc)
+    document.addEventListener('keydown', key)
     return () => {
-      document.removeEventListener('keydown', esc)
-      back?.focus?.()
+      document.removeEventListener('keydown', key)
+      undo()
+      if (back?.isConnected) back.focus?.()
     }
-  }, [])
+  }, [box])
+}
+
+/** A modal dialog in the guide's Dialog look. Escape and the scrim close it; focus goes to the first button and returns. */
+export function Dialog(props: { title: string; desc?: string; children?: ReactNode; foot: ReactNode; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null)
+  useModal(box, props.onClose)
   return (
     <div className="rz-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose() }}>
       <div className="rz-dialog" role="dialog" aria-modal="true" aria-label={props.title} ref={box}>
