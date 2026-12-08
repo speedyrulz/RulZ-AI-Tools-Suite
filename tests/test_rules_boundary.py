@@ -22,7 +22,7 @@ seen.
 
 A NiceGUI binding that sets a value or the greying (bind_value / bind_enabled, _to, _from) with a Form widget, a Form
 extra or a control bound to one on either side is a page-only rule too (Split the region sweeps followed Region sweeps
-on the second GPU that way until 4.73.0): each is on BINDINGS with its reason, or replaced by an engine rule.
+on the second GPU that way until 4.74.0): each is on BINDINGS with its reason, or replaced by an engine rule.
 Visibility bindings only show and hide, and are not scanned."""
 import ast
 import builtins
@@ -362,7 +362,7 @@ def test_value_and_greying_bindings_are_listed():
     assert not unknown, ("Value or greying bindings with a Form control on a side, outside the rules engine:\n  "
                          + "\n  ".join(unknown) + "\nIf it makes one setting follow another (a value, the greying), "
                          "replace it with a rule in rulztrainer/app/rules.py registered with f.rules.wire(role, key) "
-                         "(as sweep_split's greying was in 4.73.0). If it is the same value shown twice (a mirror), "
+                         "(as sweep_split's greying was in 4.74.0). If it is the same value shown twice (a mirror), "
                          "add it to BINDINGS in tests/test_rules_boundary.py with the reason.")
 
 

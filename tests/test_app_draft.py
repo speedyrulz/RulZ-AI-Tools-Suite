@@ -483,7 +483,7 @@ def test_a_restart_keeps_the_values_prodigyplus_locked(server):
 
 
 def test_a_draft_file_from_before_the_held_values_loads_as_before(server):
-    """A 4.73.0 draft file without "prodigyplus_held": restore's own values are held (the old behaviour)."""
+    """A 4.74.0 draft file without "prodigyplus_held": restore's own values are held (the old behaviour)."""
     server.change(USERS)
     server.change({"optimizer": "prodigyplus"})
     saved = json.loads(server.file.read_text(encoding="utf-8"))

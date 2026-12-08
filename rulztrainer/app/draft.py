@@ -273,7 +273,7 @@ class Draft:
             try:
                 form.restore(data["form"])
                 page = {"advanced": False, "preset_snapshot": data.get("preset_snapshot")}
-                if "prodigyplus_held" in data:  # (a file from before 4.73.0's fix has none: restore's own then)
+                if "prodigyplus_held" in data:  # (a file from before 4.74.0's fix has none: restore's own then)
                     page["prodigyplus_held"] = data["prodigyplus_held"]
                 form.rules.restore_page_state(page)
                 form.rules.settle()

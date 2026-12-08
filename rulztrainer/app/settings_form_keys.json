@@ -407,6 +407,7 @@
   "race_warmup_probes": ["race_warmup_probes"],
   "race_drop_lowest": ["race_drop_lowest"],
   "race_drop_confidence": ["race_paired", "race_drop_confidence"],
+  "race_drop_margin": ["race_drop_margin"],
   "race_max_close_rounds": ["race_max_close_rounds"],
   "race_patience_drop": ["race_patience_drop"],
   "race_patience": ["race_patience"],

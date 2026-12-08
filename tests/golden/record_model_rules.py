@@ -37,7 +37,7 @@ headless form -> restore(), then restore_page_state(), as the page's restore_pag
 engine's `advanced` state there (the page sets it from its switch). The "both_paths" scenario runs once (there is no
 browser for its User API run).
 
-The scenarios marked "added in 4.73.0" were recorded on the code before the rules engine took Alpha-follows-Rank, the
+The scenarios marked "added in 4.74.0" were recorded on the code before the rules engine took Alpha-follows-Rank, the
 Identity preset switch and Split the region sweeps' greying over (the older steps came out byte for byte the same);
 "prodigyplus_reload" was recorded first on the code before the engine's page state kept the values prodigyplus holds
 (the user's values came back only after that fix: the two steps that leave prodigyplus after a reload changed).
@@ -188,7 +188,7 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
         ({"model_path": "stabilityai/stable-diffusion-xl-base-1.0", "optimizer": "keel", "keel_face_gain": 0.5,
           "finetune": True}, "FLUX-2-Klein-9B"),  # two settings SDXL refuses: one notice names both
     ) for step in (("load", load), preset(switch))]),
-    # (added in 4.73.0, recorded on the code before the rules engine) Alpha follows Rank while the Advanced switch is
+    # (added in 4.74.0, recorded on the code before the rules engine) Alpha follows Rank while the Advanced switch is
     # off (the wizard's rule, through its bound copy of Rank); the Advanced state survives a reload
     ("rank_alpha", [("set", "lora_rank", 32), ("advanced", True), ("set", "lora_rank", 64), ("reload",),
                     ("set", "lora_rank", 8), ("advanced", False), ("set", "lora_rank", 24)]),
@@ -202,7 +202,7 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
     # model that restricts the second GPU (Wan 2.2 A14B) turns that off, and after it lets it go again
     ("sweep_split", [("set", "sweep_async", True), ("reload",), ("set", "sweep_async", False),
                      ("set", "sweep_async", True), preset("Wan 2.2 T2V-A14B"), preset("MOSS-Image-Base")]),
-    # (added in 4.73.0, recorded first on the code before the fix) prodigyplus locks learning rate, weight average and
+    # (added in 4.74.0, recorded first on the code before the fix) prodigyplus locks learning rate, weight average and
     # max grad norm and gives the user's values back when it is left, also over a reload (the values it holds are the
     # engine's page state, saved with the form); a second time over two reloads
     ("prodigyplus_reload", [("set", "learning_rate", 0.0003), ("set", "max_grad_norm", 2.0), ("set", "lora_ema", 0.95),
