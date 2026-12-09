@@ -515,7 +515,9 @@ def test_wizard_refresh_sets_the_family_before_the_visibility_update():
     import inspect
 
     src = inspect.getsource(webui.Wizard.refresh)
-    assert src.index("self.family = cfg.arch_name()") < src.index("self.update_visibility()")
+    # (the family comes from Wizard.family_of, the one method restore_model_auto reads it from too)
+    assert src.index("self.family = self.family_of(cfg)") < src.index("self.update_visibility()")
+    assert "cfg.arch_name()" in inspect.getsource(webui.Wizard.family_of)
 
 
 def test_follow_transformer_label_switches_for_a14b_and_back(monkeypatch):

@@ -426,7 +426,11 @@ Needs the token. Body `{"rev": <the rev the change was made on>, "set": {<key>: 
   `prodigyplus_held` (4.74.0 before its fix) loads as before, and one written before the model rules' flags (phase 3)
   too: none of them set. The classic page keeps the same in `.webui_form.json`,
   and since 4.74.1 also the loaded config (`base`: `Form.base_state()`, put back with `Form.restore_base()` before the
-  form), which the settings without a field come from (`to_config`); Reset puts back none. Since 4.74.2 it also keeps
+  form), which the settings without a field come from (`to_config`); Reset puts back none. Since release 2 of
+  phase 3 it also keeps the setup Wizard's record of its family values (`wizard_model_auto`: `{family, applied, prev}`
+  from `Wizard.model_auto_state()`; null while the Wizard is not set up or a load made the values the config's own),
+  which `restore_page` gives to `Wizard.restore_model_auto` right after the set-up flag (the rule is under "A loaded
+  model type stays with the run"); 4.75.1 reads a file with the member and ignores it. Since 4.74.2 it also keeps
   whether the wizard's Save as path is one the user typed (`save_path_typed`, `last_save_path` from the engine's
   `page_state`; a state without them, the draft's included, is judged from the path and the job name: the job's own
   `configs/<job>.yaml` is the wizard's, any other path the user's). The draft has no Load yet,
@@ -882,7 +886,7 @@ Every body carries `{"id", "rev"}`; a wrong one is 409 `rev`.
 | `POST /api/v1/draft/reset` | Every setting back to its default, the loaded config forgotten, every value the app's. The page asks first: "Reset every setting to its default? Config files you saved are not touched." |
 | `POST /api/v1/draft/undo` | Puts back the draft as it was before the last whole-draft replacement (Load, upload, Run again, Continue, Reset, Bring from the classic page): values, whose they were, the loaded config. One step; kept in memory until the next replacement, an Undo or a server restart. 409 `state` when there is nothing to undo. The page offers Undo for 30 s after the replacement and in the config menu while `undo` is not null, and asks first when the rev moved on since. |
 | `POST /api/v1/draft/from-classic` | Bring the classic page's settings (`.webui_form.json`: its values, its loaded config, the engine's saved state) into the draft. 404 `classic` when that file does not exist. |
-| `POST /api/v1/draft/to-classic` | Write the draft as the classic page's saved state, keeping that file's own wizard state (no such file yet: the wizard not set up, no goal). Answer `{"message": "The classic page now holds these settings. Reload it if it is open."}`. An open classic page that is changed afterwards writes its own state over it. |
+| `POST /api/v1/draft/to-classic` | Write the draft as the classic page's saved state, keeping that file's `wizard_set_up` and `wizard_goal` (no such file yet: the wizard not set up, no goal) and writing no `wizard_model_auto`: the values are the draft's, so the classic page's Wizard notes the family and applies nothing when it loads them. Answer `{"message": "The classic page now holds these settings. Reload it if it is open."}`. An open classic page that is changed afterwards writes its own state over it. |
 
 ### The summary: `GET /api/v1/draft/summary`
 
@@ -1061,8 +1065,27 @@ comes with it:
   roll-back's restore (`Form.roll_back`). While it is up the Wizard's refresh applies none of its family values
   (`MODEL_WIZARD_AUTO`); when the outermost one ends, failed or not, `Wizard.after_load` marks the values as the
   config's own and refreshes, which notes the family as followed and applies nothing. The Wizard's own set-up, its
-  Reset and a goal change apply the family's values as before. A page reload (`restore_page`) and Reset are outside
-  the scope.
+  Reset and a goal change apply the family's values as before.
+- **A page reload applies nothing.** `restore_page` and the Train tab's Reset are outside the load scope. Up to
+  4.75.1 a reloaded page's Wizard started without its record of the family values, so its first refresh put them over
+  the restored form: a Wizard value changed by hand was lost, an extra switched on was switched back, a loaded
+  config's values were replaced. Now `restore_page` decides the record right after the set-up flag, before any
+  refresh can run (`Wizard.restore_model_auto`), with the family of the form as restored, which it takes from the
+  method the refresh takes it from (`Wizard.family_of`):
+  - the Wizard not set up (a page that never used it; Reset): a fresh Wizard's record, empty and current;
+  - set up, and the saved record (`wizard_model_auto`) fits: its family is the form's, its `applied` keys are within
+    that family's `MODEL_WIZARD_AUTO`, its `prev` keys within `applied`, its values plain. That record is taken, so
+    the same clicks end the same with and without a reload in the middle;
+  - set up, anything else (no record: a file of 4.75.1 or older; another family; not well-formed): the form's family
+    noted with an empty record, nothing applied. It is noted here and not at the first refresh, so that the saved
+    state does not change on a page nobody touched (`persist` would write the whole state, over another open page's
+    newer one). Only a form that gives no config (a number box left empty) gets the stale mark, and its first
+    refresh that succeeds notes the family and applies nothing.
+
+  Accepted: after the first reload of a file written before this, the Wizard no longer knows which values were its
+  own (on MOSS-Image the timestep setting then reads as an extra switched on, until the next set-up or model pick).
+  And a model path typed while the form gives no config, followed by a reload before the form is whole again, keeps
+  the earlier family's values, where without the reload the next refresh switches them.
 - **The Wizard's family never lags the form.** The model source's listener (`Wizard.follow_model_source`) runs the
   family conditions and then a refresh, on a change of the model choice, of the path and of the loaded type alone.
   The listener never applies a value: it runs before the Model rules of the same change, so the Wizard's family
@@ -1071,8 +1094,12 @@ comes with it:
   its family equals `to_config().arch_name()`.
 - **A roll-back puts the earlier type back.** Undo after Open in Train and after Continue, and a config upload that
   fails, call `Form.roll_back` with the type from before the load (up to 4.75.1 the type of the opened config
-  stayed on the restored fields). Undo also gives it the settings without a field from before the load (`_base`),
-  which it puts back first, so every handler of the restore reads `to_config()` with them.
+  stayed on the restored fields). Undo, and an upload that fails while loading (`from_config`), also give it the
+  settings without a field from before the load (`_base`; none when nothing was loaded), which it puts back first, so
+  every handler of the restore reads `to_config()` with them. An upload that cannot be read as a config changed
+  nothing and rolls nothing back, so the Wizard's record stays. A roll-back itself is a load to the Wizard: it no
+  longer knows which values were its own, as after Undo up to 4.75.1 (a known limit, pinned). The Load button has
+  no roll-back (an older fault, pinned).
 - **After a load, a change of the model by the owner is a model switch like any other**: with the Wizard set up,
   typing another path and typing the loaded one back applies the new family's values each time, and the loaded
   values the first switch replaced do not come back.
