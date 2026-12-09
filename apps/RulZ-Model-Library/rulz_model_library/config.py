@@ -197,14 +197,15 @@ def _parse(raw: bytes) -> tuple[Settings, SettingsStatus]:
 
 
 def _read_file(path: Path) -> tuple[Settings, SettingsStatus, bytes | None]:
-    """Settings, status and the raw bytes. 'missing' only from FileNotFoundError; any other OSError is retried and
-    then 'unreadable' (a file that exists but cannot be opened must never count as missing)."""
+    """Settings, status and the raw bytes. 'missing' only from FileNotFoundError when no directory entry is there
+    either; any other OSError (and a link whose target is missing) is retried and then 'unreadable' (a file that
+    exists but cannot be opened must never count as missing)."""
     last: OSError | None = None
     for attempt in range(READ_TRIES):
         try:
             raw = _read_bytes(path)
         except FileNotFoundError as e:
-            if last is None:
+            if last is None and not os.path.lexists(path):
                 return Settings(), SettingsStatus('missing', detail=str(e)), None
             last = e  # it was there a moment ago: not certain enough to count as missing
         except OSError as e:
@@ -219,18 +220,14 @@ def _read_file(path: Path) -> tuple[Settings, SettingsStatus, bytes | None]:
 
 def _check_backup(folder: Path | None) -> tuple[str, tuple[Settings, bytes, float] | None]:
     """(backup_state, (settings, bytes, mtime) when it reads cleanly). Reads only. The file counts as there unless
-    looking at it gives a definite FileNotFoundError."""
+    looking at it gives a definite FileNotFoundError and no directory entry is there (a link whose target is missing
+    is there: it reads as unreadable)."""
     path = backup_path(folder)
     try:
         mtime = path.stat().st_mtime
-    except FileNotFoundError:
-        return 'none', None
-    except OSError:
-        return 'unreadable', None
-    try:
         raw = _read_bytes(path)
     except FileNotFoundError:
-        return 'none', None
+        return ('unreadable' if os.path.lexists(path) else 'none'), None
     except OSError:
         return 'unreadable', None
     s, st = _parse(raw)
@@ -402,23 +399,63 @@ def settings_use_backup(folder: Path | None = None) -> Path:
 def settings_reset(folder: Path | None = None) -> Path:
     """The user's choice after a settings problem: a new settings.json that holds only "holding_days": 0 (folders are
     detected again at the next start; automatic removal stays off until the user sets the days). The bad file is
-    kept as settings.json.broken-<time>. With no settings.json and a backup file that cannot be used (damaged,
-    invalid or unreadable now), that backup is then kept aside as settings.json.bak.broken-<time> (best effort: a
-    failed rename is logged). The new settings.json is written first: if that fails, the backup stays where it is,
-    so the next start is still a settings problem and never a first start with the 30-day default."""
-    had_file = os.path.lexists(settings_path(folder))
-    kept = _replace_bad_file(folder, (json.dumps({'holding_days': 0}, indent=2) + '\n').encode('utf-8'))
-    if not had_file:
-        state, _b = _check_backup(folder)
-        if state not in ('none', 'ok'):
-            bak = backup_path(folder)
+    kept as settings.json.broken-<time>.
+
+    Any backup file (clean or not) is first copied to settings.json.bak.broken-<time>: a hard link (works even while
+    another program holds the file on Windows), else a copy of its bytes. The backup itself keeps its own name, so
+    whatever fails, the folder never ends up with neither file (that would read as a new install, which saves the
+    30-day default). When no copy can be made, ValueError and nothing is changed. The next clean start replaces
+    settings.json.bak by temp file + os.replace, which leaves a hard-linked copy with the old bytes."""
+    copy = _keep_backup_copy(folder)
+    try:
+        kept = _replace_bad_file(folder, (json.dumps({'holding_days': 0}, indent=2) + '\n').encode('utf-8'))
+    except BaseException:
+        if copy is not None:
             try:
-                aside = _free_name(bak, '.broken-%s' % time.strftime('%Y%m%d-%H%M%S'))
-                os.rename(bak, aside)
-                logging.getLogger(__name__).warning('the unusable settings backup (%s) was kept as %s', state, aside)
+                os.unlink(copy)
             except OSError:
-                logging.getLogger(__name__).exception('could not keep the unusable settings backup aside')
+                pass
+        raise
+    if copy is not None:
+        logging.getLogger(__name__).warning('settings reset: a copy of the settings backup was kept as %s', copy)
     return kept
+
+
+def _keep_backup_copy(folder: Path | None) -> Path | None:
+    """Copy settings.json.bak (whatever its state) to settings.json.bak.broken-<time>; the backup stays. Returns the
+    copy, or None when there is no backup (or it vanished, or it is a link whose target is missing). Raises
+    ValueError, with nothing changed, when neither a hard link nor a copy of the bytes can be made."""
+    bak = backup_path(folder)
+    if not os.path.lexists(bak):
+        return None
+    copy = _free_name(bak, '.broken-%s' % time.strftime('%Y%m%d-%H%M%S'))
+    try:
+        os.link(bak, copy)
+        return copy
+    except FileNotFoundError:
+        return None
+    except OSError as link_error:
+        err: OSError = link_error
+    try:
+        raw = _read_bytes(bak)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        err = e
+    else:
+        try:
+            _write_new(copy, raw)
+            return copy
+        except FileExistsError as e:
+            err = e  # not ours: never removed
+        except OSError as e:
+            err = e
+            try:
+                os.unlink(copy)  # a half-written copy
+            except OSError:
+                pass
+    raise ValueError('The backup of the settings could not be kept aside (%s). If another program is using it, close '
+                     'that program and try again. Nothing was changed.' % err)
 
 
 _log_handler: logging.Handler | None = None

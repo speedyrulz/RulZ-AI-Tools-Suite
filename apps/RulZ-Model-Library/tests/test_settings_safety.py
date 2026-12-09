@@ -670,6 +670,7 @@ def test_g1_reset_keeps_the_unusable_backup_aside_and_the_next_start_is_normal(d
     assert config.read_settings(data)[1].state == 'ok'
     kept = list(data.glob('settings.json.bak.broken-*'))
     assert len(kept) == 1 and kept[0].read_bytes() == raw
+    assert (data / 'settings.json.bak').read_bytes() == raw  # H2: a copy is kept; the backup keeps its own name
     # The next start: settings.json read ok, so automatic emptying may run (the rule: only when settings.json itself
     # read cleanly at start), but holding_days 0 keeps deleted files until they are emptied by hand.
     monkeypatch.setattr(Library, 'AUTO_EMPTY', True)
@@ -713,6 +714,7 @@ def test_g1_a_reset_that_fails_leaves_the_unusable_backup_in_place(data, models,
             lib.settings_reset()
         assert (data / 'settings.json.bak').read_bytes() == raw
         assert not list(data.glob('settings.json.bak.broken-*'))
+        assert not list(data.glob('*.broken-*'))  # H2: the copy made first is removed again
         assert not (data / 'settings.json').exists()
         assert lib.settings_status()['resolved'] == ''
         assert config.read_settings(data)[1].problem is True  # the next start is still a settings problem
@@ -820,12 +822,23 @@ def test_f7_a_replace_refused_twice_then_allowed_succeeds(data, monkeypatch):
     assert not list(data.glob('*.new'))
 
 
-@pytest.mark.parametrize('state, kept_line', [
-    ('missing', 'There is no settings file now, so nothing is kept aside.'),
-    ('damaged', 'The damaged settings file is kept next to it as settings.json.broken-<date>.'),
-    ('invalid', 'The current settings file is kept next to it as settings.json.broken-<date>.'),
+NO_FILE = 'There is no settings file now, so nothing is kept aside.'
+NO_FILE_BACKUP_KEPT = 'There is no settings file now. A copy of its backup is kept as settings.json.bak.broken-<date>.'
+DAMAGED_KEPT = 'The damaged settings file is kept next to it as settings.json.broken-<date>.'
+CURRENT_KEPT = 'The current settings file is kept next to it as settings.json.broken-<date>.'
+ITS_BACKUP_KEPT = 'A copy of its backup is kept as settings.json.bak.broken-<date>.'
+
+
+# (state, backup_at, backup_exists, lines in the "Use the backup" dialog (None: not offered), lines in the reset one)
+@pytest.mark.parametrize('state, backup_at, backup_exists, backup_lines, reset_lines', [
+    ('missing', 1.0e9, True, [NO_FILE], [NO_FILE_BACKUP_KEPT]),
+    ('missing', None, True, None, [NO_FILE_BACKUP_KEPT]),
+    ('damaged', 1.0e9, True, [DAMAGED_KEPT], [DAMAGED_KEPT, ITS_BACKUP_KEPT]),
+    ('damaged', None, True, None, [DAMAGED_KEPT, ITS_BACKUP_KEPT]),
+    ('damaged', None, False, None, [DAMAGED_KEPT]),
+    ('invalid', 1.0e9, True, [CURRENT_KEPT], [CURRENT_KEPT, ITS_BACKUP_KEPT]),
 ])
-def test_the_confirm_texts_fit_the_case(state, kept_line):
+def test_the_confirm_texts_fit_the_case(state, backup_at, backup_exists, backup_lines, reset_lines):
     from nicegui import ui
     from nicegui.testing import user_simulation
 
@@ -833,8 +846,11 @@ def test_the_confirm_texts_fit_the_case(state, kept_line):
     from test_ui_pages import FakeLibrary
 
     status = {'state': state, 'invalid_fields': ['roots'] if state == 'invalid' else [], 'problem': True,
-              'backup_at': 1.0e9, 'backup_roots': 1,
-              'backup_holding_days': 3, 'detail': '', 'resolved': '', 'auto_empty': False, 'index_damaged': False}
+              'backup_at': backup_at, 'backup_roots': 1 if backup_at else None,
+              'backup_holding_days': 3 if backup_at else None, 'detail': '', 'resolved': '', 'auto_empty': False,
+              'index_damaged': False, 'backup_exists': backup_exists,
+              'backup_state': ('ok' if backup_at else 'damaged') if backup_exists else 'none', 'rewritten': False}
+    every_line = {NO_FILE, NO_FILE_BACKUP_KEPT, DAMAGED_KEPT, CURRENT_KEPT, ITS_BACKUP_KEPT}
 
     class StatusLibrary(FakeLibrary):
         def settings_status(self) -> dict[str, Any]:
@@ -860,13 +876,18 @@ def test_the_confirm_texts_fit_the_case(state, kept_line):
             await user.open('/')
             client = holder['client']
             client.__enter__()
-            for which, title in (('backup', 'Use the backup?'), ('reset', 'Start with default settings?')):
+            for which, title, lines in (('backup', 'Use the backup?', backup_lines),
+                                        ('reset', 'Start with default settings?', reset_lines)):
+                if lines is None:  # the page does not offer this way out
+                    continue
                 holder['page']._confirm_way_out(which, lib.settings_status())
                 dialogs = [e for e in client.elements.values() if isinstance(e, ui.dialog)]
                 assert len(dialogs) == 1, which
                 texts = [e.text for e in dialogs[0].descendants() if isinstance(e, ui.label)]
                 assert title in texts, which
-                assert texts.count(kept_line) == 1, which  # this dialog has the line
+                for line in lines:
+                    assert texts.count(line) == 1, (which, line)  # this dialog has the line
+                assert not [t for t in texts if t in every_line - set(lines)], which  # and none of the others
                 if state != 'damaged':
                     assert not any('damaged settings file' in t for t in texts), which
                 dialogs[0].close()
@@ -878,15 +899,18 @@ def test_the_confirm_texts_fit_the_case(state, kept_line):
 
 # ---- G1: the banner for a missing file whose backup cannot be used
 
-@pytest.mark.parametrize('backup_state, advice', [('damaged', False), ('unreadable', True)])
-def test_g1_the_banner_for_an_unusable_backup_offers_only_defaults(backup_state, advice):
+@pytest.mark.parametrize('state, backup_state, advice', [('missing', 'damaged', False),
+                                                        ('missing', 'unreadable', True),
+                                                        ('damaged', 'unreadable', True),
+                                                        ('damaged', 'damaged', False)])
+def test_g1_the_banner_for_an_unusable_backup_offers_only_defaults(state, backup_state, advice):
     from nicegui import ui
     from nicegui.testing import user_simulation
 
     from rulz_model_library.ui import ModelLibraryPage, theme
     from test_ui_pages import FakeLibrary
 
-    status = {'state': 'missing', 'invalid_fields': [], 'problem': True, 'backup_at': None, 'backup_roots': None,
+    status = {'state': state, 'invalid_fields': [], 'problem': True, 'backup_at': None, 'backup_roots': None,
               'backup_holding_days': None, 'detail': '', 'resolved': '', 'auto_empty': False,
               'index_damaged': False, 'backup_exists': True, 'backup_state': backup_state, 'rewritten': False}
 
@@ -908,12 +932,17 @@ def test_g1_the_banner_for_an_unusable_backup_offers_only_defaults(backup_state,
                 ModelLibraryPage(lib).build()
 
             await user.open('/')
-            await user.should_see('The settings file is missing, and its backup could not be read.')
+            if state == 'missing':
+                await user.should_see('The settings file is missing, and its backup could not be read.')
+            else:
+                await user.should_see('The settings file is damaged and could not be read.')
             await user.should_see('Start with default settings')
             await user.should_not_see('Use the backup')
             if advice:
+                await user.should_see('The backup could not be opened; another program may be using it.')
                 await user.should_see('Close the other program')
             else:
+                await user.should_not_see('The backup could not be opened')
                 await user.should_not_see('Close the other program')
 
     asyncio.run(_run())
@@ -952,3 +981,141 @@ def test_g4_reset_without_hard_links_and_without_a_settings_file(data, monkeypat
     assert config.settings_reset(data) is None
     assert json.loads((data / 'settings.json').read_text()) == {'holding_days': 0}
     assert not list(data.glob('settings.json.broken-*'))
+
+
+# ---- H1: a link whose target is missing is not "no file"
+
+def dangling_link(link: Path, target: Path) -> None:
+    try:
+        os.symlink(str(target), str(link))
+    except (OSError, NotImplementedError) as e:
+        pytest.skip('this platform refuses to create a symlink here: %s' % e)
+    assert os.path.lexists(link) and not link.exists()
+
+
+def test_h1_a_backup_that_links_to_nothing_is_unreadable_not_absent(data, models, detected):
+    dangling_link(data / 'settings.json.bak', data / 'gone.json')
+    detected['roots'] = [Root('win-llm', 'LLM', 'win', str(models), 'llm')]
+    st = config.read_settings(data)[1]
+    assert st.state == 'missing' and st.backup_state == 'unreadable' and st.problem is True
+    lib = Library(data_dir=data)
+    try:
+        assert lib._init_thread is None and detected['calls'] == 0
+        assert lib.settings_status()['problem'] is True
+        assert not (data / 'settings.json').exists()
+    finally:
+        lib.close()
+
+
+def test_h1_a_settings_file_that_links_to_nothing_is_unreadable(data, detected):
+    dangling_link(data / 'settings.json', data / 'gone.json')
+    assert config.read_settings(data)[1].state == 'unreadable'
+
+
+# ---- H2: "Start with default settings" keeps a copy of whatever backup exists, and the backup keeps its name
+
+def broken_copies(data: Path) -> list[Path]:
+    return sorted(data.glob('settings.json.bak.broken-*'))
+
+
+def test_h2_reset_with_a_clean_backup_keeps_a_copy_and_the_next_start_keeps_it(data, models, detected):
+    backup = json.dumps({'roots': [root_dict(models)], 'holding_days': 9}).encode()
+    (data / 'settings.json.bak').write_bytes(backup)
+    lib = Library(data_dir=data)
+    try:
+        lib.settings_reset()
+    finally:
+        lib.close()
+    assert (data / 'settings.json.bak').read_bytes() == backup
+    copies = broken_copies(data)
+    assert len(copies) == 1 and copies[0].read_bytes() == backup
+    assert json.loads((data / 'settings.json').read_text()) == {'holding_days': 0}
+    lib2 = Library(data_dir=data)  # the next start: ensure_backup replaces settings.json.bak (temp file + replace)
+    try:
+        settle(lib2)
+        assert lib2.settings_status()['state'] == 'ok'
+        assert (data / 'settings.json.bak').read_bytes() == (data / 'settings.json').read_bytes()
+        assert copies[0].read_bytes() == backup  # a hard-linked copy keeps the old bytes
+    finally:
+        lib2.close()
+
+
+def test_h2_a_backup_held_at_start_and_free_at_the_click_is_kept(data, models, detected, monkeypatch):
+    real = config._read_bytes
+    lib, raw = unusable_backup_library(data, models, detected, monkeypatch, 'unreadable')
+    try:
+        assert lib.settings_status()['backup_state'] == 'unreadable'
+        monkeypatch.setattr(config, '_read_bytes', real)  # the other program let go of it
+        lib.settings_reset()
+    finally:
+        lib.close()
+    copies = broken_copies(data)
+    assert len(copies) == 1 and copies[0].read_bytes() == raw
+    assert (data / 'settings.json.bak').read_bytes() == raw
+
+
+def test_h2_a_backup_that_can_be_neither_linked_nor_read_refuses_and_changes_nothing(data, models, detected,
+                                                                                     monkeypatch):
+    real_link = os.link
+
+    def no_link(src, dst, *a, **k):
+        if Path(src).name == 'settings.json.bak':
+            raise PermissionError(13, 'in use by another program')
+        return real_link(src, dst, *a, **k)
+
+    lib, raw = unusable_backup_library(data, models, detected, monkeypatch, 'unreadable')
+    monkeypatch.setattr(config.os, 'link', no_link)
+    try:
+        before = sorted(p.name for p in data.iterdir() if p.name != 'app.log')
+        with pytest.raises(ValueError, match='could not be kept aside'):
+            lib.settings_reset()
+        assert sorted(p.name for p in data.iterdir() if p.name != 'app.log') == before
+        assert not (data / 'settings.json').exists()
+        assert (data / 'settings.json.bak').read_bytes() == raw
+        assert not list(data.glob('*.broken-*'))
+        st = lib.settings_status()
+        assert st['resolved'] == '' and st['problem'] is True
+    finally:
+        lib.close()
+
+
+def test_h2_without_hard_links_the_backup_is_copied_by_bytes(data, models, detected, monkeypatch):
+    def refused(src, dst, *a, **k):
+        raise PermissionError(1, 'hard links are not supported here')
+
+    lib, raw = unusable_backup_library(data, models, detected, monkeypatch, 'damaged')
+    monkeypatch.setattr(config.os, 'link', refused)
+    try:
+        lib.settings_reset()
+    finally:
+        lib.close()
+    copies = broken_copies(data)
+    assert len(copies) == 1 and copies[0].read_bytes() == raw
+    assert os.stat(copies[0]).st_nlink == 1  # its own file, not a link
+    assert (data / 'settings.json.bak').read_bytes() == raw
+
+
+def test_h2_a_damaged_file_and_a_damaged_backup_are_both_kept(data, detected):
+    (data / 'settings.json').write_bytes(b'{bad file')
+    (data / 'settings.json.bak').write_bytes(b'{bad backup')
+    lib = Library(data_dir=data)
+    try:
+        lib.settings_reset()
+    finally:
+        lib.close()
+    kept_file = list(data.glob('settings.json.broken-*'))
+    assert len(kept_file) == 1 and kept_file[0].read_bytes() == b'{bad file'
+    copies = broken_copies(data)
+    assert len(copies) == 1 and copies[0].read_bytes() == b'{bad backup'
+    assert json.loads((data / 'settings.json').read_text()) == {'holding_days': 0}
+
+
+def test_h2_a_backup_that_links_to_nothing_does_not_block_the_reset(data, detected):
+    dangling_link(data / 'settings.json.bak', data / 'gone.json')
+    lib = Library(data_dir=data)
+    try:
+        assert lib.settings_status()['problem'] is True
+        lib.settings_reset()
+    finally:
+        lib.close()
+    assert config.read_settings(data)[1].state == 'ok'

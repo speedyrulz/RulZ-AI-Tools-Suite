@@ -345,7 +345,7 @@ class ModelLibraryPage:
                 if state == 'unreadable':
                     ui.label(close_other).classes('text-sm')
                     return
-                if state == 'missing' and status.get('backup_state') == 'unreadable':
+                if status.get('backup_state') == 'unreadable':
                     # the backup may only be held for now: after a restart "Use the backup" may be offered
                     ui.label(f'The backup could not be opened; another program may be using it. {close_other}') \
                         .classes('text-sm')
@@ -431,10 +431,7 @@ class ModelLibraryPage:
         self._render_notices()
 
     def _confirm_way_out(self, which: str, status: dict[str, Any]) -> None:
-        if status.get('state') == 'missing' and not status.get('backup_at') and status.get('backup_exists'):
-            kept_line = 'There is no settings file now. The backup that could not be read is kept next to it as ' \
-                        'settings.json.bak.broken-<date>.'
-        elif status.get('state') == 'missing':
+        if status.get('state') == 'missing':
             kept_line = 'There is no settings file now, so nothing is kept aside.'
         elif status.get('state') == 'damaged':
             kept_line = 'The damaged settings file is kept next to it as settings.json.broken-<date>.'
@@ -445,11 +442,19 @@ class ModelLibraryPage:
             lines = [self._backup_text(status), kept_line, 'Then restart RulZ Model Library.']
             label = 'Use the backup'
         else:
+            # "Start with default settings" keeps a copy of any backup file next to it (config.settings_reset)
+            if status.get('backup_exists') and status.get('state') == 'missing':
+                kept_lines = ['There is no settings file now. A copy of its backup is kept as '
+                              'settings.json.bak.broken-<date>.']
+            elif status.get('backup_exists'):
+                kept_lines = [kept_line, 'A copy of its backup is kept as settings.json.bak.broken-<date>.']
+            else:
+                kept_lines = [kept_line]
             title = 'Start with default settings?'
             lines = ['Your folders are detected again, as on a first start.',
                      'Deleted files are not removed automatically until you set the number of days on the '
                      'Settings tab.',
-                     kept_line,
+                     *kept_lines,
                      'Then restart RulZ Model Library.']
             label = 'Start with default settings'
         with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
