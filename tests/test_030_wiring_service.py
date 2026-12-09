@@ -755,3 +755,21 @@ def test_an_index_from_before_0_3_0_gets_the_new_table_and_keeps_its_rows(tmp_pa
         assert idx.pickle_map() == {}
     finally:
         idx.close()
+
+
+def test_a_pickle_check_thread_that_could_not_start_does_not_break_close(libs, tmp_path, monkeypatch):
+    """Seen once in a full Windows run: Thread.start() failed for ml-pickle, and close() then raised
+    'cannot join thread before it is started'."""
+    lib = libs([root(tmp_path)])
+    real_start = threading.Thread.start
+
+    def failing_start(self):
+        if self.name == 'ml-pickle':
+            raise RuntimeError("can't start new thread")
+        return real_start(self)
+
+    monkeypatch.setattr(threading.Thread, 'start', failing_start)
+    lib._start_pickle_check()  # logged, not raised
+    assert lib._pickle_thread is None
+    monkeypatch.setattr(threading.Thread, 'start', real_start)
+    lib.close()  # no RuntimeError

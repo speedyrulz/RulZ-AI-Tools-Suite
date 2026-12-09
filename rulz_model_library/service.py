@@ -1558,8 +1558,13 @@ class Library:
                 self._pickle_again = True  # it looks once more before it ends
                 return
             self._pickle_again = False
-            self._pickle_thread = threading.Thread(target=self._pickle_worker, name='ml-pickle', daemon=True)
-            self._pickle_thread.start()
+            t = threading.Thread(target=self._pickle_worker, name='ml-pickle', daemon=True)
+            try:
+                t.start()
+            except RuntimeError:  # no thread could be made: the next scan tries again; close() never joins it
+                log.exception('could not start the pickle check')
+                return
+            self._pickle_thread = t
 
     def _pickle_turn(self) -> bool:
         """The pickle check may open one file now: nothing else scans, hashes or acts. On True the check holds the
@@ -2827,10 +2832,10 @@ class Library:
             act.join(10)
         self._hash.close()
         pickle_t = self._pickle_thread
-        if pickle_t is not None and pickle_t is not threading.current_thread():
+        if pickle_t is not None and pickle_t is not threading.current_thread() and pickle_t.ident is not None:
             pickle_t.join(10)  # it writes to the index: let it end before the index closes
         pv_t = self._pv_thread
-        if pv_t is not None and pv_t is not threading.current_thread():
+        if pv_t is not None and pv_t is not threading.current_thread() and pv_t.ident is not None:
             pv_t.join(2)  # a picture download in flight is not waited for long
         scan_t = self._scan_thread
         if scan_t is not None and scan_t is not threading.current_thread():
