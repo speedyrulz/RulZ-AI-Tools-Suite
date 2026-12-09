@@ -251,7 +251,7 @@ def test_retry_sends_the_token_as_the_start_did():
     assert vast.token_was_sent({}) is True  # a job from before 1.8.3: it was started with the token
     assert vast.token_was_sent({'token_sent': None}) is True
     assert vast.offers_token_retry({'state': 'error', 'token_sent': False})
-    assert vast.offers_token_retry({'state': 'stopped', 'token_sent': False})
+    assert not vast.offers_token_retry({'state': 'stopped', 'token_sent': False})  # a restart, not a missing token
     assert not vast.offers_token_retry({'state': 'error', 'token_sent': True})
     assert not vast.offers_token_retry({'state': 'error'})
     assert not vast.offers_token_retry({'state': 'error', 'token_sent': None})

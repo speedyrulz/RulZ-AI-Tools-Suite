@@ -475,6 +475,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             await set_dest(picked)
 
     async def check_space() -> None:
+        replan()  # the example line shows the folder in the box, not the one before it was edited
         state['space_ticket'] = state.get('space_ticket', 0) + 1
         ticket = state['space_ticket']
         path = (dest.value or '').strip()

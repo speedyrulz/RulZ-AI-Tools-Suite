@@ -1092,8 +1092,9 @@ def token_was_sent(st: dict) -> bool:
 
 
 def offers_token_retry(st: dict) -> bool:
-    """A failed or stopped transfer that ran without the token gets a Retry with token button."""
-    return st.get('state') in {'error', 'stopped'} and st.get('token_sent') is False
+    """A failed transfer that ran without the token gets a Retry with token button. Not a stopped one: its runner died
+    (the instance restarted, the process was killed), which a token cannot cause (live test 2026-12-09)."""
+    return st.get('state') == 'error' and st.get('token_sent') is False
 
 
 def follow(job_id: str, job: Job | None = None, conn: Conn | None = None) -> dict:
