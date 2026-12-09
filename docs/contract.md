@@ -1228,19 +1228,33 @@ records the request; the next start that holds the instance lock acts on it, bef
   settings problem. Otherwise, before the index is opened:
   1. The request is taken: the file is read (one that cannot be read or parsed still counts, and is logged) and
      removed **first**, so a crash or a failed move never makes a following start rebuild again. A file that cannot
-     be removed means no rebuild at this start (else every start would rebuild) and the failure notice below.
+     be removed means no rebuild at this start (else every start would rebuild) and the failure notice below. A file
+     that is gone when it is removed was cancelled meanwhile (from another copy): no request, no notice. The
+     price of this order: a kill in the moment between removing the request and the move loses the request without a
+     notice (the old index stays in use, and the button is there again); the other order could rebuild twice, and
+     every file would be hashed again twice.
   2. `Index(path, repair=True, rebuild=True)` moves `index.sqlite` and its `-wal` / `-shm` aside with the same
      `_move_aside` as a damaged index, label `before-rebuild`: `index.sqlite.before-rebuild-<YYYYmmdd-HHMMSS>` (`-2`,
      `-3` ... when taken; never overwritten, never deleted), makes a new, empty index and sets `Index.replaced =
      {'kept', 'at'}`. The start-up scan fills it; every file is hashed again (automatically when hash_auto is on, else
      with Hash all) and the Civitai answers are fetched again (automatic lookup, or by hand).
-  3. A move that fails changes nothing: the old index is opened as usual and `Index.rebuild_failed` says why.
+  3. A move that fails and is undone changes nothing: the old index is opened as usual and `Index.rebuild_failed`
+     says why. A move that cannot be undone stops the start (`IndexMoveIncomplete`, below).
   4. When the new index cannot be made after the move, whatever it left on the index's names is moved aside as
      `index.sqlite.failed-rebuild-<time>` (never deleted), the old files are moved back with `os.replace` onto names
      that do not exist (never overwritten; a failed rename undoes the ones before it), the old index is opened, and
-     `rebuild_failed` says "the new index could not be made (...)". If even that fails, `IndexMoveError` naming the
-     kept file is raised and the app does not start (as after a failed move of a damaged index); nothing is deleted.
-  5. A damaged index at the same start takes the damaged-index path (`index-rebuilt`), not a second move.
+     `rebuild_failed` says "the new index could not be made (...)". If even that fails, `IndexMoveIncomplete` naming
+     the kept file is raised and the app does not start; nothing is deleted.
+  5. A damaged index at the same start takes the damaged-index path (`index-rebuilt`), not a second move; a failed
+     request before it is then not reported as well (`rebuild_failed` is cleared when that path moved the file).
+- **A half-undone move (rebuild and damaged index alike).** `Index._move_aside(label)` renames `index.sqlite`, then
+  its `-wal` and `-shm`; when a rename fails it undoes the ones done, in reverse order. Undo complete: `IndexMoveError`
+  "... could not be moved aside (...). Nothing was changed. ..." ("is damaged and" only for the label `broken`). Undo
+  not complete: `IndexMoveIncomplete` (a subclass), whose message never says "Nothing was changed" but names each file
+  that could not be put back and its present name, and the files that kept their names; "Nothing was deleted ... give
+  them back their names by hand, and start the app again." Nothing catches it on the way (not `_rebuild`, not
+  `_rebuild_on_purpose`, not the Library, not `main.py`), so the app does not start: opening the index's name then
+  would make a new index next to the old one's `-wal`.
 - `Library.notices()` has `{'id': 'index-replaced', 'kind': 'info', 'kept', 'at', 'civitai_auto', 'hash_auto'}` after
   a start that rebuilt the index (banner: "The library index was rebuilt as you asked.", what is scanned, hashed and
   fetched again, and "The old index was kept as <name>."), and `{'id': 'index-rebuild-failed', 'kind': 'warn',
@@ -1313,8 +1327,9 @@ records the request; the next start that holds the instance lock acts on it, bef
     is made. A swap that fails removes that copy before the backup's attribute goes back. The backup's attribute is
     always put back as it was; `settings.json`'s as `_replace_bad_file` does.
   - So both ways out work on read-only files, and every rule of `# 0.2.1` holds: never a moment without a
-    `settings.json`, nothing discarded without a copy, a failed way out leaves no extra copy and every attribute as
-    it was.
+    `settings.json`, nothing discarded without a copy, a failed way out leaves no extra copy. Each lifted attribute is
+    put back; should Windows refuse that (it allowed lifting it a moment before), it is logged and that file stays
+    writable.
 - **A repeated folder id.** Still dropped (the first entry stays) and still not a problem (state `ok`, not inert,
   auto-empty as usual). `SettingsStatus.duplicate_roots` lists the dropped ids; the Library logs a warning naming each;
   `settings_status()['duplicate_roots']`; `Library.settings_notes()` gives one line per id ("A second folder with the
@@ -1369,3 +1384,8 @@ for it; a pull request shows it as a check.
   the first scan after *Rebuild index* (a new, empty index) does.
 - An Empty batch that the helper fails as a whole (it hung or was killed) reports each of its entries as not emptied,
   also one it had removed just before; the Holding tab's next listing shows the truth.
+- After a half-undone move of the index (`IndexMoveIncomplete`) the app stops and names each file. Started again
+  without renaming them by hand, it finds no `index.sqlite` and makes a new one next to the old index's leftover
+  `-wal`. In `_put_back` a failed undo is only logged, so its message's "kept as" can be wrong about the main file.
+- In the settings swap, the byte-copy branch (used where hard links fail) removes its copy again only on an `OSError`;
+  an interrupt in that moment can leave `settings.json.broken-<time>` (the final replace cleans up on any exception).

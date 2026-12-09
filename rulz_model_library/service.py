@@ -563,7 +563,9 @@ class Library:
         """(At start, before the index is opened.) True when a rebuild was asked for and its request file is now
         removed: the request is taken before the move, so a crash or a failed move never makes a second start
         rebuild again. A file that cannot be read or parsed still counts (only the app writes it). A file that
-        cannot be removed means no rebuild at this start (else every start would rebuild); the page says so."""
+        cannot be removed means no rebuild at this start (else every start would rebuild); the page says so. A file
+        that is gone when it is removed was cancelled meanwhile (from another copy of the app): no request, no
+        notice."""
         marker = self._rebuild_marker()
         if not os.path.lexists(marker):
             return False
@@ -576,7 +578,9 @@ class Library:
         try:
             os.unlink(marker)
         except FileNotFoundError:
-            pass
+            log.warning('the index rebuild request %s was gone before it could be taken (cancelled meanwhile): the '
+                        'index is not rebuilt', marker.name)
+            return False
         except OSError as e:
             self._rebuild_failed = 'the request file %s could not be removed (%s)' % (marker.name, e)
             log.warning('the index is not rebuilt: %s', self._rebuild_failed)

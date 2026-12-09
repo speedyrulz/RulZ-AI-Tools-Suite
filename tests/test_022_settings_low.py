@@ -118,6 +118,27 @@ def test_the_library_way_out_works_with_a_read_only_file(folder):
         lib.close()
 
 
+class Stopped(BaseException):
+    """Not an OSError: what an interrupt (Ctrl+C, a thread being stopped) looks like to the swap."""
+
+
+@pytest.mark.parametrize('way', ['backup', 'reset'])
+def test_a_swap_stopped_by_something_other_than_an_os_error_leaves_no_kept_copy(folder, monkeypatch, way):
+    (folder / 'settings.json').write_bytes(BAD)
+    config._write_backup(folder, GOOD)
+    before = names(folder)
+
+    def stop(src, dst):
+        raise Stopped()
+
+    with monkeypatch.context() as m:
+        m.setattr(config, '_replace_retrying', stop)
+        with pytest.raises(Stopped):
+            (config.settings_use_backup if way == 'backup' else config.settings_reset)(folder)
+    assert names(folder) == before  # no settings.json.broken-<time>, no copy of the backup, no .new
+    assert (folder / 'settings.json').read_bytes() == BAD
+
+
 def test_a_writable_file_goes_the_old_way(folder):
     (folder / 'settings.json').write_bytes(BAD)
     config._write_backup(folder, GOOD)

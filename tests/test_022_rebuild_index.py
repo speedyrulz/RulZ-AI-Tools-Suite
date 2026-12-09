@@ -356,6 +356,52 @@ def test_a_marker_that_cannot_be_removed_means_no_rebuild(start, data, monkeypat
     assert n['id'] == 'index-rebuild-failed' and MARKER in n['reason']
 
 
+def test_a_marker_that_vanishes_before_it_is_removed_is_no_request(start, data, monkeypatch):
+    """Cancelled from another copy of the app at this very moment: there is no request any more."""
+    a_full_index(start)
+    real = os.unlink
+
+    def vanished(path, *a, **k):
+        if Path(path).name == MARKER:
+            real(path, *a, **k)  # someone else removed it first
+            raise FileNotFoundError(2, 'The system cannot find the file specified', str(path))
+        return real(path, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(service.os, 'unlink', vanished)
+        lib = start(allow=True)
+    assert kept_files(data) == [] and len(lib.files()) == 2  # no rebuild
+    assert lib.notices() == []  # and no failure notice
+    assert not os.path.lexists(data / MARKER)
+
+
+def test_a_failed_rebuild_then_the_damaged_index_path_shows_only_the_damaged_index_notice(start, data, monkeypatch):
+    """The read-only check could not judge the file, the requested move failed, and the read-write open then found
+    damage and moved it aside: the damaged-index notice says what happened, not also "nothing was changed"."""
+    a_full_index(start)
+    (data / 'index.sqlite').write_bytes(b'this is not a database' * 100)
+    for s in ('-wal', '-shm'):
+        if os.path.lexists(str(data / 'index.sqlite') + s):
+            os.unlink(str(data / 'index.sqlite') + s)
+    real = os.rename
+    calls = []
+
+    def first_refused(src, dst, *a, **k):
+        calls.append(Path(dst).name)
+        if len(calls) == 1:
+            raise PermissionError(13, 'The file is in use', str(src))
+        return real(src, dst, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(Index, '_probe', lambda self: ('unknown', 'database is locked'))
+        m.setattr(index_mod.os, 'rename', first_refused)
+        lib = start(allow=True)
+    assert '.before-rebuild-' in calls[0] and '.broken-' in calls[1]  # the request's move, then the damaged path
+    assert kept_files(data) == [] and len(kept_files(data, 'broken')) == 1
+    assert [n['id'] for n in lib.notices()] == ['index-rebuilt']
+    assert lib._index.rebuild_failed == ''
+
+
 def test_a_request_with_no_index_yet_just_starts_with_a_new_one(start, data):
     (data / MARKER).write_text('{}')
     lib = start(allow=True)
