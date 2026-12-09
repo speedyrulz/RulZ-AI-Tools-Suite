@@ -1,4 +1,8 @@
-# RulZ Model Library: module contract (0.1.1)
+# RulZ Model Library: module contract (0.2.1)
+
+This file has three parts: the 0.1.x base (this part), `# 0.2.0` (file actions) and `# 0.2.1: safety fixes`. Where
+0.2.1 changed a rule of an older part, the older text says "(changed in 0.2.1: see below)" and the last part is the
+truth.
 
 The app lists the AI model files on this PC (Windows folders and the WSL distro's folders), reads what is inside them,
 hashes them in the background, finds duplicates and damaged copies, names them from Civitai and the Hugging Face
@@ -13,8 +17,9 @@ Python 3.10+, NiceGUI 4 (like `apps/RulZ-Huggingface-Manager`). Package `rulz_mo
 
 | File | Owner | What |
 | --- | --- | --- |
-| `rulz_model_library/__init__.py` | backend | `__version__ = '0.1.1'`, `APP_NAME = 'RulZ Model Library'` |
-| `rulz_model_library/config.py` | backend | settings, data folder, roots |
+| `rulz_model_library/__init__.py` | backend | `__version__ = '0.2.1'`, `APP_NAME = 'RulZ Model Library'` |
+| `rulz_model_library/config.py` | backend | settings, data folder, roots; since 0.2.1 `read_settings` and the settings backup |
+| `rulz_model_library/instance.py` | backend | 0.2.1: the one-running-copy lock on `<data>/app.lock` |
 | `rulz_model_library/headers.py` | backend | **stdlib only**: header readers, classify; imported by `wsl_agent.py` too |
 | `rulz_model_library/wsl_agent.py` | backend | **stdlib only, Python 3.8+**: runs inside WSL; scan and hash commands |
 | `rulz_model_library/wsl.py` | backend | runs the agent from Windows, lists distros, path conversion |
@@ -55,13 +60,16 @@ class Settings:
     port: int = 8785
     dark: bool = True
     wsl_distro: str = ''         # '' = detect (the distro that holds a ComfyUI folder, else the default one)
-    roots: list[Root] = field(default_factory=list)   # empty = run sources.detect_roots() on first start
+    roots: list[Root] = field(default_factory=list)   # empty = run sources.detect_roots() on first start (changed in 0.2.1: see below)
     hash_auto: bool = True       # hash new or changed files after each scan
     civitai_auto: bool = False   # look up every hashed file on Civitai (sends only the SHA-256)
 ```
 
 Data folder: `%APPDATA%\RulZ-Model-Library` on Windows, `~/.config/rulz-model-library` elsewhere; env
-`RULZ_ML_HOME` overrides (tests use it). Files: `settings.json`, `index.sqlite`, `app.log`.
+`RULZ_ML_HOME` overrides (tests use it). Files: `settings.json`, `index.sqlite`, `app.log`, and since 0.2.0
+`actions.log`; since 0.2.1 also `app.lock`, `settings.json.bak`, and after a problem `settings.json.broken-<time>` and
+`index.sqlite.broken-<time>` (with `-wal` / `-shm`), see the 0.2.1 part. `Settings.holding_days` (0.2.0) is part of the
+dataclass.
 
 ## A file record (what `Library.files()` returns, one dict per file)
 
@@ -90,7 +98,7 @@ Data folder: `%APPDATA%\RulZ-Model-Library` on Windows, `~/.config/rulz-model-li
   'run': {'run_id': '...', 'job': '...', 'started': 1733000000.0, 'trigger_word': '...', 'arch': '...',
           'how': 'folder' | 'hash'} | None,
   'flags': ['damaged?', 'copies differ', 'hash mismatch', 'duplicate'],  # short status words for badges, see below
-  'actions_allowed': False,  # always False in 0.1.0; True later except under hf_cache roots
+  'actions_allowed': False,  # False in 0.1.x; since 0.2.0 True except under hf_cache roots (see 0.2.0)
 }
 ```
 
@@ -191,9 +199,11 @@ so one failure does not stop the rest.
 
 ## `index.py`
 
-SQLite (WAL, one connection per thread). Table `files` keyed by `key`, columns for every field of the record (dicts
+SQLite (WAL, one connection per thread). Opening checks the file and may move a damaged one aside (changed in 0.2.1:
+see below). Table `files` keyed by `key`, columns for every field of the record (dicts
 as JSON text), plus `seen_scan` (scan id) and `sha_size`/`sha_mtime` (the size/mtime the hash was made at: a hash
-is `stale` when they differ). Table `civitai(sha256 PK, json, checked_at)`. Table `scans(id, started, finished,
+is `stale` when they differ; a new row of a second path to an already hashed file takes that hash, see 0.2.1). Table
+`civitai(sha256 PK, json, checked_at)`. Table `scans(id, started, finished,
 roots_json)`. A finished scan of a root deletes rows of that root not seen in it (rows only: files are never
 touched).
 
@@ -218,7 +228,8 @@ any other file with the same SHA-256 as a linked file links with `how: 'hash'`.
 
 `lookup(sha256) -> dict` with `GET https://civitai.com/api/v1/model-versions/by-hash/<sha256>`, `urllib`, 15 s
 timeout, User-Agent `RulZ-Model-Library/<version>`, no token, at most 1 request a second. 404 -> `not_found`.
-Cached in the index; a cached answer is reused for 30 days.
+Cached in the index; a cached answer is reused for 30 days. Every other failure is a `CivitaiError` that now carries
+`code` and `retry_after` (changed in 0.2.1: see below).
 
 ## `hashing.py`
 
@@ -227,7 +238,8 @@ WSL files through `run_agent(... 'hash' ...)`. Pause, resume and cancel (`cancel
 hashed; `wait_idle(timeout)` waits for the worker to end). Before hashing, re-check size and mtime; after hashing,
 store with the size/mtime it was made at. When an HF blob hash differs from its expected SHA-256 the file gets the
 `hash mismatch` flag. A file that cannot be hashed (missing, changed while hashed, unreadable, helper stalled) gets
-state `error` and the reason in `hash_error`, and is tried again by the next *Hash all*. A WSL job asks the Library
+state `error` and the reason in `hash_error`, and is tried again by the next *Hash all*. `start(keys=None, root_ids=None)` (changed in 0.2.1: see
+below) takes the `root_ids` argument, and a job releases its path on every way out. A WSL job asks the Library
 for the distro (which waits for startup to finish) and uses it for the whole job: the distro never changes while the
 app runs, so a hash cannot land on a row of another distro. Logs to `app.log`.
 
@@ -263,17 +275,18 @@ class Library:
     def duplicates(self) -> list[dict]   # [{'sha256','size','count','wasted','files':[record,...]}], biggest waste first
     def problems(self) -> list[dict]     # records with a flag other than 'duplicate'
     # hashing
-    def start_hashing(self, keys: list[str] | None = None) -> None
+    def start_hashing(self, keys: list[str] | None = None) -> None   # keys=None: only files of sources that are on (0.2.1)
     def pause_hashing(self) -> None
     def hash_status(self) -> dict   # {'running','paused','current','done_bytes','total_bytes','queue','errors'}
     # lookups
     def civitai_lookup(self, key: str) -> dict           # updates the record; raises when not hashed yet
     def civitai_lookup_all(self) -> None                 # background
-    def civitai_status(self) -> dict                     # {'running','done','total','errors'}
+    def civitai_status(self) -> dict                     # {'running','done','total','errors','stopped'} ('stopped': 0.2.1)
     # helpers for the UI
     def open_folder(self, key: str) -> None   # Explorer at the file (WSL files through unc_path)
     def windows_path(self, key: str) -> str   # what Copy path copies (UNC path for WSL files)
     def close(self) -> None
+    # 0.2.1: settings_status(), settings_use_backup(), settings_reset(), notices(), dismiss_notice(id); see 0.2.1
 ```
 
 ### Rules the Library keeps
@@ -288,7 +301,8 @@ or an earlier detected one.
 dropped only when the whole root was seen: not cancelled, no error, and for WSL the agent's `done` line arrived.
 Otherwise the old rows stay. Unchanged Windows files (same size and mtime, good header) reuse the stored header.
 `scan_status()['errors']` holds the first 50 problems. After a scan the runs are linked and, with `hash_auto`, hashing
-starts.
+starts (for the sources that are on). Records are written in short batches, not in one long transaction (changed in
+0.2.1: see below).
 
 **The WSL distro is fixed for the life of the process.** When the `Library` is constructed, a background "startup"
 thread resolves the distro once: `Settings.wsl_distro` when set, else auto-detect (`sources.pick_distro`: the distro
@@ -311,15 +325,18 @@ the action thread (10 s), the scan thread (10 s) and the startup thread (at most
 A scan re-checks its cancel right after waiting for the distro. The distro search is cancellable (`wsl.distros(cancel)`)
 and a `wsl -l` that times out counts as "WSL did not answer" (`wsl.WslTimeout`), not as "no WSL". The first-start
 detection stops on shutdown, and publishes the detected roots only after `settings.json` was written (as do
-`add_root` and `remove_root`). Detected roots get unique ids (`win-llm`, `win-llm-2`, ...). The hash worker asks for
+`add_root` and `remove_root`). The first-start detection runs only when the settings file read cleanly or was missing
+with no backup (changed in 0.2.1: see below). Detected roots get unique ids (`win-llm`, `win-llm-2`, ...). The hash worker asks for
 the distro once per WSL job, gives up the wait when the queue is cancelled, and never writes to a row while the
 startup has not finished. `windows_path` waits at most 1 s for the startup and
 re-reads the row afterwards (`ValueError` when the startup dropped it); if the startup is not ready in time it uses the
 distro stored in the index meta. `active_distro()` returns the result (read only, '' until resolved or when there is none). The resolved
 distro never changes while the process runs, so there is no generation token, no cancel-and-wait and no live switch.
 
-`save_settings` with a different `wsl_distro` only writes `settings.json`; the rows, the index and the distro in use are
-untouched. Settings are written first and published only when the write succeeded. The Settings tab changes single
+`save_settings` with a different `wsl_distro` only writes `settings.json` (and, since 0.2.1, `settings.json.bak`); the
+rows, the index and the distro in use are untouched. Settings are written first and published only when the write
+succeeded. Every method that writes settings raises `ValueError` while the Library is inert (changed in 0.2.1: see
+below). The Settings tab changes single
 fields through `set_wsl_distro`, `update_settings`, `set_root_enabled` and `add_detected_roots` (each applies the change
 to the current settings under the lock, so it cannot overwrite another change) and shows "Restart RulZ Model Library to use this distro." beside the dropdown while `distro_restart_needed()` is true; the
 new distro is read at the next start.
@@ -344,7 +361,7 @@ settings) and tabs:
 - **Problems:** damaged headers, copies that differ, HF hash mismatches, with the plain note that files are only
   reported, never removed, and may be damaged copies.
 - **Settings:** roots (detected and added, with on/off and *Add folder* for Windows or WSL), WSL distro, auto hash,
-  Civitai auto lookup (says that only the SHA-256 is sent), theme. The distro dropdown is filled when the background
+  Civitai auto lookup (says that only the SHA-256 is sent) and, since 0.2.1, a status line for the lookup run, theme. The distro dropdown is filled when the background
   distro lookup finishes (it is polled while the list is empty and on each visit to the tab) and goes back to the
   saved value when saving fails; a saved choice that is not the distro in use shows the restart note.
 
@@ -360,8 +377,9 @@ holding folder (the owner's choice, 2026-12-03). Nothing is ever removed because
 ## Owner's decisions (2026-12-03)
 
 - Delete moves the file to a **holding folder**, not the Recycle Bin. Held entries older than `Settings.holding_days`
-  (default **30**, 0 = never) are removed for good once at each app start (after the startup thread is ready); the
-  Holding tab says when each entry will go.
+  (default **30**, 0 = never) are removed for good once at each app start (after the startup thread is ready), but only
+  when `settings.json` was read cleanly at that start (changed in 0.2.1: see below); the Holding tab says when each
+  entry will go.
 - After a verified copy to another drive or the other side, the **source goes to holding** (space freed only after
   Empty or the auto-empty).
 - **Side files travel with the model** (rename, move, delete, restore), listed in every confirm dialog.
@@ -504,7 +522,8 @@ entries with its own `side`; WSL ignores `/mnt/*` entries made by Windows and th
   unlink). On Linux every `lstat`/`unlink` is relative to a descriptor of the entry folder opened with `O_NOFOLLOW`.
   Then `os.rmdir` of the entry folder (fails if anything else is in it: reported, left alone, journal kept) and
   unlink of the journal. **No `rmtree` anywhere.**
-- **Auto-empty**: once per app start, after `_ready`, entries in state `held` with `held_at` older than
+- **Auto-empty**: once per app start, after `_ready`, and only when `settings.json` read cleanly at that start
+  (changed in 0.2.1: see below), entries in state `held` with `held_at` older than
   `holding_days` days are emptied the same way; each is logged to `actions.log`. Entries with a `problem` are skipped.
   The listing is only the first filter: the `empty` op gets `older_than` (the cutoff) and checks the journal again at
   the moment of deleting (still `held`, `held_at` before the cutoff and not in the future, every file present), else
@@ -626,7 +645,8 @@ Rules:
   `index.delete_key(key)`.
 - Every action, its result and every auto-empty entry are appended as one JSON line to `<data dir>/actions.log`
   (time, op, side, paths, sizes, result, error). Start lines and end lines, so an interrupted action is visible.
-- `Settings.holding_days: int = 30` (0 = never auto-empty), shown in Settings.
+- `Settings.holding_days: int = 30` (0 = never auto-empty), shown in Settings. A value the app does not accept
+  becomes 0, not 30 (changed in 0.2.1: see below).
 
 ### As built (backend notes for the UI)
 
@@ -636,7 +656,7 @@ Rules:
 - **Refusals.** `rename/move/delete/restore/empty` raise `ValueError` with the plan's refusal text. `rescan` raises
   `ValueError` while a user action runs (the UI's *Rescan* button must catch it; `main.py`'s start-up rescan cannot
   meet one, see the auto-empty below).
-- **Auto-empty and scans.** The auto-empty shows in `action_status()` as op `auto-empty` and blocks other file
+- **Auto-empty and scans.** (The auto-empty is not started at all when the settings did not read cleanly: 0.2.1.) The auto-empty shows in `action_status()` as op `auto-empty` and blocks other file
   actions while it runs, but scans may run beside it (it only touches holding folders, which scans skip).
 - **Cancel** stops a copy or the hash pass before it (the partial is removed, the original stays). Other steps (a
   rename, a hold, a restore, an empty) run to their end, so a holding entry is never left half moved by a cancel.
@@ -699,5 +719,328 @@ websocket and HTTP requests; otherwise 403 / websocket close 1008. Requests with
 - Duplicates tab: *Delete this copy* on each copy (same dialog), never on the last remaining copy of a group.
 - New **Holding** tab (both sides): entry, original path, size, reason, held date, "removed for good on <date>",
   problem text; *Restore* (with a new-name field when the original name is taken) and *Empty* per entry and *Empty
-  all*, each behind a confirm dialog listing files and the total size, saying it cannot be undone.
+  all*, each behind a confirm dialog listing files and the total size, saying it cannot be undone. (Changed in 0.2.1:
+  *Empty all* skips entries that cannot be emptied, and damaged or orphan rows have both buttons off; see below.)
 - Settings: "Keep deleted files for N days (0 = until I empty them)".
+
+# 0.2.1: safety fixes
+
+0.2.1 changes no file action. It makes the app stop doing anything destructive or wasteful when its own state is not
+trustworthy: settings that cannot be read, a damaged index, a second copy of the app, a hash queue that forgets paths,
+a scan that holds the database too long, and a Civitai run that gives up on a busy server. Where this part and an
+older part differ, this part is right.
+
+| File | What changed |
+| --- | --- |
+| `instance.py` (new), `main.py` | one running copy per data folder; the port check runs before the `Library` is built |
+| `config.py`, `service.py`, `ui/app_page.py`, `ui/settings_tab.py` | `read_settings`, the inert state, the backup, the two ways out, notices |
+| `index.py`, `service.py`, `ui/app_page.py` | a damaged index is detected and moved aside; `upsert_files`; a new row takes the hash of its real file |
+| `ui/actions.py`, `ui/holding_tab.py` | `plan_empty`: *Empty all* skips what cannot be emptied |
+| `hashing.py`, `service.py` | a job always releases its path; `start(keys, root_ids)`; a finished hash is stored with retries |
+| `service.py` (`_scan_worker`) | scan records are written in short batches |
+| `civitai.py`, `service.py`, `ui/settings_tab.py` | `CivitaiError.code` / `retry_after`, waits on 429 / 503, `stopped`, a status line |
+| `service.py` (`_join`), `sources.py` | Linux host: slashes for this machine's own files; `_forbidden` accepts `os.sep` |
+| `tests/conftest.py` | every test gets a temp home folder |
+
+## One running copy (`instance.py`, `main.py`)
+
+```python
+LOCK_NAME = 'app.lock'
+class AlreadyRunning(Exception)
+class InstanceLock:  fd: int; path: Path; close() -> None
+def acquire(folder) -> InstanceLock | None   # raises AlreadyRunning; None = the lock file cannot be opened or locked
+def release() -> None                        # tests only: drops the lock this process holds
+```
+
+`acquire` opens `<folder>/app.lock` (created if missing) and takes an exclusive, non-blocking lock that the operating
+system holds on that open handle: `msvcrt.locking(fd, LK_NBLCK, 1)` on Windows, `fcntl.flock(fd, LOCK_EX | LOCK_NB)`
+elsewhere (`flock`, so a second open in the same process is refused too). The handle stays open for the life of the
+process (`instance._held`); the OS drops the lock when the process ends, also after a crash. The file is never deleted
+and its existence means nothing; only the lock counts. Only `errno` values in `HELD_ERRNOS` (EACCES, EDEADLK,
+EAGAIN, EWOULDBLOCK) mean "another handle holds it" and raise `AlreadyRunning`. A lock file that cannot be opened, or a
+file system that cannot lock it, returns `None` with a logged warning: the app goes on without a lock.
+
+`main()` order:
+
+1. `config.data_dir()`, then `instance.acquire`.
+2. `AlreadyRunning`: another copy uses this data folder. `config.read_settings` (reads only) gives the port; then
+   `_find_running(host, port) -> int | None` looks for a running copy on that port and the next 29
+   (`_port_candidates`, never above 65535), asking again for up to `RUNNING_WAIT` = 10 s in rounds of `ROUND_TIME` = 2 s
+   because the first copy may still be starting. The settings port is asked first in every round; another port is asked
+   only when something listens on it. Found: print "already running at <url> - opening it.", open the browser unless
+   `--no-browser`, return. Not found: print that a copy is running or starting for this data folder but did not answer,
+   and `sys.exit(1)`. **No `Library` is built in this branch**: nothing is scanned, hashed or emptied by a second copy.
+3. `acquire` returned `None`: log a warning, go on.
+4. Port check (unchanged rules, now **before** `Library()`): the port busy and answering the ping = a copy with another
+   data folder: open it and return; else the first free port among the next 29. Then `Library()` and `rescan()` as before.
+
+## Settings that cannot be read (`config.py`, `service.py`)
+
+```python
+@dataclass
+class SettingsStatus:
+    state: str                 # 'ok' | 'missing' | 'unreadable' | 'damaged' | 'invalid'
+    detail: str = ''           # the error text
+    invalid_fields: list[str]  # names of known keys whose value was not accepted
+    backup_at: float | None    # mtime of a clean settings.json.bak, else None
+    backup_state: str          # 'none' (definitely not there) | 'ok' | 'damaged' | 'invalid' | 'unreadable'
+    backup_exists -> bool      # property: backup_state != 'none'
+    problem -> bool            # property, see below
+    first_start -> bool        # property, see below
+
+def read_settings(folder=None) -> tuple[Settings, SettingsStatus]   # no side effects: never moves or writes a file
+def load_settings(folder=None) -> Settings                          # read_settings(...)[0]; changes nothing on disk
+def read_backup(folder=None) -> tuple[Settings, bytes, float] | None  # the backup's settings, bytes, mtime when it reads as 'ok'
+def backup_path(folder=None) -> Path                                # settings.json.bak
+def ensure_backup(folder=None) -> None
+def settings_use_backup(folder=None) -> Path | None                 # ValueError when there is no clean backup now
+def settings_reset(folder=None) -> Path | None
+```
+
+**States.** `missing`: only from `FileNotFoundError` on the first try (never from `path.exists()`). `unreadable`: any
+other `OSError`, after `READ_TRIES` = 5 tries `READ_RETRY_DELAY` = 0.3 s apart (a file that was there and then
+vanishes is `unreadable`, not `missing`). `damaged`: not UTF-8/JSON, or not a JSON object. `invalid`: a JSON object in
+which a key the app knows is present with a value it does not accept: `host` or `wsl_distro` not a string, `port` not
+an int in 1..65535, `dark`, `hash_auto` or `civitai_auto` not a bool, `holding_days` not an int in 0..36500 (a bool
+does not count), `roots` not a list or an entry that `Root.from_dict` rejects. Unknown and absent keys are fine (a file
+with no `holding_days` key is `ok`: 30). Each invalid field falls back to its default, **except `holding_days`, which
+becomes 0 (never)**: an unreadable number of days must not turn the permanent removal on (`settings_from_dict` does
+the same). A repeated root id is dropped silently and is not a problem.
+
+**`SettingsStatus.problem`** is true for `unreadable`, `damaged`, `invalid` with `roots` among the fields, and
+`missing` while **any backup file exists**, clean or not (a backup proves this is not a new install, and a first start
+would save the defaults over it). The backup counts as absent only on a definite `FileNotFoundError`; a backup that
+is there but held by another program is `unreadable` and counts as existing.
+**`first_start`** is true for `ok`, and for `missing` with no backup file at all; never for `invalid`, which only the
+user's own action may rewrite.
+
+**The inert state.** `Library.__init__` reads the file with `read_settings` (settings injected as `Library(settings=...)`
+count as `ok`, with no backup written). When `status.problem` is true the Library is **inert for the life of the
+process** (`_inert`):
+
+- in-memory settings are `Settings(roots=[])`;
+- nothing is written: `save_settings`, `update_settings`, `set_wsl_distro`, `set_root_enabled`, `add_detected_roots`,
+  `add_root`, `remove_root` and `detect_roots` raise `ValueError(Library.SETTINGS_PROBLEM)`; so do `rescan`,
+  `start_hashing`, `civitai_lookup`, `civitai_lookup_all`, `plan_action` and through it `rename`, `move`, `delete`,
+  `restore`, `empty` (`_plan` and `_check_idle` refuse first). `_start_hash` returns without queueing;
+- no first-start detection, no automatic emptying, no scan, no hashing, no Civitai run; the startup thread still
+  resolves the WSL distro but does not call `_sync_wsl_rows` (no index row is dropped);
+- `held()` reports with `days = 0`, so no entry shows a removal date (the real number of days is not known);
+- the index is opened with `repair=False` (below), and `notices()` is empty (the settings banner says it all).
+
+**When the automatic emptying may run** (`_may_auto_empty`): only when the status is `ok` (a clean file, or injected
+settings) and the Library is not inert. Not for `missing`, `invalid`, `unreadable` or `damaged`, and not when a backup
+stood in. Neither `Library._auto_empty` nor the thread that starts it runs otherwise (a warning goes to `app.log`).
+The first-start detection runs only when `settings.roots` is empty and `status.first_start` is true and the Library is
+not inert.
+
+**`state == 'invalid'` without `roots`**: usable and changeable, but no automatic emptying and no first-start
+detection in this run. The page shows a notice naming the fields. When `holding_days` was one of them the Settings tab's
+days field treats a save of the shown value (0) as the user's confirmation and rewrites the file; the next start
+reads it as `ok`. That holds until the first successful settings save of the run, on any page
+(`settings_status()['rewritten']`: every settings writer saves through `Library._write_settings`, which sets it; the
+whole file is then written from memory, so every field in it is valid). `state`, `invalid_fields` and `auto_empty`
+stay as they were read at start.
+
+**The backup.** `save_settings` writes `settings.json` (temp file, flush, `os.fsync`, `os.replace` with the existing
+retry), then `settings.json.bak` with the same bytes the same way; a failed backup write is logged and never fails the
+save. `ensure_backup` runs on a start whose state is `ok` (not for injected settings) and writes the backup when it is
+missing or differs. A damaged or invalid `.bak` is never used (`read_backup` returns `None` unless it parses as `ok`).
+
+**Library methods (new).**
+
+```python
+def settings_status(self) -> dict
+    # {'state','detail','invalid_fields','backup_at','backup_roots','backup_holding_days','problem','resolved',
+    #  'auto_empty': bool, 'index_damaged': bool, 'backup_exists': bool, 'backup_state': str, 'rewritten': bool}
+    # backup_roots / backup_holding_days: folder count and days of a clean backup (inert only), else None
+    # index_damaged: inert only; the index looked damaged or could not be checked and was left alone
+    # rewritten: a settings save went through in this run
+    # resolved: '' | 'backup' | 'reset' once the user picked a way out (a restart is needed)
+def settings_use_backup(self) -> None   # only when inert; the bad settings.json is kept as settings.json.broken-<YYYYmmdd-HHMMSS>
+def settings_reset(self) -> None        # same, and the new settings.json holds only {"holding_days": 0}
+def notices(self) -> list[dict]
+def dismiss_notice(self, notice_id: str) -> None   # per process, not per page
+```
+
+The two ways out exist only in the inert state and only once (`ValueError`: "nothing to repair", "Already done:
+restart"). `unreadable` offers neither (`ValueError`: close the other program and start again; nothing was changed).
+Both write the new `settings.json` to a temp file first and swap it in with `os.replace`, so there is never a moment
+without a `settings.json`; the old file is first kept under `settings.json.broken-<time>` (a hard link, else a copy;
+a taken name gets `-2`, `-3`, ... and is never overwritten; nothing to keep when the file was missing, also where the
+file system refuses hard links). A failed swap removes the kept copy again, and the temp file is removed on every
+failure; the swap is retried on `PermissionError` like every settings write. `reset` with no `settings.json` and a
+backup that cannot be used (`damaged`, `invalid`, `unreadable`) then keeps that backup aside as
+`settings.json.bak.broken-<time>` (best effort: a failed rename is only logged). The new `settings.json` is written
+**first**: if that fails the backup stays in place, so the next start is still a settings problem and never a first
+start. `use_backup` refuses when there is no clean backup. **Neither takes effect in the running process**: the page says to restart, and everything
+normal (detection, backup read, emptying) happens at the next start, which reads a file the user confirmed. `reset`
+writes `holding_days: 0` and not an empty file: an empty file would bring back the default of 30 days, and the start
+after next would empty on it. The folders are then detected again on that next start; automatic removal stays off until
+the user sets the days on the Settings tab.
+
+**UI.** `ui/app_page.py` renders, above the tabs and from `settings_status()` and `notices()` (the page's timer
+refreshes it): for `problem` an `rz-banner err` naming the state, saying nothing was removed or changed, with the
+buttons "Use the backup from <date>" (only when `backup_at` is set; the confirm shows the folder count and days of
+the backup) and "Start with default settings", each behind a confirm dialog; after either, an `rz-banner info`
+"Restart RulZ Model Library."; for `unreadable` only the instruction to close the other program. For `missing` the
+title names the backup's date when it is clean, else "The settings file is missing, and its backup could not be read."
+with only "Start with default settings" (and, for an `unreadable` backup, the advice to close the other program and
+start again, because a restart may make the backup usable). For `invalid`
+without `roots` an `rz-banner info` naming the fields (closable per page). While `problem`, *Rescan* and *Hash all* are
+off, and every control of the Settings tab is off (with a banner at its top).
+
+## A damaged index (`index.py`, `service.py`)
+
+`Index(path, repair: bool = True)`. `Index._open` checks the file before the schema script runs. The check
+(`_probe`) is `PRAGMA quick_check` on a **read-only** connection (`file:...?mode=ro`, timeout `PROBE_TIMEOUT` = 5 s;
+closing a read-write connection to a damaged file would make SQLite delete its `-wal` and `-shm`, which are to be
+kept). Result `ok`, `damaged` or `unknown` (no file, or the check could not run for another reason: the read-write
+open then checks as well).
+
+- **Damage** is SQLite's "not a database" (error code 26) or "malformed" (11) (`_is_damage`; `sqlite_errorcode` on
+  Python 3.11+, else the message text `file is not a database` / `malformed`), or a `quick_check` answer other than
+  `ok`. **Never damage:** "database is locked", "unable to open database file", "disk I/O error", "readonly": those
+  are raised as they were and the app does not start.
+- **Second check.** A damaged answer is checked again on a fresh connection (this PC has had unreliable reads). If the
+  second check is clean the index is used and a warning is logged; the file is not moved.
+- **Damaged twice:** the file is moved aside, never deleted: `index.sqlite` to `index.sqlite.broken-<YYYYmmdd-HHMMSS>`,
+  `-wal` to `...broken-<time>-wal`, `-shm` to `...broken-<time>-shm`. A taken name gets `-2`, `-3`, ... after the time.
+  All connections are closed first (Windows cannot rename an open file). If one rename fails, the ones done are undone
+  and `IndexMoveError` (an `OSError`) is raised: nothing else changes. Then a new index is created and
+  `Index.rebuilt = {'reason', 'kept': <path of the kept file>, 'at': <unix time>}` (None otherwise).
+- **`repair=False`** never moves or rebuilds: a damaged file raises `IndexDamaged` and nothing on disk changes (the
+  read-only check leaves `-wal` and `-shm` alone). A file that exists but that the read-only check could not verify
+  (`unknown`) raises `IndexDamaged` too and is **not** opened read-write. Only a file the check called `ok` is opened
+  (read-write, as usual), and a missing file is created empty. The Library uses `repair=False` while inert: on
+  `IndexDamaged` it runs on an empty scratch index in a temp folder (removed in `close()`),
+  `settings_status()['index_damaged']` is true, and the page says the index could not be checked or looks damaged and
+  is checked again at the next start.
+- **Consequences.** Every hash is gone: with `hash_auto` the next scan hashes everything again, otherwise *Hash all*
+  does. Stored Civitai answers are gone and are fetched again when `civitai_auto` is on. `notices()` returns one
+  `{'id': 'index-rebuilt', 'kind': 'info', 'reason', 'kept', 'at', 'civitai_auto', 'hash_auto'}` until
+  `dismiss_notice('index-rebuilt')` (the page shows an `rz-banner info` naming the kept file). Not in 0.2.1: salvaging
+  hashes from the damaged file, and damage that appears while the app runs (the next start catches it).
+
+## "Empty all" with entries that cannot be emptied (`ui/actions.py`, `ui/holding_tab.py`)
+
+What the Library refuses to delete is unchanged. `Library.empty` still plans every id again and refuses the whole call
+at the first unusable one, so the UI sends only usable ids.
+
+```python
+def plan_empty(library, entry_ids: list[str], names: dict[str, str] | None = None) -> dict
+# {'ok', 'refusal', 'files', 'target', 'cross', 'needs_hash', 'warnings',
+#  'fingerprint': [one per usable entry, in order], 'entry_ids': [the usable ones, in order],
+#  'skipped': [{'entry', 'name', 'reason'}], 'title'?, 'summary'?}
+```
+
+It runs `library.plan_action('empty', entry=...)` per entry (an exception counts as a refusal), keeps the entries that
+are `ok` and collects the others in `skipped`. `ok` is true when at least one entry is usable; then `title` is "Remove
+for good" (one) or "Remove N held entries for good", and with skipped entries `summary` is "N of M held entries will
+be removed for good. ...". With none usable `ok` is false and `refusal` is the entry's own reason for a single entry,
+else "None of these held entries can be removed." The confirm calls `library.empty(plan['entry_ids'],
+plan['fingerprint'])`, never the list the dialog was opened with. `PlanDialog.render` shows `summary`, the title from
+the plan, and a "Left as they are (n)" list of the skipped names and reasons. Every count shown is the number that will
+really be removed.
+
+Holding tab rows: for `state` `damaged` or `orphan`, *Restore* and *Empty* are off with `problem` as the tooltip. The
+date line says "Not removed automatically" when the state is not `held` or there is a `problem` (the automatic emptying
+skips it), else "Removed for good on <date>" or "Kept until you empty it".
+
+## Hash queue (`hashing.py`, `service.py`)
+
+- **A path is released on every way out of a job.** `_run` pops the job's key from `_pending` and `_rows_real` and
+  frees `_pending_real[real_path]` in the `finally` (when it still names this key), whatever the job did: skipped (row
+  gone, no WSL distro), failed, cancelled or done. Before, a skipped job left the path reserved and `start()` ignored
+  that file until restart.
+- **`HashQueue.start(keys: list[str] | None = None, root_ids: set[str] | None = None) -> int`.** With `keys=None` it
+  queues the files without a current hash (no hash, `stale` or `error`) whose `root_id` is in `root_ids` (None = every
+  file). Explicit `keys` are queued as given, whatever their source. `Library.start_hashing(None)` and the hashing
+  after a scan pass the ids of the roots that are turned on (`_enabled_ids()`), so files of sources that are off are not
+  hashed.
+- **A finished hash is not thrown away for a lock.** `_store_hash(side, real, result)` calls `index.set_hash`; on
+  `sqlite3.OperationalError` whose text contains "locked" or "busy" it waits `LOCK_RETRY_PAUSE` = 2.0 s and tries again,
+  at most `LOCK_RETRIES` = 5 times; the wait ends at once when the queue is closed, and then the caught error is
+  raised without another `set_hash` call. Any other error is raised at once.
+- **In `_run`'s failure branch:** when the queue is closed the error is only logged and **not** written to the row
+  (the file hashed fine; shutdown cut the write short, so the row stays as it is and the file is hashed at the next
+  start). When the write of the error (`set_hash_error`) itself fails, that is logged and the worker goes on with the
+  next file; the queue still ends normally and the after-hashing hook runs.
+- **A new row takes the hash of its real file.** `Index.upsert_file`, when no row with the record's `key` exists, looks
+  for another row with the same `side` and `real_path` (the record's, else its `path`) in state `done` with a
+  `sha256` whose `sha_size` / `sha_mtime` match the record's `size` / `mtime` by `same_stat`. If one exists the new row
+  takes its `sha256`, `sha_size`, `sha_mtime` and state `done`; otherwise it starts without a hash. A row whose key
+  exists behaves as before.
+
+## Scan commits (`service.py` `_scan_worker`, `index.py`)
+
+```python
+Index.upsert_files(recs: list[dict], scan_id: int) -> None   # one short transaction: BEGIN IMMEDIATE, all rows or none
+service.SCAN_BATCH = 50; service.SCAN_FLUSH_SECONDS = 0.5      # COMMIT_EVERY is no longer used
+```
+
+The scan no longer keeps one write transaction open across the files. `emit` appends the record to an in-memory batch
+and writes the batch (`upsert_files`) when it holds `SCAN_BATCH` records or `SCAN_FLUSH_SECONDS` have passed since the
+last write. The write lock is taken first (`BEGIN IMMEDIATE`), so the old hash a row carries over is read under it, and
+it is never held while the next file's header is read: the hash thread can always write. A batch is cleared only after
+its write went through. After a root's walk ends, by completion, cancel or exception, the batch is written **before**
+`finish_root`, which deletes the rows of the root that this scan did not see: an unwritten record would lose its row and
+its hash. A final write that fails is added to `scan_status()['errors']` and marks the root incomplete (the old rows
+stay and `finish_root` is not called).
+
+## Civitai runs (`civitai.py`, `service.py`, `ui/settings_tab.py`)
+
+```python
+class CivitaiError(Exception):  # (message, code: int | None = None, retry_after: float | None = None)
+```
+
+`fetch` raises `CivitaiError` with `code` = the HTTP status for an HTTP error (404 is still `not_found`), and
+`retry_after` = the numeric `Retry-After` header in seconds (0 or more) for 429 and 503 only, else None. A
+`http.client.HTTPException` is a `CivitaiError` with no code (it used to escape).
+
+`_civitai_worker`, per file:
+
+- **429 or 503** waits and tries the same file again, at most **3 times**: `min(retry_after, 300)` seconds when the
+  header was given, else 30, 60 and 120 s. The wait is `self._shutdown.wait(wait)`, so `close()` ends it at once (the
+  file is then not counted). The **4th** slow-down answer for one file stops the run, with that file counted as an
+  error and as done.
+- Any other `CivitaiError`, or any other exception from one lookup: one error, the next file. **Five failures in a
+  row** (a success resets the count) stop the run; the file that was the fifth is counted done.
+- **`civitai_status()['stopped']`** is `''` while all is well (reset at the start of each run) and otherwise a plain
+  sentence: "Civitai asked to slow down three times. The lookup stopped; start it again later.", "Five lookups in a row
+  failed. The lookup stopped; check the internet connection and start it again.", or, for an exception before the
+  per-file loop (for example the index cannot be read), "The lookup stopped because of an error in the app. The details
+  are in app.log." (not set while the Library is closing).
+- **Status line.** The Settings tab polls `civitai_status()` every second: while running "Looked up X of Y" (with ", N
+  failed"), after a run that stopped the `stopped` sentence in the warning style, else nothing. While the Library is
+  inert the button is off.
+
+## Linux host
+
+`Library._join(side, folder, *parts)` joins with `posixpath` when the side is `wsl` **or the host is not Windows**
+(`fsops.IS_WINDOWS` false), else `ntpath`: side `win` on a Linux host is this machine's own file system. Only `_join`
+changed; the other `ntpath` uses for side `win` (`service.py`, `scan.py`) were not touched. `sources._forbidden` also
+accepts `os.sep` after a forbidden folder.
+
+## Tests
+
+`tests/conftest.py` gives every test a temp data folder, a temp `HOME` / `USERPROFILE` (never this PC's real home,
+Hugging Face cache or `~/.config`), and no real trainer, LLM Suite or Hugging Face settings. A test that builds a
+`Library` without injected folders must stub `sources.detect_roots`. Tests that need a Windows host (a Windows to WSL
+copy needs a drive-letter path) and one that needs a case-insensitive file system are skipped elsewhere.
+
+**Known open items, for 0.2.2:**
+
+- `tests/test_review_fixes2.py::test_codex2_a_partial_replaced_by_another_file_is_left_alone` **fails on Linux**.
+  `fsops.remove_partial` tells a copy's own partial from another file at the same name by device and inode number, and
+  ext4 gives a file created right after an unlink the number of the file just removed. Low: the partial's name holds
+  a random id, so another file at that exact name is unlikely; the real fix (a tag on the file, or its creation time)
+  touches the copy-and-verify commit path. The test is left as it is, so the suite is one test short of green on
+  Linux and there is no Linux CI job yet.
+- On a Linux host `_norm_path('win', ...)` lower-cases paths, so two folders that differ only in case count as one
+  source.
+- A read-only `settings.json` on Windows makes a way out fail (the swap is refused) and can leave an extra
+  `settings.json.broken-<time>` hard link behind.
+- The second-copy search asks the settings port always, but the other 29 ports, and the check for a copy with another
+  data folder, still skip a port that looks free; on Windows that misses a copy started with `--host 0.0.0.0`.
+- A duplicate folder id in `settings.json` is still dropped without a message.

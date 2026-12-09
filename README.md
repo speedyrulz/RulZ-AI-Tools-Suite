@@ -6,7 +6,8 @@ links LoRAs to the RulZ AI Trainer run that produced them.
 
 Since 0.2.0 it can also **rename, move and delete** model files. Delete never removes anything at once: files go to a
 private holding folder on the same drive, where you can restore them, and are removed for good only when you empty
-it or after 30 days (you choose the number in **Settings**). Hugging Face cache files are look-only.
+it or after 30 days (you choose the number in **Settings**). Old files are only removed automatically when the app could
+read its settings file without a problem. Hugging Face cache files are look-only.
 
 Part of the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite): the easiest way to install it is
 through the suite's launcher. Guide: [the wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Library).
@@ -61,8 +62,9 @@ sudo apt update && sudo apt install -y python3 python3-venv
 --version         print the version and exit
 ```
 
-Starting the app a second time opens the already-running instance. If another program is using the port, the app picks
-the next free port and prints it in the console.
+Starting the app a second time opens the already-running copy in your browser and does nothing else: it does not scan,
+hash or remove anything. If the first copy is still starting, the second one waits up to 10 seconds for it. If another
+program is using the port, the app picks the next free port and prints it in the console.
 
 ## What it scans
 
@@ -90,7 +92,13 @@ files under 1 MB are skipped).
   and the date they will be removed for good. **Restore** puts them back; **Empty** and **Empty all** remove them for
   good.
 - **Settings:** manage scanned folders, choose the WSL distro, configure automatic hashing and Civitai lookups, set how
-  many days deleted files are kept, and switch between dark and light themes.
+  many days deleted files are kept, and switch between dark and light themes. While files are looked up on Civitai, a
+  line under the button shows how far it is; if the run stops (for example because Civitai asks to slow down), the line
+  says why.
+
+**Hash all** and the automatic hashing after a scan only cover folders that are turned on in **Settings**. If Civitai
+asks the app to slow down, the lookup waits (as long as Civitai asks, at most 5 minutes; otherwise 30, 60 and 120
+seconds) and tries the same file again. After three waits for one file the run stops and says so.
 
 ## File actions
 
@@ -115,9 +123,38 @@ looked, the app shows the new plan and asks again.
   folders are private to your user account; drives without file permissions (FAT/exFAT) and network paths cannot hold
   files, so delete is not offered there.
 - **Auto-empty:** at each start, held entries older than the number of days in **Settings** (default 30; 0 = keep
-  until you empty them) are removed for good. Damaged or incomplete entries are shown in **Holding** and never
-  removed automatically.
+  until you empty them) are removed for good, but only when the settings file was read without a problem at that start.
+  On a first start nothing is removed. If the file was damaged, missing while a backup of it exists, in use by another
+  program, or had a value the app could not read, nothing is removed either, and a message at the top of the page says
+  so. Damaged or incomplete entries are shown in **Holding**
+  (with **Restore** and **Empty** switched off, and "Not removed automatically") and are never removed automatically.
+- **Empty all** removes the entries that can be removed and leaves the others where they are. The dialog lists the
+  ones it leaves, and counts only what it will really remove.
 - Every action is written to `actions.log` in the data folder.
+
+## If something goes wrong
+
+The app shows a message at the top of the page in these cases.
+
+- **"The settings file could not be read."** The app could not read `settings.json` or the folder list in it, or the
+  file is missing while a backup of it exists. Until this is solved it changes nothing: no folders are scanned, no
+  files are hashed or removed, deleted files stay in the holding folders, and the **Settings** tab is read-only. The
+  page offers two buttons, depending on the case:
+  - **Use the backup from <date>** puts the last good copy of the settings back (it says how many folders it lists and
+    how long it keeps deleted files). It is only offered when a good backup exists.
+  - **Start with default settings** starts clean: your folders are detected again, and deleted files are not removed
+    automatically until you set the number of days in **Settings**.
+
+  Both keep the file that could not be read next to it as `settings.json.broken-<date>` (a backup that could not be
+  read is kept as `settings.json.bak.broken-<date>`), and both need you to **restart the app** afterwards; nothing
+  changes until then. If the message says another program may be using the file, close that program
+  (a backup, sync or editor program) and start the app again: nothing was changed.
+- **"The library index was damaged, so a new one was made."** The index (`index.sqlite`) could not be read. The app
+  kept the damaged file as `index.sqlite.broken-<date>`, made a new index and scans your folders again. Every file is
+  hashed again (automatically when automatic hashing is on, otherwise with **Hash all**), and Civitai details are fetched
+  again when automatic lookup is on. Your model files are not touched. You can close the message.
+- **Starting the app twice.** The second start opens the running copy and exits (see Options above). If it says the
+  first copy did not answer, close the first copy or wait until it has finished starting, then try again.
 
 ## Privacy and safety
 
@@ -131,12 +168,23 @@ looked, the app shows the new plan and asks again.
 
 ## Data folder
 
-The index, settings, and logs (`settings.json`, `index.sqlite`, `app.log`, `actions.log`) are stored locally:
+The index, settings, and logs are stored locally:
 
 | Platform | Data folder |
 | --- | --- |
 | Windows | `%APPDATA%\RulZ-Model-Library` |
 | WSL / Linux | `~/.config/rulz-model-library` |
+
+What you can find there:
+
+- `settings.json`: your settings and folder list.
+- `settings.json.bak`: a copy of the last good settings, used by **Use the backup** above.
+- `index.sqlite`: the index of your model files and their hashes.
+- `app.log` and `actions.log`: what the app did, and every rename, move, delete, restore and empty.
+- `app.lock`: lets the app tell that it is already running. It is empty; do not delete it while the app runs.
+- `settings.json.broken-<date>`, `settings.json.bak.broken-<date>` and `index.sqlite.broken-<date>`: a file the app
+  set aside after a problem (the index may also have `-wal` and `-shm` files with it). They are never deleted for
+  you; delete them yourself when you no longer need them.
 
 Set `RULZ_ML_HOME` before starting the app to use another folder.
 
