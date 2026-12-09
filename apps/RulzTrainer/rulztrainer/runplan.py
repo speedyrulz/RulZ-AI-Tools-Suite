@@ -180,7 +180,9 @@ FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo"
                 "krea2": ("krea2", "Krea2Transformer"), "qwen_image21": ("qwen21", "QwenImage21Transformer"),
                 "flux3_klein": ("flux3", "Flux3KleinTransformer"), "flux2_klein": ("flux2", "Flux2KleinTransformer"),
                 "flux2_klein4b": ("flux2", "Flux2KleinTransformer", KLEIN_4B_CONFIG),
-                "ideogram4": ("ideogram4", "Ideogram4Transformer"), "minimax_h3": ("h3", "MiniMaxH3Transformer"),
+                "ideogram4": ("ideogram4", "Ideogram4Transformer"),
+                "ideogram46": ("ideogram4", "Ideogram4Transformer", {"ref_in_channels": 512}),  # (+ the reference path)
+                "minimax_h3": ("h3", "MiniMaxH3Transformer"),
                 "p_h3_image": ("h3", "MiniMaxH3Transformer"), "minimax_h3_image": ("h3", "MiniMaxH3Transformer"),
                 "pan2": ("pan2", "PAN2Transformer"), "sdxl": ("sdxl", "SdxlUNet"),
                 "zimage": ("zimage", "ZImageTransformer"), "wan22_5b": ("wan22", "Wan22Transformer"),

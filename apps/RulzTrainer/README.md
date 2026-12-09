@@ -30,6 +30,9 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
 - **Ideogram 4** (9.3B): LoRAs on one 16 GB card from the fp8 release, plain captions (wrapped into JSON) or
   structured JSON ones, with a character setup taken from community reports; non-commercial license
   ([details](#ideogram-4)).
+- **Ideogram 4.6** (9.3B, gated): text-to-image LoRAs from the gated Comfy files (int8 9.6 GB trains on one 16 GB
+  card), plain captions as written or JSON ones, 12-step previews without guidance, and Fizgig-style starting values
+  that are not tested here yet; non-commercial licence ([details](#ideogram-46)).
 - **MiniMax H3** (33B video + audio): experimental LoRAs for H3 video generation from pictures (one-frame, as
   musubi-tuner trains them) and video clips, with clip samples and probes; two 16 GB cards or one with block swap
   ([details](#minimax-h3), [video clips](#video-clip-training-pan-2-minimax-h3)).
@@ -924,6 +927,7 @@ the file was there):
 | Anima Base (and Turbo for previews) | [circlestone-labs/Anima](https://huggingface.co/circlestone-labs/Anima) (`split_files/`, CircleStone Labs Non-Commercial License, not gated); Anima 2.9B: [Gazingstars123/Anima-2.9B](https://huggingface.co/Gazingstars123/Anima-2.9B) | bf16 only: Base 3.99 GB (`anima-base-v1.0`), Turbo 3.99 GB (`anima-turbo-v1.2`, previews), 2.9B 5.57 GB (quantized for your GPU on load; fp8 files are refused) | Qwen3 0.6B bf16 1.14 GB (`qwen_3_06b_base`; it runs in fp32) | `qwen_image_vae` (the Krea 2 one) |
 | FLUX 3 Klein Base / distilled | [black-forest-labs/flux-3-image-klein-comfy](https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy) (BFL's own, gated) | int8_convrot 5.8 GB, nvfp4 5.3 GB, bf16 11.1 GB (files; 5.1 / 4.8 / 9.7 GB loaded) | Qwen3-VL-4B int8_convrot 4.9 GB, bf16 8.9 GB | `flux2-vae` |
 | Ideogram 4 | [Comfy-Org/Ideogram-4](https://huggingface.co/Comfy-Org/Ideogram-4) | int8_convrot 9.6 GB, fp8_scaled 9.3 GB, nvfp4_mixed 5.5 GB (no bf16 release) | Qwen3-VL-8B: int8_convrot 9.4 GB and bf16 17.5 GB from Comfy-Org/Qwen-Image-2.1 (the same model), fp8_scaled 10.6 GB and nvfp4 6.3 GB from Comfy-Org/Ideogram-4 | `flux2-vae` |
+| Ideogram 4.6 | [ideogram-ai/Ideogram-4.6-dev-Comfy](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy) (gated: accept the licence, token needed) | int8_convrot 9.59 GB, bf16 18.56 GB (no fp8 or nvfp4 file) | the same Qwen3-VL-8B as Ideogram 4 (int8_convrot 9.4 GB, bf16 17.5 GB, Comfy-Org/Qwen-Image-2.1) | `flux2-vae` from Comfy-Org/Ideogram-4 (ungated) |
 | MiniMax H3 FL2VA / Ref2VA | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) | pruned_int8_convrot 21.0 GB, pruned_bf16 40.2 GB, int8_convrot 34.0 GB, bf16 66.3 GB | Qwen3-VL-32B (50 layers) int8_convrot 27.1 GB, nvfp4_awq 15.7 GB, bf16 51.5 GB | `minimax_h3_video_vae_fp16` (5.2 GB) + `minimax_h3_audio_vae_fp32` (0.6 GB) |
 | P-H3-Image | [PrunaAI/P-H3-Image-Comfy](https://huggingface.co/PrunaAI/P-H3-Image-Comfy) | int8_convrot 21.2 GB, bf16 40.5 GB (both pruned; the w4a8 file reads when you set it yourself) | Qwen3-VL-4B + text connector int8_convrot 5.1 GB, bf16 9.1 GB | `p-h3-image_vae_bf16` (5.6 GB) |
 | MiniMax-H3-Image | [Comfy-Org/MiniMax-H3-Image](https://huggingface.co/Comfy-Org/MiniMax-H3-Image) | int8_convrot 21.0 GB, bf16 40.2 GB, w4a8 12.5 GB (all pruned; w4a8 holds int8 weights once read) | MiniMax H3's Qwen3-VL-32B files, from Comfy-Org/MiniMax-H3 (the same bytes) | `minimax_h3_image_vae_fp16` (1.2 GB) |
@@ -5114,6 +5118,35 @@ diffusers' weights through diffusers' own Flux3 LoRA key conversion, the schedul
 `FlowMatchEulerDiscreteScheduler`, the prompt template against Qwen3-VL's chat template, and the downloads. With the
 real Qwen3-VL-4B and Flux2 VAE weights (FIBO 2.0's copies), the cached text features and latents are bit for bit what
 diffusers' Flux3 pipeline computes.
+
+## Ideogram 4.6
+
+RulZ AI Trainer trains text-to-image LoRAs for Ideogram 4.6 dev, the Ideogram 4 backbone (9.3B, 34 blocks, the same
+Qwen3-VL-8B text features and Flux2 VAE) plus a reference-picture path for editing. Pick **Ideogram-4.6** as the model.
+Editing (before / after pair) training is not in this release, nor are slider LoRAs; a full fine-tune is untested.
+
+- **Files.** The diffusion model comes from [ideogram-ai/Ideogram-4.6-dev-Comfy](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy),
+  which is gated: accept the Ideogram 4.6 Non-Commercial licence on its page and set a Hugging Face token. int8_convrot
+  (9.59 GB) is the default and trains on one 16 GB card; bf16 is 18.56 GB. There is no fp8 or nvfp4 file; the trainer
+  makes nvfp4 on load when a card needs it. The text encoder is Ideogram 4's (Comfy-Org/Qwen-Image-2.1) and the VAE is
+  the Flux2 VAE from the ungated Comfy-Org/Ideogram-4. `auto` quantization: bf16 from 30 GB of card memory, int8 from 15,
+  else nvfp4.
+- **Captions.** Plain captions go to the text encoder as written (4.6 reads plain prompts); they are not wrapped into
+  JSON as for Ideogram 4. Ideogram's guide says JSON captions train best for text-to-image, and a same-name `.json`
+  wins over the `.txt`. A dropped caption and the negative prompt are the empty prompt through the chat template.
+- **Timesteps.** `timestep_sampling: reference` is Ideogram's official 4.6 distribution (diffusers' trainer):
+  logit-normal, mean 1 shifted by the picture's size, std 1.
+- **Wizard setup** (Ideogram's recipe and Fizgig's values; none has been run in RulZ AI Trainer yet): LoRA rank 16,
+  alpha 16, AdamW8bit at 1e-4 (Fizgig's tested Fast preset used rank 16 at 1e-4 to 2e-4; Ideogram's own recipe is rank
+  256, AdamW at 1e-5, batch 48 on 8 GPUs), `reference` timesteps, 512 + 768 px buckets for a character, batch size 1.
+- **Samples** are 12 steps at CFG 1 (Ideogram's V4_6_TURBO_12 sampling): one pass per step, no unconditional model, so
+  the negative prompt is not used. There is no turbo LoRA.
+- **Training adapter.** Off by default (`training_adapter: auto` is none for 4.6). To try ostris' adapter, download
+  `ideogram46_training_adapter_v1.safetensors` from [ostris/ideogram_4_training_adapter](https://huggingface.co/ostris/ideogram_4_training_adapter)
+  and set *Training adapter* to that file. Not compared here yet.
+- **LoRAs** are saved in Ideogram 4's layout; ComfyUI needs Ideogram 4.6 support to load them.
+- **Licence**: [Ideogram 4.6 Non-Commercial](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL).
+  Read it before sharing a LoRA or using images commercially.
 
 ## Ideogram 4
 
