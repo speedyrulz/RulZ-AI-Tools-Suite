@@ -360,7 +360,8 @@ def _replace_bad_file(folder: Path | None, raw: bytes) -> Path | None:
 
 def _swap_in_settings(path: Path, raw: bytes) -> Path | None:
     """The swap of _replace_bad_file: temp file, the old file kept under the broken name (hard link, else a copy of
-    its bytes), os.replace. A failed swap removes the kept copy again; the temp file is removed on every way out."""
+    its bytes), os.replace. A swap that fails (or is stopped by any exception) removes the kept copy again; the temp
+    file is removed on every way out."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name('%s.%d.new' % (path.name, os.getpid()))
     try:
@@ -391,7 +392,7 @@ def _swap_in_settings(path: Path, raw: bytes) -> Path | None:
                     raise
         try:
             _replace_retrying(tmp, path)
-        except OSError:
+        except BaseException:  # any way out (also an interrupt): the kept copy goes, the callers restore the rest
             if kept is not None:
                 try:
                     os.unlink(kept)
