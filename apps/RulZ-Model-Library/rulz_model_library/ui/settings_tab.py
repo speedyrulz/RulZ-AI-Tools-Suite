@@ -38,13 +38,29 @@ class SettingsTab:
         self._civitai_auto_switch: Any = None
         self._theme_toggle: Any = None
         self._holding_days_input: Any = None
+        self._civitai_button: Any = None
+        self._civitai_status: Any = None
         self._syncing_theme = False
+
+    def _settings_problem(self) -> bool:
+        """True while the settings file could not be read: then nothing here can be changed in this run."""
+        get = getattr(self.library, 'settings_status', None)
+        try:
+            return bool(callable(get) and (get() or {}).get('problem'))
+        except Exception:
+            return False
 
     def build(self) -> None:
         settings = self.library.settings()
         distros = self.library.wsl_distros() or []
+        locked = self._settings_problem()
 
         with ui.column().classes('w-full max-w-[920px] gap-4'):
+            if locked:
+                with ui.row().classes('w-full items-start gap-2 rz-banner err no-wrap'):
+                    ui.icon('warning_amber')
+                    ui.label('The settings cannot be changed until the problem with the settings file, shown at '
+                             'the top of the page, is solved.').classes('text-sm')
             # Folders (roots)
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
                 with ui.row().classes('w-full items-center justify-between flex-wrap gap-2'):
@@ -122,11 +138,15 @@ class SettingsTab:
                 ui.label("Only the file's SHA-256 is sent to civitai.com.").classes('text-xs rulz-muted')
 
                 with ui.row().classes('items-center gap-2 pt-1'):
-                    ui.button(
+                    self._civitai_button = ui.button(
                         'Look up all hashed files on Civitai',
                         icon='travel_explore',
                         on_click=self._civitai_lookup_all,
                     ).props('outline dense no-caps color=primary')
+                # the count while a run goes, the reason after a run that stopped (the page's own timer refreshes it)
+                self._civitai_status = ui.label('').classes('text-xs rulz-muted')
+                self._civitai_status.set_visibility(False)
+                ui.timer(1.0, self._poll_civitai)
 
             # Deleted files
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
@@ -158,6 +178,12 @@ class SettingsTab:
                 ).props('unelevated no-caps')
                 self.look.on_change(self._on_look_changed)
 
+        if locked:
+            for control in (self._detect_button, self._side_select, self._path_input, self._label_input,
+                            self._add_button, self._distro_select, self._hash_auto_switch, self._civitai_auto_switch,
+                            self._civitai_button, self._holding_days_input, self._theme_toggle):
+                if control is not None:
+                    control.disable()
         self.refresh()
 
     @staticmethod
@@ -197,10 +223,12 @@ class SettingsTab:
         if self._roots_box is None:
             return
         roots = self.library.roots() or []
+        locked = self._settings_problem()
         self._roots_box.clear()
         with self._roots_box:
             if not roots:
-                ui.label('No folders configured yet. Click Detect folders or add one below.') \
+                ui.label('No folders are listed while the settings file cannot be read.' if locked else
+                         'No folders configured yet. Click Detect folders or add one below.') \
                     .classes('text-sm rulz-muted py-2')
                 return
 
@@ -208,10 +236,12 @@ class SettingsTab:
                 with ui.card().classes('w-full rulz-card rz-subcard p-3'):
                     with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
                         with ui.row().classes('items-center gap-3 min-w-0 flex-1'):
-                            ui.switch(
+                            switch = ui.switch(
                                 value=bool(root.enabled),
                                 on_change=lambda e, rid=root.id: self._toggle_root(rid, bool(e.value)),
                             ).props('dense')
+                            if locked:
+                                switch.disable()
                             with ui.column().classes('gap-0 min-w-0 flex-1'):
                                 with ui.row().classes('items-center gap-2 flex-wrap'):
                                     ui.label(root.label).classes('text-sm font-medium')
@@ -221,12 +251,14 @@ class SettingsTab:
                                         ui.label('Added').classes('rz-badge rz-accent')
                                 ui.label(root.path).classes('text-xs rulz-mono rulz-muted break-all')
 
-                        ui.button(
+                        remove = ui.button(
                             'Remove',
                             icon='delete_outline',
                             on_click=lambda _=None, rid=root.id: self._remove_root(rid),
                             color=None,
                         ).props('flat dense no-caps size=sm').classes('rz-icon-btn')
+                        if locked:
+                            remove.disable()
 
     async def _toggle_root(self, root_id: str, enabled: bool) -> None:
         # saved off the event loop (a locked settings.json can take a second); on failure the switch goes back
@@ -360,8 +392,20 @@ class SettingsTab:
             notify_error(f'Enter a whole number of days from 0 to {HOLDING_DAYS_MAX}.')
             inp.set_value(saved)
             return
-        if days != saved:
+        # The file's holding_days could not be read (it is 0 in memory): saving the same number is the user's
+        # confirmation, and rewrites the file cleanly. Only until the first save of this run (on any page); after
+        # that only real changes are saved.
+        if days != saved or self._holding_days_invalid():
             await self._save_fields({'holding_days': days}, revert=lambda: inp.set_value(saved))
+
+    def _holding_days_invalid(self) -> bool:
+        get = getattr(self.library, 'settings_status', None)
+        try:
+            st = (get() or {}) if callable(get) else {}
+        except Exception:
+            return False
+        return st.get('state') == 'invalid' and 'holding_days' in (st.get('invalid_fields') or []) \
+            and not st.get('problem') and not st.get('rewritten')
 
     async def _save_fields(self, fields: dict[str, Any], revert: Callable[[], None] | None = None) -> bool:
         """Save settings fields off the event loop; on failure say so and put the control back."""
@@ -379,6 +423,27 @@ class SettingsTab:
     async def _save_bool(self, field: str, value: bool, switch: Any = None) -> None:
         if not await self._save_fields({field: value}) and switch is not None:
             switch.set_value(bool(getattr(self.library.settings(), field, not value)))
+
+    def _poll_civitai(self) -> None:
+        label = self._civitai_status
+        status_fn = getattr(self.library, 'civitai_status', None)
+        if label is None or status_fn is None:
+            return
+        try:
+            st = status_fn() or {}
+        except Exception:
+            return
+        stopped = str(st.get('stopped') or '')
+        if st.get('running'):
+            text = 'Looked up %d of %d' % (int(st.get('done') or 0), int(st.get('total') or 0))
+            if st.get('errors'):
+                text += ', %d failed' % int(st['errors'])
+        else:
+            text = stopped
+        warn = bool(stopped) and not st.get('running')
+        label.set_text(text)
+        label.classes(add='rz-warn' if warn else 'rulz-muted', remove='rulz-muted' if warn else 'rz-warn')
+        label.set_visibility(bool(text))
 
     def _civitai_lookup_all(self) -> None:
         try:

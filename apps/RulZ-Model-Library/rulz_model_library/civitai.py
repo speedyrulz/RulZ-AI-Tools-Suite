@@ -1,6 +1,7 @@
 """Civitai lookup by SHA-256. Only the hash is sent: no token, no file name, no path."""
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import threading
@@ -22,7 +23,22 @@ _last_request = 0.0
 
 
 class CivitaiError(Exception):
-    """The lookup failed (network, server). Nothing is cached for it."""
+    """The lookup failed (network, server). Nothing is cached for it. code: the HTTP status, None when there is
+    none; retry_after: seconds the server asked us to wait (429 and 503, from a numeric Retry-After), else None."""
+
+    def __init__(self, message: str, code: int | None = None, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.retry_after = retry_after
+
+
+def _retry_after(e: urllib.error.HTTPError) -> float | None:
+    try:
+        raw = e.headers.get('Retry-After') if e.headers is not None else None
+        value = float(str(raw).strip()) if raw is not None else None
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return value if value is not None and value >= 0 else None
 
 
 def _wait_turn() -> None:
@@ -74,8 +90,9 @@ def fetch(sha256: str) -> dict:
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return {'not_found': True, 'checked_at': time.time()}
-        raise CivitaiError('Civitai answered %s' % e.code)
-    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise CivitaiError('Civitai answered %s' % e.code, code=e.code,
+                           retry_after=_retry_after(e) if e.code in (429, 503) else None)
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
         raise CivitaiError('could not reach Civitai: %s' % getattr(e, 'reason', e))
     try:
         data = json.loads(body.decode('utf-8'))
