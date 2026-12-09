@@ -38,6 +38,9 @@ class SettingsTab:
         self._civitai_auto_switch: Any = None
         self._theme_toggle: Any = None
         self._holding_days_input: Any = None
+        self._holding_state_row: Any = None  # "Not saved", Save and Undo: shown while the field differs from the saved number
+        self._holding_shown: int | None = None  # the saved number the field was last brought in line with
+        self._syncing_values = False  # values are being read from the Library: no control may save meanwhile
         self._civitai_button: Any = None
         self._civitai_status: Any = None
         self._syncing_theme = False
@@ -128,12 +131,14 @@ class SettingsTab:
                 self._hash_auto_switch = ui.switch(
                     'Hash new or changed files automatically after each scan',
                     value=bool(settings.hash_auto),
-                    on_change=lambda e: self._save_bool('hash_auto', bool(e.value), self._hash_auto_switch),
+                    on_change=lambda e: None if self._syncing_values else
+                    self._save_bool('hash_auto', bool(e.value), self._hash_auto_switch),
                 )
                 self._civitai_auto_switch = ui.switch(
                     'Look up hashed files on Civitai automatically',
                     value=bool(settings.civitai_auto),
-                    on_change=lambda e: self._save_bool('civitai_auto', bool(e.value), self._civitai_auto_switch),
+                    on_change=lambda e: None if self._syncing_values else
+                    self._save_bool('civitai_auto', bool(e.value), self._civitai_auto_switch),
                 )
                 ui.label("Only the file's SHA-256 is sent to civitai.com.").classes('text-xs rulz-muted')
 
@@ -162,8 +167,20 @@ class SettingsTab:
                     value=int(getattr(settings, 'holding_days', 30)),
                     min=0, max=HOLDING_DAYS_MAX, step=1, precision=0,
                 ).props('dense outlined stack-label').classes('w-full max-w-[420px]')
-                self._holding_days_input.on('blur', lambda _=None: self._save_holding_days())
+                self._holding_shown = int(getattr(settings, 'holding_days', 30))
+                # This number gates permanent removal: it is never saved while typing, or on leaving the field (a
+                # half-typed "1" on the way to "14" would remove everything held for more than a day). Enter or Save
+                # saves it, and the page says plainly while the field differs from what is saved.
+                self._holding_days_input.on_value_change(lambda _=None: self._show_holding_state())
                 self._holding_days_input.on('keydown.enter', lambda _=None: self._save_holding_days())
+                with ui.row().classes('items-center gap-2') as self._holding_state_row:
+                    ui.label('Not saved').classes('text-sm font-semibold rz-warn')
+                    ui.label('This number is not in use yet. Press Enter or Save.').classes('text-xs rulz-muted')
+                    ui.button('Save', on_click=lambda _=None: self._save_holding_days(), color=None) \
+                        .props('unelevated dense no-caps size=sm color=primary')
+                    ui.button('Undo', on_click=lambda _=None: self._undo_holding_days(), color=None) \
+                        .props('flat dense no-caps size=sm')
+                self._holding_state_row.set_visibility(False)
 
             # Appearance
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
@@ -219,6 +236,7 @@ class SettingsTab:
                 self._distro_timer = None
 
     def refresh(self) -> None:
+        self._sync_values()
         self._refresh_distro_options()
         if self._roots_box is None:
             return
@@ -299,9 +317,10 @@ class SettingsTab:
             if self._add_button is not None:
                 self._add_button.enable()
 
-    def _remove_root(self, root_id: str) -> None:
+    async def _remove_root(self, root_id: str) -> None:
         try:
-            self.library.remove_root(root_id)
+            # off the event loop like the other slow calls: the Library can wait for a lock or a locked file
+            await run.io_bound(self.library.remove_root, root_id)
             notify_ok('Folder removed from the library index.')
             self.refresh()
             if self.on_roots_changed:
@@ -315,8 +334,8 @@ class SettingsTab:
         try:
             detected = await run.io_bound(self.library.detect_roots) or []
             existing = self.library.roots() or []
-            existing_keys = {(r.side, r.path.lower()) for r in existing}
-            new_roots = [r for r in detected if (r.side, r.path.lower()) not in existing_keys]
+            existing_keys = {self._path_key(r) for r in existing}
+            new_roots = [r for r in detected if self._path_key(r) not in existing_keys]
             if not new_roots:
                 notify_ok('No new folders found.')
                 return
@@ -333,6 +352,13 @@ class SettingsTab:
         finally:
             if self._detect_button is not None:
                 self._detect_button.enable()
+
+    @staticmethod
+    def _path_key(root: Any) -> tuple[str, str]:
+        """Windows paths are compared without case; WSL (Linux) paths are case-sensitive: /Models and /models are two
+        folders there."""
+        path = str(root.path)
+        return (root.side, path if root.side == 'wsl' else path.lower())
 
     async def _on_distro_change(self, distro: str) -> None:
         if self._syncing_distro:
@@ -397,6 +423,53 @@ class SettingsTab:
         # that only real changes are saved.
         if days != saved or self._holding_days_invalid():
             await self._save_fields({'holding_days': days}, revert=lambda: inp.set_value(saved))
+        self._holding_shown = int(getattr(self.library.settings(), 'holding_days', saved))
+        self._show_holding_state()
+
+    def _saved_holding_days(self) -> int:
+        try:
+            return int(getattr(self.library.settings(), 'holding_days', 30))
+        except (TypeError, ValueError):
+            return 0
+
+    def _show_holding_state(self) -> None:
+        """Show "Not saved" (with Save and Undo) while the field is not the saved number."""
+        if self._holding_state_row is None or self._holding_days_input is None:
+            return
+        raw = self._holding_days_input.value
+        try:
+            differs = raw is None or float(raw) != self._saved_holding_days()
+        except (TypeError, ValueError):
+            differs = True
+        self._holding_state_row.set_visibility(bool(differs))
+
+    def _undo_holding_days(self) -> None:
+        if self._holding_days_input is not None:
+            self._holding_days_input.set_value(self._saved_holding_days())
+        self._show_holding_state()
+
+    def _sync_values(self) -> None:
+        """Show what the Library has now (another browser tab may have saved something since this one was built).
+        Showing writes nothing. A number being typed is left alone."""
+        settings = self.library.settings()
+        self._syncing_values = True
+        try:
+            for switch, field in ((self._hash_auto_switch, 'hash_auto'), (self._civitai_auto_switch, 'civitai_auto')):
+                if switch is not None and bool(switch.value) != bool(getattr(settings, field, False)):
+                    switch.set_value(bool(getattr(settings, field, False)))
+            inp = self._holding_days_input
+            if inp is not None:
+                saved = self._saved_holding_days()
+                try:
+                    untouched = inp.value is not None and float(inp.value) == float(self._holding_shown)
+                except (TypeError, ValueError):
+                    untouched = False
+                if untouched and inp.value != saved:
+                    inp.set_value(saved)
+                self._holding_shown = saved
+        finally:
+            self._syncing_values = False
+        self._show_holding_state()
 
     def _holding_days_invalid(self) -> bool:
         get = getattr(self.library, 'settings_status', None)
@@ -418,6 +491,7 @@ class SettingsTab:
             return False
         if 'holding_days' in fields:
             notify_ok('Saved.')
+        self._sync_values()  # the controls show what is saved now
         return True
 
     async def _save_bool(self, field: str, value: bool, switch: Any = None) -> None:

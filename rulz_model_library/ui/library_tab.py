@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Callable
 from typing import Any
 
 from nicegui import run, ui
@@ -71,13 +73,30 @@ class LibraryTab:
         self.selected_key: str | None = None
 
         self._chips_box: Any = None
+        self._source_box: Any = None  # source and kind chips
+        self._base_box: Any = None  # the base-model select
+        self._flags_box: Any = None  # flag chips, "From a RulZ run", "Clear filters"
         self._totals_label: Any = None
         self._table: Any = None
         self._detail_box: Any = None
+        # what is drawn now: a part is only rebuilt (or sent to the browser) when its own data differs from this
+        self._source_sig: Any = None
+        self._base_sig: Any = None
+        self._flags_sig: Any = None
+        self._base_select: Any = None
+        self._drawn_rows: list[dict[str, Any]] | None = None
+        self._detail_sig: Any = None
+        # set by the page: empties the top bar search box (the page owns that input)
+        self.clear_search_box: Callable[[], None] | None = None
 
     def build(self) -> None:
         with ui.column().classes('w-full gap-3'):
             self._chips_box = ui.column().classes('w-full gap-2')
+            with self._chips_box:
+                self._source_box = ui.row().classes('w-full items-center flex-wrap gap-2')
+                with ui.row().classes('w-full items-center flex-wrap gap-2'):
+                    self._base_box = ui.row().classes('items-center gap-2')
+                    self._flags_box = ui.row().classes('items-center flex-wrap gap-2')
             self._totals_label = ui.label('').classes('text-xs rulz-muted')
 
             with ui.element('div').classes('w-full grid grid-cols-1 lg:grid-cols-12 gap-4 items-start'):
@@ -121,7 +140,11 @@ class LibraryTab:
             self.refresh_detail()
 
     def set_search(self, text: str) -> None:
-        self.search = (text or '').strip()
+        text = (text or '').strip()
+        if text == self.search:
+            return
+        self.search = text
+        self._render_chips()  # "Clear filters" shows while a search is set
         self.refresh_table()
 
     def select_file(self, key: str) -> None:
@@ -132,11 +155,14 @@ class LibraryTab:
         return bool(self.search or self.root_id or self.kind or self.base_model or self.flag or self.linked_only)
 
     def _clear_filters(self) -> None:
+        self.search = ''
         self.root_id = ''
         self.kind = ''
         self.base_model = ''
         self.flag = ''
         self.linked_only = False
+        if self.clear_search_box is not None:
+            self.clear_search_box()  # the top bar box shows what is searched: it goes empty too
         self.refresh()
 
     def _toggle_filter(self, attr: str, value: str) -> None:
@@ -148,13 +174,17 @@ class LibraryTab:
         self.linked_only = not self.linked_only
         self.refresh()
 
-    def refresh(self) -> None:
-        self._render_chips()
-        self.refresh_table()
-        self.refresh_detail()
+    def refresh(self, force: bool = True) -> None:
+        """Redraw all three parts. `force=False` (the status poll): only the parts whose data changed."""
+        self._render_chips(force)
+        self.refresh_table(force)
+        self.refresh_detail(force)
 
-    def _render_chips(self) -> None:
-        if self._chips_box is None:
+    def refresh_changed(self) -> None:
+        self.refresh(force=False)
+
+    def _render_chips(self, force: bool = False) -> None:
+        if self._chips_box is None or self._source_box is None:
             return
         facets = self.library.facets() or {}
         roots_by_id = {r.id: r.label for r in self.library.roots()}
@@ -163,9 +193,12 @@ class LibraryTab:
         base_counts: dict[str, int] = facets.get('base_models') or {}
         flag_counts: dict[str, int] = facets.get('flags') or {}
 
-        self._chips_box.clear()
-        with self._chips_box:
-            with ui.row().classes('w-full items-center flex-wrap gap-2'):
+        source_sig = (tuple(sorted(root_counts.items())), tuple(sorted(kind_counts.items())),
+                      tuple(sorted((rid, roots_by_id.get(rid, rid)) for rid in root_counts)), self.root_id, self.kind)
+        if force or source_sig != self._source_sig:
+            self._source_sig = source_sig
+            self._source_box.clear()
+            with self._source_box:
                 if root_counts:
                     ui.label('Source').classes('text-xs rulz-muted font-medium')
                     for rid, count in sorted(root_counts.items(), key=lambda x: -x[1]):
@@ -190,20 +223,40 @@ class LibraryTab:
                         if self.kind == k:
                             btn.classes('rz-on')
 
-            with ui.row().classes('w-full items-center flex-wrap gap-2'):
-                if base_counts:
-                    options = {'': 'All base models'}
-                    for b, count in sorted(base_counts.items(), key=lambda x: -x[1]):
-                        if b:
-                            options[b] = f'{b} ({count})'
-                    if len(options) > 1:
-                        sel = ui.select(
-                            options=options,
-                            value=self.base_model if self.base_model in options else '',
-                            on_change=lambda e: self._set_base_model(e.value),
-                        ).props('dense outlined options-dense').classes('min-w-[200px]')
-                        sel.tooltip('Filter by base model')
+        # the base-model select is a part of its own: it is only replaced when its options change (an open list
+        # of a select that is replaced closes in the browser); its value follows self.base_model
+        options: dict[str, str] = {}
+        if base_counts:
+            options = {'': 'All base models'}
+            for b, count in sorted(base_counts.items(), key=lambda x: -x[1]):
+                if b:
+                    options[b] = f'{b} ({count})'
+            if len(options) <= 1:
+                options = {}
+        base_sig = tuple(options.items())
+        if force or base_sig != self._base_sig:
+            self._base_sig = base_sig
+            self._base_select = None
+            self._base_box.clear()
+            if options:
+                with self._base_box:
+                    sel = ui.select(
+                        options=options,
+                        value=self.base_model if self.base_model in options else '',
+                        on_change=lambda e: self._set_base_model(e.value),
+                    ).props('dense outlined options-dense').classes('min-w-[200px]')
+                    sel.tooltip('Filter by base model')
+                    self._base_select = sel
+        elif self._base_select is not None:
+            want = self.base_model if self.base_model in options else ''
+            if (self._base_select.value or '') != want:
+                self._base_select.set_value(want)
 
+        flags_sig = (tuple(sorted(flag_counts.items())), self.flag, self.linked_only, self._has_filters())
+        if force or flags_sig != self._flags_sig:
+            self._flags_sig = flags_sig
+            self._flags_box.clear()
+            with self._flags_box:
                 if flag_counts:
                     ui.label('Flags').classes('text-xs rulz-muted font-medium')
                     for fl, count in sorted(flag_counts.items(), key=lambda x: -x[1]):
@@ -233,9 +286,10 @@ class LibraryTab:
         new_val = value or ''
         if new_val != self.base_model:
             self.base_model = new_val
+            self._render_chips()  # "Clear filters" shows now
             self.refresh_table()
 
-    def refresh_table(self) -> None:
+    def refresh_table(self, force: bool = True) -> None:
         if self._table is None:
             return
         records = self.library.files(
@@ -247,8 +301,10 @@ class LibraryTab:
             linked_only=self.linked_only,
         )
         rows = [_to_row(r) for r in records]
-        self._table.rows = rows
-        self._table.update()
+        if force or rows != self._drawn_rows:
+            self._drawn_rows = rows
+            self._table.rows = rows
+            self._table.update()
 
         totals = self.library.totals() or {}
         total_files = int(totals.get('files') or 0)
@@ -275,9 +331,15 @@ class LibraryTab:
             self.selected_key = row['key']
             self.refresh_detail()
 
-    def refresh_detail(self) -> None:
+    def refresh_detail(self, force: bool = True) -> None:
         if self._detail_box is None:
             return
+        rec = self.library.file(self.selected_key) if self.selected_key else None
+        reason = (action_block_reason(self.library, rec) or (BUSY_TEXT if self.busy else '')) if rec else ''
+        sig = (self.selected_key, rec, reason)
+        if not force and sig == self._detail_sig:
+            return
+        self._detail_sig = (self.selected_key, copy.deepcopy(rec), reason)  # a copy: the Library may edit its own
         self._detail_box.clear()
         with self._detail_box:
             if not self.selected_key:
@@ -288,7 +350,6 @@ class LibraryTab:
                         .classes('text-xs text-center')
                 return
 
-            rec = self.library.file(self.selected_key)
             if not rec:
                 ui.label('Selected file is no longer in the library.').classes('text-sm rulz-muted')
                 return
@@ -332,7 +393,6 @@ class LibraryTab:
                         .props('flat dense no-caps')
 
             # File actions (rename, move, delete)
-            reason = action_block_reason(self.library, rec) or (BUSY_TEXT if self.busy else '')
             with ui.row().classes('w-full items-center flex-wrap gap-2'):
                 rename_btn = ui.button('Rename', icon='edit', on_click=lambda k=key: self.actions.open_rename(k),
                                        color=None).props('outline dense no-caps')

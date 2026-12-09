@@ -139,6 +139,26 @@ class PlanDialog:
         self._token = 0
         self._confirming = False
         self.initial: Any = None  # the first plan, started when the dialog opens
+        self.closed = False  # the dialog was closed: nothing is drawn into it any more
+        self.on_closed: Callable[[PlanDialog], None] | None = None
+        self.untrusted = False  # an unexpected error: Confirm stays off, the user closes the dialog and opens it again
+
+    @property
+    def is_open(self) -> bool:
+        dlg = self.dialog
+        return dlg is not None and not self.closed and bool(dlg.value) and not getattr(dlg, 'is_deleted', False)
+
+    def _on_dialog_value(self, event: Any) -> None:
+        if not getattr(event, 'value', True):
+            self._mark_closed()
+
+    def _mark_closed(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        self._token += 1  # a plan that is still being worked out is dropped when it returns
+        if self.on_closed is not None:
+            self.on_closed(self)
 
     def build(self, inputs: Callable[[], None] | None = None) -> PlanDialog:
         with ui.dialog() as dlg, ui.card().classes('rulz-card w-[680px] max-w-full p-5 gap-3'):
@@ -157,7 +177,8 @@ class PlanDialog:
                     self.confirm_btn.props('unelevated dense no-caps color=primary')
         self.dialog = dlg
         self.confirm_btn.disable()
-        dlg.on('hide', lambda _=None: dlg.delete())
+        dlg.on_value_change(self._on_dialog_value)
+        dlg.on('hide', lambda _=None: (self._mark_closed(), dlg.delete()))
         dlg.open()
         self.initial = background_tasks.create(self.replan(), name='plan-dialog')
         return self
@@ -173,10 +194,12 @@ class PlanDialog:
         if self.confirm_btn is not None:
             self.confirm_btn.disable()
         await asyncio.sleep(DEBOUNCE_SECONDS)
-        if token == self._token:
+        if token == self._token and not self.closed:
             await self.replan()
 
     async def replan(self) -> None:
+        if self.closed:
+            return
         self._token += 1
         token = self._token
         if self.confirm_btn is None:
@@ -190,7 +213,7 @@ class PlanDialog:
         except Exception as exc:  # a dialog must never crash
             plan = {'ok': False, 'refusal': str(exc), 'files': [], 'target': '', 'cross': False,
                     'needs_hash': False, 'warnings': []}
-        if token != self._token or self.plan_box is None:
+        if self.closed or token != self._token or self.plan_box is None:
             return
         self.plan_inputs = dict(kwargs)
         self.pending = False
@@ -245,13 +268,13 @@ class PlanDialog:
                 with ui.row().classes('w-full items-start gap-2 no-wrap'):
                     ui.icon('warning_amber').classes('rz-warn text-base')
                     ui.label(str(w)).classes('text-xs rz-warn')
-        if plan.get('ok') and not refusal:
+        if plan.get('ok') and not refusal and not self.untrusted:
             self.confirm_btn.enable()
         else:
             self.confirm_btn.disable()
 
     async def _confirm(self) -> None:
-        if self._confirming or self.pending or not self.plan.get('ok'):
+        if self._confirming or self.pending or self.closed or self.untrusted or not self.plan.get('ok'):
             return
         self._confirming = True
         self.confirm_btn.disable()
@@ -260,15 +283,26 @@ class PlanDialog:
         except ValueError as exc:
             notify_error(str(exc))
             self._confirming = False
+            if self.closed:
+                return
             if getattr(exc, 'code', '') == 'changed':
                 await self.replan()  # show what is there now; the user confirms again
             elif self.plan.get('ok') and not self.pending:
                 self.confirm_btn.enable()
             return
         except Exception as exc:
+            # Unexpected: it is not known what state the Library is in, so this plan is not trusted any more.
+            # Confirm stays off; the user closes the dialog and opens it again for a fresh plan.
             notify_error(f'Could not start the action: {exc}')
             self._confirming = False
-            self.confirm_btn.enable()
+            self.untrusted = True
+            if not self.closed:
+                self.confirm_btn.disable()
+                with self.plan_box:
+                    with ui.row().classes('w-full items-start gap-2 rz-banner err no-wrap'):
+                        ui.icon('block')
+                        ui.label('Something went wrong, so this plan cannot be used. Close this window and open '
+                                 'it again.').classes('text-sm')
             return
         self._confirming = False
         self.dialog.close()
@@ -291,7 +325,13 @@ class ActionDialogs:
         if self.busy:
             notify_error(BUSY_TEXT)
             return False
-        return True
+        # one dialog at a time: a double click on a button opens the dialog once
+        self.dialogs = [d for d in self.dialogs if d.is_open]
+        return not self.dialogs
+
+    def _forget(self, pd: PlanDialog) -> None:
+        if pd in self.dialogs:
+            self.dialogs.remove(pd)
 
     def _started(self) -> None:
         if self.on_started is not None:
@@ -304,8 +344,9 @@ class ActionDialogs:
         return rec
 
     def _open(self, pd: PlanDialog, inputs: Callable[[], None] | None = None) -> PlanDialog:
-        pd.build(inputs)
+        pd.on_closed = self._forget
         self.dialogs.append(pd)
+        pd.build(inputs)
         return pd
 
     def open_rename(self, key: str) -> PlanDialog | None:
