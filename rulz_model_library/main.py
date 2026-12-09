@@ -175,7 +175,9 @@ def main(argv: list[str] | None = None) -> None:
                 port, url = candidate, f'http://localhost:{candidate}'
                 break
 
-    library = Library()
+    # Only the process that holds the instance lock acts on a "Rebuild index" request (at this start, before the index
+    # is opened); a run without a lock leaves the request for a start that has one.
+    library = Library(allow_index_rebuild=lock is not None)
     if library.roots():
         # Bring the index up to date on every start (only new or changed files are read again). On a first start
         # with no folders yet, Library detects them and scans by itself.

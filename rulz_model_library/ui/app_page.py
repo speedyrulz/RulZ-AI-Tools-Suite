@@ -365,6 +365,8 @@ class ModelLibraryPage:
                     self._index_rebuilt_banner(n)
                 elif n.get('id') == 'index-replaced':
                     self._index_replaced_banner(n)
+                elif n.get('id') == 'index-rebuild-failed':
+                    self._index_rebuild_failed_banner(n)
 
     def _settings_problem_banner(self, status: dict[str, Any]) -> None:
         state = str(status.get('state') or '')
@@ -477,21 +479,32 @@ class ModelLibraryPage:
                 .props('flat round dense').classes('rz-icon-btn')
 
     def _index_replaced_banner(self, n: dict[str, Any]) -> None:
-        """After "Rebuild index" on the Settings tab (not the damaged-index notice: nothing was wrong)."""
+        """After a start that made the new index the user asked for on the Settings tab (not the damaged-index
+        notice: nothing was wrong)."""
         kept = str(n.get('kept') or '')
         kept_name = kept.replace('\\', '/').rsplit('/', 1)[-1]
         with ui.row().classes('w-full items-start gap-2 rz-banner info no-wrap'):
             ui.icon('info')
             with ui.column().classes('gap-1 min-w-0 flex-1'):
-                ui.label('You rebuilt the library index.').classes('text-sm font-semibold')
+                ui.label('The library index was rebuilt as you asked.').classes('text-sm font-semibold')
                 hashing = 'Every file is hashed again after the scan.' if n.get('hash_auto') else \
                     'Every file needs to be hashed again: use Hash all.'
                 civ = ' Civitai details are fetched again, because the automatic lookup is on.' \
                     if n.get('civitai_auto') else ''
                 ui.label(f'Your folders are scanned again. {hashing}{civ}').classes('text-sm')
                 if kept_name:
-                    ui.label(f'The old index was kept as {kept_name}, next to the new one.').classes('text-xs')
+                    ui.label(f'The old index was kept as {kept_name}.').classes('text-xs')
             ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('index-replaced')) \
+                .props('flat round dense').classes('rz-icon-btn')
+
+    def _index_rebuild_failed_banner(self, n: dict[str, Any]) -> None:
+        """A rebuild was asked for, but this start could not make it: the old index is in use, nothing changed."""
+        reason = str(n.get('reason') or 'an unknown error').rstrip('.')
+        with ui.row().classes('w-full items-start gap-2 rz-banner warn no-wrap'):
+            ui.icon('warning_amber')
+            ui.label(f'The index could not be rebuilt: {reason}. Nothing was changed; you can ask again in '
+                     'Settings.').classes('text-sm flex-1 min-w-0')
+            ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('index-rebuild-failed')) \
                 .props('flat round dense').classes('rz-icon-btn')
 
     def _close_notice(self, notice_id: str) -> None:

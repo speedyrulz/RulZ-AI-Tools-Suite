@@ -125,6 +125,85 @@ def test_a_writable_file_goes_the_old_way(folder):
     assert (folder / 'settings.json').read_bytes() == GOOD and kept.read_bytes() == BAD
 
 
+def no_lift(name, real):
+    """os.chmod that cannot clear the read-only attribute of the file called `name`."""
+    def chmod(path, mode, *a, **k):
+        if os.path.basename(str(path)) == name and mode & stat.S_IWRITE:
+            raise PermissionError(5, 'Access is denied')
+        return real(path, mode, *a, **k)
+    return chmod
+
+
+@pytest.mark.skipif(not WINDOWS, reason='the read-only attribute that blocks a replace is a Windows one')
+@pytest.mark.parametrize('way', ['backup', 'reset'])
+def test_a_read_only_file_whose_attribute_cannot_be_lifted_is_refused_before_anything_is_made(folder, monkeypatch,
+                                                                                               way):
+    (folder / 'settings.json').write_bytes(BAD)
+    config._write_backup(folder, GOOD)
+    make_readonly(folder / 'settings.json')
+    before = names(folder)
+    with monkeypatch.context() as m:
+        m.setattr(config.os, 'chmod', no_lift('settings.json', os.chmod))
+        with pytest.raises(ValueError, match='Nothing was changed'):
+            (config.settings_use_backup if way == 'backup' else config.settings_reset)(folder)
+    assert names(folder) == before  # no settings.json.broken-<time> (a read-only link of it could not be removed)
+    assert (folder / 'settings.json').read_bytes() == BAD
+    assert not attrs(folder / 'settings.json')  # as the user had it
+    assert attrs(folder / 'settings.json.bak')
+
+
+@pytest.mark.skipif(not WINDOWS, reason='the read-only attribute that blocks a replace is a Windows one')
+@pytest.mark.parametrize('json_read_only', [False, True])
+def test_a_reset_that_fails_with_a_read_only_backup_leaves_no_copy_of_it(folder, monkeypatch, json_read_only):
+    (folder / 'settings.json').write_bytes(BAD)
+    config._write_backup(folder, GOOD)
+    make_readonly(folder / 'settings.json.bak')
+    if json_read_only:
+        make_readonly(folder / 'settings.json')
+    before = names(folder)
+
+    def refuse(src, dst):
+        raise PermissionError(5, 'Access is denied')
+
+    with monkeypatch.context() as m:
+        m.setattr(config, '_replace_retrying', refuse)
+        with pytest.raises(OSError):
+            config.settings_reset(folder)
+    assert names(folder) == before  # no settings.json.bak.broken-<time> left behind
+    assert (folder / 'settings.json.bak').read_bytes() == GOOD
+    assert not attrs(folder / 'settings.json.bak')  # read-only again, as the user had it
+    assert bool(attrs(folder / 'settings.json')) is not json_read_only
+
+
+@pytest.mark.skipif(not WINDOWS, reason='the read-only attribute that blocks a replace is a Windows one')
+def test_a_read_only_backup_whose_attribute_cannot_be_lifted_refuses_the_reset(folder, monkeypatch):
+    (folder / 'settings.json').write_bytes(BAD)
+    config._write_backup(folder, GOOD)
+    make_readonly(folder / 'settings.json.bak')
+    before = names(folder)
+    with monkeypatch.context() as m:
+        m.setattr(config.os, 'chmod', no_lift('settings.json.bak', os.chmod))
+        with pytest.raises(ValueError, match='Nothing was changed'):
+            config.settings_reset(folder)
+    assert names(folder) == before
+    assert (folder / 'settings.json').read_bytes() == BAD
+    assert not attrs(folder / 'settings.json.bak')
+
+
+@pytest.mark.skipif(not WINDOWS, reason='the read-only attribute that blocks a replace is a Windows one')
+def test_a_reset_with_a_read_only_backup_works_and_keeps_the_attribute(folder):
+    (folder / 'settings.json').write_bytes(BAD)
+    config._write_backup(folder, GOOD)
+    make_readonly(folder / 'settings.json.bak')
+    kept = config.settings_reset(folder)
+    assert json.loads((folder / 'settings.json').read_text()) == {'holding_days': 0}
+    assert kept.read_bytes() == BAD
+    assert (folder / 'settings.json.bak').read_bytes() == GOOD
+    assert not attrs(folder / 'settings.json.bak')  # as the user had it
+    (copy,) = [p for p in folder.iterdir() if p.name.startswith('settings.json.bak.broken-')]
+    assert copy.read_bytes() == GOOD
+
+
 # ---------------------------------------------------------------- low item 2: a repeated folder id
 
 def two_roots_same_id() -> bytes:
@@ -194,6 +273,49 @@ def test_the_settings_tab_shows_the_note_and_it_can_be_closed():
             assert lib.dismissed == ['duplicate-roots']
             texts = [e.text for e in h['client'].elements.values() if hasattr(e, 'text') and isinstance(e.text, str)]
             assert 'A second folder with the id win-llm in settings.json was ignored.' not in texts
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+NOTE = 'A second folder with the id win-llm in settings.json was ignored.'
+
+
+@pytest.mark.parametrize('how', ['toggle', 'distro', 'field', 'switch', 'theme'])
+def test_the_note_goes_at_once_after_a_save_on_the_settings_tab(how):
+    """The first settings save of the run writes the file without the repeated entry (settings_notes() is empty
+    from then on): the tab drops the line at once, not only when it is shown again."""
+    async def _run() -> None:
+        lib = FakeLibrary()
+        lib.notes = [NOTE]
+        lib.settings_notes = lambda: list(lib.notes)
+        real_save = lib.save_settings
+
+        def save(s) -> None:
+            real_save(s)
+            lib.notes.clear()  # what Library._write_settings does through _rewritten
+
+        lib.save_settings = save
+        async with user_simulation() as user:
+            h = await _page(user, lib)
+            tab = h['page'].settings_tab
+
+            def texts() -> list[str]:
+                return [e.text for e in h['client'].elements.values() if hasattr(e, 'text') and isinstance(e.text, str)]
+
+            assert NOTE in texts()
+            if how == 'toggle':
+                await tab._toggle_root('win-llm', False)
+            elif how == 'distro':
+                await tab._save_wsl_distro('Ubuntu-24.04')
+            elif how == 'field':
+                await tab._save_fields({'holding_days': 9})
+            elif how == 'theme':  # the theme is saved by PageLook.set_dark, which then tells the tab
+                tab._on_theme_toggle('light')
+            else:
+                await tab._save_bool('hash_auto', False)
+            assert lib.notes == []  # the save went through
+            assert NOTE not in texts()
             h['client'].__exit__(None, None, None)
 
     asyncio.run(_run())

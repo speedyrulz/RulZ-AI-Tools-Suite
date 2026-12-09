@@ -1210,34 +1210,50 @@ What is removed, and every check before it, is unchanged; only the number of hel
   180 before, 7 or 8 after; the auto-empty of 30 old entries, 30 removal runs before, 2 after. The Windows side (no
   helper) for 5 entries: 15 operations before, 3 after.
 
-## Rebuild index (`service.py`, `index.py`, `ui/settings_tab.py`, `ui/app_page.py`)
+## Rebuild index (`service.py`, `index.py`, `main.py`, `ui/settings_tab.py`, `ui/app_page.py`)
 
-The one new feature of 0.2.2: a user-started clean index, for when the user wants one.
+The one new feature of 0.2.2: a clean index when the user asks for one. The index is never swapped while the app
+runs (two reviews of a first, live version found it unsafe: other threads use the index at any moment). The button
+records the request; the next start that holds the instance lock acts on it, before anything uses the index.
 
-- `Library.rebuild_blocker() -> str` (`''` = allowed) gives the reason the index cannot be rebuilt now: the settings
-  problem (inert); the app closing; a rebuild already going; the app still starting (the startup or first-start
-  thread); a scan; a file action (the auto-empty included); a Civitai run; hashing running, or paused with files
-  waiting. Every other thread holds a connection to the index while it works.
-- `Library.rebuild_index() -> {'kept': <file name>, 'scan_started': bool}` raises `ValueError` with that reason when
-  refused. Otherwise, under `_lock`, it sets `_rebuilding` (until the swap is done `rescan`, `_check_idle`,
-  `_take_slot`, `_start_hash` and `civitai_lookup_all` refuse or do nothing), then `Index.replace_on_purpose()`: every
-  connection is closed, `index.sqlite` and its `-wal` / `-shm` are moved to
-  `index.sqlite.before-rebuild-<YYYYmmdd-HHMMSS>` (`-2`, `-3`, ... when taken; never overwritten, never deleted; the
-  same `_move_aside` as a damaged index, with the label `before-rebuild`), a new empty index is made and
-  `Index.replaced = {'kept', 'at'}` is set. A move that fails raises `ValueError` ("... Nothing was changed ...") and
-  the index is as it was. Then `meta wsl_distro` is written into the new index (else the next start would drop the WSL
-  rows), `finished_at` is cleared and a rescan starts. Every file is hashed again (automatically when hash_auto is on,
-  else with Hash all) and the Civitai answers are fetched again (automatic lookup, or by hand).
+- `Library.request_index_rebuild()` writes `index.rebuild-requested` in the data folder (`INDEX_REBUILD_MARKER`; JSON
+  `{"requested_at": <time>}`; temp file, fsync, `os.replace`). Nothing else changes now.
+  `Library.cancel_index_rebuild()` removes that file (none there: nothing). `Library.index_rebuild_pending() -> bool`:
+  the file is there. Both changes are refused (`ValueError`, the settings problem) while the Library is inert, and
+  `Library.rebuild_blocker() -> str` gives that reason then, else `''`. Nothing that runs now (a scan, hashing, a
+  Civitai run, a file action) stands in the way.
+- **At start.** `Library(..., allow_index_rebuild=False)` by default; `main.py` passes `allow_index_rebuild=lock is not
+  None`, so only the process that holds the instance lock acts (a Library built any other way, tests included, never
+  does). An inert start leaves the request file and the index untouched: the request waits for a start without the
+  settings problem. Otherwise, before the index is opened:
+  1. The request is taken: the file is read (one that cannot be read or parsed still counts, and is logged) and
+     removed **first**, so a crash or a failed move never makes a following start rebuild again. A file that cannot
+     be removed means no rebuild at this start (else every start would rebuild) and the failure notice below.
+  2. `Index(path, repair=True, rebuild=True)` moves `index.sqlite` and its `-wal` / `-shm` aside with the same
+     `_move_aside` as a damaged index, label `before-rebuild`: `index.sqlite.before-rebuild-<YYYYmmdd-HHMMSS>` (`-2`,
+     `-3` ... when taken; never overwritten, never deleted), makes a new, empty index and sets `Index.replaced =
+     {'kept', 'at'}`. The start-up scan fills it; every file is hashed again (automatically when hash_auto is on, else
+     with Hash all) and the Civitai answers are fetched again (automatic lookup, or by hand).
+  3. A move that fails changes nothing: the old index is opened as usual and `Index.rebuild_failed` says why.
+  4. When the new index cannot be made after the move, whatever it left on the index's names is moved aside as
+     `index.sqlite.failed-rebuild-<time>` (never deleted), the old files are moved back with `os.replace` onto names
+     that do not exist (never overwritten; a failed rename undoes the ones before it), the old index is opened, and
+     `rebuild_failed` says "the new index could not be made (...)". If even that fails, `IndexMoveError` naming the
+     kept file is raised and the app does not start (as after a failed move of a damaged index); nothing is deleted.
+  5. A damaged index at the same start takes the damaged-index path (`index-rebuilt`), not a second move.
 - `Library.notices()` has `{'id': 'index-replaced', 'kind': 'info', 'kept', 'at', 'civitai_auto', 'hash_auto'}` after
-  a rebuild, closable with `dismiss_notice` (a second rebuild shows it again). The page shows it as an info banner
-  that names the kept file.
-- **The Settings tab** has an *Index* section with a *Rebuild index* button, off with the reason as its tooltip while
-  `rebuild_blocker()` gives one (checked each second). The confirm dialog says what it costs before anything happens:
-  every file is hashed again (with the library's size and file count from `totals()`), the Civitai details are fetched
-  again, the current index is kept next to the new one, files on disk are not touched. The rebuild runs off the page's
-  thread.
-- Known limit: the page's own connection is closed from another thread, so a page read at that very moment can fail
-  once; the next poll reads the new index.
+  a start that rebuilt the index (banner: "The library index was rebuilt as you asked.", what is scanned, hashed and
+  fetched again, and "The old index was kept as <name>."), and `{'id': 'index-rebuild-failed', 'kind': 'warn',
+  'reason'}` when a request was taken but nothing was changed ("The index could not be rebuilt: <reason>. Nothing was
+  changed; you can ask again in Settings."). Both are closable with `dismiss_notice`.
+- **The Settings tab** has an *Index* section. *Rebuild index* asks first: the confirm dialog says what it costs
+  (every file is hashed again, with the library's size and file count from `totals()`; the Civitai details are
+  fetched again), that the current index is kept as `index.sqlite.before-rebuild-<date>`, that files on disk are not
+  touched, and that it happens when the app is started again; its button reads *Rebuild at the next start*. While a
+  request waits, the section says "The index will be rebuilt when you restart the app." and has *Cancel the rebuild*
+  instead. Both buttons are off while the settings have a problem. Requests and cancels run off the page's thread.
+- A run without the instance lock (a second copy that could not take it) can still ask from its Settings tab; the
+  request waits for a start that holds the lock, and the pending line stays until then.
 
 ## Smaller fixes (`index.py`, `service.py`, `scan.py`, `hashing.py`, `config.py`, `ui/settings_tab.py`)
 
@@ -1251,7 +1267,9 @@ The one new feature of 0.2.2: a user-started clean index, for when the user want
   1`; `Library._scan_worker` passes `has_known=lambda rid=root.id: self._index.has_rows(rid)` to `scan.scan_root`, so
   a WSL root with rows is rescanned in two passes and a first scan in one, without listing every key.
   `scan._root_has_rows` keeps a fallback for callers that pass nothing (`known.__self__.has_rows`, else
-  `keys_for_root`). A fake `scan_root` in a test must accept the `has_known` keyword.
+  `keys_for_root`). When the index cannot say (an exception from any of them), it answers False and the root is
+  scanned in one pass, which is always right; a warning is logged. A fake `scan_root` in a test must accept the
+  `has_known` keyword.
 - **A removed source gets no rows back (B11).** Before, a source removed while a scan ran could have its rows written
   again by that scan. `Library._write_lock` (a plain lock, held only around one index write and never taken while
   `_lock` is held) guards "is this source still listed? then write its rows": the scan takes it around each batch
@@ -1262,33 +1280,49 @@ The one new feature of 0.2.2: a user-started clean index, for when the user want
 - **A cancelled scan is not a finished one (B12).** `scans.finished` and `scan_status()['finished_at']` are set only
   by a scan that went through its list of sources without a cancel (the user's, or the app closing) and without an
   error that ended the whole scan. A source that came back incomplete does not stop the scan from counting as
-  finished (its rows are kept; the errors are in `scan_status()['errors']`). Nothing in the app decided anything from
-  these values; the record is now true.
+  finished (its rows are kept; the errors are in `scan_status()['errors']`). A scan that ends while the app is closing
+  (`close()` has set `_shutdown` but not yet cancelled the scan) is not recorded as finished either. Nothing in the
+  app decided anything from these values; the record is now true.
 - **`actions.log` is bounded (B13).** `ACTIONS_LOG_MAX` = 5 MB. `_log_action` (under `_log_lock`) rotates first when
-  `actions.log` has passed it: `actions.log.new` is written first with the `start` lines of every action that has not
-  ended (read from the old file as a stream), then `actions.log` becomes `actions.log.1` (one older generation; an
-  earlier `.1` is replaced) and `.new` becomes `actions.log`. The current file alone always holds every unfinished
-  action, also one started before a rotation. After a rotation the file is not rotated again before it has grown by
-  `ACTIONS_LOG_MAX` more; after a failed one the log is left as it is and tried again after 10 % more growth. No
-  record is lost either way. The start-up check (`_note_unfinished_actions`, which only logs) reads `actions.log` as a
-  stream, and `actions.log.1` only when `actions.log` is missing (a kill between the two renames).
+  `actions.log` has passed it. `actions.log` is never moved and never absent: (1) `actions.log.new` is written with
+  the `start` lines of every action that has not ended (read from the current file as a stream), flushed to disk;
+  (2) `actions.log.1` is made a copy of the current file without moving it: a hard link under the temp name
+  `actions.log.1.part` (a copy of the bytes, flushed, where links fail), then `os.replace` onto `actions.log.1` (one
+  older generation; an earlier `.1` is replaced; a `.1.part` left by a kill is removed first); (3) one
+  `os.replace(actions.log.new, actions.log)`, the only swap of the current file. Before step 3 `actions.log` holds
+  everything, after it the carried start lines, so a kill at any step or a failure leaves every unfinished action
+  in `actions.log`. A failure leaves the current file untouched (`.new` and `.1.part` are removed) and the rotation
+  is tried again after 10 % more growth; after a rotation the file is not rotated again before it has grown by
+  `ACTIONS_LOG_MAX` more. No record is lost either way. The start-up check (`_note_unfinished_actions`, which only
+  logs) reads `actions.log` alone, as a stream; `actions.log.1` is history only and never read by the app.
 - **Side `win` on a Linux host (B20).** `_norm_path('win', p)` on a non-Windows host (`fsops.IS_WINDOWS` false) is
   `posixpath.normpath(p)`: case-sensitive, a backslash is a name character; `_is_inside('win', ...)` uses `/` there.
   Windows is unchanged. (The Settings tab's `_path_key`, which lower-cases Windows paths when it filters detected
   folders, is unchanged.)
-- **A read-only `settings.json` on Windows.** `config._replace_bad_file` lifts the read-only attribute of
-  `settings.json` for the swap (`_lift_readonly`, Windows only): a read-only file cannot be replaced, and the hard
-  link kept as `settings.json.broken-<time>` shares its attributes. After a swap that worked the kept copy gets the
-  attribute back (it is the file as the user had it); after one that failed the extra copy is removed first and the
-  attribute is put back on `settings.json`. So *Use the backup* and *Start with default settings* work on a read-only
-  file, and every rule of `# 0.2.1` holds: never a moment without a `settings.json`, nothing discarded without a copy,
-  a failed way out leaves no extra copy.
+- **Read-only settings files on Windows.** A read-only file cannot be replaced, and a hard link kept of it shares
+  its attributes, so a copy made first could not be removed again after a failure. So the read-only attribute is
+  lifted **before any copy is made**, and a file whose attribute is set but cannot be lifted is refused at once
+  (`ValueError`: "... is read-only, and that could not be changed (...). Remove the read-only attribute and try
+  again. Nothing was changed."), with no copy made and no file changed.
+  - `config._replace_bad_file` (*Use the backup*, and the swap of *Start with default settings*) lifts the attribute
+    of `settings.json`, keeps the old file as `settings.json.broken-<time>` (hard link, else a copy) and swaps in the
+    new file. After a swap that worked the kept copy gets the attribute back (it is the file as the user had it);
+    after one that failed the kept copy is removed first, then the attribute goes back on `settings.json`.
+  - `config.settings_reset` (*Start with default settings*) lifts the attribute of `settings.json.bak` first, then of
+    `settings.json` (a refusal of the second puts the first back), before the copy `settings.json.bak.broken-<time>`
+    is made. A swap that fails removes that copy before the backup's attribute goes back. The backup's attribute is
+    always put back as it was; `settings.json`'s as `_replace_bad_file` does.
+  - So both ways out work on read-only files, and every rule of `# 0.2.1` holds: never a moment without a
+    `settings.json`, nothing discarded without a copy, a failed way out leaves no extra copy and every attribute as
+    it was.
 - **A repeated folder id.** Still dropped (the first entry stays) and still not a problem (state `ok`, not inert,
   auto-empty as usual). `SettingsStatus.duplicate_roots` lists the dropped ids; the Library logs a warning naming each;
   `settings_status()['duplicate_roots']`; `Library.settings_notes()` gives one line per id ("A second folder with the
   id X in settings.json was ignored."), shown on the Settings tab with a close button
   (`dismiss_notice('duplicate-roots')`) and gone after the first settings save of the run (the file is then written
-  without the entry).
+  without the entry). The Settings tab redraws its notes right after each save (a folder switched on or off, the WSL
+  distro, the number fields, the switches, and the theme, also when the header's theme button saved it), so the line
+  goes at once.
 - **`Library.empty` refuses an empty iterable** ("Choose an entry.") as it refuses an empty list: the entries are made
   a list before the check.
 
@@ -1332,7 +1366,6 @@ for it; a pull request shows it as a check.
 - The second-copy search asks the settings port always, but the other 29 ports, and the check for a copy with another
   data folder, still skip a port that looks free; on Windows that misses a copy started with `--host 0.0.0.0`.
 - A WSL rescan does not see a file whose content changed with the same size and mtime (the Windows rescan never did):
-  the next full scan of a new index (*Rebuild index*) does.
+  the first scan after *Rebuild index* (a new, empty index) does.
 - An Empty batch that the helper fails as a whole (it hung or was killed) reports each of its entries as not emptied,
   also one it had removed just before; the Holding tab's next listing shows the truth.
-- During *Rebuild index* a page read at the very moment of the swap can fail once.

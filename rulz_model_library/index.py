@@ -73,10 +73,16 @@ def same_stat(size_a, mtime_a, size_b, mtime_b) -> bool:
 
 
 class Index:
-    def __init__(self, path, repair: bool = True) -> None:
+    def __init__(self, path, repair: bool = True, rebuild: bool = False) -> None:
         """repair=False: a damaged file is never moved or rebuilt; IndexDamaged is raised and nothing on disk is
-        changed (the read-only check leaves -wal and -shm as they are)."""
+        changed (the read-only check leaves -wal and -shm as they are).
+
+        rebuild=True (with repair; the user asked for a clean index, acted on at a start before anything else uses
+        the index): the existing index is moved aside as index.sqlite.before-rebuild-<time> and a new, empty one is
+        made. A damaged file is handled by the damaged-index path instead (not twice). When the move, or making the
+        new index, fails, the old index is opened as usual and `rebuild_failed` says why."""
         self._repair = repair
+        self._rebuild_asked = bool(rebuild) and repair
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
@@ -85,7 +91,8 @@ class Index:
         self._revision = 0
         self._closed = False
         self.rebuilt: dict | None = None  # set when a damaged index was moved aside and a new one made
-        self.replaced: dict | None = None  # set when the user had the index replaced (replace_on_purpose)
+        self.replaced: dict | None = None  # set when a rebuild the user asked for was done at this open
+        self.rebuild_failed = ''  # why a rebuild the user asked for was not done ('' = it was, or none was asked)
         self._open()
 
     # ---- opening, and a damaged file
@@ -117,6 +124,8 @@ class Index:
             # Not verified: a read-write open of a damaged file would let SQLite delete its -wal and -shm on close.
             raise IndexDamaged('The library index %s could not be checked (%s); it was left as it is.'
                                % (self.path, unchecked or 'no answer'))
+        if self._rebuild_asked and existed and self._rebuild_on_purpose():
+            return  # a new, empty index is in place
         try:
             self._open_checked(check=state != 'ok')
             return
@@ -141,19 +150,68 @@ class Index:
         self._conn().executescript(SCHEMA)
         self.rebuilt = {'reason': reason, 'kept': str(kept), 'at': time.time()}
 
-    def replace_on_purpose(self) -> Path:
-        """The user asked for a clean index: every connection is closed, index.sqlite and its -wal / -shm are moved
-        aside as index.sqlite.before-rebuild-<time> (never overwritten, never deleted) and a new, empty index is
-        made. Returns the kept file. When the move fails nothing is changed (IndexMoveError); the connections that
-        were closed are opened again by the threads that use them next. The caller makes sure no other thread is
-        writing (a scan, hashing, a Civitai run or a file action): a page read at this very moment can fail once."""
-        self._drop_conns()
-        kept = self._move_aside('before-rebuild')
-        log.warning('the index was replaced on purpose: the old one is kept as %s, a new index is made', kept)
-        self._conn().executescript(SCHEMA)
+    def _rebuild_on_purpose(self) -> bool:
+        """(At open, before anything uses the index.) The user asked for a clean index: index.sqlite and its -wal /
+        -shm are moved aside as index.sqlite.before-rebuild-<time> (never overwritten, never deleted) and a new,
+        empty index is made. True when the new index is in place. False when nothing was changed: the move failed,
+        or the new index could not be made and the old files were put back; `rebuild_failed` says why, and the old
+        index is then opened as usual."""
+        self._drop_conns()  # none are open yet; Windows cannot rename an open file
+        try:
+            kept = self._move_aside('before-rebuild')
+        except IndexMoveError as e:
+            self.rebuild_failed = str(e.__cause__ or e)
+            log.warning('the index could not be rebuilt as asked: it could not be moved aside (%s); the old index '
+                        'is used', self.rebuild_failed)
+            return False
+        try:
+            self._open_checked(check=False)
+        except Exception as e:
+            self._drop_conns()
+            reason = str(e) or type(e).__name__
+            try:
+                self._put_back(kept)
+            except OSError as back:
+                log.exception('the old index could not be put back from %s', kept)
+                raise IndexMoveError('A new library index could not be made (%s), and the old index could not be '
+                                     'put back: it is kept as %s. Close any program that uses these files and '
+                                     'start the app again.' % (reason, kept)) from back
+            self.rebuild_failed = 'the new index could not be made (%s)' % reason
+            log.warning('the index could not be rebuilt as asked: %s; the old index was put back and is used',
+                        self.rebuild_failed)
+            return False
         self.replaced = {'kept': str(kept), 'at': time.time()}
-        self._bump()
-        return kept
+        log.warning('the index was rebuilt as asked: the old one is kept as %s, a new index is made', kept)
+        return True
+
+    def _put_back(self, kept: Path) -> None:
+        """After a new index could not be made: whatever it left on the index's names is moved aside first (label
+        'failed-rebuild'; never deleted), then the old files go back to their names. Every rename goes onto a name
+        that does not exist (never overwritten); a failed one undoes the ones before it and raises OSError."""
+        left = [s for s in ('', '-wal', '-shm') if os.path.lexists(str(self.path) + s)]
+        if left:
+            aside = self._free_base('failed-rebuild')
+            self._rename_all([(Path(str(self.path) + s), Path(str(aside) + s)) for s in left])
+        self._rename_all([(Path(str(kept) + s), Path(str(self.path) + s)) for s in ('', '-wal', '-shm')
+                          if os.path.lexists(str(kept) + s)])
+
+    @staticmethod
+    def _rename_all(moves: list[tuple[Path, Path]]) -> None:
+        done: list[tuple[Path, Path]] = []
+        for src, dst in moves:
+            try:
+                if os.path.lexists(dst):
+                    raise FileExistsError(17, 'the name is taken', str(dst))
+                os.replace(src, dst)
+            except OSError:
+                for d_src, d_dst in reversed(done):
+                    try:
+                        if not os.path.lexists(d_src):
+                            os.replace(d_dst, d_src)
+                    except OSError:
+                        log.exception('could not put %s back as %s', d_dst, d_src)
+                raise
+            done.append((src, dst))
 
     @staticmethod
     def _quick_check(conn: sqlite3.Connection) -> list[str]:
@@ -210,16 +268,21 @@ class Index:
                 pass
         self._local = threading.local()
 
-    def _move_aside(self, label: str = 'broken') -> Path:
-        """index.sqlite -> index.sqlite.<label>-<time>, and its -wal / -shm to ...<label>-<time>-wal / -shm (label:
-        'broken' for a damaged file, 'before-rebuild' for one replaced on purpose). A name that is taken is never
-        overwritten. If a rename fails, the ones already done are undone and IndexMoveError is raised."""
+    def _free_base(self, label: str) -> Path:
+        """index.sqlite.<label>-<time>, with -2, -3 ... after the time when that name (or its -wal / -shm) is taken."""
         stamp = time.strftime('%Y%m%d-%H%M%S')
         base = self.path.with_name('%s.%s-%s' % (self.path.name, label, stamp))
         n = 2
         while any(os.path.lexists(str(base) + s) for s in ('', '-wal', '-shm')):
             base = self.path.with_name('%s.%s-%s-%d' % (self.path.name, label, stamp, n))
             n += 1
+        return base
+
+    def _move_aside(self, label: str = 'broken') -> Path:
+        """index.sqlite -> index.sqlite.<label>-<time>, and its -wal / -shm to ...<label>-<time>-wal / -shm (label:
+        'broken' for a damaged file, 'before-rebuild' for one the user asked to replace). A name that is taken is
+        never overwritten. If a rename fails, the ones already done are undone and IndexMoveError is raised."""
+        base = self._free_base(label)
         moves = [(self.path, base)]
         for s in ('-wal', '-shm'):
             src = Path(str(self.path) + s)

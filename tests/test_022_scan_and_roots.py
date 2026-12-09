@@ -132,6 +132,23 @@ def test_the_scan_fallback_without_has_known_still_asks_the_index(tmp_path):
     ix.close()
 
 
+def test_a_has_known_that_raises_falls_back_to_the_one_pass_scan(monkeypatch):
+    """The caller's has_known cannot answer (the index is busy, or closing): the one-pass scan, which is always
+    right, as for callers that give nothing."""
+    import sqlite3
+
+    def boom():
+        raise sqlite3.OperationalError('database is locked')
+
+    root = Root('r', 'R', 'wsl', '/x', 'custom')
+    assert scan._root_has_rows(root, None, boom) is False
+    fake = FakeHelper(monkeypatch)
+    got, errors = [], []
+    assert scan.scan_root(WSL_ROOT, 'Ubuntu-24.04', got.append, errors, None, known=lambda key: None,
+                          has_known=boom) is True
+    assert fake.calls == ['scan'] and len(got) == 2 and errors == []
+
+
 # ---------------------------------------------------------------- B11 and B12: a scan with a fake walk
 
 def win_root(path, rid='win-t'):
@@ -225,6 +242,22 @@ def test_a_cancelled_scan_is_not_recorded_as_finished(libs, tmp_path, monkeypatc
     scan_and_wait(lib)
     assert lib._index.last_finished() is not None
     assert lib.scan_status()['finished_at']
+
+
+def test_a_scan_that_ends_while_the_app_shuts_down_is_not_recorded_as_finished(libs, tmp_path, monkeypatch):
+    """close() sets the shutdown event before it cancels the scan: a scan that ends in between is not a finished
+    one either."""
+    lib = libs([win_root(tmp_path / 'm')])
+
+    def closing(r, distro, emit, errors, cancel=None, known=None, has_known=None):
+        emit(record(r, 'a.safetensors'))
+        lib._shutdown.set()  # the app is closing; the scan's cancel is not set yet
+        return True
+
+    monkeypatch.setattr(scan, 'scan_root', closing)
+    scan_and_wait(lib)
+    assert lib._index.last_finished() is None
+    assert lib.scan_status()['finished_at'] is None
 
 
 def test_a_scan_that_failed_as_a_whole_is_not_recorded_as_finished(libs, tmp_path, monkeypatch):
