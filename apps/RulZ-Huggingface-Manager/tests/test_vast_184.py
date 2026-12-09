@@ -472,7 +472,8 @@ def test_changed_key_message_names_the_address_once():
     e = vast.ssh_failure(HOST_KEY_CHANGED, DIRECT)
     assert e.why.startswith(f'{TITLE} (1.1.1.1:40001) {SENTENCE}, so ssh stopped (nothing was sent).')
     assert str(e).count('1.1.1.1:40001') == 1 and e.why.count('1.1.1.1:40001') == 1
-    assert "press \"Forget this host's key\"" in str(e) and 'press' not in e.why
+    assert "press Test on the attached instance on the vast.ai page, then \"Forget this host's key\"" in str(e) \
+        and 'press' not in e.why
     manual = vast.Conn(host='1.1.1.1', port=40001)  # its title is the address already
     m = vast.ssh_failure(HOST_KEY_CHANGED, manual)
     assert m.why.startswith(f'root@1.1.1.1:40001 {SENTENCE}, so ssh stopped (nothing was sent).')
