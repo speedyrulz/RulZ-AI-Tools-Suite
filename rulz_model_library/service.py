@@ -617,6 +617,13 @@ class Library:
     def _enabled_ids(self) -> tuple:
         return tuple(sorted(r.id for r in self._settings.roots if r.enabled))
 
+    def view_version(self) -> tuple:
+        """Cheap: changes whenever anything files(), file(), facets() or totals() return may have changed (an index
+        write, the sources or the WSL distro, the hash queue or the file being hashed). Equal values mean the page
+        can keep what it shows. (Hash progress bytes are not part of it: hash_status() has those.)"""
+        return (self._index.revision, self._enabled_ids(), self._active,
+                tuple(sorted((r.id, r.kind, r.label) for r in self._settings.roots)), self._hash.version)
+
     def _assemble(self) -> tuple[list[dict], dict[str, dict]]:
         sig = (self._index.revision, self._enabled_ids(), self._active,
                tuple(sorted((r.id, r.kind) for r in self._settings.roots)))
