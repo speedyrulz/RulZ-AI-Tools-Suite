@@ -6,6 +6,7 @@ import base64
 import json
 import logging
 import posixpath
+import re
 import shutil
 import tempfile
 import time
@@ -17,6 +18,7 @@ from nicegui.elements.markdown import prepare_content
 
 from .. import config, hub, vast
 from ..jobs import Job
+from ..platform_utils import to_local_path
 from .common import (SIZE_FORMAT_JS, browse_url, commit_fields, confirm, fmt_ago, fmt_date, frame, notify_error,
                      notify_ok, prompt, run_job)
 from .pickers import pick_local, pick_remote_folder
@@ -120,6 +122,127 @@ def file_icon(name: str, is_dir: bool) -> str:
 def is_text_file(name: str) -> bool:
     lower = name.lower()
     return _suffix(lower) in TEXT_EXT or lower in TEXT_NAMES or lower.startswith('readme')
+
+
+# ---------------------------------------------------------------- upload safety (decisions the page closure calls)
+
+_DRIVE_RELATIVE = re.compile(r'^[A-Za-z]:(?![\\/])')  # "C:" or "C:foo": relative to that drive's current folder
+
+
+def _typed_local_path(text: str) -> str:
+    """The typed folder as a full path, cleaned and converted but not normalised (".." still in it). Raises
+    ValueError for an empty box or a path that is not a full one. Does not check that the folder exists."""
+    cleaned = (text or '').strip().strip('"').strip("'").strip()
+    if not cleaned:  # also a quoted blank (" ")
+        raise ValueError('Choose a local folder first.')
+    # Checked before to_local_path: under WSL it turns "C:" into /mnt/c and "C:foo" into /mnt/c/foo, the whole drive.
+    if _DRIVE_RELATIVE.match(cleaned):
+        raise ValueError(f'Enter the folder\'s full path, not "{cleaned}".')
+    local_dir = to_local_path(cleaned)
+    if not Path(local_dir).is_absolute():
+        raise ValueError(f'Enter the folder\'s full path, not "{local_dir}".')
+    return local_dir
+
+
+def _full_local_path(text: str) -> str:
+    """The typed folder as a full, normalised path ("." and ".." collapsed the way the system reads them, see
+    hub.full_path; no drive mappings resolved). Raises ValueError for an empty box or a path that is not a full one.
+    Does not check that the folder exists."""
+    return hub.full_path(_typed_local_path(text))
+
+
+def _is_local_dir(local_dir: str) -> bool:
+    try:
+        return Path(local_dir).is_dir()
+    except OSError as e:  # a permission or network error: is_dir() does not swallow every one
+        raise ValueError(f'Could not open the local folder: {local_dir}') from e
+
+
+def resolve_push_folder(text: str) -> Path:
+    """The folder typed into "Push a whole folder", as a full path. Raises ValueError (plain message) when the box is
+    empty, the path is not a full one, or the folder does not exist. An empty box once became Path(''): the app's
+    own folder, which was then pushed (and with Mirror, the repo files not in it were deleted). Touches the disk
+    (a network path can hang): call it off the event loop."""
+    # Checked on the path as typed, then normalised: on Linux realpath reads "/data/missing/../models" as
+    # /data/models, a folder the typed path does not open.
+    local_dir = _typed_local_path(text)
+    if not _is_local_dir(local_dir):
+        raise ValueError(f'Local folder not found: {local_dir}')
+    return Path(hub.full_path(local_dir))
+
+
+def resolve_sync_folder(text: str, direction: str) -> str:
+    """The local folder of a bucket Sync, as a full path (the string the sync is given). Going up the folder must
+    exist; going down it may not exist yet (the sync creates it), but it must still be a full path: ".", ".." or "C:"
+    once meant the app's own folder. Call it off the event loop."""
+    if direction == 'up':
+        return str(resolve_push_folder(text))
+    return _full_local_path(text)
+
+
+def check_still_current(before, now, dialog_open: bool) -> bool:
+    """Whether a folder check that ran off the event loop still counts: the dialog is open and nothing changed while
+    it ran (``before`` / ``now``: the typed text, or the Sync dialog's change counter). Otherwise its result is for a
+    folder the box no longer shows, and it is dropped."""
+    return dialog_open and before == now
+
+
+def nothing_to_push_text(local_dir: Path, mirror: bool) -> str:
+    """What the app says when a push would send no file. A Mirror push then stops too: it would only delete."""
+    text = f'Nothing to push: {local_dir} has no files to upload.'
+    if mirror:
+        text += (' Mirror was not run, so nothing was deleted from the repo. To empty a repo folder, select its files '
+                 'and use Delete.')
+    return text
+
+
+def push_confirm_text(local_dir: Path, count: int, size: int, repo_id: str, dest: str,
+                      mirror: bool) -> tuple[str, str, str, str, str]:
+    """(title, message, OK label, OK colour, warning) for the question asked before every push."""
+    message = (f'From: {local_dir}\n{count} file(s), {hub.human_size(size)}\n'
+               f'To: {repo_id} / {dest or "(root)"}')
+    if mirror:
+        return ('Mirror the folder?', message, 'Mirror', 'warning',
+                'Files in the repo folder that do not exist locally will be deleted, in a last commit once every '
+                'upload has gone through.')
+    return 'Push this folder?', message, 'Push', 'primary', ''
+
+
+def model_card_pick(kind: str, paths: list) -> Path | None:
+    """The RulZ AI Trainer card folder to offer as a model card, or None. Only in a model repo: in a Space the card's
+    README would replace the README that holds the Space's settings. Elsewhere the pick is not looked at as a card
+    at all, so a damaged card is uploaded normally (without its helper files) instead of being refused."""
+    if kind != 'model':
+        return None
+    return hub.find_model_card(paths)
+
+
+def repo_privacy(summary: dict) -> bool | None:
+    """True / False when the repo is known to be private / public, None when that is not known."""
+    value = summary.get('private')
+    return value if isinstance(value, bool) else None
+
+
+def public_warning(private: bool | None) -> str | None:
+    """The warning shown before a model card upload: none for a private repo, and a warning when it is public or
+    could not be checked (not knowing must not read as private)."""
+    if private is True:
+        return None
+    if private is False:
+        return 'This repo is public: anyone can see these files.'
+    return 'Could not check whether this repo is public. If it is, anyone can see these files.'
+
+
+def overwrite_check_warning(check_failed: bool, is_bucket: bool) -> str | None:
+    """The warning shown when the check for files that already exist failed: none of them are flagged then."""
+    if not check_failed:
+        return None
+    text = 'Could not check which files already exist. Files with the same name will be overwritten.'
+    return text + ' A bucket keeps no earlier version.' if is_bucket else text
+
+
+def card_helpers_note(n: int) -> str:
+    return f'Left out: {n} model-card helper file(s) (card.json and civitai.txt are never uploaded).'
 
 
 @ui.page('/browse/{kind}/{namespace}/{name}')
@@ -621,13 +744,14 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
 
     # ======================================================================== upload
     async def confirm_upload(pairs: list[tuple[str | Path, str]], source_label: str,
-                             destination: str | None = None, warn_public: bool = False,
+                             destination: str | None = None, public_note: str | None = None,
                              warnings: list[str] | None = None, notes: list[str] | None = None
                              ) -> tuple[bool, str, bool]:
         """Show a summary of what will be uploaded. Returns (ok, commit message, create_pr).
         ``destination``: text for the Destination line when it is not the open folder (a model card goes to the
-        repo root). ``warn_public``: add the public-repo warning. ``warnings``: problems found in a model card;
-        Upload stays disabled until "Upload anyway" is ticked. ``notes``: plain extra lines under the destination."""
+        repo root). ``public_note``: the public-repo warning (see public_warning). ``warnings``: problems found in a
+        model card; Upload stays disabled until "Upload anyway" is ticked. ``notes``: plain extra lines under the
+        destination."""
         seen: set[str] = set()
         twice = sorted({d for _, d in pairs if d in seen or seen.add(d)})
         if twice:
@@ -636,10 +760,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             notify_error(f'{len(twice)} file(s) would be uploaded to the same place, e.g. "{twice[0]}". '
                          'Pick their folders instead, or upload them one at a time.')
             return False, '', False
+        check_failed = False
         try:
             conflicts = await run.io_bound(fs.existing, [d for _, d in pairs])
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001  (the upload stays possible, but the dialog says nothing was checked)
             conflicts = set()
+            check_failed = True
+        overwrite_note = overwrite_check_warning(check_failed, is_bucket)
         total = await run.io_bound(_local_total, [s for s, _ in pairs])  # thousands of stat calls: not on the loop
         dest = destination or state['folder'] or '(root)'
         with ui.dialog() as dialog, ui.card().classes('rulz-card w-[620px] max-w-[95vw] gap-3'):
@@ -658,10 +785,10 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     ui.label('Fix the card in RulZ AI Trainer and write it again, then upload it.') \
                         .classes('text-sm')
                 anyway = ui.checkbox('Upload anyway', value=False)
-            if warn_public:
+            if public_note:
                 with ui.row().classes('items-center gap-2 rz-warn no-wrap'):
                     ui.icon('warning')
-                    ui.label('This repo is public: anyone can see these files.')
+                    ui.label(public_note)
             with ui.scroll_area().classes('max-h-48 w-full rz-box'):
                 for _, d in pairs[:300]:
                     with ui.row().classes('items-center gap-2 no-wrap'):
@@ -674,6 +801,10 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 with ui.row().classes('items-center gap-2 rz-warn no-wrap'):
                     ui.icon('warning')
                     ui.label(f'{len(conflicts)} file(s) already exist and will be overwritten.')
+            if overwrite_note:
+                with ui.row().classes('items-center gap-2 rz-warn no-wrap'):
+                    ui.icon('warning')
+                    ui.label(overwrite_note)
             msg, pr = commit_fields(fs, f'Upload {len(pairs)} file(s)' if len(pairs) > 1 else
                                     f'Upload {pairs[0][1]}')
             with ui.row().classes('w-full justify-end gap-2'):
@@ -712,7 +843,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         if not paths:
             return
         dest_folder = state['folder']
-        card_dir = await run.io_bound(hub.find_model_card, paths)
+        card_dir = await run.io_bound(model_card_pick, kind, paths)  # model repos only
         pairs = None
         warnings: list[str] = []
         notes: list[str] = []
@@ -729,20 +860,31 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             if as_card:
                 pairs = card_pairs
                 warnings = await run.io_bound(hub.card_warnings, card_dir, manifest)
+        dropped: list[str] = []
         if pairs is None:
             pairs = await run.io_bound(hub.local_items_to_uploads, paths, dest_folder)
-            if card_dir is not None:
-                pairs, dropped = hub.drop_card_files(card_dir, pairs)
-                if dropped:
-                    notes.append(f'Left out: {" and ".join(dropped)} (they are never uploaded).')
+            # Whatever was picked: a model card's card.json and civitai.txt never leave this computer.
+            pairs, dropped = await run.io_bound(hub.drop_card_helpers, pairs)
+            if dropped:
+                notes.append(card_helpers_note(len(dropped)))
             card_dir = None
         if not pairs:
-            ui.notify('Nothing to upload (empty folders?)', type='warning')
+            if dropped:
+                ui.notify('Nothing to upload: only model-card helper files were picked, and those are never '
+                          'uploaded.', type='warning')
+            else:
+                ui.notify('Nothing to upload (empty folders?)', type='warning')
             return
         if card_dir is not None:
+            private = repo_privacy(state['summary'])
+            if private is None:  # the summary did not load: ask once more rather than skip the warning
+                try:
+                    private = repo_privacy(await run.io_bound(hub.repo_summary, kind, repo_id))
+                except Exception:  # noqa: BLE001  (still unknown: the dialog says so)
+                    private = None
             ok, message, create_pr = await confirm_upload(
                 pairs, 'a model card', destination='(root) - the repo root, not the open folder',
-                warn_public=state['summary'].get('private') is False, warnings=warnings)
+                public_note=public_warning(private), warnings=warnings)
         else:
             ok, message, create_pr = await confirm_upload(pairs, 'this computer', notes=notes)
         if not ok:
@@ -807,8 +949,16 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         if not ok or not staged:
             shutil.rmtree(tmp, ignore_errors=True)
             return
-        pairs = [(p, hub.join(dest_folder, n)) for n, p in staged.items()]
-        ok, message, create_pr = await confirm_upload(pairs, 'the browser')
+        # The browser gives no folder, so only the content says whether a card.json is a model card's helper file.
+        helpers = await run.io_bound(hub.staged_card_helpers, list(staged.values()))
+        pairs = [(p, hub.join(dest_folder, n)) for n, p in staged.items() if p not in helpers]
+        if not pairs:
+            shutil.rmtree(tmp, ignore_errors=True)
+            ui.notify('Nothing to upload: only model-card helper files were dropped, and those are never uploaded.',
+                      type='warning')
+            return
+        ok, message, create_pr = await confirm_upload(pairs, 'the browser',
+                                                      notes=[card_helpers_note(len(helpers))] if helpers else None)
         if not ok:
             shutil.rmtree(tmp, ignore_errors=True)
             return
@@ -854,7 +1004,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 run_btn = ui.button('Run sync', icon='sync')
                 run_btn.disable()
 
-        plan_state: dict = {'file': None, 'ticket': 0}
+        plan_state: dict = {'file': None, 'ticket': 0, 'local': '', 'checking': False}
 
         def patterns(v: str | None) -> list[str]:
             return [p.strip() for p in (v or '').split(',') if p.strip()]
@@ -871,20 +1021,28 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             el.on_value_change(invalidate)
 
         async def do_preview() -> None:
-            from ..platform_utils import to_local_path
-            local_dir = to_local_path(local.value or '')
-            if not local_dir:
-                notify_error('Choose a local folder first.')
+            if plan_state['checking']:  # a second click while the folder is checked
                 return
-            if dir_toggle.value == 'up' and not Path(local_dir).is_dir():
-                notify_error(f'Local folder not found: {local_dir}')
-                return
+            plan_state['checking'] = True
+            # Taken before the check: any change to the dialog meanwhile (or closing it, which ends in invalidate())
+            # moves the ticket, and then this result is for settings the dialog no longer shows.
             invalidate()
-            ticket = plan_state['ticket']
+            ticket, direction = plan_state['ticket'], dir_toggle.value
+            try:  # off the loop: an unreachable network path can hang for seconds
+                local_dir = await run.io_bound(resolve_sync_folder, local.value or '', direction)
+            except ValueError as e:
+                if check_still_current(ticket, plan_state['ticket'], dialog.value):
+                    notify_error(str(e))
+                return
+            finally:
+                plan_state['checking'] = False
+            if not check_still_current(ticket, plan_state['ticket'], dialog.value):
+                return
+            plan_state['local'] = local_dir  # Run uses this checked folder, not the box read again
             plan_file = str(Path(tempfile.mkdtemp(prefix='rulz-hf-plan-')) / 'plan.jsonl')
             preview_btn.props('loading')
             try:
-                plan = await run.io_bound(fs.sync, local_dir, remote.value or '', dir_toggle.value, delete.value,
+                plan = await run.io_bound(fs.sync, local_dir, remote.value or '', direction, delete.value,
                                           patterns(include.value), patterns(exclude.value), plan_file)
             except Exception as e:  # noqa: BLE001
                 shutil.rmtree(Path(plan_file).parent, ignore_errors=True)
@@ -931,8 +1089,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             plan_state['file'] = None  # the job owns the plan from here
             dialog.submit(None)
             down = dir_toggle.value == 'down'
-            from ..platform_utils import to_local_path
-            local_dir = Path(to_local_path(local.value or ''))
+            local_dir = Path(plan_state['local'])  # the folder checked and planned in do_preview
 
             def work(job: Job) -> Path | None:
                 try:
@@ -969,23 +1126,52 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 # huggingface_hub refuses a pull request for a folder upload on any branch but main
                 pr.value = False
                 pr.set_visibility(False)
+            chosen: dict = {'checking': False}
+
+            async def push() -> None:
+                if chosen['checking']:  # a second click while the folder is checked
+                    return
+                chosen['checking'] = True
+                typed = local.value or ''
+                try:  # checked here, so a wrong path leaves the dialog open to fix it; off the loop (network paths)
+                    checked = await run.io_bound(resolve_push_folder, typed)
+                except ValueError as e:
+                    if check_still_current(typed, local.value or '', dialog.value):
+                        notify_error(str(e))
+                    return
+                finally:
+                    chosen['checking'] = False
+                # Cancelled, or the box edited while the check ran: drop the result (pressing Push again checks anew).
+                if not check_still_current(typed, local.value or '', dialog.value):
+                    return
+                chosen['dir'] = checked
+                dialog.submit(True)
             with ui.row().classes('w-full justify-end gap-2'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
-                ui.button('Push', icon='upload', on_click=lambda: dialog.submit(True))
-        if not await dialog:
+                ui.button('Push', icon='upload', on_click=push) \
+                    .bind_enabled_from(local, 'value', backward=lambda v: bool(to_local_path(v or '').strip()))
+        if not await dialog or 'dir' not in chosen:
             return
-        from ..platform_utils import to_local_path
-        local_dir = Path(to_local_path(local.value or ''))
-        if not local_dir.is_dir():
-            notify_error(f'Local folder not found: {local_dir}')
-            return
-        if mirror.value and not await confirm('Mirror the folder?', 'Files in the repo folder that do not exist '
-                                              'locally will be deleted, in a last commit once every upload has '
-                                              'gone through.', ok_label='Mirror', ok_color='warning'):
-            return
+        local_dir = chosen['dir']
         dest, message, create_pr, mirror_v = (remote.value or '').strip('/'), msg.value or 'Upload folder', \
             bool(pr.value), bool(mirror.value)
-        run_job(f'Push {local_dir.name} to {repo_id}',
+        n = ui.notification(f'Counting the files in {local_dir.name or local_dir}...', spinner=True, timeout=None)
+        # Counted with the same ignore rules the push uses. Files added or changed after the count are not in it
+        # (the job looks for model-card helper files again right before it uploads).
+        try:
+            count, size = await run.io_bound(hub.push_file_summary, local_dir)
+        except Exception as e:  # noqa: BLE001
+            notify_error(e)
+            return
+        finally:
+            n.dismiss()
+        if not count:
+            ui.notify(nothing_to_push_text(local_dir, mirror_v), type='warning', multi_line=True)
+            return
+        title, text, ok_label, ok_color, warning = push_confirm_text(local_dir, count, size, repo_id, dest, mirror_v)
+        if not await confirm(title, text, ok_label=ok_label, ok_color=ok_color, warning=warning):
+            return
+        run_job(f'Push {local_dir.name or local_dir} to {repo_id}',
                 lambda job: fs.upload_folder(local_dir, dest, message, mirror_v, create_pr),
                 icon='upload', success='Folder pushed', after=after_change)
 
