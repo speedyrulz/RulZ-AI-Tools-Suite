@@ -30,6 +30,7 @@ from types import SimpleNamespace
 
 from fastapi import Request
 from nicegui import app, background_tasks, run, ui
+from nicegui.binding import BindableProperty
 
 from rulztrainer.archs import get_arch
 from rulztrainer.config import (ANIMA_TURBO_SAMPLE, AUTOMAGIC, KEEL, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES,
@@ -61,7 +62,7 @@ from rulztrainer.app.rules import (CUSTOM, EXTRA_TARGETS, FAMILY_FORM_KEYS, FAMI
                                    N_BLOCKS, N_BLOCKS_MAX, PRODIGYPLUS_LOCKS, SUBJECT_ISOLATION_KEYS, SUBJECT_REG_KEYS,
                                    TARGETS, _LORA_MODE_VALUES, anima_29b, default_save_path,
                                    family_blocks, file_quant_options, is_wan22_14b_arch, merge_loras_clean,
-                                   new_training_note, preset_arch, reset_subject_settings, schedule_reason,
+                                   model_state, new_training_note, preset_arch, reset_subject_settings, schedule_reason,
                                    single_file_source_allowed, sync_alpha_scale, sync_schedule, sync_weight_noise)
 try:  # renting a vast.ai GPU and sending a run there: a missing or broken module only leaves it out
     from rulztrainer import vastui
@@ -129,21 +130,22 @@ def _keyframe_config(preset: str, model_path: str = "", sample_model_path: str =
                        finetune=bool(finetune))
 
 
-def h3_keyframes_visible(preset: str, model_path: str = "", **kw) -> bool:
+def h3_keyframes_visible(preset: str, model_path: str = "", family: str | None = None, **kw) -> bool:
     """True when the form's run is MiniMax H3 and its samples render the FL2VA base: its sample clips can start / end
     on a picture (sample_start_images / sample_end_images). The rule is config.TrainConfig.h3_fl2va_base's: the
     sampling model when one is set (not on a fine-tune), else the training model's file (files) or path. kw:
-    sample_model_path, transformer_file, files, finetune (form_keyframe_args)."""
+    sample_model_path, transformer_file, files, finetune (form_keyframe_args). family: the family the page's show and
+    hide read (its ModelShowHide); None: the preset's or the path's."""
     # (the family as the form shows it, preset_arch: never from a kept single file's name)
-    return (preset_arch(preset, model_path) == "minimax_h3"
-            and _keyframe_config(preset, model_path, **kw).h3_fl2va_base())
+    family = preset_arch(preset, model_path) if family is None else family
+    return family == "minimax_h3" and _keyframe_config(preset, model_path, **kw).h3_fl2va_base()
 
 
-def h3_references_visible(preset: str, model_path: str = "", **kw) -> bool:
+def h3_references_visible(preset: str, model_path: str = "", family: str | None = None, **kw) -> bool:
     """The sample reference pictures field (and whether to_config keeps its value): the form's run is MiniMax H3 and
-    its samples render the Ref2VA base, h3_keyframes_visible's rule for the other base (kw: as there)."""
-    return (preset_arch(preset, model_path) == "minimax_h3"
-            and not _keyframe_config(preset, model_path, **kw).h3_fl2va_base())
+    its samples render the Ref2VA base, h3_keyframes_visible's rule for the other base (family, kw: as there)."""
+    family = preset_arch(preset, model_path) if family is None else family
+    return family == "minimax_h3" and not _keyframe_config(preset, model_path, **kw).h3_fl2va_base()
 
 
 def reference_lines(text: str) -> list[str]:
@@ -155,11 +157,12 @@ def reference_lines(text: str) -> list[str]:
     return lines
 
 
-def sample_start_images_visible(preset: str, model_path: str = "", **kw) -> bool:
+def sample_start_images_visible(preset: str, model_path: str = "", family: str | None = None, **kw) -> bool:
     """The sample start pictures field (and whether to_config keeps its value): Wan 2.2 I2V-A14B's start pictures,
-    or MiniMax H3 FL2VA's first frames (kw: as h3_keyframes_visible)."""
-    family = preset_arch(preset, model_path)
-    return wan22_14b_field_visible("sample_start_images", family) or h3_keyframes_visible(preset, model_path, **kw)
+    or MiniMax H3 FL2VA's first frames (family, kw: as h3_keyframes_visible)."""
+    family = preset_arch(preset, model_path) if family is None else family
+    return (wan22_14b_field_visible("sample_start_images", family)
+            or h3_keyframes_visible(preset, model_path, family=family, **kw))
 
 
 def form_keyframe_args(w: dict) -> dict:
@@ -2661,6 +2664,20 @@ def _rules_state(name: str) -> property:
 
 
 KEEP = object()  # Form.restore's explicit_arch when not given: the form keeps its own
+
+
+class ModelShowHide:
+    """The one source the Train tab's model show/hide sites follow (one per page): `state` is rules.model_state() of
+    the page's form (preset, path, the family the show/hide rules read, the effective family), a NiceGUI bindable
+    property, so a site bound to it re-runs when the value changes and only then. build_page sets it from one function
+    on each of its three inputs: a change of the model preset's value, of the model path's value (whoever sets them),
+    and an assignment of the engine's explicit_arch (its hook). A site's function reads only that value. NiceGUI drops
+    the links when the page's elements go (the holder is then collected); the state must be set before the first
+    binding, or NiceGUI would poll the holder."""
+    state = BindableProperty()
+
+    def __init__(self, state: form_rules.ModelState):
+        self.state = state
 
 
 class Form:
@@ -20595,17 +20612,25 @@ def build_page(local: bool = True):
                             w["model_path"] = ui.input("Custom path or HF repo id", value=d.model_path) \
                                 .classes("w-96 max-w-full") \
                                 .bind_visibility_from(w["model_preset"], "value", lambda p: p == CUSTOM)
-                            def files_allowed(_=None):  # the effective family: the preset, or a Custom path typed
-                                return single_file_source_allowed(f.effective_family())
+                            # the one source the model show/hide sites follow (ModelShowHide): set from the form's
+                            # controls now on each of its three inputs, the preset's and the path's changes (their
+                            # first handlers, before the Model rules') and an assignment of the loaded model type
+                            model_view = ModelShowHide(model_state(f.rules))
 
-                            for vis_key in ("model_preset", "model_path"):
-                                w["model_source"].bind_visibility_from(w[vis_key], "value", files_allowed)
+                            def follow_model_state():
+                                model_view.state = model_state(f.rules)
+
+                            w["model_preset"].on_value_change(follow_model_state)
+                            w["model_path"].on_value_change(follow_model_state)
+                            f.rules.explicit_arch_hook = follow_model_state
+                            # the effective family: the preset, or a Custom path typed, or a loaded model type
+                            w["model_source"].bind_visibility_from(
+                                model_view, "state", lambda m: single_file_source_allowed(m.effective))
                             # each family has its own default targets (and the rest of the Model rules)
                             f.rules.wire("family_targets", "model_preset", "model_path")
                             data_menu = ui.select({"": "Choose...", **VIDEO_DATA_PRESETS}, value="",
                                                   label="Training data").classes("w-60") \
-                                .bind_visibility_from(w["model_preset"], "value",
-                                                      lambda p: preset_arch(p, w["model_path"].value) in VIDEO_ARCHS) \
+                                .bind_visibility_from(model_view, "state", lambda m: m.family in VIDEO_ARCHS) \
                                 .tooltip("What the dataset holds, for a video model. Video only: clips train every "
                                          "LoRA layer. Photos only: pictures train the feed-forward layers of every "
                                          "block and leave the attention, which carries motion, alone. Photos + "
@@ -20623,8 +20648,8 @@ def build_page(local: bool = True):
                                     .props("outline")
                         dl_status = hint("")
                         files_col = ui.column().classes("w-full gap-0")
-                        for vis_key in ("model_preset", "model_path"):
-                            files_col.bind_visibility_from(w[vis_key], "value", files_allowed)
+                        files_col.bind_visibility_from(model_view, "state",
+                                                       lambda m: single_file_source_allowed(m.effective))
                         with files_col:
                             with ui.column().classes("w-full gap-3").bind_visibility_from(
                                     w["model_source"], "value", lambda x: x == FILE_SOURCE):
@@ -20670,12 +20695,9 @@ def build_page(local: bool = True):
                                 tf2_inp.tooltip("Wan 2.2 A14B only: the low-noise expert file "
                                                 "(wan2.2_{t2v|i2v}_low_noise_14B_{fp16|fp8_scaled}.safetensors). "
                                                 "Empty: downloaded in the format picked above.")
-                                for vis_key in ("model_preset", "model_path"):
-                                    tf2_inp.parent_slot.parent.bind_visibility_from(
-                                        w[vis_key], "value",
-                                        lambda _: wan22_14b_field_visible(
-                                            "transformer_file_2",
-                                            preset_arch(w["model_preset"].value, w["model_path"].value)))
+                                tf2_inp.parent_slot.parent.bind_visibility_from(
+                                    model_view, "state",
+                                    lambda m: wan22_14b_field_visible("transformer_file_2", m.family))
 
                                 def _update_tf_label(_=None):
                                     fam = preset_arch(w["model_preset"].value, w["model_path"].value)
@@ -20700,8 +20722,7 @@ def build_page(local: bool = True):
                                              "LTX-2.3: the checkpoint's own (nothing is downloaded).")
                                 path_input(f, "tokenizer_path", "Tokenizer folder (optional)", "dir", "", "w-[40rem]") \
                                     .tooltip("Empty: downloaded with the model.")
-                        with fields().bind_visibility_from(
-                                w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "zimage"):
+                        with fields().bind_visibility_from(model_view, "state", lambda m: m.family == "zimage"):
                             w["zimage_variant"] = ui.select(
                                 {"auto": "auto (from the model name)", "base": "Base", "turbo": "Turbo"},
                                 value=getattr(d, "zimage_variant", "auto"), label="Z-Image variant") \
@@ -20725,8 +20746,7 @@ def build_page(local: bool = True):
                                        "model_source"):
                                 w[_k].on_value_change(show_zimage_variant)
                             show_zimage_variant()
-                        with fields().bind_visibility_from(
-                                w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "sdxl"):
+                        with fields().bind_visibility_from(model_view, "state", lambda m: m.family == "sdxl"):
                             w["sdxl_prediction"] = ui.select({"auto": "auto (from the model's own files)",
                                                               "epsilon": "epsilon (noise)",
                                                               "v_prediction": "v-prediction"},
@@ -20748,7 +20768,7 @@ def build_page(local: bool = True):
                              "(not nvfp4). Block swap, model split, fine-tune, LoKr / OFT / BOFT / the combined adapters / DoRA, likeness boosters "
                              "(attention, Keel face gain, hull) and the like are greyed out with the reason, and "
                              "a loaded config that sets one has it reset.").bind_visibility_from(
-                            w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "sdxl")
+                            model_view, "state", lambda m: m.family == "sdxl")
                         hint("LTX-2.5: uses the gated Hugging Face diffusers repo (Lightricks/LTX-2.5-Diffusers; split "
                              "ComfyUI files and single files are not supported yet). Accept the LTX-2.x Community "
                              "License Agreement on Hugging Face and run hf auth login before the first download; "
@@ -20756,7 +20776,7 @@ def build_page(local: bool = True):
                              "connectors, vae, audio_vae, vocoder, text_encoder (Gemma 4, ~24 GB, caching only), "
                              "tokenizer and scheduler are downloaded (never the distilled transformer/, diffusion "
                              "decoder or upsamplers).").bind_visibility_from(
-                            w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "ltx25")
+                            model_view, "state", lambda m: m.family == "ltx25")
                         with fields() as wan14_row:
                             w["wan_experts"] = ui.select(
                                 {"both": "Both experts (high + low, alternating)",
@@ -20772,22 +20792,15 @@ def build_page(local: bool = True):
                                 .tooltip("Optimizer steps on one expert before swapping to the other (default 10; "
                                          "only used when Experts to train is both).") \
                                 .bind_visibility_from(w["wan_experts"], "value", lambda x: x == "both")
-                        for vis_key in ("model_preset", "model_path"):
-                            wan14_row.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: wan22_14b_field_visible(
-                                    "wan_experts", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        wan14_row.bind_visibility_from(model_view, "state",
+                                                       lambda m: wan22_14b_field_visible("wan_experts", m.family))
                         wan14_hint = hint("Wan 2.2 A14B: two 14B experts (high-noise for early steps, low-noise for "
                                           "later steps; switched at 0.875 T2V / 0.9 I2V). Only one expert sits on "
                                           "the GPU at a time while the other waits in system RAM (~15 GB free RAM "
                                           "needed for a pair at int8). Uses the Wan 2.1 VAE (254 MB, not the 5B's) "
                                           "and UMT5-XXL. Apache-2.0, not gated. Not yet tested on the real model or "
                                           "in ComfyUI.")
-                        for vis_key in ("model_preset", "model_path"):
-                            wan14_hint.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: is_wan22_14b_arch(
-                                    preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        wan14_hint.bind_visibility_from(model_view, "state", lambda m: is_wan22_14b_arch(m.family))
                         subhead("GPUs and memory")
                         with fields():
                             w["multi_gpu"] = ui.select({"off": "single GPU",
@@ -21157,15 +21170,12 @@ def build_page(local: bool = True):
                                          "(loss = video + audio_loss_weight x audio, default 1.0; 0 trains video "
                                          "only). Clips without a sound track, clips in Spread over the whole video "
                                          "mode, and pictures train video only and leave the audio layers untouched.") \
-                                .bind_visibility_from(w["model_preset"], "value",
-                                                      lambda p: is_ltx_arch(preset_arch(p, w["model_path"].value)))
-                        video_row.bind_visibility_from(w["model_preset"], "value",
-                                                       lambda p: preset_arch(p, w["model_path"].value) in VIDEO_ARCHS)
+                                .bind_visibility_from(model_view, "state", lambda m: is_ltx_arch(m.family))
+                        video_row.bind_visibility_from(model_view, "state", lambda m: m.family in VIDEO_ARCHS)
                         hint("LTX-2.5: trained on long single-paragraph audio-visual captions (describing the scene, "
                              "motion, camera and sound together) and does worse on short ones. Write full "
                              "single-paragraph captions for both training clips and sample prompts."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: preset_arch(p, w["model_path"].value) == "ltx25")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "ltx25")
                         with advanced("Captions and cache"):
                             with fields():
                                 w["caption_dropout"] = ui.number("Caption dropout", value=d.caption_dropout, min=0,
@@ -21513,12 +21523,10 @@ def build_page(local: bool = True):
                                 w[f"target_{t}"] = ui.checkbox(t, value=t in d.resolved_lora_targets())
                             for t, (families, tip) in EXTRA_TARGETS.items():
                                 w[f"target_{t}"] = ui.checkbox(t, value=t in d.resolved_lora_targets()) \
-                                    .bind_visibility_from(w["model_preset"], "value",
-                                                          lambda p, fs=families: preset_arch(p, w["model_path"].value)
-                                                          in fs).tooltip(tip)
+                                    .bind_visibility_from(model_view, "state",
+                                                          lambda m, fs=families: m.family in fs).tooltip(tip)
                             w["train_text_embedder"] = ui.checkbox("DiT text projection blocks", value=False) \
-                                .bind_visibility_from(w["model_preset"], "value",
-                                                      lambda p: preset_arch(p, w["model_path"].value) == "moss_image") \
+                                .bind_visibility_from(model_view, "state", lambda m: m.family == "moss_image") \
                                 .tooltip("Also train the 2-block text projection inside the DiT")
                         with advanced("Blocks to train"):
                             with fields():
@@ -21552,14 +21560,12 @@ def build_page(local: bool = True):
                                         .props("dense size=xs").classes("text-xs")
                                     if i >= min(N_BLOCKS.values()):  # blocks only some families have
                                         cb.bind_visibility_from(
-                                            w["model_preset"], "value",
-                                            lambda p, i=i: i < family_blocks(p, w["model_path"].value))
+                                            model_view, "state", lambda m, i=i: i < family_blocks(m.preset, m.path))
                                     block_boxes.append(cb)
                             # the text and the boxes follow each other (the boxes first, as they were registered)
                             f.rules.wire("lora_blocks", "lora_blocks", boxes=block_boxes)
                         with ui.column().classes("w-full gap-0").bind_visibility_from(
-                                w["model_preset"], "value",
-                                lambda p: preset_arch(p, w["model_path"].value) in VIDEO_ARCHS):
+                                model_view, "state", lambda m: m.family in VIDEO_ARCHS):
                             with advanced("Photos in a video dataset"):
                                 hint("When the dataset holds clips and photos: what a batch of photos trains. The "
                                      "rest of the LoRA still acts on the photos but learns from the clips alone, so "
@@ -22060,9 +22066,7 @@ def build_page(local: bool = True):
                                         "75% after; with it Automagic 4 at 2.5e-4 with its ceiling at 2.5e-4, 0.25 MP "
                                         "and the reference timesteps. Fizgig reports its best likeness with it on "
                                         "three people's sets; not measured here yet") \
-                                    .bind_visibility_from(w["model_preset"], "value",
-                                                          lambda p: preset_arch(p, w["model_path"].value)
-                                                          == "minimax_h3_image")
+                                    .bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3_image")
                                 clean_hint = hint("")
 
                                 def clean_hint_update(_=None):
@@ -22166,21 +22170,31 @@ def build_page(local: bool = True):
                                      "is read by the text encoder's vision tower (loaded at the start for this, then "
                                      "freed) and packed as reference rows, as ComfyUI's MiniMax H3 Reference to Video "
                                      "node does. Probes never use them. Not yet checked against real weights.")
-                        for vis_key in ("model_preset", "model_path", "model_source", "transformer_file", "finetune"):
+                        # (two inputs: the model, and the sampling model, model source, transformer file and fine-tune
+                        # that decide H3's FL2VA / Ref2VA rule: bound to each, the sampling model's further down)
+                        def show_start_images(_=None):
+                            m = model_view.state
+                            return sample_start_images_visible(m.preset, m.path, family=m.family,
+                                                               **form_keyframe_args(w))
+
+                        def show_end_images(_=None):
+                            m = model_view.state
+                            return h3_keyframes_visible(m.preset, m.path, family=m.family, **form_keyframe_args(w))
+
+                        def show_reference_images(_=None):
+                            m = model_view.state
+                            return h3_references_visible(m.preset, m.path, family=m.family, **form_keyframe_args(w))
+
+                        w["sample_start_images"].bind_visibility_from(model_view, "state", show_start_images)
+                        w["sample_end_images"].bind_visibility_from(model_view, "state", show_end_images)
+                        w["sample_reference_images"].bind_visibility_from(model_view, "state", show_reference_images)
+                        for vis_key in ("model_source", "transformer_file", "finetune"):
                             if vis_key not in w:
                                 continue
-                            w["sample_start_images"].bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: sample_start_images_visible(w["model_preset"].value, w["model_path"].value,
-                                                                      **form_keyframe_args(w)))
-                            w["sample_end_images"].bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: h3_keyframes_visible(w["model_preset"].value, w["model_path"].value,
-                                                               **form_keyframe_args(w)))
-                            w["sample_reference_images"].bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: h3_references_visible(w["model_preset"].value, w["model_path"].value,
-                                                                **form_keyframe_args(w)))
+                            w["sample_start_images"].bind_visibility_from(w[vis_key], "value", show_start_images)
+                            w["sample_end_images"].bind_visibility_from(w[vis_key], "value", show_end_images)
+                            w["sample_reference_images"].bind_visibility_from(w[vis_key], "value",
+                                                                              show_reference_images)
                         with fields():
                             aspect0, mp0 = size_aspect(d.sample_width, d.sample_height)
                             w["sample_aspect"] = ui.select(SAMPLE_ASPECTS, value=aspect0, label="Sample aspect ratio") \
@@ -22212,13 +22226,13 @@ def build_page(local: bool = True):
                             path_input(f, "turbo_lora_2", "Low-noise Turbo LoRA file", "file", "", "w-[30rem]") \
                                 .tooltip("Wan 2.2 A14B only: the Lightning / turbo LoRA for the low-noise expert "
                                          "(the field beside it is the high-noise expert's).")
-                            for vis_key in ("turbo_mode", "model_preset", "model_path"):
-                                f.w["turbo_lora_2"].parent_slot.parent.bind_visibility_from(
-                                    w[vis_key], "value",
-                                    lambda _: wan22_14b_field_visible(
-                                        "turbo_lora_2",
-                                        preset_arch(w["model_preset"].value, w["model_path"].value),
-                                        turbo_mode=w["turbo_mode"].value))
+                            def show_turbo_lora_2(_=None):  # (two inputs: the model and the turbo mode, bound to both)
+                                return wan22_14b_field_visible("turbo_lora_2", model_view.state.family,
+                                                               turbo_mode=w["turbo_mode"].value)
+
+                            turbo2_row = f.w["turbo_lora_2"].parent_slot.parent
+                            turbo2_row.bind_visibility_from(w["turbo_mode"], "value", show_turbo_lora_2)
+                            turbo2_row.bind_visibility_from(model_view, "state", show_turbo_lora_2)
                             w["turbo_lora_strength"] = ui.number("Turbo LoRA strength", value=d.turbo_lora_strength,
                                                                  step=0.05).classes("w-44") \
                                 .bind_visibility_from(w["turbo_mode"], "value", lambda x: x != "none")
@@ -22239,17 +22253,13 @@ def build_page(local: bool = True):
                         hint("FIBO 2.0: with its turbo LoRA (Edit Turbo as a LoRA on dev) samples render 4 steps at "
                              "CFG 1; without it Bria samples dev at 50 steps / CFG 5 (20-30 is fine for previews). An "
                              "empty negative prompt means the null caption it was trained with. Prompts can be plain "
-                             "sentences or VGL JSON captions.").bind_visibility_from(
-                            w["model_preset"], "value", lambda p: is_fibo_preset(p, w["model_path"].value))
+                             "sentences or VGL JSON captions.").bind_visibility_from(model_view, "state", lambda m: m.family == "fibo2")
                         hint("Krea 2: with its turbo LoRA samples render 8 steps at CFG 1. Without it, Raw needs "
                              "many steps with guidance (Krea's pipeline: 28 steps at their guidance 4.5, CFG 5.5 "
-                             "here).").bind_visibility_from(
-                            w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "krea2")
+                             "here).").bind_visibility_from(model_view, "state", lambda m: m.family == "krea2")
                         hint("Qwen-Image 2.1: with its turbo LoRA samples render 8 steps at CFG 1 on the Turbo "
                              "checkpoint's own schedule. Without it, 25 steps at CFG 1 (ComfyUI's template; the model "
-                             "is meant to be sampled without guidance).").bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "qwen_image21")
+                             "is meant to be sampled without guidance).").bind_visibility_from(model_view, "state", lambda m: m.family == "qwen_image21")
                         hint("Ideogram 4: a new setup renders full samples, without a turbo LoRA: Ideogram's "
                              "V4_DEFAULT_20, 20 steps at CFG 7, the last 2 at 3. Community reports say ostris' "
                              "TurboTime LoRA (847 MB; Turbo LoRA: the model's own turns it on, 8 steps at CFG 1, no "
@@ -22261,44 +22271,36 @@ def build_page(local: bool = True):
                              "0.2-0.5). None of this is compared in RulZ AI Trainer yet. Prompts can be plain "
                              "sentences (wrapped into its JSON caption) or JSON captions, which it was trained on; "
                              "use the caption style you trained on. An empty negative prompt is the text-free "
-                             "pass.").bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "ideogram4")
+                             "pass.").bind_visibility_from(model_view, "state", lambda m: m.family == "ideogram4")
                         hint("MiniMax H3: samples are single-frame videos on the plain model (the training adapter "
                              "off): with lightx2v's 8-step turbo LoRA 8 steps at CFG 1, without it 30 steps at CFG 1 "
                              "(H3 is guidance-distilled). Its shifts are its own (12 video, 3 audio): Shift is "
                              "ignored. The turbo LoRA was distilled on video, not checked on stills."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: preset_arch(p, w["model_path"].value) == "minimax_h3")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3")
                         hint("PAN 2: samples are single-frame videos at the released settings, 50 steps at CFG 2.5 "
                              "with the model's structured negative prompt; Shift is ignored (its own is 9) and there "
                              "is no turbo LoRA. PAN 2 is a video model that was finished on video alone, so a still "
                              "shows what the LoRA learned rather than the model at its best. Single files are not "
                              "published: make them with scripts/pan2/convert_pan2.py and set all three."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: preset_arch(p, w["model_path"].value) == "pan2")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "pan2")
                         hint("Wan 2.2 TI2V-5B: samples use flow-match Euler with shift 5.0 (40 steps at CFG 5.0; "
                              "Wan's own pipeline uses UniPC, fine for previews). Shift is ignored and there is no "
                              "turbo LoRA. Clips are 4k + 1 frames at 24 fps; sizes are multiples of 32."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: preset_arch(p, w["model_path"].value) == "wan22_5b")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "wan22_5b")
                         hint("Wan 2.2 A14B: with Turbo LoRA on auto, samples use the lightx2v/Wan2.2-Lightning "
                              "LoRA pair (Apache-2.0, 1.23 GB each, samples only): 4 steps, CFG 1, shift 5. Off: "
                              "40 steps; T2V shift 12, CFG 4 (high) / 3 (low); I2V shift 5, CFG 3.5 / 3.5. Clips "
                              "are 4k + 1 frames at 16 fps; sizes are multiples of 16. Suggested starting points "
                              "(not set automatically): rank 32, alpha 32, lr 1e-4, 512 px, samples 832x480 with "
                              "33 frames."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: is_wan22_14b_arch(
-                                                        preset_arch(p, w["model_path"].value)))
+                             ).bind_visibility_from(model_view, "state", lambda m: is_wan22_14b_arch(m.family))
                         hint("LTX-2.3: with Turbo LoRA on auto, samples use Lightricks' distilled LoRA "
                              "(ltx-2.3-22b-distilled-lora-384.safetensors, 7.6 GB, downloaded once) at 8 steps, "
                              "CFG 1 (samples only, not merged into the trained LoRA). Off: 30 steps, CFG 3 (audio 7). "
                              "Clip samples are saved as <name>.mp4 with sound beside the animated WebP. Clips are "
                              "8k + 1 frames at 24 fps; sizes are multiples of 32. Suggested starting points (not set "
                              "automatically): 512 px, samples 768x512 with 49 frames, rank 32, lr 1e-4."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: preset_arch(p, w["model_path"].value) == "ltx2")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "ltx2")
                         hint("LTX-2.5: with Turbo LoRA on auto, samples use Lightricks' distilled LoRA "
                              "(ltx-2.5-22b-distilled-lora-450-bf16.safetensors, 9.7 GB, from "
                              "Lightricks/LTX-2.5-Diffusers) at 8 steps, CFG 1 (samples only, not merged into the "
@@ -22307,66 +22309,49 @@ def build_page(local: bool = True):
                              "multiples of 32. Trained on long single-paragraph audio-visual captions (short prompts "
                              "do worse). Suggested starting points (not set automatically): 512 px, samples 768x512 "
                              "with 49 frames, rank 32, lr 1e-4."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: preset_arch(p, w["model_path"].value) == "ltx25")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "ltx25")
                         hint("SDXL: samples use a DDIM-equivalent sampler, 30 steps at CFG 6, and no sampling LoRA "
                              "or turbo LoRA applies. An empty negative prompt is the encoded empty text, which is "
                              "what the model was trained against. Prompts are cut at 77 tokens; Shift is ignored."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: preset_arch(p, w["model_path"].value) == "sdxl")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "sdxl")
                         hint("P-H3-Image: samples render on the plain model (the training adapter off) at its own "
                              "8-step grid, CFG 1; Shift is ignored. It is tuned for 4-8 MP images: 1 MP previews show "
                              "more artifacts in faces, hands and small details than the finished LoRA will at full "
-                             "size.").bind_visibility_from(w["model_preset"], "value",
-                                                           lambda p: preset_arch(p, w["model_path"].value) ==
-                                                           "p_h3_image")
+                             "size.").bind_visibility_from(model_view, "state", lambda m: m.family == "p_h3_image")
                         hint("MiniMax-H3-Image: samples render its own 6 steps at CFG 1, each step through the "
                              "output head made for it; Shift is ignored and no turbo LoRA applies. The model is made "
                              "for 4 to 20 MP: MiniMax's own pipeline renders anything smaller on a 4 MP canvas and "
                              "scales it down. Here a preview renders at the size you set, so set Resolution to 4 MP "
                              "to see the LoRA at the model's real quality (4096 tokens a step, about four times a "
-                             "1 MP preview's time).").bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "minimax_h3_image")
+                             "1 MP preview's time).").bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3_image")
                         hint("MOSS-Image: lodestones' turbo LoRA renders 12 steps at CFG 1 on Base. Fizgig found it "
                              "can understate likeness: judge a run's likeness on full-quality samples (Turbo LoRA: "
                              "none, 25 steps, CFG 3.5). Training on Base, the samples also carry Kijai's SFT LoRA "
                              "(Sampling LoRA: auto, under Seeds, negative prompt and sampling models)."
-                             ).bind_visibility_from(
-                            w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "moss_image")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "moss_image")
                         hint("FLUX 3 Klein: no turbo LoRA. Base samples 50 steps at CFG 3.5 (BFL's settings, about 2.5 "
                              "min per 1 MP preview on a 16 GB card). Faster previews: set the distilled "
                              "black-forest-labs/flux-3-image-klein (or its -comfy flux3-image-klein-*.safetensors) as "
-                             "the sampling model below and sample 16 steps at CFG 1.").bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "flux3_klein")
+                             "the sampling model below and sample 16 steps at CFG 1.").bind_visibility_from(model_view, "state", lambda m: m.family == "flux3_klein")
                         hint("FLUX.2 Klein 9B: Base samples with vafipas663's turbo LoRA (1.2 GB) at 4 steps, CFG 1. "
                              "Its author reports static noise above strength 0.5, sometimes needing as low as 0.1: "
                              "lower the strength if previews come out noisy. Without it, Base samples 20 steps at "
                              "CFG 3.5; the distilled "
                              "black-forest-labs/FLUX.2-klein-9B as the sampling model takes 4 steps at CFG 1 and "
-                             "needs no turbo LoRA.").bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "flux2_klein")
+                             "needs no turbo LoRA.").bind_visibility_from(model_view, "state", lambda m: m.family == "flux2_klein")
                         hint("Z-Image: Turbo samples 8 steps at CFG 1, Base 25 steps at CFG 4 with a negative prompt "
                              "(the sampler's shift of 3 is built in). No turbo LoRA applies. Which one it is comes "
                              "from the model name (Z-Image variant, under Model and files); the training adapter is "
                              "on for Turbo only and off in samples."
-                             ).bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "zimage")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "zimage")
                         hint("Anima: Base samples 20 steps at CFG 4.5 with the card's negative prompt; Anima Turbo, set as the "
                              "sampling model below, takes 10 steps at CFG 1 (the sampler's shift of 3 is built in). No "
                              "turbo LoRA applies."
-                             ).bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "anima")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "anima")
                         hint("FLUX.2 Klein 4B: no turbo LoRA exists. Base samples 50 steps at CFG 4.0 (the diffusers "
                              "Klein pipeline's defaults); the distilled "
                              "black-forest-labs/FLUX.2-klein-4B as the sampling model below takes 4 steps at CFG 1."
-                             ).bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "flux2_klein4b")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "flux2_klein4b")
                         with advanced("Seeds, negative prompt and sampling models"):
                             with fields():
                                 w["sample_seed"] = ui.number("Sample seed", value=d.sample_seed, precision=0) \
@@ -22384,28 +22369,20 @@ def build_page(local: bool = True):
                                              "4k + 1 (49 is 2 seconds), LTX-2.3 and LTX-2.5 down to 8k + 1 (49 is "
                                              "2 seconds), MiniMax H3 up to 17n + 5 (39, 56, ...). A clip takes many "
                                              "times a still's time and memory: use a small size, about 0.35 MP.") \
-                                    .bind_visibility_from(w["model_preset"], "value",
-                                                          lambda p: preset_arch(p, w["model_path"].value)
-                                                          in VIDEO_ARCHS)
+                                    .bind_visibility_from(model_view, "state", lambda m: m.family in VIDEO_ARCHS)
                             w["sample_negative"] = ui.input("Negative prompt (optional)", value=d.sample_negative) \
                                 .classes("w-full")
                             with fields():
                                 path_input(f, "sample_model_path", "Sampling model (optional; .safetensors, diffusers "
                                                                    "folder or repo id)", "file", "", "w-[34rem]")
                                 # (the samples' model decides whether H3 sample clips can start / end on a picture)
-                                w["sample_start_images"].bind_visibility_from(
-                                    w["sample_model_path"], "value",
-                                    lambda _: sample_start_images_visible(w["model_preset"].value,
-                                                                          w["model_path"].value,
-                                                                          **form_keyframe_args(w)))
-                                w["sample_end_images"].bind_visibility_from(
-                                    w["sample_model_path"], "value",
-                                    lambda _: h3_keyframes_visible(w["model_preset"].value, w["model_path"].value,
-                                                                   **form_keyframe_args(w)))
-                                w["sample_reference_images"].bind_visibility_from(
-                                    w["sample_model_path"], "value",
-                                    lambda _: h3_references_visible(w["model_preset"].value, w["model_path"].value,
-                                                                    **form_keyframe_args(w)))
+                                # (the sampling model: the pictures' other input, with the model source)
+                                w["sample_start_images"].bind_visibility_from(w["sample_model_path"], "value",
+                                                                              show_start_images)
+                                w["sample_end_images"].bind_visibility_from(w["sample_model_path"], "value",
+                                                                            show_end_images)
+                                w["sample_reference_images"].bind_visibility_from(w["sample_model_path"], "value",
+                                                                                  show_reference_images)
                                 w["sample_model_quant"] = ui.select(QUANTS, value="auto",
                                                                     label="Sampling model quant").classes("w-48")
                             hint("Use a different checkpoint (e.g. SFT) for sample images only; the trained LoRA is "
@@ -23456,9 +23433,7 @@ def build_page(local: bool = True):
                                              "and Wan 2.2 TI2V-5B 4k + 1 frames, LTX-2.3 and LTX-2.5 8k + 1 frames, "
                                              "MiniMax H3 17n + 5) and scores its middle frame, so the score tells how "
                                              "the likeness holds in motion. Much slower.") \
-                                    .bind_visibility_from(w["model_preset"], "value",
-                                                          lambda p: preset_arch(p, w["model_path"].value)
-                                                          in VIDEO_ARCHS)
+                                    .bind_visibility_from(model_view, "state", lambda m: m.family in VIDEO_ARCHS)
                                 w["probe_seeds"] = ui.number("Seeds per probe", value=d.probe_seeds, min=1, max=8,
                                                              precision=0).classes("w-36") \
                                     .tooltip("Use 8 for a race. Even then, gaps of about 3 body points did not hold up "
@@ -23743,11 +23718,7 @@ def build_page(local: bool = True):
                     with sections.section("Tools", "Seed soup", "Average finished LoRAs of one subject into one",
                                           "blender"):
                         soup_a14b_note = hint(WAN22_14B_TOOLS_REASON, warn=True)
-                        for vis_key in ("model_preset", "model_path"):
-                            soup_a14b_note.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: not wan22_14b_field_visible(
-                                    "soup", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        soup_a14b_note.bind_visibility_from(model_view, "state", lambda m: not wan22_14b_field_visible("soup", m.family))
                         with ui.column().classes("w-full gap-3") as soup_body:
                             hint("Train the same subject two or three times with different seeds (or keep a race's "
                                  "finalists: their _best files), then average what each one changes in the model and "
@@ -23793,22 +23764,14 @@ def build_page(local: bool = True):
                                              "best-first and keeps each only if the soup's probe score does not drop. "
                                              "Saves <job>_soup.safetensors and soup/soup.json. Uses this page's model, "
                                              "references and probe settings.")
-                        for vis_key in ("model_preset", "model_path"):
-                            soup_body.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: wan22_14b_field_visible(
-                                    "soup", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        soup_body.bind_visibility_from(model_view, "state", lambda m: wan22_14b_field_visible("soup", m.family))
 
                     # ---- Post-hoc EMA
                     with sections.section("Tools", "Post-hoc EMA",
                                           "Average a finished run's checkpoints, choosing the decay afterwards",
                                           "timeline"):
                         ema_a14b_note = hint(WAN22_14B_TOOLS_REASON, warn=True)
-                        for vis_key in ("model_preset", "model_path"):
-                            ema_a14b_note.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: not wan22_14b_field_visible(
-                                    "posthoc_ema", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        ema_a14b_note.bind_visibility_from(model_view, "state", lambda m: not wan22_14b_field_visible("posthoc_ema", m.family))
                         with ui.column().classes("w-full gap-3") as ema_body:
                             hint("Weight average (lora_ema) smooths the LoRA while it trains, with a decay you choose "
                                  "before the run. This makes the same kind of average after the run from the step "
@@ -23878,21 +23841,13 @@ def build_page(local: bool = True):
                                 ui.button("Use this job's checkpoints", icon="playlist_add", on_click=ema_fill) \
                                     .props("flat no-caps").tooltip("The <job>_<step> files in this job's output folder")
                                 ui.button("Average now", icon="timeline", on_click=ema_now).props("outline")
-                        for vis_key in ("model_preset", "model_path"):
-                            ema_body.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: wan22_14b_field_visible(
-                                    "posthoc_ema", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        ema_body.bind_visibility_from(model_view, "state", lambda m: wan22_14b_field_visible("posthoc_ema", m.family))
 
                     # ---- Noise check
                     with sections.section("Tools", "Probe noise check",
                                           "How far the likeness probes move with their seeds", "query_stats"):
                         noise_a14b_note = hint(WAN22_14B_TOOLS_REASON, warn=True)
-                        for vis_key in ("model_preset", "model_path"):
-                            noise_a14b_note.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: not wan22_14b_field_visible(
-                                    "noise_check", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        noise_a14b_note.bind_visibility_from(model_view, "state", lambda m: not wan22_14b_field_visible("noise_check", m.family))
                         with ui.column().classes("w-full gap-3") as noise_body:
                             hint("A probe renders a few seeds and averages their scores, so part of every score is the "
                                  "seeds' luck. This renders finished LoRAs (say a mid-run checkpoint and the best one of "
@@ -23909,11 +23864,7 @@ def build_page(local: bool = True):
                                 w["noise_run"] = ui.switch("Run the noise check when I press Start") \
                                     .tooltip("Start then trains nothing: it probes the base model (the scale's zero) and "
                                              "each file at this many seeds (face and body: two renders per seed).")
-                        for vis_key in ("model_preset", "model_path"):
-                            noise_body.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: wan22_14b_field_visible(
-                                    "noise_check", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        noise_body.bind_visibility_from(model_view, "state", lambda m: wan22_14b_field_visible("noise_check", m.family))
 
                 sections.build(nav, picker_row)
                 inline_descriptions(train_page)

@@ -365,3 +365,46 @@ def test_the_hf_only_notice_names_the_model():
     f.from_config(TrainConfig(model_path="Lightricks/LTX-2.5-Diffusers", model_source="files"))
     assert ("LTX-2.5 reads Hugging Face only: the model source was moved from single files to Hugging Face",
             {"type": "warning"}) in f.notices
+
+
+# ---------------------------------------------------------------- the hook on the loaded model type
+def test_every_assignment_of_the_loaded_model_type_runs_the_hook():
+    """The classic page's model show/hide source follows explicit_arch through this hook (build_page's
+    follow_model_state): it runs on every assignment, with the new value in place; a headless form registers none."""
+    f = webui.headless_form()
+    assert f.rules.explicit_arch_hook is None
+    seen = []
+    f.rules.explicit_arch_hook = lambda: seen.append((f.explicit_arch, f.effective_family()))
+    f.from_config(TrainConfig(**VIDEO_LOAD))
+    assert seen == [(("wan22_5b", rules.CUSTOM, "me/my-finetune"), "wan22_5b")]
+    f.restore(f.snapshot())  # a roll-back to a snapshot keeps the form's own type: no assignment
+    assert len(seen) == 1
+    f.restore(f.snapshot(), explicit_arch=None)  # a restore that names the saved type (here: none)
+    assert len(seen) == 2 and seen[-1][0] is None
+    f.rules.explicit_arch = ("wan22_5b", rules.CUSTOM, "me/my-finetune")  # an equal value runs it too: the page's
+    f.rules.explicit_arch = ("wan22_5b", rules.CUSTOM, "me/my-finetune")  # source decides what is a change
+    assert len(seen) == 4 and seen[-1][1] == "wan22_5b"
+
+
+def test_a_failing_hook_does_not_stop_a_load(monkeypatch):
+    """The hook runs the page's show and hide functions. One that raises is reported like a change handler's error
+    (rules._report) and the assignment's caller carries on: from_config's last steps (the family's limits applied
+    again, the Identity switch) are not skipped, so the form ends as it does without a hook."""
+    errors = []
+    monkeypatch.setattr(rules, "ERROR_SINKS", [errors.append])
+
+    def broken():
+        raise RuntimeError("a show or hide function failed")
+
+    f = webui.headless_form()
+    f.rules.explicit_arch_hook = broken
+    f.from_config(TrainConfig(**VIDEO_LOAD))
+    assert [str(e) for e in errors] == ["a show or hide function failed"]
+    assert f.explicit_arch == ("wan22_5b", rules.CUSTOM, "me/my-finetune")
+    assert not f.rules.family_released
+    g = webui.headless_form()
+    g.from_config(TrainConfig(**VIDEO_LOAD))
+    assert controls(f) == controls(g) and f.family_limited == g.family_limited
+    assert f.rules.target_family == g.rules.target_family
+    f.restore(f.snapshot(), explicit_arch=None)  # the same for a restore: the type is set and the values are put back
+    assert f.explicit_arch is None and len(errors) == 2

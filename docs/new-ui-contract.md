@@ -1003,21 +1003,30 @@ This is a second copy of the visibility rules only (never of a rule that changes
   hidden (every model; a Custom path of each family; each select, radio and switch moved once; every truth
   assignment of each condition's own atoms, on a family that makes its family atoms hold and on the fresh page's;
   the emptied number boxes and the name rule's inputs; each state where a control is hidden while an entry that
-  reads it is shown by its own condition). Part 2, the classic page's own faults, pinned
-  (`PINNED_FAULTS`): ten places bound to the model choice alone that read the path inside, so after "Custom, then
-  type the path", a Load or a reload they show the family that was in force when the model choice last changed; and
-  the model source after a Load with a model type. In those orders the page must equal the table read as the faulty
-  places read it; any other difference fails, and so does a pinned place that no longer differs (a repair takes
-  places off that one list). The run in the suite takes about 100 s; `RULZ_VISIBILITY_FULL=1` runs every family in
-  every part (about 9 minutes). Both NiceGUI versions (3.18.0 and 4.0.0) give the same result.
+  reads it is shown by its own condition). Part 2, the orders in which the classic page showed a stale family up to
+  4.75.1 (`STALE_ORDERS`: Custom and then the path, the path typed away and back, Reset, a Load, a reload after
+  it, Open in Train and its Undo, a Load with a model type, a second Load where only the type differs, and more):
+  each must run and is compared with the table like every other state. The run in the suite takes about 110 s;
+  `RULZ_VISIBILITY_FULL=1` runs every family in every part (about 10 minutes). Both NiceGUI versions (3.18.0 and
+  4.0.0) give the same result.
 - **The boundary scan** (`tests/test_rules_boundary.py`, `VISIBILITY_SITES`) names every show and hide place of the
   Train tab by its source text with the keys it reaches: a new or removed place fails until the list and the table
-  have it.
+  have it. A second rule: a show or hide function reads only the value it is bound to (no control, no form, no
+  engine inside), so it cannot go stale; the few that need a second input are bound to it too and listed with the
+  reason (`VISIBILITY_READS_MORE`).
 
 The key sweep (`tests/golden/sweep_keys.py`) is not part of this: it sets values on the form, not through PATCH.
-The table is the rule itself, each condition on the values the form holds now; the draft never copies a fault of
-the page. The owner decided (2026-12-09) that the classic page's faults are repaired in the next stage, which
-empties `PINNED_FAULTS`.
+The table is the rule itself, each condition on the values the form holds now.
+
+**The classic page's repair** (the owner's decision of 2026-12-09, in release 2 of phase 3). Up to 4.75.1 about
+forty show and hide places of the Train tab were bound to the model choice alone and read the path inside, so with
+"Custom path" they showed the family that was in force when the model choice last changed (after typing the path,
+a Load, any reload); and the model source radio and the single-file fields missed a Load's model type. Now every
+such place follows one value per page (`webui.ModelShowHide`, holding `rules.model_state`: the preset, the path,
+`rules.visibility_family` and the effective family), set by one function on each of its three inputs: a change of
+the model choice, a change of the path, and an assignment of the loaded model type (the engine's `explicit_arch`,
+whose setter runs a hook the page registers; a hook that raises is reported like a change handler's error and the
+load carries on). No value, no config and no notice changes: the golden recording is byte-identical. The setup Wizard's family conditions (about nine) are repaired the same way in the same release.
 
 ### Errors added
 
