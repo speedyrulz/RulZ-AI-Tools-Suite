@@ -17,6 +17,7 @@ instance's own Python environments).
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -106,6 +107,54 @@ def pid_alive(pid) -> bool:
             return f.read().split(')')[-1].split()[0] != 'Z'
     except OSError:
         return True
+
+
+def file_digest(path: str, kind: str, size: int = 0) -> str:
+    """sha256 of a file, or its git blob sha1 (kind 'blob', needs the size), read in 1 MiB chunks."""
+    if kind == 'blob':
+        h = hashlib.sha1(b'blob %d\0' % size)
+    else:
+        h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def is_disk_full(e: BaseException) -> bool:
+    seen = set()
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if getattr(e, 'errno', None) == errno.ENOSPC or 'No space left on device' in str(e):
+            return True
+        e = e.__cause__ or e.__context__
+    return False
+
+
+def proc_cmdline(pid):
+    """The NUL-separated arguments of a process as a list, or None when /proc cannot be read."""
+    try:
+        with open('/proc/%d/cmdline' % int(pid), 'rb') as f:
+            raw = f.read()
+    except (OSError, ValueError):
+        return None
+    return [a.decode('utf-8', 'replace') for a in raw.split(b'\0') if a]
+
+
+def runner_alive(pid, folder: str) -> bool:
+    """A live process that really is this job's runner (a pid can be reused by an unrelated process after a restart)."""
+    if not pid_alive(pid):
+        return False
+    if os.name == 'nt':
+        return True  # the Windows test suite: there is no /proc
+    args = proc_cmdline(pid)
+    if not args:
+        return False
+    norm = os.path.normpath(folder)
+    return any(a.endswith('runner.py') for a in args) and any(a == folder or os.path.normpath(a) == norm for a in args)
 
 
 # ------------------------------------------------------------------------------------------------ info & files
@@ -232,7 +281,9 @@ def job_status(job_id: str) -> dict:
     st.setdefault('dest', job.get('dest'))
     st.setdefault('mode', job.get('mode'))
     st.setdefault('created', job.get('created'))
-    if st.get('state') not in FINAL and not pid_alive(runner_pid(folder, st)):
+    if 'token_sent' in job:  # absent for jobs from before 1.8.3: the app treats that as "sent"
+        st['token_sent'] = job['token_sent']
+    if st.get('state') not in FINAL and not runner_alive(runner_pid(folder, st), folder):
         started = st.get('spawned') or 0
         if time.time() - started > 20:  # give a fresh process time to write its first status
             st['state'] = 'stopped'
@@ -278,6 +329,7 @@ def cmd_start(p: dict) -> dict:
     job['id'] = job_id
     job['dest'] = expand(job['dest'])
     job['created'] = time.time()
+    job['token_sent'] = bool(p.get('token'))
     write_json(os.path.join(folder, 'job.json'), job)
     total = sum(int(i.get('size') or 0) for i in job.get('items', []))
     write_json(os.path.join(folder, 'status.json'),
@@ -297,6 +349,10 @@ def cmd_retry(p: dict) -> dict:
     if st.get('state') not in FINAL:
         return st
     st.update({'state': 'queued', 'error': '', 'failed': [], 'spawned': time.time(), 'finished': None, 'pid': None})
+    job = read_json(os.path.join(folder, 'job.json'), {}) or {}
+    job['token_sent'] = bool(p.get('token'))
+    write_json(os.path.join(folder, 'job.json'), job)
+    st['token_sent'] = job['token_sent']
     write_json(os.path.join(folder, 'status.json'), st)
     spawn(folder, p.get('token') or '', base64.b64decode(p['source']).decode('utf-8'))  # the runner writes from now on
     return job_status(p['id'])
@@ -308,7 +364,7 @@ def cmd_cancel(p: dict) -> dict:
     if st.get('state') in FINAL:
         return st
     pid = runner_pid(folder, st)
-    if pid and pid_alive(pid):
+    if pid and runner_alive(pid, folder):  # never signal a pid that is not our runner (it may have been reused)
         try:
             os.killpg(int(pid), signal.SIGTERM)
         except OSError:
@@ -398,6 +454,9 @@ class Runner:
         self.done_bytes = 0
         self.files_done = 0
         self.skipped = 0
+        self.skipped_by_size = 0
+        self.replaced = 0
+        self.disk_full = False
         self.failed: list = []
         self.current: list = []
         self.stop = threading.Event()
@@ -437,6 +496,8 @@ class Runner:
             self.st['bytes_done'] = self.done_bytes
             self.st['files_done'] = self.files_done
             self.st['skipped'] = self.skipped
+            self.st['skipped_by_size'] = self.skipped_by_size
+            self.st['replaced'] = self.replaced
             self.st['failed'] = self.failed[:50]
             self.st['current'] = self.current[:4]
             write_json(self.status_path, self.st)
@@ -523,11 +584,25 @@ class Runner:
                                cache_dir=self.cache_dir())
             return
         final = self.target(item)
-        # Only the same size counts as "already there": an empty file in the repo must not keep an old big file.
+        replacing = False
+        # "Already there" = the same size and, when the app knows it, the same checksum (an empty file in the repo must
+        # not keep an old big file, and a same-size file with other content must be replaced). A failed download goes
+        # to the staging folder first, so the old file stays until the new one is complete.
         if size is not None and os.path.isfile(final) and os.path.getsize(final) == int(size):
-            with self.lock:
-                self.skipped += 1
-            return
+            sha256, blob_id = item.get('sha256'), item.get('blob_id')
+            if sha256:
+                same = file_digest(final, 'sha256') == str(sha256).lower()
+            elif blob_id:
+                same = file_digest(final, 'blob', int(size)) == str(blob_id).lower()
+            else:
+                same = None  # nothing to compare with: the size is all we have
+            if same is not False:
+                with self.lock:
+                    self.skipped += 1
+                    if same is None:
+                        self.skipped_by_size += 1
+                return
+            replacing = True  # counted once the new file is in place, not on each attempt
         staging = self.staging_for(item)
         staged = os.path.join(staging, *self.parts(path, 'repo file'))
         if kind == 'bucket':
@@ -540,7 +615,25 @@ class Runner:
         try:
             os.replace(staged, final)
         except OSError:
-            shutil.move(staged, final)
+            # Another volume: copy to a temporary name in the final folder, then replace in one step, so a copy that
+            # fails half way (disk full) never leaves the old file truncated.
+            part = final + '.rulz-part-%d' % os.getpid()
+            try:
+                shutil.copyfile(staged, part)
+                os.replace(part, final)
+            except BaseException:
+                try:
+                    os.remove(part)
+                except OSError:
+                    pass
+                raise
+            try:
+                os.remove(staged)
+            except OSError:
+                pass
+        if replacing:
+            with self.lock:
+                self.replaced += 1
 
     def one(self, hf, api, item: dict) -> None:
         label = item['repo'] + '/' + item['path']
@@ -554,6 +647,13 @@ class Runner:
                     self.fetch(hf, api, item)
                     break
                 except Exception as e:  # noqa: BLE001
+                    if is_disk_full(e):  # nothing else can be written either: stop the whole job, no more tries
+                        with self.lock:
+                            self.disk_full = True
+                            self.failed.append({'file': label, 'error': '%s: %s' % (type(e).__name__, str(e)[:400])})
+                        self.stop.set()
+                        traceback.print_exc()
+                        return
                     # 401/403 (bad or missing token, no access) will not start working on a retry.
                     status = getattr(getattr(e, 'response', None), 'status_code', None)
                     fatal = status in (401, 403) or type(e).__name__ in (
@@ -564,7 +664,7 @@ class Runner:
                             self.failed.append({'file': label, 'error': '%s: %s' % (type(e).__name__, str(e)[:400])})
                         traceback.print_exc()
                         return
-                    time.sleep(3 * (attempt + 1))
+                    self.stop.wait(3 * (attempt + 1))  # wakes at once when the job is stopped
             with self.lock:
                 self.files_done += 1
                 self.done_bytes += int(item.get('size') or 0)
@@ -584,7 +684,8 @@ class Runner:
             api = hf.HfApi()
             os.makedirs(self.dest, exist_ok=True)
             self.write(state='running', message='Downloading')
-            threading.Thread(target=self.reporter, daemon=True).start()
+            self.reporter_thread = threading.Thread(target=self.reporter, daemon=True)
+            self.reporter_thread.start()
             # Big files first: they set the pace, and small ones fill the gaps.
             items = sorted(self.items, key=lambda i: -int(i.get('size') or 0))
             workers = max(1, min(int(self.job.get('workers') or 4), 8))
@@ -605,17 +706,36 @@ class Runner:
             for t in threads:
                 t.join()
             self.stop.set()
-            if self.mode != 'cache' and not self.failed:
+            self.join_reporter()  # its last write must come before the final status, not after it
+            if self.mode != 'cache' and (not self.failed or self.disk_full):
+                # On a full disk the partial downloads are what filled it: free them so the final status can be written.
                 shutil.rmtree(self.staging, ignore_errors=True)
-            if self.failed:
-                self.write(state='error', finished=time.time(), partial=0,
-                           error='%d of %d file(s) failed. Retry resumes them.' % (len(self.failed), len(self.items)))
+            if self.disk_full:
+                self.final_write(state='error', finished=time.time(), partial=0,
+                                 error="The instance's disk is full: %d of %d files done. Free space, then Retry."
+                                       % (self.files_done, len(self.items)))
+            elif self.failed:
+                self.final_write(state='error', finished=time.time(), partial=0,
+                                 error='%d of %d file(s) failed. Retry resumes them.'
+                                       % (len(self.failed), len(self.items)))
             else:
-                self.write(state='done', finished=time.time(), partial=0, message='Done')
+                self.final_write(state='done', finished=time.time(), partial=0, message='Done')
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             self.stop.set()
-            self.write(state='error', error='%s: %s' % (type(e).__name__, e), finished=time.time())
+            self.join_reporter()
+            self.final_write(state='error', error='%s: %s' % (type(e).__name__, e), finished=time.time())
+
+    def join_reporter(self) -> None:
+        t = getattr(self, 'reporter_thread', None)
+        if t is not None and t is not threading.current_thread():
+            t.join(10)
+
+    def final_write(self, **kw) -> None:
+        try:
+            self.write(**kw)
+        except OSError:  # e.g. still no space: leave a trace in runner.log rather than crash silently
+            traceback.print_exc()
 
 
 COMMANDS = {'info': cmd_info, 'ls': cmd_ls, 'mkdir': cmd_mkdir, 'df': cmd_df, 'start': cmd_start,
