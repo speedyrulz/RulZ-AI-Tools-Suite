@@ -116,6 +116,27 @@ jobs:
           python -m pip install --quiet pytest pyzipper py7zr psutil
           python -m pytest -q -p no:cacheprovider tests/test_hfzip.py
 
+  # RulZ Model Library's tests on Linux. The build job runs them on Windows, where the tests of the file actions
+  # inside WSL (POSIX permissions, symlinks, inode numbers on ext4, 0700 holding folders) are skipped; here they run.
+  # Python 3.11 is the oldest version the app supports (NiceGUI 4 needs it). Nothing needs this job, so a release
+  # does not wait for it, but a pull request shows it as a check.
+  model-library-linux:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.apps), 'model-library')
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/RulZ-Model-Library
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run the Model Library tests on Linux
+        run: |
+          python -m pip install --quiet -r requirements.txt pytest
+          python -m pytest -q -p no:cacheprovider tests
+
   build:
     needs: plan
     if: needs.plan.outputs.apps != '[]'

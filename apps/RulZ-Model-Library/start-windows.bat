@@ -13,7 +13,7 @@ if not defined PY (
     where python >nul 2>nul && set "PY=python"
 )
 if not defined PY (
-    echo Python 3.10+ was not found. Install it from https://www.python.org/downloads/ ^(tick "Add python.exe to PATH"^).
+    echo Python 3.11+ was not found. Install it from https://www.python.org/downloads/ ^(tick "Add python.exe to PATH"^).
     pause
     exit /b 1
 )

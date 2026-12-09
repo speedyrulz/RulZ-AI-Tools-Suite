@@ -1,8 +1,8 @@
-# RulZ Model Library: module contract (0.2.1)
+# RulZ Model Library: module contract (0.2.2)
 
-This file has three parts: the 0.1.x base (this part), `# 0.2.0` (file actions) and `# 0.2.1: safety fixes`. Where
-0.2.1 changed a rule of an older part, the older text says "(changed in 0.2.1: see below)" and the last part is the
-truth.
+This file has four parts: the 0.1.x base (this part), `# 0.2.0` (file actions), `# 0.2.1: safety fixes` and
+`# 0.2.2: speed and small fixes`. Where a later part changed a rule of an older part, the older text says "(changed in
+0.2.1: see below)" or "(changed in 0.2.2: see below)" and the later part is the truth.
 
 The app lists the AI model files on this PC (Windows folders and the WSL distro's folders), reads what is inside them,
 hashes them in the background, finds duplicates and damaged copies, names them from Civitai and the Hugging Face
@@ -10,7 +10,8 @@ cache, and links LoRAs to the RulZ AI Trainer run that made them. **0.1.0 change
 data folder: its only file actions are *Open folder* and *Copy path*. Rename, move and delete come in 0.2.0
 (`fileops.py`, not part of this contract).
 
-Python 3.10+, NiceGUI 4 (like `apps/RulZ-Huggingface-Manager`). Package `rulz_model_library` in
+Python 3.11+ (changed in 0.2.2: 3.10 was named before, but NiceGUI 4 does not install there), NiceGUI 4 (like
+`apps/RulZ-Huggingface-Manager`). Package `rulz_model_library` in
 `apps/RulZ-Model-Library`. Port 8785, bound to 127.0.0.1, with HF Manager's Host-header check.
 
 ## Layout and owners
@@ -409,7 +410,8 @@ holding folder (the owner's choice, 2026-12-03). Nothing is ever removed because
   model file, never a `.rulz-partial-*` file. They follow the model: rename maps `<stem><suffix>` to
   `<newstem><suffix>`. If any target name of the model **or** a side file exists, the whole action is refused before
   anything changes. When another model file in the folder has the same stem (`x.safetensors` and `x.gguf`), the side
-  files belong to both: none are carried, and `plan_action` warns that they stay where they are.
+  files belong to both: none are carried, and `plan_action` warns that they stay where they are. (Changed in 0.2.2: a
+  folder that cannot be listed refuses the action; see below.)
 - **Move target folder**: a root id (enabled, not `hf_cache`, same or other side) plus a relative folder: segments
   checked like names (minus the extension rule), no `..`, not absolute, no drive; created with `makedirs` if missing;
   after creation its real path must still be inside the root's real path.
@@ -538,7 +540,7 @@ entries with its own `side`; WSL ignores `/mnt/*` entries made by Windows and th
 Ops: `stat` (path -> size, mtime, st_dev, is_link, exists), `rename` (path, new_name, expect_size, expect_mtime),
 `move` (path, dest_dir, expect_size, expect_mtime; same filesystem only), `copy` (copy_verify args), `hold` (path,
 expect_size, expect_mtime, sha256, root_id, reason), `held-list`, `restore` (id, holding, new_name), `empty` (ids,
-holding, `older_than`), `cleanup-partial` (path), `cleanup-dirs` (paths), `free` (path -> free bytes). Every path
+holding, `older_than`, `expect`; a result per id, progress after each id), `cleanup-partial` (path), `cleanup-dirs` (paths), `free` (path -> free bytes). Every path
 argument must be absolute with **no `..` segment** (a lexical `..` after a link would be judged in the wrong folder;
 on Windows also a drive or UNC share must be given (`\models\x` is relative to the current drive), no `:` past
 it, and no `\\?\` or `\\.\` device form) and inside one of `roots` by real path (for a file or link: its own folder
@@ -563,7 +565,7 @@ failed copy the Library waits 2 s and removes only what was reported created and
 with that `dev`/`ino`, then `cleanup-dirs`, `os.rmdir` only, deepest first), never every planned partial.
 `cleanup-partial` and the copy's own rollback remove a partial only while `lstat` still shows that identity: a
 file someone put at that name since is left and reported (code `changed`); a partial reported without an identity
-is never removed. A copy refuses to
+is never removed. (Changed in 0.2.2: the identity also carries the inode generation `gen`; see below.) A copy refuses to
 start when a file with a planned partial name already exists, and an exclusive-create collision never deletes that
 file. A copy into the source's own folder is refused.
 
@@ -600,6 +602,9 @@ def held(self) -> list[dict]   # [{'entry': '<side>|<holding>|<id>', 'side', 'id
 def restore(self, entry: str, new_name: str = '', fingerprint: str | None = None) -> None
 def empty(self, entries: list[str], fingerprint: list[str] | str | None = None) -> None
     # entries must be ones the latest held() listing returned; fingerprint: one per entry, in order
+def plan_empty_entries(self, entry_ids: list[str]) -> list[dict]  # 0.2.2
+    # plan_action('empty', entry=e) for each entry, in order, the same answer each (refusal, files, fingerprint);
+    # each holding folder is listed once for the whole call
 def action_status(self) -> dict  # {'running','op','name','phase','done','total','message','error','error_code',
                                  #  'last': {'op','ok','message','time','key','from_key'} | None}
                                  #  key = the file's new key after a rename or move (from_key the old one), else None
@@ -609,7 +614,9 @@ def cancel_action(self) -> None
 **The plan fingerprint** (fix round 2, Codex 1 + 3). `plan_action` returns `fingerprint`: a SHA-256 over the op and
 its inputs, the target, and every listed file with its size and identity (`ident`: lstat size, mtime_ns, inode,
 device); for Empty over the entry's journal file list with what is present now (each Empty plan lists the entry's
-holding folder afresh). The UI keeps the fingerprint and the exact inputs of the plan on screen and passes both
+holding folder afresh; changed in 0.2.2: `plan_action`, `plan_empty_entries` and `empty()` list each holding folder
+once per call, however many of its entries the call plans, and share that listing only inside the call; the confirm
+never reuses the dialog's listing, so what is removed is checked against the disk as it is at confirm time). The UI keeps the fingerprint and the exact inputs of the plan on screen and passes both
 with the action; Confirm stays off while an input change waits for its new plan. The Library plans again at once and
 refuses with `PlanChanged` (a `ValueError`, `code = 'changed'`): "The files changed since you looked: check the new
 list and confirm again." The dialog then plans again, shows the new list and needs a new confirm. The operation
@@ -650,9 +657,10 @@ Rules:
 
 ### As built (backend notes for the UI)
 
-- **Blocking calls.** `plan_action`, `rename`, `move`, `delete`, `restore`, `empty` (they plan first) and `held()`
-  run the WSL agent once for a WSL file or the WSL holding folders, and may wait for the startup thread: call them
-  off the UI loop (`run.io_bound`), like `add_root`.
+- **Blocking calls.** `plan_action`, `plan_empty_entries` (0.2.2), `rename`, `move`, `delete`, `restore`, `empty`
+  (they plan first) and `held()` run the WSL agent once for a WSL file or the WSL holding folders (for Empty: once
+  per WSL holding folder in the call), and may wait for the startup thread: call them off the UI loop
+  (`run.io_bound`), like `add_root`.
 - **Refusals.** `rename/move/delete/restore/empty` raise `ValueError` with the plan's refusal text. `rescan` raises
   `ValueError` while a user action runs (the UI's *Rescan* button must catch it; `main.py`'s start-up rescan cannot
   meet one, see the auto-empty below).
@@ -701,7 +709,8 @@ Rules:
 - **A link with a relative target** (`x.safetensors -> ../blobs/y`) is not moved to another folder (it would point to
   the wrong place there); renaming it in its folder is allowed.
 - **Empty and auto-empty** run one operation (one agent run on WSL) per entry, so a long list cannot outlast the
-  agent's idle timeout or the Windows command-line length.
+  agent's idle timeout or the Windows command-line length. (Changed in 0.2.2: in batches of at most 25 ids; see "Empty
+  in batches" below.)
 
 ## `hostcheck.py`
 
@@ -806,7 +815,8 @@ an int in 1..65535, `dark`, `hash_auto` or `civitai_auto` not a bool, `holding_d
 does not count), `roots` not a list or an entry that `Root.from_dict` rejects. Unknown and absent keys are fine (a file
 with no `holding_days` key is `ok`: 30). Each invalid field falls back to its default, **except `holding_days`, which
 becomes 0 (never)**: an unreadable number of days must not turn the permanent removal on (`settings_from_dict` does
-the same). A repeated root id is dropped silently and is not a problem.
+the same). A repeated root id is dropped silently and is not a problem. (Changed in 0.2.2: it is still dropped and
+still not a problem, but logged and named once on the Settings tab; see "Smaller fixes" in `# 0.2.2`.)
 
 **`SettingsStatus.problem`** is true for `unreadable`, `damaged`, `invalid` with `roots` among the fields, and
 `missing` while **any backup file exists**, clean or not (a backup proves this is not a new install, and a first start
@@ -939,8 +949,9 @@ open then checks as well).
 
 ## "Empty all" with entries that cannot be emptied (`ui/actions.py`, `ui/holding_tab.py`)
 
-What the Library refuses to delete is unchanged. `Library.empty` still plans every id again and refuses the whole call
-at the first unusable one, so the UI sends only usable ids.
+What the Library refuses to delete is unchanged. `Library.empty` still plans every id again (since 0.2.2 with one
+listing per holding folder for the confirm) and refuses the whole call at the first unusable one, so the UI sends only
+usable ids.
 
 ```python
 def plan_empty(library, entry_ids: list[str], names: dict[str, str] | None = None) -> dict
@@ -949,7 +960,10 @@ def plan_empty(library, entry_ids: list[str], names: dict[str, str] | None = Non
 #  'skipped': [{'entry', 'name', 'reason'}], 'title'?, 'summary'?}
 ```
 
-It runs `library.plan_action('empty', entry=...)` per entry (an exception counts as a refusal), keeps the entries that
+It runs `library.plan_empty_entries(entry_ids)` when the library has it (0.2.2: one call, each holding folder listed
+once, the same answer per entry as `plan_action`; an exception from it, or a list of the wrong length, counts as a
+refusal of every entry), else `library.plan_action('empty', entry=...)` per entry (an exception counts as a refusal of
+that entry), keeps the entries that
 are `ok` and collects the others in `skipped`. `ok` is true when at least one entry is usable; then `title` is "Remove
 for good" (one) or "Remove N held entries for good", and with skipped entries `summary` is "N of M held entries will
 be removed for good. ...". With none usable `ok` is false and `refusal` is the entry's own reason for a single entry,
@@ -1046,16 +1060,336 @@ copy needs a drive-letter path) and one that needs a case-insensitive file syste
 
 **Known open items, for 0.2.2:**
 
-- `tests/test_review_fixes2.py::test_codex2_a_partial_replaced_by_another_file_is_left_alone` **fails on Linux**.
-  `fsops.remove_partial` tells a copy's own partial from another file at the same name by device and inode number, and
-  ext4 gives a file created right after an unlink the number of the file just removed. Low: the partial's name holds
-  a random id, so another file at that exact name is unlikely; the real fix (a tag on the file, or its creation time)
-  touches the copy-and-verify commit path. The test is left as it is, so the suite is one test short of green on
-  Linux and there is no Linux CI job yet.
-- On a Linux host `_norm_path('win', ...)` lower-cases paths, so two folders that differ only in case count as one
-  source.
-- A read-only `settings.json` on Windows makes a way out fail (the swap is refused) and can leave an extra
-  `settings.json.broken-<time>` hard link behind.
+- (Fixed in 0.2.2: `tests/test_review_fixes2.py::test_codex2_a_partial_replaced_by_another_file_is_left_alone`
+  failed on Linux; see "A partial copy's identity" in `# 0.2.2`.)
+- (Fixed in 0.2.2: on a Linux host `_norm_path('win', ...)` lower-cased paths, so two folders that differ only in
+  case counted as one source; see "Smaller fixes" in `# 0.2.2`.)
+- (Fixed in 0.2.2: a read-only `settings.json` on Windows made a way out fail and could leave an extra
+  `settings.json.broken-<time>` hard link behind; see "Smaller fixes" in `# 0.2.2`.)
 - The second-copy search asks the settings port always, but the other 29 ports, and the check for a copy with another
   data folder, still skip a port that looks free; on Windows that misses a copy started with `--host 0.0.0.0`.
-- A duplicate folder id in `settings.json` is still dropped without a message.
+- (Changed in 0.2.2: a duplicate folder id in `settings.json` is still dropped, but named once on the Settings tab.)
+
+# 0.2.2: speed and small fixes
+
+0.2.2 makes the app faster where the 2026-12-08 audit measured it slow, and fixes the small bugs that audit found. It
+adds no feature except a *Rebuild index* button. No rule of `# 0.2.1: safety fixes` is weakened. Where this part and
+an older part differ, this part is right.
+
+## A partial copy's identity (`fsops.py`, `fileops.py`, `wsl_agent.py`, `service.py`)
+
+**The identity of a partial is `(st_dev, st_ino, gen)`.** `gen` is the inode generation number, read with the Linux
+`FS_IOC_GETVERSION` ioctl (`_IOR('v', 1, long)` = `0x80087601` on 64-bit Linux; computed for the CPU families with the
+generic ioctl layout: x86, ARM, RISC-V; elsewhere no generation is read). The request is sent on Linux only
+(`fsops.IS_LINUX`): on another POSIX system (macOS, BSD) the same number may mean something else, so no generation is
+read there and device and inode decide, as on Windows. It is `None` where the file system keeps none: on Windows always (the file is never opened for it, and `fcntl` is not imported there), and on Linux when the
+ioctl answers `ENOTTY`, `EOPNOTSUPP` (`ENOTSUP`) or `ENOSYS` (tmpfs, WSL's drvfs `/mnt/<x>`, 9p). Why: ext4 gives a
+file made at a name right after an unlink the inode number of the file just removed (measured 20 of 20 in WSL), but
+always a new generation (20 of 20 different); tmpfs, drvfs and NTFS did not reuse the number (0 of 20).
+
+- **At creation** (`copy_verify`, right after `open(partial, 'xb')`): `fstat` and the generation are read from the
+  open descriptor (`fsops._made_ident`). Any failure to read the generation gives `None` (the worst case is a partial
+  left behind and named in the error). The triple is reported with `notify('partial-created', partial, ident)` and
+  returned as `ident`.
+- **At removal** (`remove_partial(path, ident)`): `os.lstat` (missing: `True`; not a regular file: `invalid`, left
+  alone); device and inode must match; then, on Linux only, the file is opened `O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+  O_CLOEXEC`, `fstat` must show the same device and inode as the `lstat`, and the generation is read from that
+  descriptor (`fsops._generation_of`). Only `ENOTTY`, `EOPNOTSUPP`/`ENOTSUP` and `ENOSYS` from the ioctl mean "no
+  generation here"; any other error of the open, `fstat` or ioctl leaves the file alone (`changed`, "could not be
+  checked to be the partial copy this action made"). Then all three are compared, `None` meaning "this file system
+  keeps none":
+  - the file system gives a generation and the request carries the same one: removed;
+  - the file system gives one and the request carries none or another one: left alone (`changed`);
+  - the request carries one and the file system now reports none: left alone (`changed`);
+  - both `None`: device and inode decide, as before.
+  A `(st_dev, st_ino)` pair (an older caller) reads as gen `None`, so on ext4 it never removes anything.
+- **The copy's own rollback** (`op_copy`) passes the identity `copy_verify` returned. A committed copy renamed back to
+  its partial name keeps its inode and generation (a rename, or the link + unlink fallback, keeps the inode), so the
+  identity still holds; it is reported again with `partial-created` and the same triple.
+- **Across processes** (a killed WSL helper, cleaned up by the app): the agent's `partial-created` line carries `dev`,
+  `ino` and, only when the generation is an int (not a bool), `gen`; a generation that is neither an int nor `None`
+  sends no identity at all. `fileops.run_wsl` turns them into the triple
+  (`gen` `None` when absent; no identity at all without int `dev` and `ino`, or with a `gen` that is there but not an
+  int: such a line never lets device and inode decide). `Library._do_copy` keeps
+  the triple as given; `Library._cleanup_after_copy` sends `cleanup-partial` with `dev`, `ino` and `gen` when it has
+  one. `fsops.run_op`'s `cleanup-partial` builds the triple: `gen` absent means `None`; `gen` present but not an int
+  (a string, a float, a bool, `null`, a list) means the request has no identity at all, and the file is left alone.
+  `dev` and `ino` must be ints (bools are refused).
+
+Not fixed, accepted: on a file system with no generation number that reuses inode numbers right away (overlayfs in a
+container, FAT/exFAT, network or FUSE file systems), device and inode still decide; the partial's name holds a random
+48-bit operation id, so another file at that exact name is unlikely. A file system whose ioctl answers another error
+(for example `EINVAL`) counts as "cannot check": its partials are never removed automatically (they are named in the
+error). The window between the check and `os.unlink` stays, as for Empty.
+
+## A folder that cannot be listed (`fsops.side_files`)
+
+When `os.scandir` of the model's folder (or reading its entries) raises `OSError`, `side_files` raises `OpError('os',
+'The folder of this file cannot be read (<folder>: <reason>), so its side files cannot be checked. Nothing was
+changed.')` instead of answering "no side files" (which let a rename, move, copy or delete go ahead with the model
+alone and leave its side files behind). Rename, move, copy and hold refuse with it, in the dry run (the confirm dialog
+shows it as the refusal) and in the real run, on both sides (the WSL agent answers an error line with code `os`).
+Nothing changes: no file moves, no target folder is made, and `hold` lists the side files **before** it may create the
+holding folder. A folder that lists fine without side files is unchanged; a single entry whose type or `lstat` cannot
+be read while the folder lists is still skipped. The code is `os` because the UI acts only on `changed` (plan again)
+and `mismatch` (hash again), and `cross` would make a move plan fall through to a copy plan. When the folder becomes
+unreadable between a verified cross copy and the hold of the original, the message reads "Copied and verified, but
+the original could not be moved to the holding folder (... Nothing was changed.). Both copies are there now."
+
+## GGUF reader (`headers.py`)
+
+A GGUF string array (a tokenizer's vocabulary or merges) is walked from blocks of 1 MiB (`GGUF_BLOCK`) held in memory:
+the 8-byte length fields are taken from the block, and a new block is read only when the next length field is not
+inside it, instead of a read and a seek per string. Results and errors are unchanged: a length field cut short, or a
+string that ends past the end of the file, is `GGUF header is cut off`; a string that ends past `GGUF_BUDGET` stops the
+read with what it has (the file position is the same as before); an array that ends exactly at `GGUF_BUDGET` is not
+past it. Fixed-size arrays are still skipped with one seek; nested and unknown array types still raise `unsupported
+GGUF array of type N`. Still stdlib only, Python 3.8 compatible. `tests/test_022_gguf_reader.py` compares the new
+walker with a copy of the old loop on generated files cut at many positions around every block edge.
+
+## WSL rescan reads only what changed (`scan.py`, `wsl.py`, `wsl_agent.py`, `headers.py`)
+
+- A WSL root the index already has rows of is scanned in two passes. **Pass 1**: the helper command `scan-list` walks
+  the root (same walk and order as `scan`) and prints every file line without a header (path, size, mtime, is_link,
+  real_path, format, error = only the broken-link message), the same error lines and the same `done` line.
+- The app applies the Windows skip rule to each listed file (`scan._unchanged`): an index row exists, the file lists
+  without error, the row's header was read fine (`header_ok`) and size and mtime equal the row's (`same_stat`). Such a
+  file's record is built from the row (kind, base model, meta, tensor count, sig). A broken link is recorded as `scan`
+  records it.
+- **Pass 2** runs only when some file needs its header: `scan-headers` reads one JSON line per file on standard input
+  (`{"root", "path"}`; never on the command line, one per line because names can hold newlines), reads all of its
+  input before it prints, then looks at each file fresh with the walker's own per-file rules
+  (`headers.model_file_item`) and prints the same file line `scan` prints, with that moment's size, mtime and header.
+  A file that is gone by then, or that is reached through a folder that is a link now (the walk does not follow
+  folder links), prints nothing. Both passes print a progress heartbeat, so the idle and stall timeouts work as
+  before.
+- A root without rows (the first scan), or one whose index cannot be asked, is scanned in one pass with `scan`.
+- The root counts as complete only when pass 1 and (when it ran) pass 2 both end with `done`, no error line was
+  printed and no cancel happened. After a pass 1 that did not finish, pass 2 is not run and the changed files' rows
+  are left as they were. A cancel in either pass ends the scan incomplete.
+- The index after a rescan equals what a one-pass rescan leaves, with the blind spot the Windows side always had: a
+  file whose content changed with the same size and mtime keeps its old row. As with any scan, each file is looked at
+  once; a change after that is seen by the next scan.
+- `wsl.run_agent(..., input_data=bytes)` writes the bytes to the helper's stdin from a thread of its own and closes
+  it; not together with `cancel_grace`.
+
+## A hash belongs to the file that was read (`hashing.py`, `wsl_agent.py`)
+
+A hash is checked against the file that was opened: size and mtime from `fstat` of the handle before and after the
+read, and the path must still name the same file (`os.path.samestat`: device and file index) before and after. Else
+the hash is refused with "the file changed while it was hashed". Before, a file renamed over the path during the read
+(same size and mtime) got the hash of the old bytes. Applies to the Windows hash (`HashQueue._hash_windows`) and the
+WSL helper (`cmd_hash`).
+
+## Empty in batches (`service.py`, `fsops.py`, `ui/actions.py`)
+
+What is removed, and every check before it, is unchanged; only the number of helper starts changes.
+
+- **Planning.** `plan_action`, the new `plan_empty_entries(entry_ids)` (used by the Empty all dialog) and `empty()`
+  list each holding folder once per call and share that listing only inside the call (a failed listing refuses each
+  entry of that folder with the same text, without asking again). The confirm (`empty()`) lists again itself, never
+  reusing the dialog's listing, and still refuses the whole call at the first unusable entry with its own reason.
+- **Removing.** Empty and the auto-empty remove in batches, one operation (one agent run on WSL) per batch of at most
+  25 ids of one holding folder; on WSL each request (the one JSON argument, quoted as it goes on `wsl.exe`'s command
+  line) is also at most 8,000 characters; an entry whose own request is longer goes alone, with its whole `expect`.
+  The rest of the command line (`wsl.exe -d <distro> --exec python3 -B <helper> fileop`) adds a few hundred, so a
+  batch stays far under Windows' limit of 32,767 characters; 8,000 is a margin, not that limit. Each id still carries its own
+  `expect` (Empty) or the `older_than` re-check (auto-empty), checked at the moment of deleting.
+- **One id at a time inside a batch.** The operation empties and reports each id on its own and reports progress
+  after each id, so the agent's stall timer runs per entry; one id's error of any kind never stops the others (an
+  error other than the agent codes is reported for that id as "bad request: ...", code `invalid`).
+- **A batch that fails as a whole** (the helper did not answer, timed out or was killed) gives each of its ids that
+  error, and the next batch still runs; an id the operation did not answer for counts as not emptied ("No result came
+  back for this entry: refresh the Holding tab."). Such a batch is not tried again id by id: a dead or stuck helper
+  would only fail again, each time after its own timeout. Nothing is removed that was not confirmed: an entry not
+  emptied stays held, and the next Empty or auto-empty tries it again. An entry the helper removed just before it
+  died is reported as not emptied; the Holding tab's next listing shows it gone. Shutdown is checked between batches.
+- **Helper starts** (counted around `wsl.run_agent`) for N entries of one WSL holding folder: plan, confirm and
+  removal once each (3) instead of 3N, plus one removal run per further 25 ids or 8,000 characters. Measured: N = 10,
+  30 starts before, 3 after; 3 + 2 entries in two holding folders, 15 before, 6 after; 60 entries with long names,
+  180 before, 7 or 8 after; the auto-empty of 30 old entries, 30 removal runs before, 2 after. The Windows side (no
+  helper) for 5 entries: 15 operations before, 3 after.
+
+## Rebuild index (`service.py`, `index.py`, `main.py`, `ui/settings_tab.py`, `ui/app_page.py`)
+
+The one new feature of 0.2.2: a clean index when the user asks for one. The index is never swapped while the app
+runs (two reviews of a first, live version found it unsafe: other threads use the index at any moment). The button
+records the request; the next start that holds the instance lock acts on it, before anything uses the index.
+
+- `Library.request_index_rebuild()` writes `index.rebuild-requested` in the data folder (`INDEX_REBUILD_MARKER`; JSON
+  `{"requested_at": <time>}`; temp file, fsync, `os.replace`). Nothing else changes now.
+  `Library.cancel_index_rebuild()` removes that file (none there: nothing). `Library.index_rebuild_pending() -> bool`:
+  the file is there. Both changes are refused (`ValueError`, the settings problem) while the Library is inert, and
+  `Library.rebuild_blocker() -> str` gives that reason then, else `''`. Nothing that runs now (a scan, hashing, a
+  Civitai run, a file action) stands in the way.
+- **At start.** `Library(..., allow_index_rebuild=False)` by default; `main.py` passes `allow_index_rebuild=lock is not
+  None`, so only the process that holds the instance lock acts (a Library built any other way, tests included, never
+  does). An inert start leaves the request file and the index untouched: the request waits for a start without the
+  settings problem. Otherwise, before the index is opened:
+  1. The request is taken: the file is read (one that cannot be read or parsed still counts, and is logged) and
+     removed **first**, so a crash or a failed move never makes a following start rebuild again. A file that cannot
+     be removed means no rebuild at this start (else every start would rebuild) and the failure notice below. A file
+     that is gone when it is removed was cancelled meanwhile (from another copy): no request, no notice. The
+     price of this order: a kill in the moment between removing the request and the move loses the request without a
+     notice (the old index stays in use, and the button is there again); the other order could rebuild twice, and
+     every file would be hashed again twice.
+  2. `Index(path, repair=True, rebuild=True)` moves `index.sqlite` and its `-wal` / `-shm` aside with the same
+     `_move_aside` as a damaged index, label `before-rebuild`: `index.sqlite.before-rebuild-<YYYYmmdd-HHMMSS>` (`-2`,
+     `-3` ... when taken; never overwritten, never deleted), makes a new, empty index and sets `Index.replaced =
+     {'kept', 'at'}`. The start-up scan fills it; every file is hashed again (automatically when hash_auto is on, else
+     with Hash all) and the Civitai answers are fetched again (automatic lookup, or by hand).
+  3. A move that fails and is undone changes nothing: the old index is opened as usual and `Index.rebuild_failed`
+     says why. A move that cannot be undone stops the start (`IndexMoveIncomplete`, below).
+  4. When the new index cannot be made after the move, whatever it left on the index's names is moved aside as
+     `index.sqlite.failed-rebuild-<time>` (never deleted), the old files are moved back with `os.replace` onto names
+     that do not exist (never overwritten; a failed rename undoes the ones before it), the old index is opened, and
+     `rebuild_failed` says "the new index could not be made (...)". If even that fails, `IndexMoveIncomplete` naming
+     the kept file is raised and the app does not start; nothing is deleted.
+  5. A damaged index at the same start takes the damaged-index path (`index-rebuilt`), not a second move; a failed
+     request before it is then not reported as well (`rebuild_failed` is cleared when that path moved the file).
+- **A half-undone move (rebuild and damaged index alike).** `Index._move_aside(label)` renames `index.sqlite`, then
+  its `-wal` and `-shm`; when a rename fails it undoes the ones done, in reverse order. Undo complete: `IndexMoveError`
+  "... could not be moved aside (...). Nothing was changed. ..." ("is damaged and" only for the label `broken`). Undo
+  not complete: `IndexMoveIncomplete` (a subclass), whose message never says "Nothing was changed" but names each file
+  that could not be put back and its present name, and the files that kept their names; "Nothing was deleted ... give
+  them back their names by hand, and start the app again." Nothing catches it on the way (not `_rebuild`, not
+  `_rebuild_on_purpose`, not the Library, not `main.py`), so the app does not start: opening the index's name then
+  would make a new index next to the old one's `-wal`.
+- `Library.notices()` has `{'id': 'index-replaced', 'kind': 'info', 'kept', 'at', 'civitai_auto', 'hash_auto'}` after
+  a start that rebuilt the index (banner: "The library index was rebuilt as you asked.", what is scanned, hashed and
+  fetched again, and "The old index was kept as <name>."), and `{'id': 'index-rebuild-failed', 'kind': 'warn',
+  'reason'}` when a request was taken but nothing was changed ("The index could not be rebuilt: <reason>. Nothing was
+  changed; you can ask again in Settings."). Both are closable with `dismiss_notice`.
+- **The Settings tab** has an *Index* section. *Rebuild index* asks first: the confirm dialog says what it costs
+  (every file is hashed again, with the library's size and file count from `totals()`; the Civitai details are
+  fetched again), that the current index is kept as `index.sqlite.before-rebuild-<date>`, that files on disk are not
+  touched, and that it happens when the app is started again; its button reads *Rebuild at the next start*. While a
+  request waits, the section says "The index will be rebuilt when you restart the app." and has *Cancel the rebuild*
+  instead. Both buttons are off while the settings have a problem. Requests and cancels run off the page's thread.
+- A run without the instance lock (a second copy that could not take it) can still ask from its Settings tab; the
+  request waits for a start that holds the lock, and the pending line stays until then.
+
+## Smaller fixes (`index.py`, `service.py`, `scan.py`, `hashing.py`, `config.py`, `ui/settings_tab.py`)
+
+- **Index connections (B8).** `Index.release_thread()` closes the calling thread's connection and forgets it (twice,
+  or after `close()`: nothing; the thread may use the index again, a new connection is made then). Every background
+  thread calls it as its last step: the scan, file-action and Civitai workers and the startup thread
+  (`Library._release_index()`), and the hash worker (`HashQueue._run`, after its `on_idle` hook, which uses the index
+  too). The page's own thread(s) keep theirs. The number of open connections no longer grows with each scan, action,
+  hash run or Civitai run (measured before: 6 after 5 scans; now 2). Transactions are unchanged.
+- **The scan asks the index cheaply (P3).** `Index.has_rows(root_id)` is `SELECT 1 FROM files WHERE root_id=? LIMIT
+  1`; `Library._scan_worker` passes `has_known=lambda rid=root.id: self._index.has_rows(rid)` to `scan.scan_root`, so
+  a WSL root with rows is rescanned in two passes and a first scan in one, without listing every key.
+  `scan._root_has_rows` keeps a fallback for callers that pass nothing (`known.__self__.has_rows`, else
+  `keys_for_root`). When the index cannot say (an exception from any of them), it answers False and the root is
+  scanned in one pass, which is always right; a warning is logged. A fake `scan_root` in a test must accept the
+  `has_known` keyword.
+- **A removed source gets no rows back (B11).** Before, a source removed while a scan ran could have its rows written
+  again by that scan. `Library._write_lock` (a plain lock, held only around one index write and never taken while
+  `_lock` is held) guards "is this source still listed? then write its rows": the scan takes it around each batch
+  write and around `finish_root`, `remove_root` around `delete_root` (after the source is out of the settings). A
+  source counts as still listed only with the same side and path as when the scan took its list (an id removed and
+  given to another folder is not it). Once `remove_root` has returned and the scan has ended, the removed source has
+  no rows, whatever the timing. Remove always works; the scan drops that source's batches and runs on.
+- **A cancelled scan is not a finished one (B12).** `scans.finished` and `scan_status()['finished_at']` are set only
+  by a scan that went through its list of sources without a cancel (the user's, or the app closing) and without an
+  error that ended the whole scan. A source that came back incomplete does not stop the scan from counting as
+  finished (its rows are kept; the errors are in `scan_status()['errors']`). A scan that ends while the app is closing
+  (`close()` has set `_shutdown` but not yet cancelled the scan) is not recorded as finished either. Nothing in the
+  app decided anything from these values; the record is now true.
+- **`actions.log` is bounded (B13).** `ACTIONS_LOG_MAX` = 5 MB. `_log_action` (under `_log_lock`) rotates first when
+  `actions.log` has passed it. `actions.log` is never moved and never absent: (1) `actions.log.new` is written with
+  the `start` lines of every action that has not ended (read from the current file as a stream), flushed to disk;
+  (2) `actions.log.1` is made a copy of the current file without moving it: a hard link under the temp name
+  `actions.log.1.part` (a copy of the bytes, flushed, where links fail), then `os.replace` onto `actions.log.1` (one
+  older generation; an earlier `.1` is replaced; a `.1.part` left by a kill is removed first); (3) one
+  `os.replace(actions.log.new, actions.log)`, the only swap of the current file. Before step 3 `actions.log` holds
+  everything, after it the carried start lines, so a kill at any step or a failure leaves every unfinished action
+  in `actions.log`. A failure leaves the current file untouched (`.new` and `.1.part` are removed) and the rotation
+  is tried again after 10 % more growth; after a rotation the file is not rotated again before it has grown by
+  `ACTIONS_LOG_MAX` more. No record is lost either way. The start-up check (`_note_unfinished_actions`, which only
+  logs) reads `actions.log` alone, as a stream; `actions.log.1` is history only and never read by the app.
+- **Side `win` on a Linux host (B20).** `_norm_path('win', p)` on a non-Windows host (`fsops.IS_WINDOWS` false) is
+  `posixpath.normpath(p)`: case-sensitive, a backslash is a name character; `_is_inside('win', ...)` uses `/` there.
+  Windows is unchanged. (The Settings tab's `_path_key`, which lower-cases Windows paths when it filters detected
+  folders, is unchanged.)
+- **Read-only settings files on Windows.** A read-only file cannot be replaced, and a hard link kept of it shares
+  its attributes, so a copy made first could not be removed again after a failure. So the read-only attribute is
+  lifted **before any copy is made**, and a file whose attribute is set but cannot be lifted is refused at once
+  (`ValueError`: "... is read-only, and that could not be changed (...). Remove the read-only attribute and try
+  again. Nothing was changed."), with no copy made and no file changed.
+  - `config._replace_bad_file` (*Use the backup*, and the swap of *Start with default settings*) lifts the attribute
+    of `settings.json`, keeps the old file as `settings.json.broken-<time>` (hard link, else a copy) and swaps in the
+    new file. After a swap that worked the kept copy gets the attribute back (it is the file as the user had it);
+    after one that failed the kept copy is removed first, then the attribute goes back on `settings.json`. The kept
+    copy is removed only while the swap has not happened (its temp file is still there): a swap stopped by any
+    exception after the new file is in place keeps `settings.json.broken-<time>`, then the only copy of the old
+    settings.
+  - `config.settings_reset` (*Start with default settings*) lifts the attribute of `settings.json.bak` first, then of
+    `settings.json` (a refusal of the second puts the first back), before the copy `settings.json.bak.broken-<time>`
+    is made. A swap that fails removes that copy before the backup's attribute goes back. The backup's attribute is
+    always put back as it was; `settings.json`'s as `_replace_bad_file` does.
+  - So both ways out work on read-only files, and every rule of `# 0.2.1` holds: never a moment without a
+    `settings.json`, nothing discarded without a copy, a failed way out leaves no extra copy. Each lifted attribute is
+    put back; should Windows refuse that (it allowed lifting it a moment before), it is logged and that file stays
+    writable.
+- **A repeated folder id.** Still dropped (the first entry stays) and still not a problem (state `ok`, not inert,
+  auto-empty as usual). `SettingsStatus.duplicate_roots` lists the dropped ids; the Library logs a warning naming each;
+  `settings_status()['duplicate_roots']`; `Library.settings_notes()` gives one line per id ("A second folder with the
+  id X in settings.json was ignored."), shown on the Settings tab with a close button
+  (`dismiss_notice('duplicate-roots')`) and gone after the first settings save of the run (the file is then written
+  without the entry). The Settings tab redraws its notes right after each save (a folder switched on or off, the WSL
+  distro, the number fields, the switches, and the theme, also when the header's theme button saved it), so the line
+  goes at once.
+- **`Library.empty` refuses an empty iterable** ("Choose an entry.") as it refuses an empty list: the entries are made
+  a list before the check.
+
+## The page (`ui/app_page.py`, `ui/library_tab.py`, `ui/actions.py`, `ui/settings_tab.py`)
+
+- **Redraw only what changed.** `Library.view_version()` is a cheap value that changes whenever anything `files()`,
+  `file()`, `facets()` or `totals()` return may have changed: the index revision, the enabled roots, the WSL state,
+  the roots, and a counter of the hash queue (`HashQueue.version`, bumped when a file is queued, picked, finished,
+  cancelled or released). The status poll (every second) updates the progress strip; it redraws data only when
+  `view_version()` differs from the value at the last draw, or when a scan or a hash run has just ended (a Library
+  without `view_version` is compared on every tick). Hash progress bytes are not part of it. A redraw from the poll is
+  per part, each compared with what is drawn: source and kind chips, the base-model select (replaced only when its
+  options change; its value follows the filter), flag chips and *Clear filters*, the table rows (sent only when they
+  differ), the totals line, the detail panel (selected key, the selected record, the reason actions are off). So an
+  open drop-down list stays open while files are hashed. An explicit refresh (a filter, a tab switch, an ended action,
+  a source change, `LibraryTab.refresh()`) redraws all parts as before.
+- **Search** applies 0.35 s (`actions.DEBOUNCE_SECONDS`) after the last keystroke, on the server (each keystroke
+  starts the wait again); Enter and an emptied box apply at once.
+- ***Clear filters*** shows whenever any filter or a search is set and clears all of them, the search box included.
+- **Dialogs.** A dialog closed while its plan is still being worked out draws nothing more. One action dialog at a
+  time: a second open (a double click) does nothing; `ActionDialogs.dialogs` holds only open dialogs. After an
+  unexpected error when starting an action (not a plain refusal), Confirm stays off for that dialog, also after a new
+  plan, and the dialog says to close it and open it again.
+- **"Keep deleted files for N days"** is saved only by Enter or the Save button: never while typing, on leaving the
+  field, or after a pause (a half-typed "1" on the way to "14" would make the next start remove everything held for
+  more than a day). While the field differs from the saved number the page shows "Not saved" with Save and Undo. The
+  0.2.1 rule stays: with an invalid `holding_days` in the file, Enter or Save on the shown 0 rewrites the file. The
+  Settings tab shows the Library's current values when it is shown and after each save (showing writes nothing; a
+  number being typed is left alone). *Remove folder* runs off the page's thread. *Detect folders* compares WSL paths
+  with case, Windows paths without.
+
+## Linux CI
+
+`.github/workflows/apps.yml` has a `model-library-linux` job: the app's whole test suite on `ubuntu-latest` with
+Python 3.11 (the oldest the app supports: NiceGUI 4 needs it), where the tests of WSL-side file actions (POSIX
+permissions, links, inode reuse on ext4, 0700 holding folders) run instead of being skipped. The release does not wait
+for it; a pull request shows it as a check.
+
+## Known open items after 0.2.2
+
+- The second-copy search asks the settings port always, but the other 29 ports, and the check for a copy with another
+  data folder, still skip a port that looks free; on Windows that misses a copy started with `--host 0.0.0.0`.
+- A WSL rescan does not see a file whose content changed with the same size and mtime (the Windows rescan never did):
+  the first scan after *Rebuild index* (a new, empty index) does.
+- An Empty batch that the helper fails as a whole (it hung or was killed) reports each of its entries as not emptied,
+  also one it had removed just before; the Holding tab's next listing shows the truth.
+- After a half-undone move of the index (`IndexMoveIncomplete`) the app stops and names each file. Started again
+  without renaming them by hand, it finds no `index.sqlite` and makes a new one next to the old index's leftover
+  `-wal`. In `_put_back` a failed undo is only logged, so its message's "kept as" can be wrong about the main file.
+- In the settings swap, the byte-copy branch (used where hard links fail) removes its copy again only on an `OSError`;
+  an interrupt in that moment can leave `settings.json.broken-<time>` (around the final replace any exception cleans
+  up, as long as the swap has not happened). The ways out run in a worker thread, where Python delivers no Ctrl+C.

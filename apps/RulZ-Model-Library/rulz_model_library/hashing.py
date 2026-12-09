@@ -49,6 +49,12 @@ class HashQueue:
         self._gate.set()
         self._cancel = threading.Event()
         self._closed = False
+        self._version = 0  # bumped whenever the queued keys or the current key change (the page redraws on it)
+
+    @property
+    def version(self) -> int:
+        """Changes whenever queued_keys() or current_key() may have changed."""
+        return self._version
 
     # ---- control
 
@@ -81,6 +87,8 @@ class HashQueue:
                 self._rows_real[r['key']] = real
                 self._total_bytes += int(r['size'] or 0)
                 added += 1
+            if added:
+                self._version += 1
             if self._pending and self._worker is None and not self._closed:
                 self._cancel.clear()
                 self._worker = threading.Thread(target=self._run, name='hash-queue', daemon=True)
@@ -99,6 +107,7 @@ class HashQueue:
             self._pending.clear()
             self._pending_real.clear()
             self._rows_real.clear()
+            self._version += 1
         self._cancel.set()
         self._gate.set()
 
@@ -111,6 +120,7 @@ class HashQueue:
             self._blocked[real] = self._blocked.get(real, 0) + 1
             for key in [k for k, r in self._pending_keys_real() if r == real]:
                 self._pending.pop(key, None)
+                self._version += 1
             self._pending_real.pop(real, None)
         end = time.monotonic() + timeout
         while True:
@@ -177,6 +187,19 @@ class HashQueue:
                 self._errors.append(text)
 
     def _run(self) -> None:
+        """The worker thread. Its database connection is closed when it ends (after the on_idle hook, which uses
+        the index too): a new thread is started for each run."""
+        try:
+            self._run_jobs()
+        finally:
+            release = getattr(self.index, 'release_thread', None)
+            if release is not None:
+                try:
+                    release()
+                except Exception:
+                    log.exception('could not close the hash worker index connection')
+
+    def _run_jobs(self) -> None:
         try:
             while True:
                 while not self._gate.wait(0.3):
@@ -185,11 +208,14 @@ class HashQueue:
                 with self._lock:
                     if not self._pending or self._closed:
                         self._worker = None
+                        if self._current is not None:
+                            self._version += 1
                         self._current = None
                         break
                     key = min(self._pending, key=self._pending.get)
                     size = self._pending.pop(key)
                     queued_real = self._rows_real.pop(key, None)  # released in the finally, whatever the job does
+                    self._version += 1
                     self._current = key
                     self._current_done = 0
                     self._cancel.clear()
@@ -233,6 +259,7 @@ class HashQueue:
                         if queued_real is not None and self._pending_real.get(queued_real) == key:
                             self._pending_real.pop(queued_real, None)
                         self._done_bytes += size
+                        self._version += 1
                         self._current = None
                         self._current_real = None
                         self._current_done = 0
@@ -294,11 +321,15 @@ class HashQueue:
 
     def _hash_windows(self, path: str) -> dict | None:
         try:
-            st = os.stat(path)
             h = hashlib.sha256()
             buf = bytearray(CHUNK)
             view = memoryview(buf)
             with open(path, 'rb', buffering=0) as f:
+                # checks use the OPENED file (fstat of the handle), and the path must still name that very file
+                # (device + file index): a rename over the path during the read must not keep the old bytes' hash
+                st = os.fstat(f.fileno())
+                if not os.path.samestat(st, os.stat(path)):
+                    return {'error': 'the file changed while it was hashed'}
                 while True:
                     while not self._gate.wait(0.3):
                         if self._cancel.is_set():
@@ -310,10 +341,12 @@ class HashQueue:
                         break
                     h.update(view[:n])
                     self._current_done += n
-            st2 = os.stat(path)
+                st2 = os.fstat(f.fileno())
+                st3 = os.stat(path)
         except OSError as e:
             return {'error': str(e)}
-        if st2.st_size != st.st_size or st2.st_mtime != st.st_mtime:
+        if (st2.st_size != st.st_size or st2.st_mtime != st.st_mtime or not os.path.samestat(st, st3)
+                or st3.st_size != st.st_size or st3.st_mtime != st.st_mtime):
             return {'error': 'the file changed while it was hashed'}
         return {'sha256': h.hexdigest(), 'size': st.st_size, 'mtime': st.st_mtime}
 

@@ -7,7 +7,7 @@ from typing import Any
 
 from nicegui import run, ui
 
-from .common import notify_error, notify_ok
+from .common import fmt_size, notify_error, notify_ok
 from .theme import PageLook
 
 
@@ -38,9 +38,16 @@ class SettingsTab:
         self._civitai_auto_switch: Any = None
         self._theme_toggle: Any = None
         self._holding_days_input: Any = None
+        self._holding_state_row: Any = None  # "Not saved", Save and Undo: shown while the field differs from the saved number
+        self._holding_shown: int | None = None  # the saved number the field was last brought in line with
+        self._syncing_values = False  # values are being read from the Library: no control may save meanwhile
         self._civitai_button: Any = None
         self._civitai_status: Any = None
         self._syncing_theme = False
+        self._notes_box: Any = None  # info lines from the Library (a folder id that settings.json holds twice)
+        self._notes_sig: tuple = ()
+        self._index_box: Any = None  # "Rebuild index", or the pending line with "Cancel the rebuild"
+        self._index_sig: tuple | None = None  # (pending, reason the button is off) as last drawn
 
     def _settings_problem(self) -> bool:
         """True while the settings file could not be read: then nothing here can be changed in this run."""
@@ -61,6 +68,7 @@ class SettingsTab:
                     ui.icon('warning_amber')
                     ui.label('The settings cannot be changed until the problem with the settings file, shown at '
                              'the top of the page, is solved.').classes('text-sm')
+            self._notes_box = ui.column().classes('w-full gap-2')
             # Folders (roots)
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
                 with ui.row().classes('w-full items-center justify-between flex-wrap gap-2'):
@@ -128,12 +136,14 @@ class SettingsTab:
                 self._hash_auto_switch = ui.switch(
                     'Hash new or changed files automatically after each scan',
                     value=bool(settings.hash_auto),
-                    on_change=lambda e: self._save_bool('hash_auto', bool(e.value), self._hash_auto_switch),
+                    on_change=lambda e: None if self._syncing_values else
+                    self._save_bool('hash_auto', bool(e.value), self._hash_auto_switch),
                 )
                 self._civitai_auto_switch = ui.switch(
                     'Look up hashed files on Civitai automatically',
                     value=bool(settings.civitai_auto),
-                    on_change=lambda e: self._save_bool('civitai_auto', bool(e.value), self._civitai_auto_switch),
+                    on_change=lambda e: None if self._syncing_values else
+                    self._save_bool('civitai_auto', bool(e.value), self._civitai_auto_switch),
                 )
                 ui.label("Only the file's SHA-256 is sent to civitai.com.").classes('text-xs rulz-muted')
 
@@ -162,8 +172,32 @@ class SettingsTab:
                     value=int(getattr(settings, 'holding_days', 30)),
                     min=0, max=HOLDING_DAYS_MAX, step=1, precision=0,
                 ).props('dense outlined stack-label').classes('w-full max-w-[420px]')
-                self._holding_days_input.on('blur', lambda _=None: self._save_holding_days())
+                self._holding_shown = int(getattr(settings, 'holding_days', 30))
+                # This number gates permanent removal: it is never saved while typing, or on leaving the field (a
+                # half-typed "1" on the way to "14" would remove everything held for more than a day). Enter or Save
+                # saves it, and the page says plainly while the field differs from what is saved.
+                self._holding_days_input.on_value_change(lambda _=None: self._show_holding_state())
                 self._holding_days_input.on('keydown.enter', lambda _=None: self._save_holding_days())
+                with ui.row().classes('items-center gap-2') as self._holding_state_row:
+                    ui.label('Not saved').classes('text-sm font-semibold rz-warn')
+                    ui.label('This number is not in use yet. Press Enter or Save.').classes('text-xs rulz-muted')
+                    ui.button('Save', on_click=lambda _=None: self._save_holding_days(), color=None) \
+                        .props('unelevated dense no-caps size=sm color=primary')
+                    ui.button('Undo', on_click=lambda _=None: self._undo_holding_days(), color=None) \
+                        .props('flat dense no-caps size=sm')
+                self._holding_state_row.set_visibility(False)
+
+            # Index
+            with ui.card().classes('w-full rulz-card p-4 gap-3'):
+                with ui.row().classes('items-center gap-2'):
+                    ui.icon('storage').classes('rz-sec-icon')
+                    with ui.column().classes('gap-0'):
+                        ui.label('Index').classes('rz-title')
+                        ui.label('The index is the list of your files with their hashes and Civitai details. '
+                                 'Rebuilding makes a new, empty one when you restart the app and scans again; the '
+                                 'current one is kept next to it. Files on disk are never touched.') \
+                            .classes('text-xs rulz-muted')
+                self._index_box = ui.column().classes('w-full gap-2')
 
             # Appearance
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
@@ -184,7 +218,149 @@ class SettingsTab:
                             self._civitai_button, self._holding_days_input, self._theme_toggle):
                 if control is not None:
                     control.disable()
+        self._show_notes()
         self.refresh()
+
+    # ---- info lines from the Library
+
+    def _notes(self) -> list[str]:
+        get = getattr(self.library, 'settings_notes', None)
+        try:
+            return [str(n) for n in (get() or [])] if callable(get) else []
+        except Exception:
+            return []
+
+    def _show_notes(self) -> None:
+        if self._notes_box is None:
+            return
+        notes = self._notes()
+        if tuple(notes) == self._notes_sig:
+            return
+        self._notes_sig = tuple(notes)
+        self._notes_box.clear()
+        with self._notes_box:
+            for text in notes:
+                with ui.row().classes('w-full items-start gap-2 rz-banner info no-wrap'):
+                    ui.icon('info')
+                    ui.label(text).classes('text-sm flex-1 min-w-0')
+                    ui.button(icon='close', color=None, on_click=lambda _=None: self._close_note('duplicate-roots')) \
+                        .props('flat round dense').classes('rz-icon-btn')
+
+    def _close_note(self, notice_id: str) -> None:
+        dismiss = getattr(self.library, 'dismiss_notice', None)
+        if callable(dismiss):
+            try:
+                dismiss(notice_id)
+            except Exception:
+                pass
+        self._show_notes()
+
+    # ---- Rebuild index: asked for here, done when the app starts again
+
+    def _blocker(self) -> str:
+        """Why the index section's button is off ('' = on): the settings problem, or a Library without the request."""
+        if self._settings_problem():
+            return 'The settings cannot be changed until the problem with the settings file is solved.'
+        if not callable(getattr(self.library, 'request_index_rebuild', None)):
+            return 'The index cannot be rebuilt here.'
+        get = getattr(self.library, 'rebuild_blocker', None)
+        if not callable(get):
+            return ''
+        try:
+            return str(get() or '')
+        except Exception as exc:
+            return str(exc)
+
+    def _rebuild_pending(self) -> bool:
+        get = getattr(self.library, 'index_rebuild_pending', None)
+        try:
+            return bool(get()) if callable(get) else False
+        except Exception:
+            return False
+
+    def _show_index_state(self) -> None:
+        """Shows the Rebuild index button, or (while a request waits for the next start) the pending line with the
+        Cancel the rebuild button. A button is off, with the reason as its tooltip, while the settings have a
+        problem."""
+        box = self._index_box
+        if box is None:
+            return
+        sig = (self._rebuild_pending(), self._blocker())
+        if sig == self._index_sig:
+            return
+        self._index_sig = sig
+        pending, why = sig
+        box.clear()
+        with box:
+            if pending:
+                # same look as the distro's "Restart RulZ Model Library to use this distro." note
+                ui.label('The index will be rebuilt when you restart the app.').classes('text-xs rz-accent')
+                btn = ui.button('Cancel the rebuild', icon='undo', on_click=self._cancel_rebuild, color=None) \
+                    .props('outline dense no-caps')
+            else:
+                btn = ui.button('Rebuild index', icon='build', on_click=self._ask_rebuild, color=None) \
+                    .props('outline dense no-caps')
+            if why:
+                btn.disable()
+                btn.tooltip(why)
+
+    async def _ask_rebuild(self) -> None:
+        """Ask first, saying what it costs; nothing is asked for before the user confirms."""
+        self._show_index_state()
+        if self._index_sig is None or self._index_sig[0] or self._index_sig[1]:
+            return  # already asked for, or off
+        try:
+            totals = await run.io_bound(self.library.totals)
+        except Exception:
+            totals = {}
+        files = int((totals or {}).get('files') or 0)
+        size = fmt_size(int((totals or {}).get('bytes') or 0))
+        civ_auto = bool(getattr(self.library.settings(), 'civitai_auto', False))
+        lines = [
+            f'Every file is hashed again: that reads all {size} of your library ({files} file'
+            f'{"" if files == 1 else "s"}) from disk, which can take a long time.',
+            'The details stored from Civitai are fetched again' +
+            (' (the automatic lookup is on).' if civ_auto else ' when you look them up again.'),
+            'The current index is not deleted: it is kept next to the new one as '
+            'index.sqlite.before-rebuild-<date>.',
+            'It happens when you restart the app; until then nothing changes. Your files on disk are never touched.',
+        ]
+        with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+            ui.label('Rebuild the index when the app starts again?').classes('rz-title')
+            for line in lines:
+                ui.label(line).classes('text-sm')
+            with ui.row().classes('w-full justify-end gap-2'):
+                ui.button('Cancel', color=None, on_click=dialog.close).props('flat dense no-caps')
+
+                async def go(_=None) -> None:
+                    dialog.close()
+                    await self._request_rebuild()
+
+                ui.button('Rebuild at the next start', color=None, on_click=go) \
+                    .props('unelevated dense no-caps color=primary')
+        dialog.open()
+
+    async def _request_rebuild(self) -> None:
+        try:
+            await run.io_bound(self.library.request_index_rebuild)
+        except ValueError as exc:  # a plain reason: nothing was asked for
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not ask for the rebuild: {exc}')
+        else:
+            notify_ok('The index will be rebuilt when you restart the app.')
+        self._show_index_state()
+
+    async def _cancel_rebuild(self) -> None:
+        try:
+            await run.io_bound(self.library.cancel_index_rebuild)
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not cancel the rebuild: {exc}')
+        else:
+            notify_ok('The rebuild was cancelled.')
+        self._show_index_state()
 
     @staticmethod
     def _distro_options(settings: Any, distros: list[str]) -> dict[str, str]:
@@ -219,6 +395,9 @@ class SettingsTab:
                 self._distro_timer = None
 
     def refresh(self) -> None:
+        self._show_notes()
+        self._show_index_state()
+        self._sync_values()
         self._refresh_distro_options()
         if self._roots_box is None:
             return
@@ -268,6 +447,7 @@ class SettingsTab:
             notify_error(f'Could not save: {exc}')
             self.refresh()  # redraws the switches from the saved settings
             return
+        self._show_notes()  # a save rewrites the whole file: a note about a repeated folder id goes at once
         if self.on_roots_changed:
             self.on_roots_changed()
 
@@ -299,9 +479,10 @@ class SettingsTab:
             if self._add_button is not None:
                 self._add_button.enable()
 
-    def _remove_root(self, root_id: str) -> None:
+    async def _remove_root(self, root_id: str) -> None:
         try:
-            self.library.remove_root(root_id)
+            # off the event loop like the other slow calls: the Library can wait for a lock or a locked file
+            await run.io_bound(self.library.remove_root, root_id)
             notify_ok('Folder removed from the library index.')
             self.refresh()
             if self.on_roots_changed:
@@ -315,8 +496,8 @@ class SettingsTab:
         try:
             detected = await run.io_bound(self.library.detect_roots) or []
             existing = self.library.roots() or []
-            existing_keys = {(r.side, r.path.lower()) for r in existing}
-            new_roots = [r for r in detected if (r.side, r.path.lower()) not in existing_keys]
+            existing_keys = {self._path_key(r) for r in existing}
+            new_roots = [r for r in detected if self._path_key(r) not in existing_keys]
             if not new_roots:
                 notify_ok('No new folders found.')
                 return
@@ -333,6 +514,13 @@ class SettingsTab:
         finally:
             if self._detect_button is not None:
                 self._detect_button.enable()
+
+    @staticmethod
+    def _path_key(root: Any) -> tuple[str, str]:
+        """Windows paths are compared without case; WSL (Linux) paths are case-sensitive: /Models and /models are two
+        folders there."""
+        path = str(root.path)
+        return (root.side, path if root.side == 'wsl' else path.lower())
 
     async def _on_distro_change(self, distro: str) -> None:
         if self._syncing_distro:
@@ -357,6 +545,7 @@ class SettingsTab:
             self._saving_distro = False
         notify_ok('WSL distro saved.')
         self._show_distro_note()
+        self._show_notes()  # a save rewrites the whole file: a note about a repeated folder id goes at once
 
     def _show_distro_note(self) -> None:
         """Show the restart note while the saved distro is not the one this process was started with."""
@@ -397,6 +586,53 @@ class SettingsTab:
         # that only real changes are saved.
         if days != saved or self._holding_days_invalid():
             await self._save_fields({'holding_days': days}, revert=lambda: inp.set_value(saved))
+        self._holding_shown = int(getattr(self.library.settings(), 'holding_days', saved))
+        self._show_holding_state()
+
+    def _saved_holding_days(self) -> int:
+        try:
+            return int(getattr(self.library.settings(), 'holding_days', 30))
+        except (TypeError, ValueError):
+            return 0
+
+    def _show_holding_state(self) -> None:
+        """Show "Not saved" (with Save and Undo) while the field is not the saved number."""
+        if self._holding_state_row is None or self._holding_days_input is None:
+            return
+        raw = self._holding_days_input.value
+        try:
+            differs = raw is None or float(raw) != self._saved_holding_days()
+        except (TypeError, ValueError):
+            differs = True
+        self._holding_state_row.set_visibility(bool(differs))
+
+    def _undo_holding_days(self) -> None:
+        if self._holding_days_input is not None:
+            self._holding_days_input.set_value(self._saved_holding_days())
+        self._show_holding_state()
+
+    def _sync_values(self) -> None:
+        """Show what the Library has now (another browser tab may have saved something since this one was built).
+        Showing writes nothing. A number being typed is left alone."""
+        settings = self.library.settings()
+        self._syncing_values = True
+        try:
+            for switch, field in ((self._hash_auto_switch, 'hash_auto'), (self._civitai_auto_switch, 'civitai_auto')):
+                if switch is not None and bool(switch.value) != bool(getattr(settings, field, False)):
+                    switch.set_value(bool(getattr(settings, field, False)))
+            inp = self._holding_days_input
+            if inp is not None:
+                saved = self._saved_holding_days()
+                try:
+                    untouched = inp.value is not None and float(inp.value) == float(self._holding_shown)
+                except (TypeError, ValueError):
+                    untouched = False
+                if untouched and inp.value != saved:
+                    inp.set_value(saved)
+                self._holding_shown = saved
+        finally:
+            self._syncing_values = False
+        self._show_holding_state()
 
     def _holding_days_invalid(self) -> bool:
         get = getattr(self.library, 'settings_status', None)
@@ -418,6 +654,8 @@ class SettingsTab:
             return False
         if 'holding_days' in fields:
             notify_ok('Saved.')
+        self._sync_values()  # the controls show what is saved now
+        self._show_notes()  # a save rewrites the whole file: a note about a repeated folder id goes at once
         return True
 
     async def _save_bool(self, field: str, value: bool, switch: Any = None) -> None:
@@ -458,6 +696,9 @@ class SettingsTab:
         self.look.set_dark(value != 'light')
 
     def _on_look_changed(self, dark: bool) -> None:
+        # PageLook.set_dark has saved the theme (a save rewrites the whole file): a note about a repeated folder id
+        # goes at once, also after the header's theme button
+        self._show_notes()
         if self._theme_toggle is None:
             return
         self._syncing_theme = True
