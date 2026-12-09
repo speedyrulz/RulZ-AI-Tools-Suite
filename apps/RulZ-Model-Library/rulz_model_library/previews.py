@@ -7,6 +7,10 @@ Guarantees:
 - A file is served only when its first bytes say PNG, JPEG, WebP or GIF (not when only its name says so) and it is at
   most 20 MiB. Anything else is skipped silently.
 - A folder that is missing or cannot be listed gives an empty list, never an exception.
+- Links are not followed: a picture that is a symlink or junction, or whose real path is outside the folder it was
+  found in (the model's folder, the run's samples/ or probes/), is skipped; linked folders are not entered. The cache
+  folder <data folder>/previews is not used (nothing is read, written or removed there) when it is a link or its real
+  path is outside the data folder.
 - Downloads: https only, host civitai.com or *.civitai.com (also for every redirect, at most 3), at most 10 MiB,
   20 s timeout, the bytes must be a picture. No network is touched when the file is already cached.
 
@@ -28,6 +32,11 @@ Public API:
     sniff(head: bytes) -> str | None        The same check on bytes.
     servable(path) -> str | None
         The media type when the file is a real picture of at most MAX_SERVE (20 MiB) bytes, else None.
+    read_picture(path) -> (bytes, media type) | None
+        Opens the file ONCE, checks its size (at most MAX_SERVE) and its first bytes on that open handle and reads it
+        whole, so the file cannot be swapped between the check and the send. None for anything else, a vanished file
+        included.
+    cache_dir_ok(folder) -> bool        False when <folder>/previews is a link or leads outside folder.
     civitai_preview_path(folder, sha256) -> Path
         The cached picture <folder>/previews/<sha256>.<ext> when one exists, else the path where a .jpg would go (it
         does not exist: check .exists()). folder is the app's data folder. ValueError when sha256 is not 64 hex
@@ -36,12 +45,15 @@ Public API:
         Downloads one picture into the cache and returns its path; returns the cached file at once when there is one.
         When the URL has a width segment such as /width=450/ (or width=1024 in a comma list) it is changed to
         width=450 so only a small picture is fetched. opener: anything with .open(request, timeout=...) that behaves
-        like urllib's opener (for tests); the default never follows redirects itself, this function does, checking
+        like urllib's opener (for tests). guard: a callable returning a context manager whose value says whether the
+        picture may be saved now; it is held while the file is written, and a False value raises PreviewCancelled
+        (the bytes are dropped). The default never follows redirects itself, this function does, checking
         each target. Raises PreviewError (a ValueError with a sentence for the user) for a refused URL, a failed
         download, a picture that is too large or bytes that are not a picture; nothing is kept then.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
@@ -75,6 +87,10 @@ class PreviewError(ValueError):
     """A preview could not be fetched; the message is a sentence for the user."""
 
 
+class PreviewCancelled(PreviewError):
+    """The guard said the picture must not be saved any more (the cache was cleared or the app is closing)."""
+
+
 def sniff(head: bytes) -> str | None:
     if head[:8] == b'\x89PNG\r\n\x1a\n':
         return 'image/png'
@@ -104,6 +120,54 @@ def servable(path) -> str | None:
     return is_image(path)
 
 
+def read_picture(path) -> tuple[bytes, str] | None:
+    try:
+        with open(path, 'rb') as f:
+            if os.fstat(f.fileno()).st_size > MAX_SERVE:
+                return None
+            data = f.read(MAX_SERVE + 1)
+    except (OSError, ValueError):
+        return None
+    if len(data) > MAX_SERVE:
+        return None
+    media = sniff(data[:64])
+    return (data, media) if media else None
+
+
+def _is_link(path) -> bool:
+    try:
+        if os.path.islink(path):
+            return True
+        isjunction = getattr(os.path, 'isjunction', None)
+        return bool(isjunction(path)) if isjunction else False
+    except OSError:
+        return True
+
+
+def _inside(path, folder) -> bool:
+    """True when the real path of `path` is inside the real path of `folder`."""
+    try:
+        real, base = os.path.realpath(path), os.path.realpath(folder)
+        return os.path.commonpath([os.path.normcase(real), os.path.normcase(base)]) == os.path.normcase(base)
+    except (OSError, ValueError):
+        return False
+
+
+def _plain_in(path, folder) -> bool:
+    """True when `path` is not a link and really lies inside `folder`."""
+    return not _is_link(path) and _inside(path, folder)
+
+
+def cache_dir_ok(folder) -> bool:
+    d = Path(folder) / CACHE_DIR
+    try:
+        if not os.path.lexists(d):
+            return True
+    except OSError:
+        return False
+    return _plain_in(d, folder)
+
+
 def local_candidates(model_path) -> list[str]:
     try:
         p = Path(str(model_path))
@@ -123,26 +187,29 @@ def local_candidates(model_path) -> list[str]:
             continue
         full = str(p.parent / real)
         try:
-            if os.path.isfile(full):
+            if os.path.isfile(full) and _plain_in(full, p.parent):
                 out.append(full)
         except OSError:
             continue
     return out
 
 
-def _pictures_in(folder: Path, depth: int) -> list[tuple[float, str]]:
+def _pictures_in(folder: Path, depth: int, root: Path | None = None) -> list[tuple[float, str]]:
     found: list[tuple[float, str]] = []
+    root = root or folder
     try:
         entries = list(os.scandir(folder))
     except OSError:
         return found
     for e in entries:
         try:
+            if e.is_symlink() or not _plain_in(e.path, root):
+                continue  # links are not followed, and nothing outside the folder it was found in is listed
             if e.is_file():
                 if e.name.lower().endswith(_RUN_SUFFIXES):
                     found.append((e.stat().st_mtime, e.path))
             elif depth > 0 and e.is_dir():
-                found.extend(_pictures_in(Path(e.path), depth - 1))
+                found.extend(_pictures_in(Path(e.path), depth - 1, root))
         except OSError:
             continue
     return found
@@ -154,7 +221,11 @@ def run_samples(run_record, limit: int = MAX_RUN_SAMPLES) -> list[str]:
         return []
     limit = max(0, min(int(limit), MAX_RUN_SAMPLES))
     base = Path(job_dir)
-    found = _pictures_in(base / 'samples', 0) + _pictures_in(base / 'probes', 1)
+    found: list[tuple[float, str]] = []
+    for sub, depth in (('samples', 0), ('probes', 1)):
+        folder = base / sub
+        if _plain_in(folder, base):  # the folder itself may not be a link to somewhere else
+            found.extend(_pictures_in(folder, depth))
     found.sort(key=lambda t: (-t[0], t[1]))
     out: list[str] = []
     for _mtime, path in found:
@@ -175,6 +246,8 @@ def _clean_sha(sha256) -> str:
 
 
 def _cached(folder, sha: str) -> Path | None:
+    if not cache_dir_ok(folder):
+        return None
     for ext in _EXT.values():
         p = Path(folder) / CACHE_DIR / (sha + ext)
         try:
@@ -214,11 +287,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def download_civitai_preview(url, folder, sha256, opener=None) -> Path:
+def download_civitai_preview(url, folder, sha256, opener=None, guard=None) -> Path:
     sha = _clean_sha(sha256)
     have = _cached(folder, sha)
     if have is not None:
         return have
+    if not cache_dir_ok(folder):
+        raise PreviewError('The previews folder is a link to somewhere else, so nothing was saved.')
     if not isinstance(url, str):
         raise PreviewError('Only https pictures from civitai.com are downloaded.')
     url = _check_url(small_url(url.strip()))
@@ -229,11 +304,16 @@ def download_civitai_preview(url, folder, sha256, opener=None) -> Path:
     if media is None:
         raise PreviewError('Civitai sent something that is not a picture.')
     target = Path(folder) / CACHE_DIR / (sha + _EXT[media])
-    try:
-        config._write_atomic(target, data)
-    except OSError as e:
-        log.warning('could not save a preview: %s', e)
-        raise PreviewError('The picture could not be saved (%s).' % (e.strerror or e))
+    with (guard() if guard is not None else contextlib.nullcontext(True)) as allowed:
+        if not allowed:
+            raise PreviewCancelled('The picture was not saved: the previews were removed or the app is closing.')
+        if not cache_dir_ok(folder):
+            raise PreviewError('The previews folder is a link to somewhere else, so nothing was saved.')
+        try:
+            config._write_atomic(target, data)
+        except OSError as e:
+            log.warning('could not save a preview: %s', e)
+            raise PreviewError('The picture could not be saved (%s).' % (e.strerror or e))
     return target
 
 

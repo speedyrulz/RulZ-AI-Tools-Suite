@@ -24,7 +24,7 @@ Public API:
                   first byte is; it is a pickle when the walk reaches a STOP). Old PyTorch files hold several pickles
                   in a row, then raw tensor storage: pickles are walked until the data ends or the bytes stop being a
                   pickle after at least one clean one. Those trailing bytes are the end of the pickle part, not an
-                  error (unless reading them as a pickle had already met a dangerous reference). A file that breaks
+                  error (unless reading them as a pickle had already met a reference of any kind or a call opcode). A file that breaks
                   after a dangerous reference is still 'pickle' with `error` set, and so is any damaged file that
                   starts with PROTO. If the 64 MiB limit or the stream cap stops the walk, `error` says coverage is
                   incomplete.
@@ -172,13 +172,26 @@ def _merge(acc: _Acc, sub: _Acc) -> None:
     acc.build += sub.build
 
 
+def _saw_anything(acc: _Acc) -> bool:
+    """True when a walk recorded any reference, unresolved global, call or BUILD: such a stream is not raw data."""
+    return bool(acc.refs or acc.unresolved or acc.reduce or acc.build)
+
+
+def _opcode_first_bytes() -> frozenset:
+    return frozenset(ord(op.code) for op in pickletools.opcodes if len(op.code) == 1 and ord(op.code) < 256)
+
+
+_FIRST_BYTES = _opcode_first_bytes()
+
+
 def _walk_part(data: bytes, acc: _Acc, multi: bool, truncated: bool = False) -> str:
     """Walk data: one pickle, or (multi) every pickle in a row until the data ends. '' or a sentence for an error.
 
     multi: pickles of any protocol follow each other (old PyTorch files hold several). The walk ends at the end of the
     data, or at bytes that are not a pickle after at least one clean one: that is the raw tensor storage old PyTorch
     files keep behind the pickles, and it is not an error. Such trailing bytes are only reported when the attempt to
-    read them as a pickle had already met a dangerous reference. truncated: data is only the first MAX_BYTES of a
+    read them as a pickle had already met a reference of any kind, an unresolved STACK_GLOBAL or a call opcode (a
+    loader runs a stream's opcodes up to the point where it breaks). truncated: data is only the first MAX_BYTES of a
     bigger file, so reaching its end means the rest was not checked."""
     stream = io.BytesIO(data)
     count = 0
@@ -194,8 +207,8 @@ def _walk_part(data: bytes, acc: _Acc, multi: bool, truncated: bool = False) -> 
             if truncated and stream.tell() >= len(data):
                 _merge(acc, sub)
                 err, end = _too_large(), stream.tell()
-            elif count > 0 and not any(classify(r) == 'dangerous' for r in sub.refs):
-                end = start  # raw data behind the pickles
+            elif count > 0 and not _saw_anything(sub):
+                end = start  # raw data behind the pickles (the failed walk met no reference and no call at all)
             else:
                 _merge(acc, sub)
                 err, end = 'The file is cut off or damaged, so only part of it could be checked.', stream.tell()
@@ -274,13 +287,15 @@ def _scan(path: str) -> dict:
             f.seek(0)
             data = f.read(PROBE_BYTES)
             state, probe = _probe(data)
-            if state == 'more' and size > len(data):
+            # Not decided on the first 64 KiB (a long first value can hide what follows it): look again with the full
+            # budget. Random bytes whose first byte is no opcode stay cheap: they are not read further.
+            if (state != 'ok' and size > len(data) and (state == 'more' or head[0] in _FIRST_BYTES)):
                 data += f.read(MAX_BYTES + 1 - len(data))
                 state, probe = _probe(data[:MAX_BYTES])
-            # A pickle: it reaches a STOP. A file that starts with PROTO, or whose walk met a dangerous reference
+            # A pickle: it reaches a STOP. A file that starts with PROTO, or whose walk met any reference or call
             # before it broke, is reported as a damaged pickle. Anything else (random bytes) is not a pickle.
             if (state != 'ok' and not (state == 'more' and size > MAX_BYTES) and not _has_proto(head)
-                    and not any(classify(r) == 'dangerous' for r in probe.refs)):
+                    and not _saw_anything(probe)):
                 return _result('not-pickle')
             if len(data) <min(size, MAX_BYTES + 1):
                 data += f.read(MAX_BYTES + 1 - len(data))

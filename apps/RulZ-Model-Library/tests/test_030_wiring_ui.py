@@ -249,7 +249,7 @@ def test_read_only_notes_disable_the_controls_and_say_why() -> None:
     asyncio.run(_run())
 
 
-def test_a_mature_picture_is_blurred_until_shown_and_a_failed_set_notes_is_a_toast(monkeypatch) -> None:
+def test_a_mature_picture_is_blurred_until_shown(monkeypatch) -> None:
     async def _run() -> None:
         lib = WiringLibrary()
         lib.pics = [{'n': 0, 'source': 'civitai', 'mature': True, 'rev': 5}]
