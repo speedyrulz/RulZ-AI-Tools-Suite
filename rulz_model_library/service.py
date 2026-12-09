@@ -879,6 +879,9 @@ class Library:
                             if slowdowns >= 3:
                                 stop = ('Civitai asked to slow down three times. The lookup stopped; '
                                         'start it again later.')
+                                with self._lock:  # this file is counted before the run stops
+                                    self._civ['errors'] += 1
+                                    self._civ['done'] += 1
                                 break
                             wait = min(e.retry_after, 300.0) if e.retry_after is not None else (30.0, 60.0, 120.0)[slowdowns]
                             slowdowns += 1
@@ -913,6 +916,10 @@ class Library:
                     self._civ['stopped'] = stop
         except Exception:
             log.exception('civitai lookup failed')
+            if not self._closed:
+                with self._lock:
+                    self._civ['stopped'] = ('The lookup stopped because of an error in the app. '
+                                            'The details are in app.log.')
         finally:
             with self._lock:
                 self._civ['running'] = False

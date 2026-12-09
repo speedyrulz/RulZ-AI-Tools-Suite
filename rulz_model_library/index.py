@@ -308,6 +308,16 @@ class Index:
                 state = 'none'
             if sha and state == 'stale' and same_stat(rec['size'], rec['mtime'], sha_size, sha_mtime):
                 state = 'done'
+        else:
+            # a new row (a link, or a second path) for a file another row already holds a finished hash for
+            same = conn.execute(
+                "SELECT sha256, sha_size, sha_mtime FROM files WHERE side=? AND real_path=? AND key<>? "
+                "AND hash_state='done' AND sha256 IS NOT NULL AND sha256<>''",
+                (rec['side'], rec.get('real_path') or rec['path'], rec['key'])).fetchall()
+            for o in same:
+                if same_stat(rec['size'], rec['mtime'], o['sha_size'], o['sha_mtime']):
+                    sha, sha_size, sha_mtime, state = o['sha256'], o['sha_size'], o['sha_mtime'], 'done'
+                    break
         values = {
             'key': rec['key'], 'side': rec['side'], 'path': rec['path'], 'name': rec['name'],
             'folder': rec['folder'], 'root_id': rec['root_id'], 'root_label': rec['root_label'], 'rel': rec['rel'],

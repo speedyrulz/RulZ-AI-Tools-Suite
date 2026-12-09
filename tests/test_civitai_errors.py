@@ -2,6 +2,7 @@
 import http.client
 import io
 import json
+import threading
 import time
 import urllib.error
 
@@ -179,13 +180,23 @@ def test_an_unexpected_exception_in_one_lookup_does_not_end_the_run(lib, monkeyp
 
 
 def test_a_close_ends_the_wait_at_once(lib, monkeypatch):
+    asked = threading.Event()
+    waiting = threading.Event()
+    real_wait = lib._shutdown.wait
+
     def urlopen(req, timeout=None):
+        asked.set()
         raise urllib.error.HTTPError(req.full_url, 429, 'slow', {'Retry-After': '250'}, None)
 
+    def wait(timeout=None):
+        waiting.set()  # the worker is in its wait now
+        return real_wait(timeout)
+
     monkeypatch.setattr(civitai.urllib.request, 'urlopen', urlopen)
+    monkeypatch.setattr(lib._shutdown, 'wait', wait)
     lib.civitai_lookup_all()
-    wait_until(lambda: lib.civitai_status()['total'] == 6)
-    time.sleep(0.2)
+    assert asked.wait(20), 'the worker never asked Civitai'
+    assert waiting.wait(20), 'the worker never reached its wait'
     started = time.monotonic()
     lib.close()
     assert time.monotonic() - started < 10
