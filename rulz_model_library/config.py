@@ -150,19 +150,27 @@ class SettingsStatus:
     detail: str = ''  # the error text
     invalid_fields: list[str] = field(default_factory=list)
     backup_at: float | None = None  # mtime of a clean settings.json.bak
+    # settings.json.bak: 'none' (definitely not there), 'ok', 'damaged', 'invalid' or 'unreadable' (there, but it
+    # could not be read now: held by another program, permission denied, ...)
+    backup_state: str = 'none'
+
+    @property
+    def backup_exists(self) -> bool:
+        return self.backup_state != 'none'
 
     @property
     def problem(self) -> bool:
         """The settings cannot be trusted at all: nothing may be written, scanned or removed in this run. A missing
-        file while a clean backup exists counts too: a first start would save the defaults (30 days) over it."""
+        file while any backup file exists counts too (clean or not): a backup proves this is not a new install, and a
+        first start would save the defaults (30 days) over it."""
         return (self.state in ('unreadable', 'damaged')
                 or (self.state == 'invalid' and 'roots' in self.invalid_fields)
-                or (self.state == 'missing' and self.backup_at is not None))
+                or (self.state == 'missing' and (self.backup_at is not None or self.backup_exists)))
 
     @property
     def first_start(self) -> bool:
         """The automatic first-start detection (which saves by itself) may run: a clean file, or a missing one with no
-        backup. Never for an invalid file, which only the user's own action may rewrite."""
+        backup file at all. Never for an invalid file, which only the user's own action may rewrite."""
         return self.state == 'ok' or (self.state == 'missing' and not self.problem)
 
 
@@ -209,24 +217,37 @@ def _read_file(path: Path) -> tuple[Settings, SettingsStatus, bytes | None]:
     return Settings(), SettingsStatus('unreadable', detail=str(last)), None
 
 
-def read_backup(folder: Path | None = None) -> tuple[Settings, bytes, float] | None:
-    """The backup's settings, bytes and mtime when it reads cleanly (state ok), else None. Reads only."""
+def _check_backup(folder: Path | None) -> tuple[str, tuple[Settings, bytes, float] | None]:
+    """(backup_state, (settings, bytes, mtime) when it reads cleanly). Reads only. The file counts as there unless
+    looking at it gives a definite FileNotFoundError."""
     path = backup_path(folder)
     try:
-        raw = _read_bytes(path)
         mtime = path.stat().st_mtime
+    except FileNotFoundError:
+        return 'none', None
     except OSError:
-        return None
+        return 'unreadable', None
+    try:
+        raw = _read_bytes(path)
+    except FileNotFoundError:
+        return 'none', None
+    except OSError:
+        return 'unreadable', None
     s, st = _parse(raw)
     if st.state != 'ok':
-        return None
-    return s, raw, mtime
+        return ('invalid' if st.state == 'invalid' else 'damaged'), None
+    return 'ok', (s, raw, mtime)
+
+
+def read_backup(folder: Path | None = None) -> tuple[Settings, bytes, float] | None:
+    """The backup's settings, bytes and mtime when it reads cleanly (state ok), else None. Reads only."""
+    return _check_backup(folder)[1]
 
 
 def read_settings(folder: Path | None = None) -> tuple[Settings, SettingsStatus]:
     """Read settings.json and say how that went. No side effects: never moves or writes a file."""
     s, st, _raw = _read_file(settings_path(folder))
-    b = read_backup(folder)
+    st.backup_state, b = _check_backup(folder)
     st.backup_at = b[2] if b else None
     return s, st
 
@@ -326,17 +347,23 @@ def _replace_bad_file(folder: Path | None, raw: bytes) -> Path | None:
             kept = None  # no settings.json (missing, with a backup): nothing to keep aside
         except OSError:
             # no hard links here: copy the bytes (the bad file may be unreadable: then refuse, change nothing)
-            old = _read_bytes(path)
             try:
-                _write_new(kept, old)
-            except FileExistsError:
-                raise  # not ours: never remove it
-            except OSError:
+                old = _read_bytes(path)
+            except FileNotFoundError:
+                old = None  # this file system refused the link before looking: there is no settings.json to keep
+            if old is None:
+                kept = None
+            else:
                 try:
-                    os.unlink(kept)
+                    _write_new(kept, old)
+                except FileExistsError:
+                    raise  # not ours: never remove it
                 except OSError:
-                    pass
-                raise
+                    try:
+                        os.unlink(kept)
+                    except OSError:
+                        pass
+                    raise
         try:
             _replace_retrying(tmp, path)
         except OSError:
@@ -375,8 +402,23 @@ def settings_use_backup(folder: Path | None = None) -> Path:
 def settings_reset(folder: Path | None = None) -> Path:
     """The user's choice after a settings problem: a new settings.json that holds only "holding_days": 0 (folders are
     detected again at the next start; automatic removal stays off until the user sets the days). The bad file is
-    kept as settings.json.broken-<time>."""
-    return _replace_bad_file(folder, (json.dumps({'holding_days': 0}, indent=2) + '\n').encode('utf-8'))
+    kept as settings.json.broken-<time>. With no settings.json and a backup file that cannot be used (damaged,
+    invalid or unreadable now), that backup is then kept aside as settings.json.bak.broken-<time> (best effort: a
+    failed rename is logged). The new settings.json is written first: if that fails, the backup stays where it is,
+    so the next start is still a settings problem and never a first start with the 30-day default."""
+    had_file = os.path.lexists(settings_path(folder))
+    kept = _replace_bad_file(folder, (json.dumps({'holding_days': 0}, indent=2) + '\n').encode('utf-8'))
+    if not had_file:
+        state, _b = _check_backup(folder)
+        if state not in ('none', 'ok'):
+            bak = backup_path(folder)
+            try:
+                aside = _free_name(bak, '.broken-%s' % time.strftime('%Y%m%d-%H%M%S'))
+                os.rename(bak, aside)
+                logging.getLogger(__name__).warning('the unusable settings backup (%s) was kept as %s', state, aside)
+            except OSError:
+                logging.getLogger(__name__).exception('could not keep the unusable settings backup aside')
+    return kept
 
 
 _log_handler: logging.Handler | None = None

@@ -357,3 +357,41 @@ def test_the_page_shows_the_rebuilt_index_and_the_notice_can_be_closed():
             assert lib.dismissed == ['index-rebuilt']
 
     asyncio.run(_run())
+
+
+# ---- G2: with repair off, a file that was not verified is never opened read-write
+
+def test_with_repair_off_an_unchecked_index_is_not_opened_read_write(data, monkeypatch):
+    make_index(data / 'index.sqlite', rows=3)
+    (data / 'index.sqlite-wal').write_bytes(b'wal bytes')
+    (data / 'index.sqlite-shm').write_bytes(b'shm bytes')
+    before = {p.name: p.read_bytes() for p in data.iterdir() if p.name.startswith('index.sqlite')}
+    opened = []
+    monkeypatch.setattr(Index, '_probe', lambda self: ('unknown', 'database is locked'))
+    monkeypatch.setattr(Index, '_open_checked', lambda self, check=True: opened.append(check))
+    with pytest.raises(index_mod.IndexDamaged, match='could not be checked'):
+        Index(data / 'index.sqlite', repair=False)
+    assert opened == []
+    after = {p.name: p.read_bytes() for p in data.iterdir() if p.name.startswith('index.sqlite')}
+    assert after == before
+
+
+def test_with_repair_off_a_missing_index_is_made_as_before(data):
+    ix = Index(data / 'index.sqlite', repair=False)
+    try:
+        assert (data / 'index.sqlite').exists() and ix.all_files() == []
+    finally:
+        ix.close()
+
+
+def test_with_repair_on_an_unchecked_index_is_opened_read_write_as_before(data, monkeypatch):
+    make_index(data / 'index.sqlite', rows=3)
+    opened = []
+    real = Index._open_checked
+    monkeypatch.setattr(Index, '_probe', lambda self: ('unknown', 'database is locked'))
+    monkeypatch.setattr(Index, '_open_checked', lambda self, check=True: (opened.append(check), real(self, check))[1])
+    ix = Index(data / 'index.sqlite')
+    try:
+        assert opened == [True] and len(ix.all_files()) == 3
+    finally:
+        ix.close()

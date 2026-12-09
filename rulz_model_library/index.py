@@ -97,7 +97,9 @@ class Index:
 
         The check runs first on a read-only connection: closing a read-write connection to a damaged file makes
         SQLite delete its -wal and -shm, which are to be kept with it."""
+        existed = os.path.lexists(self.path)
         state, reason = self._probe()
+        unchecked = reason
         if state == 'damaged':
             state, again = self._probe()  # a fresh connection: is it really damaged?
             if state == 'damaged':
@@ -106,8 +108,14 @@ class Index:
             if state == 'ok':
                 log.warning('the index check failed once (%s) and passed on a second read: using the index', reason)
             else:
-                log.warning('the index check failed once (%s); the second check could not run (%s): the read-write '
-                            'open checks it again', reason, again)
+                unchecked = 'it looked damaged once (%s), then the check could not run (%s)' % (reason, again)
+                if self._repair:
+                    log.warning('the index check failed once (%s); the second check could not run (%s): the '
+                                'read-write open checks it again', reason, again)
+        if not self._repair and existed and state != 'ok':
+            # Not verified: a read-write open of a damaged file would let SQLite delete its -wal and -shm on close.
+            raise IndexDamaged('The library index %s could not be checked (%s); it was left as it is.'
+                               % (self.path, unchecked or 'no answer'))
         try:
             self._open_checked(check=state != 'ok')
             return

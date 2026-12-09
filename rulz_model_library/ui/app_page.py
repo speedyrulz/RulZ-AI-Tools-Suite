@@ -324,8 +324,10 @@ class ModelLibraryPage:
             title = 'The settings file could not be opened. Another program may be using it.'
         elif state == 'damaged':
             title = 'The settings file is damaged and could not be read.'
-        elif state == 'missing':
+        elif state == 'missing' and status.get('backup_at'):
             title = f'The settings file is missing, but a backup from {self._when(status.get("backup_at"))} exists.'
+        elif state == 'missing':
+            title = 'The settings file is missing, and its backup could not be read.'
         else:
             title = 'The list of folders in the settings file could not be read.'
         left = 'the backup was left as it is' if state == 'missing' else 'the settings file was left as it is'
@@ -336,12 +338,17 @@ class ModelLibraryPage:
                 ui.label('Nothing was removed or changed: no folders are scanned, deleted files stay in the holding '
                          f'folders, and {left}.').classes('text-sm')
                 if status.get('index_damaged'):
-                    ui.label('The library index also looks damaged and was left as it is. It is checked again at '
-                             'the next start.').classes('text-sm')
+                    ui.label('The library index could not be checked or looks damaged; it was left as it is. It is '
+                             'checked again at the next start.').classes('text-sm')
+                close_other = 'Close the other program (for example a backup, sync or editing program) and start ' \
+                              'RulZ Model Library again.'
                 if state == 'unreadable':
-                    ui.label('Close the other program (for example a backup, sync or editing program) and start '
-                             'RulZ Model Library again.').classes('text-sm')
+                    ui.label(close_other).classes('text-sm')
                     return
+                if state == 'missing' and status.get('backup_state') == 'unreadable':
+                    # the backup may only be held for now: after a restart "Use the backup" may be offered
+                    ui.label(f'The backup could not be opened; another program may be using it. {close_other}') \
+                        .classes('text-sm')
                 backup_at = status.get('backup_at')
                 with ui.row().classes('items-center gap-2 flex-wrap pt-1'):
                     if backup_at:
@@ -424,7 +431,10 @@ class ModelLibraryPage:
         self._render_notices()
 
     def _confirm_way_out(self, which: str, status: dict[str, Any]) -> None:
-        if status.get('state') == 'missing':
+        if status.get('state') == 'missing' and not status.get('backup_at') and status.get('backup_exists'):
+            kept_line = 'There is no settings file now. The backup that could not be read is kept next to it as ' \
+                        'settings.json.bak.broken-<date>.'
+        elif status.get('state') == 'missing':
             kept_line = 'There is no settings file now, so nothing is kept aside.'
         elif status.get('state') == 'damaged':
             kept_line = 'The damaged settings file is kept next to it as settings.json.broken-<date>.'

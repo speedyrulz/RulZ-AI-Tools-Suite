@@ -393,11 +393,10 @@ class SettingsTab:
             inp.set_value(saved)
             return
         # The file's holding_days could not be read (it is 0 in memory): saving the same number is the user's
-        # confirmation, and rewrites the file cleanly. Once per run; after that only real changes are saved.
-        confirm = not getattr(self, '_days_confirmed', False) and self._holding_days_invalid()
-        if days != saved or confirm:
-            if await self._save_fields({'holding_days': days}, revert=lambda: inp.set_value(saved)) and confirm:
-                self._days_confirmed = True
+        # confirmation, and rewrites the file cleanly. Only until the first save of this run (on any page); after
+        # that only real changes are saved.
+        if days != saved or self._holding_days_invalid():
+            await self._save_fields({'holding_days': days}, revert=lambda: inp.set_value(saved))
 
     def _holding_days_invalid(self) -> bool:
         get = getattr(self.library, 'settings_status', None)
@@ -406,7 +405,7 @@ class SettingsTab:
         except Exception:
             return False
         return st.get('state') == 'invalid' and 'holding_days' in (st.get('invalid_fields') or []) \
-            and not st.get('problem')
+            and not st.get('problem') and not st.get('rewritten')
 
     async def _save_fields(self, fields: dict[str, Any], revert: Callable[[], None] | None = None) -> bool:
         """Save settings fields off the event loop; on failure say so and put the control back."""

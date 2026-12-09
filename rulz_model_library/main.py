@@ -94,6 +94,13 @@ def _port_candidates(port: int) -> list[int]:
     return list(range(port, min(port + PORT_SPAN, MAX_PORT + 1)))
 
 
+def _not_answering_text(folder, port: int) -> str:
+    more = len(_port_candidates(port)) - 1
+    ports = f'on port {port} or the next {more}' if more else f'on port {port}'
+    return (f'{APP_NAME} is already running or starting for this data folder ({folder}), but it did not answer '
+            f'{ports}. Close it or wait for it, then try again.')
+
+
 def _find_running(host: str, port: int) -> int | None:
     """The port on which a running copy answers (this port or the next 29), asked again for up to RUNNING_WAIT
     seconds because the other copy may still be starting. None when none answered. The settings port is always
@@ -146,9 +153,7 @@ def main(argv: list[str] | None = None) -> None:
             if not args.no_browser:
                 _open_url(url)
             return
-        print(f'{APP_NAME} is already running or starting for this data folder ({folder}), but it did not answer '
-              f'on port {port} or the next {len(_port_candidates(port)) - 1}. Close it or wait for it, then try '
-              f'again.')
+        print(_not_answering_text(folder, port))
         sys.exit(1)
     if lock is None:
         log.warning('no lock on the data folder: a second copy of the app would not be noticed')
