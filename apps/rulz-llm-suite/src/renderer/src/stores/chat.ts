@@ -38,6 +38,7 @@ import {
   RE_MIN_CONTEXT,
   RE_SYSTEM_PROMPT,
   reFirstMessage,
+  localRoots,
   reStarterTools,
   remoteRoots,
   shouldGradePractice,
@@ -606,7 +607,7 @@ export const useChat = create<ChatState>((set, get) => {
       // RE sessions make dozens of read-only analysis calls; those run without asking.
       let approved =
         (!s && !remote) ||
-        (!!s && runsWithoutAsking(s, target, isRe, remote ? { args: call.arguments, roots: remoteRoots(gen?.re), rea: !!gen && reaOpener === gen.id ? 'opened' : 'other' } : undefined)) ||
+        (!!s && runsWithoutAsking(s, target, isRe, remote ? { args: call.arguments, roots: remoteRoots(gen?.re), rea: !!gen && reaOpener === gen.id ? 'opened' : 'other' } : undefined, remote ? undefined : { args: call.arguments, roots: localRoots(gen?.re) })) ||
         (remote && allowedInChat.has(chatKey))
       if (!approved) {
         const decision = await new Promise<ToolDecision>((resolve) => set({ toolApproval: { call, remote, resolve } }))

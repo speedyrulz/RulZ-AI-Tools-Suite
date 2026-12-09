@@ -172,7 +172,7 @@ export function toolCatalogNote(available: McpToolInfo[], active: string[]): str
     ...(available.some((t) => t.server === 'rulz' && t.name === 'list_directory')
       ? [
           "If you have a folder but a tool needs a file (such as a program's .exe), call rulz__list_directory or " +
-            'rulz__find_files to find the exact path first. Never guess file names.'
+            'rulz__find_files to find the exact path first. Never guess file names. rulz__grep searches the text inside files.'
         ]
       : []),
     'Available tools by server:',

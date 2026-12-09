@@ -28,7 +28,7 @@ import { ApiServer } from './server/apiServer'
 import { resolveModel } from './server/helpers'
 import { parseLoadConfig } from './settings/schema'
 import { SettingsStore } from './settings/store'
-import { FILE_TOOLS_SERVER } from './files/fileTools'
+import { FILE_TOOLS_SERVER, setGrepWorkerPath } from './files/fileTools'
 import { PdfWorkerReader } from './pdf/reader'
 import { readPdfAttachment } from './pdf/tool'
 import { API_RE_PREFIX, CLONE_FILE_TOOLS, extractAnswer, PRACTICE_HIDDEN_TOOLS, SKILL_TOOL } from '@shared/re'
@@ -322,6 +322,8 @@ async function main(): Promise<void> {
     workerPath: join(__dirname, 'pdfWorker.js'),
     cmapDir: () => (app.isPackaged ? join(process.resourcesPath, 'pdfjs-cmaps') : join(__dirname, '../../node_modules/pdfjs-dist/cmaps'))
   })
+  // The built-in grep also runs in a worker thread (out/main/grepWorker.js), so a slow regular expression cannot freeze the window.
+  setGrepWorkerPath(join(__dirname, 'grepWorker.js'))
   // Skills for RE sessions: the copy that ships with the app, and the user's own folder from the settings.
   const skillLibrary = new SkillLibrary({
     bundledDir: () => (app.isPackaged ? join(process.resourcesPath, 're-skills') : join(__dirname, '../../resources/re-skills')),

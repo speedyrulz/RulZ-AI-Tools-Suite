@@ -83,7 +83,9 @@ Discover/downloads, RAG and a CLI are planned.
     sent, within a token budget (least recently used are unloaded first). "Auto" switches to this once the
     enabled tools exceed the budget.
   - **Built-in file tools**: read-only `list_directory` and `find_files`, so the model can find exact paths (such as a
-    program's `.exe`) before handing them to other tools, and `read_pdf`, which reads or searches the text of a PDF
+    program's `.exe`) before handing them to other tools, `grep`, which searches the text inside files (skipping
+    binaries; it asks before searching outside the target's folder and runs in a worker thread, so a slow
+    regular expression is stopped after 20 s), and `read_pdf`, which reads or searches the text of a PDF
     (no OCR) in a separate thread.
   - **Tool-result compaction**: once you send a new message, tool results from earlier turns are sent to the
     model as their beginning and end only (the chat still shows them in full); the latest results of the turn in
