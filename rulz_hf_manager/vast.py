@@ -183,7 +183,7 @@ def _api_get(path: str, key: str) -> Any:
                                                                   'User-Agent': 'rulz-hf-manager'})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
-            return json.loads(r.read().decode('utf-8'))
+            body = r.read()
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
             raise VastError('vast.ai refused the API key. Check it under Settings or at '
@@ -191,6 +191,24 @@ def _api_get(path: str, key: str) -> Any:
         raise VastError(f'vast.ai answered {e.code} {e.reason}.') from e
     except urllib.error.URLError as e:
         raise VastError(f'Could not reach vast.ai: {e.reason}') from e
+    try:
+        return json.loads(body.decode('utf-8'))
+    except ValueError as e:  # not JSON, or not UTF-8 (UnicodeDecodeError is a ValueError)
+        raise VastError('vast.ai sent an answer the app could not read. Try again.') from e
+
+
+def _instance_id(row: Any) -> int | None:
+    """A row's instance id, or None when it has none the app can use."""
+    if not isinstance(row, dict):
+        return None
+    iid = row.get('id')
+    if isinstance(iid, bool):
+        return None
+    if isinstance(iid, int):
+        return iid if iid > 0 else None
+    if isinstance(iid, str) and iid.strip().isdigit():
+        return int(iid.strip()) or None
+    return None
 
 
 def list_instances() -> list[Instance]:
@@ -200,7 +218,9 @@ def list_instances() -> list[Instance]:
     if not key:
         raise VastError('No vast.ai API key. Add one on the vast.ai page (or run "vastai set api-key <key>").')
     found: dict[int, dict] = {}
+    seen: set[str] = set()
     token = ''
+    total: int | None = None
     for _ in range(INSTANCE_PAGES):
         path = f'/api/v1/instances/?limit={INSTANCE_PAGE}'
         if token:
@@ -210,16 +230,22 @@ def list_instances() -> list[Instance]:
         if not isinstance(rows, list):
             raise VastError('vast.ai sent an instance list the app could not read.')
         for row in rows:
-            if isinstance(row, dict) and row.get('id') is not None:
-                found[int(row['id'])] = row
+            iid = _instance_id(row)
+            if iid is None:  # a row the app cannot read might be an instance that bills: do not drop it silently
+                raise VastError('vast.ai sent an instance without a usable id, so the list is not trusted. Try again.')
+            found[iid] = row
+        if isinstance(data, dict):
+            t = data.get('total_instances')
+            if isinstance(t, int) and not isinstance(t, bool):
+                total = t  # the newest count vast.ai gave, from whichever page carried it
         nxt = str(data.get('next_token') or '') if isinstance(data, dict) else ''
         if not nxt:
-            total = data.get('total_instances') if isinstance(data, dict) else None
-            if isinstance(total, int) and total != len(found):
+            if total is not None and total != len(found):
                 raise VastError(f'vast.ai listed {len(found)} instances but says there are {total}. Try again.')
             return sorted((to_instance(r) for r in found.values()), key=lambda i: (not i.running, -i.id))
-        if nxt == token:
+        if nxt in seen:  # any earlier page again (a, b, a), not only the one just read
             raise VastError('vast.ai sent the same page of instances twice, so the list may be incomplete. Try again.')
+        seen.add(nxt)
         token = nxt
     raise VastError('vast.ai kept sending more pages of instances, so the list may be incomplete. Try again.')
 
