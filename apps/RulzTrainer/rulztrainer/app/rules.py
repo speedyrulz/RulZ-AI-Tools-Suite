@@ -24,7 +24,7 @@ import os
 import re
 import sys
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from rulztrainer import capabilities
 from rulztrainer import combined as _combined
@@ -628,11 +628,11 @@ class PickHistory:
 # by the picker's own edit_visible / probe_visible, which the draft passes on in fields["datasets"]["shows"]; the Merge
 # LoRAs rows' expert select (Wan 2.2 A14B only) waits for stage 2c.
 #
-# Known faults of the classic page (tests/test_visibility_live.py, PINNED_FAULTS): ten of its sites are bound to the
-# model preset alone and read the path inside, so after "Custom, then type the path", a Load or a reload they show the
-# family in force when the preset last changed; and after a Load of a custom path with a model_arch, the model source
-# radio keeps the family from before the model type. The table is the rule (what the page shows after "type the path,
-# then pick Custom"), not the fault.
+# The page's model sites follow one source per page (webui.ModelShowHide, holding model_state(): preset, path,
+# visibility_family, effective family), which a change of the model preset, of the model path and an assignment of
+# explicit_arch move. Until stage 2b ten of them were bound to the preset alone (they showed the family from when the
+# preset last changed after "Custom, then type the path", a Load or a reload) and the model source radio missed a
+# Load's model type; tests/test_visibility_live.py compares those orders with the table like every other state.
 def _T(key: str) -> dict:
     return {"key": key, "truthy": True}
 
@@ -821,10 +821,31 @@ VISIBLE: dict[str, dict] = {
 }
 
 
-def visibility_family(values) -> str:
+def visibility_family(values, effective: str | None = None) -> str:
     """The family the classic page's show and hide bindings read: the path's (the preset's, or the custom path's).
-    The one place the table reads it (stage 2b changes it here)."""
+    The one place both the table and the page's model sites (model_state) read it. `effective`: the form's
+    effective_family() when known (a loaded model type in force counts there); not read yet, the path's family is the
+    rule (stage 2b part B switches it here, for the table and the page at once)."""
     return preset_arch(values.get("model_preset"), values.get("model_path") or "")
+
+
+class ModelState(NamedTuple):
+    """What the classic page's model show/hide sites read, in one value (webui.ModelShowHide holds it per page): the
+    model preset, the model path, the family the show/hide rules read (visibility_family) and the form's effective
+    family (the model source radio and the single-file fields read it)."""
+    preset: str
+    path: str
+    family: str
+    effective: str
+
+
+def model_state(engine) -> ModelState:
+    """The engine's form's model as the show/hide sites read it, worked out again from its controls now."""
+    preset = engine.w["model_preset"].value
+    path = engine.w["model_path"].value if engine.w.get("model_path") is not None else ""
+    effective = engine.effective_family()
+    return ModelState(preset, path, visibility_family({"model_preset": preset, "model_path": path}, effective),
+                      effective)
 
 
 def _number_or(value, empty):
@@ -894,7 +915,7 @@ def visible(key: str, values, effective_family: str | None = None, family: str |
     if cond is None:
         return True
     if family is None:
-        family = visibility_family(values)
+        family = visibility_family(values, effective_family)
     return condition_holds(cond, values, family, effective_family or family)
 
 
@@ -1206,6 +1227,9 @@ class RulesEngine:
     def __init__(self, form):
         self.form = form
         self.target_family = TrainConfig().arch_name()  # the family whose default LoRA targets the boxes started from
+        # run after every assignment of explicit_arch (the page's model show/hide source follows it; a headless owner
+        # sets none)
+        self.explicit_arch_hook: Callable[[], Any] | None = None
         self.explicit_arch = None  # (model_arch, preset, path) of a loaded config, while the model fields are as loaded
         self.hf_source_by_family = False  # model_source was moved to Hugging Face by an HF-only family
         self.turbo_none_by_family = False  # turbo_mode was moved to none by a family that starts without turbo
@@ -1232,6 +1256,25 @@ class RulesEngine:
         self.review: Callable[[], Any] | None = None  # the owner's job after a change its review follows
         self.wired: list[tuple[str, tuple]] = []  # (role, keys) in the order wire() was called
         self.jobs: list[Callable[[], Any]] = []  # deferred work (defer / settle): a headless owner's event loop
+
+    # ---- the loaded config's model type: (model_arch, preset, path), or None
+    @property
+    def explicit_arch(self) -> tuple | None:
+        return self.__dict__.get("_explicit_arch")
+
+    @explicit_arch.setter
+    def explicit_arch(self, value) -> None:
+        """Every assignment runs explicit_arch_hook: one of the three inputs of the page's model show/hide source (with
+        the model preset's and the model path's changes), so a load that sets only the type moves it too. A hook that
+        raises is reported like a change handler's error and the caller carries on: an assignment in the middle of a
+        load (from_config, restore) must not leave the form half-loaded because a show or hide function failed."""
+        self.__dict__["_explicit_arch"] = value
+        hook = self.__dict__.get("explicit_arch_hook")
+        if hook is not None:
+            try:
+                hook()
+            except Exception as e:  # noqa: BLE001 - reported, as a change handler's (Control._fire)
+                _report(e)
 
     # ---- the form's parts
     @property

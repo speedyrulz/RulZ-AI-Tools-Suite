@@ -312,11 +312,13 @@ def test_the_source_radio_follows_the_effective_family_preset_or_typed_path():
     assert webui.model_files_allowed(webui.CUSTOM, "")
     assert webui.model_files_allowed(webui.CUSTOM, "Lightricks/LTX-2.3")
     assert webui.model_files_allowed("MOSS-Image-Base")
-    # the page re-evaluates it when the path changes too, not only the preset (the radio would stay visible)
+    # the page re-evaluates it when the path changes too, not only the preset (the radio would stay visible): the
+    # radio and the single-file fields follow the page's model source, which the path's changes move
     import inspect
 
     src = inspect.getsource(webui.build_page)
-    assert 'for vis_key in ("model_preset", "model_path"):' in src and src.count("files_allowed") >= 3
+    assert 'w["model_path"].on_value_change(follow_model_state)' in src
+    assert src.count("single_file_source_allowed(m.effective)") >= 2
 
 
 def _form_with(loaded, monkeypatch):

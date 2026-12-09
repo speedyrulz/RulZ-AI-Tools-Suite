@@ -15,14 +15,17 @@ The consistent states (the table must equal the page in each):
    its family atoms true, and the fresh page's), and the branches no assignment reaches (an emptied number box, the
    H3 name rule through each of its inputs).
 
-The pinned states: the orders in which the page shows a known fault of its own (tests/test_visibility_live.py,
-PINNED_FAULTS): Custom picked and then the path set, for each family group; and on pages of their own, Custom picked
-and the path typed, a Load of a Custom path, a reload after either, a Load of a Custom path with a model type. Each is written with the page's visibility, the values, the form's effective family,
-the family that was in force when the model preset last changed (`preset_family`: the path the form held before the
-preset changed) and whether a Load just ran (`loaded`); the test judges them.
+5. a control the table hides while a key whose own condition reads it is shown (the pairs the table does not chain);
+6. the orders in which the page showed a stale family before stage 2b (its sites bound to the model preset alone; the
+   loaded model type set after the fields), each a consistent state now and compared like the rest (`orders` names
+   them): Custom picked and then the path set, for each family group; and on pages of their own, Custom picked and
+   the path typed, that path typed away to another family and back, Reset, a Load of a Custom path, a reload after
+   it, the consistent order and a reload, Open in Train of a Custom path and its Undo (the calls the page makes), a
+   Load of a Custom path with a model type, a reload after it, a second Load of the same path with another type (the
+   model fields equal), the path typed away and back.
 
 python tests/golden/visibility_sweep.py <out.json> [--full]   (--full: every family group in part 4 and in the
-pinned orders; without it, one family per condition and the pinned orders on Wan 2.2 TI2V-5B)"""
+orders of part 6; without it, one family per condition and part 6 on Wan 2.2 TI2V-5B and one model type)"""
 import asyncio
 import itertools
 import json
@@ -53,6 +56,36 @@ def plain(value):
     return json.loads(json.dumps(value, default=str))
 
 
+async def click_reset(rec: R.Recorder) -> None:
+    """The Train tab's Reset, as a person clicks it: its button, then the dialog's Reset (the page's restore_page with
+    the fresh page's state)."""
+    from nicegui import ui
+    from nicegui.testing.user_interaction import UserInteraction
+
+    def buttons(negative: bool) -> list:
+        return [e for e in rec.client.elements.values() if isinstance(e, ui.button) and e.text == "Reset"
+                and e.props.get("icon") == "restart_alt" and (e.props.get("color") == "negative") == negative]
+
+    def tip(button) -> str:  # (Element.tooltip adds a ui.tooltip aimed at the element, not inside it)
+        return " ".join(e.text for e in rec.client.elements.values()
+                        if isinstance(e, ui.tooltip) and e.props.get("target") == f"#{button.html_id}")
+
+    # (the Train tab's, not the setup wizard's Reset of its own recipe)
+    found = [b for b in buttons(False) if "Put every setting back to its default" in tip(b)]
+    if len(found) != 1:
+        raise RuntimeError(f"expected one Reset button on the Train tab, found {len(found)}")
+    with rec.client:
+        UserInteraction(rec.user, set(found), None).click()
+    await asyncio.sleep(0.2)
+    confirm = buttons(True)
+    if len(confirm) != 1:
+        raise RuntimeError(f"expected one Reset in the dialog, found {len(confirm)}")
+    with rec.client:
+        UserInteraction(rec.user, set(confirm), None).click()
+    await asyncio.sleep(0.2)
+    await rec.settle(set())
+
+
 async def sweep(rec: R.Recorder, full: bool) -> dict:
     import nicegui
     from nicegui import ui
@@ -62,7 +95,7 @@ async def sweep(rec: R.Recorder, full: bool) -> dict:
     from rulztrainer.config import MODEL_PRESETS, TrainConfig
 
     t_start = time.monotonic()
-    out: dict = {"nicegui": nicegui.__version__, "full": full, "mismatches": [], "pinned": [], "seen": {},
+    out: dict = {"nicegui": nicegui.__version__, "full": full, "mismatches": [], "orders": [], "seen": {},
                  "infeasible": 0, "states": 0}
     seen: dict[str, set] = {}
     await rec.new_page()
@@ -86,10 +119,11 @@ async def sweep(rec: R.Recorder, full: bool) -> dict:
             if shown != table:
                 out["mismatches"].append({"state": label, "key": key, "page": shown, "table": table})
 
-    def pin(label: str, preset_family: str, loaded: bool) -> None:
-        form = rec.form
-        out["pinned"].append({"state": label, "values": plain(form.snapshot()), "effective": form.effective_family(),
-                              "preset_family": preset_family, "loaded": loaded, "page": page_shows(form)})
+    def order(name: str, label: str) -> None:
+        """A state of part 6 (an order that was stale before stage 2b), compared like the rest."""
+        if name not in out["orders"]:
+            out["orders"].append(name)
+        compare(label, rec.form)
 
     async def put(key, value) -> None:
         with rec.client:
@@ -129,12 +163,11 @@ async def sweep(rec: R.Recorder, full: bool) -> dict:
         await put("model_preset", other[fam])
         await put("model_preset", CUSTOM)
         compare(f"custom {fam}: the path, then Custom")
-        # (pinned) the other order: Custom picked while the form holds the fresh page's path, then the path
+        # the other order: Custom picked while the form holds the fresh page's path, then the path (part 6)
         await to_base()
-        before = f.w["model_path"].value
         await put("model_preset", CUSTOM)
         await put("model_path", custom_path(fam))
-        pin(f"custom {fam}: Custom, then the path", preset_arch(CUSTOM, before), False)
+        order("Custom, then the path", f"custom {fam}: Custom, then the path")
     # 3. each choice and switch moved once
     for key, widget in controls.items():
         if key in ("model_preset", "model_path") or key in R.EXCLUDED:
@@ -284,38 +317,62 @@ async def sweep(rec: R.Recorder, full: bool) -> dict:
             out["apart"]["reached" if reached else "not_reached"].append(f"{child} (reads {parent})")
     timing["apart"] = time.monotonic() - t_start
 
-    # the pinned states (each on pages of its own: the steps as a person makes them)
-    default_path = TrainConfig().model_path
-    pinned_families = list(families) if full else ["wan22_5b"]  # (a video family: the most preset-only sites)
-    for fam in pinned_families:
+    # 6. the orders that were stale before stage 2b (each on pages of its own: the steps as a person makes them)
+    stale_families = list(families) if full else ["wan22_5b"]  # (a video family: the most sites)
+    for fam in stale_families:
         path = custom_path(fam)
+        away = next(custom_path(g) for g in ("krea2", "wan22_5b") if g != fam)  # (another family's path)
         await rec.new_page()
-        before = rec.form.w["model_path"].value
         await rec.step(("set", "model_preset", CUSTOM))
         await rec.step(("type", "model_path", path))
-        pin(f"{fam}: Custom, then the path typed", preset_arch(CUSTOM, before), False)
+        order("Custom, then the path typed", f"{fam}: Custom, then the path typed")
+        await rec.step(("type", "model_path", away))
+        await rec.step(("type", "model_path", path))
+        order("the path typed away and back", f"{fam}: Custom, the path typed, another family's typed, it back")
+        await click_reset(rec)
+        order("Reset", f"{fam}: Custom, the path typed, then Reset")
         await rec.new_page()
-        before = rec.form.w["model_path"].value
         await rec.step(("load", {"model_path": path}))
-        pin(f"{fam}: a Load of the custom path", preset_arch(CUSTOM, before), True)
+        order("a Load", f"{fam}: a Load of the custom path")
         await rec.step(("reload",))
-        pin(f"{fam}: a Load of the custom path, then a reload", preset_arch(CUSTOM, default_path), False)
+        order("a Load, then a reload", f"{fam}: a Load of the custom path, then a reload")
         await rec.new_page()
         for step in (("set", "model_preset", CUSTOM), ("type", "model_path", path),
                      ("set", "model_preset", other[fam]), ("set", "model_preset", CUSTOM)):
             await rec.step(step)
         compare(f"{fam}: the path, then Custom (a page of its own)", rec.form)
         await rec.step(("reload",))
-        pin(f"{fam}: the path, then Custom, then a reload", preset_arch(CUSTOM, default_path), False)
-    for arch in (("ltx25", "wan22_5b") if full else ("ltx25",)):
+        order("the consistent order, then a reload", f"{fam}: the path, then Custom, then a reload")
+        # Open in Train of a record and its Undo: the calls the page's open_in_train makes (snapshot, from_config,
+        # then restore(snapshot)); its button needs a run history, which this page has not
         await rec.new_page()
-        before = rec.form.w["model_path"].value
+        start = next(p for p in presets if preset_arch(p) not in (fam, preset_arch(base["model_preset"])))
+        await rec.step(("set", "model_preset", start))
+        form = rec.form
+        with rec.client:
+            before = form.snapshot()
+            form.from_config(TrainConfig(model_path=path, device=form.w["device"].value))
+        await rec.settle(set())
+        order("Open in Train", f"{fam}: Open in Train of the custom path (from {start})")
+        with rec.client:
+            form.restore(before)
+        await rec.settle(set())
+        order("Open in Train, then Undo", f"{fam}: Open in Train of the custom path, then Undo")
+    for arch, second in ((("ltx25", "krea2"), ("wan22_5b", "ltx25")) if full else (("ltx25", "krea2"),)):
+        await rec.new_page()
         await rec.step(("load", {"model_path": "me/my-finetune", "model_arch": arch}))
-        pin(f"a Load of a custom path with model type {arch}", preset_arch(CUSTOM, before), True)
+        order("a Load with a model type", f"a Load of a custom path with model type {arch}")
         await rec.step(("reload",))
-        pin(f"a Load of a custom path with model type {arch}, then a reload", preset_arch(CUSTOM, default_path),
-            False)
-    timing["pinned"] = time.monotonic() - t_start
+        order("a Load with a model type, then a reload",
+              f"a Load of a custom path with model type {arch}, then a reload")
+        await rec.step(("load", {"model_path": "me/my-finetune", "model_arch": second}))
+        order("a second Load: only the model type differs",
+              f"a Load of a custom path with model type {arch}, then of the same path with {second}")
+        await rec.step(("type", "model_path", "me/my-finetune2"))
+        order("a loaded model type, the path typed away", f"model type {second}, the path typed away")
+        await rec.step(("type", "model_path", "me/my-finetune"))
+        order("a loaded model type, the path typed away and back", f"model type {second}, the path typed back")
+    timing["orders"] = time.monotonic() - t_start
     out["seen"] = {k: sorted(v) for k, v in seen.items()}
     out["timing"] = {k: round(v, 1) for k, v in timing.items()}
     out["failures"] = list(rec.failures)

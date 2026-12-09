@@ -50,6 +50,8 @@ DISPLAY_ONLY = {
     "Wizard.build_rules | lambda _: self.estimate_race()": "the wizard's race time estimate",
     "Wizard.follow_transformer_label | apply": "the wizard's Diffusion model file label for the family",
     "build_page | _update_tf_label": "the Diffusion model file label for the picked family",
+    "build_page | follow_model_state": "sets the page's model show/hide source (ModelShowHide) from the model fields: "
+                                       "no Form value",
     "build_page | show_zimage_variant": "the 'Trained as' line under the Z-Image variant",
     "build_page | update_edit_note": "the edit-training note for the picked datasets and family",
     "build_page | show_finetune_hint": "the fine-tune hint (the value part is the engine's finetune role)",
@@ -526,33 +528,32 @@ VISIBILITY_CALLS = {"bind_visibility_from", "bind_visibility", "bind_visibility_
 VISIBILITY_SITES = {
     "train tab | w['model_path'].bind_visibility_from(w['model_preset'], 'value', lambda p: p == CUSTOM)":
         ('model_path',),
-    "train tab | w['model_source'].bind_visibility_from(w[vis_key], 'value', files_allowed)":
+    "train tab | w['model_source'].bind_visibility_from(model_view, 'state', lambda m: single_file_source_allowed(m.effective))":
         ('model_source',),
-    "train tab | data_menu.bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) in VIDEO_ARCHS)":
+    "train tab | data_menu.bind_visibility_from(model_view, 'state', lambda m: m.family in VIDEO_ARCHS)":
         ('video_data_preset',),
     "train tab | ui.row().bind_visibility_from(w['model_source'], 'value', lambda x: x == HF_SOURCE)":
         (),
-    "train tab | files_col.bind_visibility_from(w[vis_key], 'value', files_allowed)":
-        ('model_file_quant', 'text_encoder_file', 'text_encoder_file_quant', 'tokenizer_path', 'transformer_file',
-         'transformer_file_2', 'vae_file'),
+    "train tab | files_col.bind_visibility_from(model_view, 'state', lambda m: single_file_source_allowed(m.effective))":
+        ('model_file_quant', 'text_encoder_file', 'text_encoder_file_quant', 'tokenizer_path', 'transformer_file', 'transformer_file_2', 'vae_file'),
     "train tab | ui.column().bind_visibility_from(w['model_source'], 'value', lambda x: x == FILE_SOURCE)":
         ('model_file_quant', 'text_encoder_file', 'text_encoder_file_quant', 'tokenizer_path', 'transformer_file',
          'transformer_file_2', 'vae_file'),
-    "train tab | tf2_inp.parent_slot.parent.bind_visibility_from(w[vis_key], 'value', lambda _: wan22_14b_field_visible('transformer_file_2', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+    "train tab | tf2_inp.parent_slot.parent.bind_visibility_from(model_view, 'state', lambda m: wan22_14b_field_visible('transformer_file_2', m.family))":
         ('transformer_file_2',),
-    "train tab | fields().bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'zimage')":
+    "train tab | fields().bind_visibility_from(model_view, 'state', lambda m: m.family == 'zimage')":
         ('zimage_variant',),
-    "train tab | fields().bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'sdxl')":
+    "train tab | fields().bind_visibility_from(model_view, 'state', lambda m: m.family == 'sdxl')":
         ('sdxl_prediction', 'sdxl_zero_terminal_snr'),
-    "train tab | hint('SDXL: a LoRA on the UNet only. Give it a...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'sdxl')":
+    "train tab | hint('SDXL: a LoRA on the UNet only. Give it a...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'sdxl')":
         (),
-    "train tab | hint('LTX-2.5: uses the gated Hugging Face dif...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'ltx25')":
+    "train tab | hint('LTX-2.5: uses the gated Hugging Face dif...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ltx25')":
         (),
     "train tab | w['expert_switch_every'].bind_visibility_from(w['wan_experts'], 'value', lambda x: x == 'both')":
         ('expert_switch_every',),
-    "train tab | wan14_row.bind_visibility_from(w[vis_key], 'value', lambda _: wan22_14b_field_visible('wan_experts', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+    "train tab | wan14_row.bind_visibility_from(model_view, 'state', lambda m: wan22_14b_field_visible('wan_experts', m.family))":
         ('expert_switch_every', 'wan_experts'),
-    "train tab | wan14_hint.bind_visibility_from(w[vis_key], 'value', lambda _: is_wan22_14b_arch(preset_arch(w['model_preset'].value, w['model_path'].value)))":
+    "train tab | wan14_hint.bind_visibility_from(model_view, 'state', lambda m: is_wan22_14b_arch(m.family))":
         (),
     "train tab | w['device'].bind_visibility_from(w['multi_gpu'], 'value', lambda x: x == 'off')":
         ('device',),
@@ -588,11 +589,11 @@ VISIBILITY_SITES = {
         (),
     "train tab | fields().bind_visibility_from(w['resolution_step_up'], 'value')":
         ('step_up_patience', 'step_up_stop_patience'),
-    "train tab | w['audio_loss_weight'].bind_visibility_from(w['model_preset'], 'value', lambda p: is_ltx_arch(preset_arch(p, w['model_path'].value)))":
+    "train tab | w['audio_loss_weight'].bind_visibility_from(model_view, 'state', lambda m: is_ltx_arch(m.family))":
         ('audio_loss_weight',),
-    "train tab | video_row.bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) in VIDEO_ARCHS)":
+    "train tab | video_row.bind_visibility_from(model_view, 'state', lambda m: m.family in VIDEO_ARCHS)":
         ('audio_loss_weight', 'train_frames', 'train_video_mode', 'video_resolution'),
-    "train tab | hint('LTX-2.5: trained on long single-paragrap...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'ltx25')":
+    "train tab | hint('LTX-2.5: trained on long single-paragrap...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ltx25')":
         (),
     "train tab | advanced('Crop details').bind_visibility_from(w['crop_augment'], 'value', lambda x: x != 'none')":
         ('crop_augment_min_px', 'crop_augment_weight', 'crop_bust_caption', 'crop_bust_scale', 'crop_face_caption',
@@ -648,17 +649,13 @@ VISIBILITY_SITES = {
         ('training_adapter',),
     "train tab | w['training_adapter_strength'].bind_visibility_from(w['adapter_mode'], 'value', lambda x: x != 'none')":
         ('training_adapter_strength',),
-    "train tab | w[f'target_{t}'].bind_visibility_from(w['model_preset'], 'value', lambda p, fs=families: preset_arch(p, w['model_path'].value) in fs)":
-        ('target_adaln', 'target_attn_gate', 'target_audio_ffn_down', 'target_audio_ffn_up', 'target_audio_k',
-         'target_audio_o', 'target_audio_q', 'target_audio_v', 'target_av_k', 'target_av_o', 'target_av_q',
-         'target_av_v', 'target_cross_attn', 'target_embed', 'target_gate', 'target_mode_blocks', 'target_modulation',
-         'target_perceiver', 'target_proj', 'target_refiner', 'target_text_fusion', 'target_text_in',
-         'target_token_refiner'),
-    "train tab | w['train_text_embedder'].bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'moss_image')":
+    "train tab | w[f'target_{t}'].bind_visibility_from(model_view, 'state', lambda m, fs=families: m.family in fs)":
+        ('target_adaln', 'target_attn_gate', 'target_audio_ffn_down', 'target_audio_ffn_up', 'target_audio_k', 'target_audio_o', 'target_audio_q', 'target_audio_v', 'target_av_k', 'target_av_o', 'target_av_q', 'target_av_v', 'target_cross_attn', 'target_embed', 'target_gate', 'target_mode_blocks', 'target_modulation', 'target_perceiver', 'target_proj', 'target_refiner', 'target_text_fusion', 'target_text_in', 'target_token_refiner'),
+    "train tab | w['train_text_embedder'].bind_visibility_from(model_view, 'state', lambda m: m.family == 'moss_image')":
         ('train_text_embedder',),
-    "train tab | cb.bind_visibility_from(w['model_preset'], 'value', lambda p, i=i: i < family_blocks(p, w['model_path'].value))":
+    "train tab | cb.bind_visibility_from(model_view, 'state', lambda m, i=i: i < family_blocks(m.preset, m.path))":
         (),
-    "train tab | ui.column().bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) in VIDEO_ARCHS)":
+    "train tab | ui.column().bind_visibility_from(model_view, 'state', lambda m: m.family in VIDEO_ARCHS)":
         ('still_lora_blocks', 'still_lora_targets'),
     "train tab | w['lr_min_factor'].bind_visibility_from(w['lr_scheduler'], 'value', lambda x: x != 'constant')":
         ('lr_min_factor',),
@@ -717,68 +714,76 @@ VISIBILITY_SITES = {
         ('logit_mean',),
     "train tab | w['logit_std'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'logit_normal')":
         ('logit_std',),
-    "train tab | ui.button('H3 Image likeness').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'minimax_h3_image')":
+    "train tab | ui.button('H3 Image likeness').bind_visibility_from(model_view, 'state', lambda m: m.family == 'minimax_h3_image')":
         (),
     'train tab | weight_noise_why.visible = False':
         (),
-    "train tab | w['sample_start_images'].bind_visibility_from(w[vis_key], 'value', lambda _: sample_start_images_visible(w['model_preset'].value, w['model_path'].value, **form_keyframe_args(w)))":
+    "train tab | w['sample_start_images'].bind_visibility_from(model_view, 'state', show_start_images)":
         ('sample_start_images',),
-    "train tab | w['sample_end_images'].bind_visibility_from(w[vis_key], 'value', lambda _: h3_keyframes_visible(w['model_preset'].value, w['model_path'].value, **form_keyframe_args(w)))":
+    "train tab | w['sample_start_images'].bind_visibility_from(w[vis_key], 'value', show_start_images)":
+        ('sample_start_images',),
+    "train tab | w['sample_start_images'].bind_visibility_from(w['sample_model_path'], 'value', show_start_images)":
+        ('sample_start_images',),
+    "train tab | w['sample_end_images'].bind_visibility_from(model_view, 'state', show_end_images)":
         ('sample_end_images',),
-    "train tab | w['sample_reference_images'].bind_visibility_from(w[vis_key], 'value', lambda _: h3_references_visible(w['model_preset'].value, w['model_path'].value, **form_keyframe_args(w)))":
+    "train tab | w['sample_end_images'].bind_visibility_from(w[vis_key], 'value', show_end_images)":
+        ('sample_end_images',),
+    "train tab | w['sample_end_images'].bind_visibility_from(w['sample_model_path'], 'value', show_end_images)":
+        ('sample_end_images',),
+    "train tab | w['sample_reference_images'].bind_visibility_from(model_view, 'state', show_reference_images)":
+        ('sample_reference_images',),
+    "train tab | w['sample_reference_images'].bind_visibility_from(w[vis_key], 'value', show_reference_images)":
+        ('sample_reference_images',),
+    "train tab | w['sample_reference_images'].bind_visibility_from(w['sample_model_path'], 'value', show_reference_images)":
         ('sample_reference_images',),
     "train tab | f.w['turbo_lora'].parent_slot.parent.bind_visibility_from(w['turbo_mode'], 'value', lambda x: x == 'file')":
         ('turbo_lora',),
-    "train tab | f.w['turbo_lora_2'].parent_slot.parent.bind_visibility_from(w[vis_key], 'value', lambda _: wan22_14b_field_visible('turbo_lora_2', preset_arch(w['model_preset'].value, w['model_path'].value), turbo_mode=w['turbo_mode'].value))":
+    "train tab | turbo2_row.bind_visibility_from(w['turbo_mode'], 'value', show_turbo_lora_2)":
+        ('turbo_lora_2',),
+    "train tab | turbo2_row.bind_visibility_from(model_view, 'state', show_turbo_lora_2)":
         ('turbo_lora_2',),
     "train tab | w['turbo_lora_strength'].bind_visibility_from(w['turbo_mode'], 'value', lambda x: x != 'none')":
         ('turbo_lora_strength',),
-    "train tab | hint('FIBO 2.0: with its turbo LoRA (Edit Turb...').bind_visibility_from(w['model_preset'], 'value', lambda p: is_fibo_preset(p, w['model_path'].value))":
+    "train tab | hint('FIBO 2.0: with its turbo LoRA (Edit Turb...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'fibo2')":
         (),
-    "train tab | hint('Krea 2: with its turbo LoRA samples rend...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'krea2')":
+    "train tab | hint('Krea 2: with its turbo LoRA samples rend...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'krea2')":
         (),
-    "train tab | hint('Qwen-Image 2.1: with its turbo LoRA samp...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'qwen_image21')":
+    "train tab | hint('Qwen-Image 2.1: with its turbo LoRA samp...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'qwen_image21')":
         (),
-    "train tab | hint('Ideogram 4: a new setup renders full sam...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'ideogram4')":
+    "train tab | hint('Ideogram 4: a new setup renders full sam...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ideogram4')":
         (),
-    "train tab | hint('MiniMax H3: samples are single-frame vid...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'minimax_h3')":
+    "train tab | hint('MiniMax H3: samples are single-frame vid...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'minimax_h3')":
         (),
-    "train tab | hint('PAN 2: samples are single-frame videos a...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'pan2')":
+    "train tab | hint('PAN 2: samples are single-frame videos a...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'pan2')":
         (),
-    "train tab | hint('Wan 2.2 TI2V-5B: samples use flow-match ...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'wan22_5b')":
+    "train tab | hint('Wan 2.2 TI2V-5B: samples use flow-match ...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'wan22_5b')":
         (),
-    "train tab | hint('Wan 2.2 A14B: with Turbo LoRA on auto, s...').bind_visibility_from(w['model_preset'], 'value', lambda p: is_wan22_14b_arch(preset_arch(p, w['model_path'].value)))":
+    "train tab | hint('Wan 2.2 A14B: with Turbo LoRA on auto, s...').bind_visibility_from(model_view, 'state', lambda m: is_wan22_14b_arch(m.family))":
         (),
-    "train tab | hint('LTX-2.3: with Turbo LoRA on auto, sample...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'ltx2')":
+    "train tab | hint('LTX-2.3: with Turbo LoRA on auto, sample...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ltx2')":
         (),
-    "train tab | hint('LTX-2.5: with Turbo LoRA on auto, sample...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'ltx25')":
+    "train tab | hint('LTX-2.5: with Turbo LoRA on auto, sample...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ltx25')":
         (),
-    "train tab | hint('SDXL: samples use a DDIM-equivalent samp...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'sdxl')":
+    "train tab | hint('SDXL: samples use a DDIM-equivalent samp...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'sdxl')":
         (),
-    "train tab | hint('P-H3-Image: samples render on the plain ...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'p_h3_image')":
+    "train tab | hint('P-H3-Image: samples render on the plain ...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'p_h3_image')":
         (),
-    "train tab | hint('MiniMax-H3-Image: samples render its own...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'minimax_h3_image')":
+    "train tab | hint('MiniMax-H3-Image: samples render its own...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'minimax_h3_image')":
         (),
-    'train tab | hint("MOSS-Image: lodestones\' turbo LoRA rende...").bind_visibility_from(w[\'model_preset\'], \'value\', lambda p: preset_arch(p, w[\'model_path\'].value) == \'moss_image\')':
+    'train tab | hint("MOSS-Image: lodestones\' turbo LoRA rende...").bind_visibility_from(model_view, \'state\', lambda m: m.family == \'moss_image\')':
         (),
-    "train tab | hint('FLUX 3 Klein: no turbo LoRA. Base sample...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'flux3_klein')":
+    "train tab | hint('FLUX 3 Klein: no turbo LoRA. Base sample...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'flux3_klein')":
         (),
-    "train tab | hint('FLUX.2 Klein 9B: Base samples with vafip...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'flux2_klein')":
+    "train tab | hint('FLUX.2 Klein 9B: Base samples with vafip...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'flux2_klein')":
         (),
-    "train tab | hint('Z-Image: Turbo samples 8 steps at CFG 1,...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'zimage')":
+    "train tab | hint('Z-Image: Turbo samples 8 steps at CFG 1,...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'zimage')":
         (),
-    "train tab | hint('Anima: Base samples 20 steps at CFG 4.5 ...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'anima')":
+    "train tab | hint('Anima: Base samples 20 steps at CFG 4.5 ...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'anima')":
         (),
-    "train tab | hint('FLUX.2 Klein 4B: no turbo LoRA exists. B...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'flux2_klein4b')":
+    "train tab | hint('FLUX.2 Klein 4B: no turbo LoRA exists. B...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'flux2_klein4b')":
         (),
-    "train tab | w['sample_frames'].bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) in VIDEO_ARCHS)":
+    "train tab | w['sample_frames'].bind_visibility_from(model_view, 'state', lambda m: m.family in VIDEO_ARCHS)":
         ('sample_frames',),
-    "train tab | w['sample_start_images'].bind_visibility_from(w['sample_model_path'], 'value', lambda _: sample_start_images_visible(w['model_preset'].value, w['model_path'].value, **form_keyframe_args(w)))":
-        ('sample_start_images',),
-    "train tab | w['sample_end_images'].bind_visibility_from(w['sample_model_path'], 'value', lambda _: h3_keyframes_visible(w['model_preset'].value, w['model_path'].value, **form_keyframe_args(w)))":
-        ('sample_end_images',),
-    "train tab | w['sample_reference_images'].bind_visibility_from(w['sample_model_path'], 'value', lambda _: h3_references_visible(w['model_preset'].value, w['model_path'].value, **form_keyframe_args(w)))":
-        ('sample_reference_images',),
     "train tab | f.w['sample_lora'].parent_slot.parent.bind_visibility_from(w['sample_lora_mode'], 'value', lambda x: x == 'file')":
         ('sample_lora',),
     "train tab | w['sample_lora_strength'].bind_visibility_from(w['sample_lora_mode'], 'value', lambda x: x != 'none')":
@@ -843,7 +848,7 @@ VISIBILITY_SITES = {
         ('likeness_curriculum_framing',),
     "train tab | w['copy_max'].bind_visibility_from(w['copy_check'], 'value', backward=lambda m: m != 'off')":
         ('copy_max',),
-    "train tab | w['probe_frames'].bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) in VIDEO_ARCHS)":
+    "train tab | w['probe_frames'].bind_visibility_from(model_view, 'state', lambda m: m.family in VIDEO_ARCHS)":
         ('probe_frames',),
     "train tab.show_probe_gpu | w['probe_device'].set_visibility(bool(w['probe_async'].value or w['sample_async'].value or w['maps_async'].value or w['sweep_async'].value))":
         ('probe_device',),
@@ -875,11 +880,11 @@ VISIBILITY_SITES = {
         ('race_patience',),
     "train tab.race_rules_visible | w['race_patience_rising'].set_visibility(not relay and bool(w['race_patience_drop'].value))":
         ('race_patience_rising',),
-    "train tab | soup_a14b_note.bind_visibility_from(w[vis_key], 'value', lambda _: not wan22_14b_field_visible('soup', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+    "train tab | soup_a14b_note.bind_visibility_from(model_view, 'state', lambda m: not wan22_14b_field_visible('soup', m.family))":
         (),
-    "train tab | soup_body.bind_visibility_from(w[vis_key], 'value', lambda _: wan22_14b_field_visible('soup', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+    "train tab | soup_body.bind_visibility_from(model_view, 'state', lambda m: wan22_14b_field_visible('soup', m.family))":
         ('soup_files', 'soup_rank', 'soup_run', 'soup_strengths'),
-    "train tab | ema_a14b_note.bind_visibility_from(w[vis_key], 'value', lambda _: not wan22_14b_field_visible('posthoc_ema', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+    "train tab | ema_a14b_note.bind_visibility_from(model_view, 'state', lambda m: not wan22_14b_field_visible('posthoc_ema', m.family))":
         (),
     "train tab | ema_beta.bind_visibility_from(ema_mode, 'value', lambda x: x == 'beta')":
         ('ema_beta',),
@@ -887,11 +892,11 @@ VISIBILITY_SITES = {
         ('ema_beta2',),
     "train tab | ema_sigma.bind_visibility_from(ema_mode, 'value', lambda x: x == 'sigma_rel')":
         ('ema_sigma',),
-    "train tab | ema_body.bind_visibility_from(w[vis_key], 'value', lambda _: wan22_14b_field_visible('posthoc_ema', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+    "train tab | ema_body.bind_visibility_from(model_view, 'state', lambda m: wan22_14b_field_visible('posthoc_ema', m.family))":
         ('ema_beta', 'ema_beta2', 'ema_files', 'ema_mode', 'ema_rank', 'ema_sigma'),
-    "train tab | noise_a14b_note.bind_visibility_from(w[vis_key], 'value', lambda _: not wan22_14b_field_visible('noise_check', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+    "train tab | noise_a14b_note.bind_visibility_from(model_view, 'state', lambda m: not wan22_14b_field_visible('noise_check', m.family))":
         (),
-    "train tab | noise_body.bind_visibility_from(w[vis_key], 'value', lambda _: wan22_14b_field_visible('noise_check', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+    "train tab | noise_body.bind_visibility_from(model_view, 'state', lambda m: wan22_14b_field_visible('noise_check', m.family))":
         ('noise_files', 'noise_run', 'noise_seeds'),
 }
 
@@ -981,6 +986,155 @@ def test_every_show_and_hide_site_is_listed_with_its_keys():
     listed = {k for keys in VISIBILITY_SITES.values() for k in keys}
     assert listed == set(rules.VISIBLE), (f"keys under a site but not in rules.VISIBLE: {sorted(listed - set(rules.VISIBLE))}"
                                           f"; in rules.VISIBLE but under no site: {sorted(set(rules.VISIBLE) - listed)}")
+
+
+# A show or hide function reads only the value it is bound to (stage 2b): no Form widget, no form or engine call, no
+# other control of the page inside, so it cannot read an input it is not re-run for (until 2b about forty were bound to
+# the model preset alone and read the path inside: they showed the family from when the preset last changed). The
+# model's sites are bound to the page's one model source (webui.ModelShowHide: preset, path, family, effective family).
+# The sites below read a second input besides the value they are bound to; each is bound to every input it reads
+# (the model source and each key), so it re-runs on each, and is listed by its source with the reason.
+_H3_PICTURES = ("the model and, for MiniMax H3, its FL2VA or Ref2VA base (TrainConfig.h3_fl2va_base), which the "
+                "sampling model, the model source, the transformer file and fine-tune decide: one function bound to "
+                "the model source (ModelShowHide) and to each of those four keys")
+_TURBO_2 = "Wan 2.2 A14B and the turbo mode 'file': one function bound to the model source and to turbo_mode"
+VISIBILITY_READS_MORE = {
+    f"train tab | w['{key}'].bind_visibility_from({source}, show_{fn})": _H3_PICTURES
+    for key, fn in (("sample_start_images", "start_images"), ("sample_end_images", "end_images"),
+                    ("sample_reference_images", "reference_images"))
+    for source in ("model_view, 'state'", "w[vis_key], 'value'", "w['sample_model_path'], 'value'")
+} | {
+    "train tab | turbo2_row.bind_visibility_from(w['turbo_mode'], 'value', show_turbo_lora_2)": _TURBO_2,
+    "train tab | turbo2_row.bind_visibility_from(model_view, 'state', show_turbo_lora_2)": _TURBO_2,
+}
+
+
+def _module_names(tree) -> set[str]:
+    """The names a module binds at its top level (defs, classes, assignments, imports), and the builtins."""
+    names = set(dir(builtins))
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update((a.asname or a.name).split(".")[0] for a in node.names)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            for t in (node.targets if isinstance(node, ast.Assign) else [node.target]):
+                names.update(n.id for n in ast.walk(t) if isinstance(n, ast.Name))
+        elif isinstance(node, (ast.If, ast.Try)):  # (an import or a name bound under a guard)
+            for sub in ast.walk(node):
+                if isinstance(sub, (ast.Import, ast.ImportFrom)):
+                    names.update((a.asname or a.name).split(".")[0] for a in sub.names)
+                elif isinstance(sub, ast.Assign):
+                    for t in sub.targets:
+                        names.update(n.id for n in ast.walk(t) if isinstance(n, ast.Name))
+                elif isinstance(sub, (ast.FunctionDef, ast.ClassDef)):
+                    names.add(sub.name)
+    return names
+
+
+def outside_reads(fn, module_names: set[str]) -> list[str]:
+    """The names a show/hide function (a lambda or a def) reads that are neither its own (its parameters, what it
+    binds itself) nor the module's: the page's widgets, the form, the engine, another control."""
+    args = fn.args
+    own = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
+    own |= {a.arg for a in (args.vararg, args.kwarg) if a is not None}
+    body = [fn.body] if isinstance(fn, ast.Lambda) else fn.body
+    for node in (n for b in body for n in ast.walk(b)):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            own.add(node.id)
+        elif isinstance(node, ast.arg):
+            own.add(node.arg)
+    reads = {n.id for b in body for n in ast.walk(b) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)} - own
+    # a default argument is read where the function is made: a plain name (a loop's constant, `fs=families`) is fine,
+    # anything it reaches into (`path=w["model_path"]`) is a control read through the back door (and is not the
+    # function's own, whatever the parameter is called)
+    for default in [d for d in list(args.defaults) + list(args.kw_defaults) if d is not None]:
+        if not isinstance(default, (ast.Name, ast.Constant)):
+            reads |= {n.id for n in ast.walk(default) if isinstance(n, ast.Name)}
+    return sorted(reads - module_names)
+
+
+def visibility_functions(src: str) -> list[tuple[str, list[str]]]:
+    """(site, the names its function reads from outside) for each bind_visibility* site of the Train tab that has a
+    function (a lambda, or a def of the page named there)."""
+    tree = webui_tree() if src == webui_source() else ast.parse(src)
+    module = _module_names(tree)
+    defs: dict[str, list] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            defs.setdefault(node.name, []).append(node)
+    calls = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr.startswith("bind_visibility"):
+            calls.setdefault((node.lineno, node.end_lineno), []).append(node)
+    out = []
+    for first, last, text in visibility_sites(src):
+        for call in calls.get((first, last), []):
+            fn = call.args[2] if len(call.args) > 2 else next(
+                (kw.value for kw in call.keywords if kw.arg in ("backward", "forward")), None)
+            if isinstance(fn, ast.Name):
+                found = [d for d in defs.get(fn.id, []) if d.lineno < first]
+                if found:
+                    fn = max(found, key=lambda d: d.lineno)  # (the nearest def above the site)
+                elif fn.id in module:
+                    fn = None  # (a builtin or an imported function: it has no way to the page's controls)
+            if isinstance(fn, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef)):
+                out.append((text, outside_reads(fn, module)))
+            elif fn is not None:  # a partial, a method, a name without a def: the scan cannot read it, so it is listed
+                out.append((text, [f"(not a lambda or a def above the site: {ast.unparse(fn)})"]))
+    return out
+
+
+def test_visibility_functions_read_only_their_bound_value():
+    found = visibility_functions(webui_source())
+    sites = {text for text, _ in found}
+    bad = [f"{text}: reads {reads}" for text, reads in found if reads and text not in VISIBILITY_READS_MORE]
+    assert not bad, ("Show or hide functions in webui.py's Train tab that read more than the value they are bound to "
+                     "(they do not re-run when that input changes):\n  " + "\n  ".join(bad) + "\nBind the site to "
+                     "the source of what it reads (the model fields: the page's ModelShowHide) and read the value it "
+                     "passes; a site that must read a second input is bound to it too and listed in "
+                     "VISIBILITY_READS_MORE with the reason.")
+    stale = sorted(set(VISIBILITY_READS_MORE) - sites)
+    assert not stale, f"VISIBILITY_READS_MORE entries that are not a show/hide site with a function: {stale}"
+    clean = sorted(text for text, reads in found if not reads and text in VISIBILITY_READS_MORE)
+    assert not clean, f"VISIBILITY_READS_MORE entries that read only their bound value now (take them off): {clean}"
+    assert all(VISIBILITY_READS_MORE.values()), "each entry gives its reason"
+
+
+def test_the_visibility_read_check_sees_a_violation():
+    src = '''
+LIMIT = 3
+
+
+def build_page(f):
+    w = f.w
+    with ui.tab_panel(tab_train):
+        w["a"].bind_visibility_from(w["b"], "value", lambda x: x == LIMIT)
+        w["c"].bind_visibility_from(w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == 1)
+
+        def files_allowed(_=None):
+            return single_file_source_allowed(f.effective_family())
+
+        w["d"].bind_visibility_from(w["b"], "value", files_allowed)
+        w["e"].bind_visibility_from(holder, "state", lambda m, fs=families: m.family in fs and [k for k in m])
+        w["g"].bind_visibility_from(holder, "state", lambda m, path=w["model_path"]: path.value)
+        w["h"].bind_visibility_from(holder, "state", functools.partial(shown, w))
+        w["i"].bind_visibility_from(w["b"], "value", bool)
+'''
+    assert visibility_functions(src) == [
+        ("train tab | w['a'].bind_visibility_from(w['b'], 'value', lambda x: x == LIMIT)", []),
+        ("train tab | w['c'].bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, "
+         "w['model_path'].value) == 1)", ["preset_arch", "w"]),
+        ("train tab | w['d'].bind_visibility_from(w['b'], 'value', files_allowed)", ["f", "single_file_source_allowed"]),
+        ("train tab | w['e'].bind_visibility_from(holder, 'state', lambda m, fs=families: m.family in fs and [k for k "
+         "in m])", []),
+        # a control read through a default argument, and a function the scan cannot read: both are violations
+        ("train tab | w['g'].bind_visibility_from(holder, 'state', lambda m, path=w['model_path']: path.value)",
+         ["w"]),
+        ("train tab | w['h'].bind_visibility_from(holder, 'state', functools.partial(shown, w))",
+         ["(not a lambda or a def above the site: functools.partial(shown, w))"]),
+    ]  # (w['i'], bound with the builtin bool, reads nothing and is not listed)
 
 
 def test_the_visibility_scan_names_sites_by_their_source():

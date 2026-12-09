@@ -1,18 +1,21 @@
 """rules.VISIBLE (which settings the classic page shows, the draft's copy) against the real classic page.
 
 tests/golden/visibility_sweep.py builds the real page in NiceGUI's user simulation, in a process of its own, and
-reads each Form control's effective visibility in a sweep of states (its docstring lists them). Two parts, kept apart:
+reads each Form control's effective visibility in a sweep of states (its docstring lists them). In every state the page
+equals the table, for every Form control (a key without an entry is always shown), and every entry of the table is
+seen both shown and hidden.
 
-- the consistent states: the page equals the table in each, for every Form control (a key without an entry is
-  always shown), and every entry of the table is seen both shown and hidden;
-- the known faults of the classic page, pinned (PINNED_FAULTS): in the orders that show them, the page equals the
-  table evaluated as the faulty sites read it, and nothing else differs. A repaired page fails here: take the
-  repaired sites off PINNED_FAULTS and nothing else.
+The states include the orders in which the classic page showed a stale family before stage 2b (STALE_ORDERS): its
+model show/hide sites were bound to the model preset alone and read the path inside, so after "Custom, then type the
+path", a Load or a reload they showed the family in force when the preset last changed; and a Load's model type, set
+after the fields, left the model source radio and the single-file fields on the family from before it. Since stage 2b
+those sites follow one page-side source (webui.ModelShowHide) that the model preset, the model path and the engine's
+explicit_arch drive, and the orders are compared like any other state.
 
-The run here (about 100 s on CPU) takes, where a condition names families, one family that makes them hold and the
-fresh page's; the pinned orders: "Custom, then the path" for every family group, and the Load and reload orders on one
-video family (and a Load with the LTX-2.5 model type).
-RULZ_VISIBILITY_FULL=1 runs every family group in both (about 9 minutes)."""
+The run here (about 2 minutes on CPU) takes, where a condition names families, one family that makes them hold and the
+fresh page's; the stale orders: "Custom, then the path" for every family group, the others on one video family (and the
+loaded model type orders with the LTX-2.5 type).
+RULZ_VISIBILITY_FULL=1 runs every family group in both (about 10 minutes)."""
 import json
 import os
 import subprocess
@@ -26,65 +29,18 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from rulztrainer.app import rules  # noqa: E402
-from test_rules_boundary import VISIBILITY_SITES, visibility_sites, webui_source  # noqa: E402
 
 SWEEP = ROOT / "tests" / "golden" / "visibility_sweep.py"
 FULL = os.environ.get("RULZ_VISIBILITY_FULL") == "1"
 
-# the classic page's own faults (not the table's): site (as VISIBILITY_SITES names it) -> how it reads
-# - "preset": bound to the model preset alone, it reads the path inside: it re-runs only when the preset changes, so
-#   after "Custom, then type the path", a Load or a reload it shows the family the path had when the preset last
-#   changed (the table: the family of the path now);
-# - "load": it reads the form's effective family when the preset or the path changes, and a Load sets the loaded
-#   model type after the fields, so after a Load it shows the path's family, not the loaded model type's (a reload
-#   reads it right).
-PINNED_FAULTS = {
-    "train tab | data_menu.bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, "
-    "w['model_path'].value) in VIDEO_ARCHS)": "preset",
-    "train tab | fields().bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, "
-    "w['model_path'].value) == 'zimage')": "preset",
-    "train tab | fields().bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, "
-    "w['model_path'].value) == 'sdxl')": "preset",
-    "train tab | w['audio_loss_weight'].bind_visibility_from(w['model_preset'], 'value', lambda p: "
-    "is_ltx_arch(preset_arch(p, w['model_path'].value)))": "preset",
-    "train tab | video_row.bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, "
-    "w['model_path'].value) in VIDEO_ARCHS)": "preset",
-    "train tab | w[f'target_{t}'].bind_visibility_from(w['model_preset'], 'value', lambda p, fs=families: "
-    "preset_arch(p, w['model_path'].value) in fs)": "preset",
-    "train tab | w['train_text_embedder'].bind_visibility_from(w['model_preset'], 'value', lambda p: "
-    "preset_arch(p, w['model_path'].value) == 'moss_image')": "preset",
-    "train tab | ui.column().bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, "
-    "w['model_path'].value) in VIDEO_ARCHS)": "preset",
-    "train tab | w['sample_frames'].bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, "
-    "w['model_path'].value) in VIDEO_ARCHS)": "preset",
-    "train tab | w['probe_frames'].bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, "
-    "w['model_path'].value) in VIDEO_ARCHS)": "preset",
-    "train tab | w['model_source'].bind_visibility_from(w[vis_key], 'value', files_allowed)": "load",
+# the orders in which the page showed a stale family before stage 2b (visibility_sweep.py part 6): each must run
+STALE_ORDERS = {
+    "Custom, then the path", "Custom, then the path typed", "the path typed away and back", "Reset", "a Load",
+    "a Load, then a reload", "the consistent order, then a reload", "Open in Train", "Open in Train, then Undo",
+    "a Load with a model type", "a Load with a model type, then a reload",
+    "a second Load: only the model type differs", "a loaded model type, the path typed away",
+    "a loaded model type, the path typed away and back",
 }
-# (the single-file fields' column reads files_allowed the same way, but no state shows it: a model that reads Hugging
-# Face only always ends a Load on the Hugging Face source, which hides those fields either way)
-
-
-def fault_keys(kind: str) -> set[str]:
-    return {k for site, how in PINNED_FAULTS.items() if how == kind for k in VISIBILITY_SITES[site]}
-
-
-def pinned_expectation(key: str, state: dict) -> bool:
-    """What the page shows for `key` in a pinned state, faults included."""
-    values, effective = state["values"], state["effective"]
-    if key in fault_keys("preset"):
-        return rules.visible(key, values, effective, family=state["preset_family"])
-    if key in fault_keys("load") and state["loaded"]:  # (the path's family, as the page read it then)
-        return rules.visible(key, values, rules.preset_arch(values["model_preset"], values["model_path"]))
-    return rules.visible(key, values, effective)
-
-
-def test_the_pinned_faults_name_sites_of_the_page():
-    sites = {text for _, _, text in visibility_sites(webui_source())}
-    assert set(PINNED_FAULTS) <= sites, sorted(set(PINNED_FAULTS) - sites)
-    assert set(PINNED_FAULTS.values()) <= {"preset", "load"}
-    assert fault_keys("preset") and fault_keys("load")
-    assert not fault_keys("preset") & fault_keys("load")
 
 
 def test_the_adapter_lists_match_the_pages():
@@ -127,22 +83,8 @@ def test_the_page_equals_the_table(swept):
           f"NiceGUI {swept['nicegui']}: {swept['timing']}")
 
 
-def test_the_pages_known_faults_are_as_pinned(swept):
-    """In the orders that show them, the page equals the table read as the faulty sites read it, and each fault is
-    still there (a repaired one fails: take its sites off PINNED_FAULTS)."""
-    assert swept["pinned"], "no pinned states"
-    unexplained, differs = [], set()  # differs: the keys whose pinned expectation is not the table's
-    for state in swept["pinned"]:
-        for key, page in state["page"].items():
-            want = pinned_expectation(key, state)
-            if page != want:
-                unexplained.append(f"{key}: page {'shown' if page else 'hidden'}, expected "
-                                   f"{'shown' if want else 'hidden'} ({state['state']})")
-            if want != rules.visible(key, state["values"], state["effective"]):
-                differs.add(key)
-    assert not unexplained, ("The page differs from rules.VISIBLE in a way PINNED_FAULTS does not explain (or a "
-                             "fault was repaired: take its sites off PINNED_FAULTS):\n  "
-                             + "\n  ".join(unexplained[:25]))
-    gone = sorted(site for site in PINNED_FAULTS if not differs & set(VISIBILITY_SITES[site]))
-    assert not gone, ("PINNED_FAULTS sites the sweep never shows differing from the table (repaired? take them off "
-                      f"PINNED_FAULTS): {gone}")
+def test_the_stale_orders_ran(swept):
+    """The orders that showed a stale family before stage 2b were all put on the page (and compared with the table in
+    test_the_page_equals_the_table, like every other state)."""
+    assert set(swept["orders"]) == STALE_ORDERS, (sorted(STALE_ORDERS - set(swept["orders"])),
+                                                  sorted(set(swept["orders"]) - STALE_ORDERS))
