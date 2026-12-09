@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
-from nicegui import ui
+from nicegui import run, ui
 
 from .actions import OP_LABELS, ActionDialogs
 from .common import APP_NAME, fmt_size, notify_error, notify_ok
@@ -48,6 +49,9 @@ class ModelLibraryPage:
         self._last_action_running = False
         self._seen_action_time: float | None = None
         self._busy = False
+        self._notice_box: Any = None
+        self._notice_sig: Any = None
+        self._hidden_notices: set[str] = set()
 
     def build(self) -> None:
         self.look = PageLook(self.library)
@@ -105,6 +109,10 @@ class ModelLibraryPage:
             # Result of the last file action (hidden until one finishes)
             self._result_card = ui.card().classes('w-full rulz-card p-3 gap-2')
             self._result_card.set_visibility(False)
+
+            # Settings that could not be read, an index that was rebuilt (empty when all is well)
+            self._notice_box = ui.column().classes('w-full gap-2')
+            self._render_notices()
 
             # Tabs
             with ui.tabs(value='library').classes('w-full rz-tabs').props('align=left') as tabs:
@@ -266,6 +274,217 @@ class ModelLibraryPage:
                         .props('flat dense no-caps')
         self._result_card.set_visibility(True)
 
+    # ---- notices above the tabs: settings that could not be read, an index that was rebuilt
+
+    def _settings_status(self) -> dict[str, Any]:
+        get = getattr(self.library, 'settings_status', None)
+        try:
+            return dict(get() or {}) if callable(get) else {}
+        except Exception:
+            return {}
+
+    def _notices(self) -> list[dict[str, Any]]:
+        get = getattr(self.library, 'notices', None)
+        try:
+            return [n for n in (get() or []) if isinstance(n, dict)] if callable(get) else []
+        except Exception:
+            return []
+
+    def _render_notices(self) -> None:
+        if self._notice_box is None:
+            return
+        status = self._settings_status()
+        notices = [n for n in self._notices() if str(n.get('id')) not in self._hidden_notices]
+        sig = (tuple(sorted((k, repr(v)) for k, v in status.items())), tuple(str(n.get('id')) for n in notices),
+               tuple(sorted(self._hidden_notices)))
+        if sig == self._notice_sig:
+            return
+        self._notice_sig = sig
+        self._notice_box.clear()
+        with self._notice_box:
+            if status.get('problem'):
+                self._settings_problem_banner(status)
+            elif status.get('state') == 'invalid' and 'settings-invalid' not in self._hidden_notices:
+                self._settings_invalid_banner(status)
+            for n in notices:
+                if n.get('id') == 'index-rebuilt':
+                    self._index_rebuilt_banner(n)
+
+    def _settings_problem_banner(self, status: dict[str, Any]) -> None:
+        state = str(status.get('state') or '')
+        if status.get('resolved'):
+            with ui.row().classes('w-full items-start gap-2 rz-banner info no-wrap'):
+                ui.icon('info')
+                with ui.column().classes('gap-1 min-w-0'):
+                    ui.label('Restart RulZ Model Library.').classes('text-sm font-semibold')
+                    ui.label('The new settings file is ready. It is read when the app starts again; until then '
+                             'nothing is scanned, changed or removed.').classes('text-sm')
+            return
+        if state == 'unreadable':
+            title = 'The settings file could not be opened. Another program may be using it.'
+        elif state == 'damaged':
+            title = 'The settings file is damaged and could not be read.'
+        elif state == 'missing' and status.get('backup_at'):
+            title = f'The settings file is missing, but a backup from {self._when(status.get("backup_at"))} exists.'
+        elif state == 'missing':
+            title = 'The settings file is missing, and its backup could not be read.'
+        else:
+            title = 'The list of folders in the settings file could not be read.'
+        left = 'the backup was left as it is' if state == 'missing' else 'the settings file was left as it is'
+        with ui.row().classes('w-full items-start gap-2 rz-banner err no-wrap'):
+            ui.icon('warning_amber')
+            with ui.column().classes('gap-1 min-w-0'):
+                ui.label(title).classes('text-sm font-semibold')
+                ui.label('Nothing was removed or changed: no folders are scanned, deleted files stay in the holding '
+                         f'folders, and {left}.').classes('text-sm')
+                if status.get('index_damaged'):
+                    ui.label('The library index could not be checked or looks damaged; it was left as it is. It is '
+                             'checked again at the next start.').classes('text-sm')
+                close_other = 'Close the other program (for example a backup, sync or editing program) and start ' \
+                              'RulZ Model Library again.'
+                if state == 'unreadable':
+                    ui.label(close_other).classes('text-sm')
+                    return
+                if status.get('backup_state') == 'unreadable':
+                    # the backup may only be held for now: after a restart "Use the backup" may be offered
+                    ui.label(f'The backup could not be opened; another program may be using it. {close_other}') \
+                        .classes('text-sm')
+                backup_at = status.get('backup_at')
+                with ui.row().classes('items-center gap-2 flex-wrap pt-1'):
+                    if backup_at:
+                        ui.button(f'Use the backup from {self._when(backup_at)}', icon='restore', color=None,
+                                  on_click=lambda _=None: self._confirm_way_out('backup', status)) \
+                            .props('unelevated dense no-caps color=primary')
+                    ui.button('Start with default settings', icon='restart_alt', color=None,
+                              on_click=lambda _=None: self._confirm_way_out('reset', status)) \
+                        .props('outline dense no-caps')
+                if backup_at:
+                    ui.label(self._backup_text(status)).classes('text-xs')
+
+    @staticmethod
+    def _when(ts: Any) -> str:
+        try:
+            return time.strftime('%Y-%m-%d %H:%M', time.localtime(float(ts)))
+        except (TypeError, ValueError, OverflowError, OSError):
+            return 'an earlier start'
+
+    def _backup_text(self, status: dict[str, Any]) -> str:
+        n = status.get('backup_roots')
+        days = status.get('backup_holding_days')
+        folders = f'{n} folder' + ('' if n == 1 else 's') if isinstance(n, int) else 'its folders'
+        if isinstance(days, int):
+            keep = 'keeps deleted files until you empty them' if days == 0 else \
+                f'keeps deleted files for {days} day' + ('' if days == 1 else 's')
+        else:
+            keep = 'keeps its own setting for deleted files'
+        return f'The backup from {self._when(status.get("backup_at"))} lists {folders} and {keep}.'
+
+    _FIELD_NAMES = {'host': 'address', 'port': 'port', 'dark': 'theme', 'wsl_distro': 'WSL distro',
+                    'hash_auto': 'automatic hashing', 'civitai_auto': 'automatic Civitai lookup',
+                    'holding_days': 'days to keep deleted files', 'roots': 'folders'}
+
+    def _settings_invalid_banner(self, status: dict[str, Any]) -> None:
+        fields = [str(f) for f in status.get('invalid_fields') or []]
+        names = ', '.join(self._FIELD_NAMES.get(f, f) for f in fields)
+        with ui.row().classes('w-full items-start gap-2 rz-banner info no-wrap'):
+            ui.icon('info')
+            with ui.column().classes('gap-1 min-w-0 flex-1'):
+                if 'holding_days' in fields:
+                    ui.label(f'These settings could not be read: {names}. The app uses the defaults for them, '
+                             'except that deleted files are now kept until you empty them.').classes('text-sm')
+                    ui.label('To keep it that way, or to choose a number of days, confirm the days on the Settings '
+                             'tab (press Enter in the field). Automatic removal uses it from the next start.') \
+                        .classes('text-sm')
+                else:
+                    ui.label(f'These settings could not be read: {names}. The app uses the defaults for them.') \
+                        .classes('text-sm')
+                    ui.label('Old deleted files are not removed automatically until the settings are saved again: '
+                             'change any setting on the Settings tab, then start the app again.').classes('text-sm')
+            ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('settings-invalid')) \
+                .props('flat round dense').classes('rz-icon-btn')
+
+    def _index_rebuilt_banner(self, n: dict[str, Any]) -> None:
+        kept = str(n.get('kept') or '')
+        kept_name = kept.replace('\\', '/').rsplit('/', 1)[-1]
+        with ui.row().classes('w-full items-start gap-2 rz-banner info no-wrap'):
+            ui.icon('info')
+            with ui.column().classes('gap-1 min-w-0 flex-1'):
+                ui.label('The library index was damaged, so a new one was made.').classes('text-sm font-semibold')
+                hashing = 'Every file is hashed again after the scan.' if n.get('hash_auto') else \
+                    'Every file needs to be hashed again: use Hash all.'
+                civ = ' Civitai details are fetched again, because the automatic lookup is on.' \
+                    if n.get('civitai_auto') else ''
+                ui.label(f'Your folders are scanned again. {hashing}{civ}').classes('text-sm')
+                if kept_name:
+                    ui.label(f'The damaged file was kept as {kept_name}, next to the new one.').classes('text-xs')
+            ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('index-rebuilt')) \
+                .props('flat round dense').classes('rz-icon-btn')
+
+    def _close_notice(self, notice_id: str) -> None:
+        self._hidden_notices.add(notice_id)
+        dismiss = getattr(self.library, 'dismiss_notice', None)
+        if callable(dismiss) and notice_id != 'settings-invalid':
+            try:
+                dismiss(notice_id)
+            except Exception:
+                pass
+        self._render_notices()
+
+    def _confirm_way_out(self, which: str, status: dict[str, Any]) -> None:
+        if status.get('state') == 'missing':
+            kept_line = 'There is no settings file now, so nothing is kept aside.'
+        elif status.get('state') == 'damaged':
+            kept_line = 'The damaged settings file is kept next to it as settings.json.broken-<date>.'
+        else:
+            kept_line = 'The current settings file is kept next to it as settings.json.broken-<date>.'
+        if which == 'backup':
+            title = 'Use the backup?'
+            lines = [self._backup_text(status), kept_line, 'Then restart RulZ Model Library.']
+            label = 'Use the backup'
+        else:
+            # "Start with default settings" keeps a copy of any backup file next to it (config.settings_reset)
+            if status.get('backup_exists') and status.get('state') == 'missing':
+                kept_lines = ['There is no settings file now. A copy of its backup is kept as '
+                              'settings.json.bak.broken-<date>.']
+            elif status.get('backup_exists'):
+                kept_lines = [kept_line, 'A copy of its backup is kept as settings.json.bak.broken-<date>.']
+            else:
+                kept_lines = [kept_line]
+            title = 'Start with default settings?'
+            lines = ['Your folders are detected again, as on a first start.',
+                     'Deleted files are not removed automatically until you set the number of days on the '
+                     'Settings tab.',
+                     *kept_lines,
+                     'Then restart RulZ Model Library.']
+            label = 'Start with default settings'
+        with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+            ui.label(title).classes('rz-title')
+            for line in lines:
+                ui.label(line).classes('text-sm')
+            with ui.row().classes('w-full justify-end gap-2'):
+                ui.button('Cancel', color=None, on_click=dialog.close).props('flat dense no-caps')
+
+                async def go(_=None) -> None:
+                    dialog.close()
+                    await self._settings_way_out(which)
+
+                ui.button(label, color=None, on_click=go).props('unelevated dense no-caps color=primary')
+        dialog.open()
+
+    async def _settings_way_out(self, which: str) -> None:
+        fn = getattr(self.library, 'settings_use_backup' if which == 'backup' else 'settings_reset', None)
+        if not callable(fn):
+            return
+        try:
+            await run.io_bound(fn)
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not write the settings file: {exc}')
+        else:
+            notify_ok('Done. Restart RulZ Model Library.')
+        self._render_notices()
+
     def _update_badges(self) -> None:
         dup_count = len(self.library.duplicates() or [])
         prob_count = len(self.library.problems() or [])
@@ -310,12 +529,21 @@ class ModelLibraryPage:
             if self.holding_tab is not None:
                 self.holding_tab.set_busy(busy)
 
+        # Settings that could not be read: nothing may be scanned or hashed in this run
+        self._render_notices()
+        settings_problem = bool(self._settings_status().get('problem'))
+
         # Update top bar buttons
         if self._rescan_btn is not None:
-            if scan_running or act_running:
+            if scan_running or act_running or settings_problem:
                 self._rescan_btn.disable()
             else:
                 self._rescan_btn.enable()
+        if self._hash_btn is not None:
+            if settings_problem:
+                self._hash_btn.disable()
+            else:
+                self._hash_btn.enable()
 
         if self._hash_btn is not None:
             if hash_running and not hash_paused:

@@ -14,8 +14,10 @@ import ntpath
 import os
 import posixpath
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -24,14 +26,16 @@ from . import civitai, config, fileops, fsops, hashing, runs, scan, sources, wsl
 from .config import Root, RootKind, Settings, Side
 from .fileops import OpFailed
 from .hashing import HashQueue
-from .index import Index, same_stat
+from .index import Index, IndexDamaged, same_stat
 
 log = logging.getLogger(__name__)
 
 __all__ = ['Library', 'Root', 'Settings', 'Side', 'RootKind']
 
 FLAG_ORDER = ('damaged?', 'copies differ', 'hash mismatch', 'duplicate')
-COMMIT_EVERY = 200
+COMMIT_EVERY = 200  # no longer used by the scan (see SCAN_BATCH); kept for old imports
+SCAN_BATCH = 50  # scanned files collected in memory before one short write transaction
+SCAN_FLUSH_SECONDS = 0.5  # ... or this long since the last write, whichever comes first
 DISCOVERY_TIMEOUT = 30.0  # the whole distro search at start; after it no distro is resolved
 STARTUP_WAIT_MAX = 90.0  # no job waits for the startup longer than this
 DISTROS_MAX_AGE = 300.0  # seconds before the cached distro list is refreshed in the background
@@ -93,8 +97,48 @@ class Library:
         self._dir = Path(data_dir) if data_dir else config.data_dir()
         self._dir.mkdir(parents=True, exist_ok=True)
         config.setup_logging(self._dir)
-        self._settings = settings if settings is not None else config.load_settings(self._dir)
-        self._index = Index(config.index_path(self._dir))
+        if settings is not None:  # injected (tests): counts as read cleanly
+            self._settings, self._settings_status = settings, config.SettingsStatus('ok')
+        else:
+            self._settings, self._settings_status = config.read_settings(self._dir)
+        # A settings problem (unreadable, damaged, or folder entries that cannot be read): the Library is inert for
+        # the life of the process. Nothing is written, scanned, hashed or removed; the user picks a way out on the page.
+        self._inert = self._settings_status.problem
+        self._resolved = ''  # 'backup' or 'reset' once the user picked a way out (then: restart)
+        # Set by the first successful settings save in this run: the whole file was written from memory, so every
+        # field in it is valid from then on (the status read at start stays as it was).
+        self._rewritten = False
+        self._backup_info: tuple[int, int] | None = None  # (folders, holding_days) of a clean backup
+        if self._inert:
+            log.warning('settings.json could not be used (%s: %s): nothing is changed in this run',
+                        self._settings_status.state, self._settings_status.detail)
+            self._settings = Settings(roots=[])
+            b = config.read_backup(self._dir) if self._settings_status.backup_at is not None else None
+            if b is not None:
+                self._backup_info = (len(b[0].roots), b[0].holding_days)
+        elif self._settings_status.state == 'invalid':
+            log.warning('settings.json has values that were not accepted (%s): no automatic removal in this run',
+                        ', '.join(self._settings_status.invalid_fields))
+        elif settings is None and self._settings_status.state == 'ok':
+            config.ensure_backup(self._dir)
+        # The automatic emptying runs only in a process whose settings.json itself read cleanly at start.
+        self._may_auto_empty = self._settings_status.state == 'ok' and not self._inert
+        self._dismissed: set[str] = set()  # notices the user closed (per process, not per page)
+        # A settings problem changes nothing, the index included: a damaged index is left as it is and the page gets
+        # an empty scratch index in a temp folder (removed in close()). It is checked again at the next start.
+        self._index_damaged = False
+        self._scratch_dir: str | None = None
+        try:
+            self._index = Index(config.index_path(self._dir), repair=not self._inert)
+        except IndexDamaged as e:
+            self._index_damaged = True
+            self._scratch_dir = tempfile.mkdtemp(prefix='rulz-ml-scratch-')
+            log.warning('the index could not be checked or looks damaged (%s); with the settings problem it is left '
+                        'as it is, and an empty scratch index is used in this run', e)
+            self._index = Index(Path(self._scratch_dir) / 'index.sqlite')
+        rebuilt = getattr(self._index, 'rebuilt', None)
+        if rebuilt:
+            log.warning('the index was damaged and was rebuilt; the damaged file was kept as %s', rebuilt.get('kept'))
         # _lock guards the small in-memory state and is never held while waiting for SQLite (the scan thread holds
         # SQLite's write lock while it takes _lock in emit).
         self._lock = threading.RLock()
@@ -117,7 +161,7 @@ class Library:
         self._scan = {'running': False, 'root': '', 'files': 0, 'errors': [], 'finished_at': self._index.last_finished()}
         self._cache: tuple | None = None
         self._cache_lock = threading.Lock()
-        self._civ = {'running': False, 'done': 0, 'total': 0, 'errors': 0}
+        self._civ = {'running': False, 'done': 0, 'total': 0, 'errors': 0, 'stopped': ''}
         self._closed = False
         self._init_thread: threading.Thread | None = None
         self._scan_thread: threading.Thread | None = None
@@ -132,13 +176,86 @@ class Library:
         self._startup_thread = threading.Thread(target=self._startup, name='ml-startup', daemon=True)
         self._startup_thread.start()
         self._refresh_distros()  # fills the cache in the background; wsl.exe -l can take seconds
-        if not self._settings.roots:
+        if not self._settings.roots and self._may_first_start():
             self._init_thread = threading.Thread(target=self._first_start, name='ml-first-start', daemon=True)
             self._init_thread.start()
-        if self.AUTO_EMPTY:
+        if self.AUTO_EMPTY and self._may_auto_empty:
             threading.Thread(target=self._auto_empty, name='ml-auto-empty', daemon=True).start()
+        elif self.AUTO_EMPTY:
+            log.warning('no automatic removal of old deleted files in this run: settings.json was %s',
+                        self._settings_status.state)
 
     # ------------------------------------------------------------------ settings and roots
+
+    SETTINGS_PROBLEM = ('The settings file could not be read, so nothing is changed until that is solved: see the '
+                        'message at the top of the page.')
+
+    def _may_first_start(self) -> bool:
+        """The automatic first-start detection saves settings by itself: only for a clean file (or injected settings)
+        or a missing file with no backup. Never in the settings-problem or the invalid state."""
+        return not self._inert and self._settings_status.first_start
+
+    def _refuse_if_inert(self) -> None:
+        """Every writer, scan, hash, lookup and file action calls this first."""
+        if self._inert:
+            raise ValueError(self.SETTINGS_PROBLEM)
+
+    def settings_status(self) -> dict:
+        """How settings.json read at start, for the page. problem: the Library is inert in this run. resolved: the way
+        out the user picked ('backup' / 'reset'; a restart is needed)."""
+        st = self._settings_status
+        b = self._backup_info
+        return {'state': st.state, 'detail': st.detail, 'invalid_fields': list(st.invalid_fields),
+                'backup_at': st.backup_at if (b is not None or not self._inert) else None,
+                'backup_roots': b[0] if b else None, 'backup_holding_days': b[1] if b else None,
+                'problem': self._inert, 'resolved': self._resolved, 'auto_empty': self._may_auto_empty,
+                'index_damaged': self._index_damaged, 'backup_exists': st.backup_exists,
+                'backup_state': st.backup_state, 'rewritten': self._rewritten}
+
+    def _write_settings(self, s: Settings) -> None:
+        """The one place the settings writers save settings.json (under self._lock)."""
+        config.save_settings(s, self._dir)
+        self._rewritten = True
+
+    def _way_out(self, which: str) -> None:
+        with self._lock:
+            if not self._inert:
+                raise ValueError('The settings are fine: there is nothing to repair.')
+            if self._resolved:
+                raise ValueError('Already done: restart RulZ Model Library.')
+            if self._settings_status.state == 'unreadable':
+                raise ValueError('The settings file is in use by another program. Close that program and start '
+                                 'RulZ Model Library again. Nothing was changed.')
+            kept = config.settings_use_backup(self._dir) if which == 'backup' else config.settings_reset(self._dir)
+            self._resolved = which
+            if kept is None:
+                log.warning('settings: %s chosen; there was no settings.json to keep aside; restart needed', which)
+            else:
+                log.warning('settings: %s chosen; the old file was kept as %s; restart needed', which, kept)
+
+    def settings_use_backup(self) -> None:
+        """Only after a settings problem, chosen by the user: the clean backup becomes settings.json, the bad file is
+        kept as settings.json.broken-<time>. Takes effect when the app is started again."""
+        self._way_out('backup')
+
+    def settings_reset(self) -> None:
+        """Only after a settings problem, chosen by the user: a new settings.json with only "holding_days": 0 (folders
+        are detected again at the next start, automatic removal is off until set). The bad file is kept."""
+        self._way_out('reset')
+
+    def notices(self) -> list[dict]:
+        """Things the page shows once above the tabs until the user closes them: {'id', 'kind', 'text', ...}."""
+        out = []
+        if self._inert:  # nothing is rebuilt, scanned or hashed in that state; the settings banner says it all
+            return out
+        rebuilt = getattr(self._index, 'rebuilt', None)
+        if rebuilt and 'index-rebuilt' not in self._dismissed:
+            out.append(dict(rebuilt, id='index-rebuilt', kind='info',
+                            civitai_auto=bool(self._settings.civitai_auto), hash_auto=bool(self._settings.hash_auto)))
+        return out
+
+    def dismiss_notice(self, notice_id: str) -> None:
+        self._dismissed.add(notice_id)
 
     def settings(self) -> Settings:
         return self._settings
@@ -147,20 +264,22 @@ class Library:
         """Save the settings: written first, then published (a failed write leaves the old settings in place). A
         different wsl_distro is stored in settings.json only: the distro in use never changes while the app runs
         (see active_distro / distro_restart_needed)."""
+        self._refuse_if_inert()
         with self._lock:
-            config.save_settings(s, self._dir)
+            self._write_settings(s)
             self._settings = s
 
     def update_settings(self, **changes) -> None:
         """Change single settings fields on the current settings, under the lock (so nothing saved in between is
         overwritten). Raises ValueError for an unknown field."""
+        self._refuse_if_inert()
         names = {f.name for f in dataclasses.fields(Settings)}
         bad = [k for k in changes if k not in names]
         if bad:
             raise ValueError('Unknown setting: %s' % ', '.join(bad))
         with self._lock:
             new = dataclasses.replace(self._settings, **changes)
-            config.save_settings(new, self._dir)
+            self._write_settings(new)
             self._settings = new
 
     def set_wsl_distro(self, name: str) -> None:
@@ -168,15 +287,17 @@ class Library:
         self.update_settings(wsl_distro=name or '')
 
     def set_root_enabled(self, root_id: str, enabled: bool) -> None:
+        self._refuse_if_inert()
         with self._lock:
             roots = [dataclasses.replace(r, enabled=bool(enabled)) if r.id == root_id else r
                      for r in self._settings.roots]
             new = dataclasses.replace(self._settings, roots=roots)
-            config.save_settings(new, self._dir)
+            self._write_settings(new)
             self._settings = new
 
     def add_detected_roots(self, found: list[Root]) -> int:
         """Add detected folders that are not listed and do not overlap a listed one. Returns how many were added."""
+        self._refuse_if_inert()
         with self._lock:
             roots = list(self._settings.roots)
             used = {x.id for x in roots}
@@ -192,7 +313,7 @@ class Library:
                     added += 1
             if added:
                 new = dataclasses.replace(self._settings, roots=roots)
-                config.save_settings(new, self._dir)
+                self._write_settings(new)
                 self._settings = new
             return added
 
@@ -220,7 +341,7 @@ class Library:
             if not distro and self._startup_cancel.is_set():
                 self._unanswered = True
                 log.warning('the WSL distro search timed out: no distro in use')
-            if distro:
+            if distro and not self._inert:  # a settings problem: the index is not changed at all
                 self._sync_wsl_rows(distro)
             self._active = distro or ''
             log.info('WSL distro in use: %s', self._active or '(none)')
@@ -267,6 +388,7 @@ class Library:
 
     def detect_roots(self) -> list[Root]:
         """Default folders that exist, minus those that overlap a folder already listed or an earlier detected one."""
+        self._refuse_if_inert()
         kept: list[Root] = []
         distro = self._wsl_distro()  # waits for the startup thread: WSL detection must use the distro in use
         if distro:
@@ -312,6 +434,7 @@ class Library:
         return list(names)
 
     def add_root(self, side: Side, path: str, label: str = '') -> Root:
+        self._refuse_if_inert()
         path = (path or '').strip()
         if side not in ('win', 'wsl') or not path:
             raise ValueError('Choose a folder.')
@@ -346,19 +469,22 @@ class Library:
                                                                    else (base or path)),
                         side=side, path=path, kind='custom', enabled=True, detected=False)
             new = dataclasses.replace(self._settings, roots=list(self._settings.roots) + [root])
-            config.save_settings(new, self._dir)  # written first, published only when that worked
+            self._write_settings(new)  # written first, published only when that worked
             self._settings = new
         return root
 
     def remove_root(self, root_id: str) -> None:
         """Forgets the root and its index rows. Nothing on disk is touched."""
+        self._refuse_if_inert()
         with self._lock:
             new = dataclasses.replace(self._settings, roots=[r for r in self._settings.roots if r.id != root_id])
-            config.save_settings(new, self._dir)
+            self._write_settings(new)
             self._settings = new
         self._index.delete_root(root_id)
 
     def _first_start(self) -> None:
+        if not self._may_first_start():  # never started then; kept as a second guard
+            return
         try:
             roots = self.detect_roots()
         except Exception:
@@ -367,11 +493,11 @@ class Library:
         if self._closed or self._shutdown.is_set() or not roots:
             return
         with self._lock:
-            if self._settings.roots:
+            if self._settings.roots or not self._may_first_start():
                 return
             new = dataclasses.replace(self._settings, roots=roots)
             try:
-                config.save_settings(new, self._dir)
+                self._write_settings(new)
             except OSError:
                 log.exception('could not save the detected folders')
                 return
@@ -392,6 +518,7 @@ class Library:
     def rescan(self, root_ids: list[str] | None = None) -> None:
         """Start a scan in the background (nothing happens when one is running). ValueError while a file action
         runs: scans and actions exclude each other."""
+        self._refuse_if_inert()
         with self._lock:
             if self._act['running'] and self._act['op'] != 'auto-empty':  # it only touches holding folders
                 raise ValueError('A file action is running: scan when it has finished.')
@@ -427,13 +554,24 @@ class Library:
                     if self._scan_cancel.is_set() or self._shutdown.is_set():
                         break  # close() woke the wait: the index may be closing
 
-                def emit(rec: dict, root=root) -> None:
-                    self._index.upsert_file(rec, scan_id, commit=False)
+                # Records are collected in memory and written in one short transaction: the write lock is never held
+                # while the next file's header is read (that can take seconds), so the hash thread can always write.
+                batch: list[dict] = []
+                last_write = {'t': time.monotonic()}
+
+                def flush(batch=batch, last_write=last_write) -> None:
+                    if batch:
+                        self._index.upsert_files(list(batch), scan_id)
+                        batch.clear()  # only after the write went through: a failed batch is tried again
+                    last_write['t'] = time.monotonic()
+
+                def emit(rec: dict, batch=batch, last_write=last_write, flush=flush) -> None:
+                    batch.append(rec)
                     count['n'] += 1
-                    if count['n'] % COMMIT_EVERY == 0:
-                        self._index.commit()
                     with self._lock:
                         self._scan['files'] += 1
+                    if len(batch) >= SCAN_BATCH or time.monotonic() - last_write['t'] >= SCAN_FLUSH_SECONDS:
+                        flush()
 
                 try:
                     if root.side == 'wsl' and not distro and self._unanswered:
@@ -446,7 +584,15 @@ class Library:
                     log.exception('scanning %s failed', root.id)
                     errors.append('%s: %s' % (root.label, e))
                     complete = False
-                self._index.commit()
+                # Always write what was collected, before finish_root (which deletes the rows of this root that
+                # this scan did not see: an unwritten record would lose its row and its hash). This covers the end
+                # of the root, a cancel and an exception alike. A write that fails keeps the root "not complete".
+                try:
+                    flush()
+                except Exception as e:
+                    log.exception('writing the scan of %s failed', root.id)
+                    errors.append('%s: could not write the scan: %s' % (root.label, e))
+                    complete = False
                 if complete:
                     gone = self._index.finish_root(root.id, scan_id)
                     log.info('scanned %s: %d files, %d no longer there', root.id, count['n'], gone)
@@ -640,13 +786,15 @@ class Library:
     # ------------------------------------------------------------------ hashing
 
     def start_hashing(self, keys: list[str] | None = None) -> None:
+        self._refuse_if_inert()
         self._start_hash(keys)
 
     def _start_hash(self, keys: list[str] | None) -> None:
         with self._lock:
-            if self._closed:
+            if self._closed or self._inert:
                 return
-        self._hash.start(keys)
+        # "Hash all" (no keys) keeps to the sources that are turned on; explicit keys are hashed as asked
+        self._hash.start(keys, root_ids=None if keys is not None else set(self._enabled_ids()))
 
     def pause_hashing(self) -> None:
         self._hash.pause()
@@ -688,6 +836,7 @@ class Library:
     def civitai_lookup(self, key: str) -> dict:
         """Look one file up now (blocks for the request: call it off the UI loop). Raises ValueError when the file
         is not hashed yet, civitai.CivitaiError when Civitai cannot be reached."""
+        self._refuse_if_inert()  # the answer is stored in the index
         rec = self.file(key)
         if rec is None:
             raise ValueError('That file is not in the library any more.')
@@ -699,10 +848,11 @@ class Library:
         return self.file(key) or rec
 
     def civitai_lookup_all(self) -> None:
+        self._refuse_if_inert()
         with self._lock:
             if self._civ['running'] or self._closed:
                 return
-            self._civ.update(running=True, done=0, total=0, errors=0)
+            self._civ.update(running=True, done=0, total=0, errors=0, stopped='')
         threading.Thread(target=self._civitai_worker, name='ml-civitai', daemon=True).start()
 
     def civitai_status(self) -> dict:
@@ -723,24 +873,62 @@ class Library:
             with self._lock:
                 self._civ['total'] = len(shas)
             streak = 0
+            stop = ''
             for sha in shas:
                 if self._closed:
                     break
-                try:
-                    civitai.lookup(sha, self._index)
-                    streak = 0
-                except civitai.CivitaiError as e:
-                    streak += 1
-                    with self._lock:
-                        self._civ['errors'] += 1
-                    log.warning('civitai: %s', e)
-                    if streak >= 5:
-                        log.warning('civitai: five failures in a row, stopping')
+                slowdowns = 0  # waits for this file after 429 / 503
+                while True:
+                    try:
+                        civitai.lookup(sha, self._index)
+                        streak = 0
                         break
+                    except civitai.CivitaiError as e:
+                        if e.code in (429, 503):
+                            if slowdowns >= 3:
+                                stop = ('Civitai asked to slow down three times. The lookup stopped; '
+                                        'start it again later.')
+                                with self._lock:  # this file is counted before the run stops
+                                    self._civ['errors'] += 1
+                                    self._civ['done'] += 1
+                                break
+                            wait = min(e.retry_after, 300.0) if e.retry_after is not None else (30.0, 60.0, 120.0)[slowdowns]
+                            slowdowns += 1
+                            log.warning('civitai: %s, waiting %d s (%d of 3)', e, wait, slowdowns)
+                            if self._shutdown.wait(wait):  # close() ends the wait at once
+                                break
+                            continue
+                        streak += 1
+                        with self._lock:
+                            self._civ['errors'] += 1
+                        log.warning('civitai: %s', e)
+                        break
+                    except Exception:  # not Civitai's fault and not the run's end: this file failed
+                        streak += 1
+                        with self._lock:
+                            self._civ['errors'] += 1
+                        log.exception('civitai: lookup of one file failed')
+                        break
+                if stop or self._closed:
+                    break
+                if streak >= 5:
+                    log.warning('civitai: five failures in a row, stopping')
+                    stop = ('Five lookups in a row failed. The lookup stopped; check the internet connection and '
+                            'start it again.')
+                    with self._lock:
+                        self._civ['done'] += 1
+                    break
                 with self._lock:
                     self._civ['done'] += 1
+            if stop:
+                with self._lock:
+                    self._civ['stopped'] = stop
         except Exception:
             log.exception('civitai lookup failed')
+            if not self._closed:
+                with self._lock:
+                    self._civ['stopped'] = ('The lookup stopped because of an error in the app. '
+                                            'The details are in app.log.')
         finally:
             with self._lock:
                 self._civ['running'] = False
@@ -839,7 +1027,8 @@ class Library:
 
     @staticmethod
     def _join(side: str, folder: str, *parts: str) -> str:
-        return (posixpath if side == 'wsl' else ntpath).join(folder, *parts)
+        # side "win" on a Linux host is this machine's own file system: slashes
+        return (posixpath if side == 'wsl' or not fsops.IS_WINDOWS else ntpath).join(folder, *parts)
 
     @staticmethod
     def _to_mnt(win_path: str) -> str:
@@ -898,6 +1087,7 @@ class Library:
     def _plan(self, op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
               entry: str = '') -> dict:
         """Plan an action (dry runs, nothing changes). Raises ValueError or OpFailed with the refusal."""
+        self._refuse_if_inert()
         if op in ('rename', 'move', 'delete'):
             row = self._index.get(key or '')
             if row is None:
@@ -1087,6 +1277,7 @@ class Library:
     def empty(self, entries: list[str], fingerprint: str | list[str] | None = None) -> None:
         """Remove held entries for good (entries must come from the latest held() listing). fingerprint: one per
         entry (a list, in the same order), as plan_action('empty', entry=...) gave them."""
+        self._refuse_if_inert()
         if not entries:
             raise ValueError('Choose an entry.')
         self._check_idle()
@@ -1102,6 +1293,7 @@ class Library:
         self._launch(info)
 
     def _check_idle(self) -> None:
+        self._refuse_if_inert()
         with self._lock:
             if self._closed:
                 raise ValueError('The app is closing.')
@@ -1454,7 +1646,8 @@ class Library:
     def held(self) -> list[dict]:
         """Every holding entry on both sides. Blocks for WSL (one agent run): call it off the UI loop."""
         out, seen = [], {}
-        days = self._settings.holding_days
+        # a settings problem: the real number of days is not known, and the default of 30 would be a false date
+        days = 0 if self._inert else self._settings.holding_days
         for side in ('win', 'wsl'):
             if side == 'wsl' and not self._wsl_distro():
                 continue
@@ -1491,6 +1684,8 @@ class Library:
     def _auto_empty(self) -> None:
         """Once per start, after the startup thread: held entries older than holding_days are removed for good.
         Entries with a problem (stuck in moving, files missing) are skipped. Each one is logged."""
+        if not self._may_auto_empty:  # never started then; kept as a second guard
+            return
         try:
             if not self._wait_startup():
                 return
@@ -1620,3 +1815,6 @@ class Library:
         if self._startup_thread is not threading.current_thread():
             self._startup_thread.join(5)
         self._index.close()
+        if self._scratch_dir:  # the empty stand-in index of a settings-problem run
+            shutil.rmtree(self._scratch_dir, ignore_errors=True)
+            self._scratch_dir = None

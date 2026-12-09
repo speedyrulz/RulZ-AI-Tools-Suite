@@ -11,11 +11,16 @@ if str(APP) not in sys.path:
 
 
 @pytest.fixture(autouse=True)
-def _ml_home(tmp_path, monkeypatch):
+def _ml_home(tmp_path, tmp_path_factory, monkeypatch):
     """Every test gets its own data folder and no real trainer, LLM Suite or Hugging Face settings."""
     monkeypatch.setenv('RULZ_ML_HOME', str(tmp_path / 'ml-home'))
     monkeypatch.setenv('RULZ_TRAINER_HOME', str(tmp_path / 'trainer-home'))
     monkeypatch.setenv('APPDATA', str(tmp_path / 'appdata'))
+    # Never this PC's real home folder (the Hugging Face cache below it, ~/.config, ~/.rulz-model-trash).
+    # (a folder of its own, not inside tmp_path: some tests list tmp_path)
+    home = tmp_path_factory.mktemp('user-home')
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
     for var in ('HF_HUB_CACHE', 'HUGGINGFACE_HUB_CACHE', 'HF_HOME'):
         monkeypatch.delenv(var, raising=False)
     # The Library lists WSL distros in a background thread at start: never ask this PC's wsl.exe in tests.

@@ -117,6 +117,7 @@ class HoldingTab:
         files = e.get('files') or []
         first = files[0] if files else {}
         extra = max(len(files) - 1, 0)
+        unusable = e.get('state') in ('damaged', 'orphan')
         with ui.card().classes('w-full rulz-card p-4 gap-2'):
             with ui.row().classes('w-full items-start justify-between gap-2 flex-wrap'):
                 with ui.column().classes('gap-1 min-w-0 flex-1'):
@@ -132,7 +133,9 @@ class HoldingTab:
                         ui.label(fmt_size(e.get('size'))).classes('text-xs rulz-mono')
                         if e.get('held_at'):
                             ui.label(f'Held {fmt_date(e["held_at"])}').classes('text-xs rulz-faint')
-                        if e.get('expires_at'):
+                        if unusable or e.get('problem') or (e.get('state') or 'held') != 'held':
+                            ui.label('Not removed automatically').classes('text-xs rulz-muted')
+                        elif e.get('expires_at'):
                             ui.label(f'Removed for good on {fmt_date(e["expires_at"])[:10]}').classes('text-xs rulz-muted')
                         else:
                             ui.label('Kept until you empty it').classes('text-xs rulz-muted')
@@ -145,7 +148,12 @@ class HoldingTab:
                                         color=None).props('outline dense no-caps size=sm')
                     empty = ui.button('Empty', icon='delete_forever', on_click=lambda _=None, ent=e: self._empty([ent]),
                                       color=None).props('unelevated dense no-caps size=sm').classes('rz-danger-btn')
-                    if self.busy:
+                    if unusable:  # a damaged or orphan entry: the Library refuses both, so the buttons say why
+                        why = str(e.get('problem') or 'This entry cannot be used.')
+                        for btn in (restore, empty):
+                            btn.disable()
+                            btn.tooltip(why)
+                    elif self.busy:
                         restore.disable()
                         empty.disable()
 

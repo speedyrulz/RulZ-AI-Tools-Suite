@@ -236,7 +236,7 @@ def test_holding_tab_lists_entries_and_empty_all_shows_the_total() -> None:
             assert 'old_1.safetensors' in body and 'old_2.safetensors' in body
             assert 'Deleted' in body and 'Moved: original' in body
             assert 'A file is missing.' in body
-            assert 'Kept until you empty it' in body
+            assert 'Not removed automatically' in body  # entry 2 has a problem (was: 'Kept until you empty it')
             assert any(t.startswith('Removed for good on ') for t in body)
             assert r'C:\LLM\old_1.safetensors' in body
             assert page._hold_badge.text == '2' and page._hold_badge.visible

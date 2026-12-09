@@ -24,7 +24,7 @@ if [ ! -x "$VENV/bin/python" ]; then
     fi
 fi
 
-if ! "$VENV/bin/python" -c "import nicegui, huggingface_hub" >/dev/null 2>&1; then
+if ! "$VENV/bin/python" -m rulz_hf_manager.depcheck >/dev/null 2>&1; then
     echo "Installing dependencies ..."
     "$VENV/bin/python" -m pip install --upgrade pip >/dev/null
     "$VENV/bin/python" -m pip install -r requirements.txt

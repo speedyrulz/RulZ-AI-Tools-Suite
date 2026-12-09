@@ -62,7 +62,7 @@ def data_dir() -> Path:
 
 
 def settings_path(folder: Path | None = None) -> Path:
-    return (folder or data_dir()) / 'settings.json'
+    return (Path(folder) if folder else data_dir()) / 'settings.json'
 
 
 def index_path(folder: Path | None = None) -> Path:
@@ -79,72 +79,383 @@ def settings_to_dict(s: Settings) -> dict:
     return d
 
 
-def settings_from_dict(data) -> Settings:
-    """A wrong type for a field falls back to its default; unknown keys are ignored."""
+def _check_settings(data) -> tuple[Settings, list[str]]:
+    """Settings from a JSON object, and the names of the known keys whose value the app does not accept. Each such
+    field falls back to its default, except holding_days, which becomes 0 (never): an unreadable number of days must
+    not turn the permanent removal on. Unknown and absent keys are fine."""
     s = Settings()
+    bad: list[str] = []
     if not isinstance(data, dict):
-        return s
+        return s, bad
     for name in ('host', 'wsl_distro'):
-        if isinstance(data.get(name), str):
-            setattr(s, name, data[name])
-    if isinstance(data.get('port'), int) and not isinstance(data.get('port'), bool) and 0 < data['port'] < 65536:
-        s.port = data['port']
+        if name in data:
+            if isinstance(data[name], str):
+                setattr(s, name, data[name])
+            else:
+                bad.append(name)
+    if 'port' in data:
+        p = data['port']
+        if isinstance(p, int) and not isinstance(p, bool) and 0 < p < 65536:
+            s.port = p
+        else:
+            bad.append('port')
     for name in ('dark', 'hash_auto', 'civitai_auto'):
-        if isinstance(data.get(name), bool):
-            setattr(s, name, data[name])
-    days = data.get('holding_days')
-    if isinstance(days, int) and not isinstance(days, bool) and 0 <= days <= 36500:
-        s.holding_days = days
-    roots = []
-    seen = set()
-    for item in data.get('roots') or []:
-        r = Root.from_dict(item)
-        if r and r.id not in seen:
-            seen.add(r.id)
-            roots.append(r)
-    s.roots = roots
-    return s
+        if name in data:
+            if isinstance(data[name], bool):
+                setattr(s, name, data[name])
+            else:
+                bad.append(name)
+    if 'holding_days' in data:
+        days = data['holding_days']
+        if isinstance(days, int) and not isinstance(days, bool) and 0 <= days <= 36500:
+            s.holding_days = days
+        else:
+            s.holding_days = 0
+            bad.append('holding_days')
+    if 'roots' in data:
+        items = data['roots']
+        if not isinstance(items, list):
+            items = []
+            bad.append('roots')
+        roots = []
+        seen = set()
+        rejected = False
+        for item in items:
+            r = Root.from_dict(item)
+            if r is None:
+                rejected = True
+            elif r.id not in seen:  # a repeated id is dropped, as before
+                seen.add(r.id)
+                roots.append(r)
+        if rejected and 'roots' not in bad:
+            bad.append('roots')
+        s.roots = roots
+    return s, bad
+
+
+def settings_from_dict(data) -> Settings:
+    """A wrong type for a field falls back to its default (holding_days to 0); unknown keys are ignored."""
+    return _check_settings(data)[0]
+
+
+SETTINGS_STATES = ('ok', 'missing', 'unreadable', 'damaged', 'invalid')
+READ_TRIES = 5
+READ_RETRY_DELAY = 0.3  # 5 tries over about 1.5 s
+
+
+@dataclass
+class SettingsStatus:
+    """How settings.json read at start. state: ok | missing | unreadable | damaged | invalid."""
+    state: str = 'ok'
+    detail: str = ''  # the error text
+    invalid_fields: list[str] = field(default_factory=list)
+    backup_at: float | None = None  # mtime of a clean settings.json.bak
+    # settings.json.bak: 'none' (definitely not there), 'ok', 'damaged', 'invalid' or 'unreadable' (there, but it
+    # could not be read now: held by another program, permission denied, ...)
+    backup_state: str = 'none'
+
+    @property
+    def backup_exists(self) -> bool:
+        return self.backup_state != 'none'
+
+    @property
+    def problem(self) -> bool:
+        """The settings cannot be trusted at all: nothing may be written, scanned or removed in this run. A missing
+        file while any backup file exists counts too (clean or not): a backup proves this is not a new install, and a
+        first start would save the defaults (30 days) over it."""
+        return (self.state in ('unreadable', 'damaged')
+                or (self.state == 'invalid' and 'roots' in self.invalid_fields)
+                or (self.state == 'missing' and (self.backup_at is not None or self.backup_exists)))
+
+    @property
+    def first_start(self) -> bool:
+        """The automatic first-start detection (which saves by itself) may run: a clean file, or a missing one with no
+        backup file at all. Never for an invalid file, which only the user's own action may rewrite."""
+        return self.state == 'ok' or (self.state == 'missing' and not self.problem)
+
+
+def backup_path(folder: Path | None = None) -> Path:
+    return settings_path(folder).with_name('settings.json.bak')
+
+
+def _read_bytes(path: Path) -> bytes:
+    with open(path, 'rb') as f:
+        return f.read()
+
+
+def _parse(raw: bytes) -> tuple[Settings, SettingsStatus]:
+    try:
+        data = json.loads(raw.decode('utf-8-sig'))
+    except ValueError as e:  # also UnicodeDecodeError
+        return Settings(), SettingsStatus('damaged', detail=str(e))
+    if not isinstance(data, dict):
+        return Settings(), SettingsStatus('damaged', detail='not a JSON object')
+    s, bad = _check_settings(data)
+    if bad:
+        return s, SettingsStatus('invalid', detail='values not accepted: %s' % ', '.join(bad), invalid_fields=bad)
+    return s, SettingsStatus('ok')
+
+
+def _read_file(path: Path) -> tuple[Settings, SettingsStatus, bytes | None]:
+    """Settings, status and the raw bytes. 'missing' only from FileNotFoundError when no directory entry is there
+    either; any other OSError (and a link whose target is missing) is retried and then 'unreadable' (a file that
+    exists but cannot be opened must never count as missing)."""
+    last: OSError | None = None
+    for attempt in range(READ_TRIES):
+        try:
+            raw = _read_bytes(path)
+        except FileNotFoundError as e:
+            if last is None and not os.path.lexists(path):
+                return Settings(), SettingsStatus('missing', detail=str(e)), None
+            last = e  # it was there a moment ago: not certain enough to count as missing
+        except OSError as e:
+            last = e
+        else:
+            s, st = _parse(raw)
+            return s, st, raw
+        if attempt < READ_TRIES - 1:
+            time.sleep(READ_RETRY_DELAY)
+    return Settings(), SettingsStatus('unreadable', detail=str(last)), None
+
+
+def _check_backup(folder: Path | None) -> tuple[str, tuple[Settings, bytes, float] | None]:
+    """(backup_state, (settings, bytes, mtime) when it reads cleanly). Reads only. The file counts as there unless
+    looking at it gives a definite FileNotFoundError and no directory entry is there (a link whose target is missing
+    is there: it reads as unreadable)."""
+    path = backup_path(folder)
+    try:
+        mtime = path.stat().st_mtime
+        raw = _read_bytes(path)
+    except FileNotFoundError:
+        return ('unreadable' if os.path.lexists(path) else 'none'), None
+    except OSError:
+        return 'unreadable', None
+    s, st = _parse(raw)
+    if st.state != 'ok':
+        return ('invalid' if st.state == 'invalid' else 'damaged'), None
+    return 'ok', (s, raw, mtime)
+
+
+def read_backup(folder: Path | None = None) -> tuple[Settings, bytes, float] | None:
+    """The backup's settings, bytes and mtime when it reads cleanly (state ok), else None. Reads only."""
+    return _check_backup(folder)[1]
+
+
+def read_settings(folder: Path | None = None) -> tuple[Settings, SettingsStatus]:
+    """Read settings.json and say how that went. No side effects: never moves or writes a file."""
+    s, st, _raw = _read_file(settings_path(folder))
+    st.backup_state, b = _check_backup(folder)
+    st.backup_at = b[2] if b else None
+    return s, st
 
 
 def load_settings(folder: Path | None = None) -> Settings:
-    path = settings_path(folder)
-    if not path.exists():
-        return Settings()
-    try:
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
-        if not isinstance(data, dict):
-            raise ValueError('not a JSON object')
-    except OSError:
-        return Settings()
-    except ValueError:
-        try:  # damaged: keep it aside so the next save does not destroy it
-            path.replace(path.with_name('%s.broken-%s' % (path.name, time.strftime('%Y%m%d-%H%M%S'))))
-        except OSError:
-            pass
-        return Settings()
-    return settings_from_dict(data)
+    """The settings only (defaults when the file is missing or cannot be read). Changes nothing on disk."""
+    return read_settings(folder)[0]
 
 
-def save_settings(s: Settings, folder: Path | None = None) -> None:
-    """Whole file or nothing: a temporary file next to it, then os.replace."""
-    path = settings_path(folder)
+def _free_name(path: Path, suffix: str) -> Path:
+    """path with suffix, or with -2, -3 ... added when that name is taken (never overwrite a kept file)."""
+    cand = path.with_name(path.name + suffix)
+    n = 2
+    while os.path.lexists(cand):
+        cand = path.with_name('%s%s-%d' % (path.name, suffix, n))
+        n += 1
+    return cand
+
+
+def _write_atomic(path: Path, raw: bytes) -> None:
+    """Whole file or nothing: a temporary file next to it (flushed to disk), then os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name('%s.%d.tmp' % (path.name, os.getpid()))
     try:
-        tmp.write_text(json.dumps(settings_to_dict(s), indent=2) + '\n', encoding='utf-8')
-        for attempt in range(5):  # Windows refuses the replace while a scanner holds the file
-            try:
-                os.replace(tmp, path)
-                break
-            except PermissionError:
-                if attempt == 4:
-                    raise
-                time.sleep(0.1 * (attempt + 1))
+        _write_synced(tmp, raw)
+        _replace_retrying(tmp, path)
     finally:
         try:
             tmp.unlink()
         except OSError:
             pass
+
+
+def _write_synced(path: Path, raw: bytes) -> None:
+    with open(path, 'wb') as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _replace_retrying(src: Path, dst: Path) -> None:
+    for attempt in range(5):  # Windows refuses the replace while a scanner holds the file
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.1 * (attempt + 1))
+
+
+def _write_backup(folder: Path | None, raw: bytes) -> None:
+    try:
+        _write_atomic(backup_path(folder), raw)
+    except OSError:
+        logging.getLogger(__name__).exception('could not write the settings backup')
+
+
+def save_settings(s: Settings, folder: Path | None = None) -> None:
+    """Write settings.json (temp file, fsync, replace), then settings.json.bak with the same content. A failed
+    backup write is logged and does not fail the save."""
+    raw = (json.dumps(settings_to_dict(s), indent=2) + '\n').encode('utf-8')
+    _write_atomic(settings_path(folder), raw)
+    _write_backup(folder, raw)
+
+
+def ensure_backup(folder: Path | None = None) -> None:
+    """On a start whose settings.json read cleanly: make settings.json.bak equal to it when it is missing or differs
+    (settings are saved rarely, so the backup would otherwise not exist when it is needed)."""
+    try:
+        raw = _read_bytes(settings_path(folder))
+    except OSError:
+        return
+    if _parse(raw)[1].state != 'ok':
+        return
+    try:
+        if _read_bytes(backup_path(folder)) == raw:
+            return
+    except OSError:
+        pass
+    _write_backup(folder, raw)
+
+
+def _replace_bad_file(folder: Path | None, raw: bytes) -> Path | None:
+    """Write raw as the new settings.json and keep the old one as settings.json.broken-<time>. The new file is
+    written to a temp file first, so there is never a moment without a settings.json (that would read as missing).
+    Returns the kept file's path, or None when there was no settings.json to keep."""
+    path = settings_path(folder)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name('%s.%d.new' % (path.name, os.getpid()))
+    try:
+        _write_synced(tmp, raw)
+        kept: Path | None = _free_name(path, '.broken-%s' % time.strftime('%Y%m%d-%H%M%S'))
+        try:
+            os.link(path, kept)  # keep a copy under the broken name first; the replace below swaps in the new file
+        except FileNotFoundError:
+            kept = None  # no settings.json (missing, with a backup): nothing to keep aside
+        except OSError:
+            # no hard links here: copy the bytes (the bad file may be unreadable: then refuse, change nothing)
+            try:
+                old = _read_bytes(path)
+            except FileNotFoundError:
+                old = None  # this file system refused the link before looking: there is no settings.json to keep
+            if old is None:
+                kept = None
+            else:
+                try:
+                    _write_new(kept, old)
+                except FileExistsError:
+                    raise  # not ours: never remove it
+                except OSError:
+                    try:
+                        os.unlink(kept)
+                    except OSError:
+                        pass
+                    raise
+        try:
+            _replace_retrying(tmp, path)
+        except OSError:
+            if kept is not None:
+                try:
+                    os.unlink(kept)
+                except OSError:
+                    pass
+            raise
+        return kept
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def _write_new(path: Path, raw: bytes) -> None:
+    """Create path (it must not exist) with raw."""
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o644)
+    with os.fdopen(fd, 'wb') as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def settings_use_backup(folder: Path | None = None) -> Path:
+    """The user's choice after a settings problem: the clean backup becomes settings.json (its exact bytes), the bad
+    file is kept as settings.json.broken-<time>. Raises ValueError when there is no clean backup now."""
+    b = read_backup(folder)
+    if b is None:
+        raise ValueError('There is no readable backup of the settings.')
+    return _replace_bad_file(folder, b[1])
+
+
+def settings_reset(folder: Path | None = None) -> Path:
+    """The user's choice after a settings problem: a new settings.json that holds only "holding_days": 0 (folders are
+    detected again at the next start; automatic removal stays off until the user sets the days). The bad file is
+    kept as settings.json.broken-<time>.
+
+    Any backup file (clean or not) is first copied to settings.json.bak.broken-<time>: a hard link (works even while
+    another program holds the file on Windows), else a copy of its bytes. The backup itself keeps its own name, so
+    whatever fails, the folder never ends up with neither file (that would read as a new install, which saves the
+    30-day default). When no copy can be made, ValueError and nothing is changed. The next clean start replaces
+    settings.json.bak by temp file + os.replace, which leaves a hard-linked copy with the old bytes."""
+    copy = _keep_backup_copy(folder)
+    try:
+        kept = _replace_bad_file(folder, (json.dumps({'holding_days': 0}, indent=2) + '\n').encode('utf-8'))
+    except BaseException:
+        if copy is not None:
+            try:
+                os.unlink(copy)
+            except OSError:
+                pass
+        raise
+    if copy is not None:
+        logging.getLogger(__name__).warning('settings reset: a copy of the settings backup was kept as %s', copy)
+    return kept
+
+
+def _keep_backup_copy(folder: Path | None) -> Path | None:
+    """Copy settings.json.bak (whatever its state) to settings.json.bak.broken-<time>; the backup stays. Returns the
+    copy, or None when there is no backup (or it vanished, or it is a link whose target is missing). Raises
+    ValueError, with nothing changed, when neither a hard link nor a copy of the bytes can be made."""
+    bak = backup_path(folder)
+    if not os.path.lexists(bak):
+        return None
+    copy = _free_name(bak, '.broken-%s' % time.strftime('%Y%m%d-%H%M%S'))
+    try:
+        os.link(bak, copy)
+        return copy
+    except FileNotFoundError:
+        return None
+    except OSError as link_error:
+        err: OSError = link_error
+    try:
+        raw = _read_bytes(bak)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        err = e
+    else:
+        try:
+            _write_new(copy, raw)
+            return copy
+        except FileExistsError as e:
+            err = e  # not ours: never removed
+        except OSError as e:
+            err = e
+            try:
+                os.unlink(copy)  # a half-written copy
+            except OSError:
+                pass
+    raise ValueError('The backup of the settings could not be kept aside (%s). If another program is using it, close '
+                     'that program and try again. Nothing was changed.' % err)
 
 
 _log_handler: logging.Handler | None = None

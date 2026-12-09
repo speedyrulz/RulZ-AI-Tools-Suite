@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import sqlite3
 import threading
 import time
 from typing import Callable
@@ -20,6 +21,8 @@ log = logging.getLogger(__name__)
 CHUNK = 8 * 1024 * 1024
 MAX_ERRORS = 30
 WSL_IDLE_TIMEOUT = 120.0  # the agent prints a heartbeat every 0.5 s: silence this long means it is gone
+LOCK_RETRIES = 5  # a finished hash is written again this many times when the index is locked or busy
+LOCK_RETRY_PAUSE = 2.0  # seconds between those tries
 WSL_STALL_TIMEOUT = 300.0  # the heartbeat comes even when read() is stuck: the bytes read must keep growing
 
 
@@ -49,11 +52,15 @@ class HashQueue:
 
     # ---- control
 
-    def start(self, keys: list[str] | None = None) -> int:
-        """Queue files (None: every file without a current hash) and resume if paused. Returns how many were added."""
+    def start(self, keys: list[str] | None = None, root_ids: set[str] | None = None) -> int:
+        """Queue files (None: every file without a current hash) and resume if paused. Returns how many were added.
+        root_ids limits the "every file" case to the rows of those sources (the ones that are turned on); explicit
+        keys are queued as given."""
         self._gate.set()
         if keys is None:
-            rows = [r for r in self.index.all_files() if not r['sha256'] or r['hash_state'] in ('stale', 'error')]
+            rows = [r for r in self.index.all_files()
+                    if (not r['sha256'] or r['hash_state'] in ('stale', 'error'))
+                    and (root_ids is None or r['root_id'] in root_ids)]
         else:
             rows = [r for r in (self.index.get(k) for k in keys) if r]
         # a broken link has no bytes to hash (its error says so already)
@@ -182,7 +189,7 @@ class HashQueue:
                         break
                     key = min(self._pending, key=self._pending.get)
                     size = self._pending.pop(key)
-                    self._rows_real.pop(key, None)
+                    queued_real = self._rows_real.pop(key, None)  # released in the finally, whatever the job does
                     self._current = key
                     self._current_done = 0
                     self._cancel.clear()
@@ -213,10 +220,18 @@ class HashQueue:
                 except Exception as e:  # one bad file must not stop the queue
                     log.exception('hashing %s failed', key)
                     self._error('%s: %s' % (key, e))
-                    if row is not None:
-                        self.index.set_hash_error(row['side'], row['real_path'], str(e))
+                    if row is not None and not self._closed:
+                        # closed: the hash was fine, only the write was cut short; the row stays as it is and the
+                        # file is hashed at the next start
+                        try:
+                            self.index.set_hash_error(row['side'], row['real_path'], str(e))
+                        except Exception:  # the index is still locked: go on with the next file
+                            log.exception('could not store the hash error of %s', key)
                 finally:
                     with self._lock:
+                        # every way out of a job (skipped, error, cancel, done) frees the path it was queued under
+                        if queued_real is not None and self._pending_real.get(queued_real) == key:
+                            self._pending_real.pop(queued_real, None)
                         self._done_bytes += size
                         self._current = None
                         self._current_real = None
@@ -245,7 +260,7 @@ class HashQueue:
             self._error('%s: %s' % (row['name'], result['error']))
             self.index.set_hash_error(side, real, result['error'])
             return
-        keys = self.index.set_hash(side, real, result['sha256'], result['size'], result['mtime'])
+        keys = self._store_hash(side, real, result)
         log.info('hashed %s in %.1f s', row['key'], time.monotonic() - started)
         for k in keys:
             r = self.index.get(k)
@@ -257,6 +272,25 @@ class HashQueue:
                 self._on_done(keys)
             except Exception:
                 log.exception('after-hash hook failed')
+
+    def _store_hash(self, side: str, real: str, result: dict) -> list[str]:
+        """Write a finished hash. A locked or busy index is tried again (hours of hashing must not be thrown away
+        for a lock that lasts seconds); the retries stop when the queue is closed."""
+        tries = 0
+        while True:
+            try:
+                return self.index.set_hash(side, real, result['sha256'], result['size'], result['mtime'])
+            except sqlite3.OperationalError as e:
+                text = str(e).lower()
+                if ('locked' not in text and 'busy' not in text) or tries >= LOCK_RETRIES or self._closed:
+                    raise
+                tries += 1
+                log.warning('index is locked, storing the hash of %s again (try %d of %d)', real, tries, LOCK_RETRIES)
+                end = time.monotonic() + LOCK_RETRY_PAUSE
+                while time.monotonic() < end and not self._closed:
+                    time.sleep(min(0.1, max(0.0, end - time.monotonic())))
+                if self._closed:  # closed during the pause: no new write (it could wait 30 s at shutdown)
+                    raise
 
     def _hash_windows(self, path: str) -> dict | None:
         try:

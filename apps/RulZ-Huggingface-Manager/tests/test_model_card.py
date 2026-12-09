@@ -15,6 +15,7 @@ from rulz_hf_manager import hub  # noqa: E402
 
 LORA = 'my_run_002000.safetensors'
 UPLOAD = ['README.md', 'my_lora.safetensors', 'images/sample_01.png', 'images/sample_02.png']
+PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 
 
 def make_job(tmp_path: Path, upload=None, **manifest_over) -> Path:
@@ -23,7 +24,8 @@ def make_job(tmp_path: Path, upload=None, **manifest_over) -> Path:
     (card / 'images').mkdir(parents=True)
     (job / LORA).write_bytes(b'lora')
     for rel in UPLOAD:
-        (card / rel).write_bytes(b'x')
+        # sample images start like a real PNG: a file that does not is warned about (it cannot be checked)
+        (card / rel).write_bytes(PNG_SIGNATURE if rel.endswith('.png') else b'x')
     (card / 'civitai.txt').write_text('fields', encoding='utf-8')
     manifest = {'format': 'rulz-model-card', 'version': 1, 'source_lora': LORA,
                 'upload': UPLOAD if upload is None else upload, 'written': '2026-12-02T00:00:00Z',
@@ -286,7 +288,105 @@ def test_png_metadata_warns(tmp_path, chunk):
 
 
 def test_non_png_image_does_not_crash(tmp_path):
-    assert warnings_for(tmp_path, '# Card\n', b'not a png') == []
+    # 1.8.1: it no longer passes silently; its metadata cannot be checked, so the card says so
+    assert hub.png_metadata_chunks(tmp_path / 'missing.png') == []
+    found = warnings_for(tmp_path, '# Card\n', b'not a png')
+    assert found == ['images/sample_01.png is not a real PNG file, so its hidden metadata could not be checked.']
+
+
+# A README written by RulZ AI Trainer's own card writer (4.75.1): nothing in it may read as a private path.
+TRAINER_README = '''---
+tags:
+- lora
+- rulz-ai-trainer
+- z-image
+- text-to-image
+pipeline_tag: text-to-image
+base_model: Tongyi-MAI/Z-Image
+base_model_relation: adapter
+instance_prompt: ohwx
+widget:
+- text: ohwx
+  output:
+    url: images/sample_01.png
+- text: ohwx
+  output:
+    url: images/sample_02.png
+---
+
+# Z-Image LoRA
+
+A test card for the audit.
+
+Base model: [Tongyi-MAI/Z-Image](https://huggingface.co/Tongyi-MAI/Z-Image) (Z-Image)
+
+## Trigger word
+
+`ohwx`
+
+## How to use
+
+- ComfyUI: put `z-image-lora.safetensors` in `models/loras`, add a LoRA loader node after the base model, and set \
+the strength (1.0 is a good start).
+- diffusers: `pipe.load_lora_weights("<this repo>", weight_name="z-image-lora.safetensors")`, then generate as you \
+do with the base model.
+
+Licence: follows the base model's licence.
+
+## Training settings
+
+| Setting | Value |
+| --- | --- |
+| Network | LoKr |
+| Rank / factor | 16 |
+| Alpha | 16 |
+| Optimizer | adamw |
+| Learning rate | 0.0001 |
+| Scheduler | cosine |
+| Steps (this file) | 1000 |
+| Max steps | 3000 |
+| Batch size | 1 |
+| Resolution | (768, 768) |
+| Seed | 42 |
+| Weight average (EMA) | 0.98 |
+
+## Likeness scores
+
+Measured at step 1000 (the step of this file).
+
+| Score | Value |
+| --- | --- |
+| face | 0.41 |
+| body | 0.3 |
+| combined | 0.36 |
+| face_norm | 55 |
+
+## Samples
+
+![sample 1](images/sample_01.png)
+![sample 2](images/sample_02.png)
+
+Trained with RulZ AI Trainer 4.75.1.
+'''
+
+
+def test_trainer_written_readme_has_no_warnings(tmp_path):
+    assert warnings_for(tmp_path, TRAINER_README, png_bytes()) == []
+
+
+@pytest.mark.parametrize('url', ['https://huggingface.co/u/n/resolve/main/data/x.png',
+                                 'https://huggingface.co/org/my-repo-/data/x.png'])
+def test_hub_url_with_a_data_folder_does_not_warn(tmp_path, url):
+    readme = f'# Card\n\n![x]({url})\n'
+    assert warnings_for(tmp_path, readme) == []
+
+
+@pytest.mark.parametrize('text', ['in /workspace/job/x', 'from /data/sets/y', 'at /tmp/run/a', '/srv/x/y',
+                                  'on /Volumes/disk/a', 'see /content/drive/a', 'in /users/alice/run',
+                                  'on /VOLUMES/x/y'])
+def test_server_folder_paths_warn(tmp_path, text):
+    found = warnings_for(tmp_path, f'# Card\n\n{text}\n')
+    assert len(found) == 1 and 'folder path' in found[0]
 
 
 # ---------------------------------------------------------------- unticked card folder

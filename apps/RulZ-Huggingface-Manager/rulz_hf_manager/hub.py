@@ -23,13 +23,16 @@ from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import quote, unquote, urlparse
 
+import httpx2
 from huggingface_hub import CommitOperationAdd, CommitOperationCopy, CommitOperationDelete, HfApi, get_token
 from huggingface_hub import errors as hf_errors
+from huggingface_hub import set_client_factory
+from huggingface_hub.utils._http import default_client_factory
 from huggingface_hub.hf_api import DEFAULT_IGNORE_PATTERNS, RepoFolder
 from huggingface_hub.utils import build_hf_headers, filter_repo_objects, paginate, parse_datetime, parse_hf_uri
 from huggingface_hub.utils import tqdm as hf_tqdm
 
-from . import __version__, config
+from . import __version__, config, platform_utils
 
 if TYPE_CHECKING:
     from .jobs import Job
@@ -43,6 +46,54 @@ _URL_PREFIX_TO_KIND = {'datasets': 'dataset', 'spaces': 'space', 'buckets': 'buc
 
 # Files we never upload when walking a local folder.
 _SKIP_DIRS = {'.git', '__pycache__', '.ipynb_checkpoints'}  # and .cache/huggingface (see local_items_to_uploads)
+
+
+# --------------------------------------------------------------------------------------------------
+# Time limits on Hub requests
+# --------------------------------------------------------------------------------------------------
+
+# huggingface_hub's shared web client has no time limit, so a silent server made a listing wait for ever.
+# Seconds. connect and pool: nothing has been sent yet when they run out, so they are safe on every request.
+HTTP_CONNECT_LIMIT = 15
+HTTP_POOL_LIMIT = 60
+HTTP_READ_LIMIT = 30  # waiting for an answer: only for requests that change nothing (see make_limits_hook)
+
+
+def make_limits_hook(connect: float = HTTP_CONNECT_LIMIT, read: float = HTTP_READ_LIMIT,
+                     pool: float = HTTP_POOL_LIMIT) -> Callable[[httpx2.Request], None]:
+    """A request hook that fills in the time limits a call left as None (many library calls pass timeout=None,
+    which switches a client-wide default off). Limits a call set itself, like the downloads' 10 s, stay.
+
+    A read limit only for GET, HEAD and the paths-info POST (a read in POST form): a commit POST is sent once without
+    retry and may land although its answer is lost, and bucket batch and LFS calls are retried, so a time-out on
+    those could repeat a write. No write limit at all: uploads send for as long as they need."""
+
+    def hook(request: httpx2.Request) -> None:
+        limits = dict(request.extensions.get('timeout') or {})
+        reads = request.method in ('GET', 'HEAD') or (request.method == 'POST' and '/paths-info/' in request.url.path)
+        for key, value in (('connect', connect), ('pool', pool), ('read', read if reads else None)):
+            if limits.get(key) is None and value is not None:
+                limits[key] = value
+        request.extensions['timeout'] = limits
+
+    return hook
+
+
+def install_http_limits(connect: float = HTTP_CONNECT_LIMIT, read: float = HTTP_READ_LIMIT,
+                        pool: float = HTTP_POOL_LIMIT) -> None:
+    """Make huggingface_hub's shared client the library's own default one plus the limits hook (tests pass tiny
+    limits, then call this again without arguments)."""
+    hook = make_limits_hook(connect, read, pool)
+
+    def factory() -> httpx2.Client:
+        client = default_client_factory()  # keeps the library's own request hook
+        client.event_hooks['request'] = [*client.event_hooks.get('request', []), hook]
+        return client
+
+    set_client_factory(factory)
+
+
+install_http_limits()
 
 
 # --------------------------------------------------------------------------------------------------
@@ -186,7 +237,9 @@ def friendly_error(e: BaseException) -> str:
     if isinstance(e, (ConnectionError, TimeoutError)):
         return f'Network problem: {e}'
     text = str(e).strip() or type(e).__name__
-    return text.splitlines()[0] if len(text) < 400 else text[:400] + '...'
+    # Up to three lines: a failed transfer says "Stopped after 2/5 files." first and names the file on the next line.
+    text = ' '.join([ln.strip() for ln in text.splitlines() if ln.strip()][:3])
+    return text if len(text) <= 400 else text[:400] + '...'
 
 
 # --------------------------------------------------------------------------------------------------
@@ -214,6 +267,7 @@ def hf_uri(kind: str, repo_id: str, path: str = '', revision: str | None = None)
 
 
 _ID_RE = re.compile(r'^[\w.\-]+/[\w.\-]+$')
+_HF_HOSTS = {'huggingface.co', 'www.huggingface.co', 'hf.co'}
 
 
 def _parse(text: str) -> tuple[str | None, str, str, str | None]:
@@ -232,6 +286,8 @@ def _parse(text: str) -> tuple[str | None, str, str, str | None]:
         if kind not in KINDS:
             raise ValueError(f'This app cannot open {kind} repos.')
     else:
+        if '://' not in text and text.split('/', 1)[0].lower() in _HF_HOSTS:
+            text = 'https://' + text  # "huggingface.co/user/model" typed without https
         parts = [p for p in (urlparse(text).path if '://' in text else text).split('/') if p]
         kind = _URL_PREFIX_TO_KIND[parts.pop(0)] if parts and parts[0] in _URL_PREFIX_TO_KIND else None
         if len(parts) < 2:
@@ -403,8 +459,10 @@ def set_private(kind: str, repo_id: str, private: bool) -> None:
         api().update_repo_settings(repo_id, private=private, repo_type=kind)
 
 
-def duplicate_repo(kind: str, from_id: str, to_id: str, private: bool) -> str:
-    return str(api().duplicate_repo(from_id, to_id, repo_type=kind, private=private))
+def duplicate_repo(kind: str, from_id: str, to_id: str, private: bool) -> tuple[str, bool]:
+    """(url of the copy, whether the Hub is still copying the large files in the background)."""
+    url = api().duplicate_repo(from_id, to_id, repo_type=kind, private=private)
+    return str(url), bool(getattr(url, 'files_copy_pending', False))
 
 
 # --------------------------------------------------------------------------------------------------
@@ -443,11 +501,33 @@ def join(folder: str, name: str) -> str:
 def local_target(root: Path, remote_path: str) -> Path:
     """Where a remote file goes under ``root`` on this computer. Refuses paths that would land outside it
     (``../x``, ``/etc/x``, ``C:\\x``): a download must never write anywhere but the folder it was given."""
-    windows = os.name == 'nt'  # there "\" separates folders too, and "C:x" would switch drives
+    windows = _on_windows()  # there "\" separates folders too, and "C:x" would switch drives
     parts = (remote_path.replace('\\', '/') if windows else remote_path).split('/')
     if not remote_path or any(p in {'', '.', '..'} or (windows and ':' in p) for p in parts):
         raise ValueError(f'Refusing to download "{remote_path}": that path would leave the download folder.')
+    if windows and (problem := windows_name_problem(remote_path)):
+        raise ValueError(f'Windows cannot store "{remote_path}": {problem}.')
     return root.joinpath(*parts)
+
+
+def _on_windows() -> bool:
+    return os.name == 'nt'
+
+
+_WINDOWS_BAD_CHARS = set('<>:"|?*')
+
+
+def windows_name_problem(remote_path: str) -> str | None:
+    """Why Windows cannot store a remote path under its own name, or None when it can. Parts that end in "." or a space
+    are stored without it (two remote files can collide); < > : " | ? * and control characters are refused.
+    Reserved device names (aux, con, nul...) are stored as they are, so they are no problem."""
+    for part in remote_path.replace('\\', '/').split('/'):
+        if part.endswith(('.', ' ')) and part not in ('.', '..'):
+            return f'the name "{part}" ends in a dot or a space'
+        bad = next((c for c in part if c in _WINDOWS_BAD_CHARS or ord(c) < 32), None)
+        if bad is not None:
+            return f'the name contains the character {bad!r}, which Windows does not allow'
+    return None
 
 
 def validate_name(name: str) -> str:
@@ -459,6 +539,19 @@ def validate_name(name: str) -> str:
     if '\\' in name:
         raise ValueError('Use "/" to separate folders, not "\\".')
     return name
+
+
+def full_path(path: str | Path) -> str:
+    """``path`` as a full path with "." and ".." collapsed, meaning the folder the system really opens.
+    Windows reads "link\\..\\x" by its text, so collapsing the text is exact there. Linux and WSL follow a link first
+    ("/work/link/../models" with link -> /data/job is /data/models), so a path with ".." is resolved on the disk
+    there; a path without ".." only loses "." and doubled slashes, which changes nothing. realpath is not strict
+    ("/data/missing/../models" becomes /data/models), so callers that need an existing folder check that on the path
+    as given first."""
+    text = os.fspath(path)
+    if platform_utils.IS_WINDOWS or '..' not in text.split('/'):
+        return os.path.abspath(text)
+    return os.path.realpath(text)
 
 
 def local_items_to_uploads(local_paths: list[str | Path], dest_folder: str) -> list[tuple[Path, str]]:
@@ -564,12 +657,21 @@ _CARD_ALLOWED = re.compile(r'README\.md|[^/]+\.safetensors|images/sample_\d{2,}\
 _CARD_TEXT_CHECKS = (
     ('a file path on this computer (drive letter or network path)',
      re.compile(r'(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\[^\s\\]')),
-    ('a file path on this computer (/home/, /Users/, /mnt/ or /root/)',
-     re.compile(r'(?<![\w.:])/(?:home|Users|mnt|root)/')),
+    ('a folder path on a computer (/home/, /workspace/, /data/ ...)',
+     re.compile(r'(?<![\w.:-])/(?:home|Users|mnt|root|workspace|data|tmp|opt|content|srv|var|media|Volumes)/', re.I)),
     ('an e-mail address', re.compile(r'[\w.+-]+@[\w-]+\.[\w.-]+')),
     ('a Hugging Face token (hf_...)', re.compile(r'(?<![A-Za-z0-9])hf_[A-Za-z0-9]{8,}')),
 )
 _PNG_METADATA_CHUNKS = {b'tEXt', b'iTXt', b'zTXt', b'eXIf'}
+_PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
+
+
+def _is_png(path: Path) -> bool:
+    try:
+        with open(path, 'rb') as f:
+            return f.read(8) == _PNG_SIGNATURE
+    except OSError:
+        return False
 
 
 def png_metadata_chunks(path: Path) -> list[str]:
@@ -577,7 +679,7 @@ def png_metadata_chunks(path: Path) -> list[str]:
     found: list[str] = []
     try:
         with open(path, 'rb') as f:
-            if f.read(8) != b'\x89PNG\r\n\x1a\n':
+            if f.read(8) != _PNG_SIGNATURE:
                 return found
             while True:
                 head = f.read(8)
@@ -604,6 +706,9 @@ def card_warnings(card_dir: str | Path, manifest: dict[str, Any]) -> list[str]:
                 warnings.append(f'README.md contains {label}.')
     for rel in manifest.get('upload', []):
         if rel.startswith('images/') and (card / rel).is_file():
+            if not _is_png(card / rel):
+                warnings.append(f'{rel} is not a real PNG file, so its hidden metadata could not be checked.')
+                continue
             chunks = png_metadata_chunks(card / rel)
             if chunks:
                 warnings.append(f'{rel} carries hidden metadata ({", ".join(sorted(set(chunks)))}).')
@@ -640,9 +745,125 @@ def card_upload_pairs(card_dir: str | Path, manifest: dict[str, Any]) -> list[tu
     return pairs
 
 
+# The card's helper files (card.json, civitai.txt) never leave this computer, on any route: a card.json holds the
+# original LoRA file name, which can be a person's or a job's name. One rule for every route:
+# - a card.json is a helper file when its folder is named "card" or its content says "format": "rulz-model-card"
+#   (only a file of up to CARD_SCAN_LIMIT bytes is read; a bigger one counts by its folder name only);
+# - a civitai.txt is a helper file when a helper card.json sits in the same folder.
+# File names and the "card" folder name are compared case-insensitively.
+CARD_SCAN_LIMIT = 1024 * 1024
+
+
+def _says_rulz_card(path: Path) -> bool:
+    try:
+        with open(path, 'rb') as f:
+            raw = f.read(CARD_SCAN_LIMIT + 1)
+        if len(raw) > CARD_SCAN_LIMIT:
+            return False
+        data = json.loads(raw.decode('utf-8-sig'))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and data.get('format') == CARD_FORMAT
+
+
+def is_card_manifest_file(path: Path) -> bool:
+    """Whether ``path`` is a model card's card.json (a helper file that is never uploaded)."""
+    if path.name.lower() != 'card.json' or not path.is_file():
+        return False
+    # The folder name from the normalised full path: "card/images/../card.json" or a bare "card.json" has no
+    # usable parent name of its own.
+    folder = os.path.basename(os.path.dirname(full_path(path)))
+    return folder.lower() == 'card' or _says_rulz_card(path)
+
+
+def card_helper_files(files: list[Path]) -> set[Path]:
+    """Of these local files, the model-card helper files. A civitai.txt counts when a helper card.json is in its
+    folder on disk, picked or not. Reads files: call it off the event loop."""
+    folders: dict[Path, bool] = {}
+
+    def has_card(folder: Path) -> bool:
+        if folder not in folders:
+            try:
+                names = [e.path for e in os.scandir(folder) if e.name.lower() == 'card.json']
+            except OSError:
+                names = []
+            folders[folder] = any(is_card_manifest_file(Path(n)) for n in names)
+        return folders[folder]
+
+    found: set[Path] = set()
+    for f in files:
+        name = f.name.lower()
+        if (name == 'card.json' and is_card_manifest_file(f)) or (name == 'civitai.txt' and has_card(f.parent)):
+            found.add(f)
+    return found
+
+
+def drop_card_helpers(pairs: list[tuple[Path, str]]) -> tuple[list[tuple[Path, str]], list[str]]:
+    """For an upload from this computer: the pairs without any model-card helper file, and the repo paths left out."""
+    helpers = card_helper_files([Path(s) for s, _ in pairs if isinstance(s, (str, Path))])
+    if not helpers:
+        return pairs, []
+    kept = [(s, d) for s, d in pairs if not (isinstance(s, (str, Path)) and Path(s) in helpers)]
+    dropped = [d for s, d in pairs if isinstance(s, (str, Path)) and Path(s) in helpers]
+    return kept, dropped
+
+
+def staged_card_helpers(files: list[Path]) -> set[Path]:
+    """For an upload through the browser, which gives no folder: a card.json whose content says it is a RulZ model
+    card, and a civitai.txt dropped in the same batch with it. Reads files: call it off the event loop."""
+    cards = {f for f in files if f.name.lower() == 'card.json' and f.is_file() and _says_rulz_card(f)}
+    if not cards:
+        return set()
+    return cards | {f for f in files if f.name.lower() == 'civitai.txt'}
+
+
+def card_helper_patterns(folder: Path, skip_ignored: bool = True) -> list[str]:
+    """The helper files under ``folder`` as exact, glob-escaped relative paths, for ignore / exclude patterns.
+    ``skip_ignored``: do not look into the folders a folder push leaves out anyway (.git, .cache/huggingface)."""
+    folder = Path(full_path(folder))
+    if not folder.is_dir():
+        return []
+    candidates: list[Path] = []
+    for root, dirs, files in os.walk(folder):
+        if skip_ignored:
+            dirs[:] = [d for d in dirs if d != '.git'
+                       and not (d == 'huggingface' and os.path.basename(root) == '.cache')]
+        candidates += [Path(root) / f for f in files if f.lower() in CARD_NEVER_UPLOADED]
+    return sorted(glob.escape(p.relative_to(folder).as_posix()) for p in card_helper_files(candidates))
+
+
+def push_ignore_patterns(folder: Path) -> list[str]:
+    """Everything "Push a whole folder" leaves out of ``folder``: the same rules go to the upload, the Mirror plan
+    and the count in the confirmation. Built from the folder as it is now (the upload builds it again right before
+    it starts). Walks the folder: call it off the event loop."""
+    return [*RepoFS._PUSH_IGNORE, *card_helper_patterns(folder)]
+
+
+def push_file_summary(folder: Path) -> tuple[int, int]:
+    """(number of files, total bytes) of ``folder``, counted with the same ignore rules the push uses. Files added
+    or changed after the count are not in it (the push looks for model-card helper files again before it uploads)."""
+    folder = Path(folder)
+    files = local_relative_files(folder, push_ignore_patterns(folder))
+    total = 0
+    for rel in files:
+        try:
+            total += (folder / rel).stat().st_size
+        except OSError:
+            pass
+    return len(files), total
+
+
 def local_relative_files(folder: Path,ignore_patterns: list[str]) -> set[str]:
     """The files an upload_folder of ``folder`` sends, as paths relative to it (same filter as huggingface_hub)."""
-    rel = [p.relative_to(folder).as_posix() for p in folder.glob('**/*') if p.is_file()]
+    # Walked with pruning: a git checkout's .git tree and a download cache are ignored by DEFAULT_IGNORE_PATTERNS
+    # anyway, and globbing through tens of thousands of their files took seconds. Anything else is listed like
+    # folder.glob('**/*') with is_file() does it: a link to a file counts, a symbolic link to a folder is not walked,
+    # a Windows junction is (os.walk does not follow symbolic links either, so only the junction needs care).
+    rel: list[str] = []
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if d != '.git' and not (d == 'huggingface' and os.path.basename(root) == '.cache')]
+        rel_root = Path(root).relative_to(folder).as_posix()
+        rel += [f if rel_root == '.' else f'{rel_root}/{f}' for f in files if os.path.isfile(os.path.join(root, f))]
     return set(filter_repo_objects(rel, ignore_patterns=[*ignore_patterns, *DEFAULT_IGNORE_PATTERNS]))
 
 
@@ -789,6 +1010,9 @@ class RemoteFS:
         dest_folder = dest_folder.strip('/')
         if dest_kind == 'bucket' and self.kind == 'bucket':
             files = self.expand(entries)
+            missing = [f.path for f in files if not f.xet_hash]
+            if missing:  # same refusal as BucketFS._server_copy
+                raise ValueError(f'Missing content hash for {len(missing)} file(s); refresh and try again.')
             pairs = [(f, join(dest_folder, _rel_to_selection(f, entries))) for f in files]
             self.api.batch_bucket_files(dest_id, copy=[('bucket', self.repo_id, f.xet_hash, d) for f, d in pairs])
         elif dest_kind == 'bucket':
@@ -921,6 +1145,23 @@ class RepoFS(RemoteFS):
                 out[e.path] = e.modified
         return out
 
+    DATES_BATCH = 500  # paths per get_paths_info call (1,000 gives HTTP 413)
+
+    def paths_dates(self, paths: list[str]) -> dict[str, datetime]:
+        """Last-commit date of each of ``paths`` (files and folders), at most 500 per call. Far faster than
+        last_commit_dates for a big folder: 3,000 items took 3 s instead of 25 s."""
+        if len(paths) > self.DATES_BATCH:
+            raise ValueError(f'paths_dates takes at most {self.DATES_BATCH} paths at a time.')
+        if not paths:
+            return {}
+        infos = self.api.get_paths_info(self.repo_id, paths, expand=True, repo_type=self.kind, revision=self.revision)
+        out: dict[str, datetime] = {}
+        for item in infos:
+            e = self._entry(item)
+            if e.modified:
+                out[e.path] = e.modified
+        return out
+
     def list_folders(self, folder: str) -> list[str]:
         return sorted(e.path for e in self.list_dir(folder) if e.is_dir)
 
@@ -961,7 +1202,16 @@ class RepoFS(RemoteFS):
         """Upload a local folder. With hf_xet installed huggingface_hub commits a big folder in several parts, and it
         puts a mirror's deletions into the *first* part: a push that broke off halfway left the repo with files
         deleted and the new ones only partly there. So the deletions go last here, in a commit of their own, once
-        every upload has gone through."""
+        every upload has gone through.
+
+        ``local_dir`` must be the full path of an existing folder: an empty box once became Path(''), which is the
+        app's own folder, and a Mirror push then deleted the repo files that were not in it. The model card's helper
+        files (card.json, civitai.txt) are left out, also from the Mirror plan."""
+        local_dir = Path(local_dir)
+        if not local_dir.is_absolute() or not local_dir.is_dir():
+            raise ValueError(f'Push needs the full path of an existing local folder, not "{local_dir}".')
+        local_dir = Path(full_path(local_dir))  # "card/images/.." -> "card": the helper files' folder name counts
+        ignore = push_ignore_patterns(local_dir)
         dest_folder = dest_folder.strip('/')
         doomed: list[str] = []
         if mirror:
@@ -972,12 +1222,12 @@ class RepoFS(RemoteFS):
                 remote = [f.path for f in base.list_files(dest_folder)]
             except (hf_errors.EntryNotFoundError, hf_errors.RemoteEntryNotFoundError):
                 remote = []  # the folder is new: nothing to mirror away
-            local = local_relative_files(Path(local_dir), self._PUSH_IGNORE)
+            local = local_relative_files(local_dir, ignore)
             prefix = dest_folder + '/' if dest_folder else ''
             doomed = [p for p in remote if p[len(prefix):] not in local and p != '.gitattributes']
         info = self.api.upload_folder(repo_id=self.repo_id, folder_path=local_dir, path_in_repo=dest_folder or None,
                                       commit_message=message, repo_type=self.kind, revision=self.revision,
-                                      create_pr=create_pr, ignore_patterns=list(self._PUSH_IGNORE))
+                                      create_pr=create_pr, ignore_patterns=list(ignore))
         if doomed:
             # Into the pull request the upload opened, not a second one. When the upload changed nothing,
             # huggingface_hub opens no pull request at all: then the deletions open it, never land on the branch.
@@ -1009,18 +1259,65 @@ class RepoFS(RemoteFS):
         # Ask the Hub for the commit first. When the Hub cannot be reached, snapshot_download quietly returns
         # whatever is already in local_dir: an earlier download there turned an outage into "Saved to ...".
         sha = self.api.repo_info(self.repo_id, repo_type=self.kind, revision=self.revision, expand=['sha']).sha
+        revision = sha or self.revision
+        # What there is to download at that commit (not the browser's rows, whose sizes may be from an older one).
+        # snapshot_download with a sha lists the repo again, and when that listing fails it returns whatever is in
+        # local_dir: so everything is checked against this list afterwards.
+        files = self._files_at(revision, entries)
+        if not files:
+            raise ValueError('Nothing to download: the selection holds no files at this revision.')
+        if _on_windows():
+            bad = [(f.path, windows_name_problem(f.path)) for f in files if windows_name_problem(f.path)]
+            if bad:
+                raise ValueError(f'Nothing was downloaded: {len(bad)} file(s) of {len(files)} have names Windows '
+                                 f'cannot store. First: "{bad[0][0]}": {bad[0][1]}.')
         if len(entries) == 1 and not entries[0].is_dir:
             # One file: fetch just it. snapshot_download lists the whole repo first, which on a big dataset takes
             # longer than the file itself (and a browser download always starts in a fresh folder).
-            e = entries[0]
-            self.api.hf_hub_download(self.repo_id, e.path, repo_type=self.kind, revision=sha, local_dir=local_dir,
+            e = files[0]
+            self.api.hf_hub_download(self.repo_id, e.path, repo_type=self.kind, revision=revision, local_dir=local_dir,
                                      tqdm_class=job_tqdm(job, file_size=e.size or 0) if job else None)
-            return local_dir
-        patterns = [glob.escape(e.path) + ('/*' if e.is_dir else '') for e in entries]
-        self.api.snapshot_download(self.repo_id, repo_type=self.kind, revision=sha or self.revision,
-                                   local_dir=local_dir, allow_patterns=patterns,
-                                   tqdm_class=job_tqdm(job) if job else None)
+        else:
+            patterns = [glob.escape(e.path) + ('/*' if e.is_dir else '') for e in entries]
+            self.api.snapshot_download(self.repo_id, repo_type=self.kind, revision=revision,
+                                       local_dir=local_dir, allow_patterns=patterns,
+                                       tqdm_class=job_tqdm(job) if job else None)
+        failed = []
+        for f in files:
+            target = local_dir.joinpath(*f.path.split('/'))
+            try:
+                ok = target.is_file() and (f.size is None or target.stat().st_size == f.size)
+            except OSError:
+                ok = False
+            if not ok:
+                failed.append(f.path)
+        if failed:
+            raise RuntimeError(f'{len(failed)} of {len(files)} file(s) were not downloaded (first: {failed[0]}).')
         return local_dir
+
+    def _files_at(self, revision: str | None, entries: list[Entry]) -> list[Entry]:
+        """The files the selection means at ``revision``: folders listed recursively, files looked up by path (500 per
+        call). A selected file that is not there is an error naming it."""
+        found: dict[str, Entry] = {}
+        for e in entries:
+            if e.is_dir:
+                for item in self.api.list_repo_tree(self.repo_id, path_in_repo=e.path, recursive=True,
+                                                    repo_type=self.kind, revision=revision):
+                    if not isinstance(item, RepoFolder):
+                        found[item.path] = self._entry(item)
+        wanted = [e.path for e in entries if not e.is_dir]
+        listed: dict[str, Entry] = {}
+        for i in range(0, len(wanted), 500):
+            for item in self.api.get_paths_info(self.repo_id, wanted[i:i + 500], repo_type=self.kind,
+                                                revision=revision):
+                if not isinstance(item, RepoFolder):
+                    listed[item.path] = self._entry(item)
+        missing = [p for p in wanted if p not in listed]
+        if missing:
+            raise ValueError(f'"{missing[0]}" is no longer on the Hub at this revision ({len(missing)} of '
+                             f'{len(wanted)} selected file(s) missing). Refresh the list and try again.')
+        found.update(listed)
+        return list(found.values())
 
     def revision_sha(self) -> str:
         """Commit sha this revision points at now. A preview passes it back as ``parent_commit`` on save."""
@@ -1138,9 +1435,20 @@ class BucketFS(RemoteFS):
     def sync(self, local_dir: str, remote_folder: str, direction: str, delete: bool,
              include: list[str] | None, exclude: list[str] | None, plan_file: str | None = None,
              apply_file: str | None = None) -> Any:
-        """direction: 'up' (local -> bucket) or 'down' (bucket -> local)."""
-        if apply_file:
+        """direction: 'up' (local -> bucket) or 'down' (bucket -> local). Going up, the model card's helper files
+        (card.json, civitai.txt) are excluded: exclude wins over include, and with delete on an excluded file already in
+        the bucket is neither uploaded nor deleted."""
+        if apply_file:  # the plan was built (with the excludes) by an earlier call: nothing to walk here
             return self.api.sync_bucket(apply=apply_file, quiet=True)
+        # Like Push: "", "." or ".." once meant the app's own folder (synced up, or with delete, emptied going down).
+        if not local_dir or not Path(local_dir).is_absolute():
+            raise ValueError(f'Sync needs the full path of a local folder, not "{local_dir}".')
+        if direction == 'up' and not Path(local_dir).is_dir():  # on the path as given, before full_path
+            raise ValueError(f'Local folder not found: {local_dir}')
+        local_dir = full_path(local_dir)
+        if direction == 'up':
+            # sync_bucket walks every folder (.git too), so nothing is skipped while looking for helper files
+            exclude = [*(exclude or []), *card_helper_patterns(Path(local_dir), skip_ignored=False)]
         remote = self.uri(remote_folder.strip('/'))
         src, dst = (local_dir, remote) if direction == 'up' else (remote, local_dir)
         return self.api.sync_bucket(src, dst, delete=delete, include=include or None, exclude=exclude or None,
