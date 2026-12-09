@@ -122,7 +122,17 @@ def test_other_size_is_downloaded_whatever_the_checksum(tmp_path):
     final = put_old(tmp_path, b'OLD!')
     hf = FakeHub(new)
     r.fetch(hf, None, it)
-    assert hf.calls and r.skipped == 0 and r.replaced == 0 and final.read_bytes() == new
+    # the old file of another size was overwritten: the card says so (live test 2026-12-09: a 548 MB file was
+    # overwritten by a 6.4 GB one of the same name and the card showed nothing)
+    assert hf.calls and r.skipped == 0 and r.replaced == 1 and final.read_bytes() == new
+
+
+def test_a_new_file_is_not_counted_as_replaced(tmp_path):
+    it = item(b'NEW!', sha256=hashlib.sha256(b'NEW!').hexdigest())
+    r = make_runner(tmp_path, [it])
+    hf = FakeHub()
+    r.fetch(hf, None, it)
+    assert hf.calls == ['w.bin'] and r.replaced == 0 and (tmp_path / 'dest' / 'w.bin').read_bytes() == b'NEW!'
 
 
 def test_failed_download_keeps_the_old_file(tmp_path):

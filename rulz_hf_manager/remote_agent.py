@@ -588,11 +588,13 @@ class Runner:
                                cache_dir=self.cache_dir())
             return
         final = self.target(item)
-        replacing = False
+        # Any file already there that the new one overwrites (other size, or same size with other content) counts as
+        # replaced, once the new file is in place: the card tells the user an existing file was overwritten.
+        replacing = os.path.isfile(final)
         # "Already there" = the same size and, when the app knows it, the same checksum (an empty file in the repo must
         # not keep an old big file, and a same-size file with other content must be replaced). A failed download goes
         # to the staging folder first, so the old file stays until the new one is complete.
-        if size is not None and os.path.isfile(final) and os.path.getsize(final) == int(size):
+        if size is not None and replacing and os.path.getsize(final) == int(size):
             sha256, blob_id = item.get('sha256'), item.get('blob_id')
             if sha256:
                 same = file_digest(final, 'sha256') == str(sha256).lower()
@@ -606,7 +608,6 @@ class Runner:
                     if same is None:
                         self.skipped_by_size += 1
                 return
-            replacing = True  # counted once the new file is in place, not on each attempt
         staging = self.staging_for(item)
         staged = os.path.join(staging, *self.parts(path, 'repo file'))
         if kind == 'bucket':
