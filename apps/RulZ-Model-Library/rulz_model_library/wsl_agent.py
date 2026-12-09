@@ -133,6 +133,20 @@ def _fresh_item(path: str, on_error):
     return headers.model_file_item(path, on_error, missing_ok=True)
 
 
+def _through_folder_link(root: str, path: str) -> bool:
+    """A folder between root and the file is a link now (or the file is not under root): the walker (os.walk,
+    followlinks=False) would not reach the file, so scan-headers does not list it either. No root: no check."""
+    if not root:
+        return False
+    root = os.path.normpath(root)
+    d = os.path.dirname(os.path.normpath(path))
+    while len(d) > len(root):
+        if os.path.islink(d):
+            return True
+        d = os.path.dirname(d)
+    return d != root
+
+
 def cmd_scan_headers(args) -> int:
     """Reads the headers of the files given on standard input, one JSON object {"root", "path"} per line (a JSON
     string is a path with no root; one per line because file names can contain newlines). Everything is read from
@@ -161,6 +175,8 @@ def cmd_scan_headers(args) -> int:
             wanted.append((str(obj.get('root') or ''), obj['path']))
         on_error = lambda p, m: emit({'type': 'error', 'path': p, 'message': m})  # noqa: E731
         for root, path in wanted:
+            if _through_folder_link(root, path):
+                continue
             item = _fresh_item(path, on_error)
             if item is None:
                 continue

@@ -96,6 +96,27 @@ def test_scan_headers_reads_the_paths_from_stdin_and_looks_at_each_file_fresh(tm
     assert run_helper('scan-headers', 'x')[0] == 2  # paths are never arguments
 
 
+@pytest.mark.skipif(not POSIX, reason='folder links need admin rights on Windows')
+def test_scan_headers_skips_a_file_reached_through_a_folder_link(tmp_path, make_st):
+    """A folder of the root replaced by a link to another folder between the passes: the walk (os.walk,
+    followlinks=False) would not go there, so pass 2 does not list the file reached through it either."""
+    root = tmp_path / 'root'
+    a = make_st(root / 'sub' / 'a.safetensors')  # pass 1 listed it here
+    other = tmp_path / 'elsewhere'
+    make_st(other / 'a.safetensors')
+    (root / 'sub' / 'a.safetensors').unlink()
+    (root / 'sub').rmdir()
+    os.symlink(str(other), str(root / 'sub'))  # now sub is a link to another folder
+    plain = make_st(root / 'b.safetensors')
+    stdin = ''.join(json.dumps({'root': str(root), 'path': str(p)}) + '\n' for p in (a, plain)).encode()
+    rc, lines, _ = run_helper('scan-headers', stdin=stdin)
+    assert rc == 0
+    assert [Path(x['path']).name for x in lines if x['type'] == 'file'] == ['b.safetensors']
+    assert lines[-1] == {'type': 'done', 'count': 1}
+    rc, full, _ = run_helper('scan', root)  # what one walk lists now
+    assert [Path(x['path']).name for x in full if x['type'] == 'file'] == ['b.safetensors']
+
+
 def test_scan_headers_tells_a_bad_line_and_goes_on(tmp_path, make_st):
     a = make_st(tmp_path / 'a.safetensors')
     rc, lines, _ = run_helper('scan-headers', stdin=('not json\n' + json.dumps(5) + '\n' + json.dumps(str(a)) + '\n').encode())
