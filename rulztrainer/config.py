@@ -1119,6 +1119,9 @@ class TrainConfig:
     model_path: str = "OpenMOSS-Team/MOSS-Image-Base"  # HF repo id or local dir with transformer/ text_encoder/ vae/
     models_dir: str = "models"  # where HF repos are downloaded
     transformer_file: str = ""  # model_source=files: ComfyUI diffusion_models/*.safetensors (bf16, fp8, int8, nvfp4)
+    # model_source=files: a Civitai or Hugging Face link to the diffusion model (.safetensors; SDXL: the all-in-one
+    # checkpoint) instead of transformer_file; downloaded into models/linked/ when the run starts (rulztrainer.modellink)
+    transformer_link: str = ""
     transformer_file_2: str = ""  # Wan 2.2 A14B, model_source=files: the LOW-noise expert (transformer_file is the high one)
     wan_experts: str = "both"  # Wan 2.2 A14B: which expert(s) train: both (a LoRA each, alternating) | high | low
     expert_switch_every: int = 10  # Wan 2.2 A14B, wan_experts both: optimizer steps on one expert before the other (ai-toolkit's)
@@ -1910,6 +1913,26 @@ class TrainConfig:
         for name in ("face_gold", "copy_check", "dp_balance", "hull_regions", "multi_gpu", "likeness_per_person"):
             if isinstance(getattr(self, name), bool):
                 setattr(self, name, "on" if getattr(self, name) else "off")
+        if self.transformer_link:  # a pasted Civitai token= never stays in a config (nor in the run's saved copy)
+            from .modellink import strip_token
+
+            self.transformer_link = strip_token(self.transformer_link)
+        for row in self.race_configs or []:  # a race row's link too (Send refuses links in race rows, but it is saved)
+            if isinstance(row, dict) and row.get("transformer_link"):
+                from .modellink import strip_token
+
+                row["transformer_link"] = strip_token(row["transformer_link"])
+
+    def validate_link(self) -> None:
+        """transformer_link's rules, without the network (rulztrainer.modellink.link_problem): not with
+        transformer_file, model_source files, a known family read from single files, not Wan 2.2 A14B. The download
+        itself is the start's pre-pass (modellink.materialize_links, Trainer._run)."""
+        if self.transformer_link:
+            from .modellink import link_problem
+
+            problem = link_problem(self)
+            if problem:
+                raise ValueError(problem)
 
     def copy_check_on(self) -> bool:
         """The SSCD copy check runs: copy_check on, or auto with self-training (it gates the kept pictures)."""
@@ -2317,6 +2340,7 @@ class TrainConfig:
                              f"a batch of stills can only train layers the LoRA has (add them to lora_targets)")
 
     def validate(self) -> None:
+        self.validate_link()
         self.sample_int8_attention = bool(self.sample_int8_attention)
         self.sample_speed_boost = bool(self.sample_speed_boost)
         for key in ("experiment", "experiment_arm"):  # tags only: trimmed, and short enough to read in a table

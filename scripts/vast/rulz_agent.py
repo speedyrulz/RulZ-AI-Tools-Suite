@@ -1423,6 +1423,8 @@ def host_allowed(url):
         return True
     if parts.scheme != "https":
         return False
+    if re.fullmatch(r"civitai-delivery-worker-[a-z0-9-]+\.[a-z0-9]+\.r2\.cloudflarestorage\.com", host):
+        return True  # Civitai's download bucket: a model link's file (rulztrainer.modellink.R2_HOST)
     return host == "huggingface.co" or host.endswith(".huggingface.co") or host.endswith(".hf.co")
 
 
@@ -1744,7 +1746,8 @@ def cmd_file_fetch(args) -> int:
         raise Refused("file-fetch needs a size and a 64 digit sha256.")
     fetcher = embedded(FETCH_PROGRAM, "rulz_fetch")
     if not fetcher.host_allowed(url):
-        raise Refused("That address is not on an allowed host (huggingface.co, *.huggingface.co, *.hf.co).")
+        raise Refused("That address is not on an allowed host (huggingface.co, *.huggingface.co, *.hf.co, Civitai's "
+                      "R2 bucket).")
     if sent_complete(rel, size):
         show(fetch_status(rel, size))
         return 0
