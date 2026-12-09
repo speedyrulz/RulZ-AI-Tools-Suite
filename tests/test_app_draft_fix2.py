@@ -143,8 +143,9 @@ def test_3b_the_apps_value_is_worked_out_under_a_loaded_model_type(tmp_path):
     d.replace(config=TrainConfig(model_path="me/my-finetune", model_arch="ltx25"), source="file", name="a.yaml")
     assert d.form.rules.effective_family() == "ltx25"
     assert d.app_values(["model_source"])["model_source"] == rules.HF_SOURCE
-    out = ch(d, reset=["model_source"])
-    assert out["values"]["model_source"] == rules.HF_SOURCE and out["skipped"] == []
+    out = ch(d, reset=["model_source"])  # (the page hides the source radio for a model that reads Hugging Face only)
+    assert out["values"]["model_source"] == rules.HF_SOURCE
+    assert out["skipped"] == [{"key": "model_source", "reason": "hidden"}]
     # the same owner's drivers without the model type: the cache tells the two apart
     d.replace(config=TrainConfig(model_path="me/my-finetune"), source="file", name="b.yaml")
     assert d.form.rules.effective_family() != "ltx25"

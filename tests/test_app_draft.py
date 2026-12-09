@@ -235,7 +235,8 @@ def test_issues_come_from_to_config_and_the_runs_own_check(server):
     its field and control when a model's table (capabilities.py) raised it."""
     body = server.change({"datasets": [{"path": str(server.tmp)}]})
     assert body["issues"] == [] and body["config"] is not None
-    bad = server.change({"finetune_extract_ranks": "many"})  # (to_config reads it as numbers: refused)
+    # (to_config reads it as numbers: refused; the field shows with fine-tuning only)
+    bad = server.change({"finetune": True, "finetune_extract_ranks": "many"})
     assert bad["config"] is None and len(bad["issues"]) == 1
     assert bad["issues"][0]["message"].startswith("A setting is invalid: ")
     d = server.ui.draft()

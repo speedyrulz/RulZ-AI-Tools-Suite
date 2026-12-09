@@ -23,7 +23,9 @@ seen.
 A NiceGUI binding that sets a value or the greying (bind_value / bind_enabled, _to, _from) with a Form widget, a Form
 extra or a control bound to one on either side is a page-only rule too (Split the region sweeps followed Region sweeps
 on the second GPU that way until 4.74.0): each is on BINDINGS with its reason, or replaced by an engine rule.
-Visibility bindings only show and hide, and are not scanned."""
+Visibility bindings only show and hide, so they are not on those lists; the Train tab's show and hide sites are on
+VISIBILITY_SITES instead, each with the Form keys it reaches, so a new or changed site fails until rules.VISIBLE (the
+draft's copy of the page's visibility) has it."""
 import ast
 import builtins
 import functools
@@ -514,6 +516,498 @@ def test_display_only_handlers_change_no_value():
     # and the check sees one
     assert value_changes(ast.parse("lambda e: w['learning_rate'].set_value(1.0)", mode="eval").body)
     assert value_changes(ast.parse("def f(_=None):\n    w['lr'].value = 1\n").body[0])
+
+
+# ---------------------------------------------------------------- the show and hide sites against rules.VISIBLE
+VISIBILITY_CALLS = {"bind_visibility_from", "bind_visibility", "bind_visibility_to", "set_visibility"}
+# each show or hide site of the Train tab (visibility_sites: named by its source) -> the Form keys it shows and
+# hides (its own control, the controls inside it); () for one that reaches no Form control. Made from a run of
+# the real page that recorded which controls each site's .visible reaches.
+VISIBILITY_SITES = {
+    "train tab | w['model_path'].bind_visibility_from(w['model_preset'], 'value', lambda p: p == CUSTOM)":
+        ('model_path',),
+    "train tab | w['model_source'].bind_visibility_from(w[vis_key], 'value', files_allowed)":
+        ('model_source',),
+    "train tab | data_menu.bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) in VIDEO_ARCHS)":
+        ('video_data_preset',),
+    "train tab | ui.row().bind_visibility_from(w['model_source'], 'value', lambda x: x == HF_SOURCE)":
+        (),
+    "train tab | files_col.bind_visibility_from(w[vis_key], 'value', files_allowed)":
+        ('model_file_quant', 'text_encoder_file', 'text_encoder_file_quant', 'tokenizer_path', 'transformer_file',
+         'transformer_file_2', 'vae_file'),
+    "train tab | ui.column().bind_visibility_from(w['model_source'], 'value', lambda x: x == FILE_SOURCE)":
+        ('model_file_quant', 'text_encoder_file', 'text_encoder_file_quant', 'tokenizer_path', 'transformer_file',
+         'transformer_file_2', 'vae_file'),
+    "train tab | tf2_inp.parent_slot.parent.bind_visibility_from(w[vis_key], 'value', lambda _: wan22_14b_field_visible('transformer_file_2', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+        ('transformer_file_2',),
+    "train tab | fields().bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'zimage')":
+        ('zimage_variant',),
+    "train tab | fields().bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'sdxl')":
+        ('sdxl_prediction', 'sdxl_zero_terminal_snr'),
+    "train tab | hint('SDXL: a LoRA on the UNet only. Give it a...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'sdxl')":
+        (),
+    "train tab | hint('LTX-2.5: uses the gated Hugging Face dif...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'ltx25')":
+        (),
+    "train tab | w['expert_switch_every'].bind_visibility_from(w['wan_experts'], 'value', lambda x: x == 'both')":
+        ('expert_switch_every',),
+    "train tab | wan14_row.bind_visibility_from(w[vis_key], 'value', lambda _: wan22_14b_field_visible('wan_experts', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+        ('expert_switch_every', 'wan_experts'),
+    "train tab | wan14_hint.bind_visibility_from(w[vis_key], 'value', lambda _: is_wan22_14b_arch(preset_arch(w['model_preset'].value, w['model_path'].value)))":
+        (),
+    "train tab | w['device'].bind_visibility_from(w['multi_gpu'], 'value', lambda x: x == 'off')":
+        ('device',),
+    "train tab | w['devices'].bind_visibility_from(w['multi_gpu'], 'value', lambda x: x != 'off')":
+        ('devices',),
+    "train tab | w['split_plan'].bind_visibility_from(w['multi_gpu'], 'value', lambda x: x == 'model_split')":
+        ('split_plan',),
+    "train tab | w['parallel_jobs'].bind_visibility_from(w['multi_gpu'], 'value', lambda x: x != 'off')":
+        ('parallel_jobs',),
+    "train tab | w['dp_balance'].bind_visibility_from(w['multi_gpu'], 'value', lambda x: x == 'data_parallel')":
+        ('dp_balance',),
+    "train tab | w['checkpoint_keep_blocks'].bind_visibility_from(w['gradient_checkpointing'], 'value')":
+        ('checkpoint_keep_blocks',),
+    "train tab | w['block_swap'].bind_visibility_from(w['multi_gpu'], 'value', lambda x: x == 'off')":
+        ('block_swap',),
+    "train tab | w['block_swap_compile'].bind_visibility_from(w['multi_gpu'], 'value', lambda x: x == 'off')":
+        ('block_swap_compile',),
+    "train tab | w['activation_offload'].bind_visibility_from(w['gradient_checkpointing'], 'value')":
+        ('activation_offload',),
+    "train tab | w['checkpoint_save_attention'].bind_visibility_from(w['gradient_checkpointing'], 'value')":
+        ('checkpoint_save_attention',),
+    "train tab | w['int8_backward'].bind_visibility_from(w['int8_matmul'], 'value', lambda x: bool(x))":
+        ('int8_backward',),
+    "train tab | w['fused_lora'].bind_visibility_from(w['int8_matmul'], 'value', lambda x: bool(x))":
+        ('fused_lora',),
+    "train tab | w['nvfp4_backward'].bind_visibility_from(w['nvfp4_matmul'], 'value', lambda x: bool(x))":
+        ('nvfp4_backward',),
+    "train tab | w['nvfp4_backward_cache'].bind_visibility_from(w['nvfp4_backward'], 'value', lambda x: x == 'fp4')":
+        ('nvfp4_backward_cache',),
+    'train tab | edit_note.visible = False':
+        (),
+    'train tab.update_edit_note | edit_note.visible = bool(text)':
+        (),
+    "train tab | fields().bind_visibility_from(w['resolution_step_up'], 'value')":
+        ('step_up_patience', 'step_up_stop_patience'),
+    "train tab | w['audio_loss_weight'].bind_visibility_from(w['model_preset'], 'value', lambda p: is_ltx_arch(preset_arch(p, w['model_path'].value)))":
+        ('audio_loss_weight',),
+    "train tab | video_row.bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) in VIDEO_ARCHS)":
+        ('audio_loss_weight', 'train_frames', 'train_video_mode', 'video_resolution'),
+    "train tab | hint('LTX-2.5: trained on long single-paragrap...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'ltx25')":
+        (),
+    "train tab | advanced('Crop details').bind_visibility_from(w['crop_augment'], 'value', lambda x: x != 'none')":
+        ('crop_augment_min_px', 'crop_augment_weight', 'crop_bust_caption', 'crop_bust_scale', 'crop_face_caption',
+         'crop_face_scale', 'crop_skip_cover', 'crop_skip_face_frac'),
+    "train tab | w['lora_rank'].bind_visibility_from(w['network_type'], 'value', lambda x: x in RANK_NAMES)":
+        ('lora_rank',),
+    "train tab | w['delora_lambda'].bind_visibility_from(w['network_type'], 'value', lambda x: x == 'delora')":
+        ('delora_lambda',),
+    "train tab | w['lora_alpha'].bind_visibility_from(w['network_type'], 'value', lambda x: x in ADAPTER_NAMES)":
+        ('lora_alpha',),
+    "train tab | w['oft_block_size'].bind_visibility_from(w['network_type'], 'value', lambda x: x in ('oft', 'boft') + CB.combined_with('oft'))":
+        ('oft_block_size',),
+    "train tab | w['boft_stages'].bind_visibility_from(w['network_type'], 'value', lambda x: x == 'boft')":
+        ('boft_stages',),
+    "train tab | w['oft_constraint'].bind_visibility_from(w['network_type'], 'value', lambda x: x in ('oft', 'boft') + CB.combined_with('oft'))":
+        ('oft_constraint',),
+    "train tab | w['oft_scaled_lr'].bind_visibility_from(w['network_type'], 'value', lambda x: x in ('oft', 'boft') + CB.combined_with('oft'))":
+        ('oft_scaled_lr',),
+    "train tab | w['oftlora_oft_lr_ratio'].bind_visibility_from(w['network_type'], 'value', lambda x: x in CB.combined_with('oft'))":
+        ('oftlora_oft_lr_ratio',),
+    "train tab | w['combined_lokr_lr_ratio'].bind_visibility_from(w['network_type'], 'value', lambda x: x in CB.combined_with('lokr'))":
+        ('combined_lokr_lr_ratio',),
+    "train tab | w['lokr_factor'].bind_visibility_from(w['network_type'], 'value', lambda x: x == 'lokr' or CB.has_part(x, 'lokr'))":
+        ('lokr_factor',),
+    "train tab | w['psoft_svd'].bind_visibility_from(w['network_type'], 'value', lambda x: x == 'psoft')":
+        ('psoft_svd',),
+    "train tab | w['psoft_svd_niter'].bind_visibility_from(w['network_type'], 'value', lambda x: x == 'psoft')":
+        ('psoft_svd_niter',),
+    "train tab | w['psoft_scales'].bind_visibility_from(w['network_type'], 'value', lambda x: x == 'psoft')":
+        ('psoft_scales',),
+    "train tab | w['psoft_orthogonal'].bind_visibility_from(w['network_type'], 'value', lambda x: x == 'psoft')":
+        ('psoft_orthogonal',),
+    "train tab | w['dora'].bind_visibility_from(w['network_type'], 'value', lambda x: x not in ('oft', 'boft', 'delora', 'psoft', 'hra') + CB.COMBINED_KINDS)":
+        ('dora',),
+    "train tab | w['lora_plus_ratio'].bind_visibility_from(w['network_type'], 'value', lambda x: x in ('lora',) + CB.combined_with('lora'))":
+        ('lora_plus_ratio',),
+    "train tab | w['lora_init'].bind_visibility_from(w['network_type'], 'value', lambda x: x == 'lora')":
+        ('lora_init',),
+    "train tab | w['eva_batches'].bind_visibility_from(w['lora_init'], 'value', lambda x: x == 'eva')":
+        ('eva_batches',),
+    "train tab | w['eva_rho'].bind_visibility_from(w['lora_init'], 'value', lambda x: x == 'eva')":
+        ('eva_rho',),
+    "train tab | w['eva_tau'].bind_visibility_from(w['lora_init'], 'value', lambda x: x == 'eva')":
+        ('eva_tau',),
+    "train tab | w['eva_whiten'].bind_visibility_from(w['lora_init'], 'value', lambda x: x == 'eva')":
+        ('eva_whiten',),
+    "train tab | ft_fields.bind_visibility_from(w['finetune'], 'value')":
+        ('finetune_anchor', 'finetune_extract_ranks', 'finetune_reserve_gb', 'finetune_resume',
+         'finetune_rotate_epochs', 'finetune_save_delta', 'finetune_step_in_backward', 'finetune_window_gb'),
+    "train tab | ft_hint.bind_visibility_from(w['finetune'], 'value')":
+        (),
+    "train tab | f.w['training_adapter'].parent_slot.parent.bind_visibility_from(w['adapter_mode'], 'value', lambda x: x == 'file')":
+        ('training_adapter',),
+    "train tab | w['training_adapter_strength'].bind_visibility_from(w['adapter_mode'], 'value', lambda x: x != 'none')":
+        ('training_adapter_strength',),
+    "train tab | w[f'target_{t}'].bind_visibility_from(w['model_preset'], 'value', lambda p, fs=families: preset_arch(p, w['model_path'].value) in fs)":
+        ('target_adaln', 'target_attn_gate', 'target_audio_ffn_down', 'target_audio_ffn_up', 'target_audio_k',
+         'target_audio_o', 'target_audio_q', 'target_audio_v', 'target_av_k', 'target_av_o', 'target_av_q',
+         'target_av_v', 'target_cross_attn', 'target_embed', 'target_gate', 'target_mode_blocks', 'target_modulation',
+         'target_perceiver', 'target_proj', 'target_refiner', 'target_text_fusion', 'target_text_in',
+         'target_token_refiner'),
+    "train tab | w['train_text_embedder'].bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'moss_image')":
+        ('train_text_embedder',),
+    "train tab | cb.bind_visibility_from(w['model_preset'], 'value', lambda p, i=i: i < family_blocks(p, w['model_path'].value))":
+        (),
+    "train tab | ui.column().bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) in VIDEO_ARCHS)":
+        ('still_lora_blocks', 'still_lora_targets'),
+    "train tab | w['lr_min_factor'].bind_visibility_from(w['lr_scheduler'], 'value', lambda x: x != 'constant')":
+        ('lr_min_factor',),
+    "train tab | w['lr_cycles'].bind_visibility_from(w['lr_scheduler'], 'value', lambda x: x == 'cosine_restarts')":
+        ('lr_cycles',),
+    'train tab | steps_note.visible = False':
+        (),
+    'train tab | schedule_why.visible = False':
+        (),
+    'train tab.show_steps_note | steps_note.visible = bool(text)':
+        (),
+    'train tab | alpha_note.visible = False':
+        (),
+    'train tab | alpha_scale_why.visible = False':
+        (),
+    'train tab.show_alpha_note | alpha_note.visible = note is not None':
+        (),
+    "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in ('adamw', 'adamw8bit'))":
+        ('adam_beta1', 'adam_beta2', 'adam_eps'),
+    "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x == 'hull')":
+        ('hull_gain_body', 'hull_regions', 'hull_rho'),
+    "train tab | w['hull_gain_body'].bind_visibility_from(w['hull_regions'], 'value', lambda x: x == 'parts')":
+        ('hull_gain_body',),
+    "train tab | ui.column().bind_visibility_from(w['optimizer'], 'value', lambda x: x in SCHEDULE_FREE)":
+        ('prodigyplus_args',),
+    "train tab | ui.column().bind_visibility_from(w['optimizer'], 'value', lambda x: x in AUTOMAGIC)":
+        ('automagic_clip_threshold', 'automagic_groups', 'automagic_lr_reset', 'automagic_lr_reset_to',
+         'automagic_max_lr', 'automagic_max_lr_change', 'automagic_min_lr', 'automagic_polarity_history',
+         'automagic_sensitivity_quantile', 'automagic_vote', 'keel_band_weights', 'keel_bands', 'keel_body_weight',
+         'keel_cautious', 'keel_consensus', 'keel_consensus_mode', 'keel_consensus_power', 'keel_face_gain',
+         'keel_face_gain_beta', 'keel_face_gain_max', 'keel_gauge', 'keel_gauge_eps', 'keel_lookahead',
+         'keel_lookahead_grace', 'keel_lookahead_lock', 'keel_lookahead_lr', 'keel_lookahead_lr_to',
+         'keel_lookahead_pullback', 'keel_pair_sigma'),
+    "train tab | w['automagic_lr_reset_to'].bind_visibility_from(w['automagic_lr_reset'], 'value')":
+        ('automagic_lr_reset_to',),
+    "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in ('automagic4', 'keel', 'keel_fb'))":
+        ('automagic_max_lr_change', 'automagic_sensitivity_quantile', 'automagic_vote'),
+    "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL)":
+        ('keel_cautious', 'keel_gauge', 'keel_gauge_eps'),
+    "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL) #2":
+        ('keel_band_weights', 'keel_bands', 'keel_consensus', 'keel_consensus_mode', 'keel_consensus_power',
+         'keel_face_gain', 'keel_face_gain_beta', 'keel_face_gain_max', 'keel_lookahead', 'keel_lookahead_grace',
+         'keel_lookahead_lock', 'keel_lookahead_lr', 'keel_lookahead_lr_to', 'keel_lookahead_pullback',
+         'keel_pair_sigma'),
+    "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL_FB)":
+        ('keel_body_weight',),
+    "train tab | w['logsnr_mean'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'logsnr')":
+        ('logsnr_mean',),
+    "train tab | w['logsnr_std'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'logsnr')":
+        ('logsnr_std',),
+    "train tab | w['content_power'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x in ('content', 'style'))":
+        ('content_power',),
+    "train tab | w['sigmoid_scale'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'sigmoid')":
+        ('sigmoid_scale',),
+    "train tab | w['logit_mean'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'logit_normal')":
+        ('logit_mean',),
+    "train tab | w['logit_std'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'logit_normal')":
+        ('logit_std',),
+    "train tab | ui.button('H3 Image likeness').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'minimax_h3_image')":
+        (),
+    'train tab | weight_noise_why.visible = False':
+        (),
+    "train tab | w['sample_start_images'].bind_visibility_from(w[vis_key], 'value', lambda _: sample_start_images_visible(w['model_preset'].value, w['model_path'].value, **form_keyframe_args(w)))":
+        ('sample_start_images',),
+    "train tab | w['sample_end_images'].bind_visibility_from(w[vis_key], 'value', lambda _: h3_keyframes_visible(w['model_preset'].value, w['model_path'].value, **form_keyframe_args(w)))":
+        ('sample_end_images',),
+    "train tab | w['sample_reference_images'].bind_visibility_from(w[vis_key], 'value', lambda _: h3_references_visible(w['model_preset'].value, w['model_path'].value, **form_keyframe_args(w)))":
+        ('sample_reference_images',),
+    "train tab | f.w['turbo_lora'].parent_slot.parent.bind_visibility_from(w['turbo_mode'], 'value', lambda x: x == 'file')":
+        ('turbo_lora',),
+    "train tab | f.w['turbo_lora_2'].parent_slot.parent.bind_visibility_from(w[vis_key], 'value', lambda _: wan22_14b_field_visible('turbo_lora_2', preset_arch(w['model_preset'].value, w['model_path'].value), turbo_mode=w['turbo_mode'].value))":
+        ('turbo_lora_2',),
+    "train tab | w['turbo_lora_strength'].bind_visibility_from(w['turbo_mode'], 'value', lambda x: x != 'none')":
+        ('turbo_lora_strength',),
+    "train tab | hint('FIBO 2.0: with its turbo LoRA (Edit Turb...').bind_visibility_from(w['model_preset'], 'value', lambda p: is_fibo_preset(p, w['model_path'].value))":
+        (),
+    "train tab | hint('Krea 2: with its turbo LoRA samples rend...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'krea2')":
+        (),
+    "train tab | hint('Qwen-Image 2.1: with its turbo LoRA samp...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'qwen_image21')":
+        (),
+    "train tab | hint('Ideogram 4: a new setup renders full sam...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'ideogram4')":
+        (),
+    "train tab | hint('MiniMax H3: samples are single-frame vid...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'minimax_h3')":
+        (),
+    "train tab | hint('PAN 2: samples are single-frame videos a...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'pan2')":
+        (),
+    "train tab | hint('Wan 2.2 TI2V-5B: samples use flow-match ...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'wan22_5b')":
+        (),
+    "train tab | hint('Wan 2.2 A14B: with Turbo LoRA on auto, s...').bind_visibility_from(w['model_preset'], 'value', lambda p: is_wan22_14b_arch(preset_arch(p, w['model_path'].value)))":
+        (),
+    "train tab | hint('LTX-2.3: with Turbo LoRA on auto, sample...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'ltx2')":
+        (),
+    "train tab | hint('LTX-2.5: with Turbo LoRA on auto, sample...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'ltx25')":
+        (),
+    "train tab | hint('SDXL: samples use a DDIM-equivalent samp...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'sdxl')":
+        (),
+    "train tab | hint('P-H3-Image: samples render on the plain ...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'p_h3_image')":
+        (),
+    "train tab | hint('MiniMax-H3-Image: samples render its own...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'minimax_h3_image')":
+        (),
+    'train tab | hint("MOSS-Image: lodestones\' turbo LoRA rende...").bind_visibility_from(w[\'model_preset\'], \'value\', lambda p: preset_arch(p, w[\'model_path\'].value) == \'moss_image\')':
+        (),
+    "train tab | hint('FLUX 3 Klein: no turbo LoRA. Base sample...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'flux3_klein')":
+        (),
+    "train tab | hint('FLUX.2 Klein 9B: Base samples with vafip...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'flux2_klein')":
+        (),
+    "train tab | hint('Z-Image: Turbo samples 8 steps at CFG 1,...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'zimage')":
+        (),
+    "train tab | hint('Anima: Base samples 20 steps at CFG 4.5 ...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'anima')":
+        (),
+    "train tab | hint('FLUX.2 Klein 4B: no turbo LoRA exists. B...').bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) == 'flux2_klein4b')":
+        (),
+    "train tab | w['sample_frames'].bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) in VIDEO_ARCHS)":
+        ('sample_frames',),
+    "train tab | w['sample_start_images'].bind_visibility_from(w['sample_model_path'], 'value', lambda _: sample_start_images_visible(w['model_preset'].value, w['model_path'].value, **form_keyframe_args(w)))":
+        ('sample_start_images',),
+    "train tab | w['sample_end_images'].bind_visibility_from(w['sample_model_path'], 'value', lambda _: h3_keyframes_visible(w['model_preset'].value, w['model_path'].value, **form_keyframe_args(w)))":
+        ('sample_end_images',),
+    "train tab | w['sample_reference_images'].bind_visibility_from(w['sample_model_path'], 'value', lambda _: h3_references_visible(w['model_preset'].value, w['model_path'].value, **form_keyframe_args(w)))":
+        ('sample_reference_images',),
+    "train tab | f.w['sample_lora'].parent_slot.parent.bind_visibility_from(w['sample_lora_mode'], 'value', lambda x: x == 'file')":
+        ('sample_lora',),
+    "train tab | w['sample_lora_strength'].bind_visibility_from(w['sample_lora_mode'], 'value', lambda x: x != 'none')":
+        ('sample_lora_strength',),
+    "train tab | w['nlf_model'].bind_visibility_from(w['body_score'], 'value', lambda x: x in ('smplx', 'smplx_ratio'))":
+        ('nlf_model',),
+    "train tab | w['sam3_model'].bind_visibility_from(w['body_backend'], 'value', lambda x: x == 'mediapipe+sam3')":
+        ('sam3_model',),
+    "train tab.body_device_visible | w['body_device'].set_visibility(w['body_backend'].value == 'mediapipe+sam3' or w['body_score'].value in ('smplx', 'smplx_ratio'))":
+        ('body_device',),
+    "train tab | w['element_boost_areas'].bind_visibility_from(w['element_boost'], 'value')":
+        ('element_boost_areas',),
+    "train tab | w['element_boost_weight'].bind_visibility_from(w['element_boost'], 'value')":
+        ('element_boost_weight',),
+    "train tab | fields().bind_visibility_from(w['element_boost'], 'value')":
+        ('element_boost_cycle_off', 'element_boost_cycle_on', 'element_boost_until_epochs', 'element_boost_until_steps'),
+    "train tab | w['region_steer_regions'].bind_visibility_from(w['region_steer'], 'value')":
+        ('region_steer_regions',),
+    "train tab | fields().bind_visibility_from(w['region_steer'], 'value')":
+        ('region_steer_ahead', 'region_steer_boost', 'region_steer_cap', 'region_steer_prior'),
+    "train tab | fields().bind_visibility_from(w['region_steer'], 'value') #2":
+        ('region_steer_holdout', 'region_steer_min', 'region_steer_signal', 'region_steer_step',
+         'region_steer_strength', 'region_steer_subject_ahead'),
+    "train tab | w['look_warmup_start'].bind_visibility_from(w['look_warmup'], 'value')":
+        ('look_warmup_start',),
+    "train tab | w['look_warmup_epochs'].bind_visibility_from(w['look_warmup'], 'value')":
+        ('look_warmup_epochs',),
+    "train tab | w['training_maps_images'].bind_visibility_from(w['training_maps'], 'value')":
+        ('training_maps_images',),
+    "train tab | w['training_maps_every'].bind_visibility_from(w['training_maps'], 'value')":
+        ('training_maps_every',),
+    "train tab | w['training_maps_trigger_off'].bind_visibility_from(w['training_maps'], 'value')":
+        ('training_maps_trigger_off',),
+    "train tab | iso_fields.bind_visibility_from(w['isolation'], 'value')":
+        ('dop_every', 'dop_weight', 'isolation_balance', 'isolation_class', 'isolation_keep_optimizer',
+         'isolation_kind', 'isolation_pair_weight', 'isolation_pairs'),
+    'train tab | preset_deletes[key].visible = False':
+        (),
+    "train tab.use_preset | preset_deletes[key].visible = str(e.value or '').startswith(MY_PRESET)":
+        (),
+    "train tab.refresh_presets | preset_deletes[key].visible = str(value or '').startswith(MY_PRESET)":
+        (),
+    "train tab | w['face_scale_span'].bind_visibility_from(w['likeness_normalize'], 'value')":
+        ('face_scale_span',),
+    "train tab | w['face_scale_curve'].bind_visibility_from(w['likeness_normalize'], 'value')":
+        ('face_scale_curve',),
+    "train tab | w['body_scale_span'].bind_visibility_from(w['likeness_normalize'], 'value')":
+        ('body_scale_span',),
+    "train tab | w['body_scale_curve'].bind_visibility_from(w['likeness_normalize'], 'value')":
+        ('body_scale_curve',),
+    "train tab | w['face_gold_select'].bind_visibility_from(w['face_gold'], 'value', backward=lambda m: m != 'off')":
+        ('face_gold_select',),
+    "train tab | w['likeness_lr_min'].bind_visibility_from(w['likeness_lr_control'], 'value')":
+        ('likeness_lr_min',),
+    "train tab | w['likeness_lr_max'].bind_visibility_from(w['likeness_lr_control'], 'value')":
+        ('likeness_lr_max',),
+    "train tab | w['likeness_lr_step'].bind_visibility_from(w['likeness_lr_control'], 'value')":
+        ('likeness_lr_step',),
+    "train tab | w['likeness_curriculum_strength'].bind_visibility_from(w['likeness_curriculum'], 'value')":
+        ('likeness_curriculum_strength',),
+    "train tab | w['likeness_curriculum_framing'].bind_visibility_from(w['likeness_curriculum'], 'value')":
+        ('likeness_curriculum_framing',),
+    "train tab | w['copy_max'].bind_visibility_from(w['copy_check'], 'value', backward=lambda m: m != 'off')":
+        ('copy_max',),
+    "train tab | w['probe_frames'].bind_visibility_from(w['model_preset'], 'value', lambda p: preset_arch(p, w['model_path'].value) in VIDEO_ARCHS)":
+        ('probe_frames',),
+    "train tab.show_probe_gpu | w['probe_device'].set_visibility(bool(w['probe_async'].value or w['sample_async'].value or w['maps_async'].value or w['sweep_async'].value))":
+        ('probe_device',),
+    "train tab | w['race_parallel'].bind_visibility_from(w['multi_gpu'], 'value', lambda x: x == 'data_parallel')":
+        ('race_parallel',),
+    "train tab.race_rules_visible | w['race_pick'].set_visibility(relay)":
+        ('race_pick',),
+    "train tab.race_rules_visible | w['race_pick_minutes'].set_visibility(relay and bool(w['race_pick'].value))":
+        ('race_pick_minutes',),
+    "train tab.race_rules_visible | w['race_drop_lowest'].set_visibility(not relay)":
+        ('race_drop_lowest',),
+    "train tab.race_rules_visible | w['race_drop_drift'].set_visibility(not relay)":
+        ('race_drop_drift',),
+    "train tab.race_rules_visible | w['race_drop_drift_probes'].set_visibility(drift_on)":
+        ('race_drop_drift_probes',),
+    "train tab.race_rules_visible | w['race_warmup_probes'].set_visibility(not relay and (bool(w['race_drop_lowest'].value) or drift_on))":
+        ('race_warmup_probes',),
+    "train tab.race_rules_visible | w['race_paired'].set_visibility(paired_on)":
+        ('race_paired',),
+    "train tab.race_rules_visible | w['race_drop_confidence'].set_visibility(paired_on and bool(w['race_paired'].value))":
+        ('race_drop_confidence',),
+    "train tab.race_rules_visible | w['race_drop_margin'].set_visibility(paired_on)":
+        ('race_drop_margin',),
+    "train tab.race_rules_visible | w['race_max_close_rounds'].set_visibility(paired_on and (margin_on or bool(w['race_paired'].value)))":
+        ('race_max_close_rounds',),
+    "train tab.race_rules_visible | w['race_patience_drop'].set_visibility(not relay)":
+        ('race_patience_drop',),
+    "train tab.race_rules_visible | w['race_patience'].set_visibility(not relay and bool(w['race_patience_drop'].value))":
+        ('race_patience',),
+    "train tab.race_rules_visible | w['race_patience_rising'].set_visibility(not relay and bool(w['race_patience_drop'].value))":
+        ('race_patience_rising',),
+    "train tab | soup_a14b_note.bind_visibility_from(w[vis_key], 'value', lambda _: not wan22_14b_field_visible('soup', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+        (),
+    "train tab | soup_body.bind_visibility_from(w[vis_key], 'value', lambda _: wan22_14b_field_visible('soup', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+        ('soup_files', 'soup_rank', 'soup_run', 'soup_strengths'),
+    "train tab | ema_a14b_note.bind_visibility_from(w[vis_key], 'value', lambda _: not wan22_14b_field_visible('posthoc_ema', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+        (),
+    "train tab | ema_beta.bind_visibility_from(ema_mode, 'value', lambda x: x == 'beta')":
+        ('ema_beta',),
+    "train tab | ema_beta2.bind_visibility_from(ema_mode, 'value', lambda x: x == 'beta')":
+        ('ema_beta2',),
+    "train tab | ema_sigma.bind_visibility_from(ema_mode, 'value', lambda x: x == 'sigma_rel')":
+        ('ema_sigma',),
+    "train tab | ema_body.bind_visibility_from(w[vis_key], 'value', lambda _: wan22_14b_field_visible('posthoc_ema', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+        ('ema_beta', 'ema_beta2', 'ema_files', 'ema_mode', 'ema_rank', 'ema_sigma'),
+    "train tab | noise_a14b_note.bind_visibility_from(w[vis_key], 'value', lambda _: not wan22_14b_field_visible('noise_check', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+        (),
+    "train tab | noise_body.bind_visibility_from(w[vis_key], 'value', lambda _: wan22_14b_field_visible('noise_check', preset_arch(w['model_preset'].value, w['model_path'].value)))":
+        ('noise_files', 'noise_run', 'noise_seeds'),
+}
+
+
+@functools.cache
+def visibility_sites(src: str) -> list[tuple[int, int, str]]:
+    """(first line, last line, site) for each show or hide site in the classic page's Train tab (the body of `with
+    ui.tab_panel(tab_train):`, the defs in it included): a bind_visibility* or set_visibility call, or a `.visible =`.
+    A site is named by its source, not its line: "<the defs it is in> | <receiver>.<method>(<arguments>)" or
+    "<defs> | <the assignment>", the receiver being where the widget is stored (`w['device']`), else the widget's maker
+    and label (`ui.select('Training GPU')`, a label cut at 40 characters), else its source; the same text twice gets
+    " #2", " #3" in the file's order."""
+    tree = webui_tree() if src == webui_source() else ast.parse(src)
+    train = next((n for n in ast.walk(tree) if isinstance(n, ast.With) and any(
+        ast.unparse(i.context_expr) == "ui.tab_panel(tab_train)" for i in n.items)), None)
+    assert train is not None, "the Train tab (with ui.tab_panel(tab_train):) is not in webui.py"
+    parents = {}
+    for node in ast.walk(train):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+
+    def where(node) -> str:
+        names, p = [], parents.get(node)
+        while p is not None:
+            if isinstance(p, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names.append(p.name)
+            p = parents.get(p)
+        return ".".join(["train tab"] + names[::-1])
+
+    def stored(call):
+        n = call
+        while isinstance(parents.get(n), (ast.Attribute, ast.Call)) and (
+                getattr(parents[n], "value", None) is n or getattr(parents[n], "func", None) is n):
+            n = parents[n]
+        p = parents.get(n)
+        return ast.unparse(p.targets[0]) if isinstance(p, ast.Assign) and p.value is n else None
+
+    def receiver(expr) -> str:
+        if not isinstance(expr, ast.Call):
+            return ast.unparse(expr)
+        root = expr
+        while isinstance(root, ast.Call) and isinstance(root.func, ast.Attribute) \
+                and isinstance(root.func.value, ast.Call):
+            root = root.func.value
+        if isinstance(root.func, ast.Attribute) and ast.unparse(root.func.value) != "ui":
+            return ast.unparse(root.func.value)  # w['x'].classes(...): the widget itself
+        label = next((a.value for a in root.args[:1] if isinstance(a, ast.Constant) and isinstance(a.value, str)),
+                     next((k.value.value for k in root.keywords if k.arg == "label"
+                           and isinstance(k.value, ast.Constant)), None))
+        if label is not None and len(label) > 40:  # (a hint's text: its start names it)
+            label = label[:40] + "..."
+        return f"{ast.unparse(root.func)}({label!r})" if label is not None else f"{ast.unparse(root.func)}()"
+
+    found = []
+    for node in ast.walk(train):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in VISIBILITY_CALLS:
+            args = ", ".join([ast.unparse(a) for a in node.args]
+                             + [f"{kw.arg}={ast.unparse(kw.value)}" for kw in node.keywords])
+            target = stored(node)
+            text = f"{target or receiver(node.func.value)}.{node.func.attr}({args})"
+        elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Attribute) and t.attr == "visible"
+                                                  for t in node.targets):
+            text = ast.unparse(node)
+        else:
+            continue
+        found.append((node.lineno, node.end_lineno, f"{where(node)} | {text}"))
+    found.sort()
+    seen: dict[str, int] = {}
+    out = []
+    for first, last, text in found:
+        seen[text] = seen.get(text, 0) + 1
+        out.append((first, last, text if seen[text] == 1 else f"{text} #{seen[text]}"))
+    return out
+
+
+def test_every_show_and_hide_site_is_listed_with_its_keys():
+    """Each show or hide site of the Train tab is on VISIBILITY_SITES with the Form keys it shows and hides (its own
+    control, the controls inside it; empty for a site that reaches none: a note, a button), and every key of
+    rules.VISIBLE is under a site: a new or changed site fails here until the table and this list have it."""
+    sites = {text for _, _, text in visibility_sites(webui_source())}
+    new = sorted(sites - set(VISIBILITY_SITES))
+    gone = sorted(set(VISIBILITY_SITES) - sites)
+    assert not new, ("Show or hide sites in webui.py's Train tab that VISIBILITY_SITES (tests/test_rules_boundary.py) "
+                     "lacks:\n  " + "\n  ".join(new) + "\nAdd each with the Form keys it reaches, and give those keys "
+                     "their condition in rules.VISIBLE (tests/test_visibility_live.py then checks it on the real page).")
+    assert not gone, f"VISIBILITY_SITES entries that webui.py no longer has: {gone}"
+    listed = {k for keys in VISIBILITY_SITES.values() for k in keys}
+    assert listed == set(rules.VISIBLE), (f"keys under a site but not in rules.VISIBLE: {sorted(listed - set(rules.VISIBLE))}"
+                                          f"; in rules.VISIBLE but under no site: {sorted(set(rules.VISIBLE) - listed)}")
+
+
+def test_the_visibility_scan_names_sites_by_their_source():
+    src = '''
+def build_page(f):
+    w = f.w
+    with ui.tab_panel(tab_train):
+        w["device"] = ui.select([], label="Training GPU").bind_visibility_from(w["multi_gpu"], "value", lambda x: x == "off")
+        with ui.row().bind_visibility_from(w["gc"], "value"):
+            pass
+        with ui.row().bind_visibility_from(w["gc"], "value"):
+            pass
+        w["x"].classes("a").bind_visibility_from(w["y"], "value")
+
+        def show(_=None):
+            note.visible = bool(w["z"].value)
+            box.set_visibility(False)
+    with ui.tab_panel(tab_wizard):
+        w["q"].bind_visibility_from(w["y"], "value")
+'''
+    assert [text for _, _, text in visibility_sites(src)] == [
+        "train tab | w['device'].bind_visibility_from(w['multi_gpu'], 'value', lambda x: x == 'off')",
+        "train tab | ui.row().bind_visibility_from(w['gc'], 'value')",
+        "train tab | ui.row().bind_visibility_from(w['gc'], 'value') #2",
+        "train tab | w['x'].bind_visibility_from(w['y'], 'value')",
+        "train tab.show | note.visible = bool(w['z'].value)",
+        "train tab.show | box.set_visibility(False)"]
 
 
 def test_every_wired_role_is_the_engines():
