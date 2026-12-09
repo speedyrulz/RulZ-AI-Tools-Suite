@@ -26,7 +26,7 @@ from . import civitai, config, fileops, fsops, hashing, runs, scan, sources, wsl
 from .config import Root, RootKind, Settings, Side
 from .fileops import OpFailed
 from .hashing import HashQueue
-from .index import Index, IndexDamaged, IndexMoveError, same_stat
+from .index import Index, IndexDamaged, same_stat
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +41,9 @@ STARTUP_WAIT_MAX = 90.0  # no job waits for the startup longer than this
 DISTROS_MAX_AGE = 300.0  # seconds before the cached distro list is refreshed in the background
 ACTIONS_LOG = 'actions.log'
 ACTIONS_LOG_MAX = 5 * 1024 * 1024  # actions.log is rotated (to actions.log.1, one generation) when it passes this size
+# "Rebuild index" on the Settings tab writes this file in the data folder; the next start that holds the instance lock
+# removes it and makes a new, empty index (the old one is kept as index.sqlite.before-rebuild-<time>)
+INDEX_REBUILD_MARKER = 'index.rebuild-requested'
 HASH_RELEASE_TIMEOUT = 120.0  # how long an action waits for the hash worker to let go of its file
 AUTO_EMPTY_WAIT = 900.0  # the auto-empty waits this long at most for a running scan or action to end
 DAY = 86400.0
@@ -102,7 +105,10 @@ class PlanChanged(ValueError):
 class Library:
     AUTO_EMPTY = True  # empty held entries older than holding_days once at each start (tests turn it off)
 
-    def __init__(self, settings: Settings | None = None, data_dir: Path | None = None) -> None:
+    def __init__(self, settings: Settings | None = None, data_dir: Path | None = None,
+                 allow_index_rebuild: bool = False) -> None:
+        """allow_index_rebuild: this process holds the instance lock of the data folder (main.py), so it may act on a
+        rebuild the user asked for (index.rebuild-requested). A Library built any other way never does."""
         self._dir = Path(data_dir) if data_dir else config.data_dir()
         self._dir.mkdir(parents=True, exist_ok=True)
         config.setup_logging(self._dir)
@@ -139,8 +145,13 @@ class Library:
         # an empty scratch index in a temp folder (removed in close()). It is checked again at the next start.
         self._index_damaged = False
         self._scratch_dir: str | None = None
+        # A rebuild the user asked for: only the process with the instance lock, and never in the inert state (then
+        # the request and the index are both left as they are). The request is taken first, so a crash or a failed
+        # move cannot make the following start rebuild a second time.
+        self._rebuild_failed = ''
+        rebuild = bool(allow_index_rebuild) and not self._inert and self._take_rebuild_request()
         try:
-            self._index = Index(config.index_path(self._dir), repair=not self._inert)
+            self._index = Index(config.index_path(self._dir), repair=not self._inert, rebuild=rebuild)
         except IndexDamaged as e:
             self._index_damaged = True
             self._scratch_dir = tempfile.mkdtemp(prefix='rulz-ml-scratch-')
@@ -157,7 +168,6 @@ class Library:
         # removed source's rows, so a scan can never put back rows of a source that was removed meanwhile. Held only
         # for one short index write; never while taking _lock.
         self._write_lock = threading.Lock()
-        self._rebuilding = False  # rebuild_index is swapping the index: nothing new starts (under _lock)
         self._distros_cache: tuple[float, list[str]] = (0.0, [])
         self._distros_busy = False
         self._distros_asked = False
@@ -280,9 +290,12 @@ class Library:
             out.append(dict(rebuilt, id='index-rebuilt', kind='info',
                             civitai_auto=bool(self._settings.civitai_auto), hash_auto=bool(self._settings.hash_auto)))
         replaced = getattr(self._index, 'replaced', None)
-        if replaced and 'index-replaced' not in self._dismissed:  # the user had the index replaced (rebuild_index)
+        if replaced and 'index-replaced' not in self._dismissed:  # the rebuild the user asked for, done at this start
             out.append(dict(replaced, id='index-replaced', kind='info',
                             civitai_auto=bool(self._settings.civitai_auto), hash_auto=bool(self._settings.hash_auto)))
+        failed = self._rebuild_failed or getattr(self._index, 'rebuild_failed', '')
+        if failed and 'index-rebuild-failed' not in self._dismissed:  # asked for, but nothing was changed
+            out.append({'id': 'index-rebuild-failed', 'kind': 'warn', 'reason': str(failed)})
         return out
 
     def dismiss_notice(self, notice_id: str) -> None:
@@ -512,66 +525,64 @@ class Library:
             self._settings = new
         return root
 
-    REBUILDING = 'The index is being rebuilt: try again in a moment.'
+    # ---- "Rebuild index": asked for now, done at the next start (before anything uses the index)
 
     def rebuild_blocker(self) -> str:
-        """Why the index cannot be rebuilt now ('' = it can): every other thread holds a connection to it while a
-        scan, hashing (running, or paused with files waiting), a Civitai run or a file action goes."""
-        with self._lock:
-            if self._inert:
-                return self.SETTINGS_PROBLEM
-            if self._closed:
-                return 'The app is closing.'
-            if self._rebuilding:
-                return self.REBUILDING
-            init = self._init_thread
-            if not self._ready.is_set() or (init is not None and init.is_alive()):
-                return 'The app is still starting: try again in a moment.'
-            if self._scan['running']:
-                return 'A scan is running: rebuild the index when it has finished.'
-            if self._act['running']:
-                return 'A file action is running: rebuild the index when it has finished.'
-            if self._civ['running']:
-                return 'A Civitai lookup is running: rebuild the index when it has finished.'
-        st = self._hash.status()
-        if st.get('running') or st.get('queue'):
-            return 'Files are being hashed or waiting to be hashed: rebuild the index when that has finished.'
-        return ''
+        """Why a rebuild cannot be asked for (or a request cancelled) now: the settings problem; '' otherwise. The
+        rebuild itself happens at the next start, before any scan, hashing, lookup or file action, so nothing that
+        runs now stands in its way."""
+        return self.SETTINGS_PROBLEM if self._inert else ''
 
-    def rebuild_index(self) -> dict:
-        """The user asked for a clean index. Refused (ValueError, plain reason) while the Library is inert or any
-        scan, hashing, Civitai run or file action goes. Otherwise: the old index.sqlite (and its -wal / -shm) is kept
-        as index.sqlite.before-rebuild-<time>, a new empty one is made and a scan starts; every file is hashed again
-        and the Civitai answers are fetched again (when the automatic lookup is on). Nothing is changed when the
-        old index cannot be moved. Blocks for a moment: call it off the UI loop. Returns {'kept': file name,
-        'scan_started': bool}."""
+    def _rebuild_marker(self) -> Path:
+        return self._dir / INDEX_REBUILD_MARKER
+
+    def index_rebuild_pending(self) -> bool:
+        """A rebuild was asked for and is done at the next start (the request file is there)."""
+        return os.path.lexists(self._rebuild_marker())
+
+    def request_index_rebuild(self) -> None:
+        """The user asked for a clean index: it is made when the app starts again. Writes the request file
+        (index.rebuild-requested: temp file, flushed, replaced). Refused (ValueError) while the Library is inert.
+        Nothing else changes now."""
         self._refuse_if_inert()
-        with self._lock:
-            why = self.rebuild_blocker()
-            if why:
-                raise ValueError(why)
-            self._rebuilding = True  # rescan, actions, hashing and Civitai wait until the swap is done
+        raw = (json.dumps({'requested_at': time.time()}) + '\n').encode('utf-8')
+        config._write_atomic(self._rebuild_marker(), raw)
+        log.warning('a rebuild of the index was asked for: it is done at the next start')
+
+    def cancel_index_rebuild(self) -> None:
+        """Take a request back: the request file (the app's own) is removed. Refused (ValueError) while the Library is
+        inert, like every other change in that state."""
+        self._refuse_if_inert()
         try:
-            try:
-                kept = self._index.replace_on_purpose()
-            except IndexMoveError as e:
-                raise ValueError('The index could not be moved aside (%s). Nothing was changed. Close any program '
-                                 'that uses it and try again.' % (e.__cause__ or e)) from e
-            if self._active:  # the rows belong to this distro: else the next start drops the WSL rows
-                self._index.set_meta('wsl_distro', self._active)
-            with self._lock:
-                self._scan['finished_at'] = None
-                self._dismissed.discard('index-replaced')
-        finally:
-            with self._lock:
-                self._rebuilding = False
-        started = True
+            os.unlink(self._rebuild_marker())
+        except FileNotFoundError:
+            return
+        log.warning('the requested rebuild of the index was cancelled')
+
+    def _take_rebuild_request(self) -> bool:
+        """(At start, before the index is opened.) True when a rebuild was asked for and its request file is now
+        removed: the request is taken before the move, so a crash or a failed move never makes a second start
+        rebuild again. A file that cannot be read or parsed still counts (only the app writes it). A file that
+        cannot be removed means no rebuild at this start (else every start would rebuild); the page says so."""
+        marker = self._rebuild_marker()
+        if not os.path.lexists(marker):
+            return False
         try:
-            self.rescan()
-        except ValueError as e:
-            started = False
-            log.warning('the scan after the index rebuild did not start: %s', e)
-        return {'kept': Path(kept).name, 'scan_started': started}
+            asked = json.loads(marker.read_text(encoding='utf-8'))
+            when = asked.get('requested_at') if isinstance(asked, dict) else None
+        except (OSError, ValueError) as e:
+            when = None
+            log.warning('the index rebuild request %s could not be read (%s); it counts as a request', marker.name, e)
+        try:
+            os.unlink(marker)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            self._rebuild_failed = 'the request file %s could not be removed (%s)' % (marker.name, e)
+            log.warning('the index is not rebuilt: %s', self._rebuild_failed)
+            return False
+        log.warning('the index is rebuilt at this start, as asked (request time %r)', when)
+        return True
 
     def remove_root(self, root_id: str) -> None:
         """Forgets the root and its index rows. Nothing on disk is touched."""
@@ -624,8 +635,6 @@ class Library:
         runs: scans and actions exclude each other."""
         self._refuse_if_inert()
         with self._lock:
-            if self._rebuilding:
-                raise ValueError(self.REBUILDING)
             if self._act['running'] and self._act['op'] != 'auto-empty':  # it only touches holding folders
                 raise ValueError('A file action is running: scan when it has finished.')
             if self._scan['running'] or self._closed:
@@ -720,8 +729,9 @@ class Library:
                 else:
                     log.warning('scan of %s was not complete; rows kept', root.id)
             # A cancelled scan (the user's Cancel, or the app closing) is not a finished one: the scan log and
-            # "finished_at" record only a scan that went through its list of sources.
-            if not self._scan_cancel.is_set():
+            # "finished_at" record only a scan that went through its list of sources. close() sets _shutdown before
+            # it cancels the scan, so a scan that ends in between is not a finished one either.
+            if not self._scan_cancel.is_set() and not self._shutdown.is_set():
                 self._index.finish_scan(scan_id)
                 finished = True
             self._relink()
@@ -926,7 +936,7 @@ class Library:
 
     def _start_hash(self, keys: list[str] | None) -> None:
         with self._lock:
-            if self._closed or self._inert or self._rebuilding:
+            if self._closed or self._inert:
                 return
         # "Hash all" (no keys) keeps to the sources that are turned on; explicit keys are hashed as asked
         self._hash.start(keys, root_ids=None if keys is not None else set(self._enabled_ids()))
@@ -985,7 +995,7 @@ class Library:
     def civitai_lookup_all(self) -> None:
         self._refuse_if_inert()
         with self._lock:
-            if self._civ['running'] or self._closed or self._rebuilding:
+            if self._civ['running'] or self._closed:
                 return
             self._civ.update(running=True, done=0, total=0, errors=0, stopped='')
         threading.Thread(target=self._civitai_worker, name='ml-civitai', daemon=True).start()
@@ -1453,8 +1463,6 @@ class Library:
         with self._lock:
             if self._closed:
                 raise ValueError('The app is closing.')
-            if self._rebuilding:
-                raise ValueError(self.REBUILDING)
             if self._act['running']:
                 raise ValueError('Another file action is running: wait for it to finish.')
             if self._scan['running']:
@@ -1475,7 +1483,7 @@ class Library:
         """Become the one running action. allow_scan: the auto-empty only touches holding folders, which scans
         skip, so it may run beside a scan (and a scan may start beside it)."""
         with self._lock:
-            if self._closed or self._rebuilding or self._act['running'] or (self._scan['running'] and not allow_scan):
+            if self._closed or self._act['running'] or (self._scan['running'] and not allow_scan):
                 return False
             self._act.update(running=True, op=op, name=name, phase='', done=0, total=0, message='', error='',
                              error_code='', _base=0)
@@ -1979,12 +1987,32 @@ class Library:
                     open_.pop(rec.get('action'), None)
         return open_
 
+    @staticmethod
+    def _copy_for_history(path: Path, dst: Path) -> None:
+        """dst becomes a copy of path, which is not moved: a hard link, else a copy of the bytes (flushed to disk).
+        dst is the app's own temp name; one left by an earlier kill is removed first."""
+        try:
+            os.unlink(dst)
+        except FileNotFoundError:
+            pass
+        try:
+            os.link(path, dst)
+            return
+        except OSError as e:
+            log.info('no hard link for the action log history (%s): copying it', e)
+        with open(path, 'rb') as src, open(dst, 'wb') as out:
+            shutil.copyfileobj(src, out, 1024 * 1024)
+            out.flush()
+            os.fsync(out.fileno())
+
     def _rotate_actions_log(self, path: Path) -> None:
-        """(under _log_lock) When actions.log has passed ACTIONS_LOG_MAX: it becomes actions.log.1 (the one older
-        generation kept; an earlier .1 is replaced) and a new actions.log starts with the start lines of the actions
-        that have not ended, so the start-up check finds them from the current file alone. The new file is written
-        first and swapped in last, so a kill in between leaves actions.log.1 holding everything. A failure leaves
-        the log as it is, and it is tried again after it has grown some more."""
+        """(under _log_lock) When actions.log has passed ACTIONS_LOG_MAX, a new actions.log starts with the start
+        lines of the actions that have not ended, and the old content is kept as actions.log.1 (one older generation;
+        an earlier .1 is replaced). actions.log is never moved and never absent: actions.log.new is written with the
+        carried lines first (flushed to disk), actions.log.1 is made a copy of the current file (a hard link to a temp
+        name replaced onto .1, or a copy of the bytes), and one os.replace(new, actions.log) swaps last. A kill or a
+        failure before that swap leaves actions.log as it was, holding everything; the start-up check reads it alone.
+        A failure leaves the log as it is (.new is removed), and it is tried again after it has grown some more."""
         try:
             size = path.stat().st_size
         except OSError:
@@ -1992,17 +2020,20 @@ class Library:
         if size < max(ACTIONS_LOG_MAX, self._log_rotate_floor):
             return
         new = path.with_name(path.name + '.new')
+        old = path.with_name(path.name + '.1')
+        part = path.with_name(path.name + '.1.part')  # the copy that becomes .1
         try:
             carried = [raw for raw, _rec in self._open_actions(path).values()]
             with open(new, 'w', encoding='utf-8') as f:
                 f.write(''.join(carried))
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(path, path.with_name(path.name + '.1'))
-            os.replace(new, path)
+            self._copy_for_history(path, part)
+            os.replace(part, old)
+            os.replace(new, path)  # the one swap: before it actions.log holds everything, after it the carried lines
             # a log that opens with many unfinished actions is not rotated again at once
             self._log_rotate_floor = (path.stat().st_size if carried else 0) + ACTIONS_LOG_MAX
-            log.info('%s was rotated: %d bytes became %s.1, %d unfinished action(s) carried over', path.name, size,
+            log.info('%s was rotated: %d bytes kept as %s.1, %d unfinished action(s) carried over', path.name, size,
                      path.name, len(carried))
         except OSError:
             log.exception('could not rotate the action log')
@@ -2011,14 +2042,18 @@ class Library:
                 new.unlink()
             except OSError:
                 pass
+        finally:
+            # left over when the replace onto .1 failed, or did nothing (.1 was already a link to the same file)
+            try:
+                part.unlink()
+            except OSError:
+                pass
 
     def _note_unfinished_actions(self) -> None:
         """Log (never delete) actions that started and never ended, with the partial copies they may have left.
-        Reads actions.log as a stream; the older actions.log.1 only when actions.log is not there (a kill between the
-        two renames of a rotation: it then holds everything)."""
+        Reads actions.log alone, as a stream: a rotation never moves it, and it holds every action that has not
+        ended (actions.log.1 is an older copy, history only)."""
         path = self._dir / ACTIONS_LOG
-        if not os.path.lexists(path):
-            path = path.with_name(path.name + '.1')
         try:
             open_ = {k: rec for k, (_raw, rec) in self._open_actions(path).items()}
         except OSError:

@@ -82,17 +82,19 @@ def _from_row(root: Root, old: dict, path: str, size, mtime, fmt: str, is_link: 
 def _root_has_rows(root: Root, known, has_known) -> bool:
     """Does the index hold any row of this root? (Only then is the two-pass WSL rescan worth its second helper
     start.) `has_known` says so when the caller gives it (the Library does: Index.has_rows); a caller that gives
-    nothing has the index `known` belongs to asked, by has_rows, else by listing the keys."""
-    if has_known is not None:
-        return bool(has_known())
-    owner = getattr(known, '__self__', None)
-    ask = getattr(owner, 'has_rows', None)
+    nothing has the index `known` belongs to asked, by has_rows, else by listing the keys. When the index cannot
+    say (an exception from any of them), False: the one-pass scan is always right."""
     try:
+        if has_known is not None:
+            return bool(has_known())
+        owner = getattr(known, '__self__', None)
+        ask = getattr(owner, 'has_rows', None)
         if ask is not None:
             return bool(ask(root.id))
         keys_for_root = getattr(owner, 'keys_for_root', None)
         return bool(keys_for_root(root.id)) if keys_for_root else False
-    except Exception:  # the index could not say: the full scan is always right
+    except Exception as e:  # the index could not say: the full scan is always right
+        log.warning('could not ask the index whether %s has rows (%s): one-pass scan', root.id, e)
         return False
 
 

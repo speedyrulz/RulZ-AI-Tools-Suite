@@ -46,9 +46,8 @@ class SettingsTab:
         self._syncing_theme = False
         self._notes_box: Any = None  # info lines from the Library (a folder id that settings.json holds twice)
         self._notes_sig: tuple = ()
-        self._rebuild_button: Any = None
-        self._rebuild_blocker: str | None = None  # the reason the button is off now ('' = on); None = not shown yet
-        self._rebuilding = False
+        self._index_box: Any = None  # "Rebuild index", or the pending line with "Cancel the rebuild"
+        self._index_sig: tuple | None = None  # (pending, reason the button is off) as last drawn
 
     def _settings_problem(self) -> bool:
         """True while the settings file could not be read: then nothing here can be changed in this run."""
@@ -195,11 +194,10 @@ class SettingsTab:
                     with ui.column().classes('gap-0'):
                         ui.label('Index').classes('rz-title')
                         ui.label('The index is the list of your files with their hashes and Civitai details. '
-                                 'Rebuilding makes a new, empty one and scans again; the current one is kept next to '
-                                 'it. Files on disk are never touched.').classes('text-xs rulz-muted')
-                self._rebuild_button = ui.button('Rebuild index', icon='build', on_click=self._ask_rebuild, color=None) \
-                    .props('outline dense no-caps')
-                ui.timer(1.0, self._sync_rebuild_button)
+                                 'Rebuilding makes a new, empty one when you restart the app and scans again; the '
+                                 'current one is kept next to it. Files on disk are never touched.') \
+                            .classes('text-xs rulz-muted')
+                self._index_box = ui.column().classes('w-full gap-2')
 
             # Appearance
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
@@ -221,7 +219,6 @@ class SettingsTab:
                 if control is not None:
                     control.disable()
         self._show_notes()
-        self._sync_rebuild_button()
         self.refresh()
 
     # ---- info lines from the Library
@@ -258,41 +255,60 @@ class SettingsTab:
                 pass
         self._show_notes()
 
-    # ---- Rebuild index
+    # ---- Rebuild index: asked for here, done when the app starts again
 
     def _blocker(self) -> str:
+        """Why the index section's button is off ('' = on): the settings problem, or a Library without the request."""
+        if self._settings_problem():
+            return 'The settings cannot be changed until the problem with the settings file is solved.'
+        if not callable(getattr(self.library, 'request_index_rebuild', None)):
+            return 'The index cannot be rebuilt here.'
         get = getattr(self.library, 'rebuild_blocker', None)
         if not callable(get):
-            return 'The index cannot be rebuilt here.'
+            return ''
         try:
             return str(get() or '')
         except Exception as exc:
             return str(exc)
 
-    def _sync_rebuild_button(self) -> None:
-        """The button is off, with the reason as its tooltip, while the Library says the index cannot be rebuilt."""
-        btn = self._rebuild_button
-        if btn is None:
+    def _rebuild_pending(self) -> bool:
+        get = getattr(self.library, 'index_rebuild_pending', None)
+        try:
+            return bool(get()) if callable(get) else False
+        except Exception:
+            return False
+
+    def _show_index_state(self) -> None:
+        """Shows the Rebuild index button, or (while a request waits for the next start) the pending line with the
+        Cancel the rebuild button. A button is off, with the reason as its tooltip, while the settings have a
+        problem."""
+        box = self._index_box
+        if box is None:
             return
-        why = 'The settings cannot be changed until the problem with the settings file is solved.' \
-            if self._settings_problem() else self._blocker()
-        if self._rebuilding:
-            why = why or 'The index is being rebuilt.'
-        if why == self._rebuild_blocker:
+        sig = (self._rebuild_pending(), self._blocker())
+        if sig == self._index_sig:
             return
-        self._rebuild_blocker = why
-        btn.clear()  # the tooltip of the last state
-        if why:
-            btn.disable()
-            btn.tooltip(why)
-        else:
-            btn.enable()
+        self._index_sig = sig
+        pending, why = sig
+        box.clear()
+        with box:
+            if pending:
+                # same look as the distro's "Restart RulZ Model Library to use this distro." note
+                ui.label('The index will be rebuilt when you restart the app.').classes('text-xs rz-accent')
+                btn = ui.button('Cancel the rebuild', icon='undo', on_click=self._cancel_rebuild, color=None) \
+                    .props('outline dense no-caps')
+            else:
+                btn = ui.button('Rebuild index', icon='build', on_click=self._ask_rebuild, color=None) \
+                    .props('outline dense no-caps')
+            if why:
+                btn.disable()
+                btn.tooltip(why)
 
     async def _ask_rebuild(self) -> None:
-        """Ask first, saying what it costs; nothing changes before the user confirms."""
-        self._sync_rebuild_button()
-        if self._rebuild_blocker or self._rebuilding:
-            return
+        """Ask first, saying what it costs; nothing is asked for before the user confirms."""
+        self._show_index_state()
+        if self._index_sig is None or self._index_sig[0] or self._index_sig[1]:
+            return  # already asked for, or off
         try:
             totals = await run.io_bound(self.library.totals)
         except Exception:
@@ -307,10 +323,10 @@ class SettingsTab:
             (' (the automatic lookup is on).' if civ_auto else ' when you look them up again.'),
             'The current index is not deleted: it is kept next to the new one as '
             'index.sqlite.before-rebuild-<date>.',
-            'Your files are not touched. A scan starts at once.',
+            'It happens when you restart the app; until then nothing changes. Your files on disk are never touched.',
         ]
         with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
-            ui.label('Rebuild the index?').classes('rz-title')
+            ui.label('Rebuild the index when the app starts again?').classes('rz-title')
             for line in lines:
                 ui.label(line).classes('text-sm')
             with ui.row().classes('w-full justify-end gap-2'):
@@ -318,27 +334,33 @@ class SettingsTab:
 
                 async def go(_=None) -> None:
                     dialog.close()
-                    await self._rebuild_index()
+                    await self._request_rebuild()
 
-                ui.button('Rebuild index', color=None, on_click=go).props('unelevated dense no-caps color=primary')
+                ui.button('Rebuild at the next start', color=None, on_click=go) \
+                    .props('unelevated dense no-caps color=primary')
         dialog.open()
 
-    async def _rebuild_index(self) -> None:
-        if self._rebuilding:
-            return
-        self._rebuilding = True
-        self._sync_rebuild_button()
+    async def _request_rebuild(self) -> None:
         try:
-            await run.io_bound(self.library.rebuild_index)
-        except ValueError as exc:  # a plain reason: nothing was changed
+            await run.io_bound(self.library.request_index_rebuild)
+        except ValueError as exc:  # a plain reason: nothing was asked for
             notify_error(str(exc))
         except Exception as exc:
-            notify_error(f'Could not rebuild the index: {exc}')
+            notify_error(f'Could not ask for the rebuild: {exc}')
         else:
-            notify_ok('A new index was made. Scanning your folders again.')
-        finally:
-            self._rebuilding = False
-            self._sync_rebuild_button()
+            notify_ok('The index will be rebuilt when you restart the app.')
+        self._show_index_state()
+
+    async def _cancel_rebuild(self) -> None:
+        try:
+            await run.io_bound(self.library.cancel_index_rebuild)
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not cancel the rebuild: {exc}')
+        else:
+            notify_ok('The rebuild was cancelled.')
+        self._show_index_state()
 
     @staticmethod
     def _distro_options(settings: Any, distros: list[str]) -> dict[str, str]:
@@ -374,6 +396,7 @@ class SettingsTab:
 
     def refresh(self) -> None:
         self._show_notes()
+        self._show_index_state()
         self._sync_values()
         self._refresh_distro_options()
         if self._roots_box is None:
@@ -424,6 +447,7 @@ class SettingsTab:
             notify_error(f'Could not save: {exc}')
             self.refresh()  # redraws the switches from the saved settings
             return
+        self._show_notes()  # a save rewrites the whole file: a note about a repeated folder id goes at once
         if self.on_roots_changed:
             self.on_roots_changed()
 
@@ -521,6 +545,7 @@ class SettingsTab:
             self._saving_distro = False
         notify_ok('WSL distro saved.')
         self._show_distro_note()
+        self._show_notes()  # a save rewrites the whole file: a note about a repeated folder id goes at once
 
     def _show_distro_note(self) -> None:
         """Show the restart note while the saved distro is not the one this process was started with."""
@@ -630,6 +655,7 @@ class SettingsTab:
         if 'holding_days' in fields:
             notify_ok('Saved.')
         self._sync_values()  # the controls show what is saved now
+        self._show_notes()  # a save rewrites the whole file: a note about a repeated folder id goes at once
         return True
 
     async def _save_bool(self, field: str, value: bool, switch: Any = None) -> None:
@@ -670,6 +696,9 @@ class SettingsTab:
         self.look.set_dark(value != 'light')
 
     def _on_look_changed(self, dark: bool) -> None:
+        # PageLook.set_dark has saved the theme (a save rewrites the whole file): a note about a repeated folder id
+        # goes at once, also after the header's theme button
+        self._show_notes()
         if self._theme_toggle is None:
             return
         self._syncing_theme = True

@@ -96,11 +96,13 @@ files under 1 MB are skipped).
   line under the button shows how far it is; if the run stops (for example because Civitai asks to slow down), the line
   says why. If `settings.json` lists the same folder id twice, the second entry is ignored and the Settings tab says
   so once; the next time you change a setting the file is written without it.
-- **Rebuild index** (Settings, *Index*): makes a new, empty index and scans your folders again. Every file is hashed
-  again (the confirm window says how much data that is) and the Civitai details are fetched again. The index you had
-  is not deleted: it stays next to the new one as `index.sqlite.before-rebuild-<date>` in the data folder. Your model
-  files are never touched. The button is off, with the reason, while a scan, hashing, a Civitai lookup or a file
-  action is running, and while the settings file has a problem.
+- **Rebuild index** (Settings, *Index*): asks first, then makes a new, empty index **the next time you start the
+  app**, and that start's scan fills it again. Every file is hashed again (the confirm window says how much data that
+  is) and the Civitai details are fetched again. Until you restart nothing changes: the section says "The index will
+  be rebuilt when you restart the app." and has a **Cancel the rebuild** button instead. The index you had is not
+  deleted: it stays next to the new one as `index.sqlite.before-rebuild-<date>` in the data folder. Your model files
+  are never touched. After the restart a note at the top of the page says the index was rebuilt, or why it could not
+  be (then nothing was changed and you can ask again). The buttons are off while the settings file has a problem.
 
 **Hash all** and the automatic hashing after a scan only cover folders that are turned on in **Settings**. If Civitai
 asks the app to slow down, the lookup waits (as long as Civitai asks, at most 5 minutes; otherwise 30, 60 and 120
