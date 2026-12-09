@@ -454,6 +454,14 @@ describe('tool calls of a model on a rented instance', () => {
     expect(localRoots({ target: 'C:\\apps\\unpacked' })).toEqual(['C:\\apps\\unpacked'])
     expect(localRoots({ target: 'C:\\apps\\a.exe', clone: { outputDir: 'D:\\out' } as never })).toEqual(['C:\\apps', 'D:\\out'])
     expect(localRoots(undefined)).toEqual([])
+    // A file in a drive root, a user profile or its Desktop, Downloads, Documents or OneDrive folders: only the file itself.
+    for (const dir of ['C:\\', 'c:\\users\\Me', 'C:\\Users\\me\\Desktop', 'C:\\Users\\me\\Downloads\\', 'C:\\Users\\me\\Documents', 'C:\\Users\\me\\OneDrive', 'C:\\Users\\me\\OneDrive - Firm', 'C:\\Users\\me\\OneDrive - Firm\\Desktop', 'C:\\Users\\me\\OneDrive\\Documents']) {
+      const target = `${dir.replace(/\\+$/, '')}\\app.exe`
+      expect(localRoots({ target }), dir).toEqual([target])
+    }
+    expect(localRoots({ target: 'C:\\Program Files\\App\\app.exe' })).toEqual(['C:\\Program Files\\App'])
+    expect(localRoots({ target: 'C:\\Users\\me\\Desktop\\proj\\app.exe' })).toEqual(['C:\\Users\\me\\Desktop\\proj'])
+    expect(localRoots({ target: 'C:\\Users\\me\\Desktop' })).toEqual(['C:\\Users\\me\\Desktop'])
     // A file in the root of a drive has no usable folder: nothing is unasked.
     expect(runsWithoutAsking({ confirmToolCalls: true, allowedTools: [], re: { autoApproveStatic: true } }, tool('rulz', 'grep'), true, undefined, { args: '{"pattern":"x","path":"C:\\\\"}', roots: localRoots({ target: 'C:\\a.exe' }) })).toBe(false)
   })

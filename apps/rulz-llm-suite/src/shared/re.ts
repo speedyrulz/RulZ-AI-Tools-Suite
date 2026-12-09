@@ -249,7 +249,11 @@ export function localRoots(re: Pick<ReSession, 'target' | 'clone'> | undefined):
   const target = unquotePath(re.target)
   // No file system here: a last name with an extension is a file, so its folder is meant; anything else is a folder.
   const isFile = /[\\/][^\\/]*\.[A-Za-z0-9_+-]{1,10}$/.test(target)
-  return [isFile ? target.replace(/[\\/][^\\/]*$/, '') : target, ...(re.clone ? [re.clone.outputDir] : [])]
+  // The folder of a file target is too wide when it is a drive root, a user profile, or one of its Desktop, Downloads,
+  // Documents or OneDrive folders: then only the file itself counts, and a search anywhere else asks.
+  const parent = isFile ? target.replace(/[\\/][^\\/]*$/, '') : target
+  const broad = isFile && /^[a-z]:$|^[a-z]:[\\/]users[\\/][^\\/]+([\\/](desktop|downloads|documents|onedrive[^\\/]*([\\/](desktop|downloads|documents)?)?))?$/i.test(parent.replace(/[\\/]+$/, ''))
+  return [isFile && broad ? target : parent, ...(re.clone ? [re.clone.outputDir] : [])]
 }
 
 const isGrep = (tool: NamedTool): boolean => tool.server === 'rulz' && tool.name === 'grep'

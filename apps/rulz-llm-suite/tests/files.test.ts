@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -154,6 +154,34 @@ describe('grep', () => {
       expect(hits.map((l) => l.split(': ')[0])).toEqual(['two.js:1:1001', 'two.js:1:121004'])
     }
     expect((await grepFiles({ pattern: 'hit', path: join(g, 'two.js'), limit: 1 })).text).toMatch(/limit of 1 matching lines/)
+  })
+  it('reports the right column after a character whose lower case is longer', async () => {
+    writeFileSync(join(g, 'dotted.js'), 'İ'.repeat(400) + 'Needle')
+    const r = await grepFiles({ pattern: 'needle', path: join(g, 'dotted.js') })
+    expect(r.text.split('\n')[1].startsWith('dotted.js:1:401: ')).toBe(true)
+  })
+  it('refuses a path that goes through a link, naming the real path, and skips linked files', async () => {
+    const real = join(g, 'sub')
+    const link = join(g, 'linked')
+    symlinkSync(real, link, 'junction')
+    const r = await grepFiles({ pattern: 'token', path: join(link, 'b.json') })
+    expect(r.isError).toBe(true)
+    expect(r.text).toContain(`Search "${join(real, 'b.json')}" instead.`)
+    const folder = await grepFiles({ pattern: 'token', path: link })
+    expect(folder.isError).toBe(true)
+    expect(folder.text).toContain(`Search "${real}" instead.`)
+    expect((await grepFiles({ pattern: 'token', path: join(real, 'b.json') })).text).toContain('b.json:1:')
+    // The same folder written in other letter case or with a trailing separator is not a link.
+    expect((await grepFiles({ pattern: 'token', path: `${real.toUpperCase()}\\` })).isError).toBe(false)
+    // A folder walk does not follow the link, so the file is found once, under its real name.
+    const walk = await grepFiles({ pattern: 'token', path: g, glob: '*.json' })
+    expect(walk.text.split('\n').filter((l) => l.includes('b.json'))).toHaveLength(1)
+    try {
+      symlinkSync(join(real, 'b.json'), join(g, 'file-link.json'), 'file')
+      expect((await grepFiles({ pattern: 'token', path: g, glob: 'file-link*' })).text).toMatch(/^No matches/)
+    } catch {
+      // Creating a file link needs a privilege on Windows; the folder link above is the one that matters.
+    }
   })
   it('does not loop on a regular expression that matches nothing-length', async () => {
     const r = await grepFiles({ pattern: 'x*', path: join(g, 'two.js'), regex: true, limit: 5 })

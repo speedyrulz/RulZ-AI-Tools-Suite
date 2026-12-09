@@ -364,9 +364,6 @@ export async function findFiles(
 
 const GREP_MAX_FILE_BYTES = 20 * 1024 * 1024
 const GREP_MAX_TOTAL_BYTES = 500 * 1024 * 1024
-/** Regular expressions run on long lines in windows of this many characters, each overlapping the last by GREP_OVERLAP. */
-const GREP_WINDOW = 100_000
-const GREP_OVERLAP = 1_000
 /** Longest line shown whole; a longer one (a minified bundle) is cut around each match and every match on it is reported. */
 const GREP_SHOW_CHARS = 300
 
@@ -400,16 +397,13 @@ export async function grepFiles(
   if (typeof args.pattern !== 'string' || !args.pattern) return { text: 'A pattern is required: the text to look for.', isError: true }
   const pattern = args.pattern
   const caseSensitive = args.case_sensitive === true
-  // Plain text is found with indexOf (linear, nothing a model wrote can run long); only a regular expression needs a RegExp.
-  const plain = args.regex !== true
-  const needle = caseSensitive ? pattern : pattern.toLowerCase()
-  let re = /(?:)/g
-  if (!plain) {
-    try {
-      re = new RegExp(pattern, caseSensitive ? 'g' : 'gi')
-    } catch (e) {
-      return { text: `Invalid regular expression "${pattern}": ${(e as Error).message}`, isError: true }
-    }
+  // Plain text is an escaped literal run through the same RegExp path, so columns come from the original line.
+  let re: RegExp
+  try {
+    const source = args.regex === true ? pattern : pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    re = new RegExp(source, caseSensitive ? 'g' : 'gi')
+  } catch (e) {
+    return { text: `Invalid regular expression "${pattern}": ${(e as Error).message}`, isError: true }
   }
   const matchName = typeof args.glob === 'string' && args.glob.trim() ? nameMatcher(args.glob) : () => true
   const context = clampInt(args.context, 0, 0, 5)
@@ -420,6 +414,11 @@ export async function grepFiles(
   let st
   try {
     st = await fs.stat(root)
+    // The approval check reads the path as text, so a path through a link (or a short name) must not be followed: the model
+    // is told the real path and asks again with it, and that one is checked as it is.
+    const real = await fs.realpath(root)
+    const norm = (p: string): string => p.replace(/[\\/]+/g, '\\').replace(/\\+$/, '').toLowerCase()
+    if (norm(real) !== norm(root)) return { text: `"${root}" goes through a link or short name to "${real}". Search "${real}" instead.`, isError: true }
   } catch (e) {
     return { text: explain(e, root), isError: true }
   }
@@ -449,40 +448,14 @@ export async function grepFiles(
   const findHits = (line: string, room: number): number[] => {
     const long = line.length > GREP_SHOW_CHARS
     const found: number[] = []
-    if (plain) {
-      const hay = caseSensitive ? line : line.toLowerCase()
-      for (let from = 0; ; ) {
-        const k = hay.indexOf(needle, from)
-        if (k < 0) break
-        found.push(k)
-        if (!long || found.length >= room) break
-        from = k + needle.length
-      }
-      return found
+    // The whole line at once (the worker's hard time limit covers a slow expression); a long line reports every match.
+    re.lastIndex = 0
+    for (let m = re.exec(line); m && found.length < room; m = re.exec(line)) {
+      found.push(m.index)
+      if (!long) break
+      if (m[0] === '') re.lastIndex++
     }
-    if (!long) {
-      re.lastIndex = 0
-      const m = re.exec(line)
-      if (m) found.push(m.index)
-      return found
-    }
-    // A long line is searched in overlapping windows, so a match anywhere on it is found and none is counted twice.
-    const seen = new Set<number>()
-    for (let start = 0; start < line.length && found.length < room; start += GREP_WINDOW - GREP_OVERLAP) {
-      if (stopNow()) break
-      const win = line.slice(start, start + GREP_WINDOW)
-      re.lastIndex = 0
-      for (let m = re.exec(win); m && found.length < room; m = re.exec(win)) {
-        if (m[0] === '') re.lastIndex++
-        const pos = start + m.index
-        if (!seen.has(pos)) {
-          seen.add(pos)
-          found.push(pos)
-        }
-      }
-      if (start + GREP_WINDOW >= line.length) break
-    }
-    return found.sort((x, y) => x - y)
+    return found
   }
 
   const searchFile = async (full: string, size: number): Promise<void> => {
