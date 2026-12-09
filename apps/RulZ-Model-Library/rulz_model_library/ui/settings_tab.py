@@ -392,8 +392,21 @@ class SettingsTab:
             notify_error(f'Enter a whole number of days from 0 to {HOLDING_DAYS_MAX}.')
             inp.set_value(saved)
             return
-        if days != saved:
-            await self._save_fields({'holding_days': days}, revert=lambda: inp.set_value(saved))
+        # The file's holding_days could not be read (it is 0 in memory): saving the same number is the user's
+        # confirmation, and rewrites the file cleanly. Once per run; after that only real changes are saved.
+        confirm = not getattr(self, '_days_confirmed', False) and self._holding_days_invalid()
+        if days != saved or confirm:
+            if await self._save_fields({'holding_days': days}, revert=lambda: inp.set_value(saved)) and confirm:
+                self._days_confirmed = True
+
+    def _holding_days_invalid(self) -> bool:
+        get = getattr(self.library, 'settings_status', None)
+        try:
+            st = (get() or {}) if callable(get) else {}
+        except Exception:
+            return False
+        return st.get('state') == 'invalid' and 'holding_days' in (st.get('invalid_fields') or []) \
+            and not st.get('problem')
 
     async def _save_fields(self, fields: dict[str, Any], revert: Callable[[], None] | None = None) -> bool:
         """Save settings fields off the event loop; on failure say so and put the control back."""

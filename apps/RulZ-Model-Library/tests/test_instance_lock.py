@@ -82,12 +82,34 @@ def test_the_search_asks_the_settings_port_again_each_round_even_when_asking_is_
     assert _time.monotonic() - start < 3.5
 
 
-def test_a_port_nobody_listens_on_is_not_asked(monkeypatch, listening):
+def test_a_port_nobody_listens_on_is_not_asked_but_the_settings_port_always_is(monkeypatch, listening):
+    listening.discard(8785)  # the settings port looks free (on Windows a copy on 0.0.0.0 can look like that)
     asked = []
     monkeypatch.setattr(main_mod, '_already_running', lambda port: asked.append(port) or False)
     monkeypatch.setattr(main_mod, 'RUNNING_WAIT', 0.2)
     assert main_mod._find_running('127.0.0.1', 8785) is None
+    assert 8785 in asked
     assert set(asked) <= {8785, 8786}
+
+
+def test_a_copy_on_all_interfaces_is_found_although_its_port_looks_free(monkeypatch, listening):
+    listening.clear()  # every bind on 127.0.0.1 succeeds
+    monkeypatch.setattr(main_mod, '_already_running', lambda port: port == 8785)
+    monkeypatch.setattr(main_mod, 'RUNNING_WAIT', 0.2)
+    assert main_mod._find_running('127.0.0.1', 8785) == 8785
+
+
+def test_port_candidates_stop_at_65535():
+    assert main_mod._port_candidates(65530) == [65530, 65531, 65532, 65533, 65534, 65535]
+    assert main_mod._port_candidates(65535) == [65535]
+    assert main_mod._port_candidates(8785) == list(range(8785, 8815))
+
+
+def test_the_search_near_the_top_port_raises_nothing(monkeypatch):
+    monkeypatch.setattr(main_mod, '_already_running', lambda port: False)
+    monkeypatch.setattr(main_mod, 'RUNNING_WAIT', 0.2)
+    monkeypatch.setattr(main_mod, 'ROUND_TIME', 0.1)
+    assert main_mod._find_running('127.0.0.1', 65530) is None  # real binds on 65531-65535, none above
 
 
 def test_main_with_the_lock_taken_builds_no_library_and_opens_the_running_copy(folder, monkeypatch, capsys,
