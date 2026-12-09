@@ -63,13 +63,17 @@ GIVE_BACK = {"model_source": rules.FILE_SOURCE, "turbo_mode": "auto"}
 # the whole form back with its recipe and switches both off: an owner's value of them never reaches the preset after
 # it, so they are left out.)
 INPUT_KEYS = ("trigger_word", "job_name", "sample_steps", "sample_cfg", "train_frames")
-# keys of the form a PATCH does not take, with the reason (served in values and fields all the same)
-NOT_TAKEN = {
-    "race_configs":"the race rows: each row's settings text is checked by the page's own row editor, and the key "
-                    "sweep that showed the draft's form matches the page left this list out; phase 3 brings an editor",
-    "merge_loras": "the Merge LoRAs rows name files the page's own row editor checks, and the key sweep that showed "
-                   "the draft's form matches the page left this list out; phase 3 brings an editor",
-}
+# keys of the form a PATCH does not take, with the reason (served in values and fields all the same): none since stage
+# 2c, which took the race rows and the Merge LoRAs rows (ROW_KEYS)
+NOT_TAKEN: dict[str, str] = {}
+# the row editors' keys (stage 2c): parsed rows over GET and PATCH alike, set through the editor's setter as a Load
+# sets them, refused only when the editor could not hold them (Draft._rows_refusal), judged in the served form
+# (rows_same), and the engine's family support run after them as at a Load (what it changes is `overridden`)
+ROW_KEYS = ("race_configs", "merge_loras")
+# the controls whose label follows the form's state on the classic page, by the page's own function of the effective
+# family (served in fields[key]["label"] where it differs from the schema's, the fresh page's); every other label is
+# static (stage 2c, measured over the live visibility sweep's states)
+STATE_LABELS = {"transformer_file": rules.transformer_file_label}
 # what the model rules set by themselves (rules.RulesEngine.page_state), kept in the file so a later model or turbo
 # change after a restart does what it would have done without one
 FAMILY_FLAGS = ("hf_source_by_family", "turbo_none_by_family", "explicit_arch")
@@ -136,6 +140,60 @@ def typed_text(text: str) -> bool:
     surrogate either (code points 0xD800 to 0xDFFF, which JSON's escapes can give): UTF-8 cannot hold one, so neither
     the draft file nor an answer could."""
     return all((ord(c) >= 32 or ord(c) in (9, 10, 13)) and not 0xD800 <= ord(c) <= 0xDFFF for c in text)
+
+
+def rows_typed(rows: list, members: tuple | None = None) -> bool:
+    """Whether every text of a row editor's rows is one a text box can hold (typed_text, for each text): of each row
+    every key and every text value, inside lists too (a race row: its name, its settings' names and their texts), or
+    only `members` (a Merge LoRAs row: its path). A value that is not text is not checked: the editor's setter turns
+    it into text (an object into its repr, which escapes a control character)."""
+    def texts(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, list):
+            for item in value:
+                yield from texts(item)
+
+    for row in rows:
+        items = row.items() if members is None else ((m, row.get(m)) for m in members)
+        for key, value in items:
+            if members is None and not typed_text(str(key)):
+                return False
+            if not all(typed_text(t) for t in texts(value)):
+                return False
+    return True
+
+
+def rows_same(a, b) -> bool:
+    """A row editor's value against another, each as the draft serves it (json_safe: a number that is not finite as
+    its text, so a race row's nan equals the nan GET served): the same members with the same values, a number equal
+    to the same number however written (16 and 16.0, as a browser cannot tell them apart), True not the number 1."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(rows_same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(rows_same(x, y) for x, y in zip(a, b))
+    if isinstance(a, (dict, list)) or isinstance(b, (dict, list)):
+        return False
+    return same(a, b)
+
+
+def rows_unchanged(ctl, value) -> bool:
+    """Whether a row editor already holds `value`, judged as GET serves it (False when its rows cannot be read)."""
+    try:
+        held = ctl.value
+    except ValueError:
+        return False
+    return rows_same(json_safe(held), json_safe(value))
+
+
+def experts_only(a, b) -> bool:
+    """Two Merge LoRAs lists (as served) that differ in no more than their rows' experts: what the family callback
+    changes when the model leaves Wan 2.2 A14B."""
+    if not isinstance(a, list) or not isinstance(b, list) or len(a) != len(b):
+        return False
+    return all(isinstance(x, dict) and isinstance(y, dict) and
+               {k: v for k, v in x.items() if k != "expert"} == {k: v for k, v in y.items() if k != "expert"}
+               for x, y in zip(a, b))
 
 
 def finite_number(value) -> bool:
@@ -716,6 +774,14 @@ class Draft:
                           "yours": key in self._origins}
             if isinstance(ctl, rules.DatasetsControl):  # which of each row's fields the page's picker shows
                 item["shows"] = {"edit": bool(ctl.edit_visible), "probe": bool(ctl.probe_visible)}
+            elif isinstance(ctl, rules.MergeRowsControl):  # the expert choice: Wan 2.2 A14B's only (set_family)
+                item["shows"] = {"expert": bool(ctl.a14b)}
+            elif isinstance(ctl, rules.RaceRowsControl):  # each row's check, the classic editor's text under it
+                item["checks"] = ctl.checks
+            if key in STATE_LABELS:  # a label that follows the form's state, where it differs from the schema's
+                label = STATE_LABELS[key](self.form.rules.effective_family())
+                if label != spec_labels().get(key):
+                    item["label"] = label
             options = getattr(ctl, "options", None)
             if options is not None and getattr(ctl, "kind", None) in rules.CHOICE_KINDS:
                 pairs = options.items() if isinstance(options, dict) else ((o, o) for o in options)
@@ -851,6 +917,8 @@ class Draft:
             if bad is not None:
                 return f"not a dataset list the picker holds: {bad}", None
             return None, scratch.value  # (as the picker keeps it: the value to compare with afterwards)
+        if isinstance(ctl, (rules.RaceRowsControl, rules.MergeRowsControl)):
+            return self._rows_refusal(ctl, value)
         kind = getattr(ctl, "kind", None)
         if kind in ("checkbox", "switch"):
             if not isinstance(value, bool):
@@ -876,6 +944,34 @@ class Draft:
         if key == "model_source" and value == rules.FILE_SOURCE \
                 and not rules.single_file_source_allowed(self.form.rules.effective_family()):
             return "hidden for this model: it reads Hugging Face only", None
+        return None, value
+
+    @staticmethod
+    def _rows_refusal(ctl, value) -> tuple[str | None, Any]:
+        """A row editor's rows (ROW_KEYS): refused only when the editor could not hold them: not a list of objects; a
+        text a text box cannot take (rows_typed: a race row's name, setting names and texts, a Merge LoRAs row's
+        path); rows the editor's setter refuses or whose read-back raises (a race row's setting name holding ","
+        cannot be read back: the reason is the editor's own check, "Cannot read this: ..."). Tried on a copy of the
+        editor, so the draft's never holds rows it cannot read. Anything else is taken as the setter takes it (as a
+        Load sets the rows), and what the editor gives back otherwise is `overridden`."""
+        race_rows = isinstance(ctl, rules.RaceRowsControl)
+        if not isinstance(value, list) or not all(isinstance(r, dict) for r in value):
+            return "not a list of rows (each an object)", None
+        if not rows_typed(value, None if race_rows else ("path",)):
+            return "holds a control character a text box cannot take", None
+        scratch = type(ctl)()
+        try:
+            scratch.value = copy.deepcopy(value)
+            scratch.value  # noqa: B018 - the read-back, which raises for a row the editor cannot read
+        except Exception as e:  # noqa: BLE001 - whatever the editor's setter or read-back raises refuses the rows
+            if race_rows:
+                from rulztrainer import race
+
+                for _name, text in scratch.rows:
+                    check, readable = race.row_check(text)
+                    if not readable:
+                        return check, None
+            return f"not rows the editor holds: {type(e).__name__}: {e}", None
         return None, value
 
     @staticmethod
@@ -907,6 +1003,15 @@ class Draft:
                                                               sort_keys=True, default=str))
                               for d in entries if isinstance(d, dict) and d.get("path"))
             return rows(ctl.value) == rows(asked)
+        return Draft._as_asked(ctl, asked)
+
+    @staticmethod
+    def _as_asked(ctl, asked) -> bool:
+        """Whether a control holds exactly what was asked (`overridden` lists a `set` key that does not): a row
+        editor's rows judged as the draft serves them (rows_same: GET's own value PATCHed back is a no-op), any other
+        control's value as it is."""
+        if isinstance(ctl, (rules.RaceRowsControl, rules.MergeRowsControl)):
+            return rows_same(json_safe(ctl.value), json_safe(asked))
         return same(ctl.value, asked)
 
     def _judge(self, before: dict, judging: dict, asked: dict, resets: set) -> None:
@@ -934,6 +1039,8 @@ class Draft:
                 continue
             if after.get(key) == baseline.get(key):
                 continue
+            if key == "merge_loras" and experts_only(after.get(key), baseline.get(key)):
+                continue  # (a family change put the experts to "both": whose the rows are does not move)
             if key in rules.PRODIGYPLUS_LOCKS and (
                     key in held_after or (key in held_before and after.get(key) == json_safe(held_before[key]))):
                 continue
@@ -997,7 +1104,11 @@ class Draft:
                     return True
                 if key == "preset_toggle" and value is True and not ctl.value:
                     self._checkpoint(judging, asked, reset_done)
-                self._apply(ctl, value)
+                if not (key in ROW_KEYS and rows_unchanged(ctl, value)):
+                    # (a row editor's rows equal to what GET serves now are not set again: the editor's text does not
+                    # read back every text the same, so the served value set again could change: a race text of four
+                    # apostrophes is served as two, which set again read back as ""; rule 2 as for any key)
+                    self._apply(ctl, value)
                 asked[key] = value
                 self._origins.add(key)  # (rule 2 at once: a later key's rule reads it, the Alpha rule above all)
                 return True
@@ -1028,6 +1139,12 @@ class Draft:
                     for key in aside:
                         one(key, last=True)
                     self.form.rules.settle()
+            if any(k in ROW_KEYS for k in asked):
+                # the engine's family support after the rows, as a Load runs it: off Wan 2.2 A14B a Merge LoRAs
+                # row's expert goes to "both" for good (the family callback); on it the race rows go back to the
+                # capability's [] (what a restart from the file would do too); either is `overridden`
+                self.form.rules.apply_family_support()
+                self.form.rules.settle()
             self._judge(before, judging, asked, reset_done)
         except Exception as e:  # noqa: BLE001 - checked before setting: a change that still raises leaves the
             self._judging = None  # form half-changed, so the draft goes back to its state before this PATCH
@@ -1046,7 +1163,7 @@ class Draft:
         finally:
             self._judging = None
         self._commit(before)
-        overridden = [k for k, v in asked.items() if not same(self.control(k).value, v)]
+        overridden = [k for k, v in asked.items() if not self._as_asked(self.control(k), v)]
         out, pending = self._body()
         out["skipped"], out["overridden"] = skipped, overridden
         return 200, out, pending
@@ -1155,6 +1272,17 @@ def spec_order() -> list[str]:
     if _SPEC_ORDER is None:
         _SPEC_ORDER = [c["key"] for c in rules.load_spec()["controls"]]
     return _SPEC_ORDER
+
+
+_SPEC_LABELS: dict[str, str] | None = None
+
+
+def spec_labels() -> dict[str, str]:
+    """Each control's label as the schema serves it (the fresh classic page's, rulztrainer/app/form_controls.json)."""
+    global _SPEC_LABELS
+    if _SPEC_LABELS is None:
+        _SPEC_LABELS = {c["key"]: c.get("label", "") for c in rules.load_spec()["controls"]}
+    return _SPEC_LABELS
 
 
 def taken_keys(form) -> list[str]:

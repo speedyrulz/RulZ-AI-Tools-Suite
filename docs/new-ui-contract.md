@@ -829,10 +829,26 @@ Body `{"id", "rev", "set"?: {key: value}, "reset"?: [key]}`. A key in both is 40
 - `{"id", "rev"}` alone is a valid body: nothing changes and the rev stays. A `set` of a key to the value it already
   holds makes the key the owner's (rule 2), which is a change of the draft, so the rev moves. For that one case this
   replaces "a PATCH that changes nothing keeps the rev".
-- **Every control is taken**, also `device`, `text_encoder_device`, `race_configs` and `merge_loras`. A
-  `race_configs` or `merge_loras` value is checked by the classic row editors' own checks, moved to shared code that
-  the editors call too; a value a row editor could not hold is skipped with the editor's text as the reason ("A race
-  shares these, so a configuration cannot change them: ...").
+- **Every control is taken**, also `device`, `text_encoder_device`, `race_configs` and `merge_loras`. The two row
+  editors are served and taken as parsed rows (`race_configs: [{"name", "<setting>": value}]`, `merge_loras:
+  [{"path", "strength", "expert"}]`), the shape `values` already had. A `set` puts them through the editor's own
+  setter, as a Load does, and compares in served form what the editor gives back: a difference is `overridden`. A
+  value sent equal to the one served is not put through the editor again (some race texts, such as a value of four
+  apostrophes, do not survive the editor's round trip); whose it is and the rev follow rule 2. Skipped only: a value
+  that is not a list of row objects; a text the page's text box could not hold (the `typed_text` rule: on a
+  race row every text, keys included; on a Merge LoRAs row the path, the only text its editor keeps); a row the editor cannot read (`reason`: the editor's text, "Cannot read this:
+  ..."). Everything else a loaded file could hold is taken: a strength out of -10..10, `inf` / `nan`, an expert
+  that is not a choice (put to "both"), a race row that changes a shared setting. A race row's check ("A race
+  shares these, so a configuration cannot change them: ...") is not a refusal: it is served per row in
+  `fields.race_configs.checks`, from the same function the classic editor calls (`race.row_check`); the run-start
+  checks refuse such rows at Start. After a `set` of a row key the family support runs as at a Load: on Wan 2.2 A14B
+  race rows are `[]` (the capability's only value, `overridden`), also rows that cannot be read (up to this release
+  the classic page raised an error there and kept the row), and an expert other than "both" off Wan 2.2 A14B is put
+  to "both" (`overridden`); a family change that only puts experts to "both" does not change whose rows they are. A
+  `set` of `[]` there makes the key the owner's and moves the rev, as for any key (rule 2). Known limits: a float in
+  a race row keeps 6 significant digits (`race.format_overrides`, as on the classic page at a Load or reload); a
+  race row holding a setting name with a comma cannot be read after a Load (the issue "A setting is invalid"; a
+  `set` of other rows repairs it).
 - **A hidden control is skipped** (`reason`: `hidden`). This closes "a control the page hides is still taken". For
   a `set` the value's own checks come first (single files on a model that reads Hugging Face only keep their own
   reason; a value the control cannot hold keeps its own), then `hidden`.
@@ -853,10 +869,19 @@ Body `{"id", "rev", "set"?: {key: value}, "reset"?: [key]}`. A key in both is 40
 
 ### `GET /api/v1/schema`: every control described
 
-- New member `controls`: `{form key: {"kind", "label", "min"?, "max"?, "step"?, "suffix"?, "rows"?, "placeholder"?}}`
-  for every control of the form, read from the real classic page into `form_controls.json` by the spec recorder and
-  checked live like the rest of the spec. `kind` is `number`, `text`, `textarea`, `select`, `radio`, `switch`,
-  `checkbox`, `datasets`, `race_rows`, `merge_rows`, `path` (a text box with a file or folder button on the page).
+- New member `controls`: `{form key: {"kind", "label", "min"?, "max"?, "step"?, "placeholder"?, "multiple"?,
+  "rows_of"?}}` for every control of the form, read from the real classic page into `form_controls.json` by the spec
+  recorder and checked live like the rest of the spec (only what never changes with the form's state: the choices
+  and a label that changes are the draft's, `fields[key].options` and `fields[key].label`). `kind` is `number`,
+  `text`, `textarea`, `select`, `radio`, `switch`, `checkbox`, `datasets`, `race_rows`, `merge_rows`, `file` or
+  `folder` (a text box with a file or folder button on the page). `rows_of` describes a row editor's members, read
+  off the page's own row: for `merge_rows` the path (`file`), the strength (number, -10 to 10, step 0.05) and the
+  expert (its choices); for `race_rows` the name and `settings`, every setting a race configuration may change
+  (`race.ALLOWED`), each either `{"control": true}` (drawn by that setting's own entry in `controls`) or a `type` the
+  page draws plainly (`number`, `switch`, `text`, `names` with `choices`, `numbers`) with its label.
+- The draft's `fields` add, per state: `label` only where it differs from `controls` (today the single-file box on
+  Wan 2.2 A14B), `shows.expert` for `merge_loras`, `checks` for `race_configs`. The live visibility test compares
+  every choice control's options and every label with the real page in each state it walks.
 - Every setting has a `label` and a one-line `hint` (the 28 settings without a label get one; a test fails on an
   empty label or hint).
 

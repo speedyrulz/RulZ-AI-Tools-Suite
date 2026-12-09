@@ -351,9 +351,27 @@ def setting_label(field: str) -> str:
     return _LABELS.get(field) or field
 
 
+def readable_allows(rule, widget) -> bool:
+    """Whether a model's rule allows the control's value; a value the control cannot read (a race row whose text
+    cannot be read raises ValueError) is not allowed, so a model that does not take the setting puts it back to its
+    default whatever the rows hold (stage 2c: the switch to Wan 2.2 A14B, or a Load on it, wipes unreadable race rows
+    as it wipes readable ones)."""
+    try:
+        value = widget.value
+    except ValueError:
+        return False
+    return rule.allows(value)
+
+
 def is_wan22_14b_arch(family: str) -> bool:
     """True for Wan 2.2 A14B two-expert families (T2V-A14B and I2V-A14B)."""
     return family in WAN22_14B_FAMILIES
+
+
+def transformer_file_label(family: str) -> str:
+    """Label for the primary diffusion-model file field (relabelled for Wan 2.2 A14B's high-noise expert): the classic
+    page's box follows it, and the draft serves it as fields["transformer_file"]["label"] where it differs."""
+    return "High-noise expert file (optional)" if is_wan22_14b_arch(family) else "Diffusion model file (optional)"
 
 
 def single_file_source_allowed(family: str) -> bool:
@@ -385,6 +403,8 @@ def file_quant_options(family: str, kind: str) -> dict[str, str]:
 
 
 MERGE_EXPERTS = {"both": "Both experts", "high": "High-noise expert", "low": "Low-noise expert"}
+# the Merge LoRAs row's strength box (the classic editor's ui.number; the schema's controls describe it as rows_of)
+MERGE_STRENGTH = {"min": -10, "max": 10, "step": 0.05}
 
 
 def merge_loras_clean(rows, family: str | None = None, keep_empty: bool = False) -> list[dict]:
@@ -644,7 +664,8 @@ class PickHistory:
 # Not in the table, and a PATCH is not refused on them: the fields inside a composite value. The datasets list's per-row
 # edit fields (control folder: capabilities.edit_training of the family) and probe prompts (with LoRA Isolation) show
 # by the picker's own edit_visible / probe_visible, which the draft passes on in fields["datasets"]["shows"]; the Merge
-# LoRAs rows' expert select (Wan 2.2 A14B only) waits for stage 2c.
+# LoRAs rows' expert select (Wan 2.2 A14B only) by the editor's own a14b (set_family, the family callback), passed on
+# in fields["merge_loras"]["shows"]["expert"] (stage 2c).
 #
 # The page's model sites follow one source per page (webui.ModelShowHide, holding model_state(): preset, path,
 # visibility_family, effective family), which a change of the model preset, of the model path and an assignment of
@@ -1145,6 +1166,13 @@ class RaceRowsControl:
         if self.on_change is not None:
             self.on_change()
 
+    @property
+    def checks(self) -> list[str]:
+        """Each row's check as the page's editor shows it under the row (race.row_check)."""
+        from rulztrainer import race
+
+        return [race.row_check(text)[0] for _name, text in self.rows]
+
 
 class MergeRowsControl:
     """Stands in for webui.MergeLoraRows: .value is the merge_loras list; set_family(family) puts every row's expert
@@ -1595,7 +1623,7 @@ class RulesEngine:
             # model and back does not lose it; only a refused setting is put back and its choices filtered
             ignored = rule is not None and rule.ignored
             disabled = ignored or (rule is not None and getattr(widget, "options", None) is None)
-            if disabled and not ignored and not rule.allows(widget.value):
+            if disabled and not ignored and not readable_allows(rule, widget):
                 widget.value = rule.default
                 if not rule.ignored:
                     reset.append(field)

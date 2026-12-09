@@ -100,9 +100,7 @@ def is_ltx_arch(family: str) -> bool:
 WAN22_14B_TOOLS_REASON = "Not available for Wan 2.2 A14B yet (two-expert LoRA pairs)."
 
 
-def transformer_file_label(family: str) -> str:
-    """Label for the primary diffusion-model file field (relabelled for Wan 2.2 A14B's high-noise expert)."""
-    return "High-noise expert file (optional)" if is_wan22_14b_arch(family) else "Diffusion model file (optional)"
+transformer_file_label = form_rules.transformer_file_label  # (the draft serves the same label: rules.py)
 
 
 def wan22_14b_field_visible(field: str, family: str, *, turbo_mode: str = "auto", wan_experts: str = "both") -> bool:
@@ -2271,18 +2269,12 @@ class RaceRows:
         self.changed()
 
     def changed(self) -> None:
-        """Check every row as it is typed: unreadable text, settings a race shares, or what the row changes."""
+        """Check every row as it is typed: unreadable text, settings a race shares, or what the row changes (the check
+        the new UI's draft serves too: race.row_check)."""
         from rulztrainer import race
 
         for _, _, text, check in self.rows:
-            try:
-                over = race.parse_overrides(text.value or "")
-            except ValueError as e:
-                check.text = f"Cannot read this: {e}"
-                continue
-            bad = [k for k in over if k not in race.ALLOWED]
-            check.text = (f"A race shares these, so a configuration cannot change them: {', '.join(bad)}" if bad else
-                          f"Changes {', '.join(over)}" if over else "The page's own settings")
+            check.text = race.row_check(text.value or "")[0]
         if self.on_change is not None:
             self.on_change()
 
@@ -2327,7 +2319,7 @@ class MergeLoraRows:
         with self.box:
             with ui.row().classes("w-full items-center gap-2 no-wrap") as row:
                 inp = path_field("LoRA file", "file", path, "w-[30rem]")
-                num = ui.number("Strength", value=strength, step=0.05, min=-10, max=10).classes("w-32")
+                num = ui.number("Strength", value=strength, **form_rules.MERGE_STRENGTH).classes("w-32")
                 sel = ui.select(MERGE_EXPERTS, value=expert, label="Expert").classes("w-44")
                 sel.visible = self.a14b
                 sel.tooltip("Wan 2.2 A14B has two experts: merge this LoRA into the high-noise one, the low-noise "

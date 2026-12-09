@@ -23,6 +23,9 @@ The consistent states (the table must equal the page in each):
    it, the consistent order and a reload, Open in Train of a Custom path and its Undo (the calls the page makes), a
    Load of a Custom path with a model type, a reload after it, a second Load of the same path with another type (the
    model fields equal), the path typed away and back.
+In every state of parts 1 to 6 also (stage 2c, `field_mismatches`): the settings draft brought the page's state (as
+from the classic page) serves each select's and radio's options (values and labels) as the page shows them, and each
+control's label (fields[key]["label"], else the schema's) as the page's.
 7. the setup Wizard's conditional settings (`wizard`), the Advanced switch on: each one's `.visible` against its own
    condition worked out afresh (the model source's value made again from the form, the Wizard's family as its refresh
    sets it), in the orders of part 6 (a family's preset; Custom then the path typed; another family's path typed and
@@ -113,6 +116,46 @@ async def sweep(rec: R.Recorder, full: bool) -> dict:
     def page_shows(form) -> dict:
         return {k: effective(w) for k, w in {**form.w, **form.extras}.items()}
 
+    from rulztrainer.app import draft as D
+
+    out["field_mismatches"], out["fields_compared"] = [], 0
+    mirror = D.Draft(lambda **kw: rec.webui.headless_form(**kw), None)
+    kinds: dict[str, str] = {}  # (a key's control kind, worked out once: the same on every page)
+
+    def page_options(widget):
+        options = getattr(widget, "options", None)
+        pairs = options.items() if isinstance(options, dict) else ((o, o) for o in options)
+        return [[D.json_safe(v), str(lbl)] for v, lbl in pairs]
+
+    def compare_fields(label: str, form) -> None:
+        """Stage 2c: what changes with the form's state, the draft's against the page's in this state: each choice
+        control's options (values and labels) and every control's label (fields[key]["label"] where the draft serves
+        one, else the schema's). The draft is the page's state brought over as from the classic page (its form, the
+        loaded config, the engine's page state)."""
+        state = D.json_safe({"form": form.snapshot(), "base": form.base_state(),
+                             "engine": {k: v for k, v in form.rules.page_state().items() if k != "advanced"}})
+        mirror.replace(state=state)
+        fields = mirror.get()["fields"]
+        labels = D.spec_labels()
+        out["fields_compared"] += 1
+        for key, widget in {**form.w, **form.extras}.items():
+            if key in R.EXCLUDED or key in R.EXCLUDED_OPTIONS:  # (this machine's GPUs)
+                continue
+            item = fields.get(key, {})
+            kind = kinds.get(key)
+            if kind is None:
+                kind = kinds[key] = R.control_entry(key, "w", widget)["kind"]
+            if kind in ("select", "radio"):
+                page, served = page_options(widget), item.get("options")
+                if page != served:
+                    out["field_mismatches"].append({"state": label, "key": key, "what": "options", "page": page,
+                                                    "draft": served})
+            page_label = R.page_label(key, kind, widget)
+            served_label = item.get("label", labels.get(key))
+            if page_label != served_label:
+                out["field_mismatches"].append({"state": label, "key": key, "what": "label", "page": page_label,
+                                                "draft": served_label})
+
     def compare(label: str, form=None) -> None:
         form = form or f
         out["states"] += 1
@@ -124,6 +167,7 @@ async def sweep(rec: R.Recorder, full: bool) -> dict:
                 seen.setdefault(key, set()).add(table)
             if shown != table:
                 out["mismatches"].append({"state": label, "key": key, "page": shown, "table": table})
+        compare_fields(label, form)
 
     def order(name: str, label: str) -> None:
         """A state of part 6 (an order that was stale before stage 2b), compared like the rest."""

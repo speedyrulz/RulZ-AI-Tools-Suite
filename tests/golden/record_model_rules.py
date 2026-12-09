@@ -389,9 +389,113 @@ def repeated_choices(form) -> list[str]:
 
 
 # ---------------------------------------------------------------- the control spec (rulztrainer/app/form_controls.json)
-def control_entry(key: str, where: str, widget) -> dict:
+COMPOSITE_UI_KINDS = {"DatasetPicker": "datasets", "RaceRows": "race_rows", "MergeLoraRows": "merge_rows"}
+# a text box's browse button (path_field's, or one of its own beside it, as the config file's): its icon says which
+BROWSE_ICONS = {"description": "file", "folder_open": "folder"}
+STATIC_PROPS = ("min", "max", "step", "placeholder")  # (no control has a suffix or a rows count: stage 2c, measured)
+
+
+def browse_kind(widget) -> str | None:
+    """"file" / "folder": the text box's own row holds an icon-only browse button beside it (path_field's, class
+    rz-path, or the config file's own), else None."""
+    from nicegui import ui
+
+    slot = getattr(widget, "parent_slot", None)
+    if slot is None or not isinstance(slot.parent, ui.row):
+        return None
+    for button in slot.children:  # (beside the box only: not a button inside another field's row in the same box)
+        if isinstance(button, ui.button) and not getattr(button, "text", "") \
+                and button.props.get("icon") in BROWSE_ICONS:
+            return BROWSE_ICONS[button.props["icon"]]
+    return None
+
+
+def ui_kind(kind: str, widget) -> str:
+    """The page-facing kind the schema serves (the new page draws the control by it): number, text, textarea, select,
+    radio, switch, checkbox, datasets, race_rows, merge_rows, file, folder (a text box with a browse button)."""
+    from nicegui import ui
+
+    if kind == "other":
+        return COMPOSITE_UI_KINDS[type(widget).__name__]
+    if kind == "input":
+        return "textarea" if isinstance(widget, ui.textarea) else browse_kind(widget) or "text"
+    return kind
+
+
+def page_label(key: str, kind: str, widget) -> str:
+    """The control's label on the fresh page (a check box's or switch's text); a control the page shows without one
+    (the model source radio, the composites) takes its setting's label in the settings list."""
+    from rulztrainer.app import rules
+
+    label = getattr(widget, "text", "") if kind in ("checkbox", "switch") else widget.props.get("label", "") \
+        if isinstance(getattr(widget, "props", None), dict) else ""
+    return str(label or rules.setting_label(key))
+
+
+def row_fields(widget) -> dict[str, dict]:
+    """A row of the page's own row editor, read off the page: a second editor of the same class made in the editor's
+    box (no change handler: the form never hears of it), one row added, each of its fields' kind, label, number limits
+    and choices read, and the scratch editor deleted. The editor itself is not touched."""
+    with widget.box:
+        scratch = type(widget)()
+    try:
+        scratch.add()
+        row = scratch.rows[-1]
+        fields = ({"path": row["path"], "strength": row["strength"], "expert": row["expert"]} if isinstance(row, dict)
+                  else {"name": row[1]})  # (a race row: its name box; its settings are the race's, below)
+        out = {}
+        for name, field in fields.items():
+            kind = control_entry(name, "row", field)["kind"]
+            item = {"kind": ui_kind(kind, field), "label": page_label(name, kind, field)}
+            for prop in STATIC_PROPS:
+                if field.props.get(prop) not in (None, ""):
+                    item[prop] = plain(field.props[prop])
+            options = getattr(field, "options", None)
+            if isinstance(options, dict):
+                item["option_pairs"] = [[plain(k), plain(v)] for k, v in options.items()]
+            out[name] = item
+        return out
+    finally:
+        scratch.box.delete()
+
+
+def rows_of(kind: str, form, widget) -> dict | None:
+    """What a row of a row editor holds, for the new page's row editor: a Merge LoRAs row's file, strength and expert
+    and a race row's name, as the page's row editor draws them (row_fields: a rename on the page changes the spec,
+    which CI compares); and the settings a race row may change (race.ALLOWED, in the order race.RACE_KEYS lists
+    them), each drawn by the form's own control of that name, or, with none, by a type from TrainConfig's default
+    (number, switch, text, names, numbers) and its label in the settings list (lora_targets: the layer groups the
+    config writes)."""
+    from rulztrainer import race
+    from rulztrainer.app import rules
+    from rulztrainer.config import TrainConfig
+
+    if kind == "merge_rows":
+        return row_fields(widget)
+    if kind != "race_rows":
+        return None
+    defaults = TrainConfig()
+    settings = {}
+    for key in dict.fromkeys(k for keys in race.RACE_KEYS.values() for k in keys):
+        if key in form.w or key in form.extras:
+            settings[key] = {"control": True}
+            continue
+        default = getattr(defaults, key)
+        item = {"type": "switch" if isinstance(default, bool) else "number" if isinstance(default, (int, float))
+                else "text" if isinstance(default, str) else
+                "numbers" if isinstance(default, list) and default and all(isinstance(v, (int, float)) for v in default)
+                else "names", "label": rules.setting_label(key)}
+        if key == "lora_targets":
+            item["choices"] = list(rules.TARGETS) + list(rules.EXTRA_TARGETS)
+        settings[key] = item
+    return {**row_fields(widget), "settings": settings}
+
+
+def control_entry(key: str, where: str, widget, form=None) -> dict:
     """One control of the fresh page: kind (rules.KINDS), value, choices (a list, or [key, label] pairs for a dict:
-    JSON has no other keys than strings), multiple, greyed out; a composite widget (kind "other") by its class."""
+    JSON has no other keys than strings), multiple, greyed out; a composite widget (kind "other") by its class. And
+    what never changes with the form's state, which the schema serves (stage 2c): ui_kind (the page-facing kind), the
+    label, min / max / step / placeholder where the control has them, and rows_of for a row editor."""
     from nicegui import ui
     from nicegui.elements.choice_element import ChoiceElement
 
@@ -402,6 +506,16 @@ def control_entry(key: str, where: str, widget) -> dict:
     entry: dict = {"key": key, "in": where, "kind": kind}
     if kind == "other":
         entry["class"] = type(widget).__name__
+    entry["ui_kind"] = ui_kind(kind, widget)
+    entry["label"] = page_label(key, kind, widget)
+    props = getattr(widget, "props", None)
+    if kind != "other" and isinstance(props, dict):
+        for name in STATIC_PROPS:
+            if props.get(name) not in (None, ""):
+                entry[name] = plain(props[name])
+    rows = rows_of(entry["ui_kind"], form, widget) if form is not None else None
+    if rows is not None:
+        entry["rows_of"] = rows
     reason = EXCLUDED.get(key) or EXCLUDED_OPTIONS.get(key)
     if reason:  # neutral: as on a PC without a GPU (the golden's run), whatever this machine has
         from rulztrainer.app.rules import device_entries
@@ -424,7 +538,7 @@ def control_entry(key: str, where: str, widget) -> dict:
 
 
 def control_spec(form) -> dict:
-    controls = [control_entry(k, where, w) for where, items in (("w", form.w), ("extras", form.extras))
+    controls = [control_entry(k, where, w, form) for where, items in (("w", form.w), ("extras", form.extras))
                 for k, w in items.items()]
     return {"about": "The classic Train tab's controls as a fresh page builds them (CUDA_VISIBLE_DEVICES=-1), in "
                      "Form.w then Form.extras order, and the rules engine's wiring in the order build_page made it: "
