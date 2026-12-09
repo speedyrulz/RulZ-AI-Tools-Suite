@@ -1006,9 +1006,11 @@ This is a second copy of the visibility rules only (never of a rule that changes
   reads it is shown by its own condition). Part 2, the orders in which the classic page showed a stale family up to
   4.75.1 (`STALE_ORDERS`: Custom and then the path, the path typed away and back, Reset, a Load, a reload after
   it, Open in Train and its Undo, a Load with a model type, a second Load where only the type differs, and more):
-  each must run and is compared with the table like every other state. The run in the suite takes about 110 s;
-  `RULZ_VISIBILITY_FULL=1` runs every family in every part (about 10 minutes). Both NiceGUI versions (3.18.0 and
-  4.0.0) give the same result.
+  each must run and is compared with the table like every other state. Part 3, the setup Wizard's conditional
+  settings in the same orders: each against its own condition worked out afresh, and the eight family settings
+  against the test's own list of which family shows which. The run in the suite takes about 135 s (626 states);
+  `RULZ_VISIBILITY_FULL=1` runs every family in every part (about 13 minutes, 1441 states). Both NiceGUI versions
+  (3.18.0 and 4.0.0) give the same result.
 - **The boundary scan** (`tests/test_rules_boundary.py`, `VISIBILITY_SITES`) names every show and hide place of the
   Train tab by its source text with the keys it reaches: a new or removed place fails until the list and the table
   have it. A second rule: a show or hide function reads only the value it is bound to (no control, no form, no
@@ -1026,7 +1028,16 @@ such place follows one value per page (`webui.ModelShowHide`, holding `rules.mod
 `rules.visibility_family` and the effective family), set by one function on each of its three inputs: a change of
 the model choice, a change of the path, and an assignment of the loaded model type (the engine's `explicit_arch`,
 whose setter runs a hook the page registers; a hook that raises is reported like a change handler's error and the
-load carries on). No value, no config and no notice changes: the golden recording is byte-identical. The setup Wizard's family conditions (about nine) are repaired the same way in the same release.
+load carries on). No value, no config and no notice changes: the golden recording is byte-identical.
+
+**The setup Wizard** reads the same value. Its eight family settings (`show_if=(Wizard.MODEL_STATE, ...)`: the two
+Ideogram 4 notes, the LTX-2.5 captions note, Krea 2's text fusion and attention gate, the training adapter, "Preview
+with Krea 2 Turbo", "Preview with Anima Turbo") are listeners of `ModelShowHide`, run by the property's own change
+callback after the bound sites; a listener that raises is reported like a change handler's error and the others
+still run. On the page they were not stale before (the Wizard's own model controls ran its refresh, which re-checks
+every condition); what changed is that they no longer depend on that refresh succeeding and that they follow a
+loaded model type. A test in the boundary scan keeps a Wizard condition from reading the model path on its own. The
+Wizard's model-source and single-file conditions still read the Wizard's own family (`to_config().arch_name()`).
 
 ### Errors added
 

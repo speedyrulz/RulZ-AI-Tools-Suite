@@ -23,9 +23,15 @@ The consistent states (the table must equal the page in each):
    it, the consistent order and a reload, Open in Train of a Custom path and its Undo (the calls the page makes), a
    Load of a Custom path with a model type, a reload after it, a second Load of the same path with another type (the
    model fields equal), the path typed away and back.
+7. the setup Wizard's conditional settings (`wizard`), the Advanced switch on: each one's `.visible` against its own
+   condition worked out afresh (the model source's value made again from the form, the Wizard's family as its refresh
+   sets it), in the orders of part 6 (a family's preset; Custom then the path typed; another family's path typed and
+   the path back; Reset; a Load of the Custom path and a reload; a Load with a model type and a second one of the
+   same path with another type); each family setting seen shown and hidden.
 
 python tests/golden/visibility_sweep.py <out.json> [--full]   (--full: every family group in part 4 and in the
-orders of part 6; without it, one family per condition and part 6 on Wan 2.2 TI2V-5B and one model type)"""
+orders of parts 6 and 7; without it, one family per condition, part 6 on Wan 2.2 TI2V-5B and one model type, part 7
+on the five families of the Wizard's family settings, every order on Krea 2)"""
 import asyncio
 import itertools
 import json
@@ -373,6 +379,121 @@ async def sweep(rec: R.Recorder, full: bool) -> dict:
         await rec.step(("type", "model_path", "me/my-finetune"))
         order("a loaded model type, the path typed away and back", f"model type {second}, the path typed back")
     timing["orders"] = time.monotonic() - t_start
+
+    # 7. the setup Wizard's conditions (stage 2b B1) in the same orders, the Advanced switch on
+    wiz_out = out["wizard"] = {"states": 0, "mismatches": [], "seen": {}, "family_titles": [], "shown": []}
+
+    def wizard_parts(form):
+        import inspect
+
+        view = inspect.getclosurevars(form.rules.explicit_arch_hook).nonlocals["model_view"]
+        return view, next(listener.__self__ for listener in view.listeners
+                          if type(getattr(listener, "__self__", None)).__name__ == "Wizard")
+
+    def title(el) -> str:
+        for d in el.descendants():
+            if isinstance(d, ui.label) and "rz-setting-title" in d.classes:
+                return d.text
+        return f"{type(el).__name__} #{el.id}"
+
+    async def wizard_page() -> None:
+        await rec.new_page()
+        with rec.client:
+            wizard_parts(rec.form)[1].adv_switch.value = True
+        await rec.settle(set())
+
+    def wizard_compare(label: str) -> None:
+        """Each conditional setting's .visible against its condition worked out afresh: the model source's value made
+        again from the form (rules.model_state) and the Wizard's family as its refresh sets it (to_config's)."""
+        form = rec.form
+        view, wiz = wizard_parts(form)
+        family_els = {id(el) for el, _ in wiz.model_conditional}
+        wiz_out["states"] += 1
+        from types import SimpleNamespace
+
+        fresh_view = SimpleNamespace(state=rules.model_state(form.rules))
+        fresh_family = form.to_config().arch_name()
+        kept = wiz.model_view, wiz.family
+        try:
+            wiz.model_view, wiz.family = fresh_view, fresh_family
+            with rec.client:
+                wants = [(el, bool(pred())) for el, pred in wiz.conditional if not el.is_deleted]
+        finally:
+            wiz.model_view, wiz.family = kept
+        for el, want in wants:
+            name = title(el)
+            if id(el) in family_els:
+                wiz_out["seen"].setdefault(name, set()).add(want)
+            if bool(el.visible) != want:
+                wiz_out["mismatches"].append({"state": label, "setting": name, "page": bool(el.visible),
+                                              "condition": want})
+        wiz_out["family_titles"] = sorted({title(el) for el, _ in wiz.model_conditional}
+                                          | set(wiz_out["family_titles"]))
+        # what the page shows of the family settings, with the family worked out from the form and nothing of the
+        # Wizard's own conditions: the test holds it against its own list of which family shows which setting
+        wiz_out["shown"].append({"state": label, "family": fresh_view.state.family, "advanced": bool(wiz.adv),
+                                 "character": bool(wiz.is_character()),
+                                 "shown": sorted(title(el) for el, _ in wiz.model_conditional if el.visible)})
+
+    wizard_families = list(families) if full else ["krea2", "ideogram4", "ltx25", "anima", "zimage"]
+    for n, fam in enumerate(wizard_families):
+        path = custom_path(fam)
+        away = next(custom_path(g) for g in ("krea2", "wan22_5b") if g != fam)
+        await wizard_page()
+        if families[fam] != base["model_preset"]:  # (the fresh page's own model: setting it again is a step that
+            await rec.step(("set", "model_preset", families[fam]))  # does nothing, which the recorder refuses)
+        wizard_compare(f"wizard {fam}: its preset")
+        await wizard_page()
+        await rec.step(("set", "model_preset", CUSTOM))
+        await rec.step(("type", "model_path", path))
+        wizard_compare(f"wizard {fam}: Custom, then the path typed")
+        await rec.step(("type", "model_path", away))
+        wizard_compare(f"wizard {fam}: another family's path typed")
+        await rec.step(("type", "model_path", path))
+        wizard_compare(f"wizard {fam}: the path typed back")
+        if not full and n:
+            continue  # (CI: every order on the first family, the typed path on the others)
+        await click_reset(rec)
+        wizard_compare(f"wizard {fam}: then Reset")
+        await wizard_page()
+        await rec.step(("load", {"model_path": path}))
+        wizard_compare(f"wizard {fam}: a Load of the custom path")
+        await rec.step(("reload",))
+        with rec.client:
+            wizard_parts(rec.form)[1].adv_switch.value = True
+        await rec.settle(set())
+        wizard_compare(f"wizard {fam}: a Load of the custom path, then a reload")
+    await wizard_page()
+    view = wizard_parts(rec.form)[0]
+    heard: list = []  # (what the model source's listeners are told: its effective family, on each change)
+    view.listeners.append(lambda: heard.append(view.state.effective))
+    await rec.step(("load", {"model_path": "me/my-finetune", "model_arch": "ltx25"}))
+    wizard_compare("wizard: a Load of a custom path with model type ltx25")
+    wiz_out["heard_after_load"] = list(heard)
+    await rec.step(("load", {"model_path": "me/my-finetune", "model_arch": "krea2"}))
+    wizard_compare("wizard: then of the same path with model type krea2")
+    wiz_out["heard_after_second_load"] = heard[len(wiz_out["heard_after_load"]):]
+    # the Wizard's own listener alone: the model source's value changed with no form field touched (the way B2's kept
+    # model type will reach it); which conditional settings move, and that they move back
+    wiz = wizard_parts(rec.form)[1]
+
+    def shown_now() -> dict:
+        return {f"{title(el)} #{el.id}": bool(el.visible) for el, _ in wiz.conditional if not el.is_deleted}
+
+    real = view.state
+    before = shown_now()
+    with rec.client:
+        view.state = real._replace(family="krea2" if real.family != "krea2" else "ltx25")
+    during = shown_now()
+    with rec.client:
+        view.state = real
+    wiz_out["listener_alone"] = {
+        "family": view.state.family, "swapped_to": "krea2" if real.family != "krea2" else "ltx25",
+        "moved": sorted(k.rsplit(" #", 1)[0] for k in before if before[k] != during[k]),
+        "not_back": sorted(k.rsplit(" #", 1)[0] for k in before if before[k] != shown_now()[k])}
+    await rec.settle(set())
+    wiz_out["seen"] = {k: sorted(v) for k, v in wiz_out["seen"].items()}
+    timing["wizard"] = time.monotonic() - t_start
     out["seen"] = {k: sorted(v) for k, v in seen.items()}
     out["timing"] = {k: round(v, 1) for k, v in timing.items()}
     out["failures"] = list(rec.failures)
