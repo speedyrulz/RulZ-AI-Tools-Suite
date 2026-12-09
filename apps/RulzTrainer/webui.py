@@ -11882,7 +11882,7 @@ class Wizard:
         if cfg.preset == "identity":
             self.focus = character_focus(cfg)
         self.mark_focus()
-        self.family = cfg.arch_name()  # first: the visibility rules read it
+        self.family = self.family_of(cfg)  # first: the visibility rules read it
         self.update_visibility()
         self.schedule_review()
         if self.racing():
@@ -12067,6 +12067,56 @@ class Wizard:
     def model_auto_stale(self) -> bool:
         """A config was loaded into the form since the wizard put its family values there: they are not its any more."""
         return self.model_auto_loads != getattr(self.f, "loads", 0)
+
+    def model_auto_state(self) -> dict | None:
+        """The bookkeeping of the family values for the page's saved state (page_state's "wizard_model_auto"): which
+        family they were put in for, what they put and what each displaced; None while the wizard is not set up or a
+        loaded config made them stale (a reload then notes the family again and applies nothing)."""
+        if not self.set_up or self.model_auto_stale():
+            return None
+        return {"family": self.model_auto_family, "applied": dict(self.model_auto_applied),
+                "prev": dict(self.model_auto_prev)}
+
+    @staticmethod
+    def family_of(cfg: TrainConfig) -> str:
+        """The wizard's family for a config: refresh's self.family and restore_model_auto's check read it here."""
+        return cfg.arch_name()
+
+    def restore_model_auto(self, saved) -> None:
+        """A reload or Reset (restore_page, right after set_up is put back), decided here, never later, so the first
+        refresh applies nothing and changes nothing in the page's saved state (a family that differs is not read as a
+        model switch):
+        - the wizard not set up: a fresh wizard's bookkeeping (no family, nothing applied), current;
+        - set up, the saved bookkeeping valid for the form as restored: it, current. Valid: a known family equal to
+          the wizard's for the form (family_of), applied within that family's MODEL_WIZARD_AUTO keys, prev within
+          applied, plain JSON values;
+        - set up, anything else (none saved, a file of 4.75.1 or older, another family, not well-formed): the form's
+          family noted with nothing applied, current (what the stale mark gives at the first refresh, done now); only
+          a form that gives no config gets the stale mark."""
+        from rulztrainer.config import ARCH_NAMES
+
+        def plain_values(d) -> bool:
+            return isinstance(d, dict) and all(isinstance(k, str) and (v is None or isinstance(v, (str, int, float)))
+                                               for k, v in d.items())
+
+        loads = getattr(self.f, "loads", 0)
+        if not self.set_up:
+            self.model_auto_family, self.model_auto_applied, self.model_auto_prev = "", {}, {}
+            self.model_auto_loads = loads
+            return
+        try:
+            family = self.family_of(self.f.to_config())
+        except Exception:  # noqa: BLE001 - a form that cannot give a config: the stale mark, the first refresh decides
+            self.model_auto_loads = -1
+            return
+        ok = (isinstance(saved, dict) and saved.get("family") == family
+              and family in ARCH_NAMES and plain_values(saved.get("applied")) and plain_values(saved.get("prev"))
+              and set(saved["applied"]) <= set(MODEL_WIZARD_AUTO.get(family, ()))
+              and set(saved["prev"]) <= set(saved["applied"]))
+        self.model_auto_family = family
+        self.model_auto_applied = dict(saved["applied"]) if ok else {}
+        self.model_auto_prev = dict(saved["prev"]) if ok else {}
+        self.model_auto_loads = loads
 
     def follow_model_auto(self):
         """Put the picked family's MODEL_WIZARD_AUTO values over the identity recipe's (MOSS-Image: reference timesteps,
@@ -20653,14 +20703,18 @@ def build_page(local: bool = True):
                                 upload_cfg.reset()
                                 name = e.file.name
                                 before, before_arch = f.snapshot(), f.explicit_arch
-                                try:
+                                before_base = copy.deepcopy(getattr(f, "_base", None))  # (None: nothing loaded)
+                                try:  # a file that cannot be read or is not a config: nothing was changed
                                     text = (await e.file.read()).decode("utf-8-sig")
                                     cfg, missing, unknown = TrainConfig.parse_report(text, name)
+                                except Exception as err:  # noqa: BLE001
+                                    status_msg.text = f"Could not load {name}: {err}"
+                                    ui.notify(status_msg.text, type="negative")
+                                    return
+                                try:
                                     f.from_config(cfg)
                                 except Exception as err:  # noqa: BLE001
-                                    # (the loaded settings without a field, _base, are not put back here: an older
-                                    # fault waiting for the owner; base=<the copy from before> would do it)
-                                    f.roll_back(before, before_arch)
+                                    f.roll_back(before, before_arch, base=before_base)
                                     status_msg.text = f"Could not load {name}: {err}"
                                     ui.notify(status_msg.text, type="negative")
                                     return
@@ -25386,7 +25440,8 @@ def build_page(local: bool = True):
         around it."""
         engine = f.rules.page_state()
         return {"form": f.snapshot(form_state.get("form")), "base": f.base_state(), "advanced": engine["advanced"],
-                "wizard_set_up": wizard.set_up, "wizard_goal": wizard.goal, "preset_note": preset_note.text,
+                "wizard_set_up": wizard.set_up, "wizard_goal": wizard.goal,
+                "wizard_model_auto": wizard.model_auto_state(), "preset_note": preset_note.text,
                 "preset_snapshot": engine["preset_snapshot"], "prodigyplus_held": engine["prodigyplus_held"],
                 "save_path_typed": engine["save_path_typed"], "last_save_path": engine["last_save_path"],
                 **{k: engine[k] for k in ("hf_source_by_family", "turbo_none_by_family", "explicit_arch")}}
@@ -25399,6 +25454,9 @@ def build_page(local: bool = True):
         f.restore(state.get("form") or {}, explicit_arch=state.get("explicit_arch"))
         train_adv_switch.value = bool(state.get("advanced"))  # (its handler sets the engine's Advanced state)
         wizard.set_up = bool(state.get("wizard_set_up"))  # false would put the recipe over the form on its first page
+        # its family values' bookkeeping, decided before any refresh can apply them over the restored values (the
+        # form's model fields and loaded type are back, so the family is final here)
+        wizard.restore_model_auto(state.get("wizard_model_auto"))
         wizard.restore_goal(state.get("wizard_goal"))  # the Start page's choice (a state saved before it: character)
         preset_note.text = str(state.get("preset_note") or "")
         # switching the identity preset off still brings back the settings before it, and leaving prodigyplus the values
