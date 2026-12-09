@@ -540,7 +540,7 @@ entries with its own `side`; WSL ignores `/mnt/*` entries made by Windows and th
 Ops: `stat` (path -> size, mtime, st_dev, is_link, exists), `rename` (path, new_name, expect_size, expect_mtime),
 `move` (path, dest_dir, expect_size, expect_mtime; same filesystem only), `copy` (copy_verify args), `hold` (path,
 expect_size, expect_mtime, sha256, root_id, reason), `held-list`, `restore` (id, holding, new_name), `empty` (ids,
-holding, `older_than`), `cleanup-partial` (path), `cleanup-dirs` (paths), `free` (path -> free bytes). Every path
+holding, `older_than`, `expect`; a result per id, progress after each id), `cleanup-partial` (path), `cleanup-dirs` (paths), `free` (path -> free bytes). Every path
 argument must be absolute with **no `..` segment** (a lexical `..` after a link would be judged in the wrong folder;
 on Windows also a drive or UNC share must be given (`\models\x` is relative to the current drive), no `:` past
 it, and no `\\?\` or `\\.\` device form) and inside one of `roots` by real path (for a file or link: its own folder
@@ -602,6 +602,9 @@ def held(self) -> list[dict]   # [{'entry': '<side>|<holding>|<id>', 'side', 'id
 def restore(self, entry: str, new_name: str = '', fingerprint: str | None = None) -> None
 def empty(self, entries: list[str], fingerprint: list[str] | str | None = None) -> None
     # entries must be ones the latest held() listing returned; fingerprint: one per entry, in order
+def plan_empty_entries(self, entry_ids: list[str]) -> list[dict]  # 0.2.2
+    # plan_action('empty', entry=e) for each entry, in order, the same answer each (refusal, files, fingerprint);
+    # each holding folder is listed once for the whole call
 def action_status(self) -> dict  # {'running','op','name','phase','done','total','message','error','error_code',
                                  #  'last': {'op','ok','message','time','key','from_key'} | None}
                                  #  key = the file's new key after a rename or move (from_key the old one), else None
@@ -611,7 +614,9 @@ def cancel_action(self) -> None
 **The plan fingerprint** (fix round 2, Codex 1 + 3). `plan_action` returns `fingerprint`: a SHA-256 over the op and
 its inputs, the target, and every listed file with its size and identity (`ident`: lstat size, mtime_ns, inode,
 device); for Empty over the entry's journal file list with what is present now (each Empty plan lists the entry's
-holding folder afresh). The UI keeps the fingerprint and the exact inputs of the plan on screen and passes both
+holding folder afresh; changed in 0.2.2: `plan_action`, `plan_empty_entries` and `empty()` list each holding folder
+once per call, however many of its entries the call plans, and share that listing only inside the call; the confirm
+never reuses the dialog's listing, so what is removed is checked against the disk as it is at confirm time). The UI keeps the fingerprint and the exact inputs of the plan on screen and passes both
 with the action; Confirm stays off while an input change waits for its new plan. The Library plans again at once and
 refuses with `PlanChanged` (a `ValueError`, `code = 'changed'`): "The files changed since you looked: check the new
 list and confirm again." The dialog then plans again, shows the new list and needs a new confirm. The operation
@@ -652,9 +657,10 @@ Rules:
 
 ### As built (backend notes for the UI)
 
-- **Blocking calls.** `plan_action`, `rename`, `move`, `delete`, `restore`, `empty` (they plan first) and `held()`
-  run the WSL agent once for a WSL file or the WSL holding folders, and may wait for the startup thread: call them
-  off the UI loop (`run.io_bound`), like `add_root`.
+- **Blocking calls.** `plan_action`, `plan_empty_entries` (0.2.2), `rename`, `move`, `delete`, `restore`, `empty`
+  (they plan first) and `held()` run the WSL agent once for a WSL file or the WSL holding folders (for Empty: once
+  per WSL holding folder in the call), and may wait for the startup thread: call them off the UI loop
+  (`run.io_bound`), like `add_root`.
 - **Refusals.** `rename/move/delete/restore/empty` raise `ValueError` with the plan's refusal text. `rescan` raises
   `ValueError` while a user action runs (the UI's *Rescan* button must catch it; `main.py`'s start-up rescan cannot
   meet one, see the auto-empty below).
@@ -703,7 +709,8 @@ Rules:
 - **A link with a relative target** (`x.safetensors -> ../blobs/y`) is not moved to another folder (it would point to
   the wrong place there); renaming it in its folder is allowed.
 - **Empty and auto-empty** run one operation (one agent run on WSL) per entry, so a long list cannot outlast the
-  agent's idle timeout or the Windows command-line length.
+  agent's idle timeout or the Windows command-line length. (Changed in 0.2.2: in batches of at most 25 ids; see "Empty
+  in batches" below.)
 
 ## `hostcheck.py`
 
@@ -941,8 +948,9 @@ open then checks as well).
 
 ## "Empty all" with entries that cannot be emptied (`ui/actions.py`, `ui/holding_tab.py`)
 
-What the Library refuses to delete is unchanged. `Library.empty` still plans every id again and refuses the whole call
-at the first unusable one, so the UI sends only usable ids.
+What the Library refuses to delete is unchanged. `Library.empty` still plans every id again (since 0.2.2 with one
+listing per holding folder for the confirm) and refuses the whole call at the first unusable one, so the UI sends only
+usable ids.
 
 ```python
 def plan_empty(library, entry_ids: list[str], names: dict[str, str] | None = None) -> dict
@@ -951,7 +959,10 @@ def plan_empty(library, entry_ids: list[str], names: dict[str, str] | None = Non
 #  'skipped': [{'entry', 'name', 'reason'}], 'title'?, 'summary'?}
 ```
 
-It runs `library.plan_action('empty', entry=...)` per entry (an exception counts as a refusal), keeps the entries that
+It runs `library.plan_empty_entries(entry_ids)` when the library has it (0.2.2: one call, each holding folder listed
+once, the same answer per entry as `plan_action`; an exception from it, or a list of the wrong length, counts as a
+refusal of every entry), else `library.plan_action('empty', entry=...)` per entry (an exception counts as a refusal of
+that entry), keeps the entries that
 are `ok` and collects the others in `skipped`. `ok` is true when at least one entry is usable; then `title` is "Remove
 for good" (one) or "Remove N held entries for good", and with skipped entries `summary` is "N of M held entries will
 be removed for good. ...". With none usable `ok` is false and `refusal` is the entry's own reason for a single entry,
@@ -1094,7 +1105,8 @@ always a new generation (20 of 20 different); tmpfs, drvfs and NTFS did not reus
   its partial name keeps its inode and generation (a rename, or the link + unlink fallback, keeps the inode), so the
   identity still holds; it is reported again with `partial-created` and the same triple.
 - **Across processes** (a killed WSL helper, cleaned up by the app): the agent's `partial-created` line carries `dev`,
-  `ino` and, only when the generation is an int (not a bool), `gen`. `fileops.run_wsl` turns them into the triple
+  `ino` and, only when the generation is an int (not a bool), `gen`; a generation that is neither an int nor `None`
+  sends no identity at all. `fileops.run_wsl` turns them into the triple
   (`gen` `None` when absent; no identity at all without int `dev` and `ino`, or with a `gen` that is there but not an
   int: such a line never lets device and inode decide). `Library._do_copy` keeps
   the triple as given; `Library._cleanup_after_copy` sends `cleanup-partial` with `dev`, `ino` and `gen` when it has
@@ -1132,6 +1144,67 @@ read with what it has (the file position is the same as before); an array that e
 past it. Fixed-size arrays are still skipped with one seek; nested and unknown array types still raise `unsupported
 GGUF array of type N`. Still stdlib only, Python 3.8 compatible. `tests/test_022_gguf_reader.py` compares the new
 walker with a copy of the old loop on generated files cut at many positions around every block edge.
+
+## WSL rescan reads only what changed (`scan.py`, `wsl.py`, `wsl_agent.py`, `headers.py`)
+
+- A WSL root the index already has rows of is scanned in two passes. **Pass 1**: the helper command `scan-list` walks
+  the root (same walk and order as `scan`) and prints every file line without a header (path, size, mtime, is_link,
+  real_path, format, error = only the broken-link message), the same error lines and the same `done` line.
+- The app applies the Windows skip rule to each listed file (`scan._unchanged`): an index row exists, the file lists
+  without error, the row's header was read fine (`header_ok`) and size and mtime equal the row's (`same_stat`). Such a
+  file's record is built from the row (kind, base model, meta, tensor count, sig). A broken link is recorded as `scan`
+  records it.
+- **Pass 2** runs only when some file needs its header: `scan-headers` reads one JSON line per file on standard input
+  (`{"root", "path"}`; never on the command line, one per line because names can hold newlines), reads all of its
+  input before it prints, then looks at each file fresh with the walker's own per-file rules
+  (`headers.model_file_item`) and prints the same file line `scan` prints, with that moment's size, mtime and header.
+  A file that is gone by then, or that is reached through a folder that is a link now (the walk does not follow
+  folder links), prints nothing. Both passes print a progress heartbeat, so the idle and stall timeouts work as
+  before.
+- A root without rows (the first scan), or one whose index cannot be asked, is scanned in one pass with `scan`.
+- The root counts as complete only when pass 1 and (when it ran) pass 2 both end with `done`, no error line was
+  printed and no cancel happened. After a pass 1 that did not finish, pass 2 is not run and the changed files' rows
+  are left as they were. A cancel in either pass ends the scan incomplete.
+- The index after a rescan equals what a one-pass rescan leaves, with the blind spot the Windows side always had: a
+  file whose content changed with the same size and mtime keeps its old row. As with any scan, each file is looked at
+  once; a change after that is seen by the next scan.
+- `wsl.run_agent(..., input_data=bytes)` writes the bytes to the helper's stdin from a thread of its own and closes
+  it; not together with `cancel_grace`.
+
+## A hash belongs to the file that was read (`hashing.py`, `wsl_agent.py`)
+
+A hash is checked against the file that was opened: size and mtime from `fstat` of the handle before and after the
+read, and the path must still name the same file (`os.path.samestat`: device and file index) before and after. Else
+the hash is refused with "the file changed while it was hashed". Before, a file renamed over the path during the read
+(same size and mtime) got the hash of the old bytes. Applies to the Windows hash (`HashQueue._hash_windows`) and the
+WSL helper (`cmd_hash`).
+
+## Empty in batches (`service.py`, `fsops.py`, `ui/actions.py`)
+
+What is removed, and every check before it, is unchanged; only the number of helper starts changes.
+
+- **Planning.** `plan_action`, the new `plan_empty_entries(entry_ids)` (used by the Empty all dialog) and `empty()`
+  list each holding folder once per call and share that listing only inside the call (a failed listing refuses each
+  entry of that folder with the same text, without asking again). The confirm (`empty()`) lists again itself, never
+  reusing the dialog's listing, and still refuses the whole call at the first unusable entry with its own reason.
+- **Removing.** Empty and the auto-empty remove in batches, one operation (one agent run on WSL) per batch of at most
+  25 ids of one holding folder; on WSL each request is also at most 8,000 characters as it goes on `wsl.exe`'s command
+  line (an entry whose own request is longer goes alone, with its whole `expect`). Each id still carries its own
+  `expect` (Empty) or the `older_than` re-check (auto-empty), checked at the moment of deleting.
+- **One id at a time inside a batch.** The operation empties and reports each id on its own and reports progress
+  after each id, so the agent's stall timer runs per entry; one id's error of any kind never stops the others (an
+  error other than the agent codes is reported for that id as "bad request: ...", code `invalid`).
+- **A batch that fails as a whole** (the helper did not answer, timed out or was killed) gives each of its ids that
+  error, and the next batch still runs; an id the operation did not answer for counts as not emptied ("No result came
+  back for this entry: refresh the Holding tab."). Such a batch is not tried again id by id: a dead or stuck helper
+  would only fail again, each time after its own timeout. Nothing is removed that was not confirmed: an entry not
+  emptied stays held, and the next Empty or auto-empty tries it again. An entry the helper removed just before it
+  died is reported as not emptied; the Holding tab's next listing shows it gone. Shutdown is checked between batches.
+- **Helper starts** (counted around `wsl.run_agent`) for N entries of one WSL holding folder: plan, confirm and
+  removal once each (3) instead of 3N, plus one removal run per further 25 ids or 8,000 characters. Measured: N = 10,
+  30 starts before, 3 after; 3 + 2 entries in two holding folders, 15 before, 6 after; 60 entries with long names,
+  180 before, 7 or 8 after; the auto-empty of 30 old entries, 30 removal runs before, 2 after. The Windows side (no
+  helper) for 5 entries: 15 operations before, 3 after.
 
 ## The page (`ui/app_page.py`, `ui/library_tab.py`, `ui/actions.py`, `ui/settings_tab.py`)
 

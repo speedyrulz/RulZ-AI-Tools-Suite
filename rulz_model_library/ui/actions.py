@@ -70,16 +70,32 @@ def plan_empty(library: Any, entry_ids: list[str], names: dict[str, str] | None 
 
     `entry_ids`, `fingerprint` (one per usable entry, same order), `files` and `warnings` cover only the usable
     entries, so a confirm sends exactly those. `skipped` is `[{entry, name, reason}]`. The plan is ok when at least
-    one entry is usable. With none usable it is a refusal: for a single entry that entry's own reason."""
+    one entry is usable. With none usable it is a refusal: for a single entry that entry's own reason.
+
+    A library with `plan_empty_entries` plans them all in one call (each holding folder listed once, the same answer
+    per entry); otherwise `plan_action` runs per entry."""
     names = names or {}
     merged: dict[str, Any] = {'ok': False, 'refusal': '', 'files': [], 'target': '', 'cross': False,
                               'needs_hash': False, 'warnings': [], 'fingerprint': [], 'entry_ids': [],
                               'skipped': []}
-    for eid in entry_ids:
+    entry_ids = list(entry_ids)
+    answers: list[dict[str, Any]] | None = None
+    plan_many = getattr(library, 'plan_empty_entries', None)
+    if callable(plan_many):
         try:
-            one = library.plan_action('empty', entry=eid)
-        except Exception as exc:  # one entry that cannot be planned must not stop the others
-            one = {'ok': False, 'refusal': str(exc)}
+            answers = list(plan_many(entry_ids))
+            if len(answers) != len(entry_ids):
+                raise ValueError('The plan did not answer for every entry.')
+        except Exception as exc:  # counts as a refusal of every entry
+            answers = [{'ok': False, 'refusal': str(exc)} for _ in entry_ids]
+    for n, eid in enumerate(entry_ids):
+        if answers is not None:
+            one = answers[n]
+        else:
+            try:
+                one = library.plan_action('empty', entry=eid)
+            except Exception as exc:  # one entry that cannot be planned must not stop the others
+                one = {'ok': False, 'refusal': str(exc)}
         if one.get('ok'):
             merged['entry_ids'].append(eid)
             merged['files'] += one.get('files') or []

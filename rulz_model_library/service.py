@@ -44,6 +44,10 @@ HASH_RELEASE_TIMEOUT = 120.0  # how long an action waits for the hash worker to 
 AUTO_EMPTY_WAIT = 900.0  # the auto-empty waits this long at most for a running scan or action to end
 DAY = 86400.0
 CLEANUP_DELAY = 2.0  # after a failed WSL copy, wait this long before removing what a killed helper left
+# Empty and the auto-empty remove held entries in batches: at most this many ids per operation (one agent run on
+# WSL), and on WSL each request at most this many characters as it goes on wsl.exe's command line
+EMPTY_BATCH_IDS = 25
+EMPTY_BATCH_CHARS = 8000
 
 
 def _norm_path(side: str, path: str) -> str:
@@ -1092,8 +1096,9 @@ class Library:
         return out
 
     def _plan(self, op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
-              entry: str = '') -> dict:
-        """Plan an action (dry runs, nothing changes). Raises ValueError or OpFailed with the refusal."""
+              entry: str = '', listings: dict | None = None) -> dict:
+        """Plan an action (dry runs, nothing changes). Raises ValueError or OpFailed with the refusal. listings
+        (Empty only): one call's own holding folder listings, see _fresh_entry."""
         self._refuse_if_inert()
         if op in ('rename', 'move', 'delete'):
             row = self._index.get(key or '')
@@ -1154,7 +1159,7 @@ class Library:
                                'from': f.get('from')}
                               for i, f in enumerate(plan['files'])], 'warnings': warnings}
         if op == 'empty':
-            e = self._fresh_entry(self._parse_entry(entry))
+            e = self._fresh_entry(self._parse_entry(entry), listings)
             self._entry_usable(e)
             return {'op': op, 'kind': 'empty', 'side': e['side'], 'entries': [e], 'cross': False,
                     'needs_hash': False, 'name': e['id'], 'target': e['holding'],
@@ -1253,10 +1258,25 @@ class Library:
         """Dry run for the confirm dialog. Blocks for a WSL file (one agent run): call it off the UI loop. The plan's
         'fingerprint' goes back with the action (rename/move/delete/restore/empty(..., fingerprint=...)): the action
         is refused (PlanChanged, code 'changed') when the files no longer match what the dialog showed."""
+        return self._plan_answer(op, self._inputs(op, key, new_name, root_id, folder, entry),
+                                 lambda: self._plan(op, key, new_name, root_id, folder, entry))
+
+    def plan_empty_entries(self, entry_ids: list[str]) -> list[dict]:
+        """plan_action('empty', entry=e) for each entry, in order, with exactly its answer (refusal, files,
+        fingerprint), but each holding folder is listed once for the whole call (one agent run on WSL), not once per
+        entry. The listings are not kept after the call: the confirm lists again. Blocks for WSL entries: call it off
+        the UI loop."""
+        listings: dict = {}
+        return [self._plan_answer('empty', self._inputs('empty', entry=e),
+                                  lambda e=e: self._plan('empty', entry=e, listings=listings))
+                for e in entry_ids]
+
+    def _plan_answer(self, op: str, inputs: dict, plan) -> dict:
+        """plan_action's answer for one plan() call: the plan with its fingerprint, or the refusal."""
         out = {'ok': False, 'refusal': '', 'files': [], 'target': '', 'cross': False, 'needs_hash': False,
                'warnings': [], 'fingerprint': ''}
         try:
-            info = self._plan(op, key, new_name, root_id, folder, entry)
+            info = plan()
         except (ValueError, OpFailed) as e:
             out['refusal'] = getattr(e, 'message', None) or str(e)
             return out
@@ -1266,7 +1286,7 @@ class Library:
             return out
         out.update(ok=True, files=info['files'], target=info['target'], cross=info['cross'],
                    needs_hash=info['needs_hash'], warnings=info['warnings'],
-                   fingerprint=self._fingerprint(info, self._inputs(op, key, new_name, root_id, folder, entry)))
+                   fingerprint=self._fingerprint(info, inputs))
         return out
 
     def rename(self, key: str, new_name: str, fingerprint: str | None = None) -> None:
@@ -1283,12 +1303,16 @@ class Library:
 
     def empty(self, entries: list[str], fingerprint: str | list[str] | None = None) -> None:
         """Remove held entries for good (entries must come from the latest held() listing). fingerprint: one per
-        entry (a list, in the same order), as plan_action('empty', entry=...) gave them."""
+        entry (a list, in the same order), as plan_action('empty', entry=...) or plan_empty_entries gave them. Every
+        entry is planned again now, in order, each holding folder listed once for this call (never the dialog's
+        listing); the first entry that cannot be emptied refuses the whole call."""
         self._refuse_if_inert()
         if not entries:
             raise ValueError('Choose an entry.')
         self._check_idle()
-        infos = [self._plan('empty', entry=e) for e in entries]
+        entries = list(entries)
+        listings: dict = {}
+        infos = [self._plan('empty', entry=e, listings=listings) for e in entries]
         if fingerprint is not None:
             given = [fingerprint] if isinstance(fingerprint, str) else list(fingerprint)
             now = [self._fingerprint(i, self._inputs('empty', entry=e)) for i, e in zip(infos, entries)]
@@ -1600,12 +1624,24 @@ class Library:
                 v['dest'] = dest.get(v['name'])
         return dict(info['req'], verify=verify)
 
-    def _fresh_entry(self, e: dict) -> dict:
-        """The entry as it is now (one listing of its holding folder), so Empty shows and removes the current files."""
-        try:
-            listed = self._op(e['side'], {'op': 'held-list', 'holdings': [e['holding']]})['entries']
-        except OpFailed as err:
-            raise ValueError(err.message)
+    def _fresh_entry(self, e: dict, listings: dict | None = None) -> dict:
+        """The entry as it is now (a listing of its holding folder), so Empty shows and removes the current files.
+        listings: one call's own dict, (side, holding) -> that folder's listing or the error it gave, so a call that
+        plans many entries lists each holding folder once (a failed listing is not tried again in that call). It is
+        never kept past the call; without it every entry is listed afresh."""
+        where = (e['side'], e['holding'])
+        listed = listings.get(where) if listings is not None else None
+        if listed is None:
+            try:
+                listed = self._op(e['side'], {'op': 'held-list', 'holdings': [e['holding']]})['entries']
+            except Exception as err:
+                listed = err
+            if listings is not None:
+                listings[where] = listed
+        if isinstance(listed, OpFailed):
+            raise ValueError(listed.message)
+        if isinstance(listed, Exception):
+            raise listed
         for x in listed:
             if x['id'] == e['id']:
                 fresh = dict(x, entry=e['entry'], side=e['side'])
@@ -1615,27 +1651,62 @@ class Library:
 
     def _empty_ids(self, side: str, holding: str, ids: list[str], older_than: float | None = None,
                    expect: dict | None = None) -> list[dict]:
-        """Empty entries one agent run (or one call) each: a long list can neither outlast the agent's idle timeout
-        nor the Windows command-line length. older_than (the auto-empty): the operation itself checks again, at
-        the moment of deleting, that each entry is still 'held', complete and older than that time."""
+        """Empty entries in batches, one operation (one agent run on WSL) per batch: at most EMPTY_BATCH_IDS ids, and
+        on WSL a request of at most EMPTY_BATCH_CHARS characters as it goes on wsl.exe's command line (an entry whose
+        own request is longer goes alone, whole). The operation empties each id on its own, reports each id and
+        reports progress per id (the agent's stall timer then runs per entry): one id's failure never stops the
+        others. A batch that fails as a whole (the helper did not answer) gives each of its ids that error, and the
+        next batch still runs. expect (Empty by the user): each id's confirmed files, checked at the moment of
+        deleting. older_than (the auto-empty): the operation itself checks again, at the moment of deleting, that
+        each entry is still 'held', complete and older than that time."""
         if side == 'wsl':
             problem = self._win_holding_problem(holding, create=False)
             if problem:
                 return [{'id': i, 'ok': False, 'error': problem} for i in ids]
-        out = []
+
+        def request(batch: list[str]) -> dict:
+            req = {'op': 'empty', 'holding': holding, 'ids': list(batch)}
+            if older_than is not None:
+                req['older_than'] = older_than
+            if expect is not None:
+                mine = {i: expect[i] for i in batch if i in expect}  # an id without one goes without, as before
+                if mine:
+                    req['expect'] = mine
+            return req
+
+        def too_long(batch: list[str]) -> bool:
+            if side != 'wsl':
+                return False  # no command line on the Windows side
+            arg = json.dumps(dict(request(batch), side='wsl', cancel_on_eof=False))  # as fileops.run_wsl sends it
+            return len(subprocess.list2cmdline([arg])) > EMPTY_BATCH_CHARS
+
+        batches: list[list[str]] = []
+        batch: list[str] = []
         for i in ids:
+            if batch and (len(batch) >= EMPTY_BATCH_IDS or too_long(batch + [i])):
+                batches.append(batch)
+                batch = []
+            batch.append(i)
+        if batch:
+            batches.append(batch)
+        out = []
+        for batch in batches:
             if self._shutdown.is_set():
-                out.append({'id': i, 'ok': False, 'error': 'the app is closing'})
+                out += [{'id': i, 'ok': False, 'error': 'the app is closing'} for i in batch]
                 continue
             try:
-                req = {'op': 'empty', 'holding': holding, 'ids': [i]}
-                if older_than is not None:
-                    req['older_than'] = older_than
-                if expect is not None and i in expect:
-                    req['expect'] = {i: expect[i]}
-                out += self._op(side, req)['results']
+                results = list(self._op(side, request(batch))['results'])
             except OpFailed as e:
-                out.append({'id': i, 'ok': False, 'error': e.message})
+                out += [{'id': i, 'ok': False, 'error': e.message} for i in batch]
+                continue
+            out += results
+            answered = [r.get('id') for r in results]
+            for i in batch:  # every id sent has a result
+                if i in answered:
+                    answered.remove(i)
+                else:
+                    out.append({'id': i, 'ok': False,
+                                'error': 'No result came back for this entry: refresh the Holding tab.'})
         return out
 
     def _list_held(self, side: str) -> list[dict]:
