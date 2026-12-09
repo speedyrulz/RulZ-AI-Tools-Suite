@@ -8,6 +8,7 @@ from __future__ import annotations
 import atexit
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -37,3 +38,15 @@ TEST_ROOT = _ROOT
 def own_config_dir(monkeypatch, tmp_path):
     """Each test gets its own settings folder: whatever the app writes there (ssh known-hosts files...) stays in it."""
     monkeypatch.setenv('RULZ_HF_CONFIG_DIR', str(tmp_path / 'rulz-config'))
+
+
+@pytest.fixture(autouse=True)
+def no_vast_key_files(monkeypatch):
+    """No vastai CLI key file is ever read. HOME is moved above, but in WSL ``_key_files`` also looks in the Windows
+    home (``windows_home_in_wsl``), which holds the owner's real key: a test that reached the real list_instances would
+    call vast.ai with it."""
+    app = str(Path(__file__).resolve().parents[1])
+    if app not in sys.path:
+        sys.path.insert(0, app)
+    from rulz_hf_manager import vast
+    monkeypatch.setattr(vast, '_key_files', lambda: [])
