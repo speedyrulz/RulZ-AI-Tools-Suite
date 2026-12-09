@@ -7,7 +7,7 @@ from typing import Any
 
 from nicegui import run, ui
 
-from .common import notify_error, notify_ok
+from .common import fmt_size, notify_error, notify_ok
 from .theme import PageLook
 
 
@@ -44,6 +44,11 @@ class SettingsTab:
         self._civitai_button: Any = None
         self._civitai_status: Any = None
         self._syncing_theme = False
+        self._notes_box: Any = None  # info lines from the Library (a folder id that settings.json holds twice)
+        self._notes_sig: tuple = ()
+        self._rebuild_button: Any = None
+        self._rebuild_blocker: str | None = None  # the reason the button is off now ('' = on); None = not shown yet
+        self._rebuilding = False
 
     def _settings_problem(self) -> bool:
         """True while the settings file could not be read: then nothing here can be changed in this run."""
@@ -64,6 +69,7 @@ class SettingsTab:
                     ui.icon('warning_amber')
                     ui.label('The settings cannot be changed until the problem with the settings file, shown at '
                              'the top of the page, is solved.').classes('text-sm')
+            self._notes_box = ui.column().classes('w-full gap-2')
             # Folders (roots)
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
                 with ui.row().classes('w-full items-center justify-between flex-wrap gap-2'):
@@ -182,6 +188,19 @@ class SettingsTab:
                         .props('flat dense no-caps size=sm')
                 self._holding_state_row.set_visibility(False)
 
+            # Index
+            with ui.card().classes('w-full rulz-card p-4 gap-3'):
+                with ui.row().classes('items-center gap-2'):
+                    ui.icon('storage').classes('rz-sec-icon')
+                    with ui.column().classes('gap-0'):
+                        ui.label('Index').classes('rz-title')
+                        ui.label('The index is the list of your files with their hashes and Civitai details. '
+                                 'Rebuilding makes a new, empty one and scans again; the current one is kept next to '
+                                 'it. Files on disk are never touched.').classes('text-xs rulz-muted')
+                self._rebuild_button = ui.button('Rebuild index', icon='build', on_click=self._ask_rebuild, color=None) \
+                    .props('outline dense no-caps')
+                ui.timer(1.0, self._sync_rebuild_button)
+
             # Appearance
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
                 with ui.row().classes('items-center gap-2'):
@@ -201,7 +220,125 @@ class SettingsTab:
                             self._civitai_button, self._holding_days_input, self._theme_toggle):
                 if control is not None:
                     control.disable()
+        self._show_notes()
+        self._sync_rebuild_button()
         self.refresh()
+
+    # ---- info lines from the Library
+
+    def _notes(self) -> list[str]:
+        get = getattr(self.library, 'settings_notes', None)
+        try:
+            return [str(n) for n in (get() or [])] if callable(get) else []
+        except Exception:
+            return []
+
+    def _show_notes(self) -> None:
+        if self._notes_box is None:
+            return
+        notes = self._notes()
+        if tuple(notes) == self._notes_sig:
+            return
+        self._notes_sig = tuple(notes)
+        self._notes_box.clear()
+        with self._notes_box:
+            for text in notes:
+                with ui.row().classes('w-full items-start gap-2 rz-banner info no-wrap'):
+                    ui.icon('info')
+                    ui.label(text).classes('text-sm flex-1 min-w-0')
+                    ui.button(icon='close', color=None, on_click=lambda _=None: self._close_note('duplicate-roots')) \
+                        .props('flat round dense').classes('rz-icon-btn')
+
+    def _close_note(self, notice_id: str) -> None:
+        dismiss = getattr(self.library, 'dismiss_notice', None)
+        if callable(dismiss):
+            try:
+                dismiss(notice_id)
+            except Exception:
+                pass
+        self._show_notes()
+
+    # ---- Rebuild index
+
+    def _blocker(self) -> str:
+        get = getattr(self.library, 'rebuild_blocker', None)
+        if not callable(get):
+            return 'The index cannot be rebuilt here.'
+        try:
+            return str(get() or '')
+        except Exception as exc:
+            return str(exc)
+
+    def _sync_rebuild_button(self) -> None:
+        """The button is off, with the reason as its tooltip, while the Library says the index cannot be rebuilt."""
+        btn = self._rebuild_button
+        if btn is None:
+            return
+        why = 'The settings cannot be changed until the problem with the settings file is solved.' \
+            if self._settings_problem() else self._blocker()
+        if self._rebuilding:
+            why = why or 'The index is being rebuilt.'
+        if why == self._rebuild_blocker:
+            return
+        self._rebuild_blocker = why
+        btn.clear()  # the tooltip of the last state
+        if why:
+            btn.disable()
+            btn.tooltip(why)
+        else:
+            btn.enable()
+
+    async def _ask_rebuild(self) -> None:
+        """Ask first, saying what it costs; nothing changes before the user confirms."""
+        self._sync_rebuild_button()
+        if self._rebuild_blocker or self._rebuilding:
+            return
+        try:
+            totals = await run.io_bound(self.library.totals)
+        except Exception:
+            totals = {}
+        files = int((totals or {}).get('files') or 0)
+        size = fmt_size(int((totals or {}).get('bytes') or 0))
+        civ_auto = bool(getattr(self.library.settings(), 'civitai_auto', False))
+        lines = [
+            f'Every file is hashed again: that reads all {size} of your library ({files} file'
+            f'{"" if files == 1 else "s"}) from disk, which can take a long time.',
+            'The details stored from Civitai are fetched again' +
+            (' (the automatic lookup is on).' if civ_auto else ' when you look them up again.'),
+            'The current index is not deleted: it is kept next to the new one as '
+            'index.sqlite.before-rebuild-<date>.',
+            'Your files are not touched. A scan starts at once.',
+        ]
+        with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+            ui.label('Rebuild the index?').classes('rz-title')
+            for line in lines:
+                ui.label(line).classes('text-sm')
+            with ui.row().classes('w-full justify-end gap-2'):
+                ui.button('Cancel', color=None, on_click=dialog.close).props('flat dense no-caps')
+
+                async def go(_=None) -> None:
+                    dialog.close()
+                    await self._rebuild_index()
+
+                ui.button('Rebuild index', color=None, on_click=go).props('unelevated dense no-caps color=primary')
+        dialog.open()
+
+    async def _rebuild_index(self) -> None:
+        if self._rebuilding:
+            return
+        self._rebuilding = True
+        self._sync_rebuild_button()
+        try:
+            await run.io_bound(self.library.rebuild_index)
+        except ValueError as exc:  # a plain reason: nothing was changed
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not rebuild the index: {exc}')
+        else:
+            notify_ok('A new index was made. Scanning your folders again.')
+        finally:
+            self._rebuilding = False
+            self._sync_rebuild_button()
 
     @staticmethod
     def _distro_options(settings: Any, distros: list[str]) -> dict[str, str]:
@@ -236,6 +373,7 @@ class SettingsTab:
                 self._distro_timer = None
 
     def refresh(self) -> None:
+        self._show_notes()
         self._sync_values()
         self._refresh_distro_options()
         if self._roots_box is None:

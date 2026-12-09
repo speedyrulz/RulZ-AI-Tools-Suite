@@ -26,7 +26,7 @@ from . import civitai, config, fileops, fsops, hashing, runs, scan, sources, wsl
 from .config import Root, RootKind, Settings, Side
 from .fileops import OpFailed
 from .hashing import HashQueue
-from .index import Index, IndexDamaged, same_stat
+from .index import Index, IndexDamaged, IndexMoveError, same_stat
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +40,7 @@ DISCOVERY_TIMEOUT = 30.0  # the whole distro search at start; after it no distro
 STARTUP_WAIT_MAX = 90.0  # no job waits for the startup longer than this
 DISTROS_MAX_AGE = 300.0  # seconds before the cached distro list is refreshed in the background
 ACTIONS_LOG = 'actions.log'
+ACTIONS_LOG_MAX = 5 * 1024 * 1024  # actions.log is rotated (to actions.log.1, one generation) when it passes this size
 HASH_RELEASE_TIMEOUT = 120.0  # how long an action waits for the hash worker to let go of its file
 AUTO_EMPTY_WAIT = 900.0  # the auto-empty waits this long at most for a running scan or action to end
 DAY = 86400.0
@@ -52,13 +53,17 @@ EMPTY_BATCH_CHARS = 8000
 
 def _norm_path(side: str, path: str) -> str:
     if side == 'win':
+        if not fsops.IS_WINDOWS:
+            # side "win" on a Linux host is this machine's own file system: case-sensitive, and a backslash is an
+            # ordinary character of a name
+            return posixpath.normpath(path)
         return ntpath.normcase(ntpath.normpath(path))
     return posixpath.normpath(path.replace('\\', '/'))
 
 
 def _is_inside(side: str, child: str, parent: str) -> bool:
     """child is the same folder as parent or below it (both already normalized)."""
-    sep = '\\' if side == 'win' else '/'
+    sep = '\\' if side == 'win' and fsops.IS_WINDOWS else '/'
     return child == parent or child.startswith(parent.rstrip(sep) + sep)
 
 
@@ -125,6 +130,8 @@ class Library:
                         ', '.join(self._settings_status.invalid_fields))
         elif settings is None and self._settings_status.state == 'ok':
             config.ensure_backup(self._dir)
+        for dup in self._settings_status.duplicate_roots:  # not a problem: the first entry with the id is used
+            log.warning('settings.json lists the folder id %s more than once: the later entry was ignored', dup)
         # The automatic emptying runs only in a process whose settings.json itself read cleanly at start.
         self._may_auto_empty = self._settings_status.state == 'ok' and not self._inert
         self._dismissed: set[str] = set()  # notices the user closed (per process, not per page)
@@ -146,6 +153,11 @@ class Library:
         # _lock guards the small in-memory state and is never held while waiting for SQLite (the scan thread holds
         # SQLite's write lock while it takes _lock in emit).
         self._lock = threading.RLock()
+        # Taken around "is this source still listed? then write its rows" in the scan, and around the deletion of a
+        # removed source's rows, so a scan can never put back rows of a source that was removed meanwhile. Held only
+        # for one short index write; never while taking _lock.
+        self._write_lock = threading.Lock()
+        self._rebuilding = False  # rebuild_index is swapping the index: nothing new starts (under _lock)
         self._distros_cache: tuple[float, list[str]] = (0.0, [])
         self._distros_busy = False
         self._distros_asked = False
@@ -175,6 +187,7 @@ class Library:
         self._act_cancel = threading.Event()
         self._act_thread: threading.Thread | None = None
         self._log_lock = threading.Lock()
+        self._log_rotate_floor = 0  # the size actions.log must pass before it is rotated again (see _rotate_actions_log)
         self._held_seen: dict[str, dict] = {}  # entry string -> entry, from the latest held() listing
         self._note_unfinished_actions()
         self._startup_thread = threading.Thread(target=self._startup, name='ml-startup', daemon=True)
@@ -214,7 +227,17 @@ class Library:
                 'backup_roots': b[0] if b else None, 'backup_holding_days': b[1] if b else None,
                 'problem': self._inert, 'resolved': self._resolved, 'auto_empty': self._may_auto_empty,
                 'index_damaged': self._index_damaged, 'backup_exists': st.backup_exists,
-                'backup_state': st.backup_state, 'rewritten': self._rewritten}
+                'backup_state': st.backup_state, 'rewritten': self._rewritten,
+                'duplicate_roots': list(st.duplicate_roots)}
+
+    def settings_notes(self) -> list[str]:
+        """Short info lines for the Settings tab: a folder id that settings.json holds twice (the later entry was
+        ignored; not a problem). Gone once the user closed it, and after the first settings save of this run (the
+        whole file is then written from memory, without the ignored entry)."""
+        if self._inert or self._rewritten or 'duplicate-roots' in self._dismissed:
+            return []
+        return ['A second folder with the id %s in settings.json was ignored.' % i
+                for i in self._settings_status.duplicate_roots]
 
     def _write_settings(self, s: Settings) -> None:
         """The one place the settings writers save settings.json (under self._lock)."""
@@ -255,6 +278,10 @@ class Library:
         rebuilt = getattr(self._index, 'rebuilt', None)
         if rebuilt and 'index-rebuilt' not in self._dismissed:
             out.append(dict(rebuilt, id='index-rebuilt', kind='info',
+                            civitai_auto=bool(self._settings.civitai_auto), hash_auto=bool(self._settings.hash_auto)))
+        replaced = getattr(self._index, 'replaced', None)
+        if replaced and 'index-replaced' not in self._dismissed:  # the user had the index replaced (rebuild_index)
+            out.append(dict(replaced, id='index-replaced', kind='info',
                             civitai_auto=bool(self._settings.civitai_auto), hash_auto=bool(self._settings.hash_auto)))
         return out
 
@@ -354,6 +381,7 @@ class Library:
         finally:
             timer.cancel()
             self._ready.set()
+            self._release_index()
 
     def _sync_wsl_rows(self, distro: str) -> None:
         """The WSL rows (and their hashes) belong to the distro they were scanned in. When the distro in use is
@@ -364,6 +392,13 @@ class Library:
                 removed = self._index.delete_side('wsl')
                 log.info('WSL distro is now %s (was %s): dropped %d WSL rows', distro, stored, removed)
             self._index.set_meta('wsl_distro', distro)
+
+    def _release_index(self) -> None:
+        """A background thread's last step: close this thread's database connection (see Index.release_thread)."""
+        try:
+            self._index.release_thread()
+        except Exception:
+            log.exception('could not close the thread index connection')
 
     def _wait_startup(self, cancel: threading.Event | None = None) -> bool:
         """Wait (bounded) for the startup thread. False on shutdown, when `cancel` is set or when it takes too
@@ -477,6 +512,67 @@ class Library:
             self._settings = new
         return root
 
+    REBUILDING = 'The index is being rebuilt: try again in a moment.'
+
+    def rebuild_blocker(self) -> str:
+        """Why the index cannot be rebuilt now ('' = it can): every other thread holds a connection to it while a
+        scan, hashing (running, or paused with files waiting), a Civitai run or a file action goes."""
+        with self._lock:
+            if self._inert:
+                return self.SETTINGS_PROBLEM
+            if self._closed:
+                return 'The app is closing.'
+            if self._rebuilding:
+                return self.REBUILDING
+            init = self._init_thread
+            if not self._ready.is_set() or (init is not None and init.is_alive()):
+                return 'The app is still starting: try again in a moment.'
+            if self._scan['running']:
+                return 'A scan is running: rebuild the index when it has finished.'
+            if self._act['running']:
+                return 'A file action is running: rebuild the index when it has finished.'
+            if self._civ['running']:
+                return 'A Civitai lookup is running: rebuild the index when it has finished.'
+        st = self._hash.status()
+        if st.get('running') or st.get('queue'):
+            return 'Files are being hashed or waiting to be hashed: rebuild the index when that has finished.'
+        return ''
+
+    def rebuild_index(self) -> dict:
+        """The user asked for a clean index. Refused (ValueError, plain reason) while the Library is inert or any
+        scan, hashing, Civitai run or file action goes. Otherwise: the old index.sqlite (and its -wal / -shm) is kept
+        as index.sqlite.before-rebuild-<time>, a new empty one is made and a scan starts; every file is hashed again
+        and the Civitai answers are fetched again (when the automatic lookup is on). Nothing is changed when the
+        old index cannot be moved. Blocks for a moment: call it off the UI loop. Returns {'kept': file name,
+        'scan_started': bool}."""
+        self._refuse_if_inert()
+        with self._lock:
+            why = self.rebuild_blocker()
+            if why:
+                raise ValueError(why)
+            self._rebuilding = True  # rescan, actions, hashing and Civitai wait until the swap is done
+        try:
+            try:
+                kept = self._index.replace_on_purpose()
+            except IndexMoveError as e:
+                raise ValueError('The index could not be moved aside (%s). Nothing was changed. Close any program '
+                                 'that uses it and try again.' % (e.__cause__ or e)) from e
+            if self._active:  # the rows belong to this distro: else the next start drops the WSL rows
+                self._index.set_meta('wsl_distro', self._active)
+            with self._lock:
+                self._scan['finished_at'] = None
+                self._dismissed.discard('index-replaced')
+        finally:
+            with self._lock:
+                self._rebuilding = False
+        started = True
+        try:
+            self.rescan()
+        except ValueError as e:
+            started = False
+            log.warning('the scan after the index rebuild did not start: %s', e)
+        return {'kept': Path(kept).name, 'scan_started': started}
+
     def remove_root(self, root_id: str) -> None:
         """Forgets the root and its index rows. Nothing on disk is touched."""
         self._refuse_if_inert()
@@ -484,7 +580,11 @@ class Library:
             new = dataclasses.replace(self._settings, roots=[r for r in self._settings.roots if r.id != root_id])
             self._write_settings(new)
             self._settings = new
-        self._index.delete_root(root_id)
+        # After the source is gone from the settings: a scan that is still running checks that under this lock before
+        # each write, so it writes nothing of this source after the rows are deleted here (and what it wrote before
+        # is deleted here).
+        with self._write_lock:
+            self._index.delete_root(root_id)
 
     def _first_start(self) -> None:
         if not self._may_first_start():  # never started then; kept as a second guard
@@ -524,6 +624,8 @@ class Library:
         runs: scans and actions exclude each other."""
         self._refuse_if_inert()
         with self._lock:
+            if self._rebuilding:
+                raise ValueError(self.REBUILDING)
             if self._act['running'] and self._act['op'] != 'auto-empty':  # it only touches holding folders
                 raise ValueError('A file action is running: scan when it has finished.')
             if self._scan['running'] or self._closed:
@@ -540,7 +642,14 @@ class Library:
             s['errors'] = list(s['errors'])
             return s
 
+    def _still_listed(self, root: Root) -> bool:
+        """The source a scan took at its start is still in the settings, as the same folder (an id that was removed and
+        then given to another folder is not it)."""
+        cur = self._root_by_id(root.id)
+        return cur is not None and cur.side == root.side and cur.path == root.path
+
     def _scan_worker(self, root_ids: list[str] | None) -> None:
+        finished = False
         try:
             roots = [r for r in self._settings.roots if r.enabled and (not root_ids or r.id in root_ids)]
             distro: str | None = None  # looked up when the first WSL root comes: Windows roots do not wait
@@ -563,10 +672,12 @@ class Library:
                 batch: list[dict] = []
                 last_write = {'t': time.monotonic()}
 
-                def flush(batch=batch, last_write=last_write) -> None:
+                def flush(batch=batch, last_write=last_write, root=root) -> None:
                     if batch:
-                        self._index.upsert_files(list(batch), scan_id)
-                        batch.clear()  # only after the write went through: a failed batch is tried again
+                        with self._write_lock:
+                            if self._still_listed(root):  # a removed source gets no rows back
+                                self._index.upsert_files(list(batch), scan_id)
+                        batch.clear()  # only after the write went through (or was not wanted): a failed batch is tried again
                     last_write['t'] = time.monotonic()
 
                 def emit(rec: dict, batch=batch, last_write=last_write, flush=flush) -> None:
@@ -583,7 +694,8 @@ class Library:
                         complete = False
                     else:
                         complete = scan.scan_root(root, (distro or '') if root.side == 'wsl' else '', emit, errors,
-                                                  self._scan_cancel, known=self._index.get)
+                                                  self._scan_cancel, known=self._index.get,
+                                                  has_known=lambda rid=root.id: self._index.has_rows(rid))
                 except Exception as e:
                     log.exception('scanning %s failed', root.id)
                     errors.append('%s: %s' % (root.label, e))
@@ -598,11 +710,20 @@ class Library:
                     errors.append('%s: could not write the scan: %s' % (root.label, e))
                     complete = False
                 if complete:
-                    gone = self._index.finish_root(root.id, scan_id)
-                    log.info('scanned %s: %d files, %d no longer there', root.id, count['n'], gone)
+                    with self._write_lock:
+                        listed = self._still_listed(root)
+                        gone = self._index.finish_root(root.id, scan_id) if listed else 0
+                    if listed:
+                        log.info('scanned %s: %d files, %d no longer there', root.id, count['n'], gone)
+                    else:
+                        log.info('scan of %s: the source was removed meanwhile; nothing kept', root.id)
                 else:
                     log.warning('scan of %s was not complete; rows kept', root.id)
-            self._index.finish_scan(scan_id)
+            # A cancelled scan (the user's Cancel, or the app closing) is not a finished one: the scan log and
+            # "finished_at" record only a scan that went through its list of sources.
+            if not self._scan_cancel.is_set():
+                self._index.finish_scan(scan_id)
+                finished = True
             self._relink()
             if self._settings.hash_auto and not self._scan_cancel.is_set():
                 try:
@@ -614,7 +735,10 @@ class Library:
             self._scan['errors'].append('scan failed: %s' % e)
         finally:
             with self._lock:
-                self._scan.update(running=False, root='', finished_at=time.time())
+                self._scan.update(running=False, root='')
+                if finished:
+                    self._scan['finished_at'] = time.time()
+            self._release_index()
 
     # ------------------------------------------------------------------ reading
 
@@ -802,7 +926,7 @@ class Library:
 
     def _start_hash(self, keys: list[str] | None) -> None:
         with self._lock:
-            if self._closed or self._inert:
+            if self._closed or self._inert or self._rebuilding:
                 return
         # "Hash all" (no keys) keeps to the sources that are turned on; explicit keys are hashed as asked
         self._hash.start(keys, root_ids=None if keys is not None else set(self._enabled_ids()))
@@ -861,7 +985,7 @@ class Library:
     def civitai_lookup_all(self) -> None:
         self._refuse_if_inert()
         with self._lock:
-            if self._civ['running'] or self._closed:
+            if self._civ['running'] or self._closed or self._rebuilding:
                 return
             self._civ.update(running=True, done=0, total=0, errors=0, stopped='')
         threading.Thread(target=self._civitai_worker, name='ml-civitai', daemon=True).start()
@@ -943,6 +1067,7 @@ class Library:
         finally:
             with self._lock:
                 self._civ['running'] = False
+            self._release_index()
 
     # ------------------------------------------------------------------ file actions (0.2.0)
     #
@@ -1307,10 +1432,10 @@ class Library:
         entry is planned again now, in order, each holding folder listed once for this call (never the dialog's
         listing); the first entry that cannot be emptied refuses the whole call."""
         self._refuse_if_inert()
+        entries = list(entries)  # first: an empty iterable must be refused too
         if not entries:
             raise ValueError('Choose an entry.')
         self._check_idle()
-        entries = list(entries)
         listings: dict = {}
         infos = [self._plan('empty', entry=e, listings=listings) for e in entries]
         if fingerprint is not None:
@@ -1328,6 +1453,8 @@ class Library:
         with self._lock:
             if self._closed:
                 raise ValueError('The app is closing.')
+            if self._rebuilding:
+                raise ValueError(self.REBUILDING)
             if self._act['running']:
                 raise ValueError('Another file action is running: wait for it to finish.')
             if self._scan['running']:
@@ -1348,7 +1475,7 @@ class Library:
         """Become the one running action. allow_scan: the auto-empty only touches holding folders, which scans
         skip, so it may run beside a scan (and a scan may start beside it)."""
         with self._lock:
-            if self._closed or self._act['running'] or (self._scan['running'] and not allow_scan):
+            if self._closed or self._rebuilding or self._act['running'] or (self._scan['running'] and not allow_scan):
                 return False
             self._act.update(running=True, op=op, name=name, phase='', done=0, total=0, message='', error='',
                              error_code='', _base=0)
@@ -1409,6 +1536,7 @@ class Library:
                                  last={'op': info['op'], 'ok': ok, 'message': message, 'time': time.time(),
                                        'key': (result or {}).get('key') if ok else None,
                                        'from_key': row['key'] if row is not None else None})
+            self._release_index()
 
     def _do_rename(self, info: dict) -> tuple:
         row = info['row']
@@ -1825,30 +1953,76 @@ class Library:
         rec = dict(rec, time=time.time())
         try:
             with self._log_lock:
-                with open(self._dir / ACTIONS_LOG, 'a', encoding='utf-8') as f:
+                path = self._dir / ACTIONS_LOG
+                self._rotate_actions_log(path)
+                with open(path, 'a', encoding='utf-8') as f:
                     f.write(json.dumps(rec, default=str) + '\n')
         except OSError:
             log.exception('could not write the action log')
 
-    def _note_unfinished_actions(self) -> None:
-        """Log (never delete) actions that started and never ended, with the partial copies they may have left."""
-        path = self._dir / ACTIONS_LOG
+    @staticmethod
+    def _open_actions(path: Path) -> dict:
+        """The actions of one log file that started and did not end: action id -> (raw line, record). Read line by
+        line (a log of 5 MB is never held in memory), in file order."""
+        open_: dict = {}
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                if rec.get('event') == 'start':
+                    open_[rec.get('action')] = (line if line.endswith('\n') else line + '\n', rec)
+                elif rec.get('event') == 'end':
+                    open_.pop(rec.get('action'), None)
+        return open_
+
+    def _rotate_actions_log(self, path: Path) -> None:
+        """(under _log_lock) When actions.log has passed ACTIONS_LOG_MAX: it becomes actions.log.1 (the one older
+        generation kept; an earlier .1 is replaced) and a new actions.log starts with the start lines of the actions
+        that have not ended, so the start-up check finds them from the current file alone. The new file is written
+        first and swapped in last, so a kill in between leaves actions.log.1 holding everything. A failure leaves
+        the log as it is, and it is tried again after it has grown some more."""
         try:
-            text = path.read_text(encoding='utf-8', errors='replace')
+            size = path.stat().st_size
         except OSError:
             return
-        open_ = {}
-        for line in text.splitlines():
+        if size < max(ACTIONS_LOG_MAX, self._log_rotate_floor):
+            return
+        new = path.with_name(path.name + '.new')
+        try:
+            carried = [raw for raw, _rec in self._open_actions(path).values()]
+            with open(new, 'w', encoding='utf-8') as f:
+                f.write(''.join(carried))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(path, path.with_name(path.name + '.1'))
+            os.replace(new, path)
+            # a log that opens with many unfinished actions is not rotated again at once
+            self._log_rotate_floor = (path.stat().st_size if carried else 0) + ACTIONS_LOG_MAX
+            log.info('%s was rotated: %d bytes became %s.1, %d unfinished action(s) carried over', path.name, size,
+                     path.name, len(carried))
+        except OSError:
+            log.exception('could not rotate the action log')
+            self._log_rotate_floor = size + max(1, ACTIONS_LOG_MAX // 10)
             try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(rec, dict):
-                continue
-            if rec.get('event') == 'start':
-                open_[rec.get('action')] = rec
-            elif rec.get('event') == 'end':
-                open_.pop(rec.get('action'), None)
+                new.unlink()
+            except OSError:
+                pass
+
+    def _note_unfinished_actions(self) -> None:
+        """Log (never delete) actions that started and never ended, with the partial copies they may have left.
+        Reads actions.log as a stream; the older actions.log.1 only when actions.log is not there (a kill between the
+        two renames of a rotation: it then holds everything)."""
+        path = self._dir / ACTIONS_LOG
+        if not os.path.lexists(path):
+            path = path.with_name(path.name + '.1')
+        try:
+            open_ = {k: rec for k, (_raw, rec) in self._open_actions(path).items()}
+        except OSError:
+            return
         for rec in open_.values():
             log.warning('a file action did not finish (%s %s); partial copies it may have left: %s',
                         rec.get('op'), rec.get('paths'), rec.get('partials') or 'none')

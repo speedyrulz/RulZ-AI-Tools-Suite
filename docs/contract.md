@@ -815,7 +815,8 @@ an int in 1..65535, `dark`, `hash_auto` or `civitai_auto` not a bool, `holding_d
 does not count), `roots` not a list or an entry that `Root.from_dict` rejects. Unknown and absent keys are fine (a file
 with no `holding_days` key is `ok`: 30). Each invalid field falls back to its default, **except `holding_days`, which
 becomes 0 (never)**: an unreadable number of days must not turn the permanent removal on (`settings_from_dict` does
-the same). A repeated root id is dropped silently and is not a problem.
+the same). A repeated root id is dropped silently and is not a problem. (Changed in 0.2.2: it is still dropped and
+still not a problem, but logged and named once on the Settings tab; see "Smaller fixes" in `# 0.2.2`.)
 
 **`SettingsStatus.problem`** is true for `unreadable`, `damaged`, `invalid` with `roots` among the fields, and
 `missing` while **any backup file exists**, clean or not (a backup proves this is not a new install, and a first start
@@ -1061,13 +1062,13 @@ copy needs a drive-letter path) and one that needs a case-insensitive file syste
 
 - (Fixed in 0.2.2: `tests/test_review_fixes2.py::test_codex2_a_partial_replaced_by_another_file_is_left_alone`
   failed on Linux; see "A partial copy's identity" in `# 0.2.2`.)
-- On a Linux host `_norm_path('win', ...)` lower-cases paths, so two folders that differ only in case count as one
-  source.
-- A read-only `settings.json` on Windows makes a way out fail (the swap is refused) and can leave an extra
-  `settings.json.broken-<time>` hard link behind.
+- (Fixed in 0.2.2: on a Linux host `_norm_path('win', ...)` lower-cased paths, so two folders that differ only in
+  case counted as one source; see "Smaller fixes" in `# 0.2.2`.)
+- (Fixed in 0.2.2: a read-only `settings.json` on Windows made a way out fail and could leave an extra
+  `settings.json.broken-<time>` hard link behind; see "Smaller fixes" in `# 0.2.2`.)
 - The second-copy search asks the settings port always, but the other 29 ports, and the check for a copy with another
   data folder, still skip a port that looks free; on Windows that misses a copy started with `--host 0.0.0.0`.
-- A duplicate folder id in `settings.json` is still dropped without a message.
+- (Changed in 0.2.2: a duplicate folder id in `settings.json` is still dropped, but named once on the Settings tab.)
 
 # 0.2.2: speed and small fixes
 
@@ -1209,6 +1210,88 @@ What is removed, and every check before it, is unchanged; only the number of hel
   180 before, 7 or 8 after; the auto-empty of 30 old entries, 30 removal runs before, 2 after. The Windows side (no
   helper) for 5 entries: 15 operations before, 3 after.
 
+## Rebuild index (`service.py`, `index.py`, `ui/settings_tab.py`, `ui/app_page.py`)
+
+The one new feature of 0.2.2: a user-started clean index, for when the user wants one.
+
+- `Library.rebuild_blocker() -> str` (`''` = allowed) gives the reason the index cannot be rebuilt now: the settings
+  problem (inert); the app closing; a rebuild already going; the app still starting (the startup or first-start
+  thread); a scan; a file action (the auto-empty included); a Civitai run; hashing running, or paused with files
+  waiting. Every other thread holds a connection to the index while it works.
+- `Library.rebuild_index() -> {'kept': <file name>, 'scan_started': bool}` raises `ValueError` with that reason when
+  refused. Otherwise, under `_lock`, it sets `_rebuilding` (until the swap is done `rescan`, `_check_idle`,
+  `_take_slot`, `_start_hash` and `civitai_lookup_all` refuse or do nothing), then `Index.replace_on_purpose()`: every
+  connection is closed, `index.sqlite` and its `-wal` / `-shm` are moved to
+  `index.sqlite.before-rebuild-<YYYYmmdd-HHMMSS>` (`-2`, `-3`, ... when taken; never overwritten, never deleted; the
+  same `_move_aside` as a damaged index, with the label `before-rebuild`), a new empty index is made and
+  `Index.replaced = {'kept', 'at'}` is set. A move that fails raises `ValueError` ("... Nothing was changed ...") and
+  the index is as it was. Then `meta wsl_distro` is written into the new index (else the next start would drop the WSL
+  rows), `finished_at` is cleared and a rescan starts. Every file is hashed again (automatically when hash_auto is on,
+  else with Hash all) and the Civitai answers are fetched again (automatic lookup, or by hand).
+- `Library.notices()` has `{'id': 'index-replaced', 'kind': 'info', 'kept', 'at', 'civitai_auto', 'hash_auto'}` after
+  a rebuild, closable with `dismiss_notice` (a second rebuild shows it again). The page shows it as an info banner
+  that names the kept file.
+- **The Settings tab** has an *Index* section with a *Rebuild index* button, off with the reason as its tooltip while
+  `rebuild_blocker()` gives one (checked each second). The confirm dialog says what it costs before anything happens:
+  every file is hashed again (with the library's size and file count from `totals()`), the Civitai details are fetched
+  again, the current index is kept next to the new one, files on disk are not touched. The rebuild runs off the page's
+  thread.
+- Known limit: the page's own connection is closed from another thread, so a page read at that very moment can fail
+  once; the next poll reads the new index.
+
+## Smaller fixes (`index.py`, `service.py`, `scan.py`, `hashing.py`, `config.py`, `ui/settings_tab.py`)
+
+- **Index connections (B8).** `Index.release_thread()` closes the calling thread's connection and forgets it (twice,
+  or after `close()`: nothing; the thread may use the index again, a new connection is made then). Every background
+  thread calls it as its last step: the scan, file-action and Civitai workers and the startup thread
+  (`Library._release_index()`), and the hash worker (`HashQueue._run`, after its `on_idle` hook, which uses the index
+  too). The page's own thread(s) keep theirs. The number of open connections no longer grows with each scan, action,
+  hash run or Civitai run (measured before: 6 after 5 scans; now 2). Transactions are unchanged.
+- **The scan asks the index cheaply (P3).** `Index.has_rows(root_id)` is `SELECT 1 FROM files WHERE root_id=? LIMIT
+  1`; `Library._scan_worker` passes `has_known=lambda rid=root.id: self._index.has_rows(rid)` to `scan.scan_root`, so
+  a WSL root with rows is rescanned in two passes and a first scan in one, without listing every key.
+  `scan._root_has_rows` keeps a fallback for callers that pass nothing (`known.__self__.has_rows`, else
+  `keys_for_root`). A fake `scan_root` in a test must accept the `has_known` keyword.
+- **A removed source gets no rows back (B11).** Before, a source removed while a scan ran could have its rows written
+  again by that scan. `Library._write_lock` (a plain lock, held only around one index write and never taken while
+  `_lock` is held) guards "is this source still listed? then write its rows": the scan takes it around each batch
+  write and around `finish_root`, `remove_root` around `delete_root` (after the source is out of the settings). A
+  source counts as still listed only with the same side and path as when the scan took its list (an id removed and
+  given to another folder is not it). Once `remove_root` has returned and the scan has ended, the removed source has
+  no rows, whatever the timing. Remove always works; the scan drops that source's batches and runs on.
+- **A cancelled scan is not a finished one (B12).** `scans.finished` and `scan_status()['finished_at']` are set only
+  by a scan that went through its list of sources without a cancel (the user's, or the app closing) and without an
+  error that ended the whole scan. A source that came back incomplete does not stop the scan from counting as
+  finished (its rows are kept; the errors are in `scan_status()['errors']`). Nothing in the app decided anything from
+  these values; the record is now true.
+- **`actions.log` is bounded (B13).** `ACTIONS_LOG_MAX` = 5 MB. `_log_action` (under `_log_lock`) rotates first when
+  `actions.log` has passed it: `actions.log.new` is written first with the `start` lines of every action that has not
+  ended (read from the old file as a stream), then `actions.log` becomes `actions.log.1` (one older generation; an
+  earlier `.1` is replaced) and `.new` becomes `actions.log`. The current file alone always holds every unfinished
+  action, also one started before a rotation. After a rotation the file is not rotated again before it has grown by
+  `ACTIONS_LOG_MAX` more; after a failed one the log is left as it is and tried again after 10 % more growth. No
+  record is lost either way. The start-up check (`_note_unfinished_actions`, which only logs) reads `actions.log` as a
+  stream, and `actions.log.1` only when `actions.log` is missing (a kill between the two renames).
+- **Side `win` on a Linux host (B20).** `_norm_path('win', p)` on a non-Windows host (`fsops.IS_WINDOWS` false) is
+  `posixpath.normpath(p)`: case-sensitive, a backslash is a name character; `_is_inside('win', ...)` uses `/` there.
+  Windows is unchanged. (The Settings tab's `_path_key`, which lower-cases Windows paths when it filters detected
+  folders, is unchanged.)
+- **A read-only `settings.json` on Windows.** `config._replace_bad_file` lifts the read-only attribute of
+  `settings.json` for the swap (`_lift_readonly`, Windows only): a read-only file cannot be replaced, and the hard
+  link kept as `settings.json.broken-<time>` shares its attributes. After a swap that worked the kept copy gets the
+  attribute back (it is the file as the user had it); after one that failed the extra copy is removed first and the
+  attribute is put back on `settings.json`. So *Use the backup* and *Start with default settings* work on a read-only
+  file, and every rule of `# 0.2.1` holds: never a moment without a `settings.json`, nothing discarded without a copy,
+  a failed way out leaves no extra copy.
+- **A repeated folder id.** Still dropped (the first entry stays) and still not a problem (state `ok`, not inert,
+  auto-empty as usual). `SettingsStatus.duplicate_roots` lists the dropped ids; the Library logs a warning naming each;
+  `settings_status()['duplicate_roots']`; `Library.settings_notes()` gives one line per id ("A second folder with the
+  id X in settings.json was ignored."), shown on the Settings tab with a close button
+  (`dismiss_notice('duplicate-roots')`) and gone after the first settings save of the run (the file is then written
+  without the entry).
+- **`Library.empty` refuses an empty iterable** ("Choose an entry.") as it refuses an empty list: the entries are made
+  a list before the check.
+
 ## The page (`ui/app_page.py`, `ui/library_tab.py`, `ui/actions.py`, `ui/settings_tab.py`)
 
 - **Redraw only what changed.** `Library.view_version()` is a cheap value that changes whenever anything `files()`,
@@ -1240,6 +1323,16 @@ What is removed, and every check before it, is unchanged; only the number of hel
 ## Linux CI
 
 `.github/workflows/apps.yml` has a `model-library-linux` job: the app's whole test suite on `ubuntu-latest` with
-Python 3.11 (the oldest the app supports: NiceGUI 4 needs it), where the tests of WSL-side file actions (POSIX permissions, links, inode
-reuse on ext4, 0700 holding folders) run instead of being skipped. The release does not wait for it; a pull request
-shows it as a check.
+Python 3.11 (the oldest the app supports: NiceGUI 4 needs it), where the tests of WSL-side file actions (POSIX
+permissions, links, inode reuse on ext4, 0700 holding folders) run instead of being skipped. The release does not wait
+for it; a pull request shows it as a check.
+
+## Known open items after 0.2.2
+
+- The second-copy search asks the settings port always, but the other 29 ports, and the check for a copy with another
+  data folder, still skip a port that looks free; on Windows that misses a copy started with `--host 0.0.0.0`.
+- A WSL rescan does not see a file whose content changed with the same size and mtime (the Windows rescan never did):
+  the next full scan of a new index (*Rebuild index*) does.
+- An Empty batch that the helper fails as a whole (it hung or was killed) reports each of its entries as not emptied,
+  also one it had removed just before; the Holding tab's next listing shows the truth.
+- During *Rebuild index* a page read at the very moment of the swap can fail once.

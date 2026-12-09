@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rulz-model-library"
-version = "0.2.1"
+version = "0.2.2"
 description = "RulZ Model Library: a local web app that lists your AI model files across Windows and WSL, inspects headers, hashes them, and finds duplicates and damaged files."
 readme = "README.md"
 requires-python = ">=3.11"

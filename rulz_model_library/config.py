@@ -5,6 +5,7 @@ import json
 import logging
 import logging.handlers
 import os
+import stat
 import sys
 import time
 from dataclasses import asdict, dataclass, field
@@ -79,10 +80,11 @@ def settings_to_dict(s: Settings) -> dict:
     return d
 
 
-def _check_settings(data) -> tuple[Settings, list[str]]:
+def _check_settings(data, dupes: list[str] | None = None) -> tuple[Settings, list[str]]:
     """Settings from a JSON object, and the names of the known keys whose value the app does not accept. Each such
     field falls back to its default, except holding_days, which becomes 0 (never): an unreadable number of days must
-    not turn the permanent removal on. Unknown and absent keys are fine."""
+    not turn the permanent removal on. Unknown and absent keys are fine. A repeated folder id is dropped (the first
+    one stays) and is not a problem; when `dupes` is given the dropped ids are added to it."""
     s = Settings()
     bad: list[str] = []
     if not isinstance(data, dict):
@@ -127,6 +129,8 @@ def _check_settings(data) -> tuple[Settings, list[str]]:
             elif r.id not in seen:  # a repeated id is dropped, as before
                 seen.add(r.id)
                 roots.append(r)
+            elif dupes is not None and r.id not in dupes:
+                dupes.append(r.id)
         if rejected and 'roots' not in bad:
             bad.append('roots')
         s.roots = roots
@@ -153,6 +157,8 @@ class SettingsStatus:
     # settings.json.bak: 'none' (definitely not there), 'ok', 'damaged', 'invalid' or 'unreadable' (there, but it
     # could not be read now: held by another program, permission denied, ...)
     backup_state: str = 'none'
+    # ids of folder entries dropped because an earlier entry had the same id (not a problem: only told to the user)
+    duplicate_roots: list[str] = field(default_factory=list)
 
     @property
     def backup_exists(self) -> bool:
@@ -190,10 +196,12 @@ def _parse(raw: bytes) -> tuple[Settings, SettingsStatus]:
         return Settings(), SettingsStatus('damaged', detail=str(e))
     if not isinstance(data, dict):
         return Settings(), SettingsStatus('damaged', detail='not a JSON object')
-    s, bad = _check_settings(data)
+    dupes: list[str] = []
+    s, bad = _check_settings(data, dupes)
     if bad:
-        return s, SettingsStatus('invalid', detail='values not accepted: %s' % ', '.join(bad), invalid_fields=bad)
-    return s, SettingsStatus('ok')
+        return s, SettingsStatus('invalid', detail='values not accepted: %s' % ', '.join(bad), invalid_fields=bad,
+                                 duplicate_roots=dupes)
+    return s, SettingsStatus('ok', duplicate_roots=dupes)
 
 
 def _read_file(path: Path) -> tuple[Settings, SettingsStatus, bytes | None]:
@@ -361,6 +369,10 @@ def _replace_bad_file(folder: Path | None, raw: bytes) -> Path | None:
                     except OSError:
                         pass
                     raise
+        # A read-only settings.json (Windows) cannot be replaced, and the hard link kept above shares its attributes, so
+        # it could not be removed again after a failure either. The attribute is lifted for the swap, and put back on
+        # whichever file is left holding the old bytes.
+        lifted = _lift_readonly(path)
         try:
             _replace_retrying(tmp, path)
         except OSError:
@@ -369,13 +381,37 @@ def _replace_bad_file(folder: Path | None, raw: bytes) -> Path | None:
                     os.unlink(kept)
                 except OSError:
                     pass
+            if lifted:
+                _set_readonly(path)  # nothing was swapped: the file is as the user had it
             raise
+        if lifted and kept is not None:
+            _set_readonly(kept)  # the kept copy is as the user had the file
         return kept
     finally:
         try:
             tmp.unlink()
         except OSError:
             pass
+
+
+def _lift_readonly(path: Path) -> bool:
+    """Windows only: clear the read-only attribute of path. True when it was set (and is cleared now)."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        if os.stat(path).st_mode & stat.S_IWRITE:
+            return False
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        return True
+    except OSError:
+        return False
+
+
+def _set_readonly(path: Path) -> None:
+    try:
+        os.chmod(path, stat.S_IREAD)
+    except OSError:
+        logging.getLogger(__name__).warning('could not set the read-only attribute on %s again', path)
 
 
 def _write_new(path: Path, raw: bytes) -> None:

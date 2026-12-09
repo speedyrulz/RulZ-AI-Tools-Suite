@@ -187,6 +187,19 @@ class HashQueue:
                 self._errors.append(text)
 
     def _run(self) -> None:
+        """The worker thread. Its database connection is closed when it ends (after the on_idle hook, which uses
+        the index too): a new thread is started for each run."""
+        try:
+            self._run_jobs()
+        finally:
+            release = getattr(self.index, 'release_thread', None)
+            if release is not None:
+                try:
+                    release()
+                except Exception:
+                    log.exception('could not close the hash worker index connection')
+
+    def _run_jobs(self) -> None:
         try:
             while True:
                 while not self._gate.wait(0.3):
