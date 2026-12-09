@@ -1,8 +1,8 @@
-# RulZ Model Library: module contract (0.2.1)
+# RulZ Model Library: module contract (0.2.2)
 
-This file has three parts: the 0.1.x base (this part), `# 0.2.0` (file actions) and `# 0.2.1: safety fixes`. Where
-0.2.1 changed a rule of an older part, the older text says "(changed in 0.2.1: see below)" and the last part is the
-truth.
+This file has four parts: the 0.1.x base (this part), `# 0.2.0` (file actions), `# 0.2.1: safety fixes` and
+`# 0.2.2: speed and small fixes`. Where a later part changed a rule of an older part, the older text says "(changed in
+0.2.1: see below)" or "(changed in 0.2.2: see below)" and the later part is the truth.
 
 The app lists the AI model files on this PC (Windows folders and the WSL distro's folders), reads what is inside them,
 hashes them in the background, finds duplicates and damaged copies, names them from Civitai and the Hugging Face
@@ -10,7 +10,8 @@ cache, and links LoRAs to the RulZ AI Trainer run that made them. **0.1.0 change
 data folder: its only file actions are *Open folder* and *Copy path*. Rename, move and delete come in 0.2.0
 (`fileops.py`, not part of this contract).
 
-Python 3.10+, NiceGUI 4 (like `apps/RulZ-Huggingface-Manager`). Package `rulz_model_library` in
+Python 3.11+ (changed in 0.2.2: 3.10 was named before, but NiceGUI 4 does not install there), NiceGUI 4 (like
+`apps/RulZ-Huggingface-Manager`). Package `rulz_model_library` in
 `apps/RulZ-Model-Library`. Port 8785, bound to 127.0.0.1, with HF Manager's Host-header check.
 
 ## Layout and owners
@@ -409,7 +410,8 @@ holding folder (the owner's choice, 2026-12-03). Nothing is ever removed because
   model file, never a `.rulz-partial-*` file. They follow the model: rename maps `<stem><suffix>` to
   `<newstem><suffix>`. If any target name of the model **or** a side file exists, the whole action is refused before
   anything changes. When another model file in the folder has the same stem (`x.safetensors` and `x.gguf`), the side
-  files belong to both: none are carried, and `plan_action` warns that they stay where they are.
+  files belong to both: none are carried, and `plan_action` warns that they stay where they are. (Changed in 0.2.2: a
+  folder that cannot be listed refuses the action; see below.)
 - **Move target folder**: a root id (enabled, not `hf_cache`, same or other side) plus a relative folder: segments
   checked like names (minus the extension rule), no `..`, not absolute, no drive; created with `makedirs` if missing;
   after creation its real path must still be inside the root's real path.
@@ -563,7 +565,7 @@ failed copy the Library waits 2 s and removes only what was reported created and
 with that `dev`/`ino`, then `cleanup-dirs`, `os.rmdir` only, deepest first), never every planned partial.
 `cleanup-partial` and the copy's own rollback remove a partial only while `lstat` still shows that identity: a
 file someone put at that name since is left and reported (code `changed`); a partial reported without an identity
-is never removed. A copy refuses to
+is never removed. (Changed in 0.2.2: the identity also carries the inode generation `gen`; see below.) A copy refuses to
 start when a file with a planned partial name already exists, and an exclusive-create collision never deletes that
 file. A copy into the source's own folder is refused.
 
@@ -1046,12 +1048,8 @@ copy needs a drive-letter path) and one that needs a case-insensitive file syste
 
 **Known open items, for 0.2.2:**
 
-- `tests/test_review_fixes2.py::test_codex2_a_partial_replaced_by_another_file_is_left_alone` **fails on Linux**.
-  `fsops.remove_partial` tells a copy's own partial from another file at the same name by device and inode number, and
-  ext4 gives a file created right after an unlink the number of the file just removed. Low: the partial's name holds
-  a random id, so another file at that exact name is unlikely; the real fix (a tag on the file, or its creation time)
-  touches the copy-and-verify commit path. The test is left as it is, so the suite is one test short of green on
-  Linux and there is no Linux CI job yet.
+- (Fixed in 0.2.2: `tests/test_review_fixes2.py::test_codex2_a_partial_replaced_by_another_file_is_left_alone`
+  failed on Linux; see "A partial copy's identity" in `# 0.2.2`.)
 - On a Linux host `_norm_path('win', ...)` lower-cases paths, so two folders that differ only in case count as one
   source.
 - A read-only `settings.json` on Windows makes a way out fail (the swap is refused) and can leave an extra
@@ -1059,3 +1057,113 @@ copy needs a drive-letter path) and one that needs a case-insensitive file syste
 - The second-copy search asks the settings port always, but the other 29 ports, and the check for a copy with another
   data folder, still skip a port that looks free; on Windows that misses a copy started with `--host 0.0.0.0`.
 - A duplicate folder id in `settings.json` is still dropped without a message.
+
+# 0.2.2: speed and small fixes
+
+0.2.2 makes the app faster where the 2026-12-08 audit measured it slow, and fixes the small bugs that audit found. It
+adds no feature except a *Rebuild index* button. No rule of `# 0.2.1: safety fixes` is weakened. Where this part and
+an older part differ, this part is right.
+
+## A partial copy's identity (`fsops.py`, `fileops.py`, `wsl_agent.py`, `service.py`)
+
+**The identity of a partial is `(st_dev, st_ino, gen)`.** `gen` is the inode generation number, read with the Linux
+`FS_IOC_GETVERSION` ioctl (`_IOR('v', 1, long)` = `0x80087601` on 64-bit Linux; computed for the CPU families with the
+generic ioctl layout: x86, ARM, RISC-V; elsewhere no generation is read). It is `None` where the file system keeps
+none: on Windows always (the file is never opened for it, and `fcntl` is not imported there), and on Linux when the
+ioctl answers `ENOTTY`, `EOPNOTSUPP` (`ENOTSUP`) or `ENOSYS` (tmpfs, WSL's drvfs `/mnt/<x>`, 9p). Why: ext4 gives a
+file made at a name right after an unlink the inode number of the file just removed (measured 20 of 20 in WSL), but
+always a new generation (20 of 20 different); tmpfs, drvfs and NTFS did not reuse the number (0 of 20).
+
+- **At creation** (`copy_verify`, right after `open(partial, 'xb')`): `fstat` and the generation are read from the
+  open descriptor (`fsops._made_ident`). Any failure to read the generation gives `None` (the worst case is a partial
+  left behind and named in the error). The triple is reported with `notify('partial-created', partial, ident)` and
+  returned as `ident`.
+- **At removal** (`remove_partial(path, ident)`): `os.lstat` (missing: `True`; not a regular file: `invalid`, left
+  alone); device and inode must match; then, on Linux only, the file is opened `O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+  O_CLOEXEC`, `fstat` must show the same device and inode as the `lstat`, and the generation is read from that
+  descriptor (`fsops._generation_of`). Only `ENOTTY`, `EOPNOTSUPP`/`ENOTSUP` and `ENOSYS` from the ioctl mean "no
+  generation here"; any other error of the open, `fstat` or ioctl leaves the file alone (`changed`, "could not be
+  checked to be the partial copy this action made"). Then all three are compared, `None` meaning "this file system
+  keeps none":
+  - the file system gives a generation and the request carries the same one: removed;
+  - the file system gives one and the request carries none or another one: left alone (`changed`);
+  - the request carries one and the file system now reports none: left alone (`changed`);
+  - both `None`: device and inode decide, as before.
+  A `(st_dev, st_ino)` pair (an older caller) reads as gen `None`, so on ext4 it never removes anything.
+- **The copy's own rollback** (`op_copy`) passes the identity `copy_verify` returned. A committed copy renamed back to
+  its partial name keeps its inode and generation (a rename, or the link + unlink fallback, keeps the inode), so the
+  identity still holds; it is reported again with `partial-created` and the same triple.
+- **Across processes** (a killed WSL helper, cleaned up by the app): the agent's `partial-created` line carries `dev`,
+  `ino` and, only when the generation is an int (not a bool), `gen`. `fileops.run_wsl` turns them into the triple
+  (`gen` `None` when absent; no identity at all without int `dev` and `ino`, or with a `gen` that is there but not an
+  int: such a line never lets device and inode decide). `Library._do_copy` keeps
+  the triple as given; `Library._cleanup_after_copy` sends `cleanup-partial` with `dev`, `ino` and `gen` when it has
+  one. `fsops.run_op`'s `cleanup-partial` builds the triple: `gen` absent means `None`; `gen` present but not an int
+  (a string, a float, a bool, `null`, a list) means the request has no identity at all, and the file is left alone.
+  `dev` and `ino` must be ints (bools are refused).
+
+Not fixed, accepted: on a file system with no generation number that reuses inode numbers right away (overlayfs in a
+container, FAT/exFAT, network or FUSE file systems), device and inode still decide; the partial's name holds a random
+48-bit operation id, so another file at that exact name is unlikely. A file system whose ioctl answers another error
+(for example `EINVAL`) counts as "cannot check": its partials are never removed automatically (they are named in the
+error). The window between the check and `os.unlink` stays, as for Empty.
+
+## A folder that cannot be listed (`fsops.side_files`)
+
+When `os.scandir` of the model's folder (or reading its entries) raises `OSError`, `side_files` raises `OpError('os',
+'The folder of this file cannot be read (<folder>: <reason>), so its side files cannot be checked. Nothing was
+changed.')` instead of answering "no side files" (which let a rename, move, copy or delete go ahead with the model
+alone and leave its side files behind). Rename, move, copy and hold refuse with it, in the dry run (the confirm dialog
+shows it as the refusal) and in the real run, on both sides (the WSL agent answers an error line with code `os`).
+Nothing changes: no file moves, no target folder is made, and `hold` lists the side files **before** it may create the
+holding folder. A folder that lists fine without side files is unchanged; a single entry whose type or `lstat` cannot
+be read while the folder lists is still skipped. The code is `os` because the UI acts only on `changed` (plan again)
+and `mismatch` (hash again), and `cross` would make a move plan fall through to a copy plan. When the folder becomes
+unreadable between a verified cross copy and the hold of the original, the message reads "Copied and verified, but
+the original could not be moved to the holding folder (... Nothing was changed.). Both copies are there now."
+
+## GGUF reader (`headers.py`)
+
+A GGUF string array (a tokenizer's vocabulary or merges) is walked from blocks of 1 MiB (`GGUF_BLOCK`) held in memory:
+the 8-byte length fields are taken from the block, and a new block is read only when the next length field is not
+inside it, instead of a read and a seek per string. Results and errors are unchanged: a length field cut short, or a
+string that ends past the end of the file, is `GGUF header is cut off`; a string that ends past `GGUF_BUDGET` stops the
+read with what it has (the file position is the same as before); an array that ends exactly at `GGUF_BUDGET` is not
+past it. Fixed-size arrays are still skipped with one seek; nested and unknown array types still raise `unsupported
+GGUF array of type N`. Still stdlib only, Python 3.8 compatible. `tests/test_022_gguf_reader.py` compares the new
+walker with a copy of the old loop on generated files cut at many positions around every block edge.
+
+## The page (`ui/app_page.py`, `ui/library_tab.py`, `ui/actions.py`, `ui/settings_tab.py`)
+
+- **Redraw only what changed.** `Library.view_version()` is a cheap value that changes whenever anything `files()`,
+  `file()`, `facets()` or `totals()` return may have changed: the index revision, the enabled roots, the WSL state,
+  the roots, and a counter of the hash queue (`HashQueue.version`, bumped when a file is queued, picked, finished,
+  cancelled or released). The status poll (every second) updates the progress strip; it redraws data only when
+  `view_version()` differs from the value at the last draw, or when a scan or a hash run has just ended (a Library
+  without `view_version` is compared on every tick). Hash progress bytes are not part of it. A redraw from the poll is
+  per part, each compared with what is drawn: source and kind chips, the base-model select (replaced only when its
+  options change; its value follows the filter), flag chips and *Clear filters*, the table rows (sent only when they
+  differ), the totals line, the detail panel (selected key, the selected record, the reason actions are off). So an
+  open drop-down list stays open while files are hashed. An explicit refresh (a filter, a tab switch, an ended action,
+  a source change, `LibraryTab.refresh()`) redraws all parts as before.
+- **Search** applies 0.35 s (`actions.DEBOUNCE_SECONDS`) after the last keystroke, on the server (each keystroke
+  starts the wait again); Enter and an emptied box apply at once.
+- ***Clear filters*** shows whenever any filter or a search is set and clears all of them, the search box included.
+- **Dialogs.** A dialog closed while its plan is still being worked out draws nothing more. One action dialog at a
+  time: a second open (a double click) does nothing; `ActionDialogs.dialogs` holds only open dialogs. After an
+  unexpected error when starting an action (not a plain refusal), Confirm stays off for that dialog, also after a new
+  plan, and the dialog says to close it and open it again.
+- **"Keep deleted files for N days"** is saved only by Enter or the Save button: never while typing, on leaving the
+  field, or after a pause (a half-typed "1" on the way to "14" would make the next start remove everything held for
+  more than a day). While the field differs from the saved number the page shows "Not saved" with Save and Undo. The
+  0.2.1 rule stays: with an invalid `holding_days` in the file, Enter or Save on the shown 0 rewrites the file. The
+  Settings tab shows the Library's current values when it is shown and after each save (showing writes nothing; a
+  number being typed is left alone). *Remove folder* runs off the page's thread. *Detect folders* compares WSL paths
+  with case, Windows paths without.
+
+## Linux CI
+
+`.github/workflows/apps.yml` has a `model-library-linux` job: the app's whole test suite on `ubuntu-latest` with
+Python 3.11 (the oldest the app supports: NiceGUI 4 needs it), where the tests of WSL-side file actions (POSIX permissions, links, inode
+reuse on ext4, 0700 holding folders) run instead of being skipped. The release does not wait for it; a pull request
+shows it as a check.

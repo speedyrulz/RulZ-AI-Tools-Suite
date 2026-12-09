@@ -5,6 +5,7 @@ distro's own python3 may be old. Nothing here writes to disk.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -354,28 +355,38 @@ def iter_model_files(root: str, kind: str = 'custom', on_error=None):
             if 'snapshots' not in rel_parts:
                 continue  # descend, but list nothing outside snapshots/
         for name in sorted(filenames):
-            fmt = FORMATS.get(os.path.splitext(name)[1].lower())
-            if not fmt:
-                continue
-            path = os.path.join(dirpath, name)
-            is_link = os.path.islink(path)
-            error = ''
-            try:
-                st = os.stat(path)
-                size, mtime = st.st_size, st.st_mtime
-            except OSError as e:
-                if not is_link:
-                    err(path, e)
-                    continue
-                size, mtime, error = 0, 0.0, BROKEN_LINK
-            if fmt in SMALL_SKIPPED and size < SMALL_FILE and not error:
-                continue
-            try:
-                real = os.path.realpath(path) if is_link else path
-            except OSError:
-                real = path
-            yield {'path': path, 'size': size, 'mtime': mtime, 'fmt': fmt, 'is_link': is_link,
-                   'real_path': real, 'error': error}
+            item = model_file_item(os.path.join(dirpath, name), on_error)
+            if item is not None:
+                yield item
+
+
+def model_file_item(path: str, on_error=None, missing_ok: bool = False):
+    """What iter_model_files yields for the file at path, looked at now, or None when it would not list it: not a
+    model format, a small .bin/.pt, or a file that cannot be stat'ed (reported through on_error; with missing_ok a
+    file that is gone is not reported). A link whose target is missing is listed with error BROKEN_LINK. The WSL
+    helper's scan-headers uses it too, so a two-pass rescan lists exactly what one walk would."""
+    fmt = FORMATS.get(os.path.splitext(path)[1].lower())
+    if not fmt:
+        return None
+    is_link = os.path.islink(path)
+    error = ''
+    try:
+        st = os.stat(path)
+        size, mtime = st.st_size, st.st_mtime
+    except OSError as e:
+        if not is_link:
+            if on_error and not (missing_ok and e.errno in (errno.ENOENT, errno.ENOTDIR)):
+                on_error(path, str(e))
+            return None
+        size, mtime, error = 0, 0.0, BROKEN_LINK
+    if fmt in SMALL_SKIPPED and size < SMALL_FILE and not error:
+        return None
+    try:
+        real = os.path.realpath(path) if is_link else path
+    except OSError:
+        real = path
+    return {'path': path, 'size': size, 'mtime': mtime, 'fmt': fmt, 'is_link': is_link, 'real_path': real,
+            'error': error}
 
 
 def _skip_dir(name: str, kind: str) -> bool:

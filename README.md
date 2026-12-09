@@ -34,7 +34,7 @@ NiceGUI. Then click **Launch**: a console window opens and the app opens in your
 Double-click **`start-windows.bat`**.
 
 The first run creates a virtual environment (`.venv`) and installs the dependencies. After that the app opens in your
-browser at <http://localhost:8785>. You need Python 3.10 or newer (<https://www.python.org/downloads/>, tick "Add
+browser at <http://localhost:8785>. You need Python 3.11 or newer (<https://www.python.org/downloads/>, tick "Add
 python.exe to PATH" during install).
 
 ### WSL / Ubuntu

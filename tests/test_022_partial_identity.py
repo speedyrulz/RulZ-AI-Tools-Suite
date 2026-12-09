@@ -137,8 +137,18 @@ def test_cleanup_partial_request_carries_gen(partial, monkeypatch):
     assert fsops.run_op(dict(base, gen=7)) == {'removed': True} and not partial.exists()
     partial.write_bytes(b'ours again')
     dev, ino, _ = ident(partial)
-    fs_gen(monkeypatch, None)  # a file system without generations: absent gen, dev+ino decide
-    assert fsops.run_op(dict(base, dev=dev, ino=ino)) == {'removed': True} and not partial.exists()
+    base = dict(base, dev=dev, ino=ino)
+    fs_gen(monkeypatch, None)  # a file system without generations: a malformed gen is still no identity at all
+    for bad in ('7', 7.0, True, False, None, [7]):
+        with pytest.raises(OpError) as e:
+            fsops.run_op(dict(base, gen=bad))
+        assert e.value.code == 'changed' and partial.exists(), bad
+    fs_gen(monkeypatch, 1)  # True == 1 in Python: a bool must not pass for generation 1
+    with pytest.raises(OpError):
+        fsops.run_op(dict(base, gen=True))
+    assert partial.exists()
+    fs_gen(monkeypatch, None)  # absent gen there: dev+ino decide
+    assert fsops.run_op(dict(base)) == {'removed': True} and not partial.exists()
 
 
 # ---- the real thing: copy_verify reports the triple and removes its own partial by it (every platform)
@@ -296,12 +306,12 @@ def test_windows_never_opens_the_partial_for_a_generation(partial, monkeypatch):
         raise OSError('the partial was opened')
 
     with monkeypatch.context() as m:
-        m.setattr(fsops.os, 'open', no_open)
+        m.setattr(fsops.os, 'open', no_open)  # in force for the removals too
         assert fsops._generation_of(str(partial), os.lstat(partial)) is None
+        with pytest.raises(OpError):  # the request carries a generation, NTFS has none: left alone
+            fsops.remove_partial(str(partial), ident(partial, 7))
+        assert fsops.remove_partial(str(partial), ident(partial, None)) and not partial.exists()
     assert opened == []
-    with pytest.raises(OpError):  # the request carries a generation, NTFS has none: left alone
-        fsops.remove_partial(str(partial), ident(partial, 7))
-    assert fsops.remove_partial(str(partial), ident(partial, None)) and not partial.exists()
 
 
 # ---- the path across processes: agent line -> run_wsl -> Library -> cleanup-partial
@@ -348,8 +358,10 @@ def test_run_wsl_turns_the_notice_into_the_triple(monkeypatch):
     got = []
     assert fileops.run_wsl('Ubuntu-24.04', {'op': 'copy'},
                            notify=lambda kind, path, i=None: got.append((kind, path, i))) == {'left': []}
+    # a gen that is there but not an int is a line that cannot be trusted: no identity at all (the partial stays and
+    # is reported), never "no generation" (which lets device and inode decide)
     assert got == [('partial-created', '/d/a', (11, 22, 33)), ('partial-created', '/d/b', (11, 23, None)),
-                   ('partial-created', '/d/c', (11, 24, None)), ('partial-created', '/d/d', (11, 25, None)),
+                   ('partial-created', '/d/c', None), ('partial-created', '/d/d', None),
                    ('partial-created', '/d/e', None), ('partial-removed', '/d/b', None)]
 
 
