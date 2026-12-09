@@ -29,7 +29,7 @@ from huggingface_hub.hf_api import DEFAULT_IGNORE_PATTERNS, RepoFolder
 from huggingface_hub.utils import build_hf_headers, filter_repo_objects, paginate, parse_datetime, parse_hf_uri
 from huggingface_hub.utils import tqdm as hf_tqdm
 
-from . import __version__, config
+from . import __version__, config, platform_utils
 
 if TYPE_CHECKING:
     from .jobs import Job
@@ -461,6 +461,19 @@ def validate_name(name: str) -> str:
     return name
 
 
+def full_path(path: str | Path) -> str:
+    """``path`` as a full path with "." and ".." collapsed, meaning the folder the system really opens.
+    Windows reads "link\\..\\x" by its text, so collapsing the text is exact there. Linux and WSL follow a link first
+    ("/work/link/../models" with link -> /data/job is /data/models), so a path with ".." is resolved on the disk
+    there; a path without ".." only loses "." and doubled slashes, which changes nothing. realpath is not strict
+    ("/data/missing/../models" becomes /data/models), so callers that need an existing folder check that on the path
+    as given first."""
+    text = os.fspath(path)
+    if platform_utils.IS_WINDOWS or '..' not in text.split('/'):
+        return os.path.abspath(text)
+    return os.path.realpath(text)
+
+
 def local_items_to_uploads(local_paths: list[str | Path], dest_folder: str) -> list[tuple[Path, str]]:
     """Expand local files/folders into (local file, remote path) pairs under dest_folder."""
     pairs: list[tuple[Path, str]] = []
@@ -564,12 +577,21 @@ _CARD_ALLOWED = re.compile(r'README\.md|[^/]+\.safetensors|images/sample_\d{2,}\
 _CARD_TEXT_CHECKS = (
     ('a file path on this computer (drive letter or network path)',
      re.compile(r'(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\[^\s\\]')),
-    ('a file path on this computer (/home/, /Users/, /mnt/ or /root/)',
-     re.compile(r'(?<![\w.:])/(?:home|Users|mnt|root)/')),
+    ('a folder path on a computer (/home/, /workspace/, /data/ ...)',
+     re.compile(r'(?<![\w.:-])/(?:home|Users|mnt|root|workspace|data|tmp|opt|content|srv|var|media|Volumes)/', re.I)),
     ('an e-mail address', re.compile(r'[\w.+-]+@[\w-]+\.[\w.-]+')),
     ('a Hugging Face token (hf_...)', re.compile(r'(?<![A-Za-z0-9])hf_[A-Za-z0-9]{8,}')),
 )
 _PNG_METADATA_CHUNKS = {b'tEXt', b'iTXt', b'zTXt', b'eXIf'}
+_PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
+
+
+def _is_png(path: Path) -> bool:
+    try:
+        with open(path, 'rb') as f:
+            return f.read(8) == _PNG_SIGNATURE
+    except OSError:
+        return False
 
 
 def png_metadata_chunks(path: Path) -> list[str]:
@@ -577,7 +599,7 @@ def png_metadata_chunks(path: Path) -> list[str]:
     found: list[str] = []
     try:
         with open(path, 'rb') as f:
-            if f.read(8) != b'\x89PNG\r\n\x1a\n':
+            if f.read(8) != _PNG_SIGNATURE:
                 return found
             while True:
                 head = f.read(8)
@@ -604,6 +626,9 @@ def card_warnings(card_dir: str | Path, manifest: dict[str, Any]) -> list[str]:
                 warnings.append(f'README.md contains {label}.')
     for rel in manifest.get('upload', []):
         if rel.startswith('images/') and (card / rel).is_file():
+            if not _is_png(card / rel):
+                warnings.append(f'{rel} is not a real PNG file, so its hidden metadata could not be checked.')
+                continue
             chunks = png_metadata_chunks(card / rel)
             if chunks:
                 warnings.append(f'{rel} carries hidden metadata ({", ".join(sorted(set(chunks)))}).')
@@ -638,6 +663,114 @@ def card_upload_pairs(card_dir: str | Path, manifest: dict[str, Any]) -> list[tu
         seen.add(rel)
         pairs.append((card.joinpath(*rel.split('/')), rel))
     return pairs
+
+
+# The card's helper files (card.json, civitai.txt) never leave this computer, on any route: a card.json holds the
+# original LoRA file name, which can be a person's or a job's name. One rule for every route:
+# - a card.json is a helper file when its folder is named "card" or its content says "format": "rulz-model-card"
+#   (only a file of up to CARD_SCAN_LIMIT bytes is read; a bigger one counts by its folder name only);
+# - a civitai.txt is a helper file when a helper card.json sits in the same folder.
+# File names and the "card" folder name are compared case-insensitively.
+CARD_SCAN_LIMIT = 1024 * 1024
+
+
+def _says_rulz_card(path: Path) -> bool:
+    try:
+        with open(path, 'rb') as f:
+            raw = f.read(CARD_SCAN_LIMIT + 1)
+        if len(raw) > CARD_SCAN_LIMIT:
+            return False
+        data = json.loads(raw.decode('utf-8-sig'))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and data.get('format') == CARD_FORMAT
+
+
+def is_card_manifest_file(path: Path) -> bool:
+    """Whether ``path`` is a model card's card.json (a helper file that is never uploaded)."""
+    if path.name.lower() != 'card.json' or not path.is_file():
+        return False
+    # The folder name from the normalised full path: "card/images/../card.json" or a bare "card.json" has no
+    # usable parent name of its own.
+    folder = os.path.basename(os.path.dirname(full_path(path)))
+    return folder.lower() == 'card' or _says_rulz_card(path)
+
+
+def card_helper_files(files: list[Path]) -> set[Path]:
+    """Of these local files, the model-card helper files. A civitai.txt counts when a helper card.json is in its
+    folder on disk, picked or not. Reads files: call it off the event loop."""
+    folders: dict[Path, bool] = {}
+
+    def has_card(folder: Path) -> bool:
+        if folder not in folders:
+            try:
+                names = [e.path for e in os.scandir(folder) if e.name.lower() == 'card.json']
+            except OSError:
+                names = []
+            folders[folder] = any(is_card_manifest_file(Path(n)) for n in names)
+        return folders[folder]
+
+    found: set[Path] = set()
+    for f in files:
+        name = f.name.lower()
+        if (name == 'card.json' and is_card_manifest_file(f)) or (name == 'civitai.txt' and has_card(f.parent)):
+            found.add(f)
+    return found
+
+
+def drop_card_helpers(pairs: list[tuple[Path, str]]) -> tuple[list[tuple[Path, str]], list[str]]:
+    """For an upload from this computer: the pairs without any model-card helper file, and the repo paths left out."""
+    helpers = card_helper_files([Path(s) for s, _ in pairs if isinstance(s, (str, Path))])
+    if not helpers:
+        return pairs, []
+    kept = [(s, d) for s, d in pairs if not (isinstance(s, (str, Path)) and Path(s) in helpers)]
+    dropped = [d for s, d in pairs if isinstance(s, (str, Path)) and Path(s) in helpers]
+    return kept, dropped
+
+
+def staged_card_helpers(files: list[Path]) -> set[Path]:
+    """For an upload through the browser, which gives no folder: a card.json whose content says it is a RulZ model
+    card, and a civitai.txt dropped in the same batch with it. Reads files: call it off the event loop."""
+    cards = {f for f in files if f.name.lower() == 'card.json' and f.is_file() and _says_rulz_card(f)}
+    if not cards:
+        return set()
+    return cards | {f for f in files if f.name.lower() == 'civitai.txt'}
+
+
+def card_helper_patterns(folder: Path, skip_ignored: bool = True) -> list[str]:
+    """The helper files under ``folder`` as exact, glob-escaped relative paths, for ignore / exclude patterns.
+    ``skip_ignored``: do not look into the folders a folder push leaves out anyway (.git, .cache/huggingface)."""
+    folder = Path(full_path(folder))
+    if not folder.is_dir():
+        return []
+    candidates: list[Path] = []
+    for root, dirs, files in os.walk(folder):
+        if skip_ignored:
+            dirs[:] = [d for d in dirs if d != '.git'
+                       and not (d == 'huggingface' and os.path.basename(root) == '.cache')]
+        candidates += [Path(root) / f for f in files if f.lower() in CARD_NEVER_UPLOADED]
+    return sorted(glob.escape(p.relative_to(folder).as_posix()) for p in card_helper_files(candidates))
+
+
+def push_ignore_patterns(folder: Path) -> list[str]:
+    """Everything "Push a whole folder" leaves out of ``folder``: the same rules go to the upload, the Mirror plan
+    and the count in the confirmation. Built from the folder as it is now (the upload builds it again right before
+    it starts). Walks the folder: call it off the event loop."""
+    return [*RepoFS._PUSH_IGNORE, *card_helper_patterns(folder)]
+
+
+def push_file_summary(folder: Path) -> tuple[int, int]:
+    """(number of files, total bytes) of ``folder``, counted with the same ignore rules the push uses. Files added
+    or changed after the count are not in it (the push looks for model-card helper files again before it uploads)."""
+    folder = Path(folder)
+    files = local_relative_files(folder, push_ignore_patterns(folder))
+    total = 0
+    for rel in files:
+        try:
+            total += (folder / rel).stat().st_size
+        except OSError:
+            pass
+    return len(files), total
 
 
 def local_relative_files(folder: Path,ignore_patterns: list[str]) -> set[str]:
@@ -961,7 +1094,16 @@ class RepoFS(RemoteFS):
         """Upload a local folder. With hf_xet installed huggingface_hub commits a big folder in several parts, and it
         puts a mirror's deletions into the *first* part: a push that broke off halfway left the repo with files
         deleted and the new ones only partly there. So the deletions go last here, in a commit of their own, once
-        every upload has gone through."""
+        every upload has gone through.
+
+        ``local_dir`` must be the full path of an existing folder: an empty box once became Path(''), which is the
+        app's own folder, and a Mirror push then deleted the repo files that were not in it. The model card's helper
+        files (card.json, civitai.txt) are left out, also from the Mirror plan."""
+        local_dir = Path(local_dir)
+        if not local_dir.is_absolute() or not local_dir.is_dir():
+            raise ValueError(f'Push needs the full path of an existing local folder, not "{local_dir}".')
+        local_dir = Path(full_path(local_dir))  # "card/images/.." -> "card": the helper files' folder name counts
+        ignore = push_ignore_patterns(local_dir)
         dest_folder = dest_folder.strip('/')
         doomed: list[str] = []
         if mirror:
@@ -972,12 +1114,12 @@ class RepoFS(RemoteFS):
                 remote = [f.path for f in base.list_files(dest_folder)]
             except (hf_errors.EntryNotFoundError, hf_errors.RemoteEntryNotFoundError):
                 remote = []  # the folder is new: nothing to mirror away
-            local = local_relative_files(Path(local_dir), self._PUSH_IGNORE)
+            local = local_relative_files(local_dir, ignore)
             prefix = dest_folder + '/' if dest_folder else ''
             doomed = [p for p in remote if p[len(prefix):] not in local and p != '.gitattributes']
         info = self.api.upload_folder(repo_id=self.repo_id, folder_path=local_dir, path_in_repo=dest_folder or None,
                                       commit_message=message, repo_type=self.kind, revision=self.revision,
-                                      create_pr=create_pr, ignore_patterns=list(self._PUSH_IGNORE))
+                                      create_pr=create_pr, ignore_patterns=list(ignore))
         if doomed:
             # Into the pull request the upload opened, not a second one. When the upload changed nothing,
             # huggingface_hub opens no pull request at all: then the deletions open it, never land on the branch.
@@ -1138,9 +1280,20 @@ class BucketFS(RemoteFS):
     def sync(self, local_dir: str, remote_folder: str, direction: str, delete: bool,
              include: list[str] | None, exclude: list[str] | None, plan_file: str | None = None,
              apply_file: str | None = None) -> Any:
-        """direction: 'up' (local -> bucket) or 'down' (bucket -> local)."""
-        if apply_file:
+        """direction: 'up' (local -> bucket) or 'down' (bucket -> local). Going up, the model card's helper files
+        (card.json, civitai.txt) are excluded: exclude wins over include, and with delete on an excluded file already in
+        the bucket is neither uploaded nor deleted."""
+        if apply_file:  # the plan was built (with the excludes) by an earlier call: nothing to walk here
             return self.api.sync_bucket(apply=apply_file, quiet=True)
+        # Like Push: "", "." or ".." once meant the app's own folder (synced up, or with delete, emptied going down).
+        if not local_dir or not Path(local_dir).is_absolute():
+            raise ValueError(f'Sync needs the full path of a local folder, not "{local_dir}".')
+        if direction == 'up' and not Path(local_dir).is_dir():  # on the path as given, before full_path
+            raise ValueError(f'Local folder not found: {local_dir}')
+        local_dir = full_path(local_dir)
+        if direction == 'up':
+            # sync_bucket walks every folder (.git too), so nothing is skipped while looking for helper files
+            exclude = [*(exclude or []), *card_helper_patterns(Path(local_dir), skip_ignored=False)]
         remote = self.uri(remote_folder.strip('/'))
         src, dst = (local_dir, remote) if direction == 'up' else (remote, local_dir)
         return self.api.sync_bucket(src, dst, delete=delete, include=include or None, exclude=exclude or None,
