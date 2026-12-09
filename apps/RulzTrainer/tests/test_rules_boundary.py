@@ -49,7 +49,6 @@ DISPLAY_ONLY = {
     "Wizard.step_start | lambda _: self.job_name_changed()": "the note under Job name saying why Start would refuse it",
     "Wizard.build_rules | lambda _: self.estimate_race()": "the wizard's race time estimate",
     "Wizard.follow_transformer_label | apply": "the wizard's Diffusion model file label for the family",
-    "build_page | _update_tf_label": "the Diffusion model file label for the picked family",
     "build_page | follow_model_state": "sets the page's model show/hide source (ModelShowHide) from the model fields: "
                                        "no Form value",
     "build_page | show_zimage_variant": "the 'Trained as' line under the Z-Image variant",
@@ -653,7 +652,7 @@ VISIBILITY_SITES = {
         ('target_adaln', 'target_attn_gate', 'target_audio_ffn_down', 'target_audio_ffn_up', 'target_audio_k', 'target_audio_o', 'target_audio_q', 'target_audio_v', 'target_av_k', 'target_av_o', 'target_av_q', 'target_av_v', 'target_cross_attn', 'target_embed', 'target_gate', 'target_mode_blocks', 'target_modulation', 'target_perceiver', 'target_proj', 'target_refiner', 'target_text_fusion', 'target_text_in', 'target_token_refiner'),
     "train tab | w['train_text_embedder'].bind_visibility_from(model_view, 'state', lambda m: m.family == 'moss_image')":
         ('train_text_embedder',),
-    "train tab | cb.bind_visibility_from(model_view, 'state', lambda m, i=i: i < family_blocks(m.preset, m.path))":
+    "train tab | cb.bind_visibility_from(model_view, 'state', lambda m, i=i: i < family_blocks(m.preset, m.path, m.family))":
         (),
     "train tab | ui.column().bind_visibility_from(model_view, 'state', lambda m: m.family in VIDEO_ARCHS)":
         ('still_lora_blocks', 'still_lora_targets'),

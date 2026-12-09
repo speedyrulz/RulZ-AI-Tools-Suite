@@ -186,8 +186,9 @@ def _filled_form(cfg: TrainConfig) -> webui.Form:
 
 def test_loaded_settings_without_a_field_survive_to_config():
     """weight_decay, lora_dropout, the hull_* tuning, cache_dir...: no field on the Train page, so a loaded config's
-    values are kept (Load then Start or Save), not replaced by the defaults; model_arch goes back to auto, the family
-    following the model picked on the page. Each dataset keeps its own trigger, class and kind."""
+    values are kept (Load then Start or Save), not replaced by the defaults; model_arch is the loaded type while it is
+    in force (stage 2b B2: the default MOSS path does not say krea2, so it is written), never the base's. Each dataset
+    keeps its own trigger, class and kind."""
     loaded = TrainConfig(weight_decay=0.0, lora_dropout=0.1, hull_clip=3.0, cache_dir="mycache", model_arch="krea2",
                          datasets=[{"path": "a", "trigger": "ohwx", "class": "man", "kind": "person"}])
     f = _filled_form(loaded)
@@ -196,7 +197,9 @@ def test_loaded_settings_without_a_field_survive_to_config():
     f.w["datasets"].value = loaded.datasets  # (the picker's own getter rebuilds these from its rows)
     out = f.to_config()
     assert (out.weight_decay, out.lora_dropout, out.hull_clip, out.cache_dir) == (0.0, 0.1, 3.0, "mycache")
-    assert out.model_arch == "auto" and out.datasets[0]["trigger"] == "ohwx"
+    assert out.model_arch == "krea2" and out.datasets[0]["trigger"] == "ohwx"
+    f.explicit_arch = None  # (no type in force: auto, never the loaded config's own model_arch through the base)
+    assert f.to_config().model_arch == "auto"
     assert webui.Form().w == {}  # (a fresh page without a loaded config: the defaults, as before)
 
 

@@ -701,7 +701,8 @@ class Draft:
         self._values = values
         notes = self._notes()
         if self.hidden == self._table_hidden:  # (the table on the values just read, its family worked out once)
-            family, effective = rules.visibility_family(values), self.form.rules.effective_family()
+            effective = self.form.rules.effective_family()
+            family = rules.visibility_family(values, effective)
 
             def shown(k):
                 return rules.visible(k, values, effective, family)

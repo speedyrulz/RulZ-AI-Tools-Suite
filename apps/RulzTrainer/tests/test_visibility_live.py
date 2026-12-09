@@ -110,7 +110,8 @@ WIZARD_CHARACTER_ONLY = {"Trigger word on Ideogram 4"}
 def test_the_wizard_follows_the_model(swept):
     """The setup Wizard's conditional settings equal their condition worked out afresh in every state of part 7 (the
     family ones follow the model source on a typed path, a Load, a reload, Reset and a loaded model type), and each
-    family setting was seen shown and hidden."""
+    family setting was seen shown and hidden; a loaded model type is the family followed; the Wizard's family is
+    to_config's in every state."""
     wiz = swept["wizard"]
     assert wiz["states"] >= 14, wiz["states"]
     bad = "\n  ".join(f"{m['setting']}: page {'shown' if m['page'] else 'hidden'}, condition "
@@ -132,18 +133,36 @@ def test_the_wizard_follows_the_model(swept):
     met = {s["family"] for s in wiz["shown"]}
     unmet = sorted(t for t, fams in WIZARD_FAMILY_SETTINGS.items() if not fams & met)
     assert not unmet, f"no state of a family that shows: {unmet} (families met: {sorted(met)})"
+    # stage 2b B2: a Load of a custom path that tells no family keeps its model type, so the family the page and
+    # the Wizard follow is the type's (me/my-finetune with model type krea2 shows Krea's three settings), for each
+    # family the sweep loads; checked against the list above like every state
+    typed = {s["state"].split(": ", 1)[0].removeprefix("wizard "): s for s in wiz["shown"]
+             if "a Load of me/my-finetune with model type" in s["state"]}
+    assert {"krea2", "ideogram4", "ltx25", "anima", "zimage"} <= set(typed), sorted(typed)
+    assert all(s["family"] == fam for fam, s in typed.items()), {f: s["family"] for f, s in typed.items()}
+    assert typed["krea2"]["shown"] == ["Preview with Krea 2 Turbo", "Train Krea's text fusion",
+                                       "Train the attention gate"], typed["krea2"]
+    # the Wizard's own family (its last refresh's) equals to_config().arch_name() in every state: it never lags a
+    # Load, a roll-back or a change of the model source (the Wizard and the Train tab can still disagree on a
+    # single file's name without a model type: arch_name reads the file's name, the Train tab the path)
+    assert not wiz["family_lag"], wiz["family_lag"][:10]
     assert any(s["character"] for s in wiz["shown"] if s["family"] == "ideogram4"), "the trigger word note's case"
     # the model source tells its listeners (the Wizard's) of a Load, and of a second Load of the same path whose
     # model type alone differs (no field changes: only the engine's explicit_arch hook reaches them)
     assert wiz["heard_after_load"] and wiz["heard_after_load"][-1] == "ltx25", wiz["heard_after_load"]
     assert wiz["heard_after_second_load"] and wiz["heard_after_second_load"][-1] == "krea2", \
         wiz["heard_after_second_load"]
-    # the Wizard's listener on its own (no form field changed): the model source's family set to Krea 2 shows Krea's
-    # three settings and moves nothing else; put back, they hide again
+    # the Wizard's listener on its own (no form field changed): the model source's family swapped to another (the
+    # page's is krea2 after the Load with model type krea2, since B2: the swap is to LTX-2.5) moves exactly the
+    # settings of the two families and nothing else; put back, they move back
     alone = wiz["listener_alone"]
-    assert alone["swapped_to"] == "krea2", alone
-    assert alone["moved"] == ["Preview with Krea 2 Turbo", "Train Krea's text fusion", "Train the attention gate"], \
-        alone
+
+    def settings_of(family):
+        return {t for t, fams in WIZARD_FAMILY_SETTINGS.items() if family in fams} - WIZARD_CHARACTER_ONLY
+
+    assert (alone["family"], alone["swapped_to"]) == ("krea2", "ltx25"), alone
+    assert alone["moved"] == sorted(settings_of("krea2") ^ settings_of("ltx25")) == [
+        "LTX-2.5 captions", "Preview with Krea 2 Turbo", "Train Krea's text fusion", "Train the attention gate"], alone
     assert alone["not_back"] == [], alone
 
 

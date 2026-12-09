@@ -2705,6 +2705,8 @@ class Form:
         self.family_mirrors: dict[str, list] = {}  # form key -> the wizard's own controls for the setting
         self.family_callbacks: list = []  # called with (family,) when apply_family_support updates the model
         self.emptied: list[str] = []  # the number boxes the last to_config read empty (each took its default)
+        self.load_depth = 0  # load_scope: a load or a roll-back's restore under way
+        self.load_end_listeners: list = []  # run when the outermost load_scope ends (the setup Wizard's after_load)
         # the Model rules and their state (target_family, loading, preset_sync, family_limited ...: the properties
         # below) are its engine's, rulztrainer/app/rules.py, which the headless form runs too
         self._rules = form_rules.RulesEngine(self)
@@ -2837,13 +2839,17 @@ class Form:
             return cast(TrainConfig.__dataclass_fields__[key].default) if val in (None, "") else cast(val)
 
         # Wan 2.2 A14B hides the soup and noise check (two experts): a switch left on from another model does not act
-        no_tools = is_wan22_14b_arch(self.effective_family())
+        effective = self.effective_family()  # (a loaded model type in force, else the path's)
+        no_tools = is_wan22_14b_arch(effective)
         soup_on = bool(v("soup_run")) and not no_tools
         noise_on = bool(v("noise_run")) and not no_tools
         # sample start / end pictures left in the hidden fields from another model do not act (H3: the FL2VA base only)
-        h3_keyframes = h3_keyframes_visible(preset, v("model_path") or "", **form_keyframe_args(self.w))
-        starts_on = sample_start_images_visible(preset, v("model_path") or "", **form_keyframe_args(self.w))
-        h3_references = h3_references_visible(preset, v("model_path") or "", **form_keyframe_args(self.w))
+        h3_keyframes = h3_keyframes_visible(preset, v("model_path") or "", family=effective,
+                                            **form_keyframe_args(self.w))
+        starts_on = sample_start_images_visible(preset, v("model_path") or "", family=effective,
+                                                **form_keyframe_args(self.w))
+        h3_references = h3_references_visible(preset, v("model_path") or "", family=effective,
+                                              **form_keyframe_args(self.w))
         kw = dict(
             preset="identity" if self.w.get("preset_toggle") is not None and self.w["preset_toggle"].value else "",
             job_name=s("job_name") or "my_lora", output_dir=s("output_dir") or "output", seed=int(v("seed")),
@@ -3116,11 +3122,14 @@ class Form:
         )
         # the settings without a field on this page (lora_dropout, the hull_* tuning, cache_dir, ...)
         # stay as the loaded or uploaded config had them, not the defaults: Load then Start (or Save) keeps them
-        # (model_arch: auto, so the family follows the model picked here)
+        # (model_arch: never the base's, see below)
         base = getattr(self, "_base", None)
         if base is not None:
             kw = {**{f.name: copy.deepcopy(getattr(base, f.name)) for f in dataclasses.fields(TrainConfig)
                      if f.name not in kw and f.name != "model_arch"}, **kw}
+        # the loaded model type while it is in force and the path does not already say it, else auto (the family
+        # follows the model picked here): rules.written_arch, the one rule for it
+        kw["model_arch"] = self.rules.written_arch()
         return TrainConfig(**kw)
 
     def base_state(self) -> dict | None:
@@ -3140,7 +3149,43 @@ class Form:
             except Exception:  # noqa: BLE001 - a saved state this version cannot read: nothing loaded
                 self._base = None
 
+    @contextmanager
+    def load_scope(self):
+        """Up for the whole of a load (from_config) and of a roll-back's restore (roll_back): while it is up, nothing
+        that follows the form may put its own values over the ones coming in (the setup Wizard's family values). When
+        the outermost one ends, failed or not, the end listeners run (load_end_listeners: no-argument functions, each
+        reported with rules._report when it raises, the others still run). A page reload (restore_page) and Reset
+        stay outside it."""
+        self.load_depth = getattr(self, "load_depth", 0) + 1
+        try:
+            yield
+        finally:
+            self.load_depth -= 1
+            if not self.load_depth:
+                for listener in list(getattr(self, "load_end_listeners", ())):
+                    try:
+                        listener()
+                    except Exception as e:  # noqa: BLE001 - reported, as a change handler's (rules.Control._fire)
+                        form_rules._report(e)
+
+    def in_load(self) -> bool:
+        """Is a load or a roll-back's restore under way (load_scope)?"""
+        return getattr(self, "load_depth", 0) > 0
+
+    def roll_back(self, values: dict, explicit_arch, base=KEEP) -> None:
+        """Undo a load: the snapshot taken before it, the loaded model type from before it (None: none; the engine's
+        explicit_arch as it was), and, given, the loaded settings without a field (_base) from before it; in a
+        load_scope."""
+        with self.load_scope():
+            if base is not KEEP:  # first: the restore's handlers and the end listeners read to_config()
+                self._base = base
+            self.restore(values, explicit_arch=explicit_arch)
+
     def from_config(self, cfg: TrainConfig) -> None:
+        with self.load_scope():
+            self._load_config(cfg)
+
+    def _load_config(self, cfg: TrainConfig) -> None:
         self._base = copy.deepcopy(cfg)  # what to_config keeps of the settings this page has no field for
         self.loads = getattr(self, "loads", 0) + 1  # the wizard reads it: values it put in the form are now the config's
         preset = next((k for k, v in MODEL_PRESETS.items() if v == cfg.model_path), CUSTOM)
@@ -5700,10 +5745,10 @@ def continue_on_this_pc(record: dict, train_form, goto) -> None:
                   type="negative", multi_line=True)
         return
     before, before_base = train_form.snapshot(), copy.deepcopy(getattr(train_form, "_base", None))
+    before_arch = train_form.explicit_arch  # (the loaded model type from before: the roll-back puts it back too)
 
     def put_back():
-        train_form.restore(before)
-        train_form._base = before_base
+        train_form.roll_back(before, before_arch, base=before_base)
 
     try:
         cfg, unknown = config_from_dict(data)
@@ -8086,7 +8131,7 @@ def build_dataset_tab(f: Form):
                        "healthy": "teal"}
         grid.style(f"grid-template-columns: repeat({columns.value}, minmax(0, 1fr))")
         grid.clear()
-        json_wins = preset_arch(f.w["model_preset"].value, f.w["model_path"].value) in JSON_CAPTION_ARCHS
+        json_wins = f.effective_family() in JSON_CAPTION_ARCHS  # (a loaded model type in force counts)
         with grid:
             for img, thumb in zip(page_imgs, thumbs):
                 cap, is_json = caption_target(img, json_wins)
@@ -11566,7 +11611,9 @@ class Wizard:
         self.model_view = model_view
         self.model_conditional: list[tuple] = []  # the (element, predicate) pairs of .conditional that read it
         if model_view is not None:
-            model_view.listeners.append(self.update_model_visibility)
+            model_view.listeners.append(self.follow_model_source)
+        # the end of a load or a roll-back (Form.load_scope): the loaded values are the config's own
+        f.__dict__.setdefault("load_end_listeners", []).append(self.after_load)
         self.gpus = gpus  # torch device names for the device select
         self.start = start  # start_job(): starts training from the form, True when it started
         self.enqueue = enqueue  # queue_job(): adds the form's run to the training queue
@@ -11690,6 +11737,27 @@ class Wizard:
         shows still re-runs all of them through refresh)."""
         for element, when in self.model_conditional:
             element.visible = bool(when())
+
+    def follow_model_source(self):
+        """The model source's listener: its conditions first (they do not depend on to_config), then the family and
+        the recommendations (refresh), so a change of only the loaded model type moves the Wizard's family too. It
+        never applies a value: it runs before the Train tab's own model rules (follow_family_targets), so the family
+        values wait for the Wizard's own model handler, a bound control's refresh or any later refresh, as before."""
+        self.update_model_visibility()
+        self.following_source = True
+        try:
+            self.refresh()
+        finally:
+            self.following_source = False
+
+    def after_load(self):
+        """The end of a load or of a roll-back's restore (Form.load_scope's end listener): what came in is the
+        config's own. The stale mark (as set_up_identity's for a loaded identity config) makes the next refresh that
+        succeeds note the family as followed and apply nothing; no family is written here (to_config may raise on
+        the form as it is)."""
+        self.model_auto_loads = -1
+        self.update_model_visibility()
+        self.refresh()
 
     @contextmanager
     def setting(self, key: str | None, title: str, text: str, show_if=None, when=None, adv: bool = False,
@@ -11821,9 +11889,17 @@ class Wizard:
             self.estimate_race()
             self.check_race()
         self.recs = wizard_recommendations(cfg, self.goal, self.smi, self.data, self.focus)
-        if self.set_up and (self.family != self.model_auto_family or self.model_auto_stale()):
+        # never while a load or a roll-back is under way (Form.load_scope): its values are not the Wizard's to change,
+        # and the stale mark waits for its end; never from the model source's listener (follow_model_source)
+        if (self.set_up and not self.f.in_load() and not getattr(self, "following_source", False)
+                and (self.family != self.model_auto_family or self.model_auto_stale())):
             self.follow_model_auto()  # also a family picked by a custom model path, or after a mid-edit field
-            return  # it refreshed the rows itself
+            # it may have changed values (and refreshed), or only noted the family: the rows for the form as it is now
+            try:
+                cfg = self.f.to_config()
+            except (TypeError, ValueError):
+                return
+            self.recs = wizard_recommendations(cfg, self.goal, self.smi, self.data, self.focus)
         for key, row, icon, label, btn in self.rec_rows:
             rec = self.recs.get(key)
             row.visible = rec is not None
@@ -11996,8 +12072,10 @@ class Wizard:
         """Put the picked family's MODEL_WIZARD_AUTO values over the identity recipe's (MOSS-Image: reference timesteps,
         weight decay 1e-4, no preview skip layer), and give the previous family's back the values they displaced while
         they are still the ones the wizard put there. The identity preset applies once, when it is switched on; nothing
-        re-applies it after. A loaded config is kept as it is (its family counts as followed)."""
-        if not self.set_up:
+        re-applies it after. A loaded config is kept as it is (its family counts as followed). Nothing while a load or
+        a roll-back is under way (Form.load_scope; the stale mark is not used up either: after_load runs at its end),
+        and nothing from the model source's listener (follow_model_source: before the Train tab's model rules)."""
+        if not self.set_up or self.f.in_load() or getattr(self, "following_source", False):
             return
         if self.model_auto_stale():
             self.model_auto_family, self.model_auto_applied, self.model_auto_prev = self.family, {}, {}
@@ -16856,10 +16934,10 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             ui.notify("This run has no settings on record.", type="warning")
             return
         before, before_base = f.snapshot(), copy.deepcopy(getattr(f, "_base", None))  # the form's values and the rest
+        before_arch = f.explicit_arch  # (and the loaded model type from before)
 
         def put_back():
-            f.restore(before)
-            f._base = before_base
+            f.roll_back(before, before_arch, base=before_base)
 
         cleared = []
         try:
@@ -20574,13 +20652,15 @@ def build_page(local: bool = True):
                                 computer than the WebUI. A file the form cannot take leaves the form as it was."""
                                 upload_cfg.reset()
                                 name = e.file.name
-                                before = f.snapshot()
+                                before, before_arch = f.snapshot(), f.explicit_arch
                                 try:
                                     text = (await e.file.read()).decode("utf-8-sig")
                                     cfg, missing, unknown = TrainConfig.parse_report(text, name)
                                     f.from_config(cfg)
                                 except Exception as err:  # noqa: BLE001
-                                    f.restore(before)
+                                    # (the loaded settings without a field, _base, are not put back here: an older
+                                    # fault waiting for the owner; base=<the copy from before> would do it)
+                                    f.roll_back(before, before_arch)
                                     status_msg.text = f"Could not load {name}: {err}"
                                     ui.notify(status_msg.text, type="negative")
                                     return
@@ -20732,12 +20812,13 @@ def build_page(local: bool = True):
                                     lambda m: wan22_14b_field_visible("transformer_file_2", m.family))
 
                                 def _update_tf_label(_=None):
-                                    fam = preset_arch(w["model_preset"].value, w["model_path"].value)
+                                    # the effective family (a loaded model type in force, else the path's): the
+                                    # model source's, as the single-file fields follow it
+                                    fam = model_view.state.effective
                                     tf_inp.props(f'label="{transformer_file_label(fam)}"')
                                     tf_inp.update()
 
-                                for vis_key in ("model_preset", "model_path"):
-                                    w[vis_key].on_value_change(_update_tf_label)
+                                model_view.listeners.append(_update_tf_label)
                                 _update_tf_label()
                                 path_input(f, "text_encoder_file", "Text encoder file (optional)", "file", "",
                                            "w-[40rem]").tooltip("Empty: downloaded. Qwen3.5-9B: MOSS-Image. Qwen3-VL-4B: "
@@ -21592,7 +21673,8 @@ def build_page(local: bool = True):
                                         .props("dense size=xs").classes("text-xs")
                                     if i >= min(N_BLOCKS.values()):  # blocks only some families have
                                         cb.bind_visibility_from(
-                                            model_view, "state", lambda m, i=i: i < family_blocks(m.preset, m.path))
+                                            model_view, "state",
+                                            lambda m, i=i: i < family_blocks(m.preset, m.path, m.family))
                                     block_boxes.append(cb)
                             # the text and the boxes follow each other (the boxes first, as they were registered)
                             f.rules.wire("lora_blocks", "lora_blocks", boxes=block_boxes)

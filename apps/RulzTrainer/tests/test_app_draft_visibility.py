@@ -108,15 +108,17 @@ def test_the_source_radio_of_a_model_that_reads_hugging_face_only():
     assert not out["fields"]["model_source"]["yours"]
 
 
-def test_the_source_radio_reads_a_loaded_model_type_and_the_other_entries_the_path():
-    """The two family sources of stage 2a, as on the classic page: a loaded model type in force hides the source radio
-    (the effective family), while an entry that reads the family goes by the path (stage 2b switches those)."""
+def test_the_entries_follow_a_loaded_model_type():
+    """As on the classic page since stage 2b B2: a loaded model type in force is the family every entry reads (the
+    source radio and the family entries alike); the path's family is what visibility_family gives without it."""
     d = make()
     d.replace(config=TrainConfig(model_path="me/my-finetune", model_arch="ltx25"), source="file", name="a.yaml")
     body = d.get()
     assert d.form.rules.effective_family() == "ltx25" and rules.visibility_family(body["values"]) != "ltx25"
+    assert rules.visibility_family(body["values"], "ltx25") == "ltx25"
     assert not body["fields"]["model_source"]["visible"]
-    assert not body["fields"]["audio_loss_weight"]["visible"]  # (LTX only: the path names another family)
+    assert body["fields"]["audio_loss_weight"]["visible"]  # (LTX only: the loaded type's)
+    assert body["config"]["model_arch"] == "ltx25"  # (the path names no family: the type is written)
 
 
 def test_fields_visible_follows_the_rule_the_draft_is_given():

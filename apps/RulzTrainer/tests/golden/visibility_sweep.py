@@ -381,7 +381,8 @@ async def sweep(rec: R.Recorder, full: bool) -> dict:
     timing["orders"] = time.monotonic() - t_start
 
     # 7. the setup Wizard's conditions (stage 2b B1) in the same orders, the Advanced switch on
-    wiz_out = out["wizard"] = {"states": 0, "mismatches": [], "seen": {}, "family_titles": [], "shown": []}
+    wiz_out = out["wizard"] = {"states": 0, "mismatches": [], "seen": {}, "family_titles": [], "shown": [],
+                               "family_lag": []}
 
     def wizard_parts(form):
         import inspect
@@ -413,6 +414,8 @@ async def sweep(rec: R.Recorder, full: bool) -> dict:
 
         fresh_view = SimpleNamespace(state=rules.model_state(form.rules))
         fresh_family = form.to_config().arch_name()
+        if wiz.family != fresh_family:  # (the Wizard's own family, as its last refresh set it: never behind the form)
+            wiz_out["family_lag"].append({"state": label, "wizard": wiz.family, "to_config": fresh_family})
         kept = wiz.model_view, wiz.family
         try:
             wiz.model_view, wiz.family = fresh_view, fresh_family
@@ -463,6 +466,13 @@ async def sweep(rec: R.Recorder, full: bool) -> dict:
             wizard_parts(rec.form)[1].adv_switch.value = True
         await rec.settle(set())
         wizard_compare(f"wizard {fam}: a Load of the custom path, then a reload")
+    # a Load of a custom path that tells no family with each family's model type, one after the other on one page
+    # (stage 2b B2: the type is kept, so the Wizard's family and its family settings are the type's; each Load after
+    # the first differs from the one before in the type alone)
+    await wizard_page()
+    for fam in wizard_families:
+        await rec.step(("load", {"model_path": "me/my-finetune", "model_arch": fam}))
+        wizard_compare(f"wizard {fam}: a Load of me/my-finetune with model type {fam}")
     await wizard_page()
     view = wizard_parts(rec.form)[0]
     heard: list = []  # (what the model source's listeners are told: its effective family, on each change)
