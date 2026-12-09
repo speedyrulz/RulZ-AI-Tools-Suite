@@ -6,8 +6,11 @@ Windows files, through the WSL agent for WSL files). Every action is logged to a
 line)."""
 from __future__ import annotations
 
+import codecs
+import csv
 import dataclasses
 import hashlib
+import io
 import json
 import logging
 import ntpath
@@ -20,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import civitai, config, fileops, fsops, hashing, runs, scan, sources, wsl
@@ -52,6 +56,12 @@ CLEANUP_DELAY = 2.0  # after a failed WSL copy, wait this long before removing w
 # WSL), and on WSL each request at most this many characters as it goes on wsl.exe's command line
 EMPTY_BATCH_IDS = 25
 EMPTY_BATCH_CHARS = 8000
+# F10: the automatic rescan looks at its schedule this often, and never starts in the first minute after the start
+AUTO_RESCAN_TICK = 15.0
+AUTO_RESCAN_QUIET = 60.0
+HISTORY_MAX = 500  # the history of file actions shows at most this many (the newest)
+CSV_COLUMNS = ('name', 'kind', 'base model', 'size (bytes)', 'modified', 'source', 'side', 'path', 'sha256',
+               'hash state', 'Civitai model', 'Civitai version', 'linked run')
 
 
 def _norm_path(side: str, path: str) -> str:
@@ -199,6 +209,12 @@ class Library:
         self._log_lock = threading.Lock()
         self._log_rotate_floor = 0  # the size actions.log must pass before it is rotated again (see _rotate_actions_log)
         self._held_seen: dict[str, dict] = {}  # entry string -> entry, from the latest held() listing
+        self._current_aid: str | None = None  # id of the file action the worker is running (action_history: "running")
+        # automatic rescan (F10): see _auto_rescan_tick
+        self._auto_clock = time.monotonic
+        self._started_mono = self._auto_clock()
+        self._auto_next: float | None = None  # when the next automatic rescan is due (None = not scheduled)
+        self._auto_minutes = 0  # the setting the schedule was made for
         self._note_unfinished_actions()
         self._startup_thread = threading.Thread(target=self._startup, name='ml-startup', daemon=True)
         self._startup_thread.start()
@@ -211,6 +227,8 @@ class Library:
         elif self.AUTO_EMPTY:
             log.warning('no automatic removal of old deleted files in this run: settings.json was %s',
                         self._settings_status.state)
+        # the timer of the automatic rescan: always there, does nothing while auto_rescan_minutes is 0; ends in close()
+        threading.Thread(target=self._auto_rescan_loop, name='ml-auto-rescan', daemon=True).start()
 
     # ------------------------------------------------------------------ settings and roots
 
@@ -654,6 +672,57 @@ class Library:
             s = dict(self._scan)
             s['errors'] = list(s['errors'])
             return s
+
+    # ---- automatic rescan (F10): setting auto_rescan_minutes, 0 = off
+
+    def _auto_rescan_loop(self) -> None:
+        """The one background timer: wakes every AUTO_RESCAN_TICK seconds, ends when close() sets _shutdown."""
+        while not self._shutdown.wait(AUTO_RESCAN_TICK):
+            try:
+                self._auto_rescan_tick()
+            except Exception:
+                log.exception('the automatic rescan check failed')
+
+    def _auto_rescan_busy(self) -> bool:
+        """A scan, a hashing pass (running or still queued), a file action, an index rebuild request or the start-up
+        is going on: the automatic rescan waits (it looks again at the next tick, it does not skip its turn)."""
+        with self._lock:
+            if self._scan['running'] or self._act['running']:
+                return True
+        init = self._init_thread
+        if not self._ready.is_set() or (init is not None and init.is_alive()):
+            return True
+        hs = self._hash.status()
+        return bool(hs.get('running') or hs.get('queue') or self.index_rebuild_pending())
+
+    def _auto_rescan_tick(self, now: float | None = None) -> bool:
+        """One look at the schedule. True when an automatic rescan was started. It is due `auto_rescan_minutes` after
+        the setting was first seen (a changed number starts the wait again). It never starts in the first minute after
+        the start, nor while the Library is inert, closing or busy. The next turn is set before the scan starts, so a
+        scan that fails (it is logged and shown like any scan) or a start that is refused is never tried again sooner
+        than the number of minutes."""
+        now = self._auto_clock() if now is None else now
+        minutes = self._settings.auto_rescan_minutes
+        if self._closed or self._inert or not isinstance(minutes, int) or minutes <= 0:
+            self._auto_next = None
+            self._auto_minutes = 0
+            return False
+        if self._auto_next is None or minutes != self._auto_minutes:
+            self._auto_minutes = minutes
+            self._auto_next = now + minutes * 60.0
+            return False
+        if now < self._auto_next or now - self._started_mono < AUTO_RESCAN_QUIET:
+            return False
+        if self._auto_rescan_busy():
+            return False
+        self._auto_next = now + minutes * 60.0
+        try:
+            self.rescan()
+        except ValueError as e:  # a file action started in between
+            log.info('the automatic rescan did not start: %s', e)
+            return False
+        log.info('automatic rescan started (every %d minutes)', minutes)
+        return True
 
     def _still_listed(self, root: Root) -> bool:
         """The source a scan took at its start is still in the settings, as the same folder (an id that was removed and
@@ -1514,13 +1583,18 @@ class Library:
 
     def _action_worker(self, info: dict) -> None:
         aid = os.urandom(6).hex()
+        self._current_aid = aid
         row = info.get('row')
         released = None
         ok, message, code, result = False, '', '', None
         self._log_action({'event': 'start', 'action': aid, 'op': info['op'], 'kind': info['kind'],
                           'side': info.get('side'), 'paths': [f['path'] for f in info.get('files') or []],
                           'sizes': [f['size'] for f in info.get('files') or []], 'target': info.get('target'),
-                          'partials': info.get('partials') or []})
+                          'partials': info.get('partials') or [],
+                          # Empty plans entries, not files: the history names what was removed from these
+                          'entries': [{'holding': e.get('holding'), 'id': e.get('id'),
+                                       'names': [f.get('name') for f in e.get('files') or [] if f.get('present')]}
+                                      for e in info.get('entries') or []]})
         try:
             if row is not None:
                 with self._lock:
@@ -1540,6 +1614,7 @@ class Library:
                 self._hash.unblock(*released)
             self._log_action({'event': 'end', 'action': aid, 'op': info['op'], 'ok': ok, 'code': code,
                               'message': message, 'result': result})
+            self._current_aid = None
             (log.info if ok else log.warning)('file action %s %s: %s', info['op'], 'done' if ok else 'failed',
                                               message)
             with self._lock:
@@ -1865,6 +1940,7 @@ class Library:
                     problems[e['holding']] = self._win_holding_problem(e['holding'], create=False)
                 if problems[e['holding']]:
                     e['problem'] = problems[e['holding']]
+                    e['unsafe_holding'] = True  # _entry_usable refuses it (held() reports it as not emptiable)
         return entries
 
     def held(self) -> list[dict]:
@@ -1895,6 +1971,9 @@ class Library:
                 out.append({'entry': ent, 'side': side, 'id': e['id'], 'reason': e.get('reason') or '',
                             'note': note,
                             'state': e.get('state') or '',
+                            # the rule of _entry_usable, which Empty and Empty all apply (the Holding tab adds up the
+                            # size of the entries Empty all would remove)
+                            'emptiable': e.get('state') not in ('damaged', 'orphan') and not e.get('unsafe_holding'),
                             'held_at': held_at, 'root_id': e.get('root_id') or '',
                             'expires_at': (held_at + days * DAY) if (held_at and days > 0) else None,
                             'size': sum(int(f.get('size') or 0) for f in e['files'] if f.get('present')),
@@ -2065,6 +2144,146 @@ class Library:
         for rec in open_.values():
             log.warning('a file action did not finish (%s %s); partial copies it may have left: %s',
                         rec.get('op'), rec.get('paths'), rec.get('partials') or 'none')
+
+    # ---- history of file actions (F10, read-only)
+
+    HISTORY_LABELS = {'rename': 'Rename', 'move': 'Move', 'delete': 'Delete', 'restore': 'Restore', 'empty': 'Empty',
+                      'auto-empty': 'Removed automatically'}
+
+    def action_history(self, limit: int = HISTORY_MAX) -> list[dict]:
+        """The past file actions, newest first, at most `limit` (never more than HISTORY_MAX), read from actions.log.1
+        and actions.log (one action = its start line and its end line). Each row: time, ended (None while there is no
+        end line), op, label, name (the first file), from, to, files (how many), result ('done', 'failed', 'running'
+        for the action the worker is on now, 'unfinished' for one that started and never ended), reason (the message
+        or error), auto (True for an entry the automatic emptying removed). Delete: from = the folder file, to = the
+        holding folder; Restore: to = where the file went back; Empty: from = the file in the holding folder. A line
+        that cannot be read is skipped. Never changes a file. Blocks for the read: call it off the UI loop."""
+        try:
+            limit = max(1, min(int(limit), HISTORY_MAX))
+        except (TypeError, ValueError):
+            limit = HISTORY_MAX
+        actions: dict[str, dict] = {}
+        rows: list[dict] = []
+        with self._log_lock:  # a rotation cannot swap the files while they are read
+            for name in (ACTIONS_LOG + '.1', ACTIONS_LOG):
+                try:
+                    f = open(self._dir / name, 'r', encoding='utf-8', errors='replace')
+                except OSError:
+                    continue
+                with f:
+                    for line in f:
+                        try:
+                            rec = json.loads(line)
+                        except ValueError:
+                            continue
+                        if not isinstance(rec, dict):
+                            continue
+                        t = rec.get('time')
+                        if not isinstance(t, (int, float)) or isinstance(t, bool):
+                            continue
+                        ev, aid = rec.get('event'), rec.get('action')
+                        if ev == 'start' and isinstance(aid, str):
+                            if aid not in actions:  # the same start line is in .1 and, carried over, in the log
+                                actions[aid] = {'start': rec, 'end': None}
+                        elif ev == 'end' and isinstance(aid, str):
+                            if aid in actions:
+                                actions[aid]['end'] = rec
+                        elif ev == 'auto-empty':
+                            rows.append(self._history_auto_row(rec))
+        running = self._current_aid
+        for aid, a in actions.items():
+            try:
+                rows.append(self._history_row(a['start'], a['end'], aid == running))
+            except (TypeError, AttributeError, ValueError):
+                continue
+        rows.sort(key=lambda r: r['time'])
+        return rows[-limit:][::-1]
+
+    @staticmethod
+    def _history_base(path: str) -> str:
+        return re.split(r'[\\/]', path.rstrip('\\/'))[-1] if path else ''
+
+    @classmethod
+    def _history_row(cls, start: dict, end: dict | None, running: bool) -> dict:
+        op = str(start.get('op') or '')
+        raw = start.get('paths')
+        paths = [p for p in raw if isinstance(p, str)] if isinstance(raw, list) else []
+        target = start.get('target') if isinstance(start.get('target'), str) else ''
+        first = paths[0] if paths else ''
+        count = len(paths)
+        if op == 'restore':
+            frm, to = '', first or target
+        elif op == 'empty':
+            frm, to = first, ''
+            if not paths:  # Empty logs entries, not paths (and older logs nothing): the names it removed
+                names, holding = [], ''
+                for e in start.get('entries') if isinstance(start.get('entries'), list) else []:
+                    if isinstance(e, dict):
+                        names += [n for n in e.get('names') or [] if isinstance(n, str)]
+                        holding = holding or (e['holding'] if isinstance(e.get('holding'), str) else '')
+                res = (end or {}).get('result')
+                for r in res.get('results') if isinstance(res, dict) and isinstance(res.get('results'), list) else []:
+                    if isinstance(r, dict):
+                        if not start.get('entries'):
+                            names += [n for n in r.get('removed') or [] if isinstance(n, str)]
+                        holding = holding or (r['holding'] if isinstance(r.get('holding'), str) else '')
+                first, count, frm = (names[0] if names else ''), len(names), holding
+        else:  # rename, move, delete
+            frm, to = first, target
+        if end is not None:
+            ok = bool(end.get('ok'))
+            reason = str(end.get('message') or '') or ('' if ok else str(end.get('code') or ''))
+            result = 'done' if ok else 'failed'
+            ended = end.get('time')
+        else:
+            result, reason, ended = ('running' if running else 'unfinished'), '', None
+        return {'time': start['time'], 'ended': ended, 'op': op, 'label': cls.HISTORY_LABELS.get(op, op.capitalize()),
+                'name': cls._history_base(first), 'from': frm, 'to': to, 'files': count, 'result': result,
+                'reason': reason, 'auto': False}
+
+    @classmethod
+    def _history_auto_row(cls, rec: dict) -> dict:
+        ok = bool(rec.get('ok'))
+        return {'time': rec['time'], 'ended': rec['time'], 'op': 'auto-empty', 'label': cls.HISTORY_LABELS['auto-empty'],
+                'name': str(rec.get('id') or ''), 'from': str(rec.get('holding') or ''), 'to': '', 'files': 1,
+                'result': 'done' if ok else 'failed', 'reason': '' if ok else str(rec.get('error') or ''),
+                'auto': True}
+
+    # ---- CSV export of the library list (F10)
+
+    @staticmethod
+    def _csv_text(value) -> str:
+        """A text cell: a value that a spreadsheet would read as a formula (= + - @, also a leading tab or carriage
+        return) gets a leading apostrophe."""
+        s = '' if value is None else str(value)
+        return "'" + s if s[:1] in ('=', '+', '-', '@', '\t', '\r') else s
+
+    @classmethod
+    def records_csv(cls, records: list[dict]) -> bytes:
+        """The records as CSV: UTF-8 with a byte order mark (Excel), every field quoted, CRLF line ends, the header
+        first (CSV_COLUMNS)."""
+        out = io.StringIO(newline='')
+        w = csv.writer(out, quoting=csv.QUOTE_ALL, lineterminator='\r\n')
+        w.writerow(CSV_COLUMNS)
+        text = cls._csv_text
+        for r in records:
+            try:
+                modified = datetime.fromtimestamp(float(r['mtime']), timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ') \
+                    if r.get('mtime') else ''
+            except (OSError, OverflowError, ValueError, TypeError):
+                modified = ''
+            civ = r.get('civitai') or {}
+            run = r.get('run') or {}
+            w.writerow([text(r.get('name')), text(r.get('kind')), text(r.get('base_model')),
+                        int(r.get('size') or 0), modified, text(r.get('root_label')), text(r.get('side')),
+                        text(r.get('path')), text(r.get('sha256')), text(r.get('hash_state')),
+                        text(civ.get('model')), text(civ.get('version')), text(run.get('job'))])
+        return codecs.BOM_UTF8 + out.getvalue().encode('utf-8')
+
+    def export_csv(self, search: str = '', root_id: str = '', kind: str = '', base_model: str = '',
+                   flag: str = '', linked_only: bool = False) -> bytes:
+        """files(...) with the same filters as CSV bytes (records_csv). Writes no file."""
+        return self.records_csv(self.files(search, root_id, kind, base_model, flag, linked_only))
 
     # ------------------------------------------------------------------ helpers for the UI
 

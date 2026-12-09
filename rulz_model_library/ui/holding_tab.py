@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import Any
 
 from nicegui import background_tasks, run, ui
 
-from .actions import REASON_LABELS, ActionDialogs, holding_days
+from .actions import DEBOUNCE_SECONDS, REASON_LABELS, ActionDialogs, holding_days
 from .common import fmt_date, fmt_size, notify_error
+
+HISTORY_COLUMNS: list[dict[str, Any]] = [
+    {'name': 'when', 'label': 'When', 'field': 'when', 'align': 'left'},
+    {'name': 'what', 'label': 'Action', 'field': 'what', 'align': 'left'},
+    {'name': 'name', 'label': 'File', 'field': 'name', 'align': 'left'},
+    {'name': 'frm', 'label': 'From', 'field': 'frm', 'align': 'left'},
+    {'name': 'to', 'label': 'To', 'field': 'to', 'align': 'left'},
+    {'name': 'result', 'label': 'Result', 'field': 'result', 'align': 'left'},
+]
 
 
 def holding_folders(entries: list[dict[str, Any]]) -> list[str]:
@@ -18,6 +28,50 @@ def holding_folders(entries: list[dict[str, Any]]) -> list[str]:
         parts = str(e.get('entry') or '').split('|', 2)
         if len(parts) == 3 and parts[1] not in out:
             out.append(parts[1])
+    return out
+
+
+def emptiable(e: dict[str, Any]) -> bool:
+    """Empty all removes this entry (the Library's rule: not a damaged entry, not one without a journal, not one in a
+    holding folder that is not private). Entries from a Library that does not say follow their state."""
+    flag = e.get('emptiable')
+    return bool(flag) if flag is not None else e.get('state') not in ('damaged', 'orphan')
+
+
+def empty_all_size(entries: list[dict[str, Any]]) -> int:
+    """Bytes Empty all would free: the entries it would remove (always the whole holding list)."""
+    return sum(int(e.get('size') or 0) for e in entries if emptiable(e))
+
+
+def filter_entries(entries: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    """The entries whose file names or original paths hold every word of text (case-insensitive)."""
+    words = [w for w in (text or '').lower().split() if w]
+    if not words:
+        return list(entries)
+    out = []
+    for e in entries:
+        hay = ' '.join(f'{f.get("name") or ""} {f.get("orig_path") or ""}' for f in e.get('files') or []).lower()
+        if all(w in hay for w in words):
+            out.append(e)
+    return out
+
+
+def history_rows(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The Library's action history as table rows (text only)."""
+    out = []
+    for n, h in enumerate(raw):
+        result = str(h.get('result') or '')
+        if result == 'done':
+            text = 'Done'
+        elif result == 'failed':
+            text = 'Failed: ' + (str(h.get('reason') or '') or 'no reason given')
+        elif result == 'running':
+            text = 'Running'
+        else:
+            text = 'Never finished'
+        out.append({'id': n, 'when': fmt_date(h.get('time')), 'what': str(h.get('label') or h.get('op') or ''),
+                    'name': str(h.get('name') or ''), 'frm': str(h.get('from') or ''), 'to': str(h.get('to') or ''),
+                    'result': text})
     return out
 
 
@@ -34,19 +88,39 @@ class HoldingTab:
         self._list_box: Any = None
         self._empty_all_btn: Any = None
         self._token = 0
+        self.search = ''  # the applied filter of the list (name or original path)
+        self._search_input: Any = None
+        self._search_handle: Any = None  # the wait before a typed search is applied
+        self._client: Any = None
+        self._free_label: Any = None
+        self._history_btn: Any = None
+        self._history_dialog: Any = None
+        self._history_table: Any = None
 
     def build(self) -> None:
+        self._client = ui.context.client
         with ui.column().classes('w-full gap-3'):
             with ui.row().classes('w-full items-start gap-2 rz-banner info no-wrap'):
                 ui.icon('info')
                 ui.label('Deleted files wait here, on the same drive, until they are removed for good. '
                          'Deleting frees no space until then.').classes('text-sm')
             with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
-                self._summary = ui.label('').classes('text-xs rulz-muted break-all')
-                self._empty_all_btn = ui.button('Empty all', icon='delete_forever', on_click=self._empty_all,
-                                                color=None) \
-                    .props('unelevated dense no-caps').classes('rz-danger-btn')
-                self._empty_all_btn.set_visibility(False)
+                with ui.column().classes('gap-0 min-w-0'):
+                    self._summary = ui.label('').classes('text-xs rulz-muted break-all')
+                    self._free_label = ui.label('').classes('text-xs rulz-muted')
+                    self._free_label.set_visibility(False)
+                with ui.row().classes('items-center gap-2'):
+                    self._history_btn = ui.button('History', icon='history', on_click=self._open_history, color=None) \
+                        .props('outline dense no-caps')
+                    self._history_btn.tooltip('The rename, move, delete, restore and empty actions of the past')
+                    self._empty_all_btn = ui.button('Empty all', icon='delete_forever', on_click=self._empty_all,
+                                                    color=None) \
+                        .props('unelevated dense no-caps').classes('rz-danger-btn')
+                    self._empty_all_btn.set_visibility(False)
+            self._search_input = ui.input(placeholder='Search held files by name or original path...') \
+                .props('dense outlined clearable').classes('w-full max-w-[520px]')
+            self._search_input.on_value_change(lambda e: self._on_search(e.value))
+            self._search_input.on('keydown.enter', lambda _=None: self._search_now())
             self._list_box = ui.column().classes('w-full gap-3')
 
     def set_busy(self, busy: bool) -> None:
@@ -84,13 +158,19 @@ class HoldingTab:
         entries = self.entries
         total = sum(int(e.get('size') or 0) for e in entries)
         folders = holding_folders(entries)
+        shown = filter_entries(entries, self.search)
         if self._summary is not None:
             if entries:
                 where = ', '.join(folders)
                 self._summary.set_text(
-                    f'{len(entries):,} held · {fmt_size(total)} in total' + (f' · Holding folders: {where}' if where else ''))
+                    f'{len(entries):,} held · {fmt_size(total)} in total' + (f' · Holding folders: {where}' if where else '')
+                    + (f' · Showing {len(shown):,} of {len(entries):,}' if len(shown) != len(entries) else ''))
             else:
                 self._summary.set_text('Nothing is held.')
+        if self._free_label is not None:
+            # always the whole holding list: the search only filters what is drawn, Empty all still takes everything
+            self._free_label.set_text(f'Emptying all would free {fmt_size(empty_all_size(entries))} of all held files')
+            self._free_label.set_visibility(bool(entries))
         if self._empty_all_btn is not None:
             self._empty_all_btn.set_visibility(bool(entries))
             if self.busy:
@@ -110,7 +190,12 @@ class HoldingTab:
                                 if days > 0 else 'They are kept until you empty them.')) \
                         .classes('text-xs rulz-muted')
                 return
-            for e in entries:
+            if not shown:
+                with ui.card().classes('w-full rulz-card p-6 items-center gap-2'):
+                    ui.icon('search_off', size='lg').classes('rulz-muted')
+                    ui.label('No held file matches the search.').classes('rz-title')
+                return
+            for e in shown:
                 self._render_row(e)
 
     def _render_row(self, e: dict[str, Any]) -> None:
@@ -156,6 +241,76 @@ class HoldingTab:
                     elif self.busy:
                         restore.disable()
                         empty.disable()
+
+    # ---- search (the same wait as the Library tab's search)
+
+    def _on_search(self, value: str | None) -> None:
+        """Typing waits until the user stops for DEBOUNCE_SECONDS; emptying the box, or no event loop to wait on,
+        applies at once."""
+        self._cancel_pending_search()
+        text = (value or '').strip()
+        if not text:
+            self._apply_search(text)
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._apply_search(text)
+            return
+        self._search_handle = loop.call_later(DEBOUNCE_SECONDS, self._apply_pending_search, text)
+
+    def _cancel_pending_search(self) -> None:
+        if self._search_handle is not None:
+            self._search_handle.cancel()
+            self._search_handle = None
+
+    def _apply_pending_search(self, text: str) -> None:
+        self._search_handle = None
+        if self._client is not None:
+            with self._client:
+                self._apply_search(text)
+        else:
+            self._apply_search(text)
+
+    def _search_now(self) -> None:
+        """Enter in the search box: apply what is typed without waiting."""
+        self._cancel_pending_search()
+        self._apply_search(((self._search_input.value if self._search_input is not None else '') or '').strip())
+
+    def _apply_search(self, text: str) -> None:
+        if text == self.search:
+            return
+        self.search = text
+        self.render()
+
+    # ---- history of file actions (read-only dialog)
+
+    async def _open_history(self) -> None:
+        read = getattr(self.library, 'action_history', None)
+        if not callable(read):
+            notify_error('The history is not available.')
+            return
+        try:
+            raw = await run.io_bound(read)
+        except Exception as exc:
+            notify_error(f'Could not read the history: {exc}')
+            return
+        rows = history_rows(list(raw or []))
+        with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 w-[1100px] max-w-[96vw]'):
+            ui.label('History of file actions').classes('rz-title')
+            ui.label('Newest first, the last 500 actions. This list only shows what was done; it changes nothing.') \
+                .classes('text-xs rulz-muted')
+            if rows:
+                self._history_table = ui.table(columns=HISTORY_COLUMNS, rows=rows, row_key='id',
+                                               pagination={'rowsPerPage': 25}).classes('w-full rulz-table') \
+                    .props('flat bordered dense')
+            else:
+                self._history_table = None
+                ui.label('No file action has been done yet.').classes('text-sm rulz-muted')
+            with ui.row().classes('w-full justify-end'):
+                ui.button('Close', color=None, on_click=dialog.close).props('flat dense no-caps')
+        self._history_dialog = dialog
+        dialog.open()
 
     def _restore(self, entry: dict[str, Any]) -> None:
         self.actions.open_restore(entry)

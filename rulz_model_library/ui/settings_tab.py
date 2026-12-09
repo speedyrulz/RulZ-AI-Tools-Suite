@@ -12,6 +12,8 @@ from .theme import PageLook
 
 
 HOLDING_DAYS_MAX = 3650
+AUTO_RESCAN_MIN = 5  # minutes; 0 = off
+AUTO_RESCAN_MAX = 1440
 
 
 class SettingsTab:
@@ -41,6 +43,10 @@ class SettingsTab:
         self._holding_state_row: Any = None  # "Not saved", Save and Undo: shown while the field differs from the saved number
         self._holding_shown: int | None = None  # the saved number the field was last brought in line with
         self._syncing_values = False  # values are being read from the Library: no control may save meanwhile
+        self._auto_rescan_input: Any = None  # "Rescan automatically every N minutes (0 = never)": saved like the days
+        self._auto_state_row: Any = None  # "Not saved", Save and Undo for that number
+        self._auto_shown: int | None = None  # the saved number the field was last brought in line with
+        self._rescan_buttons: dict[str, Any] = {}  # folder id -> its Rescan button
         self._civitai_button: Any = None
         self._civitai_status: Any = None
         self._syncing_theme = False
@@ -147,6 +153,27 @@ class SettingsTab:
                 )
                 ui.label("Only the file's SHA-256 is sent to civitai.com.").classes('text-xs rulz-muted')
 
+                self._auto_rescan_input = ui.number(
+                    label='Rescan automatically every N minutes (0 = never)',
+                    value=self._saved_auto_rescan(),
+                    min=0, max=AUTO_RESCAN_MAX, step=5, precision=0,
+                ).props('dense outlined stack-label').classes('w-full max-w-[420px]')
+                ui.label(f'0 turns it off, otherwise {AUTO_RESCAN_MIN} to {AUTO_RESCAN_MAX:,} minutes. The folders that '
+                         'are turned on are scanned again, only while nothing else is running.') \
+                    .classes('text-xs rulz-muted')
+                self._auto_shown = self._saved_auto_rescan()
+                # saved like the days: Enter or Save, never while typing ("1" on the way to "15" must not count)
+                self._auto_rescan_input.on_value_change(lambda _=None: self._show_auto_state())
+                self._auto_rescan_input.on('keydown.enter', lambda _=None: self._save_auto_rescan())
+                with ui.row().classes('items-center gap-2') as self._auto_state_row:
+                    ui.label('Not saved').classes('text-sm font-semibold rz-warn')
+                    ui.label('This number is not in use yet. Press Enter or Save.').classes('text-xs rulz-muted')
+                    ui.button('Save', on_click=lambda _=None: self._save_auto_rescan(), color=None) \
+                        .props('unelevated dense no-caps size=sm color=primary')
+                    ui.button('Undo', on_click=lambda _=None: self._undo_auto_rescan(), color=None) \
+                        .props('flat dense no-caps size=sm')
+                self._auto_state_row.set_visibility(False)
+
                 with ui.row().classes('items-center gap-2 pt-1'):
                     self._civitai_button = ui.button(
                         'Look up all hashed files on Civitai',
@@ -215,7 +242,8 @@ class SettingsTab:
         if locked:
             for control in (self._detect_button, self._side_select, self._path_input, self._label_input,
                             self._add_button, self._distro_select, self._hash_auto_switch, self._civitai_auto_switch,
-                            self._civitai_button, self._holding_days_input, self._theme_toggle):
+                            self._civitai_button, self._holding_days_input, self._auto_rescan_input,
+                            self._theme_toggle):
                 if control is not None:
                     control.disable()
         self._show_notes()
@@ -404,6 +432,7 @@ class SettingsTab:
         roots = self.library.roots() or []
         locked = self._settings_problem()
         self._roots_box.clear()
+        self._rescan_buttons = {}
         with self._roots_box:
             if not roots:
                 ui.label('No folders are listed while the settings file cannot be read.' if locked else
@@ -430,14 +459,65 @@ class SettingsTab:
                                         ui.label('Added').classes('rz-badge rz-accent')
                                 ui.label(root.path).classes('text-xs rulz-mono rulz-muted break-all')
 
-                        remove = ui.button(
-                            'Remove',
-                            icon='delete_outline',
-                            on_click=lambda _=None, rid=root.id: self._remove_root(rid),
-                            color=None,
-                        ).props('flat dense no-caps size=sm').classes('rz-icon-btn')
-                        if locked:
-                            remove.disable()
+                        with ui.row().classes('items-center gap-1 no-wrap'):
+                            rescan = ui.button(
+                                'Rescan',
+                                icon='refresh',
+                                on_click=lambda _=None, rid=root.id: self._rescan_root(rid),
+                                color=None,
+                            ).props('outline dense no-caps size=sm')
+                            rescan.tooltip('Scan only this folder. Off while the folder is turned off, or a scan or '
+                                           'file action is running.')
+                            self._rescan_buttons[root.id] = rescan
+                            remove = ui.button(
+                                'Remove',
+                                icon='delete_outline',
+                                on_click=lambda _=None, rid=root.id: self._remove_root(rid),
+                                color=None,
+                            ).props('flat dense no-caps size=sm').classes('rz-icon-btn')
+                            if locked:
+                                remove.disable()
+        self._update_rescan_buttons()
+
+    # ---- Rescan one folder
+
+    def _scan_or_action_running(self) -> bool:
+        """A scan of anything or a file action is running (the page's top Rescan button is off then too)."""
+        try:
+            scan = getattr(self.library, 'scan_status', None)
+            act = getattr(self.library, 'action_status', None)
+            return bool((callable(scan) and (scan() or {}).get('running'))
+                        or (callable(act) and (act() or {}).get('running')))
+        except Exception:
+            return False
+
+    def _update_rescan_buttons(self) -> None:
+        """Each folder's Rescan button: on only for a folder that is turned on, with the settings readable and no scan
+        or file action running."""
+        if not self._rescan_buttons:
+            return
+        off = self._settings_problem() or self._scan_or_action_running()
+        enabled = {r.id: bool(r.enabled) for r in (self.library.roots() or [])}
+        for rid, btn in self._rescan_buttons.items():
+            if off or not enabled.get(rid, False):
+                btn.disable()
+            else:
+                btn.enable()
+
+    def set_busy(self, busy: bool) -> None:
+        """The page's poll says a scan or file action started or ended: the Rescan buttons follow."""
+        self._update_rescan_buttons()
+
+    def _rescan_root(self, root_id: str) -> None:
+        """Scan this one folder in the background. Same messages as the page's own Rescan."""
+        try:
+            self.library.rescan([root_id])
+            notify_ok('Scan started.')
+        except ValueError as exc:  # e.g. a file action is running
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not start scan: {exc}')
+        self._update_rescan_buttons()
 
     async def _toggle_root(self, root_id: str, enabled: bool) -> None:
         # saved off the event loop (a locked settings.json can take a second); on failure the switch goes back
@@ -447,6 +527,7 @@ class SettingsTab:
             notify_error(f'Could not save: {exc}')
             self.refresh()  # redraws the switches from the saved settings
             return
+        self._update_rescan_buttons()  # a folder that is turned off cannot be rescanned
         self._show_notes()  # a save rewrites the whole file: a note about a repeated folder id goes at once
         if self.on_roots_changed:
             self.on_roots_changed()
@@ -611,6 +692,53 @@ class SettingsTab:
             self._holding_days_input.set_value(self._saved_holding_days())
         self._show_holding_state()
 
+    # ---- Rescan automatically every N minutes
+
+    def _saved_auto_rescan(self) -> int:
+        try:
+            return int(getattr(self.library.settings(), 'auto_rescan_minutes', 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def _show_auto_state(self) -> None:
+        """Show "Not saved" (with Save and Undo) while the field is not the saved number."""
+        if self._auto_state_row is None or self._auto_rescan_input is None:
+            return
+        raw = self._auto_rescan_input.value
+        try:
+            differs = raw is None or float(raw) != self._saved_auto_rescan()
+        except (TypeError, ValueError):
+            differs = True
+        self._auto_state_row.set_visibility(bool(differs))
+
+    def _undo_auto_rescan(self) -> None:
+        if self._auto_rescan_input is not None:
+            self._auto_rescan_input.set_value(self._saved_auto_rescan())
+        self._show_auto_state()
+
+    async def _save_auto_rescan(self) -> None:
+        """Save the number of minutes (0, or a whole number from 5 to 1440); anything else is refused and the field
+        goes back."""
+        inp = self._auto_rescan_input
+        if inp is None:
+            return
+        saved = self._saved_auto_rescan()
+        raw = inp.value
+        try:
+            minutes = int(raw)
+            valid = raw is not None and float(raw) == minutes and (minutes == 0 or AUTO_RESCAN_MIN <= minutes <= AUTO_RESCAN_MAX)
+        except (TypeError, ValueError):
+            valid = False
+        if not valid:
+            notify_error(f'Enter 0 (never) or a whole number of minutes from {AUTO_RESCAN_MIN} to {AUTO_RESCAN_MAX}.')
+            inp.set_value(saved)
+            self._show_auto_state()
+            return
+        if minutes != saved:
+            await self._save_fields({'auto_rescan_minutes': minutes}, revert=lambda: inp.set_value(saved))
+        self._auto_shown = self._saved_auto_rescan()
+        self._show_auto_state()
+
     def _sync_values(self) -> None:
         """Show what the Library has now (another browser tab may have saved something since this one was built).
         Showing writes nothing. A number being typed is left alone."""
@@ -630,9 +758,20 @@ class SettingsTab:
                 if untouched and inp.value != saved:
                     inp.set_value(saved)
                 self._holding_shown = saved
+            auto = self._auto_rescan_input
+            if auto is not None:
+                saved_auto = self._saved_auto_rescan()
+                try:
+                    untouched = auto.value is not None and float(auto.value) == float(self._auto_shown)
+                except (TypeError, ValueError):
+                    untouched = False
+                if untouched and auto.value != saved_auto:
+                    auto.set_value(saved_auto)
+                self._auto_shown = saved_auto
         finally:
             self._syncing_values = False
         self._show_holding_state()
+        self._show_auto_state()
 
     def _holding_days_invalid(self) -> bool:
         get = getattr(self.library, 'settings_status', None)
@@ -652,7 +791,7 @@ class SettingsTab:
             if revert is not None:
                 revert()
             return False
-        if 'holding_days' in fields:
+        if 'holding_days' in fields or 'auto_rescan_minutes' in fields:
             notify_ok('Saved.')
         self._sync_values()  # the controls show what is saved now
         self._show_notes()  # a save rewrites the whole file: a note about a repeated folder id goes at once
