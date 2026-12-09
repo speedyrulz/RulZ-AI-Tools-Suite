@@ -188,8 +188,8 @@ def cache_hub_dir(folder: str | None, info: dict | None) -> str:
     """Where the Hugging Face cache layout puts repos for the folder in the Send dialog: the folder itself when it is
     already named hub, else its hub subfolder (as remote_agent's Runner.cache_dir does). With no folder typed yet, the
     instance's own HF_HOME."""
-    base = (folder or '').strip() or (((info or {}).get('hf_home') or ['HF_HOME'])[0])
-    return base.rstrip('/') if posixpath.basename(base.rstrip('/')) == 'hub' else posixpath.join(base, 'hub')
+    base = posixpath.normpath((folder or '').strip() or (((info or {}).get('hf_home') or ['HF_HOME'])[0]))
+    return base if posixpath.basename(base) == 'hub' else posixpath.join(base, 'hub')  # normpath, as the instance
 
 
 def retry_token_problem(with_token: bool | None) -> str:
@@ -602,6 +602,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
                 bits.append(f'{i["running"]} transfer(s) running')
             inst_note.text = ' | '.join(b for b in bits if b)
             render_chips(i)
+            replan()  # the cache layout's example uses the instance's HF_HOME when the folder box is empty
 
         async def files() -> None:
             # All sources at once: a transfer list of ten repos is ten Hub listings, not ten in a row.

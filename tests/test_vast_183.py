@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import io
+import posixpath
 import subprocess
 import sys
 import threading
@@ -1114,6 +1115,10 @@ def test_instance_list_reads_every_v1_page(monkeypatch):
       {'instances': [_row(3)], 'next_token': 'a'}, {'instances': [_row(4)]}], 'same page'),
     ([{'instances': [_row(1)], 'next_token': 't1', 'total_instances': 3},
       {'instances': [_row(2)]}], 'says there are 3'),
+    # third review (Codex): a digit isdigit() accepts but int() refuses; a count that changes between pages
+    ([{'instances': [_row(1), {**_row(2), 'id': '²'}]}], 'without a usable id'),
+    ([{'instances': [_row(1)], 'next_token': 't1', 'total_instances': 3},
+      {'instances': [_row(2)], 'total_instances': 2}], 'changed while it was read'),
 ])
 def test_instance_list_refuses_a_partial_answer(monkeypatch, pages, match):
     _fake_api(monkeypatch, pages)
@@ -1177,6 +1182,7 @@ def test_an_unreadable_vast_answer_is_a_plain_error(monkeypatch, body):
     ('/workspace/custom', None, '/workspace/custom/hub'),
     ('/workspace/.hf_home/hub', None, '/workspace/.hf_home/hub'),
     ('/workspace/.hf_home/hub/', None, '/workspace/.hf_home/hub'),
+    ('/workspace/hub/.', None, '/workspace/hub'),  # the instance normalizes the folder first (remote_agent.expand)
     ('', {'hf_home': ['/workspace/.hf_home']}, '/workspace/.hf_home/hub'),
     ('', {'hf_home': []}, 'HF_HOME/hub'),
     (None, None, 'HF_HOME/hub'),
@@ -1187,7 +1193,7 @@ def test_cache_example_shows_where_the_instance_puts_the_files(folder, info, hub
     assert vast_page.cache_hub_dir(folder, info) == hub
     if folder:
         runner = remote_agent.Runner.__new__(remote_agent.Runner)
-        runner.dest = folder
+        runner.dest = posixpath.normpath(folder)  # what remote_agent.expand gives the runner on Linux
         assert runner.cache_dir().replace('\\', '/').rstrip('/') == hub  # remote_agent runs on Linux; os.path here
 
 

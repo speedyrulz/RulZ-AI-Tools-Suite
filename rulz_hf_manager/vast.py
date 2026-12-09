@@ -206,7 +206,7 @@ def _instance_id(row: Any) -> int | None:
         return None
     if isinstance(iid, int):
         return iid if iid > 0 else None
-    if isinstance(iid, str) and iid.strip().isdigit():
+    if isinstance(iid, str) and iid.strip().isascii() and iid.strip().isdigit():  # not "²", which int() refuses
         return int(iid.strip()) or None
     return None
 
@@ -237,7 +237,9 @@ def list_instances() -> list[Instance]:
         if isinstance(data, dict):
             t = data.get('total_instances')
             if isinstance(t, int) and not isinstance(t, bool):
-                total = t  # the newest count vast.ai gave, from whichever page carried it
+                if total is not None and t != total:  # instances came or went between pages: rows may be missing
+                    raise VastError('The instance list changed while it was read, so it may be incomplete. Try again.')
+                total = t
         nxt = str(data.get('next_token') or '') if isinstance(data, dict) else ''
         if not nxt:
             if total is not None and total != len(found):
