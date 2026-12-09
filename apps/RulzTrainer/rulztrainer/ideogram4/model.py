@@ -32,6 +32,15 @@ Attention: every real token of a sample sees every other one (text and image, bo
 counted from the sample's own first token; image token (h, w) at (65536, 65536 + h, 65536 + w), independent of the
 text length. Here the text is right-padded and masked by key, so a padded batch gives each sample exactly what it
 gets alone. A sample without text tokens (S = 0) is the reference's image-only "unconditional" sequence.
+
+Ideogram 4.6 (Ideogram's modeling_ideogram4_6.py, Apache-2.0) is this model plus a reference-picture input, built when
+`ref_in_channels` is above 0 (512: a 4 x 4 patch of the 32-channel latent): `ref_latent_proj` (512 -> width) and
+`reference_latent_indicator` (2 rows). Row 0 is added to every text and picture token even when no reference is given,
+so a 4.6 checkpoint run as Ideogram 4 would be silently wrong (loading refuses it: single_file.build_transformer).
+Reference tokens sit between the text and the picture, tagged with row 1 of that table and row 0 of the image
+indicator; their RoPE positions start at the sample's real text length (reference_position_ids). They are one picture
+at a time (batch 1), and background_kept (token_keep) and the attention taps refuse them. Ideogram warns that autocast
+corrupts this model's forward, so a 4.6 forward under autocast raises.
 """
 from __future__ import annotations
 
@@ -193,21 +202,49 @@ class FinalLayer(nn.Module):
         return self.linear(self.norm_final(x) * scale)
 
 
+def _autocast_on(device) -> bool:
+    try:
+        return bool(torch.is_autocast_enabled(torch.device(device).type))
+    except (RuntimeError, TypeError, ValueError):  # (an old torch without the argument, a meta device)
+        return False
+
+
+def reference_position_ids(grids, start_position: int) -> torch.Tensor:
+    """[R, 3] (t, h, w) RoPE positions of the reference tokens, as Ideogram's pipeline gives them
+    (_reference_position_ids): Qwen-VL's mRoPE over [vision_start, picture tokens] per reference, so each picture's
+    grid starts one past the previous picture's block, and the whole run is moved so that the first reference starts at
+    `start_position` (the sample's real text length)."""
+    blocks, next_start = [], 0
+    for gh, gw in grids:
+        gh, gw = int(gh), int(gw)
+        offset = next_start + 1
+        h = torch.arange(gh).view(-1, 1).expand(gh, gw).reshape(-1)
+        w = torch.arange(gw).view(1, -1).expand(gh, gw).reshape(-1)
+        blocks.append(torch.stack([torch.zeros_like(h), h, w], dim=1) + offset)
+        next_start = offset + max(gh, gw)
+    pos = torch.cat(blocks, dim=0)
+    return pos - int(pos.min()) + int(start_position)
+
+
 class Ideogram4Transformer(nn.Module):
     """Ideogram4Transformer2DModel. hidden_states: [B, 128, H/16, W/16] normalized Ideogram 4 latents."""
 
     CONFIG_KEYS = ("in_channels", "num_layers", "attention_head_dim", "num_attention_heads", "intermediate_size",
-                   "adaln_dim", "llm_features_dim", "rope_theta", "mrope_section", "norm_eps")
+                   "adaln_dim", "llm_features_dim", "rope_theta", "mrope_section", "norm_eps", "ref_in_channels")
 
     def __init__(self, in_channels=128, num_layers=34, attention_head_dim=256, num_attention_heads=18,
                  intermediate_size=12288, adaln_dim=512, llm_features_dim=53248, rope_theta=ROPE_THETA,
-                 mrope_section=(24, 20, 20), norm_eps=1e-5):
+                 mrope_section=(24, 20, 20), norm_eps=1e-5, ref_in_channels=0):
+        """ref_in_channels: 0 is Ideogram 4; 512 is Ideogram 4.6 (see the module docstring)."""
         super().__init__()
         dim = attention_head_dim * num_attention_heads
         self.config = dict(in_channels=in_channels, num_layers=num_layers, attention_head_dim=attention_head_dim,
                            num_attention_heads=num_attention_heads, intermediate_size=intermediate_size,
                            adaln_dim=adaln_dim, llm_features_dim=llm_features_dim, rope_theta=rope_theta,
                            mrope_section=list(mrope_section), norm_eps=norm_eps)
+        if ref_in_channels:  # (an Ideogram 4 config stays as it was: no key)
+            self.config["ref_in_channels"] = int(ref_in_channels)
+        self.ref_in_channels = int(ref_in_channels)
         self.latent_channels = in_channels
         self.text_dim = llm_features_dim
         self.hidden_size = dim
@@ -222,6 +259,9 @@ class Ideogram4Transformer(nn.Module):
         self.t_embedding = EmbedScalar(dim)
         self.adaln_proj = nn.Linear(dim, adaln_dim, bias=True)
         self.embed_image_indicator = nn.Embedding(2, dim)
+        if self.ref_in_channels:  # Ideogram 4.6's reference-picture path
+            self.ref_latent_proj = nn.Linear(self.ref_in_channels, dim, bias=True)
+            self.reference_latent_indicator = nn.Embedding(2, dim)
         self.layers = nn.ModuleList([TransformerBlock(dim, intermediate_size, num_attention_heads, norm_eps, adaln_dim)
                                      for _ in range(num_layers)])
         self.final_layer = FinalLayer(dim, in_channels, adaln_dim)
@@ -254,14 +294,25 @@ class Ideogram4Transformer(nn.Module):
 
     def forward(self, hidden_states: torch.Tensor, timestep, encoder_hidden_states: torch.Tensor,
                 encoder_attention_mask: torch.Tensor | None = None, skip_layers=None,
-                token_keep: torch.Tensor | None = None) -> torch.Tensor:
+                token_keep: torch.Tensor | None = None, ref_tokens: torch.Tensor | None = None,
+                ref_grids=None) -> torch.Tensor:
         """timestep: noise level in 0..1000 (sigma * 1000). Returns the velocity (noise - clean) in the input's layout.
+
+        ref_tokens (Ideogram 4.6 only; batch 1): the reference pictures' latent tokens [1, R, ref_in_channels] (a
+        picture is cut in 4 x 4 latent patches, one token each) and ref_grids their (rows, columns) per picture, in
+        order. They sit between the text and the picture; the output skips them.
 
         token_keep (background_kept, rulztrainer/thinning.py; training only, batch 1): sorted image-token indices
         (row-major over (H/16, W/16); one token is one 16 px cell). Only those image tokens run, each with its own
         RoPE position; the text tokens (if any) are untouched. The prediction (negated like the full one) is then
         the kept tokens' alone, as a [1, 128, 1, K] "image"."""
         skip_layers = frozenset(skip_layers or ())
+        refs = ref_tokens is not None and ref_tokens.shape[1] > 0
+        if ref_tokens is not None and not self.ref_in_channels:
+            raise ValueError("reference pictures need Ideogram 4.6: this is an Ideogram 4 model (no ref_latent_proj)")
+        if self.ref_in_channels and _autocast_on(hidden_states.device):
+            raise RuntimeError("Ideogram 4.6 is run without torch.autocast: Ideogram reports its forward is corrupted "
+                               "by autocast (gray or noisy pictures). Feed the model its own dtype instead")
         if hidden_states.ndim != 4 or hidden_states.shape[1] != self.latent_channels:
             raise ValueError(f"hidden_states must be [B, {self.latent_channels}, H/16, W/16]")
         if encoder_hidden_states.ndim != 3 or encoder_hidden_states.shape[2] != self.text_dim:
@@ -276,6 +327,18 @@ class Ideogram4Transformer(nn.Module):
                 raise ValueError("token_keep (background_kept) runs one picture at a time: batch size 1")
             keep = token_keep.to(device=device, dtype=torch.long).reshape(-1)
         n_img = height * width if keep is None else keep.numel()
+        n_ref = 0
+        if refs:
+            if batch != 1:
+                raise ValueError("reference pictures run one sample at a time (batch size 1)")
+            if keep is not None:
+                raise ValueError("background_kept (token_keep) and reference pictures cannot be combined")
+            if ref_tokens.ndim != 3 or ref_tokens.shape[2] != self.ref_in_channels:
+                raise ValueError(f"ref_tokens must be [1, R, {self.ref_in_channels}]")
+            n_ref = ref_tokens.shape[1]
+            if not ref_grids or sum(int(g[0]) * int(g[1]) for g in ref_grids) != n_ref:
+                raise ValueError("ref_grids must list the (rows, columns) of every reference picture, adding up to "
+                                 "the R tokens of ref_tokens")
 
         # the model's own time runs the other way (0 = noise, 1 = clean); the pipelines hand it in the model's dtype
         sigma = torch.as_tensor(timestep, device=device, dtype=torch.float32).reshape(-1).expand(batch) / 1000.0
@@ -285,10 +348,14 @@ class Ideogram4Transformer(nn.Module):
         if encoder_attention_mask is not None and text_len:
             valid = encoder_attention_mask.to(device=device, dtype=torch.bool)
             key_mask = None if bool(valid.all()) else (
-                torch.cat([valid, valid.new_ones(batch, n_img)], dim=1)[:, None, None, :])
+                torch.cat([valid, valid.new_ones(batch, n_ref + n_img)], dim=1)[:, None, None, :])
         else:
             valid, key_mask = None, None
         pos = self.positions(text_len, height, width, device)
+        if refs:  # anchored at the sample's real text length (the padding after it is masked)
+            real = int(valid.sum()) if valid is not None else text_len
+            ref_pos = reference_position_ids(ref_grids, real)[None].to(device)
+            pos = torch.cat([pos[:, :text_len], ref_pos, pos[:, text_len:]], dim=1)
         hs = hidden_states.flatten(2).transpose(1, 2)
         if keep is not None:  # the kept image tokens, each with its own position (built for the full grid)
             pos = torch.cat([pos[:, :text_len], pos[:, text_len:][:, keep]], dim=1)
@@ -298,11 +365,20 @@ class Ideogram4Transformer(nn.Module):
 
         indicator = self.embed_image_indicator.weight.to(device, dtype)
         img = self.input_proj(hs.to(dtype)) + indicator[1]
+        enc = None
         if text_len:
             enc = self.llm_cond_proj(self.llm_cond_norm(encoder_hidden_states.to(device, dtype))) + indicator[0]
-            x = torch.cat([enc, img], dim=1)
-        else:
-            x = img
+        parts = []
+        if self.ref_in_channels:  # row 0 of the reference indicator marks every non-reference token, references or not
+            ref_ind = self.reference_latent_indicator.weight.to(device, dtype)
+            img = img + ref_ind[0]
+            if enc is not None:
+                enc = enc + ref_ind[0]
+            if refs:
+                parts.append(self.ref_latent_proj(ref_tokens.to(device, dtype)) + indicator[0] + ref_ind[1])
+        seq = ([enc] if enc is not None else []) + parts + [img]
+        x = torch.cat(seq, dim=1) if len(seq) > 1 else img
+        lead = text_len + n_ref  # tokens in front of the picture
 
         split = getattr(self, "split_devices", None)  # blocks may live on several devices (model split)
         taps = getattr(self, "_rz_taps", None)  # rulztrainer.alignment (training-only losses)
@@ -310,6 +386,9 @@ class Ideogram4Transformer(nn.Module):
             raise RuntimeError("background_kept leaves image tokens out, so the attention taps' token layout does not "
                                "hold: the settings that read them are refused with it (config.py)")
         if taps is not None and taps.armed:
+            if refs:
+                raise RuntimeError("reference pictures sit between the text and the picture, so the attention taps' "
+                                   "token layout does not hold: the settings that read them are refused with them")
             taps.set_layout(0, (text_len, height * width), (0, text_len), valid)
         for i, block in enumerate(self.layers):
             if i in skip_layers:
@@ -322,13 +401,13 @@ class Ideogram4Transformer(nn.Module):
                     key_mask = key_mask.to(bdev) if key_mask is not None else None
             x = self._run(block, x, adaln_input, cos, sin, key_mask)
             if taps is not None and taps.armed:
-                taps.record_hidden(i, x[:, text_len:])
+                taps.record_hidden(i, x[:, lead:])
 
         if split:
             fdev = _module_device(self.final_layer)
             if fdev is not None and x.device != fdev:
                 x, adaln_input = x.to(fdev), adaln_input.to(fdev)
-        out = self.final_layer(x[:, text_len:], adaln_input)  # clean - noise, Ideogram's convention
+        out = self.final_layer(x[:, lead:], adaln_input)  # clean - noise, Ideogram's convention
         if keep is not None:
             return (-out).transpose(1, 2).reshape(batch, -1, 1, n_img).to(device)
         return (-out).transpose(1, 2).reshape(batch, -1, height, width).to(device)

@@ -15,7 +15,8 @@ from pathlib import Path
 
 from .config import (ARCH_SAMPLE_LORA, ARCH_TRAINING_ADAPTER, ARCH_TURBO, COMFY_DIFFUSION_FILES, COMFY_DIFFUSION_QUANTS, COMFY_REPOS,
                      COMFY_TEXT_ENCODER_FILES, COMFY_TEXT_ENCODER_QUANTS, COMFY_VAE_FILES, SDXL_SINGLE_FILE, TrainConfig)
-from .config import COMFY_DEFAULT_QUANT, COMFY_TEXT_ENCODER_REPOS, WAN22_14B_FAMILIES, training_adapter_for
+from .config import (COMFY_DEFAULT_QUANT, COMFY_TEXT_ENCODER_REPOS, COMFY_VAE_REPOS, WAN22_14B_FAMILIES,
+                     training_adapter_for)
 
 log = logging.getLogger("rulztrainer")
 
@@ -149,7 +150,7 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
             out.append(("text_encoder_file", te_repo,
                         te_file[te_quant] if isinstance(te_file, dict) else te_file.format(quant=te_quant)))
         if not cfg.vae_file:
-            out.append(("vae_file", repo, COMFY_VAE_FILES[fam]))
+            out.append(("vae_file", COMFY_VAE_REPOS.get(fam, repo), COMFY_VAE_FILES[fam]))
     if cfg.turbo_lora == "auto" and fam in ARCH_TURBO and not cfg.samples_on_distilled_model():
         out.append(("turbo_lora", ARCH_TURBO[fam]["repo"], ARCH_TURBO[fam]["file"]))
     if fam == "anima" and cfg.sample_model_path and not Path(cfg.sample_model_path).expanduser().exists():
