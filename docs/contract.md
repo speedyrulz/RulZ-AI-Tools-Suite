@@ -797,9 +797,10 @@ def settings_use_backup(folder=None) -> Path | None                 # ValueError
 def settings_reset(folder=None) -> Path | None
 ```
 
-**States.** `missing`: only from `FileNotFoundError` on the first try (never from `path.exists()`). `unreadable`: any
-other `OSError`, after `READ_TRIES` = 5 tries `READ_RETRY_DELAY` = 0.3 s apart (a file that was there and then
-vanishes is `unreadable`, not `missing`). `damaged`: not UTF-8/JSON, or not a JSON object. `invalid`: a JSON object in
+**States.** `missing`: only from `FileNotFoundError` on the first try while no directory entry is there either
+(`os.path.lexists` is false; never from `path.exists()`). `unreadable`: any other `OSError`, after `READ_TRIES` = 5
+tries `READ_RETRY_DELAY` = 0.3 s apart (a file that was there and then vanishes is `unreadable`, not `missing`; so is
+a link whose target is missing). `damaged`: not UTF-8/JSON, or not a JSON object. `invalid`: a JSON object in
 which a key the app knows is present with a value it does not accept: `host` or `wsl_distro` not a string, `port` not
 an int in 1..65535, `dark`, `hash_auto` or `civitai_auto` not a bool, `holding_days` not an int in 0..36500 (a bool
 does not count), `roots` not a list or an entry that `Root.from_dict` rejects. Unknown and absent keys are fine (a file
@@ -809,8 +810,9 @@ the same). A repeated root id is dropped silently and is not a problem.
 
 **`SettingsStatus.problem`** is true for `unreadable`, `damaged`, `invalid` with `roots` among the fields, and
 `missing` while **any backup file exists**, clean or not (a backup proves this is not a new install, and a first start
-would save the defaults over it). The backup counts as absent only on a definite `FileNotFoundError`; a backup that
-is there but held by another program is `unreadable` and counts as existing.
+would save the defaults over it). The backup counts as absent only on a definite `FileNotFoundError` with no
+directory entry there (`os.path.lexists` is false); a backup that is there but held by another program, or that is a
+link whose target is missing, is `unreadable` and counts as existing.
 **`first_start`** is true for `ok`, and for `missing` with no backup file at all; never for `invalid`, which only the
 user's own action may rewrite.
 
@@ -869,11 +871,21 @@ Both write the new `settings.json` to a temp file first and swap it in with `os.
 without a `settings.json`; the old file is first kept under `settings.json.broken-<time>` (a hard link, else a copy;
 a taken name gets `-2`, `-3`, ... and is never overwritten; nothing to keep when the file was missing, also where the
 file system refuses hard links). A failed swap removes the kept copy again, and the temp file is removed on every
-failure; the swap is retried on `PermissionError` like every settings write. `reset` with no `settings.json` and a
-backup that cannot be used (`damaged`, `invalid`, `unreadable`) then keeps that backup aside as
-`settings.json.bak.broken-<time>` (best effort: a failed rename is only logged). The new `settings.json` is written
-**first**: if that fails the backup stays in place, so the next start is still a settings problem and never a first
-start. `use_backup` refuses when there is no clean backup. **Neither takes effect in the running process**: the page says to restart, and everything
+failure; the swap is retried on `PermissionError` like every settings write. `use_backup` refuses when there is no
+clean backup, and leaves the backup file as it is.
+
+**`reset` and the backup.** Before it writes anything, `reset` copies whatever backup file exists (clean, damaged,
+invalid or unreadable, with or without a `settings.json`) to `settings.json.bak.broken-<time>`: a hard link first
+(on Windows that works even while another program holds the file, when reading, copying and renaming all fail), else
+a copy of the bytes. **The backup keeps its own name.** A backup that vanished, or that is a link whose target is
+missing, is nothing to keep. When no copy can be made for another reason, `ValueError` ("The backup of the settings
+could not be kept aside ...") and nothing is changed. If writing the new `settings.json` then fails, the copy is
+removed again. Two rules follow: after any way out, failed or not, a folder that had a `settings.json` or a backup
+still has at least one of them (with neither, the next start would be a new install with the 30-day default); and no
+way out discards earlier settings content without a copy next to it. The next clean start's `ensure_backup` replaces
+`settings.json.bak` by temp file + `os.replace`, which leaves the hard-linked copy with the old bytes.
+
+**Neither takes effect in the running process**: the page says to restart, and everything
 normal (detection, backup read, emptying) happens at the next start, which reads a file the user confirmed. `reset`
 writes `holding_days: 0` and not an empty file: an empty file would bring back the default of 30 days, and the start
 after next would empty on it. The folders are then detected again on that next start; automatic removal stays off until
@@ -885,8 +897,11 @@ buttons "Use the backup from <date>" (only when `backup_at` is set; the confirm 
 the backup) and "Start with default settings", each behind a confirm dialog; after either, an `rz-banner info`
 "Restart RulZ Model Library."; for `unreadable` only the instruction to close the other program. For `missing` the
 title names the backup's date when it is clean, else "The settings file is missing, and its backup could not be read."
-with only "Start with default settings" (and, for an `unreadable` backup, the advice to close the other program and
-start again, because a restart may make the backup usable). For `invalid`
+with only "Start with default settings". Whenever the backup's state is `unreadable` (with a missing, damaged or
+invalid `settings.json`), a line says the backup could not be opened and advises closing the other program and
+starting again, because a restart may make the backup usable. The confirm dialog of "Start with default settings"
+says that a copy of the backup is kept as `settings.json.bak.broken-<date>` whenever a backup file exists. For
+`invalid`
 without `roots` an `rz-banner info` naming the fields (closable per page). While `problem`, *Rescan* and *Hash all* are
 off, and every control of the Settings tab is off (with a banner at its top).
 

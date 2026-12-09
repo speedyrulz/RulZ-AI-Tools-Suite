@@ -145,10 +145,11 @@ The app shows a message at the top of the page in these cases.
   - **Start with default settings** starts clean: your folders are detected again, and deleted files are not removed
     automatically until you set the number of days in **Settings**.
 
-  Both keep the file that could not be read next to it as `settings.json.broken-<date>` (a backup that could not be
-  read is kept as `settings.json.bak.broken-<date>`), and both need you to **restart the app** afterwards; nothing
-  changes until then. If the message says another program may be using the file, close that program
-  (a backup, sync or editor program) and start the app again: nothing was changed.
+  Both keep the file that could not be read next to it as `settings.json.broken-<date>`, and both need you to
+  **restart the app** afterwards; nothing changes until then. **Start with default settings** also keeps a copy of
+  the backup as it was, as `settings.json.bak.broken-<date>`, so the earlier settings are never thrown away. If the
+  message says another program may be using the file, close that program (a backup, sync or editor program) and
+  start the app again: nothing was changed.
 - **"The library index was damaged, so a new one was made."** The index (`index.sqlite`) could not be read. The app
   kept the damaged file as `index.sqlite.broken-<date>`, made a new index and scans your folders again. Every file is
   hashed again (automatically when automatic hashing is on, otherwise with **Hash all**), and Civitai details are fetched
