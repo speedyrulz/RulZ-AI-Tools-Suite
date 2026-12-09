@@ -126,6 +126,56 @@ def test_wrong_shapes_are_damaged(tmp_path, content):
     assert NotesStore(tmp_path).status()['state'] == 'damaged'
 
 
+@pytest.mark.parametrize('entry', [
+    {}, {'tags': [], 'favourite': True, 'updated_at': 1.0},  # no note
+    {'note': 'x', 'favourite': True, 'updated_at': 1.0},  # no tags
+    {'note': 'x', 'tags': [], 'updated_at': 1.0},  # no favourite
+    {'note': 'x', 'tags': [], 'favourite': True},  # no updated_at
+    {'note': 'x', 'tags': [], 'favourite': True, 'updated_at': 1.0, 'extra': 1},
+])
+def test_incomplete_entries_make_the_file_damaged_and_untouched(tmp_path, entry):
+    p = tmp_path / 'notes.json'
+    text = json.dumps({'version': 1, 'items': {A: entry}})
+    p.write_text(text, encoding='utf-8')
+    s = NotesStore(tmp_path)
+    assert s.status()['state'] == 'damaged' and s.status()['read_only']
+    with pytest.raises(ValueError, match='read-only'):
+        s.set(A, note='n')
+    assert p.read_text(encoding='utf-8') == text
+
+
+def test_backup_failure_refuses_the_save(tmp_path, monkeypatch):
+    s = NotesStore(tmp_path)
+    s.set(A, note='one')
+    real = notes.config._write_atomic
+
+    def no_backup(path, raw):
+        if str(path).endswith('.bak'):
+            raise PermissionError(13, 'backup says no')
+        return real(path, raw)
+
+    with monkeypatch.context() as m:
+        m.setattr(notes.config, '_write_atomic', no_backup)
+        with pytest.raises(ValueError, match='backup could not be written'):
+            s.set(A, note='two')
+    assert s.get(A)['note'] == 'one'
+    assert NotesStore(tmp_path).get(A)['note'] == 'one'
+
+
+def test_first_save_needs_no_backup(tmp_path, monkeypatch):
+    s = NotesStore(tmp_path)
+    real = notes.config._write_atomic
+
+    def no_backup(path, raw):
+        if str(path).endswith('.bak'):
+            raise PermissionError(13, 'backup says no')
+        return real(path, raw)
+
+    monkeypatch.setattr(notes.config, '_write_atomic', no_backup)
+    s.set(A, note='one')
+    assert NotesStore(tmp_path).get(A)['note'] == 'one'
+
+
 def test_restore_backup_keeps_broken_file(tmp_path):
     s = NotesStore(tmp_path)
     s.set(A, note='one')

@@ -551,9 +551,9 @@ def test_csv_has_the_columns_in_order_a_bom_and_every_field_quoted():
     data = Library.records_csv([rec()])
     rows = parse(data)
     assert rows[0] == ['name', 'kind', 'base model', 'size (bytes)', 'modified', 'source', 'side', 'path', 'sha256',
-                       'hash state', 'Civitai model', 'Civitai version', 'linked run']
+                       'hash state', 'Civitai model', 'Civitai version', 'linked run', 'favourite', 'tags', 'note']
     assert rows[1] == ['a.safetensors', 'lora', 'SDXL', '1234', '2024-11-30T20:53:20Z', 'Models A', 'win',
-                       'C:\\m\\a.safetensors', 'ab' * 32, 'done', 'Style', 'v1', 'job_1']
+                       'C:\\m\\a.safetensors', 'ab' * 32, 'done', 'Style', 'v1', 'job_1', '', '', '']
     body = data[len(codecs.BOM_UTF8):].decode('utf-8')
     for line in body.split('\r\n')[:-1]:
         assert line.startswith('"') and line.endswith('"')  # every field, also the number
@@ -562,7 +562,7 @@ def test_csv_has_the_columns_in_order_a_bom_and_every_field_quoted():
 def test_csv_missing_parts_are_empty_cells():
     rows = parse(Library.records_csv([rec(civitai=None, run=None, mtime=None, sha256=None, size=None, base_model='')]))
     assert rows[1][2] == '' and rows[1][3] == '0' and rows[1][4] == '' and rows[1][8] == ''
-    assert rows[1][10:] == ['', '', '']
+    assert rows[1][10:] == ['', '', '', '', '', '']
 
 
 @pytest.mark.parametrize('lead', ['=', '+', '-', '@'])

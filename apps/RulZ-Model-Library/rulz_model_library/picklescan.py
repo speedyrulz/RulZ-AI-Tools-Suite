@@ -5,8 +5,9 @@ walks the pickle opcodes with pickletools.genops over bytes (never pickle.load, 
 imported from the file) and reports which `module.name` references the file holds.
 
 Guarantees:
-- Reads only: at most MAX_BYTES (64 MiB) of pickle data per pickle part; a zip entry is read through zipfile in memory,
-  never extracted to disk. Opening the file is a plain open(), so \\\\wsl.localhost\\... paths work.
+- Reads only: at most MAX_BYTES (64 MiB) of pickle data per FILE (one budget shared by all zip entries; past it the
+  remaining entries are not read and the result says so); a zip entry is read through zipfile in memory, never
+  extracted to disk. Opening the file is a plain open(), so \\\\wsl.localhost\\... paths work.
 - scan() never raises: a broken, cut-off, unreadable or too large file gives a result with `error` set.
 - Writes nothing anywhere.
 
@@ -19,7 +20,14 @@ Public API:
          'error': str   ('' when the whole file was checked; else a short sentence for the user),
          'checked_bytes': int}
         'zip': PyTorch 1.6+ format, every *.pkl entry (usually archive/data.pkl) is walked.
-        'pickle': raw pickle stream (old PyTorch format: up to 5 pickles in a row, then raw data that is not read).
+        'pickle': raw pickle stream of any protocol (0 and 1 have no PROTO byte, so every file is walked whatever its
+                  first byte is; it is a pickle when the walk reaches a STOP). Old PyTorch files hold several pickles
+                  in a row, then raw tensor storage: pickles are walked until the data ends or the bytes stop being a
+                  pickle after at least one clean one. Those trailing bytes are the end of the pickle part, not an
+                  error (unless reading them as a pickle had already met a dangerous reference). A file that breaks
+                  after a dangerous reference is still 'pickle' with `error` set, and so is any damaged file that
+                  starts with PROTO. If the 64 MiB limit or the stream cap stops the walk, `error` says coverage is
+                  incomplete.
         'not-pickle': neither (also safetensors, GGUF, random bytes): nothing else is reported.
     verdict(result) -> 'ok' | 'warn' | 'danger' | 'unknown'
         danger: any dangerous reference. unknown: the file could not be fully checked (error, unreadable) and no
@@ -42,7 +50,8 @@ log = logging.getLogger(__name__)
 
 MAX_BYTES = 64 * 1024 * 1024
 MAX_ZIP_PICKLES = 32
-MAX_RAW_PICKLES = 5  # old PyTorch format: magic number, protocol version, system info, the state, storage keys
+MAX_RAW_STREAMS = 1000  # old PyTorch files hold about 5 pickles in a row; this is only a guard against endless loops
+PROBE_BYTES = 64 * 1024  # a file with an unknown first byte is first tried on this much, so non-pickles stay cheap
 SCAN_SUFFIXES = ('.ckpt', '.pt', '.pth', '.bin')
 
 # Usual tensor-rebuild names. A match here is "expected": a plain checkpoint needs exactly these.
@@ -152,25 +161,70 @@ def _walk_one(stream: io.BytesIO, acc: _Acc) -> None:
     # genops ends at STOP; one without it raises "pickle exhausted before seeing STOP"
 
 
-def _walk_part(data: bytes, acc: _Acc, multi: bool) -> str:
-    """Walk data (one pickle, or up to MAX_RAW_PICKLES in a row when multi). '' or a sentence for an error."""
+def _too_large() -> str:
+    return 'The pickle data is too large to check in full (over %d MiB).' % (MAX_BYTES // (1024 * 1024))
+
+
+def _merge(acc: _Acc, sub: _Acc) -> None:
+    acc.refs |= sub.refs
+    acc.unresolved += sub.unresolved
+    acc.reduce += sub.reduce
+    acc.build += sub.build
+
+
+def _walk_part(data: bytes, acc: _Acc, multi: bool, truncated: bool = False) -> str:
+    """Walk data: one pickle, or (multi) every pickle in a row until the data ends. '' or a sentence for an error.
+
+    multi: pickles of any protocol follow each other (old PyTorch files hold several). The walk ends at the end of the
+    data, or at bytes that are not a pickle after at least one clean one: that is the raw tensor storage old PyTorch
+    files keep behind the pickles, and it is not an error. Such trailing bytes are only reported when the attempt to
+    read them as a pickle had already met a dangerous reference. truncated: data is only the first MAX_BYTES of a
+    bigger file, so reaching its end means the rest was not checked."""
     stream = io.BytesIO(data)
     count = 0
+    err = ''
+    end = 0  # bytes counted as checked
+    while stream.tell() < len(data):
+        start = stream.tell()
+        sub = _Acc()
+        try:
+            _walk_one(stream, sub)
+        except Exception as e:  # noqa: BLE001  genops raises ValueError and friends on damage
+            log.debug('pickle walk stopped: %s', e)
+            if truncated and stream.tell() >= len(data):
+                _merge(acc, sub)
+                err, end = _too_large(), stream.tell()
+            elif count > 0 and not any(classify(r) == 'dangerous' for r in sub.refs):
+                end = start  # raw data behind the pickles
+            else:
+                _merge(acc, sub)
+                err, end = 'The file is cut off or damaged, so only part of it could be checked.', stream.tell()
+            break
+        _merge(acc, sub)
+        count += 1
+        end = stream.tell()
+        if not multi:
+            break
+        if count >= MAX_RAW_STREAMS and stream.tell() < len(data):
+            err = 'The file holds more than %d pickles in a row; only the first %d were checked.' % (
+                MAX_RAW_STREAMS, MAX_RAW_STREAMS)
+            break
+    else:
+        if multi and truncated:
+            err = _too_large()
+    acc.checked += end
+    return err
+
+
+def _probe(data: bytes) -> tuple[str, _Acc]:
+    """Try the first pickle of data. 'ok' (it reaches a STOP), 'more' (the data ended first) or 'bad' (it is not one)."""
+    stream = io.BytesIO(data)
+    sub = _Acc()
     try:
-        while True:
-            _walk_one(stream, acc)
-            count += 1
-            if not multi or count >= MAX_RAW_PICKLES:
-                break
-            nxt = data[stream.tell():stream.tell() + 2]
-            if len(nxt) < 2 or nxt[0] != 0x80 or not 1 <= nxt[1] <= 5:  # raw tensor data follows
-                break
-    except Exception as e:  # noqa: BLE001  genops raises ValueError and friends on damage
-        log.debug('pickle walk stopped: %s', e)
-        return 'The file is cut off or damaged, so only part of it could be checked.'
-    finally:
-        acc.checked += stream.tell()
-    return ''
+        _walk_one(stream, sub)
+    except Exception:  # noqa: BLE001
+        return ('more' if stream.tell() >= len(data) else 'bad'), sub
+    return 'ok', sub
 
 
 def _result(fmt: str) -> dict:
@@ -186,14 +240,8 @@ def _finish(res: dict, acc: _Acc) -> dict:
     return res
 
 
-def _looks_like_pickle(head: bytes) -> bool:
-    if len(head) < 2:
-        return False
-    if head[:4] == b'GGUF':
-        return False
-    if head[0] == 0x80:  # PROTO
-        return 1 <= head[1] <= 5
-    return False
+def _has_proto(head: bytes) -> bool:
+    return len(head) >= 2 and head[0] == 0x80 and 1 <= head[1] <= 5  # PROTO, protocol 2 to 5 (1 is accepted too)
 
 
 def _safetensors_like(head: bytes, size: int) -> bool:
@@ -220,10 +268,22 @@ def _scan(path: str) -> dict:
             size = os.fstat(f.fileno()).st_size
             if head[:4] == b'PK\x03\x04' or head[:4] == b'PK\x05\x06':
                 return _scan_zip(path)
-            if not _looks_like_pickle(head) or _safetensors_like(head, size):
+            if len(head) < 2 or head[:4] == b'GGUF' or _safetensors_like(head, size):
                 return _result('not-pickle')
+            # Protocol 0 and 1 pickles have no PROTO opcode, so whatever the first byte is, the file is walked.
             f.seek(0)
-            data = f.read(MAX_BYTES + 1)
+            data = f.read(PROBE_BYTES)
+            state, probe = _probe(data)
+            if state == 'more' and size > len(data):
+                data += f.read(MAX_BYTES + 1 - len(data))
+                state, probe = _probe(data[:MAX_BYTES])
+            # A pickle: it reaches a STOP. A file that starts with PROTO, or whose walk met a dangerous reference
+            # before it broke, is reported as a damaged pickle. Anything else (random bytes) is not a pickle.
+            if (state != 'ok' and not (state == 'more' and size > MAX_BYTES) and not _has_proto(head)
+                    and not any(classify(r) == 'dangerous' for r in probe.refs)):
+                return _result('not-pickle')
+            if len(data) <min(size, MAX_BYTES + 1):
+                data += f.read(MAX_BYTES + 1 - len(data))
     except OSError as e:
         res = _result('unreadable')
         res['error'] = 'The file could not be read (%s).' % (e.strerror or e)
@@ -231,10 +291,7 @@ def _scan(path: str) -> dict:
     res = _result('pickle')
     acc = _Acc()
     truncated = len(data) > MAX_BYTES
-    err = _walk_part(data[:MAX_BYTES], acc, multi=True)
-    if err and truncated:
-        err = 'A pickle part is too large to check (over %d MiB).' % (MAX_BYTES // (1024 * 1024))
-    res['error'] = err
+    res['error'] = _walk_part(data[:MAX_BYTES], acc, multi=True, truncated=truncated)
     return _finish(res, acc)
 
 
@@ -251,20 +308,22 @@ def _scan_zip(path: str) -> dict:
                 errors.append('The zip holds %d pickle parts; only the first %d were checked.'
                               % (len(parts), MAX_ZIP_PICKLES))
                 parts = parts[:MAX_ZIP_PICKLES]
+            budget = MAX_BYTES  # one budget for the whole file, shared by all its pickle parts
             for zi in parts:
-                if zi.file_size > MAX_BYTES:
-                    errors.append('A pickle part is too large to check (over %d MiB).' % (MAX_BYTES // (1024 * 1024)))
-                    continue
+                if zi.file_size > budget:
+                    errors.append(_too_large())
+                    break  # the budget is gone: the rest is not read
                 try:
                     with zf.open(zi) as part:
-                        data = part.read(MAX_BYTES + 1)
+                        data = part.read(budget + 1)
                 except Exception as e:  # noqa: BLE001  bad CRC, encrypted, unsupported compression
                     log.debug('zip part unreadable: %s', e)
                     errors.append('A part of the zip could not be read.')
                     continue
-                if len(data) > MAX_BYTES:
-                    errors.append('A pickle part is too large to check (over %d MiB).' % (MAX_BYTES // (1024 * 1024)))
-                    continue
+                if len(data) > budget:
+                    errors.append(_too_large())
+                    break
+                budget -= len(data)
                 err = _walk_part(data, acc, multi=False)
                 if err:
                     errors.append(err)

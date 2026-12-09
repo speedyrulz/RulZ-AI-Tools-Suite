@@ -274,3 +274,126 @@ def test_scan_never_loads_pickles(tmp_path, monkeypatch):
     p = tmp_path / 'e.pt'
     p.write_bytes(pickle.dumps(Evil(os.system, ('x',)), protocol=2))
     assert verdict(scan(p)) == 'danger'
+
+
+# ---- review fixes (protocol 0/1, hidden later streams, one budget per file)
+
+@pytest.mark.parametrize('protocol', [0, 1])
+def test_protocol_0_and_1_pickles_are_scanned(tmp_path, protocol):
+    data = pickle.dumps(Evil(os.system, ('echo hi',)), protocol=protocol)
+    assert data[:1] != b'\x80'  # no PROTO opcode
+    p = tmp_path / ('p%d.ckpt' % protocol)
+    p.write_bytes(data)
+    r = scan(p)
+    assert r['format'] == 'pickle' and r['error'] == '' and verdict(r) == 'danger'
+    assert r['dangerous'][0].endswith('.system')
+
+
+def test_hand_written_protocol_0_global(tmp_path):
+    p = tmp_path / 'p0.pt'
+    p.write_bytes(b"cos\nsystem\n(S'echo hi'\ntR.")
+    r = scan(p)
+    assert r['dangerous'] == ['os.system'] and verdict(r) == 'danger'
+
+
+def test_dangerous_reference_before_garbage_is_still_danger(tmp_path):
+    p = tmp_path / 'hide.pt'
+    p.write_bytes(b"cos\nsystem\n(S'x'\n\xff\xff\xff garbage")
+    r = scan(p)
+    assert r['format'] == 'pickle' and r['dangerous'] == ['os.system'] and r['error']
+    assert verdict(r) == 'danger'
+
+
+def test_garbage_that_starts_like_a_global_is_not_a_pickle(tmp_path):
+    p = tmp_path / 'noise.bin'
+    p.write_bytes(b'cabc\ndef\n' + bytes(range(128, 256)) * 4)
+    r = scan(p)
+    assert r['format'] == 'not-pickle' and r['error'] == '' and verdict(r) == 'ok'
+
+
+def test_non_pickle_binary_with_pickle_name_stays_cheap_and_ok(tmp_path):
+    p = tmp_path / 'tok.bin'
+    p.write_bytes(b'\x01\x02\x03' * 100000)
+    assert scan(p)['format'] == 'not-pickle'
+
+
+def test_evil_stream_after_many_streams_is_found(tmp_path):
+    evil = pickle.dumps(Evil(os.system, ('x',)), protocol=2)
+    p = tmp_path / 'many.pt'
+    p.write_bytes(tensor_state() * 8 + evil)
+    r = scan(p)
+    assert verdict(r) == 'danger' and r['error'] == ''
+
+
+def test_evil_stream_after_a_stream_without_proto(tmp_path):
+    evil = pickle.dumps(Evil(os.system, ('x',)), protocol=2)
+    p = tmp_path / 'noproto.pt'
+    p.write_bytes(b'N.' + evil)  # a protocol 0 style stream first, then a PROTO one
+    assert verdict(scan(p)) == 'danger'
+    q = tmp_path / 'noproto2.pt'
+    q.write_bytes(tensor_state() + b"N." + b"cos\nsystem\n(S'x'\ntR.")
+    assert verdict(scan(q)) == 'danger'
+
+
+def test_stream_cap_says_coverage_is_incomplete(tmp_path, monkeypatch):
+    monkeypatch.setattr(picklescan, 'MAX_RAW_STREAMS', 3)
+    p = tmp_path / 'cap.pt'
+    p.write_bytes(tensor_state() * 6)
+    r = scan(p)
+    assert r['error'] and verdict(r) == 'unknown'
+
+
+def test_byte_limit_reached_inside_streams_is_incomplete(tmp_path, monkeypatch):
+    monkeypatch.setattr(picklescan, 'MAX_BYTES', 10)
+    p = tmp_path / 'lim.pt'
+    p.write_bytes(b'N.' * 10)
+    r = scan(p)
+    assert 'too large' in r['error'] and verdict(r) == 'unknown'
+
+
+def test_byte_limit_still_shows_danger_seen(tmp_path, monkeypatch):
+    evil = pickle.dumps(Evil(os.system, ('x',)), protocol=2)
+    p = tmp_path / 'limdanger.pt'
+    p.write_bytes(evil + b'N.' * 20)
+    monkeypatch.setattr(picklescan, 'MAX_BYTES', len(evil) + 4)
+    r = scan(p)
+    assert r['error'] and verdict(r) == 'danger'
+
+
+def test_trailing_raw_data_is_the_end_of_the_pickle_part(tmp_path):
+    p = tmp_path / 'raw.pth'
+    p.write_bytes(tensor_state() + b'\x00\x01\x02\x03' * 500)
+    r = scan(p)
+    assert r['error'] == '' and r['checked_bytes'] == len(tensor_state()) and verdict(r) == 'ok'
+
+
+def test_zip_byte_budget_is_per_file(tmp_path, monkeypatch):
+    n = len(tensor_state())
+    p = tmp_path / 'budget.pt'
+    with zipfile.ZipFile(p, 'w') as zf:
+        for i in range(3):
+            zf.writestr('a%d/data.pkl' % i, tensor_state())
+    monkeypatch.setattr(picklescan, 'MAX_BYTES', 2 * n + 5)
+    r = scan(p)
+    assert 'too large' in r['error'] and verdict(r) == 'unknown'
+    assert r['checked_bytes'] == 2 * n  # the third entry was not read
+
+
+def test_zip_budget_exhausted_does_not_hide_danger_seen(tmp_path, monkeypatch):
+    evil = pickle.dumps(Evil(os.system, ('x',)), protocol=2)
+    p = tmp_path / 'budget2.pt'
+    with zipfile.ZipFile(p, 'w') as zf:
+        zf.writestr('a/data.pkl', evil)
+        zf.writestr('b/data.pkl', tensor_state())
+    monkeypatch.setattr(picklescan, 'MAX_BYTES', len(evil) + 3)
+    r = scan(p)
+    assert r['error'] and verdict(r) == 'danger'
+
+
+def test_zip_pickle_entry_in_any_folder_is_checked(tmp_path):
+    p = tmp_path / 'deep.ckpt'
+    evil = pickle.dumps(Evil(os.system, ('x',)), protocol=0)
+    with zipfile.ZipFile(p, 'w') as zf:
+        zf.writestr('weights/data/0', b'\x00' * 8)
+        zf.writestr('x/y/z/Model.PKL', evil)
+    assert verdict(scan(p)) == 'danger'

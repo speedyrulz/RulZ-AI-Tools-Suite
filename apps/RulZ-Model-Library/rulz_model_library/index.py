@@ -60,6 +60,8 @@ CREATE INDEX IF NOT EXISTS files_real ON files(side, real_path);
 CREATE TABLE IF NOT EXISTS civitai (sha256 TEXT PRIMARY KEY, json TEXT, checked_at REAL);
 CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY AUTOINCREMENT, started REAL, finished REAL, roots_json TEXT);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS pickle_scans (key TEXT PRIMARY KEY, size INTEGER, mtime REAL, verdict TEXT, json TEXT,
+    checked_at REAL);
 """
 
 JSON_COLUMNS = ('meta', 'hf', 'run')
@@ -675,6 +677,47 @@ class Index:
                      (sha256, json.dumps(data), data.get('checked_at') or time.time()))
         conn.commit()
         self._bump()
+
+    # ---- pickle check cache (0.3.0): one row per file key, valid while the file keeps its size and mtime
+
+    def put_pickle(self, key: str, size: int, mtime: float, verdict: str, result: dict) -> None:
+        conn = self._conn()
+        conn.execute('INSERT OR REPLACE INTO pickle_scans(key, size, mtime, verdict, json, checked_at) '
+                     'VALUES (?, ?, ?, ?, ?, ?)', (key, int(size), float(mtime), verdict, json.dumps(result), time.time()))
+        conn.commit()
+        self._bump()
+
+    def pickle_map(self) -> dict[str, dict]:
+        """key -> {'size', 'mtime', 'verdict', 'result'}. A row whose JSON cannot be read is left out (the file is checked
+        again)."""
+        out: dict[str, dict] = {}
+        for row in self._conn().execute('SELECT key, size, mtime, verdict, json FROM pickle_scans'):
+            try:
+                result = json.loads(row['json'])
+            except (ValueError, TypeError):
+                continue
+            if isinstance(result, dict):
+                out[row['key']] = {'size': row['size'], 'mtime': row['mtime'], 'verdict': row['verdict'],
+                                   'result': result}
+        return out
+
+    def clear_unchecked_pickle(self) -> int:
+        """Forget the files that could not be read last time, so the next pass reads them again."""
+        conn = self._conn()
+        cur = conn.execute("DELETE FROM pickle_scans WHERE verdict='unchecked'")
+        conn.commit()
+        if cur.rowcount:
+            self._bump()
+        return cur.rowcount
+
+    def prune_pickle(self) -> int:
+        """Drop the check results of files that are no longer in the index (rows only)."""
+        conn = self._conn()
+        cur = conn.execute('DELETE FROM pickle_scans WHERE key NOT IN (SELECT key FROM files)')
+        conn.commit()
+        if cur.rowcount:
+            self._bump()
+        return cur.rowcount
 
     def civitai_map(self) -> dict[str, dict]:
         out = {}

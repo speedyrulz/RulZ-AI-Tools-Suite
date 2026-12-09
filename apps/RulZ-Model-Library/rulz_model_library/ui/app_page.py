@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any
 
-from nicegui import run, ui
+from fastapi import Response
+from fastapi.responses import FileResponse
+from nicegui import app, run, ui
 
 from .actions import DEBOUNCE_SECONDS, OP_LABELS, ActionDialogs
 from .common import APP_NAME, fmt_size, notify_error, notify_ok
@@ -16,6 +19,8 @@ from .library_tab import LibraryTab
 from .problems_tab import ProblemsTab
 from .settings_tab import SettingsTab
 from .theme import ICON_URL, STATIC, PageLook
+
+log = logging.getLogger(__name__)
 
 
 class ModelLibraryPage:
@@ -349,7 +354,8 @@ class ModelLibraryPage:
             return
         status = self._settings_status()
         notices = [n for n in self._notices() if str(n.get('id')) not in self._hidden_notices]
-        sig = (tuple(sorted((k, repr(v)) for k, v in status.items())), tuple(str(n.get('id')) for n in notices),
+        sig = (tuple(sorted((k, repr(v)) for k, v in status.items())),
+               tuple((str(n.get('id')), repr(sorted(n.items(), key=lambda kv: str(kv[0])))) for n in notices),
                tuple(sorted(self._hidden_notices)))
         if sig == self._notice_sig:
             return
@@ -367,6 +373,8 @@ class ModelLibraryPage:
                     self._index_replaced_banner(n)
                 elif n.get('id') == 'index-rebuild-failed':
                     self._index_rebuild_failed_banner(n)
+                elif n.get('id') == 'notes-problem':
+                    self._notes_problem_banner(n)
 
     def _settings_problem_banner(self, status: dict[str, Any]) -> None:
         state = str(status.get('state') or '')
@@ -439,6 +447,7 @@ class ModelLibraryPage:
 
     _FIELD_NAMES = {'host': 'address', 'port': 'port', 'dark': 'theme', 'wsl_distro': 'WSL distro',
                     'hash_auto': 'automatic hashing', 'civitai_auto': 'automatic Civitai lookup',
+                    'civitai_previews': 'Civitai preview pictures',
                     'holding_days': 'days to keep deleted files', 'roots': 'folders'}
 
     def _settings_invalid_banner(self, status: dict[str, Any]) -> None:
@@ -506,6 +515,38 @@ class ModelLibraryPage:
                      'Settings.').classes('text-sm flex-1 min-w-0')
             ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('index-rebuild-failed')) \
                 .props('flat round dense').classes('rz-icon-btn')
+
+    def _notes_problem_banner(self, n: dict[str, Any]) -> None:
+        """notes.json could not be read: notes, tags and favourites are read-only until that is fixed. With a clean
+        backup of a damaged file, one button puts it back (the damaged file is kept aside)."""
+        with ui.row().classes('w-full items-start gap-2 rz-banner warn no-wrap'):
+            ui.icon('warning_amber')
+            with ui.column().classes('gap-1 min-w-0 flex-1'):
+                ui.label('Your notes could not be read; they are read-only until this is fixed.') \
+                    .classes('text-sm font-semibold')
+                if n.get('detail'):
+                    ui.label(str(n['detail'])).classes('text-xs')
+                if n.get('state') == 'damaged' and n.get('backup_ok'):
+                    ui.label('A clean backup of the notes exists. Using it keeps the damaged file next to it.') \
+                        .classes('text-xs')
+                    ui.button('Use the backup', icon='restore', color=None,
+                              on_click=lambda _=None: self._restore_notes_backup()) \
+                        .props('unelevated dense no-caps size=sm color=primary')
+            ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('notes-problem')) \
+                .props('flat round dense').classes('rz-icon-btn')
+
+    async def _restore_notes_backup(self) -> None:
+        try:
+            await run.io_bound(self.library.restore_notes_backup)
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not use the backup: {exc}')
+        else:
+            notify_ok('The notes backup is in use again.')
+        self._render_notices()
+        if self.library_tab is not None:
+            self.library_tab.refresh()
 
     def _close_notice(self, notice_id: str) -> None:
         self._hidden_notices.add(notice_id)
@@ -736,8 +777,33 @@ class ModelLibraryPage:
         self._last_action_running = act_running
 
 
+def preview_response(library: Any, key: str, n: int) -> Response:
+    """The n-th picture of the file with this key, or a 404. Only a picture the Library lists for that key is ever
+    opened: the browser sends a key and a number, never a path. Anything that is not a picture of at most 20 MiB is a
+    404 too."""
+    try:
+        found = library.preview_file(key, n)
+    except Exception:
+        log.exception('looking up a preview failed')
+        found = None
+    if not found:
+        return Response(status_code=404)
+    path, media = found
+    return FileResponse(path, media_type=media, headers={'Cache-Control': 'private, max-age=300',
+                                                         'X-Content-Type-Options': 'nosniff'})
+
+
+def register_preview_route(library: Any) -> None:
+    """GET /preview/<n>?key=<file key>: the pictures of the detail panel (see preview_response)."""
+
+    @app.get('/preview/{n}')
+    def preview(n: int, key: str = '') -> Response:
+        return preview_response(library, key, n)
+
+
 def register_pages(library: Any) -> None:
     """Register the main NiceGUI route for RulZ Model Library."""
+    register_preview_route(library)
 
     @ui.page('/')
     def index_page() -> None:
