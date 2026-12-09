@@ -29,6 +29,8 @@ describe('RE answers and tools', () => {
     expect(isStaticReTool('rulz', 'list_directory')).toBe(true)
     // read_pdf reads a file anywhere on disk, so it is never static.
     expect(isStaticReTool('rulz', 'read_pdf')).toBe(false)
+    // grep reads file contents anywhere, so it is not static either: it runs unasked only inside the session's own files.
+    expect(isStaticReTool('rulz', 'grep')).toBe(false)
     for (const n of ['execute_rizin_command', 'cutter_command', 'start_frida_session', 'install_adb_package', 'capture_process_scenario', 'start_gdb_session']) {
       expect(isStaticReTool('rea', n)).toBe(false)
     }
@@ -40,7 +42,7 @@ describe('RE answers and tools', () => {
     const servers = [{ name: 'rulz', transport: 'builtin' as const, state: 'connected' as const, tools: [t('list_directory'), t('read_pdf'), t('read_file')], log: [] }]
     const settings: ToolSettings = { toolsEnabled: true, toolMode: 'all', toolBudgetTokens: 6000, disabledTools: [], re: { toolBudgetTokens: 6000 } }
     const names = (o: { clone?: boolean; practice?: boolean }) => availableToolsOf(servers, settings, o).map((x) => x.name)
-    expect(PRACTICE_HIDDEN_TOOLS).toEqual(['rulz__read_pdf'])
+    expect(PRACTICE_HIDDEN_TOOLS).toEqual(['rulz__read_pdf', 'rulz__grep'])
     expect(names({})).toEqual(['list_directory', 'read_pdf'])
     expect(names({ clone: true })).toEqual(['list_directory', 'read_pdf', 'read_file'])
     expect(names({ practice: true })).toEqual(['list_directory'])

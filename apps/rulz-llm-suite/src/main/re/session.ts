@@ -11,6 +11,7 @@ import { REMOTE_DENIAL, UNATTENDED_DENIAL, type TurnEndReason } from '@shared/ba
 import {
   RE_SYSTEM_PROMPT,
   reFirstMessage,
+  localRoots,
   reStarterTools,
   remoteRoots,
   runsWithoutAsking,
@@ -430,7 +431,7 @@ export async function runSession(deps: SessionDeps, spec: SessionSpec): Promise<
         conv = { ...conv, activeTools: loadToolNames(conv.activeTools ?? [], [target.qualifiedName], budget, tokensOf).active }
       }
       // Static analysis runs without asking; anything else is refused, because nobody is there to ask.
-      if (!runsWithoutAsking(s, target, true, remote ? { args: call.arguments, roots: remoteRoots(conv.re), rea: 'private' } : undefined)) {
+      if (!runsWithoutAsking(s, target, true, remote ? { args: call.arguments, roots: remoteRoots(conv.re), rea: 'private' } : undefined, remote ? undefined : { args: call.arguments, roots: localRoots(conv.re) })) {
         updateCall(messageId, call.id, { status: 'denied', result: remote ? REMOTE_DENIAL : UNATTENDED_DENIAL })
         continue
       }

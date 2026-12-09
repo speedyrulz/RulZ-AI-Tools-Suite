@@ -2,11 +2,12 @@
 // exact paths to tools such as REA instead of guessing them. Clone sessions also get write_file and
 // read_file, which only work inside the session's output folder (and, for reading, its target).
 import { promises as fs, type Dirent } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { unquotePath } from '@shared/re'
 import type { FileToolScope } from '@shared/types'
 import type { PdfReader } from '../pdf/reader'
 import { readPdfTool } from '../pdf/tool'
+import { runGrepInWorker } from './grepRunner'
 
 export const FILE_TOOLS_SERVER = 'rulz'
 
@@ -45,6 +46,27 @@ export const FILE_TOOL_DEFS: FileToolDef[] = [
         limit: { type: 'integer', description: 'Maximum results (default 100, at most 500).' }
       },
       required: ['root', 'pattern']
+    }
+  },
+  {
+    name: 'grep',
+    description:
+      'Search the text inside files under a folder (or in one file) on this computer (read-only), like grep. Plain text by default, ' +
+      'not case-sensitive. Use it for JavaScript, configs and extracted sources; it skips binary files (use the REA string search for those). ' +
+      'Results are "file:line: text", with paths relative to the folder.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string', description: 'Text to find (or a JavaScript regular expression when regex is true).' },
+        path: { type: 'string', description: 'Absolute folder or file to search. %VARIABLES% are expanded.' },
+        regex: { type: 'boolean', description: 'Treat pattern as a JavaScript regular expression (default false).' },
+        case_sensitive: { type: 'boolean', description: 'Match upper and lower case exactly (default false).' },
+        glob: { type: 'string', description: 'Only search files whose name matches, e.g. "*.js" or "*.json".' },
+        context: { type: 'integer', description: 'Lines to show before and after each match (default 0, at most 5).' },
+        max_depth: { type: 'integer', description: 'How deep to search (default 12, at most 20).' },
+        limit: { type: 'integer', description: 'Maximum matching lines (default 100, at most 500).' }
+      },
+      required: ['pattern', 'path']
     }
   },
   {
@@ -340,6 +362,252 @@ export async function findFiles(
   return { text: `Under ${root}:\n${hits.join('\n')}${tail}`, isError: false }
 }
 
+const GREP_MAX_FILE_BYTES = 20 * 1024 * 1024
+const GREP_MAX_TOTAL_BYTES = 500 * 1024 * 1024
+/** Regular expressions run on long lines in windows of this many characters, each overlapping the last by GREP_OVERLAP. */
+const GREP_WINDOW = 100_000
+const GREP_OVERLAP = 1_000
+/** Longest line shown whole; a longer one (a minified bundle) is cut around each match and every match on it is reported. */
+const GREP_SHOW_CHARS = 300
+
+/** A line for the output: short lines whole, long ones (minified bundles) cut to about 300 characters around `at`. */
+function shortLine(line: string, at: number): string {
+  if (line.length <= GREP_SHOW_CHARS) return line
+  const start = Math.max(0, Math.min(at - GREP_SHOW_CHARS / 2, line.length - GREP_SHOW_CHARS))
+  const end = Math.min(line.length, start + GREP_SHOW_CHARS)
+  return `${start > 0 ? '…' : ''}${line.slice(start, end)}${end < line.length ? '…' : ''}`
+}
+
+export async function grepFiles(
+  args: {
+    pattern?: unknown
+    path?: unknown
+    regex?: unknown
+    case_sensitive?: unknown
+    glob?: unknown
+    context?: unknown
+    max_depth?: unknown
+    limit?: unknown
+  },
+  signal?: AbortSignal
+): Promise<{ text: string; isError: boolean }> {
+  let root: string
+  try {
+    root = expandPath(args.path)
+  } catch (e) {
+    return { text: (e as Error).message, isError: true }
+  }
+  if (typeof args.pattern !== 'string' || !args.pattern) return { text: 'A pattern is required: the text to look for.', isError: true }
+  const pattern = args.pattern
+  const caseSensitive = args.case_sensitive === true
+  // Plain text is found with indexOf (linear, nothing a model wrote can run long); only a regular expression needs a RegExp.
+  const plain = args.regex !== true
+  const needle = caseSensitive ? pattern : pattern.toLowerCase()
+  let re = /(?:)/g
+  if (!plain) {
+    try {
+      re = new RegExp(pattern, caseSensitive ? 'g' : 'gi')
+    } catch (e) {
+      return { text: `Invalid regular expression "${pattern}": ${(e as Error).message}`, isError: true }
+    }
+  }
+  const matchName = typeof args.glob === 'string' && args.glob.trim() ? nameMatcher(args.glob) : () => true
+  const context = clampInt(args.context, 0, 0, 5)
+  const maxDepth = clampInt(args.max_depth, 12, 1, 20)
+  const limit = clampInt(args.limit, 100, 1, 500)
+  const deadline = Date.now() + SEARCH_TIME_MS
+
+  let st
+  try {
+    st = await fs.stat(root)
+  } catch (e) {
+    return { text: explain(e, root), isError: true }
+  }
+
+  const out: string[] = []
+  let matches = 0
+  let scanned = 0
+  let filesSearched = 0
+  let binary = 0
+  let tooBig = 0
+  let unreadable = 0
+  let totalBytes = 0
+  let stopped = ''
+  // The last line printed (file and line number), to know whether the next group needs a "--" before it.
+  let last: { file: string; line: number } | null = null
+
+  /** Has the call been stopped or run out of time? Records why, once. */
+  const stopNow = (): boolean => {
+    if (!stopped) {
+      if (signal?.aborted) stopped = 'the call was stopped'
+      else if (Date.now() > deadline) stopped = `searched for ${SEARCH_TIME_MS / 1000} seconds`
+    }
+    return !!stopped
+  }
+
+  /** Where the pattern is in `line`: the first place on a short line, up to `room` places on a long one. */
+  const findHits = (line: string, room: number): number[] => {
+    const long = line.length > GREP_SHOW_CHARS
+    const found: number[] = []
+    if (plain) {
+      const hay = caseSensitive ? line : line.toLowerCase()
+      for (let from = 0; ; ) {
+        const k = hay.indexOf(needle, from)
+        if (k < 0) break
+        found.push(k)
+        if (!long || found.length >= room) break
+        from = k + needle.length
+      }
+      return found
+    }
+    if (!long) {
+      re.lastIndex = 0
+      const m = re.exec(line)
+      if (m) found.push(m.index)
+      return found
+    }
+    // A long line is searched in overlapping windows, so a match anywhere on it is found and none is counted twice.
+    const seen = new Set<number>()
+    for (let start = 0; start < line.length && found.length < room; start += GREP_WINDOW - GREP_OVERLAP) {
+      if (stopNow()) break
+      const win = line.slice(start, start + GREP_WINDOW)
+      re.lastIndex = 0
+      for (let m = re.exec(win); m && found.length < room; m = re.exec(win)) {
+        if (m[0] === '') re.lastIndex++
+        const pos = start + m.index
+        if (!seen.has(pos)) {
+          seen.add(pos)
+          found.push(pos)
+        }
+      }
+      if (start + GREP_WINDOW >= line.length) break
+    }
+    return found.sort((x, y) => x - y)
+  }
+
+  const searchFile = async (full: string, size: number): Promise<void> => {
+    if (stopNow()) return
+    if (size > GREP_MAX_FILE_BYTES) {
+      tooBig++
+      return
+    }
+    let buf: Buffer
+    try {
+      const fh = await fs.open(full, 'r')
+      try {
+        const head = Buffer.alloc(Math.min(8192, size))
+        const { bytesRead } = await fh.read(head, 0, head.length, 0)
+        const h = head.subarray(0, bytesRead)
+        const utf16 = h.length >= 2 && ((h[0] === 0xff && h[1] === 0xfe) || (h[0] === 0xfe && h[1] === 0xff))
+        if (!utf16 && h.includes(0)) {
+          binary++
+          return
+        }
+      } finally {
+        await fh.close()
+      }
+      buf = await fs.readFile(full)
+    } catch {
+      unreadable++
+      return
+    }
+    totalBytes += buf.length
+    filesSearched++
+    let text: string
+    if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) text = buf.toString('utf16le', 2)
+    else if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) text = Buffer.from(buf.subarray(2, 2 + ((buf.length - 2) & ~1))).swap16().toString('utf16le')
+    else text = buf.toString('utf8')
+    const lines = text.split(/\r?\n/)
+    // Matching lines, each with the positions of its matches: a short line has one, a long one every match on it.
+    const hitAt = new Map<number, number[]>()
+    let fileHits = 0
+    for (let i = 0; i < lines.length && matches + fileHits < limit; i++) {
+      if (i % 2000 === 1999 && stopNow()) break
+      const found = findHits(lines[i], limit - matches - fileHits)
+      if (found.length) {
+        hitAt.set(i, found)
+        fileHits += found.length
+      }
+    }
+    if (!fileHits) return
+    const rel = full === root ? basename(full) : relative(root, full)
+    const show = new Set<number>()
+    for (const i of hitAt.keys()) for (let j = Math.max(0, i - context); j <= Math.min(lines.length - 1, i + context); j++) show.add(j)
+    for (const i of [...show].sort((a, b) => a - b)) {
+      if (context > 0 && last && (last.file !== rel || i > last.line + 1)) out.push('--')
+      const at = hitAt.get(i)
+      if (!at) out.push(`${rel}-${i + 1}- ${shortLine(lines[i], 0)}`)
+      else if (lines[i].length <= GREP_SHOW_CHARS) out.push(`${rel}:${i + 1}: ${lines[i]}`)
+      else for (const col of at) out.push(`${rel}:${i + 1}:${col + 1}: ${shortLine(lines[i], col)}`)
+      last = { file: rel, line: i }
+    }
+    matches += fileHits
+  }
+
+  if (!st.isDirectory()) {
+    if (matchName(basename(root))) await searchFile(root, st.size)
+    else return { text: `"${root}" does not match the glob "${String(args.glob)}".`, isError: false }
+  } else {
+    // Breadth-first, like find_files, so shallow files come first.
+    let level: string[] = [root]
+    for (let d = 1; d <= maxDepth && level.length && !stopped; d++) {
+      const next: string[] = []
+      for (const dir of level) {
+        if (signal?.aborted) stopped = 'the call was stopped'
+        if (stopped) break
+        let entries: Dirent[]
+        try {
+          entries = await readDir(dir)
+        } catch {
+          unreadable++
+          continue
+        }
+        for (const e of entries) {
+          if (++scanned > MAX_SCANNED) {
+            stopped = `scanned ${MAX_SCANNED.toLocaleString('en-US')} entries`
+            break
+          }
+          const full = join(dir, e.name)
+          if (e.isDirectory()) {
+            if (!e.isSymbolicLink() && e.name !== '.git') next.push(full)
+            continue
+          }
+          if (!e.isFile() || !matchName(e.name)) continue
+          let size: number
+          try {
+            size = (await fs.stat(full)).size
+          } catch {
+            unreadable++
+            continue
+          }
+          await searchFile(full, size)
+          if (matches >= limit) {
+            stopped = `reached the limit of ${limit} matching lines`
+            break
+          }
+          if (totalBytes > GREP_MAX_TOTAL_BYTES) {
+            stopped = `read ${formatSize(GREP_MAX_TOTAL_BYTES)} of text`
+            break
+          }
+          if (stopNow()) break
+        }
+        stopNow()
+      }
+      level = next
+    }
+  }
+  if (!stopped && matches >= limit) stopped = `reached the limit of ${limit} matching lines`
+
+  const notes: string[] = []
+  if (stopped) notes.push(`Stopped early: ${stopped}. Narrow the folder, glob or pattern for more.`)
+  if (binary) notes.push(`${binary} binary file${binary === 1 ? '' : 's'} skipped; use rea__search_strings on an opened binary.`)
+  if (tooBig) notes.push(`${tooBig} file${tooBig === 1 ? '' : 's'} over ${formatSize(GREP_MAX_FILE_BYTES)} skipped.`)
+  if (unreadable) notes.push(`${unreadable} folder${unreadable === 1 ? '' : 's'} or file${unreadable === 1 ? '' : 's'} could not be read.`)
+  const tail = notes.length ? `\n(${notes.join(' ')})` : ''
+  if (!matches) return { text: `No matches for "${pattern}" under ${root}.${tail}`, isError: false }
+  return { text: `Under ${root}:\n${out.join('\n')}${tail}`, isError: false }
+}
+
 const MAX_WRITE_CHARS = 1_000_000
 const MAX_READ_BYTES = 4 * 1024 * 1024
 
@@ -448,6 +716,12 @@ export interface FileToolDeps {
   skills?: { load(name: unknown): Promise<{ text: string; isError: boolean }> }
 }
 
+/** Where the built grep worker file is (set by the main process at start-up). */
+let grepWorkerPath: string | undefined
+export function setGrepWorkerPath(path: string | undefined): void {
+  grepWorkerPath = path
+}
+
 export function runFileTool(
   name: string,
   args: Record<string, unknown>,
@@ -457,6 +731,8 @@ export function runFileTool(
 ): Promise<{ text: string; isError: boolean }> {
   if (name === 'list_directory') return listDirectory(args)
   if (name === 'find_files') return findFiles(args, signal)
+  // In the app grep runs in a worker thread (a slow regular expression must not freeze the window); without a path, here.
+  if (name === 'grep') return grepWorkerPath ? runGrepInWorker(args, signal, { workerPath: grepWorkerPath }) : grepFiles(args, signal)
   if (name === 'load_skill') return deps.skills ? deps.skills.load(args.name) : Promise.resolve({ text: 'No skills are available.', isError: true })
   if (name === 'read_pdf') {
     let full: string

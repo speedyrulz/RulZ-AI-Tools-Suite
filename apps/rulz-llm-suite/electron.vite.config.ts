@@ -35,8 +35,12 @@ export default defineConfig({
     resolve: { alias: shared },
     build: {
       rollupOptions: {
-        // The PDF worker thread is a main-process file of its own (out/main/pdfWorker.js), so it also works from inside app.asar.
-        input: { index: resolve(__dirname, 'src/main/index.ts'), pdfWorker: resolve(__dirname, 'src/main/pdf/worker.ts') }
+        // The PDF and grep worker threads are main-process files of their own (out/main/pdfWorker.js, grepWorker.js), so they also work from inside app.asar.
+        input: {
+          index: resolve(__dirname, 'src/main/index.ts'),
+          pdfWorker: resolve(__dirname, 'src/main/pdf/worker.ts'),
+          grepWorker: resolve(__dirname, 'src/main/files/grepWorker.ts')
+        }
       }
     }
   },

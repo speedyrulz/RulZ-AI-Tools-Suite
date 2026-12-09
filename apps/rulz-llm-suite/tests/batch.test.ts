@@ -27,7 +27,7 @@ import {
   type BatchOptions,
   type BatchRun
 } from '@shared/batch'
-import { argsStayInside, remoteRoots, runsWithoutAsking, starterToolsThatAsk } from '@shared/re'
+import { argsStayInside, localRoots, remoteRoots, runsWithoutAsking, starterToolsThatAsk } from '@shared/re'
 import type { ChatMessage, Conversation, RePracticeTask, ReSession } from '@shared/types'
 import { BatchStore, MAX_BATCH_RUNS } from '../src/main/re/batches'
 
@@ -419,6 +419,43 @@ describe('tool calls of a model on a rented instance', () => {
     expect(runsWithoutAsking({ ...ask, allowedTools: ['rulz__read_pdf'], confirmToolCalls: false }, pdf, true, inside)).toBe(false)
     expect(runsWithoutAsking({ ...ask, allowedTools: ['rulz__read_pdf'], confirmToolCalls: false }, pdf, false, inside)).toBe(false)
     expect(runsWithoutAsking(open, pdf, true, inside)).toBe(false)
+  })
+
+  it('lets grep run unasked only inside the session own files, and asks everywhere else', () => {
+    const ask = { confirmToolCalls: true, allowedTools: [] as string[], re: { autoApproveStatic: true } }
+    const grep = tool('rulz', 'grep')
+    const local = (args: unknown) => ({ args: JSON.stringify(args), roots })
+    const runs = (a: unknown, s = ask): boolean => runsWithoutAsking(s, grep, true, undefined, local(a))
+    expect(runs({ pattern: 'token', path: 'C:\\work\\t\\1' })).toBe(true)
+    expect(runs({ pattern: 'token', path: 'C:\\work\\t\\1\\sub\\a.js', glob: '*.js', regex: true })).toBe(true)
+    expect(runs({ pattern: 'token', path: 'C:\\Users\\u' })).toBe(false)
+    expect(runs({ pattern: 'token', path: 'C:\\work\\t\\10' })).toBe(false)
+    expect(runs({ pattern: 'token', path: '%USERPROFILE%\\x' })).toBe(false)
+    expect(runs({ pattern: 'token', path: '%USERPROFILE%' })).toBe(false)
+    expect(runs({ pattern: 'token', path: 'C:\\work\\t\\1\\..\\2' })).toBe(false)
+    expect(runs({ pattern: 'token', path: 'C:\\work\\t\\1', glob: 'C:\\Users\\*' })).toBe(false)
+    expect(runs({ pattern: 'token', path: '\\\\host\\share' })).toBe(false)
+    // With auto-approve of static tools off, it asks as any other tool does; the user's own settings still apply.
+    expect(runs({ pattern: 'token', path: 'C:\\work\\t\\1' }, { ...ask, re: { autoApproveStatic: false } })).toBe(false)
+    expect(runs({ pattern: 'token', path: 'C:\\Users\\u' }, { ...ask, allowedTools: ['rulz__grep'] })).toBe(true)
+    // Without the local roots (a call that gave none), and outside an RE session, it asks.
+    expect(runsWithoutAsking(ask, grep, true)).toBe(false)
+    expect(runsWithoutAsking(ask, grep, false, undefined, local({ pattern: 'x', path: 'C:\\work\\t\\1' }))).toBe(false)
+    // A rented model: the rental roots count, the local ones do not.
+    expect(runsWithoutAsking(ask, grep, true, call({ pattern: 'token', path: 'C:\\work\\t\\1\\x' }), local({ pattern: 'x', path: 'C:\\other' }))).toBe(true)
+    expect(runsWithoutAsking(ask, grep, true, call({ pattern: 'token', path: 'C:\\Users\\u' }))).toBe(false)
+    expect(runsWithoutAsking({ ...ask, confirmToolCalls: false }, grep, true, call({ pattern: 'token', path: 'C:\\Users\\u' }))).toBe(false)
+    expect(runsWithoutAsking({ ...ask, re: { autoApproveStatic: false } }, grep, true, call({ pattern: 'token', path: 'C:\\work\\t\\1' }))).toBe(false)
+  })
+
+  it('localRoots: the target folder, the folder itself, a clone output folder', () => {
+    expect(localRoots({ target: 'C:\\apps\\Some App\\app.exe' })).toEqual(['C:\\apps\\Some App'])
+    expect(localRoots({ target: '"C:\\apps\\Some App\\app.exe"' })).toEqual(['C:\\apps\\Some App'])
+    expect(localRoots({ target: 'C:\\apps\\unpacked' })).toEqual(['C:\\apps\\unpacked'])
+    expect(localRoots({ target: 'C:\\apps\\a.exe', clone: { outputDir: 'D:\\out' } as never })).toEqual(['C:\\apps', 'D:\\out'])
+    expect(localRoots(undefined)).toEqual([])
+    // A file in the root of a drive has no usable folder: nothing is unasked.
+    expect(runsWithoutAsking({ confirmToolCalls: true, allowedTools: [], re: { autoApproveStatic: true } }, tool('rulz', 'grep'), true, undefined, { args: '{"pattern":"x","path":"C:\\\\"}', roots: localRoots({ target: 'C:\\a.exe' }) })).toBe(false)
   })
 
   it('checks nested and list arguments and paths under any key, but not search text', () => {
