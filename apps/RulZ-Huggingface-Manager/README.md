@@ -148,8 +148,8 @@ set `RULZ_HF_CONFIG_DIR` to a folder before starting the app.
   your connection. Progress shows in the Activity panel and under *Transfers on the instance*, with Cancel and
   Retry; sending again skips files that are already there with the same size and the same checksum (the Hub's sha256
   of the file, or its git blob id). A file of the same size whose content differs is downloaded again and replaced
-  (before 1.8.3 it was kept), and the transfer line counts every existing file it overwrote as replaced. Bucket files have no checksum the instance can check, so they are still compared by
-  size only.
+  (before 1.8.3 it was kept), and the transfer line counts every existing file it overwrote as replaced. Bucket
+  files have no checksum the instance can check, so they are still compared by size only.
 - Your Hugging Face token goes to the instance only when a repo or bucket in the transfer is private or gated; for
   public ones it stays on your computer. The Send dialog says before you press Send whether it goes. When the app
   cannot check whether a repo is private, no token is sent: if that transfer then fails, **Retry with token** on its
