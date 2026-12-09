@@ -1079,8 +1079,9 @@ an older part differ, this part is right.
 
 **The identity of a partial is `(st_dev, st_ino, gen)`.** `gen` is the inode generation number, read with the Linux
 `FS_IOC_GETVERSION` ioctl (`_IOR('v', 1, long)` = `0x80087601` on 64-bit Linux; computed for the CPU families with the
-generic ioctl layout: x86, ARM, RISC-V; elsewhere no generation is read). It is `None` where the file system keeps
-none: on Windows always (the file is never opened for it, and `fcntl` is not imported there), and on Linux when the
+generic ioctl layout: x86, ARM, RISC-V; elsewhere no generation is read). The request is sent on Linux only
+(`fsops.IS_LINUX`): on another POSIX system (macOS, BSD) the same number may mean something else, so no generation is
+read there and device and inode decide, as on Windows. It is `None` where the file system keeps none: on Windows always (the file is never opened for it, and `fcntl` is not imported there), and on Linux when the
 ioctl answers `ENOTTY`, `EOPNOTSUPP` (`ENOTSUP`) or `ENOSYS` (tmpfs, WSL's drvfs `/mnt/<x>`, 9p). Why: ext4 gives a
 file made at a name right after an unlink the inode number of the file just removed (measured 20 of 20 in WSL), but
 always a new generation (20 of 20 different); tmpfs, drvfs and NTFS did not reuse the number (0 of 20).
@@ -1188,8 +1189,10 @@ What is removed, and every check before it, is unchanged; only the number of hel
   entry of that folder with the same text, without asking again). The confirm (`empty()`) lists again itself, never
   reusing the dialog's listing, and still refuses the whole call at the first unusable entry with its own reason.
 - **Removing.** Empty and the auto-empty remove in batches, one operation (one agent run on WSL) per batch of at most
-  25 ids of one holding folder; on WSL each request is also at most 8,000 characters as it goes on `wsl.exe`'s command
-  line (an entry whose own request is longer goes alone, with its whole `expect`). Each id still carries its own
+  25 ids of one holding folder; on WSL each request (the one JSON argument, quoted as it goes on `wsl.exe`'s command
+  line) is also at most 8,000 characters; an entry whose own request is longer goes alone, with its whole `expect`.
+  The rest of the command line (`wsl.exe -d <distro> --exec python3 -B <helper> fileop`) adds a few hundred, so a
+  batch stays far under Windows' limit of 32,767 characters; 8,000 is a margin, not that limit. Each id still carries its own
   `expect` (Empty) or the `older_than` re-check (auto-empty), checked at the moment of deleting.
 - **One id at a time inside a batch.** The operation empties and reports each id on its own and reports progress
   after each id, so the agent's stall timer runs per entry; one id's error of any kind never stops the others (an
