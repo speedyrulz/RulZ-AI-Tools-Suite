@@ -14,8 +14,10 @@ import ntpath
 import os
 import posixpath
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -24,7 +26,7 @@ from . import civitai, config, fileops, fsops, hashing, runs, scan, sources, wsl
 from .config import Root, RootKind, Settings, Side
 from .fileops import OpFailed
 from .hashing import HashQueue
-from .index import Index, same_stat
+from .index import Index, IndexDamaged, same_stat
 
 log = logging.getLogger(__name__)
 
@@ -119,7 +121,18 @@ class Library:
         # The automatic emptying runs only in a process whose settings.json itself read cleanly at start.
         self._may_auto_empty = self._settings_status.state == 'ok' and not self._inert
         self._dismissed: set[str] = set()  # notices the user closed (per process, not per page)
-        self._index = Index(config.index_path(self._dir))
+        # A settings problem changes nothing, the index included: a damaged index is left as it is and the page gets
+        # an empty scratch index in a temp folder (removed in close()). It is checked again at the next start.
+        self._index_damaged = False
+        self._scratch_dir: str | None = None
+        try:
+            self._index = Index(config.index_path(self._dir), repair=not self._inert)
+        except IndexDamaged as e:
+            self._index_damaged = True
+            self._scratch_dir = tempfile.mkdtemp(prefix='rulz-ml-scratch-')
+            log.warning('the index looks damaged (%s); with the settings problem it is left as it is, and an empty '
+                        'scratch index is used in this run', e)
+            self._index = Index(Path(self._scratch_dir) / 'index.sqlite')
         rebuilt = getattr(self._index, 'rebuilt', None)
         if rebuilt:
             log.warning('the index was damaged and was rebuilt; the damaged file was kept as %s', rebuilt.get('kept'))
@@ -160,7 +173,7 @@ class Library:
         self._startup_thread = threading.Thread(target=self._startup, name='ml-startup', daemon=True)
         self._startup_thread.start()
         self._refresh_distros()  # fills the cache in the background; wsl.exe -l can take seconds
-        if not self._settings.roots and not self._inert:
+        if not self._settings.roots and self._may_first_start():
             self._init_thread = threading.Thread(target=self._first_start, name='ml-first-start', daemon=True)
             self._init_thread.start()
         if self.AUTO_EMPTY and self._may_auto_empty:
@@ -173,6 +186,11 @@ class Library:
 
     SETTINGS_PROBLEM = ('The settings file could not be read, so nothing is changed until that is solved: see the '
                         'message at the top of the page.')
+
+    def _may_first_start(self) -> bool:
+        """The automatic first-start detection saves settings by itself: only for a clean file (or injected settings)
+        or a missing file with no backup. Never in the settings-problem or the invalid state."""
+        return not self._inert and self._settings_status.first_start
 
     def _refuse_if_inert(self) -> None:
         """Every writer, scan, hash, lookup and file action calls this first."""
@@ -187,7 +205,8 @@ class Library:
         return {'state': st.state, 'detail': st.detail, 'invalid_fields': list(st.invalid_fields),
                 'backup_at': st.backup_at if (b is not None or not self._inert) else None,
                 'backup_roots': b[0] if b else None, 'backup_holding_days': b[1] if b else None,
-                'problem': self._inert, 'resolved': self._resolved, 'auto_empty': self._may_auto_empty}
+                'problem': self._inert, 'resolved': self._resolved, 'auto_empty': self._may_auto_empty,
+                'index_damaged': self._index_damaged}
 
     def _way_out(self, which: str) -> None:
         with self._lock:
@@ -200,7 +219,10 @@ class Library:
                                  'RulZ Model Library again. Nothing was changed.')
             kept = config.settings_use_backup(self._dir) if which == 'backup' else config.settings_reset(self._dir)
             self._resolved = which
-            log.warning('settings: %s chosen; the bad file was kept as %s; restart needed', which, kept)
+            if kept is None:
+                log.warning('settings: %s chosen; there was no settings.json to keep aside; restart needed', which)
+            else:
+                log.warning('settings: %s chosen; the old file was kept as %s; restart needed', which, kept)
 
     def settings_use_backup(self) -> None:
         """Only after a settings problem, chosen by the user: the clean backup becomes settings.json, the bad file is
@@ -215,6 +237,8 @@ class Library:
     def notices(self) -> list[dict]:
         """Things the page shows once above the tabs until the user closes them: {'id', 'kind', 'text', ...}."""
         out = []
+        if self._inert:  # nothing is rebuilt, scanned or hashed in that state; the settings banner says it all
+            return out
         rebuilt = getattr(self._index, 'rebuilt', None)
         if rebuilt and 'index-rebuilt' not in self._dismissed:
             out.append(dict(rebuilt, id='index-rebuilt', kind='info',
@@ -450,7 +474,7 @@ class Library:
         self._index.delete_root(root_id)
 
     def _first_start(self) -> None:
-        if self._inert:  # never started in that state; kept as a second guard
+        if not self._may_first_start():  # never started then; kept as a second guard
             return
         try:
             roots = self.detect_roots()
@@ -460,7 +484,7 @@ class Library:
         if self._closed or self._shutdown.is_set() or not roots:
             return
         with self._lock:
-            if self._settings.roots or self._inert:
+            if self._settings.roots or not self._may_first_start():
                 return
             new = dataclasses.replace(self._settings, roots=roots)
             try:
@@ -1775,3 +1799,6 @@ class Library:
         if self._startup_thread is not threading.current_thread():
             self._startup_thread.join(5)
         self._index.close()
+        if self._scratch_dir:  # the empty stand-in index of a settings-problem run
+            shutil.rmtree(self._scratch_dir, ignore_errors=True)
+            self._scratch_dir = None

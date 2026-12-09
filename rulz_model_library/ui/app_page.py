@@ -324,14 +324,20 @@ class ModelLibraryPage:
             title = 'The settings file could not be opened. Another program may be using it.'
         elif state == 'damaged':
             title = 'The settings file is damaged and could not be read.'
+        elif state == 'missing':
+            title = f'The settings file is missing, but a backup from {self._when(status.get("backup_at"))} exists.'
         else:
             title = 'The list of folders in the settings file could not be read.'
+        left = 'the backup was left as it is' if state == 'missing' else 'the settings file was left as it is'
         with ui.row().classes('w-full items-start gap-2 rz-banner err no-wrap'):
             ui.icon('warning_amber')
             with ui.column().classes('gap-1 min-w-0'):
                 ui.label(title).classes('text-sm font-semibold')
                 ui.label('Nothing was removed or changed: no folders are scanned, deleted files stay in the holding '
-                         'folders, and the settings file was left as it is.').classes('text-sm')
+                         f'folders, and {left}.').classes('text-sm')
+                if status.get('index_damaged'):
+                    ui.label('The library index also looks damaged and was left as it is. It is checked again at '
+                             'the next start.').classes('text-sm')
                 if state == 'unreadable':
                     ui.label('Close the other program (for example a backup, sync or editing program) and start '
                              'RulZ Model Library again.').classes('text-sm')
@@ -376,12 +382,15 @@ class ModelLibraryPage:
         with ui.row().classes('w-full items-start gap-2 rz-banner info no-wrap'):
             ui.icon('info')
             with ui.column().classes('gap-1 min-w-0 flex-1'):
-                ui.label(f'Some settings could not be read and were set back to their defaults: {names}.') \
-                    .classes('text-sm')
                 if 'holding_days' in fields:
-                    ui.label('Deleted files are not removed automatically until you set the number of days on the '
-                             'Settings tab (it is used from the next start).').classes('text-sm')
+                    ui.label(f'These settings could not be read: {names}. The app uses the defaults for them, '
+                             'except that deleted files are now kept until you empty them.').classes('text-sm')
+                    ui.label('To keep it that way, or to choose a number of days, confirm the days on the Settings '
+                             'tab (press Enter in the field). Automatic removal uses it from the next start.') \
+                        .classes('text-sm')
                 else:
+                    ui.label(f'These settings could not be read: {names}. The app uses the defaults for them.') \
+                        .classes('text-sm')
                     ui.label('Old deleted files are not removed automatically until the settings are saved again: '
                              'change any setting on the Settings tab, then start the app again.').classes('text-sm')
             ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('settings-invalid')) \
@@ -415,18 +424,22 @@ class ModelLibraryPage:
         self._render_notices()
 
     def _confirm_way_out(self, which: str, status: dict[str, Any]) -> None:
+        if status.get('state') == 'missing':
+            kept_line = 'There is no settings file now, so nothing is kept aside.'
+        elif status.get('state') == 'damaged':
+            kept_line = 'The damaged settings file is kept next to it as settings.json.broken-<date>.'
+        else:
+            kept_line = 'The current settings file is kept next to it as settings.json.broken-<date>.'
         if which == 'backup':
             title = 'Use the backup?'
-            lines = [self._backup_text(status),
-                     'The damaged settings file is kept next to it as settings.json.broken-<date>.',
-                     'Then restart RulZ Model Library.']
+            lines = [self._backup_text(status), kept_line, 'Then restart RulZ Model Library.']
             label = 'Use the backup'
         else:
             title = 'Start with default settings?'
             lines = ['Your folders are detected again, as on a first start.',
                      'Deleted files are not removed automatically until you set the number of days on the '
                      'Settings tab.',
-                     'The damaged settings file is kept next to it as settings.json.broken-<date>.',
+                     kept_line,
                      'Then restart RulZ Model Library.']
             label = 'Start with default settings'
         with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):

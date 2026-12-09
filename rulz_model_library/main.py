@@ -26,6 +26,7 @@ PING_PATH = '/api/rulz-ping'
 DEFAULT_HOST = '127.0.0.1'
 DEFAULT_PORT = 8785
 PORT_SPAN = 30  # the port in the settings and the next 29
+MAX_PORT = 65535
 RUNNING_WAIT = 10.0  # how long a second copy looks for the first one, which may still be starting
 ROUND_TIME = 2.0  # one round of that search: the settings port, then as many others as fit
 
@@ -88,17 +89,23 @@ def _already_running(port: int) -> bool:
         return False
 
 
+def _port_candidates(port: int) -> list[int]:
+    """The settings port and the next 29, never above 65535 (socket.bind raises OverflowError past it)."""
+    return list(range(port, min(port + PORT_SPAN, MAX_PORT + 1)))
+
+
 def _find_running(host: str, port: int) -> int | None:
     """The port on which a running copy answers (this port or the next 29), asked again for up to RUNNING_WAIT
-    seconds because the other copy may still be starting. None when none answered. A port nobody listens on is
-    skipped without asking (an HTTP ask to a closed port takes about 1.5 s on Windows). Each round asks the settings
-    port first, then goes on through the others where the last round stopped, for at most ROUND_TIME seconds, so
-    the settings port is asked again every few seconds even when other ports answer slowly."""
+    seconds because the other copy may still be starting. None when none answered. The settings port is always
+    asked (on Windows a bind to 127.0.0.1 can succeed while a copy listens on 0.0.0.0); another port nobody listens
+    on is skipped without asking (an HTTP ask to a closed port takes about 1.5 s on Windows). Each round asks the
+    settings port first, then goes on through the others where the last round stopped, for at most ROUND_TIME
+    seconds, so the settings port is asked again every few seconds even when other ports answer slowly."""
     end = time.monotonic() + RUNNING_WAIT
-    others = list(range(port + 1, port + PORT_SPAN))
+    others = _port_candidates(port)[1:]
     cursor = 0
     while True:
-        if not _port_free(host, port) and _already_running(port):
+        if _already_running(port):
             return port
         round_end = time.monotonic() + ROUND_TIME
         for _ in range(len(others)):
@@ -140,7 +147,8 @@ def main(argv: list[str] | None = None) -> None:
                 _open_url(url)
             return
         print(f'{APP_NAME} is already running or starting for this data folder ({folder}), but it did not answer '
-              f'on port {port} or the next {PORT_SPAN - 1}. Close it or wait for it, then try again.')
+              f'on port {port} or the next {len(_port_candidates(port)) - 1}. Close it or wait for it, then try '
+              f'again.')
         sys.exit(1)
     if lock is None:
         log.warning('no lock on the data folder: a second copy of the app would not be noticed')
@@ -156,7 +164,7 @@ def main(argv: list[str] | None = None) -> None:
             if not args.no_browser:
                 _open_url(url)
             return
-        for candidate in range(port + 1, port + PORT_SPAN):
+        for candidate in _port_candidates(port)[1:]:
             if _port_free(host, candidate):
                 print(f'Port {port} is busy, using {candidate} instead.')
                 port, url = candidate, f'http://localhost:{candidate}'

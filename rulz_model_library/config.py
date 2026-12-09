@@ -153,8 +153,17 @@ class SettingsStatus:
 
     @property
     def problem(self) -> bool:
-        """The settings cannot be trusted at all: nothing may be written, scanned or removed in this run."""
-        return self.state in ('unreadable', 'damaged') or (self.state == 'invalid' and 'roots' in self.invalid_fields)
+        """The settings cannot be trusted at all: nothing may be written, scanned or removed in this run. A missing
+        file while a clean backup exists counts too: a first start would save the defaults (30 days) over it."""
+        return (self.state in ('unreadable', 'damaged')
+                or (self.state == 'invalid' and 'roots' in self.invalid_fields)
+                or (self.state == 'missing' and self.backup_at is not None))
+
+    @property
+    def first_start(self) -> bool:
+        """The automatic first-start detection (which saves by itself) may run: a clean file, or a missing one with no
+        backup. Never for an invalid file, which only the user's own action may rewrite."""
+        return self.state == 'ok' or (self.state == 'missing' and not self.problem)
 
 
 def backup_path(folder: Path | None = None) -> Path:
@@ -242,23 +251,31 @@ def _write_atomic(path: Path, raw: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name('%s.%d.tmp' % (path.name, os.getpid()))
     try:
-        with open(tmp, 'wb') as f:
-            f.write(raw)
-            f.flush()
-            os.fsync(f.fileno())
-        for attempt in range(5):  # Windows refuses the replace while a scanner holds the file
-            try:
-                os.replace(tmp, path)
-                break
-            except PermissionError:
-                if attempt == 4:
-                    raise
-                time.sleep(0.1 * (attempt + 1))
+        _write_synced(tmp, raw)
+        _replace_retrying(tmp, path)
     finally:
         try:
             tmp.unlink()
         except OSError:
             pass
+
+
+def _write_synced(path: Path, raw: bytes) -> None:
+    with open(path, 'wb') as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _replace_retrying(src: Path, dst: Path) -> None:
+    for attempt in range(5):  # Windows refuses the replace while a scanner holds the file
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.1 * (attempt + 1))
 
 
 def _write_backup(folder: Path | None, raw: bytes) -> None:
@@ -293,33 +310,37 @@ def ensure_backup(folder: Path | None = None) -> None:
     _write_backup(folder, raw)
 
 
-def _replace_bad_file(folder: Path | None, raw: bytes) -> Path:
+def _replace_bad_file(folder: Path | None, raw: bytes) -> Path | None:
     """Write raw as the new settings.json and keep the old one as settings.json.broken-<time>. The new file is
     written to a temp file first, so there is never a moment without a settings.json (that would read as missing).
-    Returns the kept file's path (or the new file's path when there was no old file)."""
+    Returns the kept file's path, or None when there was no settings.json to keep."""
     path = settings_path(folder)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name('%s.%d.new' % (path.name, os.getpid()))
-    with open(tmp, 'wb') as f:
-        f.write(raw)
-        f.flush()
-        os.fsync(f.fileno())
     try:
-        kept = _free_name(path, '.broken-%s' % time.strftime('%Y%m%d-%H%M%S'))
+        _write_synced(tmp, raw)
+        kept: Path | None = _free_name(path, '.broken-%s' % time.strftime('%Y%m%d-%H%M%S'))
         try:
             os.link(path, kept)  # keep a copy under the broken name first; the replace below swaps in the new file
-            linked = True
         except FileNotFoundError:
-            linked = False
-            kept = path
+            kept = None  # no settings.json (missing, with a backup): nothing to keep aside
         except OSError:
             # no hard links here: copy the bytes (the bad file may be unreadable: then refuse, change nothing)
-            _write_new(kept, _read_bytes(path))
-            linked = True
+            old = _read_bytes(path)
+            try:
+                _write_new(kept, old)
+            except FileExistsError:
+                raise  # not ours: never remove it
+            except OSError:
+                try:
+                    os.unlink(kept)
+                except OSError:
+                    pass
+                raise
         try:
-            os.replace(tmp, path)
+            _replace_retrying(tmp, path)
         except OSError:
-            if linked and kept != path:
+            if kept is not None:
                 try:
                     os.unlink(kept)
                 except OSError:

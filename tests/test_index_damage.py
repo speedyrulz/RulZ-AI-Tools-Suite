@@ -244,18 +244,68 @@ def test_kept_names_never_overwrite_an_earlier_one(data, monkeypatch):
 
 # ---- a settings problem and a damaged index together
 
-def test_a_settings_problem_with_a_damaged_index_still_builds_and_leaves_the_settings(data):
-    """The page that offers the way out of a settings problem needs an index: B2 runs in that state too."""
+def test_a_settings_problem_leaves_a_damaged_index_as_it_is_and_uses_a_scratch_index(data):
+    """Nothing is changed in the settings-problem state, the index included: the page gets an empty scratch index."""
+    junk = b'junk ' * 500
     (data / 'settings.json').write_bytes(b'{broken')
-    (data / 'index.sqlite').write_bytes(b'junk ' * 500)
+    (data / 'index.sqlite').write_bytes(junk)
+    (data / 'index.sqlite-wal').write_bytes(b'old wal')
+    before = sorted(p.name for p in data.iterdir())
     lib = Library(data_dir=data)
     try:
-        assert lib.settings_status()['problem'] is True
-        assert len(kept(data)) == 1 and lib.files() == []
-        assert [n['id'] for n in lib.notices()] == ['index-rebuilt']
+        assert kept(data) == []
+        assert (data / 'index.sqlite').read_bytes() == junk
+        assert (data / 'index.sqlite-wal').read_bytes() == b'old wal'
+        assert lib.files() == [] and lib.totals()['files'] == 0
+        st = lib.settings_status()
+        assert st['problem'] is True and st['index_damaged'] is True
+        assert lib.notices() == []  # no "rebuilt, scanned and hashed again" notice: nothing of that happens
+        scratch = Path(lib._index.path).parent
+        assert scratch != data and scratch.exists()
     finally:
         lib.close()
+    assert not scratch.exists()
     assert (data / 'settings.json').read_bytes() == b'{broken'
+    assert (data / 'index.sqlite').read_bytes() == junk
+    # SQLite's read-only check may make an index.sqlite-shm (a shared-memory index of the -wal, no data): allowed
+    ignore = {'app.log', 'index.sqlite-shm'}
+    assert sorted(p.name for p in data.iterdir() if p.name not in ignore) == \
+        sorted(n for n in before if n not in ignore)
+
+
+def test_a_settings_problem_opens_a_healthy_index_as_before(data):
+    make_index(data / 'index.sqlite', rows=5)
+    (data / 'settings.json').write_bytes(b'{broken')
+    lib = Library(data_dir=data)
+    try:
+        assert Path(lib._index.path) == data / 'index.sqlite'
+        assert lib.settings_status()['index_damaged'] is False
+        assert len(lib._index.all_files()) == 5
+    finally:
+        lib.close()
+
+
+def test_with_repair_off_a_damaged_index_raises_and_nothing_changes(data):
+    junk = b'junk ' * 500
+    (data / 'index.sqlite').write_bytes(junk)
+    with pytest.raises(index_mod.IndexDamaged):
+        Index(data / 'index.sqlite', repair=False)
+    assert (data / 'index.sqlite').read_bytes() == junk and kept(data) == []
+
+
+def test_a_second_check_that_cannot_run_is_not_logged_as_passed(data, monkeypatch, caplog):
+    make_index(data / 'index.sqlite', rows=3)
+    answers = [('damaged', 'quick_check: page 3'), ('unknown', 'database is locked')]
+    monkeypatch.setattr(Index, '_probe', lambda self: answers.pop(0))
+    with caplog.at_level('WARNING'):
+        ix = Index(data / 'index.sqlite')
+    try:
+        assert ix.rebuilt is None and kept(data) == []
+        text = ' '.join(r.getMessage() for r in caplog.records)
+        assert 'passed on a second read' not in text
+        assert 'could not run' in text
+    finally:
+        ix.close()
 
 
 # ---- the page

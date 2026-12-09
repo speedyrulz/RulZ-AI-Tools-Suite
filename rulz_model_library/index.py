@@ -37,6 +37,10 @@ class _Damaged(Exception):
 class IndexMoveError(OSError):
     """The index is damaged and could not be moved aside; nothing was changed."""
 
+
+class IndexDamaged(Exception):
+    """The index is damaged and repair was off (Index(path, repair=False)): nothing was changed."""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (
     key TEXT PRIMARY KEY, side TEXT, path TEXT, name TEXT, folder TEXT, root_id TEXT, root_label TEXT, rel TEXT,
@@ -69,7 +73,10 @@ def same_stat(size_a, mtime_a, size_b, mtime_b) -> bool:
 
 
 class Index:
-    def __init__(self, path) -> None:
+    def __init__(self, path, repair: bool = True) -> None:
+        """repair=False: a damaged file is never moved or rebuilt; IndexDamaged is raised and nothing on disk is
+        changed (the read-only check leaves -wal and -shm as they are)."""
+        self._repair = repair
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
@@ -96,7 +103,11 @@ class Index:
             if state == 'damaged':
                 self._rebuild(again)
                 return
-            log.warning('the index check failed once (%s) and passed on a second read: using the index', reason)
+            if state == 'ok':
+                log.warning('the index check failed once (%s) and passed on a second read: using the index', reason)
+            else:
+                log.warning('the index check failed once (%s); the second check could not run (%s): the read-write '
+                            'open checks it again', reason, again)
         try:
             self._open_checked(check=state != 'ok')
             return
@@ -113,6 +124,9 @@ class Index:
         self._rebuild(reason)
 
     def _rebuild(self, reason: str) -> None:
+        if not self._repair:  # nothing on disk is changed: the caller decides what to do instead
+            self._drop_conns()
+            raise IndexDamaged('The library index %s looks damaged (%s); it was left as it is.' % (self.path, reason))
         kept = self._move_aside()
         log.warning('the index was damaged (%s): kept as %s, a new index is made', reason, kept)
         self._conn().executescript(SCHEMA)
