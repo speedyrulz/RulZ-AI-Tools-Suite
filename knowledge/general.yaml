@@ -1110,6 +1110,13 @@ sources:
     people: null
     url: null
     note: "OFT +12 on two seeds, Keel +7 face once, Isolation 54 then 32, step-up and reward single runs not credited; plain-AdamW pool mean about 31, sd about 2.7."
+  meas_krea_race_2026_12:
+    kind: measured
+    where: "RulZ AI Trainer own races on a rented RTX 5090 (Krea 2 Raw int8, small fictional test set, LoRA 16 AdamW 8-bit base at 0.25/0.5/1 MP, 2,000 steps, seeds 42, 1234 and 7)"
+    date: "2026-12"
+    people: null
+    url: null
+    note: "Races 0-5, about 31 h: 13 identical base runs ended 33.8-51.1 (mean 40.2); LoKr 4 +17.7/+25.2, OFT b32 +12.6/+13.0, automagic3 -0.5/+30.3/+12.6, blocks 4-23 +15.6/-6.0/+8.6 (partial blocks no worse as a group), size sets, text fusion off and batch 2x2 not shown; every gain was face."
   meas_qwen_optim_2026_11:
     kind: measured
     where: "RulZ AI Trainer own runs on a rented RTX 5090 (Qwen-Image 2.1, small fictional test set)"
