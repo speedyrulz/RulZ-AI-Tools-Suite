@@ -385,7 +385,7 @@ def fake_download(monkeypatch, fail=None):
     """previews.download_civitai_preview writes a PNG into the cache like the real one, without any network."""
     got = []
 
-    def download(url, folder, sha, opener=None):
+    def download(url, folder, sha, opener=None, guard=None):
         got.append((url, sha))
         if fail:
             raise previews.PreviewError(fail)

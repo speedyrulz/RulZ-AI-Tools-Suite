@@ -40,6 +40,8 @@ class SettingsTab:
         self._civitai_auto_switch: Any = None
         self._civitai_previews_switch: Any = None
         self._remove_previews_button: Any = None
+        self._remove_dialog: Any = None
+        self._remove_dialog_text: Any = None
         self._theme_toggle: Any = None
         self._holding_days_input: Any = None
         self._holding_state_row: Any = None  # "Not saved", Save and Undo: shown while the field differs from the saved number
@@ -256,8 +258,8 @@ class SettingsTab:
         if locked:
             for control in (self._detect_button, self._side_select, self._path_input, self._label_input,
                             self._add_button, self._distro_select, self._hash_auto_switch, self._civitai_auto_switch,
-                            self._civitai_previews_switch, self._remove_previews_button, self._civitai_button, self._holding_days_input, self._auto_rescan_input,
-                            self._theme_toggle):
+                            self._civitai_previews_switch, self._remove_previews_button, self._civitai_button,
+                            self._holding_days_input, self._auto_rescan_input, self._theme_toggle):
                 if control is not None:
                     control.disable()
         self._show_notes()
@@ -849,20 +851,25 @@ class SettingsTab:
         if count == 0:
             notify_ok('There are no downloaded previews.')
             return
-        with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
-            ui.label('Remove the downloaded previews?').classes('rz-title')
-            ui.label(f'{count:,} picture{"" if count == 1 else "s"} ({fmt_size(size)}) from Civitai will be deleted '
-                     "from the app's data folder. Your model files and the pictures next to them are not touched.") \
-                .classes('text-sm')
-            with ui.row().classes('w-full justify-end gap-2'):
-                ui.button('Cancel', color=None, on_click=dialog.close).props('flat dense no-caps')
+        text = (f'{count:,} picture{"" if count == 1 else "s"} ({fmt_size(size)}) from Civitai will be deleted '
+                "from the app's data folder. Your model files and the pictures next to them are not touched.")
+        if self._remove_dialog is None:  # made once and reused: a new dialog on every click would pile up on the page
+            with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+                ui.label('Remove the downloaded previews?').classes('rz-title')
+                self._remove_dialog_text = ui.label(text).classes('text-sm')
+                with ui.row().classes('w-full justify-end gap-2'):
+                    ui.button('Cancel', color=None, on_click=dialog.close).props('flat dense no-caps')
 
-                async def go(_=None) -> None:
-                    dialog.close()
-                    await self._remove_previews()
+                    async def go(_=None) -> None:
+                        dialog.close()
+                        await self._remove_previews()
 
-                ui.button('Remove', color=None, on_click=go).props('unelevated dense no-caps').classes('rz-danger-btn')
-        dialog.open()
+                    ui.button('Remove', color=None, on_click=go).props('unelevated dense no-caps') \
+                        .classes('rz-danger-btn')
+            self._remove_dialog = dialog
+        else:
+            self._remove_dialog_text.set_text(text)
+        self._remove_dialog.open()
 
     async def _remove_previews(self) -> None:
         try:

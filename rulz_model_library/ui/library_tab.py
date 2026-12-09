@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 from collections.abc import Callable
@@ -94,6 +95,9 @@ class LibraryTab:
         self._tag_select: Any = None
         self._revealed: set[str] = set()  # file keys whose mature Civitai picture the user chose to show
         self._note_drafts: dict[str, str] = {}  # text typed in a note box and not saved yet, per file key
+        self._tag_drafts: dict[str, str] = {}  # text typed in the "Add a tag" box and not added yet, per file key
+        self._tag_locks: dict[str, asyncio.Lock] = {}  # one tag change at a time per file
+        self._detail_gen = 0  # counts the panel's rebuilds: a blur from a box that was already replaced is ignored
         self._big_dialog: Any = None
         self._big_parent: Any = None
         self._big_box: Any = None
@@ -469,6 +473,25 @@ class LibraryTab:
         notes = (self._lib('notes_status', default={}) or {}) if rec else {}
         return rec, reason, pics, hint, notes
 
+    @staticmethod
+    def _same_but_note(new: Any, old: Any) -> bool:
+        """Is the panel state `new` the drawn state `old` with only the file's note different?"""
+        if not isinstance(old, tuple) or not isinstance(new, tuple) or len(old) != len(new):
+            return False
+        a, b = new[1], old[1]
+        if not isinstance(a, dict) or not isinstance(b, dict):
+            return False
+        strip = lambda r: {k: v for k, v in r.items() if k != 'note'}  # noqa: E731
+        return strip(a) == strip(b) and new[2:] == old[2:] and new[0] == old[0]
+
+    def _has_unsaved_text(self, key: str | None, rec: dict[str, Any] | None) -> bool:
+        if not key:
+            return False
+        if self._tag_drafts.get(key, '').strip():
+            return True
+        draft = self._note_drafts.get(key)
+        return draft is not None and draft.strip() != ((rec or {}).get('note') or '').strip()
+
     def refresh_detail(self, force: bool = True) -> None:
         if self._detail_box is None:
             return
@@ -476,7 +499,10 @@ class LibraryTab:
         sig = (self.selected_key, rec, reason, pics, hint, notes_st, self.selected_key in self._revealed)
         if not force and sig == self._detail_sig:
             return
+        if not force and self._has_unsaved_text(self.selected_key, rec):
+            return  # the user is typing in a note or tag box: the poll draws the panel after the text is saved
         self._detail_sig = copy.deepcopy(sig)  # a copy: the Library may edit its own
+        self._detail_gen += 1
         self._detail_box.clear()
         with self._detail_box:
             if not self.selected_key:
@@ -808,13 +834,15 @@ class LibraryTab:
                 if read_only:
                     chip.disable()
         suggestions = [t for t in (self._lib('all_tags', default=[]) or []) if t not in tags]
-        tag_input = ui.input(placeholder='Add a tag and press Enter', autocomplete=suggestions) \
-            .props('dense outlined').classes('w-full')
+        tag_input = ui.input(placeholder='Add a tag and press Enter', value=self._tag_drafts.get(key, ''),
+                             autocomplete=suggestions).props('dense outlined').classes('w-full')
+        tag_input.on_value_change(lambda e, k=key: self._tag_drafts.__setitem__(k, e.value or ''))
         tag_input.on('keydown.enter', lambda _=None, k=key, box=tag_input: self._add_tag(k, box))
         note = ui.textarea(label='Note', value=self._note_drafts.get(key, rec.get('note') or '')) \
             .props('dense outlined autogrow').classes('w-full')
         note.on_value_change(lambda e, k=key: self._note_drafts.__setitem__(k, e.value or ''))
-        note.on('blur', lambda _=None, k=key, box=note: self._save_note(k, box, loud=False))
+        gen = self._detail_gen  # a blur that comes after the panel was drawn again is not the user leaving the box
+        note.on('blur', lambda _=None, k=key, box=note, g=gen: self._save_note(k, box, loud=False, gen=g))
         save = ui.button('Save note', icon='save', color=None,
                          on_click=lambda _=None, k=key, box=note: self._save_note(k, box, loud=True)) \
             .props('outline dense no-caps size=sm')
@@ -823,8 +851,9 @@ class LibraryTab:
             note.disable()
             save.disable()
 
-    async def _set_notes(self, key: str, **fields: Any) -> bool:
-        """Store a change (off the page's thread). On success the panel and the table are drawn again."""
+    async def _set_notes(self, key: str, on_ok: Callable[[], None] | None = None, **fields: Any) -> bool:
+        """Store a change (off the page's thread). On success `on_ok` runs and the panel and the table are drawn
+        again."""
         try:
             await run.io_bound(lambda: self.library.set_notes(key, **fields))
         except ValueError as exc:
@@ -835,30 +864,56 @@ class LibraryTab:
             log.exception('set_notes failed')
             notify_error(f'Could not save: {exc}')
             return False
+        if on_ok is not None:
+            on_ok()
         self.refresh_detail()
         self.refresh_table()
         self._render_chips()
         return True
 
+    async def _change_tags(self, key: str, change: Callable[[list[str]], list[str] | None],
+                           on_ok: Callable[[], None] | None = None) -> bool:
+        """Change a file's tags one change at a time: each is applied to the list read right before it is written, so
+        two quick changes cannot overwrite each other. `change` returns the new list, or None for "nothing to do"."""
+        lock = self._tag_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            tags = change(list((self.library.file(key) or {}).get('tags') or []))
+            if tags is None:
+                if on_ok is not None:
+                    on_ok()
+                    self.refresh_detail(force=False)
+                return True
+            return await self._set_notes(key, on_ok=on_ok, tags=tags)
+
+    def _clear_tag_draft(self, key: str, box: Any = None) -> None:
+        self._tag_drafts.pop(key, None)
+        if box is not None:
+            try:
+                box.set_value('')
+            except Exception:
+                log.debug('tag box already gone', exc_info=True)
+
     async def _add_tag(self, key: str, box: Any) -> None:
         text = ' '.join(str(box.value or '').split())
         if not text:
             return
-        rec = self.library.file(key) or {}
-        tags = list(rec.get('tags') or [])
-        if any(t.casefold() == text.casefold() for t in tags):
-            box.set_value('')
-            return
-        if await self._set_notes(key, tags=tags + [text]):
-            box.set_value('')
+
+        def add(tags: list[str]) -> list[str] | None:
+            if any(t.casefold() == text.casefold() for t in tags):
+                return None
+            return tags + [text]
+
+        await self._change_tags(key, add, on_ok=lambda: self._clear_tag_draft(key, box))
 
     async def _remove_tag(self, key: str, tag: str) -> None:
-        rec = self.library.file(key) or {}
-        await self._set_notes(key, tags=[t for t in (rec.get('tags') or []) if t != tag])
+        await self._change_tags(key, lambda tags: [t for t in tags if t != tag])
 
-    async def _save_note(self, key: str, box: Any, loud: bool) -> None:
+    async def _save_note(self, key: str, box: Any, loud: bool, gen: int | None = None) -> None:
         """Save the note box (when it left the field, or Save was pressed). Nothing is written when the text is what is
-        stored. The panel is not redrawn for a note: the box the user is in must stay."""
+        stored. The panel is not redrawn for a note: the box the user is in must stay. `gen` is the panel's draw count
+        when the box was made: a blur from a box that has been replaced since is not the user leaving it."""
+        if gen is not None and gen != self._detail_gen:
+            return
         text = str(box.value or '').strip()
         rec = self.library.file(key) or {}
         if text == (rec.get('note') or '').strip():
@@ -876,9 +931,12 @@ class LibraryTab:
             notify_error(f'Could not save: {exc}')
             return
         self._note_drafts.pop(key, None)
-        if key == self.selected_key:  # what the panel shows now counts as drawn: the poll must not rebuild it
-            self._detail_sig = copy.deepcopy((self.selected_key, *self._detail_state(self.selected_key),
-                                              self.selected_key in self._revealed))
+        if key == self.selected_key:
+            # The panel already shows the saved note, so a poll must not rebuild it for the note alone. Anything else
+            # that changed meanwhile (a hash, a picture, a pickle check) is left for the poll to draw.
+            new = (self.selected_key, *self._detail_state(self.selected_key), self.selected_key in self._revealed)
+            if self._same_but_note(new, self._detail_sig):
+                self._detail_sig = copy.deepcopy(new)
         self.refresh_table()
         if loud:
             notify_ok('Note saved.')

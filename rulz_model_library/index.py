@@ -60,9 +60,15 @@ CREATE INDEX IF NOT EXISTS files_real ON files(side, real_path);
 CREATE TABLE IF NOT EXISTS civitai (sha256 TEXT PRIMARY KEY, json TEXT, checked_at REAL);
 CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY AUTOINCREMENT, started REAL, finished REAL, roots_json TEXT);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+"""
+# 0.3.0: a table added after 0.2.2. An index opened with repair=False (the settings-problem state) is not migrated:
+# it gets only SCHEMA_BASE, and the pickle methods treat the missing table as "nothing cached" and write nothing.
+SCHEMA_PICKLE = """
 CREATE TABLE IF NOT EXISTS pickle_scans (key TEXT PRIMARY KEY, size INTEGER, mtime REAL, verdict TEXT, json TEXT,
     checked_at REAL);
 """
+SCHEMA_BASE = SCHEMA
+SCHEMA = SCHEMA_BASE + SCHEMA_PICKLE
 
 JSON_COLUMNS = ('meta', 'hf', 'run')
 BOOL_COLUMNS = ('header_ok', 'is_link')
@@ -260,7 +266,7 @@ class Index:
                 answer = self._quick_check(conn)
                 if answer != ['ok']:
                     raise _Damaged('quick_check: %s' % '; '.join(answer[:5]))
-            conn.executescript(SCHEMA)
+            conn.executescript(SCHEMA if self._repair else SCHEMA_BASE)
         except sqlite3.DatabaseError as e:
             if _is_damage(e):
                 raise _Damaged(str(e)) from e
@@ -681,6 +687,8 @@ class Index:
     # ---- pickle check cache (0.3.0): one row per file key, valid while the file keeps its size and mtime
 
     def put_pickle(self, key: str, size: int, mtime: float, verdict: str, result: dict) -> None:
+        if not self._repair:
+            return  # the settings-problem state: the index is not changed
         conn = self._conn()
         conn.execute('INSERT OR REPLACE INTO pickle_scans(key, size, mtime, verdict, json, checked_at) '
                      'VALUES (?, ?, ?, ?, ?, ?)', (key, int(size), float(mtime), verdict, json.dumps(result), time.time()))
@@ -691,7 +699,11 @@ class Index:
         """key -> {'size', 'mtime', 'verdict', 'result'}. A row whose JSON cannot be read is left out (the file is checked
         again)."""
         out: dict[str, dict] = {}
-        for row in self._conn().execute('SELECT key, size, mtime, verdict, json FROM pickle_scans'):
+        try:
+            rows = self._conn().execute('SELECT key, size, mtime, verdict, json FROM pickle_scans').fetchall()
+        except sqlite3.OperationalError:  # no such table: an index that was not migrated
+            return out
+        for row in rows:
             try:
                 result = json.loads(row['json'])
             except (ValueError, TypeError):
@@ -703,6 +715,8 @@ class Index:
 
     def clear_unchecked_pickle(self) -> int:
         """Forget the files that could not be read last time, so the next pass reads them again."""
+        if not self._repair:
+            return 0
         conn = self._conn()
         cur = conn.execute("DELETE FROM pickle_scans WHERE verdict='unchecked'")
         conn.commit()
@@ -712,6 +726,8 @@ class Index:
 
     def prune_pickle(self) -> int:
         """Drop the check results of files that are no longer in the index (rows only)."""
+        if not self._repair:
+            return 0
         conn = self._conn()
         cur = conn.execute('DELETE FROM pickle_scans WHERE key NOT IN (SELECT key FROM files)')
         conn.commit()

@@ -7,6 +7,7 @@ line)."""
 from __future__ import annotations
 
 import codecs
+import contextlib
 import csv
 import dataclasses
 import hashlib
@@ -224,6 +225,8 @@ class Library:
         self._pv_queue: dict[str, str] = {}  # sha256 -> picture URL, in the order asked
         self._pv_thread: threading.Thread | None = None
         self._pv_errors: dict[str, str] = {}  # sha256 -> why the picture could not be downloaded (this run)
+        self._pv_gen = 0  # bumped by "Remove downloaded previews" and by close(): a download started before is dropped
+        self._pv_save_lock = threading.Lock()  # held while a downloaded picture is saved, and while the gen is bumped
         self._runs_cache: tuple[float, dict[str, dict]] = (0.0, {})
         self._runs_lock = threading.Lock()
         # the pickle check: one background thread, only while nothing else works on the files
@@ -333,9 +336,13 @@ class Library:
             out.append(dict(replaced, id='index-replaced', kind='info',
                             civitai_auto=bool(self._settings.civitai_auto), hash_auto=bool(self._settings.hash_auto)))
         failed = self._rebuild_failed or getattr(self._index, 'rebuild_failed', '')
+        if not failed:
+            self._dismissed.discard('index-rebuild-failed')  # a later failure shows again
         if failed and 'index-rebuild-failed' not in self._dismissed:  # asked for, but nothing was changed
             out.append({'id': 'index-rebuild-failed', 'kind': 'warn', 'reason': str(failed)})
         st = self._notes.status()
+        if not st['read_only']:
+            self._dismissed.discard('notes-problem')  # a later problem shows again
         if st['read_only'] and 'notes-problem' not in self._dismissed:  # unreadable or damaged: notes are read-only
             out.append({'id': 'notes-problem', 'kind': 'warn', 'state': st['state'], 'detail': st['detail'],
                         'backup_ok': bool(st['backup_ok'])})
@@ -1436,9 +1443,12 @@ class Library:
                 civitai._wait_turn()
                 if self._shutdown.is_set() or not self._settings.civitai_previews:
                     continue
+                gen = self._pv_gen
                 try:
-                    previews.download_civitai_preview(url, self._dir, sha)
+                    previews.download_civitai_preview(url, self._dir, sha, guard=lambda: self._pv_save_guard(gen))
                     self._pv_errors.pop(sha, None)
+                except previews.PreviewCancelled:
+                    log.info('civitai preview of %s dropped: previews removed or app closing', sha[:12])
                 except previews.PreviewError as e:
                     self._pv_errors[sha] = str(e)
                     log.warning('civitai preview of %s: %s', sha[:12], e)
@@ -1453,10 +1463,19 @@ class Library:
                 if self._pv_thread is threading.current_thread():
                     self._pv_thread = None
 
+    @contextlib.contextmanager
+    def _pv_save_guard(self, gen: int):
+        """Held while a downloaded picture is saved: True when it may be (nothing was removed or closed since the
+        download started)."""
+        with self._pv_save_lock:
+            yield gen == self._pv_gen and not self._closed
+
     def _preview_cache_files(self) -> list[tuple[str, int]]:
         """(path, size) of the downloaded pictures: only <data folder>/previews/<sha256>.<ext>, never a link."""
         folder = self._dir / previews.CACHE_DIR
         found: list[tuple[str, int]] = []
+        if not previews.cache_dir_ok(self._dir):
+            return found  # the previews folder is a link out of the data folder: nothing in it is ours
         try:
             with os.scandir(folder) as it:
                 for e in it:
@@ -1478,6 +1497,11 @@ class Library:
         """Delete the downloaded Civitai pictures (only files named <sha256>.<png|jpg|webp|gif> inside the data
         folder's previews/ folder). Returns {'removed', 'bytes', 'failed'}."""
         self._refuse_if_inert()
+        if not previews.cache_dir_ok(self._dir):
+            raise ValueError('The previews folder in the data folder is a link to somewhere else, so nothing was '
+                             'removed.')
+        with self._pv_save_lock:
+            self._pv_gen += 1  # a download in flight is dropped instead of saved
         with self._lock:
             self._pv_queue.clear()
         removed = size = failed = 0
@@ -2785,7 +2809,9 @@ class Library:
             log.exception('could not open the folder of %s', path)
 
     def close(self) -> None:
-        self._closed = True
+        with self._pv_save_lock:
+            self._pv_gen += 1  # a picture download still running is dropped, not saved after the close
+            self._closed = True
         self._shutdown.set()  # waiters give up, startup does not sync
         self._startup_cancel.set()
         self._scan_cancel.set()

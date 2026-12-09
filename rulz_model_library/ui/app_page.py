@@ -8,9 +8,9 @@ import time
 from typing import Any
 
 from fastapi import Response
-from fastapi.responses import FileResponse
 from nicegui import app, run, ui
 
+from .. import previews
 from .actions import DEBOUNCE_SECONDS, OP_LABELS, ActionDialogs
 from .common import APP_NAME, fmt_size, notify_error, notify_ok
 from .duplicates_tab import DuplicatesTab
@@ -353,7 +353,11 @@ class ModelLibraryPage:
         if self._notice_box is None:
             return
         status = self._settings_status()
-        notices = [n for n in self._notices() if str(n.get('id')) not in self._hidden_notices]
+        every = self._notices()
+        # A notice that is gone is forgotten as closed: when the same kind of problem comes back, it shows again.
+        gone = {i for i in self._hidden_notices if i != 'settings-invalid' and i not in {str(n.get('id')) for n in every}}
+        self._hidden_notices -= gone
+        notices = [n for n in every if str(n.get('id')) not in self._hidden_notices]
         sig = (tuple(sorted((k, repr(v)) for k, v in status.items())),
                tuple((str(n.get('id')), repr(sorted(n.items(), key=lambda kv: str(kv[0])))) for n in notices),
                tuple(sorted(self._hidden_notices)))
@@ -780,7 +784,8 @@ class ModelLibraryPage:
 def preview_response(library: Any, key: str, n: int) -> Response:
     """The n-th picture of the file with this key, or a 404. Only a picture the Library lists for that key is ever
     opened: the browser sends a key and a number, never a path. Anything that is not a picture of at most 20 MiB is a
-    404 too."""
+    404 too. The file is opened once: its size and first bytes are checked on that handle and the bytes sent are the
+    ones checked, so the file cannot be swapped for another between the check and the send."""
     try:
         found = library.preview_file(key, n)
     except Exception:
@@ -788,17 +793,28 @@ def preview_response(library: Any, key: str, n: int) -> Response:
         found = None
     if not found:
         return Response(status_code=404)
-    path, media = found
-    return FileResponse(path, media_type=media, headers={'Cache-Control': 'private, max-age=300',
-                                                         'X-Content-Type-Options': 'nosniff'})
+    try:
+        picture = previews.read_picture(found[0])
+    except Exception:
+        log.exception('reading a preview failed')
+        picture = None
+    if picture is None:
+        return Response(status_code=404)
+    data, media = picture
+    return Response(content=data, media_type=media, headers={'Cache-Control': 'private, max-age=300',
+                                                             'X-Content-Type-Options': 'nosniff'})
 
 
 def register_preview_route(library: Any) -> None:
     """GET /preview/<n>?key=<file key>: the pictures of the detail panel (see preview_response)."""
 
     @app.get('/preview/{n}')
-    def preview(n: int, key: str = '') -> Response:
-        return preview_response(library, key, n)
+    def preview(n: str, key: str = '') -> Response:
+        try:
+            number = int(n)
+        except ValueError:
+            return Response(status_code=404)  # not a number: a 404, not a validation error
+        return preview_response(library, key, number)
 
 
 def register_pages(library: Any) -> None:

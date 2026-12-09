@@ -304,11 +304,13 @@ def test_dangerous_reference_before_garbage_is_still_danger(tmp_path):
     assert verdict(r) == 'danger'
 
 
-def test_garbage_that_starts_like_a_global_is_not_a_pickle(tmp_path):
+def test_garbage_that_starts_like_a_global_is_a_damaged_pickle_not_ok(tmp_path):
+    # Changed in the 0.3.0 review fixes: a loader runs the opcodes up to the break, so a stream that records a
+    # reference (here abc.def) before it breaks is no longer waved through as "not a pickle".
     p = tmp_path / 'noise.bin'
     p.write_bytes(b'cabc\ndef\n' + bytes(range(128, 256)) * 4)
     r = scan(p)
-    assert r['format'] == 'not-pickle' and r['error'] == '' and verdict(r) == 'ok'
+    assert r['format'] == 'pickle' and r['unknown'] == ['abc.def'] and r['error'] and verdict(r) == 'unknown'
 
 
 def test_non_pickle_binary_with_pickle_name_stays_cheap_and_ok(tmp_path):
