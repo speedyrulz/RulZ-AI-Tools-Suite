@@ -1,0 +1,280 @@
+"""Notes, tags and a favourite flag per file content (SHA-256), kept in <data folder>/notes.json.
+
+Guarantees:
+- Stored outside the index, so an index rebuild never touches it. Keyed by SHA-256: renames, moves and identical
+  copies share one entry.
+- Every write is atomic (temp file + os.replace) and keeps the previous content as notes.json.bak.
+- A missing file is an empty store. A file that cannot be read now or is damaged (not JSON, wrong shape, written by
+  a newer version) makes the store read-only for this run: it is never overwritten, moved or repaired on its own.
+  Only restore_backup(), called on purpose, replaces a damaged file (the damaged one is kept as
+  notes.json.broken-<time>).
+- Nothing here writes outside the data folder given to NotesStore. No failure here may reach a scan or file action:
+  callers show the sentence of the ValueError (or status()) and carry on.
+
+Public API (all thread-safe, one lock):
+    NotesStore(folder)            folder: the app's data folder (a Path or str). Reads the file once, now.
+    .get(sha) -> dict             {'note': str, 'tags': [str], 'favourite': bool, 'updated_at': float}; the defaults
+                                  for a SHA-256 with no entry (or one that is not a SHA-256). A copy: edit freely.
+    .set(sha, note=None, tags=None, favourite=None) -> dict
+                                  Changes only the fields that are given; returns the new entry. Raises ValueError
+                                  with a sentence for the user when the store is read-only, the SHA-256 is invalid,
+                                  a field is invalid (note over 4,000 characters, a tag over 40 characters, more
+                                  than 20 tags) or the file could not be written (nothing changes then).
+    .all_tags() -> list[str]      every tag in use, case-insensitively unique, sorted.
+    .favourites() -> set[str]     the SHA-256s that are favourites.
+    .items() -> dict              {sha: entry} copy of everything.
+    .status() -> dict             {'state': 'ok'|'missing'|'unreadable'|'damaged', 'detail': str, 'read_only': bool,
+                                  'backup_ok': bool}. backup_ok: notes.json.bak exists and reads cleanly.
+    .restore_backup() -> None     Only when the file is damaged and backup_ok: keeps the damaged file as
+                                  notes.json.broken-<time>, puts the backup in its place and makes the store
+                                  writable. Raises ValueError (sentence) otherwise.
+Module helpers: normalize_tags(list) -> list[str] (raises ValueError), MAX_NOTE, MAX_TAG, MAX_TAGS.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shutil
+import threading
+import time
+from pathlib import Path
+
+from . import config
+
+log = logging.getLogger(__name__)
+
+FILE_NAME = 'notes.json'
+VERSION = 1
+MAX_NOTE = 4000
+MAX_TAG = 40
+MAX_TAGS = 20
+_SHA = re.compile(r'^[0-9a-f]{64}$')
+READ_TRIES = 3
+READ_DELAY = 0.05
+
+
+def _clean_sha(sha) -> str | None:
+    if not isinstance(sha, str):
+        return None
+    sha = sha.strip().lower()
+    return sha if _SHA.match(sha) else None
+
+
+def normalize_tags(tags) -> list[str]:
+    """Trim, drop empty ones and case-insensitive duplicates (the first spelling stays), sort for display. Raises
+    ValueError with a sentence when tags is not a list, a tag is over 40 characters or there are over 20 tags."""
+    if isinstance(tags, (str, bytes)) or not isinstance(tags, (list, tuple, set, frozenset)):
+        raise ValueError('Tags must be a list of words.')
+    seen: dict[str, str] = {}
+    for t in tags:
+        if not isinstance(t, str):
+            raise ValueError('Each tag must be text.')
+        t = ' '.join(t.split())
+        if not t:
+            continue
+        if len(t) > MAX_TAG:
+            raise ValueError('A tag can be at most %d characters long.' % MAX_TAG)
+        seen.setdefault(t.casefold(), t)
+    if len(seen) > MAX_TAGS:
+        raise ValueError('A file can have at most %d tags.' % MAX_TAGS)
+    return sorted(seen.values(), key=lambda s: (s.casefold(), s))
+
+
+def _empty(entry: dict) -> bool:
+    return not entry['note'] and not entry['tags'] and not entry['favourite']
+
+
+def _parse(raw: bytes) -> dict[str, dict]:
+    """The items of a notes file. Raises ValueError (with a short reason) for anything that is not exactly our shape."""
+    try:
+        data = json.loads(raw.decode('utf-8-sig'))
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError('it is not valid JSON')
+    if not isinstance(data, dict) or not isinstance(data.get('items'), dict):
+        raise ValueError('it does not have the expected shape')
+    version = data.get('version')
+    if isinstance(version, bool) or not isinstance(version, int):
+        raise ValueError('it has no version number')
+    if version > VERSION:
+        raise ValueError('it was written by a newer version of the app')
+    items: dict[str, dict] = {}
+    for key, e in data['items'].items():
+        if not isinstance(key, str) or not _SHA.match(key) or not isinstance(e, dict):
+            raise ValueError('it has an entry that is not a file hash')
+        note, tags, fav, upd = e.get('note', ''), e.get('tags', []), e.get('favourite', False), e.get('updated_at', 0)
+        if (not isinstance(note, str) or not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)
+                or not isinstance(fav, bool) or isinstance(upd, bool) or not isinstance(upd, (int, float))):
+            raise ValueError('it has an entry with the wrong kind of value')
+        items[key] = {'note': note, 'tags': list(tags), 'favourite': fav, 'updated_at': float(upd)}
+    return items
+
+
+def _copy(entry: dict) -> dict:
+    return {'note': entry['note'], 'tags': list(entry['tags']), 'favourite': entry['favourite'],
+            'updated_at': entry['updated_at']}
+
+
+class NotesStore:
+    def __init__(self, folder) -> None:
+        self._dir = Path(folder)
+        self._path = self._dir / FILE_NAME
+        self._bak = self._dir / (FILE_NAME + '.bak')
+        self._lock = threading.RLock()
+        self._items: dict[str, dict] = {}
+        self._raw: bytes | None = None  # what is on disk now, as far as we know
+        self._state = 'missing'
+        self._detail = ''
+        self._load()
+
+    # ---- reading
+
+    def _read_file(self) -> bytes | None:
+        """The bytes, None when the file is not there. Raises OSError when it cannot be read (after a few tries)."""
+        last: OSError | None = None
+        for attempt in range(READ_TRIES):
+            try:
+                return self._path.read_bytes()
+            except FileNotFoundError:
+                if os.path.lexists(self._path):  # a link to nothing: it is there but unreadable
+                    last = OSError('the file is a link that leads nowhere')
+                else:
+                    return None
+            except OSError as e:
+                last = e
+            if attempt + 1 < READ_TRIES:
+                time.sleep(READ_DELAY)
+        raise last if last is not None else OSError('unreadable')
+
+    def _load(self) -> None:
+        try:
+            raw = self._read_file()
+        except OSError as e:
+            self._state, self._detail = 'unreadable', 'The notes file cannot be read right now (%s).' % e
+            log.warning('notes file unreadable: %s', e)
+            return
+        if raw is None:
+            self._state, self._detail = 'missing', ''
+            return
+        try:
+            self._items = _parse(raw)
+        except ValueError as e:
+            self._state = 'damaged'
+            self._detail = 'The notes file is damaged (%s). It was not changed.' % e
+            log.warning('notes file damaged: %s', e)
+            return
+        self._raw, self._state, self._detail = raw, 'ok', ''
+
+    def _read_only(self) -> bool:
+        return self._state in ('unreadable', 'damaged')
+
+    def _backup_ok(self) -> bool:
+        try:
+            _parse(self._bak.read_bytes())
+            return True
+        except (OSError, ValueError):
+            return False
+
+    # ---- public
+
+    def status(self) -> dict:
+        with self._lock:
+            return {'state': self._state, 'detail': self._detail, 'read_only': self._read_only(),
+                    'backup_ok': self._backup_ok()}
+
+    def get(self, sha) -> dict:
+        with self._lock:
+            e = self._items.get(_clean_sha(sha) or '')
+            return _copy(e) if e else {'note': '', 'tags': [], 'favourite': False, 'updated_at': 0.0}
+
+    def items(self) -> dict:
+        with self._lock:
+            return {k: _copy(v) for k, v in self._items.items()}
+
+    def favourites(self) -> set:
+        with self._lock:
+            return {k for k, v in self._items.items() if v['favourite']}
+
+    def all_tags(self) -> list:
+        with self._lock:
+            seen: dict[str, str] = {}
+            for e in self._items.values():
+                for t in e['tags']:
+                    seen.setdefault(t.casefold(), t)
+            return sorted(seen.values(), key=lambda s: (s.casefold(), s))
+
+    def set(self, sha, note=None, tags=None, favourite=None) -> dict:
+        with self._lock:
+            if self._read_only():
+                raise ValueError('Notes are read-only this time: %s' % self._detail)
+            key = _clean_sha(sha)
+            if key is None:
+                raise ValueError('This file has no checksum yet, so a note cannot be attached to it.')
+            if note is not None:
+                if not isinstance(note, str):
+                    raise ValueError('A note must be text.')
+                note = note.strip()
+                if len(note) > MAX_NOTE:
+                    raise ValueError('A note can be at most %d characters long.' % MAX_NOTE)
+            if tags is not None:
+                tags = normalize_tags(tags)
+            if favourite is not None and not isinstance(favourite, bool):
+                raise ValueError('The favourite flag must be yes or no.')
+            old = self._items.get(key)
+            entry = _copy(old) if old else {'note': '', 'tags': [], 'favourite': False, 'updated_at': 0.0}
+            changed = False
+            for field, value in (('note', note), ('tags', tags), ('favourite', favourite)):
+                if value is not None and entry[field] != value:
+                    entry[field] = value
+                    changed = True
+            if not changed:
+                return _copy(entry)
+            entry['updated_at'] = time.time()
+            items = dict(self._items)
+            if _empty(entry):
+                items.pop(key, None)
+            else:
+                items[key] = entry
+            self._save(items)
+            self._items = items
+            return _copy(entry)
+
+    def _save(self, items: dict) -> None:
+        raw = (json.dumps({'version': VERSION, 'items': items}, indent=1, sort_keys=True) + '\n').encode('utf-8')
+        try:
+            if self._raw is not None:
+                try:
+                    config._write_atomic(self._bak, self._raw)
+                except OSError:
+                    log.exception('could not write the notes backup')  # the save itself goes on
+            config._write_atomic(self._path, raw)
+        except OSError as e:
+            log.exception('could not save the notes')
+            raise ValueError('The notes could not be saved (%s). Nothing was changed.' % (e.strerror or e))
+        self._raw = raw
+        self._state, self._detail = 'ok', ''
+
+    def restore_backup(self) -> None:
+        with self._lock:
+            if self._state != 'damaged':
+                raise ValueError('The notes file is not damaged, so there is nothing to restore.')
+            try:
+                raw = self._bak.read_bytes()
+                items = _parse(raw)
+            except (OSError, ValueError):
+                raise ValueError('There is no clean backup of the notes to restore.')
+            kept = config._free_name(self._path, '.broken-%s' % time.strftime('%Y%m%d-%H%M%S'))
+            try:
+                shutil.copyfile(self._path, kept)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                raise ValueError('The damaged notes file could not be kept aside (%s). Nothing was changed.'
+                                 % (e.strerror or e))
+            try:
+                config._write_atomic(self._path, raw)
+            except OSError as e:
+                raise ValueError('The backup could not be put back (%s). Nothing was changed.' % (e.strerror or e))
+            self._items, self._raw = items, raw
+            self._state, self._detail = 'ok', ''

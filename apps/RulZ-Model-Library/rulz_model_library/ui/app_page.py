@@ -625,6 +625,8 @@ class ModelLibraryPage:
                 self.duplicates_tab.set_busy(busy)
             if self.holding_tab is not None:
                 self.holding_tab.set_busy(busy)
+            if self.settings_tab is not None:
+                self.settings_tab.set_busy(busy)  # the folders' Rescan buttons
 
         # Settings that could not be read: nothing may be scanned or hashed in this run
         self._render_notices()

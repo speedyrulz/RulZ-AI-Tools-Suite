@@ -77,6 +77,7 @@ class LibraryTab:
         self._base_box: Any = None  # the base-model select
         self._flags_box: Any = None  # flag chips, "From a RulZ run", "Clear filters"
         self._totals_label: Any = None
+        self._export_btn: Any = None
         self._table: Any = None
         self._detail_box: Any = None
         # what is drawn now: a part is only rebuilt (or sent to the browser) when its own data differs from this
@@ -97,7 +98,11 @@ class LibraryTab:
                 with ui.row().classes('w-full items-center flex-wrap gap-2'):
                     self._base_box = ui.row().classes('items-center gap-2')
                     self._flags_box = ui.row().classes('items-center flex-wrap gap-2')
-            self._totals_label = ui.label('').classes('text-xs rulz-muted')
+            with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
+                self._totals_label = ui.label('').classes('text-xs rulz-muted')
+                self._export_btn = ui.button('Export CSV', icon='download', on_click=self._export_csv, color=None) \
+                    .props('outline dense no-caps size=sm')
+                self._export_btn.tooltip('Download the list as it is filtered now, as a spreadsheet file (CSV)')
 
             with ui.element('div').classes('w-full grid grid-cols-1 lg:grid-cols-12 gap-4 items-start'):
                 with ui.column().classes('lg:col-span-8 w-full min-w-0'):
@@ -323,6 +328,19 @@ class LibraryTab:
             parts.append(f'{fmt_size(dup_bytes)} in duplicates')
         if self._totals_label is not None:
             self._totals_label.set_text(' · '.join(parts))
+
+    def _export_csv(self) -> None:
+        """Download the list as it is filtered now (same search and filters as the table). Nothing is written to disk
+        here: the browser receives the bytes."""
+        try:
+            data = self.library.export_csv(
+                search=self.search, root_id=self.root_id, kind=self.kind, base_model=self.base_model,
+                flag=self.flag, linked_only=self.linked_only,
+            )
+        except Exception as exc:
+            notify_error(f'Could not export the list: {exc}')
+            return
+        ui.download(data, 'model-library.csv', 'text/csv')
 
     def _on_row_click(self, e: Any) -> None:
         args = getattr(e, 'args', None)

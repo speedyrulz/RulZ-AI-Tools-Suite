@@ -50,6 +50,7 @@ class Settings:
     hash_auto: bool = True  # hash new or changed files after each scan
     civitai_auto: bool = False  # look up every hashed file on Civitai (sends only the SHA-256)
     holding_days: int = 30  # held (deleted) files are removed for good after this many days at a start; 0 = never
+    auto_rescan_minutes: int = 0  # rescan the folders that are on every N minutes; 0 = off; allowed 0 or 5..1440
 
 
 def data_dir() -> Path:
@@ -114,6 +115,12 @@ def _check_settings(data, dupes: list[str] | None = None) -> tuple[Settings, lis
         else:
             s.holding_days = 0
             bad.append('holding_days')
+    if 'auto_rescan_minutes' in data:
+        mins = data['auto_rescan_minutes']
+        if isinstance(mins, int) and not isinstance(mins, bool) and (mins == 0 or 5 <= mins <= 1440):
+            s.auto_rescan_minutes = mins
+        else:  # falls back to off; an invalid field, never a settings "problem"
+            bad.append('auto_rescan_minutes')
     if 'roots' in data:
         items = data['roots']
         if not isinstance(items, list):

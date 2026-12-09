@@ -58,6 +58,26 @@ def fresh(entry: dict | None, now: float | None = None) -> bool:
     return isinstance(checked, (int, float)) and (now or time.time()) - checked < CACHE_DAYS * 86400
 
 
+def _preview(images) -> tuple[str, int | float | bool | None]:
+    """(url, nsfw) of the first entry of the answer's images list that is a picture (type 'image' or no type) with a
+    URL; nsfw is its nsfwLevel (else nsfw) as given, None when there is none. ('', None) when there is no picture."""
+    if not isinstance(images, list):
+        return '', None
+    for img in images:
+        if not isinstance(img, dict):
+            continue
+        kind = img.get('type')
+        url = img.get('url')
+        if (kind is not None and kind != 'image') or not isinstance(url, str) or not url:
+            continue
+        for key in ('nsfwLevel', 'nsfw'):
+            value = img.get(key)
+            if isinstance(value, (bool, int, float)):
+                return url, value
+        return url, None
+    return '', None
+
+
 def parse(data: dict, now: float | None = None) -> dict:
     model = data.get('model') if isinstance(data.get('model'), dict) else {}
     model_id, version_id = data.get('modelId'), data.get('id')
@@ -67,6 +87,7 @@ def parse(data: dict, now: float | None = None) -> dict:
         if version_id:
             url += '?modelVersionId=%s' % version_id
     words = data.get('trainedWords')
+    preview_url, preview_nsfw = _preview(data.get('images'))
     return {
         'model': str(model.get('name') or ''),
         'version': str(data.get('name') or ''),
@@ -74,6 +95,8 @@ def parse(data: dict, now: float | None = None) -> dict:
         'url': url,
         'type': str(model.get('type') or ''),
         'trained_words': [str(w) for w in words] if isinstance(words, list) else [],
+        'preview_url': preview_url,
+        'preview_nsfw': preview_nsfw,
         'checked_at': now or time.time(),
     }
 
