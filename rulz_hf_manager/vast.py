@@ -79,6 +79,12 @@ class HostKeyChanged(VastError):
         self.why = why or message
 
 
+class InstanceMoved(VastError):
+    """The attached address answered with a changed host key, vast.ai lists the instance at a new address, and that
+    one does not answer yet. Not a ``HostKeyChanged``: the old address is probably another rental's now, so no page
+    may offer to forget its key; nothing is saved, and the next call looks the instance up again."""
+
+
 # --------------------------------------------------------------------------------------------------
 # API key
 # --------------------------------------------------------------------------------------------------
@@ -539,7 +545,8 @@ def reconnect(conn: Conn, key_changed: bool = False) -> Conn | None:
     (nothing probed): the user decides (Forget this host's key), the app does not go round it through the other route.
     Moved needs positive evidence from a lookup that worked: vast.ai lists a route of the same kind as ``conn``
     ('direct' or 'proxy') and none of its routes is ``conn``'s address. A row that merely leaves a route out (no public
-    IP or port in it), a failed lookup, a missing or a stopped instance are not a move.
+    IP or port in it), a failed lookup, a missing or a stopped instance are not a move. Moved, but no route answers:
+    ``InstanceMoved`` (a plain error, nothing saved), not the changed key of the old address.
 
     A route that answers with a changed host key raises ``HostKeyChanged`` for it (from ``reachable``): it is never
     passed over for a later route. When the instance has left ``conn``'s address, that route is its address now: it is
@@ -575,6 +582,14 @@ def reconnect(conn: Conn, key_changed: bool = False) -> Conn | None:
         if ok:
             save(cand)
             return cand
+    if key_changed:
+        # Moved (checked above), and no new route answers yet. The changed key at conn's address is not this
+        # instance's: never offer to forget it, never save the silent new address.
+        new = next(r for r in inst.routes if r['route'] == conn.route)
+        raise InstanceMoved(
+            f'{inst.title} moved to {new["host"]}:{new["port"]} ({new["route"]} route), which does not answer yet. '
+            f'Its old address {conn.host}:{conn.port} now shows another host key (probably another rental). '
+            'Try Test again in a minute.')
     return None
 
 
@@ -1200,10 +1215,42 @@ def offers_token_retry(st: dict) -> bool:
     return st.get('state') == 'error' and st.get('token_sent') is False
 
 
+# (host, port, user, transfer id) -> the newest status a follow received over its open stream. By the full address,
+# not Conn.key: a manual connection's key is its host only, and two of them on one host may share a transfer id.
+_watched: dict[tuple[str, int, str, str], dict] = {}
+
+
+def _watch_key(conn: Conn, job_id: str) -> tuple[str, int, str, str]:
+    return conn.host.lower(), int(conn.port), conn.user, job_id
+
+
+def watched_status(conn: Conn | None, job_id: str) -> dict | None:
+    """The newest status a running follow of this transfer received (its ``watch`` stream sends one every 2 s over one
+    ssh connection), or None when nobody follows it at ``conn``'s address right now. The page's cards use it between
+    their own, slower refreshes."""
+    return _watched.get(_watch_key(conn, job_id)) if conn else None
+
+
+def _drop_watched(keys: set) -> None:
+    for k in keys:
+        _watched.pop(k, None)
+    keys.clear()
+
+
 def follow(job_id: str, job: Job | None = None, conn: Conn | None = None) -> dict:
     """Follow a transfer on the instance until it ends, reporting into ``job``. Reconnects when the connection drops;
-    the transfer itself never depends on this."""
+    the transfer itself never depends on this. Each status is also kept for ``watched_status`` while its stream is
+    open: it is dropped as soon as the stream ends or fails (never kept while this waits to reconnect, when the
+    transfer may fail and be retried meanwhile)."""
     rem = Remote(conn) if conn else remote()
+    keys: set = set()
+    try:
+        return _follow(rem, job_id, job, keys)
+    finally:
+        _drop_watched(keys)
+
+
+def _follow(rem: Remote, job_id: str, job: Job | None, keys: set) -> dict:
     failures = 0
     while True:
         last: dict = {}
@@ -1211,15 +1258,22 @@ def follow(job_id: str, job: Job | None = None, conn: Conn | None = None) -> dic
             for st in rem.stream('watch', id=job_id, interval=2, timeout=900):
                 last = st
                 failures = 0
+                if st.get('state'):
+                    key = _watch_key(rem.conn, job_id)  # the address it came from (a reconnect may have moved it)
+                    keys.add(key)
+                    _watched[key] = st
                 if job:
                     report(job, st)
                 if st.get('state') in {'done', 'error', 'cancelled', 'stopped'}:
                     return st
+            _drop_watched(keys)  # the stream ended without a final state: what it said last may be old soon
             if not last:
                 raise VastError('The instance sent no status.')
         except KeyRefused:
+            _drop_watched(keys)
             raise  # waiting and reconnecting will not make it accept the key: say so now (the transfer itself goes on)
         except HostKeyChanged:
+            _drop_watched(keys)
             # A restart may have moved the instance and its old address gone to another rental: look it up by id,
             # once, at once. When it still uses this address, or the lookup finds nothing, stop (the page offers to
             # forget the key): waiting will not change the key, and the other route would only go round it.
@@ -1230,6 +1284,7 @@ def follow(job_id: str, job: Job | None = None, conn: Conn | None = None) -> dic
             rem = Remote(fresh)
             continue
         except VastError:
+            _drop_watched(keys)  # before the wait below
             failures += 1
             if failures > 8:
                 raise
