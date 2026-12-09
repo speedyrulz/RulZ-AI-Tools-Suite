@@ -57,6 +57,29 @@ def transfer_shape(st: dict) -> tuple:
             vast.token_was_sent(st))
 
 
+LIVE_FIELDS = ('bytes_done', 'partial', 'files_done', 'speed', 'skipped', 'skipped_by_size', 'replaced')
+
+
+def _done_bytes(st: dict) -> int:
+    return (st.get('bytes_done') or 0) + (st.get('partial') or 0)
+
+
+def with_live(jobs: list[dict], conn: vast.Conn | None) -> list[dict]:
+    """The transfer list with the progress a running Follow received since (``vast.watched_status``: every 2 s over
+    one ssh connection, while the list itself is read every 5 s with a new ssh call each time). Only the progress
+    numbers, only for the same run (``spawned``: set anew by start and by each Retry, kept by the runner; missing on
+    either side means no overlay), only while both say the same state, and never backwards."""
+    out = []
+    for st in jobs:
+        live = vast.watched_status(conn, st.get('id') or '')
+        if live and live.get('spawned') and live.get('spawned') == st.get('spawned') \
+                and live.get('state') == st.get('state') and _done_bytes(live) >= _done_bytes(st) \
+                and (live.get('files_done') or 0) >= (st.get('files_done') or 0):
+            st = {**st, **{k: live[k] for k in LIVE_FIELDS if k in live}}
+        out.append(st)
+    return out
+
+
 def transfer_progress(st: dict) -> float:
     total = st.get('bytes_total') or 0
     done = (st.get('bytes_done') or 0) + (st.get('partial') or 0)
@@ -588,8 +611,11 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
 
     async def load() -> None:
         async def info() -> None:
+            # Read afresh: the cache (up to a minute old, filled by Attach and Test) would show old free space and
+            # running transfers. The rest of the dialog does not wait for it.
+            inst_note.text = 'Checking the instance...'
             try:
-                state['info'] = await instance_info(conn=conn)
+                state['info'] = await instance_info(force=True, conn=conn)
             except Exception as e:  # noqa: BLE001
                 inst_note.text = f'(not reachable: {error_text(e, vast.attached())})'
                 return
@@ -1169,7 +1195,7 @@ async def vast_page() -> None:
     # ======================================================================== remote jobs
     def render_jobs(error: str = '', note: str = '') -> None:
         if state['shown'] and not error and not note and state['jobs']:
-            cards.show(state['jobs'])
+            cards.show(with_live(state['jobs'], state.get('jobs_conn')))
             return
         cards.reset()
         jobs_box.clear()
@@ -1227,7 +1253,9 @@ async def vast_page() -> None:
             if ticket == state['jobs_ticket'] and not attached_elsewhere_shown() \
                     and (vast.same_address(conn, now) or key_changed_at(e, now)):
                 render_jobs(error_text(e, now))
-                if isinstance(e, vast.HostKeyChanged):
+                # On the card too: a changed key (its Forget button), or a move whose new address is silent (no
+                # button: a card that showed Forget for the old address must lose it).
+                if isinstance(e, (vast.HostKeyChanged, vast.InstanceMoved)):
                     show_attached_error(e, now)
         finally:
             if state.get('jobs_inflight') == ticket:
@@ -1428,6 +1456,15 @@ async def vast_page() -> None:
         except Exception as e:  # noqa: BLE001
             notify_error(e)
 
+    def show_live() -> None:
+        """Between the list's refreshes: move the cards on with what a running Follow received (no ssh call here)."""
+        conn = state.get('jobs_conn')
+        if cards.shape is None or not state['shown'] or not state['jobs'] or conn is None:
+            return
+        if any(j.get('state') in ACTIVE_STATES and vast.watched_status(conn, j.get('id') or '')
+               for j in state['jobs']):
+            cards.show(with_live(state['jobs'], conn))
+
     async def auto_refresh() -> None:
         if state.get('jobs_inflight') is not None and state['jobs_inflight'] == state['jobs_ticket']:
             return  # a slow instance: do not stack a new ssh call every 5 s behind the one still running
@@ -1453,4 +1490,5 @@ async def vast_page() -> None:
     ui.context.client.on_delete(page_closed)
     ui.timer(0.01, init, once=True)
     ui.timer(5.0, auto_refresh)
+    ui.timer(1.0, show_live)
     ui.timer(0.15, drain_shell)
