@@ -1402,7 +1402,7 @@ styles (the design guide could not be read).
 
 ## Notes, tags, favourites (`notes.py`, `service.py`, `ui/library_tab.py`)
 
-- `notes.json` in the data folder: `{"version": 1, "entries": {<sha256>: {note, tags, favourite, updated_at}}}`.
+- `notes.json` in the data folder: `{"version": 1, "items": {<sha256>: {note, tags, favourite, updated_at}}}`.
   Every entry must have exactly those keys with the right types; anything else makes the whole file `damaged`.
 - Writes are atomic under one lock; `notes.json.bak` gets the previous content first, and a save whose backup
   cannot be written is refused with nothing changed.
