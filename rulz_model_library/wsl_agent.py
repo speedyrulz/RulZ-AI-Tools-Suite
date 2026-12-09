@@ -321,10 +321,12 @@ def cmd_fileop(args) -> int:
     def notify(kind, path, ident=None) -> None:
         line = {'type': kind, 'path': path}
         if ident:  # (st_dev, st_ino, gen) of a partial this run created: cleanup removes only that very file
-            line.update(dev=ident[0], ino=ident[1])
             gen = ident[2] if len(ident) > 2 else None
-            if isinstance(gen, int) and not isinstance(gen, bool):  # None: the file system keeps no generation
-                line['gen'] = gen
+            is_int = isinstance(gen, int) and not isinstance(gen, bool)
+            if gen is None or is_int:  # anything else: no identity at all (the partial is never removed by it)
+                line.update(dev=ident[0], ino=ident[1])
+                if is_int:  # None: the file system keeps no generation
+                    line['gen'] = gen
         safe_emit(line)
 
     stop = threading.Event()

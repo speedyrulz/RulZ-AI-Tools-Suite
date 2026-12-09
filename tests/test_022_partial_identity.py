@@ -336,7 +336,7 @@ def test_the_agent_puts_gen_on_the_partial_created_line(monkeypatch):
     assert notices == [
         {'type': 'partial-created', 'path': '/d/a.rulz-partial-0123456789ab', 'dev': 11, 'ino': 22, 'gen': 33},
         {'type': 'partial-created', 'path': '/d/b.rulz-partial-0123456789ab', 'dev': 11, 'ino': 23},
-        {'type': 'partial-created', 'path': '/d/c.rulz-partial-0123456789ab', 'dev': 11, 'ino': 24},
+        {'type': 'partial-created', 'path': '/d/c.rulz-partial-0123456789ab'},  # a gen not an int: no identity
         {'type': 'partial-removed', 'path': '/d/b.rulz-partial-0123456789ab'}]
 
 
