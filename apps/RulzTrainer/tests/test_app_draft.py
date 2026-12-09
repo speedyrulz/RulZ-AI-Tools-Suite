@@ -265,8 +265,7 @@ def test_a_stale_rev_gets_409_with_the_current_draft(server):
         "No dataset: pick at least one (datasets), or set dataset_dir"]
 
 
-@pytest.mark.parametrize("changes", [{"no_such_key": 1, "seed": 7}, {"race_configs": [], "seed": 7},
-                                     {"merge_loras": [], "seed": 7}])
+@pytest.mark.parametrize("changes", [{"no_such_key": 1, "seed": 7}])  # (stage 2c: every control is taken)
 def test_an_unknown_or_refused_key_changes_nothing(server, changes):
     r = server.patch(0, changes)
     assert r.status_code == 400 and r.json()["error"] == "bad_request"
@@ -744,6 +743,7 @@ def test_no_key_the_draft_serves_or_takes_is_a_secret():
     keys = list(form.w) + list(form.extras)
     taken = draft.taken_keys(form)
     assert set(taken) == set(keys) - set(draft.NOT_TAKEN) and set(draft.NOT_TAKEN) <= set(keys)
+    assert draft.NOT_TAKEN == {}  # (stage 2c: the race rows and the Merge LoRAs rows are taken too)
     named = sorted(k for k in keys if SECRET.search(k))
     fields = sorted(f for f in TrainConfig.__dataclass_fields__ if SECRET.search(f))
     assert set(named) | set(fields) <= NOT_SECRET, (

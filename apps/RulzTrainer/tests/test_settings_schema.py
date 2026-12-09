@@ -59,9 +59,23 @@ def test_level_section_and_type_come_from_closed_sets(entries):
         assert e["level"] in schema.LEVELS, e["key"]
         assert e["type"] in schema.TYPES, e["key"]
         assert schema.SECTIONS[e["section_order"]] == e["section"], e["key"]
-        # (a label is the classic page's: 29 settings with no classic control have none yet)
         assert e["hint"].strip(), f"{e['key']} needs a hint"
         assert isinstance(e["classic_advanced_only"], bool) and isinstance(e["in_wizard"], bool), e["key"]
+
+
+def test_every_setting_has_a_label_and_a_hint_and_no_label_is_only_its_key(entries):
+    """No setting is shown by its key (stage 2c): every entry has a label and a hint, and no label is the key itself
+    or a snake_case name (a label like "Seed" for seed is a word, not the key)."""
+    bad = []
+    for e in entries:
+        label = e["label"].strip()
+        if not label:
+            bad.append(f"{e['key']}: no label")
+        elif label == e["key"] or re.fullmatch(r"[a-z0-9]+(_[a-z0-9]+)+", label):
+            bad.append(f"{e['key']}: the label is only the key ({label!r})")
+        if not e["hint"].strip():
+            bad.append(f"{e['key']}: no hint")
+    assert not bad, bad
 
 
 def test_orders_are_unique_inside_a_section(entries):
@@ -304,10 +318,57 @@ def test_form_keys_name_controls_of_the_form_for_every_field(computed, fields, e
         assert keys == sorted(keys, key=spec_keys.index), field
         if field in spec_keys and field not in form_keys.EXCEPTIONS:  # a control of its own name edits it
             assert field in keys, field
-    for e in entries:  # a setting the classic page labels has a control
-        assert not e["label"] or keys_of[e["key"]], e["key"]
+    for e in entries:  # a setting the classic page shows (in one of its sections) has a control that edits it
+        assert not e["classic_section"] or keys_of[e["key"]], e["key"]
     for field, (keys, reason) in form_keys.EXCEPTIONS.items():
         assert field in fields and reason.strip() and all(k in spec_keys for k in keys), field
+
+
+UI_KINDS = {"number", "text", "textarea", "select", "radio", "switch", "checkbox", "datasets", "race_rows",
+            "merge_rows", "file", "folder"}
+
+
+def test_the_schema_describes_every_control_of_the_form():
+    """Stage 2c: controls holds every control of the classic form (Form.w and Form.extras: the draft's keys) with a
+    page-facing kind and a label that is not its key, and only what never changes with the form's state (no value,
+    no choices: those are the draft's)."""
+    import webui
+    from rulztrainer.app import rules
+
+    served = schema.controls()
+    spec = rules.load_spec()["controls"]
+    assert list(served) == [c["key"] for c in spec]
+    form = webui.headless_form()
+    assert set(served) == set(form.w) | set(form.extras)
+    for key, c in served.items():
+        assert c["kind"] in UI_KINDS, key
+        assert c["label"].strip() and c["label"] != key, key
+        assert set(c) <= {"kind"} | set(schema.CONTROL_MEMBERS), (key, sorted(c))
+    kinds = {k: c["kind"] for k, c in served.items()}
+    assert {k for k, v in kinds.items() if v == "folder"} == {"output_dir", "tokenizer_path", "resume_state", "reg_dir"}
+    assert {k for k, v in kinds.items() if v == "file"} == {
+        "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file", "training_adapter", "resume_from",
+        "turbo_lora", "turbo_lora_2", "sample_model_path", "sample_lora", "cfg_path"}
+    assert (kinds["datasets"], kinds["race_configs"], kinds["merge_loras"]) == ("datasets", "race_rows", "merge_rows")
+    merge = served["merge_loras"]["rows_of"]
+    assert merge["strength"] == {"kind": "number", "label": "Strength", **rules.MERGE_STRENGTH}
+    assert merge["expert"]["option_pairs"] == [[k, v] for k, v in rules.MERGE_EXPERTS.items()]
+
+
+def test_every_setting_a_race_row_may_change_can_be_drawn():
+    """Every key of race.ALLOWED is in the race rows' rows_of.settings and resolves to a control of the form (drawn by
+    its own entry in controls) or to a type the page draws generically, and has a label."""
+    from rulztrainer import race
+
+    served = schema.controls()
+    settings = served["race_configs"]["rows_of"]["settings"]
+    assert set(settings) == set(race.ALLOWED)
+    for key, item in settings.items():
+        if item.get("control"):
+            assert key in served and served[key]["label"].strip(), key
+        else:
+            assert item["type"] in {"number", "switch", "text", "names", "numbers"} and item["label"].strip(), key
+    assert settings["lora_targets"]["type"] == "names" and "q" in settings["lora_targets"]["choices"]
 
 
 def test_form_key_is_the_one_control_or_null():
@@ -356,7 +417,8 @@ def test_schema_route_body_and_etag(world):
     r = world.client.get("/api/v1/schema")
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/json")
     body = r.json()
-    assert set(body) == {"version", "sections", "families", "levels", "settings"} and body["version"] == 1
+    assert set(body) == {"version", "sections", "families", "levels", "settings", "controls"} and body["version"] == 1
+    assert body["controls"] == schema.controls()
     assert len(body["settings"]) == len(dataclasses.fields(TrainConfig))
     seed = next(s for s in body["settings"] if s["key"] == "seed")
     assert seed["default"] == TrainConfig().seed and seed["restricted"] == {} and "label" in seed

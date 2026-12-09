@@ -17,6 +17,9 @@ from pathlib import Path
 SCHEMA_FILE = Path(__file__).with_name("settings_schema.json")
 # which controls of the classic form (the draft's keys) edit each field: computed by tests/golden/form_keys.py --write
 FORM_KEYS_FILE = Path(__file__).with_name("settings_form_keys.json")
+# the classic form's control spec, written from the real page by tests/golden/record_model_rules.py --dump-controls
+CONTROLS_FILE = Path(__file__).with_name("form_controls.json")
+CONTROL_MEMBERS = ("label", "min", "max", "step", "placeholder", "multiple", "rows_of")
 VERSION = 1
 LEVELS = ("guided", "all", "experimental", "config")
 TYPES = ("str", "int", "float", "bool", "list", "list[str]", "list[int]", "list[float]", "list[dict]", "bool | str")
@@ -148,10 +151,27 @@ def form_key_of(field: str) -> str | None:
     return form_key(field, _form_keys().get(field, []))
 
 
-def build(path: Path = SCHEMA_FILE, form_keys_path: Path = FORM_KEYS_FILE) -> dict:
-    """The served document: {"version", "sections", "families", "levels", "settings"}. Each setting is its stored entry
-    plus "default", "restricted" ({family: {...}} from availability(); {} when no family restricts it), "form_keys"
-    (the draft's keys that edit it, from settings_form_keys.json) and "form_key" (form_key())."""
+def controls(path: Path = CONTROLS_FILE) -> dict[str, dict]:
+    """Every control of the classic form (the draft's keys, in the page's order) as the new page draws it: what never
+    changes with the form's state, from the control spec the real page writes (form_controls.json, --dump-controls):
+    "kind" (the page-facing kind: number, text, textarea, select, radio, switch, checkbox, datasets, race_rows,
+    merge_rows, file, folder), "label", and where the control has them "min", "max", "step", "placeholder", "multiple",
+    "rows_of" (a row editor's row). What changes with the state (choices, a label that follows the model) is the
+    draft's fields[key]."""
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    out = {}
+    for c in spec["controls"]:
+        item = {"kind": c["ui_kind"]}
+        item.update({m: c[m] for m in CONTROL_MEMBERS if m in c})
+        out[c["key"]] = item
+    return out
+
+
+def build(path: Path = SCHEMA_FILE, form_keys_path: Path = FORM_KEYS_FILE, controls_path: Path = CONTROLS_FILE) -> dict:
+    """The served document: {"version", "sections", "families", "levels", "settings", "controls"}. Each setting is its
+    stored entry plus "default", "restricted" ({family: {...}} from availability(); {} when no family restricts it),
+    "form_keys" (the draft's keys that edit it, from settings_form_keys.json) and "form_key" (form_key()); "controls"
+    is controls()."""
     entries = load_entries(path)
     default, restricted = defaults(), availability()
     keys_of = load_form_keys(form_keys_path)
@@ -165,7 +185,7 @@ def build(path: Path = SCHEMA_FILE, form_keys_path: Path = FORM_KEYS_FILE) -> di
         settings.append(item)
     used = sorted({(e["section_order"], e["section"]) for e in entries})
     return {"version": VERSION, "sections": [{"name": n, "order": o} for o, n in used], "families": families(),
-            "levels": list(LEVELS), "settings": settings}
+            "levels": list(LEVELS), "settings": settings, "controls": controls(controls_path)}
 
 
 @functools.lru_cache(maxsize=1)

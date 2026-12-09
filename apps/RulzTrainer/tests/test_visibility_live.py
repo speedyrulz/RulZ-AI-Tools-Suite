@@ -72,6 +72,13 @@ def test_the_page_equals_the_table(swept):
                         f"{'shown' if m['table'] else 'hidden'} ({m['state']})" for m in bad[:25])
     assert not bad, (f"{len(bad)} differences between the classic page and rules.VISIBLE (NiceGUI "
                      f"{swept['nicegui']}):\n  {shown}")
+    # stage 2c: in every state the draft brought the page's state serves the page's choices (values and labels) and
+    # labels (what changes with the state is the draft's fields, the rest the schema's controls)
+    assert swept["fields_compared"] == swept["states"], (swept["fields_compared"], swept["states"])
+    fields_bad = "\n  ".join(f"{m['key']} {m['what']}: page {m['page']}, draft {m['draft']} ({m['state']})"
+                             for m in swept["field_mismatches"][:25])
+    assert not swept["field_mismatches"], (f"{len(swept['field_mismatches'])} differences between the classic page "
+                                           f"and the draft's fields:\n  {fields_bad}")
     never = sorted(k for k in rules.VISIBLE if swept["seen"].get(k) != [False, True])
     assert not never, f"table entries the sweep never saw both shown and hidden: {never}"
     # the entries the table does not chain to the control they read (the EVA boxes, the FP4 backward cache): each

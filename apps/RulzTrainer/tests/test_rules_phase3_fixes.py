@@ -264,7 +264,10 @@ def test_a_load_keeps_its_own_learning_rate_and_optimizer(spec):
 # ---------------------------------------------------------------- bug 4: names in the notices
 def test_reset_notices_name_the_settings_labels_in_the_pages_order():
     assert rules.setting_label("train_frames") == "Frames per training clip"
-    assert rules.setting_label("model_source") == "model_source"  # (no label in the settings list: its name)
+    # (stage 2c: every setting has a label, model_source and race_configs among the 28 that had none)
+    assert rules.setting_label("model_source") == "Model source"
+    assert rules.setting_label("race_configs") == "Race configurations"
+    assert rules.setting_label("not_a_setting") == "not_a_setting"  # (a name the list does not hold: kept)
     f = webui.headless_form()
     f.from_config(TrainConfig(model_path="stabilityai/stable-diffusion-xl-base-1.0", optimizer="keel",
                               keel_face_gain=0.5, finetune=True))

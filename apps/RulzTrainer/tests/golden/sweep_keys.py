@@ -31,12 +31,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import record_model_rules as rec  # noqa: E402
 
 SKIP = {  # keys not swept, with the reason
-    "race_configs": "the race rows: a list of row dicts (the golden's race scenarios set the race)",
-    "merge_loras": "the Merge LoRAs rows: a list of row dicts that name files",
-    "device": "the Training GPU: this machine's GPUs (left out of every record)",
+    "device":"the Training GPU: this machine's GPUs (left out of every record)",
     "text_encoder_device": "this machine's GPUs (its choices are left out of every record)",
 }
 NOT_COMPARED = ("the control is hidden", "the control is disabled")  # the page's checks only
+# the row editors' other values (stage 2c): two race rows (one changes allowed settings, one names a setting a race
+# shares), two Merge LoRAs rows (one with an expert, which a family that is not Wan 2.2 A14B puts to "both")
+ROWS = {
+    "RaceRows": [{"name": "a", "learning_rate": 0.0002, "lora_targets": ["q", "k"]}, {"name": "b", "steps": 500}],
+    "MergeLoraRows": [{"path": "C:/nowhere/a.safetensors", "strength": 0.5, "expert": "high"},
+                      {"path": "C:/nowhere/b.safetensors", "strength": 1.0, "expert": "both"}],
+}
+COMPOSITES = ("DatasetPicker", "DatasetsControl", "RaceRows", "RaceRowsControl", "MergeLoraRows", "MergeRowsControl")
 
 
 def another_value(entry: dict, dataset: str):
@@ -47,7 +53,7 @@ def another_value(entry: dict, dataset: str):
     if key == "datasets":
         return [{"path": dataset}]
     if entry.get("class"):
-        return None
+        return ROWS.get(entry["class"])
     c = rules.spec_control(entry)
     v = c.value
     if c.kind in rules.CHOICE_KINDS and c.options is not None:
@@ -80,12 +86,12 @@ def plan(dataset: str, keys: list[str] | None, first: int | None) -> list[tuple[
 
 
 def composite_safe(cls):
-    """The recorder's user check, given the datasets picker: a composite with no element of its own is never greyed
-    out or hidden itself (its box is a section's)."""
+    """The recorder's user check, given a composite (the datasets picker, the race rows, the Merge LoRAs rows): a
+    composite with no element of its own is never greyed out or hidden itself (its box is a section's)."""
 
     class Sweeper(cls):
         def check_user_can(self, widget, value, label) -> None:
-            if type(widget).__name__ in ("DatasetPicker", "DatasetsControl"):
+            if type(widget).__name__ in COMPOSITES:
                 return
             super().check_user_can(widget, value, label)
 
@@ -166,7 +172,7 @@ def find_inputs(dataset: str) -> tuple[dict, int]:
     spec = {c["key"]: c for c in rules.load_spec()["controls"]}
     base = webui.headless_form(notify=lambda *a, **k: None)
     drivers = draft.driver_keys(base)
-    left = set(SKIP) | set(draft.NOT_TAKEN)
+    left = set(SKIP) | set(draft.NOT_TAKEN) | set(draft.ROW_KEYS)  # (the row editors: no rule reads them)
     moves = {k: v for k, e in spec.items() if k not in drivers and k not in left
              and (v := another_value(e, dataset)) is not None}
     moves["finetune_extract_ranks"] = "128"  # ("64zq" is text to_config refuses: every rule reading it raises)
