@@ -80,7 +80,7 @@ def test_caption_target_prefers_a_same_name_json_only_for_json_caption_models(tm
     assert webui.caption_target(img, True) == (tmp_path / "a.json", True)
     # MOSS, Krea, Qwen, Klein, Z-Image, SDXL train on the .txt: a .json beside it is not shown or overwritten
     assert webui.caption_target(img, False) == (tmp_path / "a.txt", False)
-    assert webui.JSON_CAPTION_ARCHS == {"fibo2", "ideogram4"}
+    assert webui.JSON_CAPTION_ARCHS == {"fibo2", "ideogram4", "ideogram46"}
 
 
 def test_json_caption_problem_warns_and_never_refuses():

@@ -25,7 +25,7 @@ def test_defaults_are_single_files_turbo_and_sam3():
     assert (c.sample_steps, c.sample_cfg, c.sample_shift) == (12, 1.0, 5.0) == (*ARCH_SAMPLE_DEFAULTS["moss_image"], 5.0)
     assert ARCH_SAMPLE_DEFAULTS == {"moss_image": (12, 1.0), "krea2": (8, 1.0), "fibo2": (4, 1.0),
                                     "qwen_image21": (8, 1.0),
-                                    "ideogram4": (8, 1.0),
+                                    "ideogram4": (8, 1.0), "ideogram46": (12, 1.0),
                                     "minimax_h3": (8, 1.0), "flux2_klein": (4, 1.0),
                                     "sdxl": (8, 1.0), "ltx2": (8, 1.0), "ltx25": (8, 1.0),
                                     "wan22_14b": (4, 1.0), "wan22_14b_i2v": (4, 1.0)}
