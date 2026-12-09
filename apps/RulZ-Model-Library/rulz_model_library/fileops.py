@@ -62,11 +62,13 @@ def run_wsl(distro: str, req: dict, progress: Callable[[int, int, str], None] | 
                     pass
         elif t in NOTICES:
             if notify and isinstance(line.get('path'), str):
-                # a partial's (st_dev, st_ino, gen): gen None when absent (no generation on that file system) or not
-                # an int; no identity at all without dev and ino
+                # a partial's (st_dev, st_ino, gen): gen None when absent (no generation on that file system); no
+                # identity at all without int dev and ino, or with a gen that is there but not an int (like
+                # fsops.run_op's cleanup-partial: a line that cannot be trusted never lets device and inode decide)
                 dev, ino, gen = line.get('dev'), line.get('ino'), line.get('gen')
                 ok = [isinstance(x, int) and not isinstance(x, bool) for x in (dev, ino, gen)]
-                notify(t, line['path'], (dev, ino, gen if ok[2] else None) if ok[0] and ok[1] else None)
+                good = ok[0] and ok[1] and ('gen' not in line or ok[2])
+                notify(t, line['path'], (dev, ino, gen if 'gen' in line else None) if good else None)
         elif t == 'result':
             result.update(line)
         elif t == 'error':

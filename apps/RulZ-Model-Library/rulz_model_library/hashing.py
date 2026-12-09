@@ -308,11 +308,15 @@ class HashQueue:
 
     def _hash_windows(self, path: str) -> dict | None:
         try:
-            st = os.stat(path)
             h = hashlib.sha256()
             buf = bytearray(CHUNK)
             view = memoryview(buf)
             with open(path, 'rb', buffering=0) as f:
+                # checks use the OPENED file (fstat of the handle), and the path must still name that very file
+                # (device + file index): a rename over the path during the read must not keep the old bytes' hash
+                st = os.fstat(f.fileno())
+                if not os.path.samestat(st, os.stat(path)):
+                    return {'error': 'the file changed while it was hashed'}
                 while True:
                     while not self._gate.wait(0.3):
                         if self._cancel.is_set():
@@ -324,10 +328,12 @@ class HashQueue:
                         break
                     h.update(view[:n])
                     self._current_done += n
-            st2 = os.stat(path)
+                st2 = os.fstat(f.fileno())
+                st3 = os.stat(path)
         except OSError as e:
             return {'error': str(e)}
-        if st2.st_size != st.st_size or st2.st_mtime != st.st_mtime:
+        if (st2.st_size != st.st_size or st2.st_mtime != st.st_mtime or not os.path.samestat(st, st3)
+                or st3.st_size != st.st_size or st3.st_mtime != st.st_mtime):
             return {'error': 'the file changed while it was hashed'}
         return {'sha256': h.hexdigest(), 'size': st.st_size, 'mtime': st.st_mtime}
 

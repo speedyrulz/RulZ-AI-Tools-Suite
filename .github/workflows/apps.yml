@@ -118,8 +118,8 @@ jobs:
 
   # RulZ Model Library's tests on Linux. The build job runs them on Windows, where the tests of the file actions
   # inside WSL (POSIX permissions, symlinks, inode numbers on ext4, 0700 holding folders) are skipped; here they run.
-  # Python 3.10 is the oldest version the app supports. Nothing needs this job, so a release does not wait for it,
-  # but a pull request shows it as a check.
+  # Python 3.11 is the oldest version the app supports (NiceGUI 4 needs it). Nothing needs this job, so a release
+  # does not wait for it, but a pull request shows it as a check.
   model-library-linux:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.apps), 'model-library')
@@ -131,7 +131,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.11'
       - name: Run the Model Library tests on Linux
         run: |
           python -m pip install --quiet -r requirements.txt pytest
