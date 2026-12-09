@@ -15,7 +15,7 @@ explicit_arch drive, and the orders are compared like any other state.
 The run here (about 2 minutes on CPU) takes, where a condition names families, one family that makes them hold and the
 fresh page's; the stale orders: "Custom, then the path" for every family group, the others on one video family (and the
 loaded model type orders with the LTX-2.5 type).
-RULZ_VISIBILITY_FULL=1 runs every family group in both (about 10 minutes)."""
+RULZ_VISIBILITY_FULL=1 runs every family group in both and in the Wizard's part (about 13 minutes; 1441 states)."""
 import json
 import os
 import subprocess
@@ -88,3 +88,79 @@ def test_the_stale_orders_ran(swept):
     test_the_page_equals_the_table, like every other state)."""
     assert set(swept["orders"]) == STALE_ORDERS, (sorted(STALE_ORDERS - set(swept["orders"])),
                                                   sorted(set(swept["orders"]) - STALE_ORDERS))
+
+
+# the setup Wizard's family settings (stage 2b B1): show_if=(Wizard.MODEL_STATE, ...), the page's model source
+# and the families each is shown for (this list is the test's own: the page is held against it, not against the
+# Wizard's conditions). All but the first three also need the Advanced switch, which the sweep turns on; the trigger
+# word note is a character's only.
+WIZARD_FAMILY_SETTINGS = {
+    "Trigger word on Ideogram 4": {"ideogram4"},
+    "Ideogram 4 captions": {"ideogram4"},
+    "LTX-2.5 captions": {"ltx25"},
+    "Train Krea's text fusion": {"krea2"},
+    "Train the attention gate": {"krea2"},
+    "Training adapter": {"qwen_image21", "zimage", "minimax_h3", "p_h3_image", "minimax_h3_image"},
+    "Preview with Krea 2 Turbo": {"krea2"},
+    "Preview with Anima Turbo": {"anima"},
+}
+WIZARD_CHARACTER_ONLY = {"Trigger word on Ideogram 4"}
+
+
+def test_the_wizard_follows_the_model(swept):
+    """The setup Wizard's conditional settings equal their condition worked out afresh in every state of part 7 (the
+    family ones follow the model source on a typed path, a Load, a reload, Reset and a loaded model type), and each
+    family setting was seen shown and hidden."""
+    wiz = swept["wizard"]
+    assert wiz["states"] >= 14, wiz["states"]
+    bad = "\n  ".join(f"{m['setting']}: page {'shown' if m['page'] else 'hidden'}, condition "
+                      f"{'shown' if m['condition'] else 'hidden'} ({m['state']})" for m in wiz["mismatches"][:25])
+    assert not wiz["mismatches"], f"{len(wiz['mismatches'])} Wizard settings shown or hidden wrongly:\n  {bad}"
+    assert set(wiz["family_titles"]) == set(WIZARD_FAMILY_SETTINGS), wiz["family_titles"]
+    never = sorted(t for t in WIZARD_FAMILY_SETTINGS if wiz["seen"].get(t) != [False, True])
+    assert not never, f"Wizard family settings never seen both shown and hidden: {never}"
+    # the page against this file's own list: in each state, exactly the settings of the model's family are shown (the
+    # comparison above would pass a condition that names the wrong family; this one does not)
+    assert len(wiz["shown"]) == wiz["states"] and all(s["advanced"] for s in wiz["shown"]), wiz["shown"][:3]
+    wrong = []
+    for s in wiz["shown"]:
+        expect = sorted(t for t, fams in WIZARD_FAMILY_SETTINGS.items()
+                        if s["family"] in fams and (s["character"] or t not in WIZARD_CHARACTER_ONLY))
+        if s["shown"] != expect:
+            wrong.append(f"{s['state']} (family {s['family']}): shown {s['shown']}, expected {expect}")
+    assert not wrong, "The Wizard's family settings on the page differ from the list:\n  " + "\n  ".join(wrong[:20])
+    met = {s["family"] for s in wiz["shown"]}
+    unmet = sorted(t for t, fams in WIZARD_FAMILY_SETTINGS.items() if not fams & met)
+    assert not unmet, f"no state of a family that shows: {unmet} (families met: {sorted(met)})"
+    assert any(s["character"] for s in wiz["shown"] if s["family"] == "ideogram4"), "the trigger word note's case"
+    # the model source tells its listeners (the Wizard's) of a Load, and of a second Load of the same path whose
+    # model type alone differs (no field changes: only the engine's explicit_arch hook reaches them)
+    assert wiz["heard_after_load"] and wiz["heard_after_load"][-1] == "ltx25", wiz["heard_after_load"]
+    assert wiz["heard_after_second_load"] and wiz["heard_after_second_load"][-1] == "krea2", \
+        wiz["heard_after_second_load"]
+    # the Wizard's listener on its own (no form field changed): the model source's family set to Krea 2 shows Krea's
+    # three settings and moves nothing else; put back, they hide again
+    alone = wiz["listener_alone"]
+    assert alone["swapped_to"] == "krea2", alone
+    assert alone["moved"] == ["Preview with Krea 2 Turbo", "Train Krea's text fusion", "Train the attention gate"], \
+        alone
+    assert alone["not_back"] == [], alone
+
+
+def test_the_model_source_tells_its_listeners_once_per_change():
+    """ModelShowHide runs its listeners after a change of its value only, and a listener that raises is reported
+    (rules._report) while the others still run."""
+    import webui
+
+    heard, reported = [], []
+    view = webui.ModelShowHide(("a",))
+    view.listeners += [lambda: 1 / 0, lambda: heard.append(view.state)]
+    rules.ERROR_SINKS.append(reported.append)
+    try:
+        view.state = ("a",)
+        assert heard == [] and reported == []
+        view.state = ("b",)
+    finally:
+        rules.ERROR_SINKS.remove(reported.append)
+    assert heard == [("b",)]
+    assert len(reported) == 1 and isinstance(reported[0], ZeroDivisionError)

@@ -2673,11 +2673,24 @@ class ModelShowHide:
     on each of its three inputs: a change of the model preset's value, of the model path's value (whoever sets them),
     and an assignment of the engine's explicit_arch (its hook). A site's function reads only that value. NiceGUI drops
     the links when the page's elements go (the holder is then collected); the state must be set before the first
-    binding, or NiceGUI would poll the holder."""
-    state = BindableProperty()
+    binding, or NiceGUI would poll the holder.
+
+    The setup Wizard's family conditions follow the same value without a binding of their own (each also reads the
+    Advanced switch and other settings): `listeners` are run after the bound sites, by NiceGUI's own change callback
+    of the property, so only when the value changed. A listener that raises is reported as a change handler's error
+    is (rules._report) and the others still run, as the engine's explicit_arch hook does."""
+    state = BindableProperty(on_change=lambda holder, _value: holder.tell_listeners())
 
     def __init__(self, state: form_rules.ModelState):
+        self.listeners: list = []  # no-argument functions run when the state changes (the Wizard's)
         self.state = state
+
+    def tell_listeners(self) -> None:
+        for listener in list(self.listeners):
+            try:
+                listener()
+            except Exception as e:  # noqa: BLE001 - reported, as a change handler's (rules.Control._fire)
+                form_rules._report(e)
 
 
 class Form:
@@ -11543,9 +11556,17 @@ class Wizard:
              ("training", "Training", "school"), ("samples", "Samples & probes", "image"),
              ("extras", "Extras", "science"), ("review", "Review & start", "rocket_launch"))
     LAST_STEP = STEPS[-1][0]
+    # show_if=(MODEL_STATE, predicate): the predicate gets the page's model source's value (rules.ModelState: preset,
+    # path, family, effective family) and re-runs when it changes, as the Train tab's model sites do
+    MODEL_STATE = "<the model source>"
 
-    def __init__(self, f: Form, gpus: list[str], start, goto, enqueue=None):
+    def __init__(self, f: Form, gpus: list[str], start, goto, enqueue=None, model_view: ModelShowHide | None = None):
         self.f, self.w = f, f.w
+        # the page's model source (build_page's ModelShowHide): the family conditions read it and follow its changes
+        self.model_view = model_view
+        self.model_conditional: list[tuple] = []  # the (element, predicate) pairs of .conditional that read it
+        if model_view is not None:
+            model_view.listeners.append(self.update_model_visibility)
         self.gpus = gpus  # torch device names for the device select
         self.start = start  # start_job(): starts training from the form, True when it started
         self.enqueue = enqueue  # queue_job(): adds the form's run to the training queue
@@ -11635,9 +11656,13 @@ class Wizard:
 
     def show_when(self, element, when, adv: bool = False, show_if=None):
         """Show an element only while `when()` holds, the Advanced switch is on (adv) and show_if=(form key,
-        predicate) holds for that widget's value."""
+        predicate) holds for that widget's value; show_if=(MODEL_STATE, predicate): for the model source's value."""
         conds = [c for c in (when, (lambda: self.adv) if adv else None) if c is not None]
-        if show_if is not None:
+        reads_model = show_if is not None and show_if[0] == self.MODEL_STATE
+        if reads_model:
+            pred = show_if[1]
+            conds.append(lambda: pred(self.model_now()))
+        elif show_if is not None:
             key, pred = show_if
             conds.append(lambda: pred(self.w[key].value))
             if key not in self.watched:
@@ -11646,11 +11671,24 @@ class Wizard:
         if conds:
             pred_all = lambda: all(c() for c in conds)  # noqa: E731
             self.conditional.append((element, pred_all))
+            if reads_model:
+                self.model_conditional.append((element, pred_all))
             element.visible = bool(pred_all())
         return element
 
+    def model_now(self) -> form_rules.ModelState:
+        """The model source's value (the page's ModelShowHide; worked out from the form without a page)."""
+        return self.model_view.state if self.model_view is not None else model_state(self.f.rules)
+
     def update_visibility(self):
         for element, when in self.conditional:
+            element.visible = bool(when())
+
+    def update_model_visibility(self):
+        """The model source changed (the model preset, the model path, the loaded model type): the conditions that
+        read it re-run, and only those (the others follow their own inputs; a change of any other setting the Wizard
+        shows still re-runs all of them through refresh)."""
+        for element, when in self.model_conditional:
             element.visible = bool(when())
 
     @contextmanager
@@ -12079,9 +12117,7 @@ class Wizard:
                           "Community reports: a plain 'woman' or 'man' (or the person's real name) works better than "
                           "a made-up token, which Ideogram 4 printed as text in the picture. Not tested in RulZ AI "
                           "Trainer; what you type above is used as it is.",
-                          when=self.is_character,
-                          show_if=("model_preset",
-                                   lambda p: preset_arch(p, self.w["model_path"].value) == "ideogram4")):
+                          when=self.is_character, show_if=(self.MODEL_STATE, lambda m: m.family == "ideogram4")):
             pass
         with ui.column().classes("w-full gap-2") as focus_box:  # a character's only: nothing else is scored
             ui.label("What should the likeness cover?").classes("rz-setting-title pt-2")
@@ -12335,15 +12371,13 @@ class Wizard:
                           "the first object element's description, or adds one; some trainers put it in "
                           "high_level_description instead (community reports). Test with prompts in the caption style. For long JSON "
                           "captions set Max caption tokens to 2048.",
-                          show_if=("model_preset",
-                                   lambda p: preset_arch(p, self.w["model_path"].value) == "ideogram4")):
+                          show_if=(self.MODEL_STATE, lambda m: m.family == "ideogram4")):
             pass
         with self.setting(None, "LTX-2.5 captions",
                           "LTX-2.5 was trained on long single-paragraph audio-visual captions (describing the scene, "
                           "motion, camera and sound together) and does worse on short ones. Write full "
                           "single-paragraph captions for both training clips and sample prompts.",
-                          show_if=("model_preset",
-                                   lambda p: preset_arch(p, self.w["model_path"].value) == "ltx25")):
+                          show_if=(self.MODEL_STATE, lambda m: m.family == "ltx25")):
             pass
         adv_keys = ["resolutions", "enable_buckets", "flip_augment", "crop_augment", "face_refs", "body_refs",
                     "look_warmup"]
@@ -12514,7 +12548,7 @@ class Wizard:
         with self.setting("batch_size", "Batch size",
                           "Photos per step. Larger batches need more memory and, for LoRAs, rarely help.", adv=True):
             self.bind(ui.number("Batch size", min=1, precision=0), "batch_size").classes("w-full")
-        is_krea = ("model_preset", lambda p: preset_arch(p, self.w["model_path"].value) == "krea2")
+        is_krea = (self.MODEL_STATE, lambda m: m.family == "krea2")
         with self.setting("target_text_fusion", "Train Krea's text fusion",
                           "Krea 2 mixes 12 layers of its text encoder in four text-fusion blocks before the main "
                           "model. The usual LoRA leaves them under-trained: boosting them on finished LoRAs lifted "
@@ -12525,10 +12559,8 @@ class Wizard:
                           "Every Krea 2 attention has a sigmoid gate on its output. Krea's own LoRAs train it.",
                           show_if=is_krea, adv=True):
             self.bind(ui.switch("Attention gate"), "target_attn_gate")
-        is_qwen = ("model_preset", lambda p: preset_arch(p, self.w["model_path"].value) in ("qwen_image21", "zimage",
-                                                                                              "minimax_h3",
-                                                                                              "p_h3_image",
-                                                                                              "minimax_h3_image"))
+        is_qwen = (self.MODEL_STATE, lambda m: m.family in ("qwen_image21", "zimage", "minimax_h3", "p_h3_image",
+                                                            "minimax_h3_image"))
         with self.setting("adapter_mode", "Training adapter",
                           "A small LoRA that stays on while your LoRA trains and off for samples and probes, and is "
                           "never saved into it. Fizgig measured on Qwen-Image 2.1: without one, LoRAs collapse into "
@@ -12654,13 +12686,13 @@ class Wizard:
                           "A full-body, upright shot, for the body score. Empty = no body probe.",
                           when=self.has_body, adv=True):
             self.bind(ui.textarea("Body probe prompt").props("autogrow"), "probe_body_prompt").classes("w-full")
-        is_krea = ("model_preset", lambda p: preset_arch(p, self.w["model_path"].value) == "krea2")
+        is_krea = (self.MODEL_STATE, lambda m: m.family == "krea2")
         with self.setting("sample_model_path", "Preview with Krea 2 Turbo",
                           "Renders previews and probes with Krea-2-Turbo carrying your LoRA, while training stays on "
                           "Raw: Turbo needs 8 steps without guidance where Raw needs 28 or more with it. Empty = "
                           "preview on Raw.", show_if=is_krea, adv=True):
             self.bind(ui.input("Sampling model (repo id or folder)"), "sample_model_path").classes("w-full")
-        is_anima = ("model_preset", lambda p: preset_arch(p, self.w["model_path"].value) == "anima")
+        is_anima = (self.MODEL_STATE, lambda m: m.family == "anima")
         with self.setting("sample_model_path", "Preview with Anima Turbo",
                           "Renders previews and probes on Anima Turbo (10 steps, no guidance) carrying your LoRA, while "
                           "training stays on Base: the model card says to generate on Turbo. The prompts are cached "
@@ -22253,13 +22285,15 @@ def build_page(local: bool = True):
                         hint("FIBO 2.0: with its turbo LoRA (Edit Turbo as a LoRA on dev) samples render 4 steps at "
                              "CFG 1; without it Bria samples dev at 50 steps / CFG 5 (20-30 is fine for previews). An "
                              "empty negative prompt means the null caption it was trained with. Prompts can be plain "
-                             "sentences or VGL JSON captions.").bind_visibility_from(model_view, "state", lambda m: m.family == "fibo2")
+                             "sentences or VGL JSON captions.").bind_visibility_from(
+                            model_view, "state", lambda m: m.family == "fibo2")
                         hint("Krea 2: with its turbo LoRA samples render 8 steps at CFG 1. Without it, Raw needs "
                              "many steps with guidance (Krea's pipeline: 28 steps at their guidance 4.5, CFG 5.5 "
                              "here).").bind_visibility_from(model_view, "state", lambda m: m.family == "krea2")
                         hint("Qwen-Image 2.1: with its turbo LoRA samples render 8 steps at CFG 1 on the Turbo "
                              "checkpoint's own schedule. Without it, 25 steps at CFG 1 (ComfyUI's template; the model "
-                             "is meant to be sampled without guidance).").bind_visibility_from(model_view, "state", lambda m: m.family == "qwen_image21")
+                             "is meant to be sampled without guidance).").bind_visibility_from(
+                            model_view, "state", lambda m: m.family == "qwen_image21")
                         hint("Ideogram 4: a new setup renders full samples, without a turbo LoRA: Ideogram's "
                              "V4_DEFAULT_20, 20 steps at CFG 7, the last 2 at 3. Community reports say ostris' "
                              "TurboTime LoRA (847 MB; Turbo LoRA: the model's own turns it on, 8 steps at CFG 1, no "
@@ -22323,7 +22357,8 @@ def build_page(local: bool = True):
                              "for 4 to 20 MP: MiniMax's own pipeline renders anything smaller on a 4 MP canvas and "
                              "scales it down. Here a preview renders at the size you set, so set Resolution to 4 MP "
                              "to see the LoRA at the model's real quality (4096 tokens a step, about four times a "
-                             "1 MP preview's time).").bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3_image")
+                             "1 MP preview's time).").bind_visibility_from(
+                            model_view, "state", lambda m: m.family == "minimax_h3_image")
                         hint("MOSS-Image: lodestones' turbo LoRA renders 12 steps at CFG 1 on Base. Fizgig found it "
                              "can understate likeness: judge a run's likeness on full-quality samples (Turbo LoRA: "
                              "none, 25 steps, CFG 3.5). Training on Base, the samples also carry Kijai's SFT LoRA "
@@ -22332,13 +22367,15 @@ def build_page(local: bool = True):
                         hint("FLUX 3 Klein: no turbo LoRA. Base samples 50 steps at CFG 3.5 (BFL's settings, about 2.5 "
                              "min per 1 MP preview on a 16 GB card). Faster previews: set the distilled "
                              "black-forest-labs/flux-3-image-klein (or its -comfy flux3-image-klein-*.safetensors) as "
-                             "the sampling model below and sample 16 steps at CFG 1.").bind_visibility_from(model_view, "state", lambda m: m.family == "flux3_klein")
+                             "the sampling model below and sample 16 steps at CFG 1.").bind_visibility_from(
+                            model_view, "state", lambda m: m.family == "flux3_klein")
                         hint("FLUX.2 Klein 9B: Base samples with vafipas663's turbo LoRA (1.2 GB) at 4 steps, CFG 1. "
                              "Its author reports static noise above strength 0.5, sometimes needing as low as 0.1: "
                              "lower the strength if previews come out noisy. Without it, Base samples 20 steps at "
                              "CFG 3.5; the distilled "
                              "black-forest-labs/FLUX.2-klein-9B as the sampling model takes 4 steps at CFG 1 and "
-                             "needs no turbo LoRA.").bind_visibility_from(model_view, "state", lambda m: m.family == "flux2_klein")
+                             "needs no turbo LoRA.").bind_visibility_from(
+                            model_view, "state", lambda m: m.family == "flux2_klein")
                         hint("Z-Image: Turbo samples 8 steps at CFG 1, Base 25 steps at CFG 4 with a negative prompt "
                              "(the sampler's shift of 3 is built in). No turbo LoRA applies. Which one it is comes "
                              "from the model name (Z-Image variant, under Model and files); the training adapter is "
@@ -23718,7 +23755,8 @@ def build_page(local: bool = True):
                     with sections.section("Tools", "Seed soup", "Average finished LoRAs of one subject into one",
                                           "blender"):
                         soup_a14b_note = hint(WAN22_14B_TOOLS_REASON, warn=True)
-                        soup_a14b_note.bind_visibility_from(model_view, "state", lambda m: not wan22_14b_field_visible("soup", m.family))
+                        soup_a14b_note.bind_visibility_from(
+                            model_view, "state", lambda m: not wan22_14b_field_visible("soup", m.family))
                         with ui.column().classes("w-full gap-3") as soup_body:
                             hint("Train the same subject two or three times with different seeds (or keep a race's "
                                  "finalists: their _best files), then average what each one changes in the model and "
@@ -23764,14 +23802,16 @@ def build_page(local: bool = True):
                                              "best-first and keeps each only if the soup's probe score does not drop. "
                                              "Saves <job>_soup.safetensors and soup/soup.json. Uses this page's model, "
                                              "references and probe settings.")
-                        soup_body.bind_visibility_from(model_view, "state", lambda m: wan22_14b_field_visible("soup", m.family))
+                        soup_body.bind_visibility_from(
+                            model_view, "state", lambda m: wan22_14b_field_visible("soup", m.family))
 
                     # ---- Post-hoc EMA
                     with sections.section("Tools", "Post-hoc EMA",
                                           "Average a finished run's checkpoints, choosing the decay afterwards",
                                           "timeline"):
                         ema_a14b_note = hint(WAN22_14B_TOOLS_REASON, warn=True)
-                        ema_a14b_note.bind_visibility_from(model_view, "state", lambda m: not wan22_14b_field_visible("posthoc_ema", m.family))
+                        ema_a14b_note.bind_visibility_from(
+                            model_view, "state", lambda m: not wan22_14b_field_visible("posthoc_ema", m.family))
                         with ui.column().classes("w-full gap-3") as ema_body:
                             hint("Weight average (lora_ema) smooths the LoRA while it trains, with a decay you choose "
                                  "before the run. This makes the same kind of average after the run from the step "
@@ -23841,13 +23881,15 @@ def build_page(local: bool = True):
                                 ui.button("Use this job's checkpoints", icon="playlist_add", on_click=ema_fill) \
                                     .props("flat no-caps").tooltip("The <job>_<step> files in this job's output folder")
                                 ui.button("Average now", icon="timeline", on_click=ema_now).props("outline")
-                        ema_body.bind_visibility_from(model_view, "state", lambda m: wan22_14b_field_visible("posthoc_ema", m.family))
+                        ema_body.bind_visibility_from(
+                            model_view, "state", lambda m: wan22_14b_field_visible("posthoc_ema", m.family))
 
                     # ---- Noise check
                     with sections.section("Tools", "Probe noise check",
                                           "How far the likeness probes move with their seeds", "query_stats"):
                         noise_a14b_note = hint(WAN22_14B_TOOLS_REASON, warn=True)
-                        noise_a14b_note.bind_visibility_from(model_view, "state", lambda m: not wan22_14b_field_visible("noise_check", m.family))
+                        noise_a14b_note.bind_visibility_from(
+                            model_view, "state", lambda m: not wan22_14b_field_visible("noise_check", m.family))
                         with ui.column().classes("w-full gap-3") as noise_body:
                             hint("A probe renders a few seeds and averages their scores, so part of every score is the "
                                  "seeds' luck. This renders finished LoRAs (say a mid-run checkpoint and the best one of "
@@ -23864,7 +23906,8 @@ def build_page(local: bool = True):
                                 w["noise_run"] = ui.switch("Run the noise check when I press Start") \
                                     .tooltip("Start then trains nothing: it probes the base model (the scale's zero) and "
                                              "each file at this many seeds (face and body: two renders per seed).")
-                        noise_body.bind_visibility_from(model_view, "state", lambda m: wan22_14b_field_visible("noise_check", m.family))
+                        noise_body.bind_visibility_from(
+                            model_view, "state", lambda m: wan22_14b_field_visible("noise_check", m.family))
 
                 sections.build(nav, picker_row)
                 inline_descriptions(train_page)
@@ -23876,7 +23919,7 @@ def build_page(local: bool = True):
 
         # ------------------------------------------------------------ Wizard (bound to the Train tab's widgets)
         with ui.tab_panel(tab_wizard):
-            wizard = Wizard(f, gpus, lambda: start_job(confirm=False), goto, queue_job)
+            wizard = Wizard(f, gpus, lambda: start_job(confirm=False), goto, queue_job, model_view=model_view)
             if vast_ui is not None:
                 wizard.vast = SimpleNamespace(remote=run_on_remote, control=vast_ui.build_run_on, send=send_job)
             wizard.build()  # its review lists the warnings

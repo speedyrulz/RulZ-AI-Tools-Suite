@@ -1137,6 +1137,185 @@ def build_page(f):
     ]  # (w['i'], bound with the builtin bool, reads nothing and is not listed)
 
 
+# The setup Wizard's conditions (stage 2b part B1): Wizard.setting(..., show_if=(key, predicate), when=...) and
+# Wizard.show_when(element, when, adv, show_if). A show_if predicate is re-run when its key changes (a form key) or when
+# the page's model source changes (Wizard.MODEL_STATE), and gets that value: it reads nothing else (no self, no form
+# widget: until B1 eight were keyed on the model preset and read the path inside). A when= function is re-run on every
+# Wizard refresh (which a change of the model preset runs) and on any watched key, not on the path or the loaded model
+# type: it must not read the path or work out a family (model_path, preset_arch, arch_name, effective_family,
+# model_state); a model family condition goes through show_if=(MODEL_STATE, ...). The preset's own value is fine there.
+# How far it reaches: the calls of setting and show_when inside class Wizard, with their predicates as lambdas, a name
+# bound to a (key, predicate) tuple above the call in the same method, a local def, or a method of the Wizard
+# (self.is_character); a when= is followed through every Wizard method it reaches (self.<method>, at any depth), and
+# one the scan cannot resolve is listed. A when= that reads self.family (the Wizard's own family, which refresh sets from the form's
+# config: the single-file settings) passes. Not reached: what refresh and follow_model_auto do with the family (values,
+# not show and hide), the family callbacks (labels), and a predicate reached through anything else (it is listed).
+WIZARD_MODEL_WORDS = ("model_path", "preset_arch", "arch_name", "effective_family", "model_state", "model_now",
+                      "model_view")
+
+
+def _wizard_conditions(src: str) -> list[tuple[str, str, object, str]]:
+    """(kind, call text, the predicate's AST or None, show_if's key as written) for each show_if and when of a setting /
+    show_when call in class Wizard."""
+    tree = webui_tree() if src == webui_source() else ast.parse(src)
+    wizard = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Wizard")
+    methods = {n.name: n for n in wizard.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    out = []
+    for method in methods.values():
+        tuples: dict[str, list] = {}  # name -> [(line, the tuple)] assigned in this method
+        for node in ast.walk(method):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Tuple):
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        tuples.setdefault(t.id, []).append((node.lineno, node.value))
+        for call in sorted((n for n in ast.walk(method) if isinstance(n, ast.Call)), key=lambda n: n.lineno):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                    and call.func.attr in ("setting", "show_when") and ast.unparse(call.func.value) == "self"):
+                continue
+            pos_show, pos_when = (3, 4) if call.func.attr == "setting" else (3, 1)
+            kw = {k.arg: k.value for k in call.keywords}
+            show_if = kw.get("show_if", call.args[pos_show] if len(call.args) > pos_show else None)
+            when = kw.get("when", call.args[pos_when] if len(call.args) > pos_when else None)
+            params = {a.arg for a in method.args.args + method.args.kwonlyargs}
+            if any(isinstance(x, ast.Name) and x.id in params for x in (show_if, when)):
+                continue  # (setting passing its own show_if and when on to show_when: checked at setting's callers)
+            text = ast.unparse(call)[:140]
+            if isinstance(show_if, ast.Name) and show_if.id in tuples:
+                show_if = max((t for t in tuples[show_if.id] if t[0] < call.lineno), key=lambda t: t[0])[1]
+            if show_if is not None and not (isinstance(show_if, ast.Constant) and show_if.value is None):
+                pair = isinstance(show_if, ast.Tuple) and len(show_if.elts) == 2
+                out.append(("show_if", text, show_if.elts[1] if pair else show_if,
+                            ast.unparse(show_if.elts[0]) if pair else ""))
+            if when is not None and not (isinstance(when, ast.Constant) and when.value is None):
+                if isinstance(when, ast.Attribute) and ast.unparse(when.value) == "self" and when.attr in methods:
+                    when = methods[when.attr]
+                elif isinstance(when, ast.Name):  # a local def or name above the call
+                    found = [n for n in ast.walk(method) if isinstance(n, (ast.FunctionDef, ast.Assign))
+                             and n.lineno < call.lineno and (getattr(n, "name", None) == when.id or any(
+                                 isinstance(t, ast.Name) and t.id == when.id for t in getattr(n, "targets", [])))]
+                    if found:
+                        last = max(found, key=lambda n: n.lineno)
+                        when = last if isinstance(last, ast.FunctionDef) else last.value
+                out.append(("when", text, when, ""))
+    return out
+
+
+def _wizard_reached(fn, methods: dict) -> list[tuple[str, str]]:
+    """(where, source) of a when= function and of every Wizard method it reaches through self.<method>, at any depth:
+    a condition that reads the model path two calls away goes stale just the same."""
+    seen: set[str] = set()
+    todo, out = [("", fn)], []
+    while todo:
+        where, node = todo.pop()
+        # (a def: its statements; else a lambda, or what a local name holds, whole: `a if x else b` of two lambdas)
+        nodes = node.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else [node]
+        out.append((where, " ".join(ast.unparse(n) for n in nodes)))
+        for sub in (s for n in nodes for s in ast.walk(n)):
+            if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id == "self" \
+                    and sub.attr in methods and sub.attr not in seen:
+                seen.add(sub.attr)
+                todo.append((f"self.{sub.attr}", methods[sub.attr]))
+    return out
+
+
+def wizard_condition_faults(src: str) -> list[str]:
+    tree = webui_tree() if src == webui_source() else ast.parse(src)
+    module = _module_names(tree)
+    wizard = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Wizard")
+    methods = {n.name: n for n in wizard.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    faults = []
+    for kind, text, fn, _key in _wizard_conditions(src):
+        if kind == "show_if":
+            if isinstance(fn, (ast.Lambda, ast.FunctionDef)):
+                reads = outside_reads(fn, module)
+                if reads:
+                    faults.append(f"show_if reads {reads}: {text}")
+            elif not (isinstance(fn, ast.Name) and fn.id in module):  # (a builtin such as bool reads nothing)
+                faults.append(f"show_if predicate the scan cannot read ({ast.unparse(fn)}): {text}")
+        elif isinstance(fn, ast.Name) and fn.id not in module:  # (no def or assignment above the call names it)
+            faults.append(f"when function the scan cannot read ({fn.id}): {text}")
+        else:
+            reached = _wizard_reached(fn, methods)
+            words = [w for w in WIZARD_MODEL_WORDS if any(w in body for _, body in reached)]
+            if words:
+                via = sorted(where for where, body in reached if where and any(w in body for w in WIZARD_MODEL_WORDS))
+                faults.append(f"when reads the model fields ({', '.join(words)}"
+                              f"{' through ' + ', '.join(via) if via else ''}): {text}")
+    return faults
+
+
+def test_wizard_conditions_read_the_model_only_through_the_model_source():
+    faults = wizard_condition_faults(webui_source())
+    assert not faults, ("Setup Wizard conditions that read the model without following it (they do not re-run when the "
+                        "model path or the loaded model type changes):\n  " + "\n  ".join(faults)
+                        + "\nUse show_if=(self.MODEL_STATE, lambda m: m.family ...): it gets the page's model source "
+                          "(ModelShowHide) and re-runs when it changes.")
+    model_sites = [text for kind, text, _fn, key in _wizard_conditions(webui_source()) if key == "self.MODEL_STATE"]
+    assert len(model_sites) == 8, model_sites  # the eight family settings of stage 2b B1 (a new one: count it here)
+
+
+def test_the_wizard_condition_check_sees_a_violation():
+    src = '''
+class Wizard:
+    MODEL_STATE = "<the model source>"
+
+    def is_character(self):
+        return self.goal == "character"
+
+    def reads_path(self):
+        return preset_arch(self.w["model_preset"].value, "") == "krea2"
+
+    def is_supported(self):
+        return self.adv and self.is_krea_now()
+
+    def is_krea_now(self):
+        return self.reads_path()
+
+    def step(self):
+        with self.setting(None, "A", "a",
+                          show_if=("model_preset", lambda p: preset_arch(p, self.w["model_path"].value) == "x")):
+            pass
+        is_krea = ("model_preset", lambda p: preset_arch(p, self.w["model_path"].value) == "krea2")
+        with self.setting("k", "B", "b", show_if=is_krea, adv=True):
+            pass
+        is_krea = (self.MODEL_STATE, lambda m: m.family == "krea2")
+        with self.setting("k", "C", "c", show_if=is_krea, when=self.is_character):
+            pass
+        with self.setting(None, "D", "d", when=lambda: single_file_source_allowed(self.family)):
+            pass
+        with self.setting(None, "E", "e", when=self.reads_path):
+            pass
+        self.show_when(card, lambda: self.adv or self.w["model_preset"].value == "x")
+        self.show_when(box, lambda: self.adv or self.w["model_path"].value == "x")
+        with self.setting(None, "F", "f", show_if=("gradient_checkpointing", bool)):
+            pass
+        with self.setting(None, "G", "g", show_if=("multi_gpu", functools.partial(is_off, self))):
+            pass
+        with self.setting(None, "H", "h", when=lambda: self.model_now().family == "krea2"):
+            pass
+        with self.setting(None, "I", "i", when=self.is_supported):
+            pass
+        with self.setting(None, "J", "j", when=lambda: self.goal == "style" and self.is_supported()):
+            pass
+        with self.setting(None, "K", "k", when=a_helper_from_nowhere):
+            pass
+'''
+    faults = wizard_condition_faults(src)
+    assert [f.split(":")[0] for f in faults] == [
+        "show_if reads ['preset_arch', 'self']", "show_if reads ['preset_arch', 'self']",
+        "when reads the model fields (preset_arch)",
+        "when reads the model fields (model_path)",
+        "show_if predicate the scan cannot read (functools.partial(is_off, self))",
+        "when reads the model fields (model_now)",
+        # two methods away: is_supported -> is_krea_now -> reads_path
+        "when reads the model fields (preset_arch through self.reads_path)",
+        "when reads the model fields (preset_arch through self.reads_path)",
+        "when function the scan cannot read (a_helper_from_nowhere)"], faults
+    assert "'A'" in faults[0] and "'B'" in faults[1] and "'E'" in faults[2] and "box" in faults[3]
+    assert "'I'" in faults[6] and "'J'" in faults[7] and "'K'" in faults[8]
+    assert sum(key == "self.MODEL_STATE" for *_, key in _wizard_conditions(src)) == 1
+
+
 def test_the_visibility_scan_names_sites_by_their_source():
     src = '''
 def build_page(f):
