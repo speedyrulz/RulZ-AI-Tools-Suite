@@ -18,6 +18,20 @@ _last_local_dir: Path | None = None
 _WIN_HIDDEN = 0x2 | 0x4  # FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
 
 
+class LatestOnly:
+    """Tickets for async work: only the result of the newest start() counts, an older one that arrives late is dropped."""
+
+    def __init__(self) -> None:
+        self._n = 0
+
+    def start(self) -> int:
+        self._n += 1
+        return self._n
+
+    def is_current(self, ticket: int) -> bool:
+        return ticket == self._n
+
+
 def created_time(st: os.stat_result) -> float | None:
     """When a file was created, where the system keeps it: st_birthtime (Windows since Python 3.12, macOS), or
     st_ctime on older Windows Pythons (there it is the creation time). Linux / WSL: None (st_ctime is the last
@@ -67,6 +81,7 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
     places = await run.io_bound(quick_locations)
     initial = Path(start) if start and await run.io_bound(Path(start).exists) else (_last_local_dir or Path.home())
     state = {'cwd': initial, 'hidden': False}
+    latest = LatestOnly()
 
     with ui.dialog().props('maximized-mobile') as dialog, \
             ui.card().classes('rulz-card w-[980px] max-w-[96vw] h-[82vh] p-0 gap-0 column no-wrap'):
@@ -159,11 +174,15 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
 
     async def go(path: Path) -> None:
         global _last_local_dir
+        ticket = latest.start()
         try:
             path = path.expanduser()
             rows = await run.io_bound(_scan, path, folders_only, state['hidden'])
         except Exception as e:  # noqa: BLE001
-            notify_error(e if isinstance(e, str) else str(e))
+            if latest.is_current(ticket):  # an older folder's late error must not show over the newer one
+                notify_error(e if isinstance(e, str) else str(e))
+            return
+        if not latest.is_current(ticket):  # a newer go() started while this folder was scanned: drop this result
             return
         state['cwd'] = path
         _last_local_dir = path

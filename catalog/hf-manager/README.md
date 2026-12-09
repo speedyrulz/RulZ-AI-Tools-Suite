@@ -54,8 +54,11 @@ sudo apt update && sudo apt install -y python3 python3-venv
 
 Example: `start-windows.bat --port 9000` or `./start-linux.sh --no-browser`.
 
-Starting the app a second time just opens the already-running instance. If something else has the port, the app
-takes the next free one and the console says which.
+Starting the app a second time just opens the already-running instance, also when that one runs on another port.
+If something else has the port, the app takes the next free one and the console says which.
+
+Each start checks that the installed libraries are the versions `requirements.txt` asks for, and installs the
+right ones when they are not.
 
 ## First steps
 
@@ -85,21 +88,25 @@ set `RULZ_HF_CONFIG_DIR` to a folder before starting the app.
 - Every model, dataset, space and bucket in your account or organizations in one sortable, filterable table,
   with size, visibility and last update. Type any other username to browse their public repos.
 - Storage totals per type.
-- Create repos/buckets, rename or transfer them to an org, make them public/private, duplicate, delete
-  (delete asks you to type the name).
+- Create repos/buckets, rename or transfer them to an org, make them public/private, duplicate (the app says when
+  the Hub is still copying large files), delete (delete asks you to type the name).
 - Favorites and recently opened repos for one-click access.
-- The search box at the top opens anything: `user/name`, a huggingface.co link, or an `hf://` path.
+- The search box at the top opens anything: `user/name`, a huggingface.co link (with or without `https://`), or
+  an `hf://` path.
 
 **File browser (repos and buckets)**
 - Folder navigation with breadcrumbs, multi-select, filter, sizes, LFS/Xet badges.
-- Dates: **Updated** for every file (in a repo: its last commit, filled in a moment after the list shows; the Hub
-  keeps no date for when a file was first added), plus **Uploaded** in a bucket. The repo header shows when it was
+- Dates: **Updated** for every file (in a repo: its last commit, filled in a moment after the list shows, for the
+  first 3,000 items of a folder; the Hub keeps no date for when a file was first added), plus **Uploaded** in a bucket. The repo header shows when it was
   created. The file picker on this computer shows **Created** and **Modified**, the vast.ai folder browser the
   modification date.
 - **Upload** files and whole folders straight from disk (best for big model files), or drag & drop in the browser.
   Files that would be overwritten are flagged before you confirm.
 - **Download** a selection (or everything in the current folder) to your download folder, keeping the folder
-  structure; or straight through the browser (several files are zipped).
+  structure; or straight through the browser (several files are zipped). Afterwards every file is checked against
+  the Hub's list (name and size): a download that left files out says so instead of "Saved". On Windows, names that
+  Windows cannot store as they are (ending in a dot or a space, or containing `< > : " | ? *`) are refused before
+  anything is downloaded.
 - **Rename** (type `sub/new-name` to move at the same time), **Move** and **Copy** with a destination-folder picker.
   Folders are handled recursively.
   - In repos, all changes go into **one commit**. You can set the commit message or open a **pull request** instead.
@@ -182,6 +189,9 @@ want; switch any time with the sun / moon button at the top right or under Setti
   like `C:\Users\me\model` and it is converted automatically.
 - Downloads into the download folder include a small `.cache/huggingface` folder used by `huggingface_hub` to
   skip unchanged files next time.
+- When the Hub stops answering, listings, history, dates and repo details give up: after 30 seconds for one request,
+  at most about 3.5 minutes with the retries `huggingface_hub` makes. Uploads and commits keep waiting as long as they
+  need, because a commit whose answer is slow may still have landed.
 - Requires `nicegui>=4.0` and `huggingface_hub>=2.4` (bucket support).
 - vast.ai needs an `ssh` program (built into Windows 10/11 and Linux) and your ssh key in your vast.ai account.
   The vast.ai API key and the attached instance are stored in the same settings file as the token. Each instance gets

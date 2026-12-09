@@ -132,4 +132,11 @@ def save() -> None:
             with os.fdopen(fd, 'w', encoding='utf-8') as f:
                 f.write(text)
             os.chmod(tmp, 0o600)  # an older temp file may have had wider permissions
-        os.replace(tmp, path)
+        for attempt in range(5):  # another program (virus scanner, backup, editor) may hold the file for a moment
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.25)

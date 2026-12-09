@@ -354,13 +354,24 @@ def test_download_stops_when_the_hub_cannot_be_reached(monkeypatch, tmp_path):
 
 
 def test_download_one_file_skips_the_repo_listing(monkeypatch, tmp_path):
-    api = FakeApi()
+    # 1.8.2: the download is checked at the sha, so the fake lists the files and writes them (see test_downloads_182)
+    from huggingface_hub.hf_api import RepoFile
+    calls: list[str] = []
+
+    def write(local_dir, rel):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(b'abc')
+
+    api = FakeApi(
+        get_paths_info=lambda repo, paths, **k: [RepoFile(path=p, size=3, oid='o') for p in paths],
+        list_repo_tree=lambda repo, **k: iter([RepoFile(path='data/x.bin', size=3, oid='o')]),
+        hf_hub_download=lambda repo, name, **k: (calls.append(f'file@{k["revision"]}'), write(None, name)),
+        snapshot_download=lambda repo, **k: (calls.append(f'snapshot {k["allow_patterns"]}'), write(None, 'data/x.bin')))
     monkeypatch.setattr(hub, 'api', lambda: api)
     hub.RepoFS('dataset', 'a/d').download([hub.Entry('README.md', False, size=3)], tmp_path)
-    assert [c[0] for c in api.calls] == ['repo_info', 'hf_hub_download']
-    assert api.calls[1][2]['revision'] == 'abc123'
+    assert calls == ['file@abc123']  # one file: no repo-wide listing
     hub.RepoFS('dataset', 'a/d').download([hub.Entry('data', True)], tmp_path)
-    assert api.calls[-1][0] == 'snapshot_download' and api.calls[-1][2]['allow_patterns'] == ['data/*']
+    assert calls[-1] == "snapshot ['data/*']"
 
 
 def test_mirror_push_deletes_last_in_its_own_commit(monkeypatch, tmp_path):
