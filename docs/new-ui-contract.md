@@ -937,7 +937,9 @@ config or null>, "base_source": {...} | null, "engine": <the engine's page state
 that were the owner's before the Identity preset was switched on), `model_source` and `turbo_mode` (true or false
 while a model rule holds that value: rule 3's second exception) and `preset_note` (the Identity preset's status text).
 It also holds `picks`, the datasets picker's history (`now`, `run`, `gap_anchor`: lists of folders), so that "untick
-everything, then tick another dataset" is a new training also after a restart, a roll-back or an Undo. The classic
+everything, then tick another dataset" is a new training also after a restart, a roll-back or an Undo. A saved
+history whose `now` is not the folders ticked after the load (a row this version could not put back, a file changed
+by hand) is dropped: the ticks stand, and the next pick is a first pick. The classic
 page's saved state has no such member and loses the history on every reload, as before. A file whose `version` is
 not the number 1 or 2, or whose `kept` is not this shape, is moved aside as `.bad` and a fresh draft starts.
 
@@ -954,7 +956,8 @@ value was kept beside it (`kept.preset`). Undo is not in the file.
 When a whole copy cannot be put back:
 
 - **Undo**: the draft stays exactly as it is (values, whose they are, id, rev, the file), the Undo is forgotten, and
-  the error text is "The settings from before could not be put back: ...".
+  the error text is "The settings from before could not be put back: ...". This holds wherever the failure happens,
+  also in a rule that runs after the values were put into the form being prepared.
 - **A replacement from a state** (Run again, Continue, Bring from the classic page) whose state cannot be restored:
   nothing changes, and the error says why.
 - **A failed PATCH or replacement whose roll-back fails too**: the draft is reset to a fresh one (a new id, the rev
