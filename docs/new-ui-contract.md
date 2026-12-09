@@ -706,9 +706,10 @@ draft id, takes every control and skips hidden ones, and the "Still to come (pha
   model family, another setting's value). The Advanced switch is not part of it: the new UI's levels come from the
   settings list (`level`). The page never shows a control whose `visible` is false. Source: the table
   `rules.VISIBLE`; a test on the real classic page fails when the page and the table disagree (below). Two family
-  sources, as on the classic page: `model_source`, the six single-file fields and `transformer_file_2` read the
-  form's effective family (a loaded model type in force counts); every other entry reads the family of the model
-  fields as they are now (`rules.visibility_family`, the one place the next stage changes).
+  sources, as on the classic page: the test "this model reads Hugging Face only" (`model_source`, the six
+  single-file fields and `transformer_file_2`) reads the form's effective family (a loaded model type in force
+  counts); every other family test, `transformer_file_2`'s own "Wan 2.2 A14B only" among them, reads the family of
+  the model fields as they are now (`rules.visibility_family`, the one place the next stage changes).
 - **`fields["datasets"].shows`**: `{"edit": bool, "probe": bool}`: which of each row's own fields the classic picker
   shows (the control folder, for a model that trains edit pairs; the per-person probe prompts, with LoRA Isolation).
   The fields inside a composite value are not in the table, and a PATCH is not refused on them. The Merge LoRAs
@@ -985,11 +986,14 @@ When a whole copy cannot be put back:
 
 The classic page keeps its own show and hide bindings until phase 8 removes the page; the draft reads
 `rules.VISIBLE` (226 keys; a key without an entry is always shown). Conditions are data: the family in or not in a
-list; the effective family, for the model source and the single-file fields; another key's value in or not in a
-list; another key on or off; a number box above a value, with what an emptied box counts as; one named rule
-(`h3_fl2va`: whether the model the samples use loads as MiniMax H3's first-and-last-frame base, a rule on file
-names); all / any / not. A key's condition includes its rows' and groups' conditions (a control inside a hidden row
-is hidden). Not visibility: the Advanced switch, a collapsed section, a tab that is not open.
+list; the effective family, for the "reads Hugging Face only" test of the model source and the single-file fields;
+another key's value in or not in a list; another key on or off; a number box above a value, with what an emptied
+box counts as; one named rule (`h3_fl2va`: whether the model the samples use loads as MiniMax H3's
+first-and-last-frame base, a rule on file names); all / any / not. A key's condition includes its rows' and groups'
+conditions (a control inside a hidden row is hidden). It does not include the condition of a control it reads where
+the classic page binds the two apart: "Keep FP4 backward weights" follows the backward choice even while NVFP4
+matmul is off and hides that choice, and the four EVA boxes follow "LoRA start" even while the adapter hides it.
+Not visibility: the Advanced switch, a collapsed section, a tab that is not open.
 
 This is a second copy of the visibility rules only (never of a rule that changes a value), kept honest two ways:
 
@@ -998,7 +1002,8 @@ This is a second copy of the visibility rules only (never of a rule that changes
   Part 1, the consistent states: the page equals the table for every control, and every entry is seen both shown and
   hidden (every model; a Custom path of each family; each select, radio and switch moved once; every truth
   assignment of each condition's own atoms, on a family that makes its family atoms hold and on the fresh page's;
-  the emptied number boxes and the name rule's inputs). Part 2, the classic page's own faults, pinned
+  the emptied number boxes and the name rule's inputs; each state where a control is hidden while an entry that
+  reads it is shown by its own condition). Part 2, the classic page's own faults, pinned
   (`PINNED_FAULTS`): ten places bound to the model choice alone that read the path inside, so after "Custom, then
   type the path", a Load or a reload they show the family that was in force when the model choice last changed; and
   the model source after a Load with a model type. In those orders the page must equal the table read as the faulty

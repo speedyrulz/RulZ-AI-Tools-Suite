@@ -198,12 +198,12 @@ async def sweep(rec: R.Recorder, full: bool) -> dict:
             use = list(dict.fromkeys(good[:1] + reps[:1]))
         for rep in use:
             for combo in itertools.product((True, False), repeat=len(value_atoms)):
+                await to_base()
+                await put("model_preset", rep)  # (first: a family limits the choices candidates() reads off the page)
                 pairs = joint(list(zip(value_atoms, combo)))
                 if pairs is None:
                     out["infeasible"] += 1
                     continue
-                await to_base()
-                await put("model_preset", rep)
                 for key, value in pairs:
                     await put(key, value)
                 compare(f"{rep}: " + ", ".join(f"{json.dumps(a, sort_keys=True)} {w}"
@@ -231,6 +231,58 @@ async def sweep(rec: R.Recorder, full: bool) -> dict:
             await put(key, value)
         compare(label)
     timing["assignments"] = time.monotonic() - t_start
+
+    # 5. a control the table hides while a key whose own condition reads it is shown. Where the page binds the two
+    #    apart (the EVA boxes read the start select, not the adapter choice that hides that select), the table does
+    #    not chain them either: part 4 moves one condition's atoms from the fresh page and never reaches these states.
+    def named(atom) -> str:
+        return json.dumps(atom, sort_keys=True)
+
+    def truth(cond, want, fam) -> bool:
+        if "all" in cond:
+            return all(truth(c, want, fam) for c in cond["all"])
+        if "any" in cond:
+            return any(truth(c, want, fam) for c in cond["any"])
+        if "not" in cond:
+            return not truth(cond["not"], want, fam)
+        return want[named(cond)] if named(cond) in want else family_holds(cond, fam)
+
+    apart: dict[tuple, tuple] = {}
+    for child, cond in rules.VISIBLE.items():
+        for atom in rules.condition_atoms(cond):
+            parent = atom.get("key")
+            if parent in rules.VISIBLE and parent != child:
+                apart.setdefault((named(cond), named(rules.VISIBLE[parent])), (child, parent))
+    out["apart"] = {"reached": [], "not_reached": []}
+    for child, parent in apart.values():
+        conds = (rules.VISIBLE[child], rules.VISIBLE[parent])
+        value_atoms = list({named(a): a for c in conds for a in rules.condition_atoms(c)
+                            if "key" in a or "h3_fl2va" in a}.values())
+        tried, reached = 0, False
+        for rep in reps:
+            fam = preset_arch(rep)
+            for combo in itertools.product((True, False), repeat=len(value_atoms)):
+                want = {named(a): t for a, t in zip(value_atoms, combo)}
+                if not truth(conds[0], want, fam) or truth(conds[1], want, fam):
+                    continue  # (the table chains the two for this assignment: nothing to see)
+                await to_base()
+                await put("model_preset", rep)
+                chosen = joint(list(zip(value_atoms, combo)))
+                if chosen is None:
+                    continue
+                for key, value in chosen:
+                    await put(key, value)
+                compare(f"{parent} hidden, {child} shown by its own condition ({rep})")
+                values, eff = f.snapshot(), f.effective_family()
+                tried += 1
+                reached = rules.visible(child, values, eff) and not rules.visible(parent, values, eff)
+                if reached or tried >= 4:  # (a rule of the page may put a value back: a few tries, then reported)
+                    break
+            if reached or tried >= 4:
+                break
+        if tried:
+            out["apart"]["reached" if reached else "not_reached"].append(f"{child} (reads {parent})")
+    timing["apart"] = time.monotonic() - t_start
 
     # the pinned states (each on pages of its own: the steps as a person makes them)
     default_path = TrainConfig().model_path
