@@ -49,8 +49,12 @@ def transfer_shape(st: dict) -> tuple:
     they change every refresh and are updated in place (``TransferCards.show``)."""
     s = st.get('state') or '?'
     total = st.get('bytes_total') or 0
-    return (st.get('id'), s, st.get('title'), bool(total and s != 'done'), bool(s == 'installing' and st.get('message')),
-            st.get('error') or '', tuple((f['file'], f['error']) for f in (st.get('failed') or [])[:3]))
+    # token_was_sent too: a card's Retry keeps the ``st`` it was built with, so a new run that changed only whether the
+    # token went (cancelled, then cancelled again) must rebuild it.
+    return (st.get('id'), s, st.get('title'), bool(total and s != 'done'),
+            bool(s == 'installing' and st.get('message')), st.get('error') or '',
+            tuple((f['file'], f['error']) for f in (st.get('failed') or [])[:3]), vast.offers_token_retry(st),
+            vast.token_was_sent(st))
 
 
 def transfer_progress(st: dict) -> float:
@@ -69,6 +73,8 @@ def transfer_line(st: dict) -> str:
         bits.append(f'{hub.human_size(st["speed"])}/s')
     if st.get('skipped'):
         bits.append(f'{st["skipped"]} already there')
+    if st.get('replaced'):
+        bits.append(f'{st["replaced"]} replaced')
     if st.get('started') and st.get('finished'):
         bits.append(fmt_duration(st['finished'] - st['started']))
     return ' | '.join(b for b in bits if b) + f'  ->  {st.get("dest")}'
@@ -131,6 +137,11 @@ class TransferCards:
                     if s in {'error', 'stopped', 'cancelled'}:
                         ui.button('Retry', icon='replay', on_click=lambda: retry(st)) \
                             .props('flat dense no-caps size=sm').tooltip('Resume: files already there are skipped')
+                    if vast.offers_token_retry(st):
+                        ui.button('Retry with token', icon='key', on_click=lambda: retry(st, with_token=True)) \
+                            .props('flat dense no-caps size=sm') \
+                            .tooltip('This transfer ran without your Hugging Face token. Resume it with the token, '
+                                     'for a private or gated repo.')
                     ui.button(icon='delete_outline', on_click=lambda: forget(st)) \
                         .props('flat round dense size=sm').tooltip('Remove from this list (files stay)')
             if total and s not in {'done'}:
@@ -163,12 +174,67 @@ def remove_from_basket(source: vast.Source) -> None:
             break
 
 
-async def instance_info(force: bool = False) -> dict | None:
-    """The attached instance's info (folders worth a click, disk...), cached for a minute."""
-    conn = vast.attached()
+def remove_sent(sent: list[vast.Source]) -> None:
+    """After a Send from the transfer list: take out the items that were sent, and only those (items added meanwhile,
+    in this tab or another, stay)."""
+    for s in sent:
+        remove_from_basket(s)
+
+
+NO_TOKEN_FOR_RETRY = 'No Hugging Face token is configured: add one in Settings, then Retry with token.'
+
+
+def retry_token_problem(with_token: bool | None) -> str:
+    """Why a card's Retry cannot go ahead ('' when it can). Retry with token needs a token to send: without one it
+    would quietly retry without it, and fail the same way."""
+    return NO_TOKEN_FOR_RETRY if with_token is True and not vast.hf_token() else ''
+
+
+def attached_elsewhere(shown: vast.Conn | None, now: vast.Conn | None) -> bool:
+    """Whether the instance attached now (``now``) is no longer the one the page shows (``shown``): another tab
+    attached a different one, or detached it."""
+    return not ((shown is None and now is None) or vast.same_instance(shown, now))
+
+
+def switched_note(shown: vast.Conn | None, now: vast.Conn | None, nothing: str) -> str:
+    """Why an action of the page was not done ('' when it may go ahead): it was shown for ``shown``, and another tab
+    attached a different instance or detached it meanwhile. ``nothing`` says what did not happen."""
+    if not attached_elsewhere(shown, now):
+        return ''
+    if now is None:
+        return f'The instance was detached in another tab: {nothing}. Reload the page.'
+    if shown is None:
+        return f'{now.title} was attached in another tab: {nothing}. Reload the page.'
+    return f'The attached instance changed to {now.title} in another tab: {nothing}. Reload the page.'
+
+
+def shell_refusal(shown: vast.Conn | None, now: vast.Conn | None) -> str:
+    """The line the command prompt shows instead of running a command ('' when it may run). The prompt was shown for
+    ``shown``; ``now`` is what is attached at Enter. A command typed for one instance must not run on another."""
+    note = switched_note(shown, now, 'nothing was run')
+    return f'[{note}]' if note else ''
+
+
+def transfers_elsewhere(shown: vast.Conn | None, now: vast.Conn | None) -> str:
+    """The line the transfer list shows instead of switching to another tab's instance ('' when it stays)."""
+    if not attached_elsewhere(shown, now):
+        return ''
+    if now is None:
+        return 'The instance was detached in another tab: reload the page.'
+    return f'Another tab attached {now.title}: reload the page to see its transfers.'
+
+
+def _info_key(conn: vast.Conn) -> tuple:
+    return conn.instance_id, conn.host, conn.port, conn.user
+
+
+async def instance_info(force: bool = False, conn: vast.Conn | None = None) -> dict | None:
+    """An instance's info (folders worth a click, disk...), cached for a minute: ``conn``'s (a dialog's own), else the
+    attached one's."""
+    conn = conn or vast.attached()
     if not conn:
         return None
-    key = (conn.host, conn.port)
+    key = _info_key(conn)
     if not force and _info['conn'] == key and _info['info'] and time.time() - _info['at'] < 60:
         return _info['info']
     info = await run.io_bound(lambda: vast.Remote(conn).call('info', timeout=60))
@@ -189,7 +255,13 @@ def _stamp(ts: float | None) -> str:
     return fmt_date(datetime.fromtimestamp(ts, timezone.utc)) if ts else ''
 
 
-async def pick_vast_folder(start: str = '/workspace', title: str = 'Choose a folder on the instance') -> str | None:
+async def pick_vast_folder(start: str = '/workspace', title: str = 'Choose a folder on the instance',
+                           conn: vast.Conn | None = None) -> str | None:
+    """Browse ``conn``'s folders (the caller's own instance; the attached one when not given, read once here)."""
+    conn = conn or vast.attached()
+    if not conn:
+        notify_error('No vast.ai instance attached. Attach one on the vast.ai page first.')
+        return None
     state = {'path': start or '/workspace', 'hidden': False, 'ticket': 0}
 
     with ui.dialog() as dialog, ui.card().classes('rulz-card w-[680px] max-w-[95vw] h-[75vh] p-0 gap-0 column no-wrap'):
@@ -236,7 +308,7 @@ async def pick_vast_folder(start: str = '/workspace', title: str = 'Choose a fol
         with listing:
             ui.spinner().classes('self-center my-6')
         try:
-            r = await run.io_bound(lambda: vast.remote().call('ls', timeout=45, path=path, hidden=state['hidden']))
+            r = await run.io_bound(lambda: vast.Remote(conn).call('ls', timeout=45, path=path, hidden=state['hidden']))
         except Exception as e:  # noqa: BLE001
             if ticket == state['ticket']:
                 listing.clear()
@@ -356,12 +428,17 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
                     .props('outlined dense clearable debounce=350').classes('flex-1 rulz-mono')
                 exclude = ui.input('Skip files matching', placeholder='*.bin, *.pt, onnx/*') \
                     .props('outlined dense clearable debounce=350').classes('flex-1 rulz-mono')
-            ui.label('Patterns match the file name or its path in the repo. Files already on the instance with the '
-                     'same size are skipped, so sending again only fetches what is missing.') \
+            ui.label('Patterns match the file name or its path in the repo, in any letter case. Files already on the '
+                     'instance with the same size and checksum are skipped, so sending again only fetches what is '
+                     'missing; a file of the same size whose content differs is replaced. Bucket files are compared '
+                     'by size only.') \
                 .classes('text-xs rulz-muted')
 
         warn = ui.row().classes('w-full items-center gap-2 rz-warn no-wrap')
         warn.set_visibility(False)
+        with ui.row().classes('w-full items-center gap-2 no-wrap'):
+            token_icon = ui.icon('hourglass_top').classes('rz-ic-muted')
+            token_label = ui.label('Checking whether your Hugging Face token is needed...').classes('text-sm')
         with ui.row().classes('w-full justify-end gap-2'):
             ui.button('Add to transfer list', icon='playlist_add',
                       on_click=lambda: (add_to_basket(sources), dialog.submit(None))).props('flat no-caps')
@@ -393,7 +470,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
         await check_space()
 
     async def browse() -> None:
-        picked = await pick_vast_folder(dest.value or '/workspace')
+        picked = await pick_vast_folder(dest.value or '/workspace', conn=conn)
         if picked:
             await set_dest(picked)
 
@@ -436,7 +513,9 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             ui.icon('warning')
             ui.label(' '.join(msgs)).classes('text-sm')
         warn.set_visibility(bool(msgs))
-        start_btn.set_enabled(bool(plan and plan.items) and not clashes and not state.get('starting', False))
+        # Send waits for the token check too: until it is done, nobody knows whether the token should go.
+        start_btn.set_enabled(bool(plan and plan.items) and not clashes and not state.get('starting', False)
+                              and 'send_token' in state)
 
     def replan() -> None:
         if len(state['listed']) < len(sources):
@@ -477,13 +556,16 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             return
         plan = state['plan']
         path = (dest.value or '').strip()
-        if not plan or not path:
+        if not plan or not path or 'send_token' not in state:
             return
         title = sources[0].label if len(sources) == 1 else f'{len(sources)} items'
+        send_token = state['send_token'] is True
+        mode = layout.value
         state['starting'] = True
         start_btn.disable()
         try:
-            st = await run.io_bound(lambda: vast.start_transfer(plan, path, layout.value, title))
+            # To the instance this dialog shows (conn), never to whatever is attached by the time Send is pressed.
+            st = await run.io_bound(lambda: vast.start_transfer(plan, path, mode, title, conn, send_token))
         except Exception as e:  # noqa: BLE001
             notify_error(e, prefix='Could not start: ')
             state['starting'] = False
@@ -498,7 +580,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
     async def load() -> None:
         async def info() -> None:
             try:
-                state['info'] = await instance_info()
+                state['info'] = await instance_info(conn=conn)
             except Exception as e:  # noqa: BLE001
                 inst_note.text = f'(not reachable: {e})'
                 return
@@ -523,8 +605,23 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
                 state['listed'][n] = r
             replan()
 
+        async def token() -> None:
+            # The token goes to the instance only for a private or gated repo; when that cannot be checked, it does
+            # not go (Retry with token on the transfer's card sends it).
+            have = bool(vast.hf_token())
+            needed, failed = None, None
+            if have:
+                try:
+                    needed, failed = await run.io_bound(vast.token_check, sources)
+                except Exception:  # noqa: BLE001
+                    needed, failed = None, sources[0].repo_id
+            state['send_token'] = have and needed is True
+            token_label.text = vast.token_note(needed, failed, have_token=have)
+            token_icon.name = 'key' if state['send_token'] else 'key_off'
+            update_warning()
+
         render_chips(None)
-        await gather_in(chips, info(), files(), check_space())
+        await gather_in(chips, info(), files(), check_space(), token())
 
     ui.timer(0.05, load, once=True)
     await dialog
@@ -560,7 +657,10 @@ def follow_job(job_id: str, title: str, conn: vast.Conn | None = None) -> Job:
 @ui.page('/vast')
 async def vast_page() -> None:
     settings = config.get()
-    state: dict = {'instances': [], 'jobs': [], 'jobs_ticket': 0, 'search_ticket': 0}
+    # state['shown']: the instance this page shows (its attached card). Only this tab's own attach, detach and Test,
+    # and the page's start, change it; the transfer list and the command prompt belong to it. Another tab attaching a
+    # different instance does not move them (they say so instead).
+    state: dict = {'instances': [], 'jobs': [], 'jobs_ticket': 0, 'search_ticket': 0, 'shown': None}
 
     with frame('vast'):
         ui.label('vast.ai').classes('rz-page-title')
@@ -686,12 +786,17 @@ async def vast_page() -> None:
                 ui.space()
                 ui.button(icon='refresh', on_click=lambda: load_jobs()).props('flat round').tooltip('Refresh')
             jobs_box = ui.column().classes('w-full gap-2')
-            cards = TransferCards(jobs_box, follow_job, lambda st: cancel(st), lambda st: retry(st),
+            # Every card acts on the instance its list was loaded from (state['jobs_conn']), not on whatever is
+            # attached when a button is pressed.
+            cards = TransferCards(jobs_box, lambda job_id, title: follow_job(job_id, title, state.get('jobs_conn')),
+                                  lambda st: cancel(st), lambda st, with_token=None: retry(st, with_token),
                                   lambda st: forget(st))
 
     # ======================================================================== instance
-    def render_attached(info: dict | None = None, error: str = '') -> None:
-        conn = vast.attached()
+    def render_attached(conn: vast.Conn | None, info: dict | None = None, error: str = '',
+                        host_key_changed: bool = False) -> None:
+        """Draw the attached card for ``conn`` (its info or error belong to it), and make it the page's instance."""
+        state['shown'] = conn
         render_shell()
         attached_box.clear()
         with attached_box:
@@ -714,20 +819,64 @@ async def vast_page() -> None:
                     ui.label(' | '.join(bits)).classes('text-xs rulz-muted')
                     if error:
                         ui.label(error).classes('text-xs rz-err whitespace-pre-line')
+                if host_key_changed:
+                    ui.button("Forget this host's key", icon='key_off', on_click=lambda: forget_host_key(conn)) \
+                        .props('flat no-caps color=negative') \
+                        .tooltip('Delete the host key saved for this instance, so ssh accepts the one it shows now')
                 ui.button('Test', icon='network_check', on_click=lambda: test_attached()).props('flat no-caps')
                 ui.button('Browse files', icon='folder_open', on_click=lambda: pick_vast_folder(
-                    '/workspace', 'Files on the instance')).props('flat no-caps')
+                    '/workspace', 'Files on the instance', conn=conn)).props('flat no-caps')
                 ui.button('Detach', icon='link_off', on_click=lambda: detach()).props('flat no-caps')
 
-    async def test_attached() -> None:
-        if not vast.attached():
-            return
+    def show_attached_error(e: BaseException, conn: vast.Conn) -> None:
+        render_attached(conn, error=hub.friendly_error(e) if not isinstance(e, vast.VastError) else str(e),
+                        host_key_changed=isinstance(e, vast.HostKeyChanged))
+
+    async def confirm_forget_key(conn: vast.Conn, why: str = '', ok_label: str = 'Forget key') -> bool:
+        """Ask, then delete ``conn``'s saved host key. True when it was forgotten."""
+        where = f'{conn.title} ({conn.user}@{conn.host}:{conn.port})'
+        if not await confirm("Forget this host's key?", f'{why}\n\n{where}' if why else where,
+                             ok_label=ok_label, ok_color='negative',
+                             warning='Only when you know why the key changed: you restarted or rebuilt this instance, '
+                                     'or rented a new one at this address. The next connection trusts whatever key the '
+                                     'address shows then.'):
+            return False
         try:
-            info = await instance_info(force=True)
-            render_attached(info)
-            notify_ok('The instance answers')
+            vast.forget_host_key(conn)
         except Exception as e:  # noqa: BLE001
-            render_attached(error=hub.friendly_error(e) if not isinstance(e, vast.VastError) else str(e))
+            notify_error(e)
+            return False
+        return True
+
+    async def forget_host_key(conn: vast.Conn) -> None:
+        if await confirm_forget_key(conn):
+            notify_ok('Forgot the saved host key. Testing the connection again...')
+            await test_attached()
+
+    async def test_attached() -> None:
+        # Test shows what is attached now, also when another tab changed it since this page was drawn.
+        conn = vast.attached()
+        if conn:
+            try:
+                info, error = await instance_info(force=True, conn=conn), None
+            except Exception as e:  # noqa: BLE001
+                info, error = None, e
+            now = vast.attached()
+            if not vast.same_instance(conn, now):
+                # The attached instance changed while this one was asked: its answer is not drawn on the other one's
+                # card (a "Forget this host's key" there would delete the wrong key). When this tab's own Attach or
+                # Detach did it, its card is drawn already.
+                if attached_elsewhere(state['shown'], now):
+                    render_attached(now)
+                    ui.notify(f'Another tab attached {now.title} meanwhile: showing it now.' if now
+                              else 'The instance was detached in another tab meanwhile.', type='warning')
+            elif error is not None:
+                show_attached_error(error, now)
+            else:
+                render_attached(now, info)
+                notify_ok('The instance answers')
+        else:
+            render_attached(None)
         await load_jobs()
 
     def detach() -> None:
@@ -735,7 +884,7 @@ async def vast_page() -> None:
         state['jobs_ticket'] += 1
         state['jobs'] = []
         _info.update(conn=None, info=None)
-        render_attached()
+        render_attached(None)
         render_instances()
         render_jobs()
 
@@ -795,32 +944,43 @@ async def vast_page() -> None:
             conn, info = await run.io_bound(vast.attach_instance, inst)
         except Exception as e:  # noqa: BLE001
             n.dismiss()
-            notify_error(e)
+            if await offer_forget_key(e):
+                await attach(inst)
             return
         n.dismiss()
-        _info.update(conn=(conn.host, conn.port), info=info, at=time.time())
+        _info.update(conn=_info_key(conn), info=info, at=time.time())
         notify_ok(f'Attached {inst.title} ({conn.route} route)')
-        render_attached(info)
+        render_attached(conn, info)
         render_instances()
         await load_jobs()
 
-    async def attach_manual() -> None:
-        try:
-            conn = vast.parse_ssh_command(ssh_input.value or '')
-        except ValueError as e:
-            notify_error(str(e))
-            return
+    async def offer_forget_key(e: BaseException) -> bool:
+        """A Connect or Attach failed. On a changed host key there is no card with "Forget this host's key" yet: ask
+        here, and True means it was forgotten (connect again). Any other error is shown."""
+        if isinstance(e, vast.HostKeyChanged) and e.conn is not None:
+            return await confirm_forget_key(e.conn, e.why, ok_label='Forget key and connect')
+        notify_error(e)
+        return False
+
+    async def attach_manual(conn: vast.Conn | None = None) -> None:
+        if conn is None:
+            try:
+                conn = vast.parse_ssh_command(ssh_input.value or '')
+            except ValueError as e:
+                notify_error(str(e))
+                return
         n = ui.notification(f'Connecting to {conn.title}...', type='ongoing', spinner=True, timeout=None)
         try:
             conn, info = await run.io_bound(vast.attach_manual, conn)
         except Exception as e:  # noqa: BLE001
             n.dismiss()
-            notify_error(e)
+            if await offer_forget_key(e):
+                await attach_manual(conn)  # the same address again, not whatever the box holds now
             return
         n.dismiss()
-        _info.update(conn=(conn.host, conn.port), info=info, at=time.time())
+        _info.update(conn=_info_key(conn), info=info, at=time.time())
         notify_ok(f'Attached {conn.title}')
-        render_attached(info)
+        render_attached(conn, info)
         render_instances()
         await load_jobs()
 
@@ -930,92 +1090,132 @@ async def vast_page() -> None:
                         .props('flat round dense size=sm').tooltip('Remove')
 
     async def send_basket() -> None:
+        sent = list(BASKET)
+
         def started() -> None:
-            BASKET.clear()
+            remove_sent(sent)  # not BASKET.clear(): what was added while the dialog was open was not sent
             render_basket()
             ui.timer(1.5, load_jobs, once=True)
-        await send_dialog(list(BASKET), on_started=started)
+        await send_dialog(sent, on_started=started)
 
     # ======================================================================== remote jobs
-    def render_jobs(error: str = '') -> None:
-        if vast.attached() and not error and state['jobs']:
+    def render_jobs(error: str = '', note: str = '') -> None:
+        if state['shown'] and not error and not note and state['jobs']:
             cards.show(state['jobs'])
             return
         cards.reset()
         jobs_box.clear()
         with jobs_box:
-            if not vast.attached():
+            if note:
+                with ui.row().classes('w-full items-center gap-2 rz-banner info no-wrap'):
+                    ui.icon('info')
+                    ui.label(note).classes('text-sm')
+            elif not state['shown']:
                 ui.label('Attach an instance to see its transfers.').classes('text-sm rulz-muted')
             elif error:
                 ui.label(error).classes('text-sm rz-err')
             else:
                 ui.label('No transfers on this instance yet.').classes('text-sm rulz-muted')
 
+    def attached_elsewhere_shown() -> bool:
+        """When another tab attached a different instance (or detached) since this page was drawn: say so in the
+        transfer list instead of switching it (its cards would act on the other instance), and stop refreshing it
+        (auto_refresh follows state['jobs']). True when it did."""
+        note = transfers_elsewhere(state['shown'], vast.attached())
+        if note:
+            state['jobs'], state['jobs_conn'] = [], None
+            render_jobs(note=note)
+        return bool(note)
+
     async def load_jobs() -> None:
         state['jobs_ticket'] += 1
         ticket = state['jobs_ticket']
+        if attached_elsewhere_shown():
+            return
+        # The page's instance, at its newest address: the same instance by identity (vast.same_instance), not by
+        # every field, since a reconnect after a restart (new port or route) saves a different Conn for it.
         conn = vast.attached()
         if not conn:
             state['jobs'] = []
             render_jobs()
             return
-        # The same instance by identity, not by every field: a reconnect after a restart (new port or route)
-        # saves a different Conn for the same instance, and its jobs must not be dropped.
-        def still_attached() -> bool:
-            now = vast.attached()
-            return now is not None and now.key == conn.key
-        if state.get('jobs_conn') != conn.key:
-            state['jobs_conn'] = conn.key
+        if not vast.same_instance(state.get('jobs_conn'), conn):
             state['jobs'] = []
             render_jobs()
+        # Every time, not only when the instance changed: the cards act on this Conn, so it must be the newest
+        # address of the instance their list comes from.
+        state['jobs_conn'] = conn
         state['jobs_inflight'] = ticket  # the newest request; an older one still hanging does not count
         try:
             r = await run.io_bound(lambda: vast.Remote(conn).call('jobs', timeout=45))
-            if ticket == state['jobs_ticket'] and still_attached():
+            if ticket == state['jobs_ticket'] and not attached_elsewhere_shown():
                 state['jobs'] = r.get('jobs', [])
                 render_jobs()
         except Exception as e:  # noqa: BLE001
-            if ticket == state['jobs_ticket'] and still_attached():
+            if ticket == state['jobs_ticket'] and not attached_elsewhere_shown():
                 render_jobs(str(e))
+                if isinstance(e, vast.HostKeyChanged):
+                    show_attached_error(e, conn)
         finally:
             if state.get('jobs_inflight') == ticket:
                 state['jobs_inflight'] = None
 
     async def cancel(st: dict) -> None:
+        conn = state.get('jobs_conn')  # the instance this card came from, read before anything waits
+        if conn is None:
+            return
         if not await confirm('Cancel this transfer?', st.get('title') or '', ok_label='Cancel transfer',
                              ok_color='negative', warning='Files already finished stay; Retry resumes the rest.'):
             return
         try:
-            await run.io_bound(lambda: vast.remote().call('cancel', id=st['id']))
+            await run.io_bound(vast.cancel_transfer, st['id'], conn)
         except Exception as e:  # noqa: BLE001
             notify_error(e)
         await load_jobs()
 
-    async def retry(st: dict) -> None:
+    async def retry(st: dict, with_token: bool | None = None) -> None:
+        conn = state.get('jobs_conn')
+        if conn is None:
+            return
+        if problem := retry_token_problem(with_token):
+            notify_error(problem)
+            return
+        # Plain Retry sends the token as the transfer's last start did; Retry with token sends it.
+        token = vast.token_was_sent(st) if with_token is None else with_token
         try:
-            await run.io_bound(vast.retry_transfer, st['id'])
+            await run.io_bound(vast.retry_transfer, st['id'], conn, token)
         except Exception as e:  # noqa: BLE001
             notify_error(e)
             return
-        follow_job(st['id'], f'To vast.ai: {st.get("title") or st["id"]}')
+        follow_job(st['id'], f'To vast.ai: {st.get("title") or st["id"]}', conn)
         await load_jobs()
 
     async def forget(st: dict) -> None:
+        conn = state.get('jobs_conn')
+        if conn is None:
+            return
         try:
-            await run.io_bound(lambda: vast.remote().call('forget', id=st['id']))
+            await run.io_bound(vast.forget_transfer, st['id'], conn)
         except Exception as e:  # noqa: BLE001
             notify_error(e)
         await load_jobs()
 
     # ======================================================================== command prompt
-    shell: dict = {'run': None, 'queue': queue.SimpleQueue(), 'hpos': len(SHELL['history']), 'draft': ''}
+    # shell['conn'] is the instance the prompt was last shown for: a typed command runs there or nowhere.
+    shell: dict = {'run': None, 'queue': queue.SimpleQueue(), 'hpos': len(SHELL['history']), 'draft': '',
+                   'conn': None}
 
     def shell_folder() -> str:
-        conn = vast.attached()
+        conn = shell['conn']
         return SHELL['cwd'].get(conn.key, '/workspace') if conn else '/workspace'
 
-    def render_shell() -> None:
-        conn = vast.attached()
+    def render_shell(adopt: bool = True) -> None:
+        """Draw the prompt. ``adopt``: for the page's instance (render_attached: an attach, a detach, a Test, the
+        page's start); False keeps the one it was shown for, so a command that finishes does not move the prompt to
+        another instance without a word."""
+        if adopt:
+            shell['conn'] = state['shown']
+        conn = shell['conn']
         running = shell['run'] is not None
         shell_cwd.text = f'{shell_folder()} $' if conn else 'not attached'
         shell_input.set_enabled(bool(conn))
@@ -1048,7 +1248,15 @@ async def vast_page() -> None:
         command = command.strip()
         if not command or shell['run'] is not None:
             return
-        conn = vast.attached()
+        now = vast.attached()
+        if refusal := shell_refusal(shell['conn'], now):
+            # The prompt keeps showing the instance it showed (like the attached card above it) until the page is
+            # reloaded or Test redraws both: a second Enter must not run the same command on the other instance.
+            shell_log.push(refusal)
+            render_shell(adopt=False)
+            return
+        # The instance the prompt shows (``now`` is the same one, at its newest address if vast.ai moved it).
+        conn = shell['conn'] = now
         if not conn:
             ui.notify('Attach an instance first', type='warning')
             return
@@ -1080,7 +1288,7 @@ async def vast_page() -> None:
                 q.put(('done', ''))
 
         threading.Thread(target=pump, daemon=True, name='rulz-shell').start()
-        render_shell()
+        render_shell(adopt=False)
 
     def drain_shell() -> None:
         q = shell['queue']
@@ -1104,16 +1312,14 @@ async def vast_page() -> None:
         if finished and (proc := shell['run']) is not None:
             shell['run'] = None
             shell_progress.set_visibility(False)
-            conn = vast.attached()
-            if conn:
-                SHELL['cwd'][conn.key] = proc.cwd
+            SHELL['cwd'][proc.conn.key] = proc.cwd  # the folder it ended in, on the instance it ran on
             if proc.error:
                 shell_log.push(f'[{proc.error}]')
             elif proc.stopped:
                 shell_log.push('[stopped]')
             elif proc.code:
                 shell_log.push(f'[exit code {proc.code}]')
-            render_shell()
+            render_shell(adopt=False)
             shell_input.run_method('focus')
 
     def stop_shell() -> None:
@@ -1124,17 +1330,27 @@ async def vast_page() -> None:
         shell_log.clear()
         shell_progress.set_visibility(False)
 
-    def copy_ssh() -> None:
-        conn = vast.attached()
-        if not conn:
+    def prompt_conn(nothing: str) -> vast.Conn | None:
+        """The prompt's instance at its newest address, for Copy ssh command and Open terminal; None (after saying
+        why) when another tab attached a different one or detached it, or nothing is attached."""
+        now = vast.attached()
+        if note := switched_note(shell['conn'], now, nothing):
+            notify_error(note)
+            return None
+        if not now:
             ui.notify('Attach an instance first', type='warning')
-            return
-        ui.clipboard.write(vast.ssh_login_text(conn))
-        ui.notify('ssh command copied', type='positive')
+        return now
+
+    def copy_ssh() -> None:
+        if conn := prompt_conn('nothing was copied'):
+            ui.clipboard.write(vast.ssh_login_text(conn))
+            ui.notify('ssh command copied', type='positive')
 
     async def open_terminal() -> None:
+        if not (conn := prompt_conn('no terminal was opened')):
+            return
         try:
-            what = await run.io_bound(vast.open_terminal)
+            what = await run.io_bound(vast.open_terminal, conn)
             notify_ok(f'Opened {what}')
         except Exception as e:  # noqa: BLE001
             notify_error(e)
@@ -1147,7 +1363,7 @@ async def vast_page() -> None:
 
     async def init() -> None:
         render_key_box()
-        render_attached()
+        render_attached(vast.attached())
         render_shell()
         render_basket()
         render_jobs()

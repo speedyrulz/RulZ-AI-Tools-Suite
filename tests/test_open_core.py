@@ -205,6 +205,8 @@ def test_hub_keeps_an_install_that_matches_the_requirement(tmp_path, monkeypatch
 def _failures(tmp_path, monkeypatch, status, name=None):
     monkeypatch.setattr(remote_agent.time, 'sleep', lambda *_a, **_k: None)
     runner = make_runner(tmp_path)
+    # Since 1.8.3 the pause between tries is stop.wait (it ends at once when the job is stopped), not time.sleep.
+    monkeypatch.setattr(runner.stop, 'wait', lambda *_a, **_k: False)
     tries = []
 
     def fetch(_hf, _api, _item):

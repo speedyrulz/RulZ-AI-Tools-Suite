@@ -80,7 +80,7 @@ def test_flat_layout_detects_name_clashes():
     p = plan('flat')
     assert p.collisions() == ['config.json', 'diffusion_pytorch_model.safetensors']
     with pytest.raises(vast.VastError, match='same name'):
-        vast.start_transfer(p, '/workspace', 'flat', 't')
+        vast.start_transfer(p, '/workspace', 'flat', 't', vast.Conn(host='1.2.3.4'), False)
 
 
 def test_filters():
@@ -122,7 +122,7 @@ def test_source_from_links_without_network():
 
 def test_nothing_to_send():
     with pytest.raises(vast.VastError, match='Nothing'):
-        vast.start_transfer(vast.Plan([]), '/workspace', 'keep', 't')
+        vast.start_transfer(vast.Plan([]), '/workspace', 'keep', 't', vast.Conn(host='1.2.3.4'), False)
 
 
 def test_attached_round_trip():
