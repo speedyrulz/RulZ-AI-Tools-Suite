@@ -35,6 +35,7 @@ STATE = os.path.join(os.path.expanduser('~'), '.rulz-hf')
 JOBS = os.path.join(STATE, 'jobs')
 HUB_REQUIREMENT = 'huggingface_hub[hf_xet]>=2.4,<3'
 PIP_TIMEOUT = 15 * 60  # a stuck pip must not hold the install lock forever
+REPORTER_JOIN_TIMEOUT = 10
 FINAL = ('done', 'error', 'cancelled', 'stopped')
 COMFY_DIRS = ('checkpoints', 'diffusion_models', 'unet', 'loras', 'text_encoders', 'clip', 'vae', 'clip_vision',
               'controlnet', 'upscale_models', 'embeddings', 'model_patches', 'style_models', 'audio_encoders')
@@ -457,6 +458,7 @@ class Runner:
         self.skipped_by_size = 0
         self.replaced = 0
         self.disk_full = False
+        self.finished = False
         self.failed: list = []
         self.current: list = []
         self.stop = threading.Event()
@@ -491,7 +493,12 @@ class Runner:
         return total
 
     def write(self, **kw) -> None:
+        self._write(False, kw)
+
+    def _write(self, skip_if_finished: bool, kw: dict) -> None:
         with self.lock:
+            if skip_if_finished and self.finished:  # the final status is out: no progress number may follow it
+                return
             self.st.update(kw)
             self.st['bytes_done'] = self.done_bytes
             self.st['files_done'] = self.files_done
@@ -511,10 +518,7 @@ class Runner:
                 t = time.time()
                 speed = max(0.0, (now_bytes - last[1]) / max(0.1, t - last[0]))
                 last = (t, now_bytes)
-                with self.lock:
-                    self.st['partial'] = partial
-                    self.st['speed'] = speed
-                self.write()
+                self._write(True, {'partial': partial, 'speed': speed})
             except Exception:  # noqa: BLE001  (a status hiccup must never stop the downloads)
                 pass
 
@@ -729,9 +733,11 @@ class Runner:
     def join_reporter(self) -> None:
         t = getattr(self, 'reporter_thread', None)
         if t is not None and t is not threading.current_thread():
-            t.join(10)
+            t.join(REPORTER_JOIN_TIMEOUT)
 
     def final_write(self, **kw) -> None:
+        with self.lock:
+            self.finished = True  # the reporter checks this under the same lock before it writes
         try:
             self.write(**kw)
         except OSError:  # e.g. still no space: leave a trace in runner.log rather than crash silently

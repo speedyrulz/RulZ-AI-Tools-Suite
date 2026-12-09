@@ -1069,3 +1069,140 @@ def test_card_is_rebuilt_when_only_token_sent_changed():
                 for listener in b._event_listeners.values():
                     listener.handler(None)
     assert retried == [False]
+
+
+# ---------------------------------------------------------------- the instance list from /api/v1 (v0 answers 410)
+
+def _row(iid, status='running'):
+    return {'id': iid, 'actual_status': status, 'label': f'i{iid}', 'gpu_name': 'RTX', 'num_gpus': 1,
+            'ssh_host': 'ssh4.vast.ai', 'ssh_port': 10000 + iid}
+
+
+def _fake_api(monkeypatch, pages):
+    """vast._api_get answering from ``pages`` in turn (the last repeats); returns the paths asked for."""
+    asked: list = []
+
+    def get(path, key):
+        asked.append(path)
+        return pages[min(len(asked), len(pages)) - 1]
+
+    monkeypatch.setattr(vast, 'api_key', lambda: 'k')
+    monkeypatch.setattr(vast, '_api_get', get)
+    return asked
+
+
+def test_instance_list_reads_every_v1_page(monkeypatch):
+    asked = _fake_api(monkeypatch, [
+        {'instances': [_row(1), _row(2)], 'next_token': 'a/b+c=', 'total_instances': 3},
+        {'instances': [_row(3, 'exited')], 'next_token': None, 'total_instances': 3}])
+    found = vast.list_instances()
+    assert asked == ['/api/v1/instances/?limit=25', '/api/v1/instances/?limit=25&after_token=a%2Fb%2Bc%3D']
+    assert [i.id for i in found] == [2, 1, 3]  # running first, newest first
+    assert found[0].routes == [{'route': 'proxy', 'host': 'ssh4.vast.ai', 'port': 10002}]
+
+
+@pytest.mark.parametrize('pages, match', [
+    ([{'instances': [_row(1)], 'next_token': 't1'}, {'instances': [_row(2)], 'next_token': 't1'}], 'same page'),
+    ([{'instances': [_row(1)], 'next_token': 't1', 'total_instances': 2},
+      {'instances': [], 'total_instances': 2}], 'says there are 2'),
+    ([{'detail': 'nope'}], 'could not read'),
+])
+def test_instance_list_refuses_a_partial_answer(monkeypatch, pages, match):
+    _fake_api(monkeypatch, pages)
+    with pytest.raises(vast.VastError, match=match):
+        vast.list_instances()
+
+
+def test_instance_list_stops_after_the_page_cap(monkeypatch):
+    asked: list = []
+    monkeypatch.setattr(vast, 'api_key', lambda: 'k')
+    monkeypatch.setattr(vast, '_api_get', lambda path, key: asked.append(path) or
+                        {'instances': [_row(len(asked))], 'next_token': f't{len(asked)}'})
+    with pytest.raises(vast.VastError, match='kept sending more pages'):
+        vast.list_instances()
+    assert len(asked) == vast.INSTANCE_PAGES
+
+
+class _Answer(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+@pytest.mark.parametrize('env, url', [
+    ('http://127.0.0.1:9/', 'http://127.0.0.1:9/api/v1/instances/?limit=25'),
+    (None, 'https://console.vast.ai/api/v1/instances/?limit=25'),
+])
+def test_instance_list_url_is_from_the_server_root(monkeypatch, env, url):
+    if env is None:
+        monkeypatch.delenv('VAST_URL', raising=False)
+    else:
+        monkeypatch.setenv('VAST_URL', env)
+    monkeypatch.setattr(vast, 'api_key', lambda: 'k')
+    sent: list = []
+
+    def urlopen(req, timeout=None):
+        sent.append(req)
+        return _Answer(b'{"instances": [], "next_token": null, "total_instances": 0}')
+
+    monkeypatch.setattr(vast.urllib.request, 'urlopen', urlopen)
+    assert vast.list_instances() == []
+    assert [r.full_url for r in sent] == [url] and sent[0].get_header('Authorization') == 'Bearer k'
+
+
+@pytest.mark.parametrize('code, match', [(401, 'refused the API key'), (403, 'refused the API key'),
+                                         (410, 'vast.ai answered 410 Gone')])
+def test_instance_list_errors_stay_plain(monkeypatch, code, match):
+    monkeypatch.setattr(vast, 'api_key', lambda: 'k')
+
+    def urlopen(req, timeout=None):
+        raise vast.urllib.error.HTTPError(req.full_url, code, 'Gone' if code == 410 else 'Forbidden', {}, None)
+
+    monkeypatch.setattr(vast.urllib.request, 'urlopen', urlopen)
+    with pytest.raises(vast.VastError, match=match):
+        vast.list_instances()
+
+
+# ---------------------------------------------------------------- an error from an address the instance has left
+
+def test_a_stale_address_error_is_not_drawn_on_the_card(monkeypatch):
+    page = PageHarness(monkeypatch)
+
+    def hook(cmd, conn, args):
+        if cmd == 'jobs' and conn.host == A.host:
+            vast.save_attached(A_MOVED)  # another tab reconnected A at its new address meanwhile
+            raise vast.ssh_failure(HOST_KEY_CHANGED, conn)  # the old address is another rental now
+
+    page.hook = hook
+
+    async def main():
+        vast.save_attached(A)
+        await page.open('/t-stale-jobs-error-183')
+        assert not page.button("Forget this host's key")
+        assert not [t for t in page.texts() if 'different host key' in t]
+        await page.press(page.find(page.ui.button, lambda e: e.props.get('icon') == 'refresh')[-1])
+        assert [c[1].host for c in page.calls if c[0] == 'jobs'] == [A.host, A_MOVED.host]
+
+    asyncio.run(main())
+
+
+def test_a_stale_address_test_error_is_not_drawn_on_the_card(monkeypatch):
+    page = PageHarness(monkeypatch)
+
+    def hook(cmd, conn, args):
+        if cmd == 'info' and conn.host == A.host:
+            vast.save_attached(A_MOVED)
+            raise vast.ssh_failure(HOST_KEY_CHANGED, conn)
+
+    page.hook = hook
+
+    async def main():
+        vast.save_attached(A)
+        await page.open('/t-stale-test-error-183')
+        assert not page.button("Forget this host's key")
+        assert not [t for t in page.texts() if 'different host key' in t]
+        assert any('root@1.1.1.9:40009' in t for t in page.texts())  # the card shows the new address
+
+    asyncio.run(main())

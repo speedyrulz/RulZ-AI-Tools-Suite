@@ -400,3 +400,25 @@ def test_backoff_wakes_when_the_job_is_stopped(tmp_path):
     t0 = time.time()
     r.one(None, None, it)
     assert time.time() - t0 < 2  # the first backoff is 3 s
+
+
+def test_reporter_held_past_the_join_timeout_still_cannot_write(tmp_path, monkeypatch):
+    items = [item(b'x' * 10, path='f0.bin', dest='f0.bin')]
+    r = make_runner(tmp_path, items, workers=1)
+    monkeypatch.setattr(remote_agent, 'REPORTER_JOIN_TIMEOUT', 0.1)
+
+    def slow_partial():
+        time.sleep(1.2)  # far longer than the join waits
+        return 123
+
+    def fetch(hf, api, it):
+        time.sleep(2.2)
+
+    monkeypatch.setattr(r, 'fetch', fetch)
+    monkeypatch.setattr(r, 'partial_bytes', slow_partial)
+    monkeypatch.setattr(r, 'hub', lambda: types.SimpleNamespace(HfApi=lambda: None))
+    r.run()
+    assert r.reporter_thread.is_alive()  # the join gave up
+    r.reporter_thread.join(5)
+    st = json.loads((tmp_path / 'job' / 'status.json').read_text())
+    assert st['state'] == 'done' and st['partial'] == 0

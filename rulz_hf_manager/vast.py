@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -35,7 +36,15 @@ from .platform_utils import IS_WINDOWS, config_dir, is_wsl, windows_home_in_wsl
 if TYPE_CHECKING:
     from .jobs import Job
 
-VAST_API = os.environ.get('VAST_URL', 'https://console.vast.ai').rstrip('/') + '/api/v0'
+INSTANCE_PAGE = 25  # instances per page of /api/v1/instances/
+INSTANCE_PAGES = 40  # more pages than this: something is wrong, and a partial list would hide an instance
+
+
+def vast_root() -> str:
+    """vast.ai's server root (VAST_URL overrides it, e.g. for tests)."""
+    return os.environ.get('VAST_URL', 'https://console.vast.ai').rstrip('/')
+
+
 AGENT = Path(__file__).with_name('remote_agent.py')
 PAYLOAD_SLOT = "PAYLOAD = ''"
 # The instance's Python: vast's own venv when there is one (it has pip), else the system python3.
@@ -168,9 +177,10 @@ def to_instance(raw: dict) -> Instance:
 
 
 def _api_get(path: str, key: str) -> Any:
-    req = urllib.request.Request(f'{VAST_API}{path}', headers={'Authorization': f'Bearer {key}',
-                                                               'Accept': 'application/json',
-                                                               'User-Agent': 'rulz-hf-manager'})
+    """GET ``path`` (from the server root, e.g. /api/v1/instances/) with the API key; the JSON answer."""
+    req = urllib.request.Request(f'{vast_root()}{path}', headers={'Authorization': f'Bearer {key}',
+                                                                  'Accept': 'application/json',
+                                                                  'User-Agent': 'rulz-hf-manager'})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
             return json.loads(r.read().decode('utf-8'))
@@ -184,12 +194,34 @@ def _api_get(path: str, key: str) -> Any:
 
 
 def list_instances() -> list[Instance]:
+    """Every instance of the account: /api/v1/instances/ page by page, following ``next_token`` (the v0 list answers
+    410 Gone). Raises unless every page was read: a partial list would hide an instance."""
     key = api_key()
     if not key:
         raise VastError('No vast.ai API key. Add one on the vast.ai page (or run "vastai set api-key <key>").')
-    data = _api_get('/instances/?owner=me', key)
-    raw = data.get('instances', []) if isinstance(data, dict) else data
-    return sorted((to_instance(r) for r in raw or []), key=lambda i: (not i.running, -i.id))
+    found: dict[int, dict] = {}
+    token = ''
+    for _ in range(INSTANCE_PAGES):
+        path = f'/api/v1/instances/?limit={INSTANCE_PAGE}'
+        if token:
+            path += '&after_token=' + urllib.parse.quote(token, safe='')
+        data = _api_get(path, key)
+        rows = data.get('instances') if isinstance(data, dict) else data
+        if not isinstance(rows, list):
+            raise VastError('vast.ai sent an instance list the app could not read.')
+        for row in rows:
+            if isinstance(row, dict) and row.get('id') is not None:
+                found[int(row['id'])] = row
+        nxt = str(data.get('next_token') or '') if isinstance(data, dict) else ''
+        if not nxt:
+            total = data.get('total_instances') if isinstance(data, dict) else None
+            if isinstance(total, int) and total != len(found):
+                raise VastError(f'vast.ai listed {len(found)} instances but says there are {total}. Try again.')
+            return sorted((to_instance(r) for r in found.values()), key=lambda i: (not i.running, -i.id))
+        if nxt == token:
+            raise VastError('vast.ai sent the same page of instances twice, so the list may be incomplete. Try again.')
+        token = nxt
+    raise VastError('vast.ai kept sending more pages of instances, so the list may be incomplete. Try again.')
 
 
 # --------------------------------------------------------------------------------------------------
@@ -223,6 +255,14 @@ def same_instance(a: Conn | None, b: Conn | None) -> bool:
         return False
     if a.instance_id and b.instance_id:
         return str(a.instance_id) == str(b.instance_id)
+    return (a.host.lower(), int(a.port), a.user) == (b.host.lower(), int(b.port), b.user)
+
+
+def same_address(a: Conn | None, b: Conn | None) -> bool:
+    """Whether two connections go to the same address (host, port, user). An error from an address the instance has
+    left since is stale: that address may belong to another rental now."""
+    if a is None or b is None:
+        return False
     return (a.host.lower(), int(a.port), a.user) == (b.host.lower(), int(b.port), b.user)
 
 

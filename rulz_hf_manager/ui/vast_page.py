@@ -870,6 +870,8 @@ async def vast_page() -> None:
                     render_attached(now)
                     ui.notify(f'Another tab attached {now.title} meanwhile: showing it now.' if now
                               else 'The instance was detached in another tab meanwhile.', type='warning')
+            elif error is not None and not vast.same_address(conn, now):
+                render_attached(now)  # the error came from the address it left meanwhile: stale, not drawn
             elif error is not None:
                 show_attached_error(error, now)
             else:
@@ -1152,7 +1154,10 @@ async def vast_page() -> None:
                 state['jobs'] = r.get('jobs', [])
                 render_jobs()
         except Exception as e:  # noqa: BLE001
-            if ticket == state['jobs_ticket'] and not attached_elsewhere_shown():
+            # Not when another tab reconnected the instance at a new address meanwhile: the error came from the old
+            # one (maybe another rental by now) and is stale; the next refresh uses the new address.
+            if ticket == state['jobs_ticket'] and not attached_elsewhere_shown() \
+                    and vast.same_address(conn, vast.attached()):
                 render_jobs(str(e))
                 if isinstance(e, vast.HostKeyChanged):
                     show_attached_error(e, conn)
