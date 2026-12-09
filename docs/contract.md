@@ -1321,7 +1321,10 @@ records the request; the next start that holds the instance lock acts on it, bef
   - `config._replace_bad_file` (*Use the backup*, and the swap of *Start with default settings*) lifts the attribute
     of `settings.json`, keeps the old file as `settings.json.broken-<time>` (hard link, else a copy) and swaps in the
     new file. After a swap that worked the kept copy gets the attribute back (it is the file as the user had it);
-    after one that failed the kept copy is removed first, then the attribute goes back on `settings.json`.
+    after one that failed the kept copy is removed first, then the attribute goes back on `settings.json`. The kept
+    copy is removed only while the swap has not happened (its temp file is still there): a swap stopped by any
+    exception after the new file is in place keeps `settings.json.broken-<time>`, then the only copy of the old
+    settings.
   - `config.settings_reset` (*Start with default settings*) lifts the attribute of `settings.json.bak` first, then of
     `settings.json` (a refusal of the second puts the first back), before the copy `settings.json.bak.broken-<time>`
     is made. A swap that fails removes that copy before the backup's attribute goes back. The backup's attribute is
@@ -1388,4 +1391,5 @@ for it; a pull request shows it as a check.
   without renaming them by hand, it finds no `index.sqlite` and makes a new one next to the old index's leftover
   `-wal`. In `_put_back` a failed undo is only logged, so its message's "kept as" can be wrong about the main file.
 - In the settings swap, the byte-copy branch (used where hard links fail) removes its copy again only on an `OSError`;
-  an interrupt in that moment can leave `settings.json.broken-<time>` (the final replace cleans up on any exception).
+  an interrupt in that moment can leave `settings.json.broken-<time>` (around the final replace any exception cleans
+  up, as long as the swap has not happened). The ways out run in a worker thread, where Python delivers no Ctrl+C.

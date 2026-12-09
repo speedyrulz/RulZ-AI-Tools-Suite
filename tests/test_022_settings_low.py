@@ -139,6 +139,30 @@ def test_a_swap_stopped_by_something_other_than_an_os_error_leaves_no_kept_copy(
     assert (folder / 'settings.json').read_bytes() == BAD
 
 
+@pytest.mark.parametrize('way', ['backup', 'reset'])
+def test_a_swap_stopped_right_after_the_replace_keeps_the_old_settings(folder, monkeypatch, way):
+    """The replace went through, then something stopped the swap before it returned: the kept copy is by then the
+    only copy of the old settings.json, so it stays."""
+    (folder / 'settings.json').write_bytes(BAD)
+    config._write_backup(folder, GOOD)
+    real = config._replace_retrying
+
+    def replace_then_stop(src, dst):
+        real(src, dst)
+        raise Stopped()
+
+    with monkeypatch.context() as m:
+        m.setattr(config, '_replace_retrying', replace_then_stop)
+        with pytest.raises(Stopped):
+            (config.settings_use_backup if way == 'backup' else config.settings_reset)(folder)
+    new = GOOD if way == 'backup' else (json.dumps({'holding_days': 0}, indent=2) + '\n').encode('utf-8')
+    assert (folder / 'settings.json').read_bytes() == new  # the swap happened
+    (kept,) = [p for p in folder.iterdir() if p.name.startswith('settings.json.broken-')]
+    assert kept.read_bytes() == BAD  # and the old settings are still there
+    assert (folder / 'settings.json.bak').read_bytes() == GOOD
+    assert not [p for p in folder.iterdir() if p.name.endswith('.new')]
+
+
 def test_a_writable_file_goes_the_old_way(folder):
     (folder / 'settings.json').write_bytes(BAD)
     config._write_backup(folder, GOOD)
