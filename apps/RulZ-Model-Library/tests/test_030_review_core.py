@@ -291,7 +291,8 @@ def tables(path):
         c.close()
 
 
-def test_an_index_opened_without_repair_is_not_migrated(tmp_path):
+def test_an_index_opened_without_repair_does_not_create_pickle_scans(tmp_path):
+    # (the base schema is still created with repair=False, as before 0.3.0; only the new table is not)
     path = tmp_path / 'index.sqlite'
     c = sqlite3.connect(str(path))
     c.executescript(index.SCHEMA_BASE)  # an index as 0.2.2 made it
@@ -340,7 +341,7 @@ class SlowOpener:
         return Resp(PNG)
 
 
-def slow_lib(libs, tmp_path, make_st, monkeypatch):
+def slow_lib(libs, tmp_path, make_st, monkeypatch, wait_entered=True):
     make_st(tmp_path / 'models' / 'a.safetensors')
     models = tmp_path / 'models'
     lib = libs([Root(id='m', label='m', side='win', path=str(models), kind='custom')], civitai_previews=True)
@@ -358,7 +359,8 @@ def slow_lib(libs, tmp_path, make_st, monkeypatch):
                         lambda url, folder, sha, opener=None, guard=None: real(url, folder, sha, opener=op, guard=guard))
     k = 'win:' + str(models / 'a.safetensors')
     lib.civitai_lookup(k)
-    assert op.entered.wait(10)
+    if wait_entered:
+        assert op.entered.wait(10)
     return lib, op, k
 
 
@@ -371,6 +373,27 @@ def test_a_download_in_flight_is_dropped_when_the_downloaded_previews_are_remove
     cache = tmp_path / 'data' / 'previews'
     assert not cache.exists() or os.listdir(cache) == []
     assert lib.preview_list(k) == []
+
+
+def test_a_queued_picture_is_dropped_when_the_previews_are_removed_during_the_pacing_wait(
+        libs, tmp_path, make_st, monkeypatch):
+    waiting, go = threading.Event(), threading.Event()
+
+    def turn():
+        if threading.current_thread().name == 'ml-previews':
+            waiting.set()
+            go.wait(20)
+
+    monkeypatch.setattr(civitai, '_wait_turn', turn)
+    lib, op, k = slow_lib(libs, tmp_path, make_st, monkeypatch, wait_entered=False)
+    assert waiting.wait(10)  # the worker holds the item and waits for its turn
+    lib.remove_downloaded_previews()
+    go.set()
+    op.release.set()
+    wait_until(lambda: lib._pv_thread is None)
+    assert not op.entered.is_set()  # nothing was even requested
+    cache = tmp_path / 'data' / 'previews'
+    assert not cache.exists() or os.listdir(cache) == []
 
 
 def test_a_download_in_flight_is_dropped_when_the_library_closes(libs, tmp_path, make_st, monkeypatch):
