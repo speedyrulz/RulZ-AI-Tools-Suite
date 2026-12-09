@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+IDEOGRAM_PATH = "ideogram-ai/ideogram-4-fp8"
 SCRIPT = ROOT / "tests" / "golden" / "wizard_loads.py"
 # what the loads bring: each differs from Ideogram 4's Wizard values
 LOADED = {"network_type": "lora", "optimizer": "adamw", "learning_rate": 2e-4, "timestep_sampling": "reference",
@@ -41,19 +42,26 @@ def loaded(step) -> dict:
 
 
 def test_the_recommendation_rows_are_current_after_every_step(run):
-    """refresh's rows follow the form after a load's end too (its stale path once returned before them)."""
-    no_config = ("failed_load", "a failed Load")  # (its form gives no config: lora_rank "abc", the Load not rolled back)
-    seen = 0
+    """refresh's rows follow the form after a load's end too (its stale path once returned before them); every form
+    gives a config (until B4 the failed Load left lora_rank "abc" behind), but where a scenario takes it away on purpose
+    (undo_open_no_config, until the field is put right)."""
+    on_purpose = {("undo_open_no_config", "no config"), ("undo_open_no_config", "Undo"),
+                  ("keeper_no_config_same", "no config"), ("keeper_no_config_same", "Undo"),
+                  ("keeper_no_config_other", "no config"), ("keeper_no_config_other", "Undo")}
+    present = {(name, s["step"]) for name, scenario in run["scenarios"].items() for s in scenario}
+    assert on_purpose <= present, on_purpose - present
+    checked = 0
     for name, scenario in run["scenarios"].items():
         for s in scenario:
-            if (name, s["step"]) == no_config:
-                assert s["cfg_error"].startswith("ValueError: invalid literal for int()"), s
-                seen += 1
-            elif "values" in s:
+            if "values" in s and (name, s["step"]) not in on_purpose:
                 assert "cfg_error" not in s, (name, s["step"], s["cfg_error"])
                 assert s["rows_checked"] > 0 and s["stale_rows"] == [], (name, s["step"], s["stale_rows"])
                 assert not s["in_load"], (name, s["step"])
-    assert seen == 1
+                checked += 1
+    assert checked >= STEPS_WITH_ROWS, checked
+
+
+STEPS_WITH_ROWS = 139  # (the steps the rows test checks, as measured on stage 2b B4's scenarios)
 
 
 @pytest.mark.parametrize("name", ["custom_identity", "custom_plain"])
@@ -95,20 +103,92 @@ def test_the_wizards_own_set_up_reset_and_goal_change_still_apply_the_family_val
     s = steps(run, "own_setup")
     for step in ("the Wizard set up", "Reset (the Wizard's)"):
         assert s[step]["model_auto_applied"] == IDEOGRAM_AUTO, s[step]
-        # (the learning rate box holds 1e-4 after the set-up, the same before B2: not this test's)
-        assert {k: s[step]["values"][k] for k in IDEOGRAM_AUTO if k != "learning_rate"} == \
-            {k: v for k, v in IDEOGRAM_AUTO.items() if k != "learning_rate"}, s[step]["values"]
+        # (the learning rate box too since B4: until then it held 1e-4)
+        assert {k: s[step]["values"][k] for k in IDEOGRAM_AUTO} == IDEOGRAM_AUTO, s[step]["values"]
     goal = s["the goal changed to a style"]
     assert goal["model_auto_applied"] and all(goal["values"][k] == v for k, v in goal["model_auto_applied"].items())
     assert goal["model_auto_applied"]["optimizer"] != LOADED["optimizer"]
 
 
 def test_undo_after_open_in_train_across_families_applies_nothing(run):
+    """Open in Train's load (Form.load_with_undo) of an Ideogram 4 config, then its Undo: the values from before,
+    nothing applied, and the Wizard's record from before (repair 4). The page's saved state: see the pinned items the
+    roll-back has never covered."""
     s = steps(run, "undo_open")
     assert s["opened"]["model_auto_applied"] == {} and loaded(s["opened"]) == LOADED
     undo = s["Undo"]
-    assert undo["restored_values"] and undo["model_auto_applied"] == {}
+    assert undo["restored_values"] and undo["model_auto_applied"] == APPLIED_AFTER_A_ROLLED_BACK_UPLOAD
+    assert undo["applies"] == s["the Wizard set up"]["applies"]
     assert (undo["family"], undo["model_arch"]) == ("moss_image", "auto")
+    assert sorted(undo["page_state_diff"]) == sorted(UNDO_PAGE_DIFF), undo["page_state_diff"]
+
+
+def test_undo_on_a_form_that_gives_no_config_puts_back_the_wizards_record(run):
+    """Repair 4 with option (a): the set-up, a text field the form cannot give a config with, Open in Train's load and
+    its Undo. restore_model_auto cannot check the record against the form's family (to_config raises), but the model
+    choice, path, single file and type are the ones from before, so the record from before is current again (until
+    repair 4: the stale mark, the record dropped). With the field put right, a refresh applies nothing and the page's
+    saved state is the set-up's again (but UNDO_PAGE_DIFF's pinned items)."""
+    s = steps(run, "undo_open_no_config")
+    assert s["no config"]["to_config_raises"] is True
+    undo, right = s["Undo"], s["the field put right"]
+    assert undo["restored_values"] and undo["member_before"] == {"family": "moss_image", "applied": MOSS_AUTO,
+                                                                 "prev": s["the Wizard set up"]["model_auto_prev"]}
+    assert undo["member_now"] == undo["member_before"] and not undo["stale"] and "cfg_error" in undo
+    assert right["model_auto_applied"] == MOSS_AUTO and not right["stale"] and right["extras_on"] == []
+    assert right["applies"] == s["the Wizard set up"]["applies"] and right["values"] == s["the Wizard set up"]["values"]
+    # (the pinned items, and here also last_save_path, as measured: one of the page items an Undo has never put back,
+    # 4.75.1 included, accepted with them)
+    assert sorted(right["page_state_diff"]) == sorted(UNDO_PAGE_DIFF + ["last_save_path"]), right["page_state_diff"]
+
+
+@pytest.mark.parametrize(("name", "between", "record"), [
+    ("delayed_undo_setup", "the Wizard set up", {"family": "moss_image", "applied": {}, "prev": {}}),
+    ("delayed_undo_train_reset", "Reset (the Train tab's, confirmed)", {"family": "", "applied": {}, "prev": {}}),
+    ("delayed_undo_wizard_reset", "Reset (the Wizard's)", None)])
+def test_a_delayed_undo_ends_as_restore_model_auto_decides_now(run, name, between, record):
+    """B4 fix 2, the matrix's delayed Undo on the real page (Open in Train's load_with_undo, something in between, then
+    its Undo): the form equals the snapshot; the record is what restore_model_auto decides for the Wizard as it is now
+    (a Wizard set up in between: the family noted, nothing applied, the open had no record to keep; the Train tab's
+    Reset: not set up, a fresh record; the Wizard's Reset: the record from before, MOSS-Image's four); no filled record
+    on a Wizard not set up, no empty family on one set up, not stale; a refresh after the Undo changes nothing and
+    persist writes nothing more."""
+    s = steps(run, name)
+    assert between in s
+    undo, after = s["Undo"], s["one refresh"]
+    assert undo["form_diff"] == [], undo["form_diff"]
+    assert undo["record"] == undo["decided_now"] and not undo["stale"], (undo["record"], undo["decided_now"])
+    if record is None:  # (the Wizard's Reset keeps it set up on MOSS-Image: the record from before fits it)
+        assert undo["record"] == undo["member_before"] and undo["record"]["applied"] == MOSS_AUTO
+    else:
+        assert undo["record"] == record
+    if not undo["set_up"]:
+        assert undo["record"]["applied"] == {}
+    else:
+        assert undo["record"]["family"]
+    assert after["values"] == undo["values"] and after["applies"] == undo["applies"]
+    assert (after["model_auto_applied"], after["model_auto_prev"]) == \
+        (undo["model_auto_applied"], undo["model_auto_prev"])
+    assert after["writes_after_undo"] == 0
+
+
+@pytest.mark.parametrize(("name", "taken"), [("keeper_no_config_same", True), ("keeper_no_config_other", False)])
+def test_the_wizards_keeper_takes_its_record_only_for_the_model_it_was_taken_with(run, name, taken):
+    """B4 fix 3: put_back_model_auto on a form that gives no config: the kept record (MOSS-Image's four) is current
+    again when the model choice, path, single file and type are the kept ones; with Ideogram 4 picked since it was
+    taken it is not taken, the stale mark stays (and the next refresh that has a config notes the family, applying
+    nothing)."""
+    s = steps(run, name)
+    undo, right = s["Undo"], s["the field put right"]
+    assert "cfg_error" in undo and undo["kept"]["applied"] == MOSS_AUTO
+    if taken:
+        assert not undo["stale"] and undo["member_now"] == undo["kept"]
+        assert right["model_auto_applied"] == MOSS_AUTO and right["applies"] == undo["applies"]
+    else:
+        assert "model picked" in s and undo["stale"] and undo["member_now"] is None
+        assert undo["model_auto_applied"] != MOSS_AUTO
+        assert (right["model_auto_family"], right["model_auto_applied"]) == ("ideogram4", {})
+        assert right["applies"] == undo["applies"]
 
 
 def test_a_failed_upload_rolled_back_applies_nothing(run):
@@ -156,8 +236,7 @@ def test_a_load_before_the_set_up_without_the_identity_preset_gets_the_family_va
     assert s["load"]["applies"] == 0
     up = s["the Wizard set up"]
     assert up["applies"] == 1 and up["model_auto_applied"] == IDEOGRAM_AUTO
-    assert {k: up["values"][k] for k in IDEOGRAM_AUTO if k != "learning_rate"} == \
-        {k: v for k, v in IDEOGRAM_AUTO.items() if k != "learning_rate"}  # (the lr box: as own_setup's, 1e-4)
+    assert {k: up["values"][k] for k in IDEOGRAM_AUTO} == IDEOGRAM_AUTO  # (the lr box too since B4)
 
 
 def test_a_typed_load_before_the_set_up_gets_the_types_family_values(run):
@@ -257,19 +336,19 @@ def test_the_train_tabs_reset_then_the_set_up_applies_the_family_values(run):
     assert up["model_auto_applied"] == MOSS_AUTO and {k: up["values"][k] for k in MOSS_AUTO} == MOSS_AUTO
 
 
-# KNOWN OLDER FAULT (4.75.1 has the same), waiting for the owner: set_up_identity's own basics loop writes the
-# learning rate (1e-4) after a bound control's refresh applied Ideogram 4's (1e-5), so the box and model_auto_applied
-# disagree. When it is fixed, this one line becomes 1e-5.
-LR_BOX_AFTER_THE_SET_UP_ON_IDEOGRAM4 = 1e-4
+# The older fault fixed in B4 (the owner's "Yes fix both"; 4.75.1 had it): set_up_identity's basics loop wrote the
+# learning rate (1e-4) after a bound control's refresh had applied Ideogram 4's (1e-5), so the box and
+# model_auto_applied disagreed. The Wizard now holds its family values back while the basics go in (holding_family).
+LR_BOX_AFTER_THE_SET_UP_ON_IDEOGRAM4 = 1e-5
 
 
-def test_known_older_fault_the_learning_rate_after_a_set_up_on_ideogram4(run):
-    """The box after the set-up, and after a reload (which now keeps the page's values; until B3 the reload put 1e-5
-    in)."""
+def test_the_learning_rate_after_a_set_up_on_ideogram4_is_the_familys(run):
+    """The box after the set-up, and after a reload (which keeps the page's values and the member)."""
     s = steps(run, "lr_setup_reload")
     for step in ("the Wizard set up", "reload"):
         assert s[step]["values"]["learning_rate"] == LR_BOX_AFTER_THE_SET_UP_ON_IDEOGRAM4, s[step]
         assert s[step]["model_auto_applied"]["learning_rate"] == 1e-5
+    assert s["reload"]["build_member"] == s["reload"]["member_now"] and s["reload"]["applies"] == 0
 
 
 def test_a_failed_upload_puts_back_the_earlier_loads_settings_without_a_field(run):
@@ -309,30 +388,55 @@ def test_a_file_that_is_not_a_config_changes_nothing(run):
         assert after["status"].startswith(f"Could not load {file}: "), after["status"]
 
 
-# KNOWN LIMIT (older, the same after any Undo; listed for later): when from_config itself fails, the roll-back's
-# load scope makes the Wizard forget its own values (applied {}), so MOSS-Image's timestep setting reads as an extra
-# switched on. When it is fixed, this one line becomes MOSS_AUTO.
-APPLIED_AFTER_A_ROLLED_BACK_UPLOAD = {}
+# B4 repair 4 (B2 had made a roll-back a load to the Wizard, so it forgot its own values; 4.75.1's Undo ended with the
+# Wizard knowing them): a roll-back (Form.load_with_undo: a failed Load or upload, Open in Train's and Continue's Undo)
+# puts back the Wizard's record from before (its keeper in Form.undo_keepers): MOSS-Image's four, nothing reads as an
+# extra switched on.
+APPLIED_AFTER_A_ROLLED_BACK_UPLOAD = MOSS_AUTO
 
 
-def test_known_limit_a_rolled_back_upload_makes_the_wizard_forget_its_values(run):
+# what the page's saved state may differ in after a load that failed and was rolled back: nothing (before repair 4:
+# the Wizard's member)
+ROLLED_BACK_PAGE_DIFF = []
+
+# KNOWN LIMIT (older: the same after 4.75.1's Undo, measured in B4's matrix; on the owner's list, not waived here): an
+# Undo after a successful load puts back the form, the type and the loaded config, not the page's saved state outside
+# them (Form.snapshot does not hold it): the Identity preset's note and whether a save path was typed stay the opened
+# config's. Pinned as measured on the undo_open / continue_undo scenarios (MOSS-Image, the Wizard set up).
+UNDO_PAGE_DIFF = ["preset_note", "save_path_typed"] + ROLLED_BACK_PAGE_DIFF
+
+
+def rolled_back_whole(after, model_path=IDEOGRAM_PATH, page_diff=None):
+    """A failed load rolled back once, after it had changed the model (the watch on Form.roll_back kept the model the
+    form held then), and everything back: the page's whole saved state but the Wizard's member (page_diff: [] where
+    the record was already a noted family with nothing applied, so forgetting changes nothing), to_config()."""
+    assert [r["model_path"] for r in after["roll_backs"]] == [model_path], after["roll_backs"]
+    want = ROLLED_BACK_PAGE_DIFF if page_diff is None else page_diff
+    assert after["page_state_diff"] == want, after["page_state_diff"]
+    assert after["cfg_same"] is True, after["cfg_same"]
+
+
+def test_a_rolled_back_upload_puts_back_the_wizards_record(run):
+    """Repair 4 (until it: a known limit, the Wizard forgot its values): the record, the extras, the whole saved
+    state."""
     set_up, after = run["scenarios"]["upload_set_up"]
     assert (set_up["step"], after["step"]) == ("the Wizard set up", "a failed upload")
     assert set_up["model_auto_applied"] == MOSS_AUTO
     assert after["model_auto_applied"] == APPLIED_AFTER_A_ROLLED_BACK_UPLOAD
-    assert after["extras_on"] == ([] if APPLIED_AFTER_A_ROLLED_BACK_UPLOAD else ["timestep_sampling"])
+    assert after["extras_on"] == []
     assert after["form_unchanged"] and after["status"].startswith("Could not load bad.yaml")
+    rolled_back_whole(after)
 
 
 def test_a_failed_upload_after_an_undo_puts_back_the_settings_from_before_open_in_train(run):
     """A load (hull_clip 3.0), Open in Train of a config with hull_clip 9.0 and its Undo, then the failing upload: 3.0.
-    undo_via says whether the page's real Undo ran or the roll-back it makes (the Runs view's Open in Train is not
-    reachable from this page script: the simulated one)."""
+    undo_via says whether the page's real Undo ran or the roll-back it makes: since B4 the page's own Open in Train is
+    reached (its button's handler, one closure deeper) and its card's Undo clicked."""
     scenario = run["scenarios"]["upload_after_undo"]
     names = [s["step"] for s in scenario]
     assert names[0] == "load" and names[-2:] == ["Undo", "a failed upload"], names
     undo, after = scenario[-2], scenario[-1]
-    assert undo["undo_via"] in ("real", "simulated") and undo["hull_clip"] == 3.0
+    assert undo["undo_via"] == "real" and undo["hull_clip"] == 3.0  # (B4: the page's own Open in Train and Undo)
     assert after["hull_clip"] == 3.0 and after["base_none"] is False and after["form_unchanged"]
 
 
@@ -396,12 +500,67 @@ def test_the_corners_reload_writes_only_what_it_wrote_before_b3(run):
     assert s["build_member"] == s["member_now"]
 
 
-def test_known_older_fault_a_failed_load_button_leaves_part_of_the_file_behind(run):
-    """KNOWN OLDER FAULT, waiting for the owner: the Load button does not roll back. With the same real file
-    (lora_rank: abc, hull_clip: 7.0), from_config raises part-way: the widgets before lora_rank and lora_rank's own
-    text stay, the file's settings without a field are _base, and the load is counted (the Wizard's stale mark)."""
-    s = steps(run, "failed_load")["a failed Load"]
-    assert s["status"].startswith("Could not load config:")
-    assert {"job_name", "lora_rank"} <= set(s["changed"]) and s["lora_rank"] == "abc"
-    assert s["base_hull_clip"] == 7.0 and s["loads_added"] == 1 and s["stale"] is True
-    assert s["cfg_error"].startswith("ValueError")
+@pytest.mark.parametrize(("name", "model_path", "hull_clip"),
+                         [("failed_load", IDEOGRAM_PATH, 5.0), ("failed_load_typed", "me/my-finetune", 3.0)])
+def test_a_failed_load_button_rolls_back_everything(run, name, model_path, hull_clip):
+    """B4 (the older fault the owner approved fixing; until B4 the widgets before lora_rank, lora_rank's text, the
+    file's settings without a field and its model stayed): the Load button with a file that names another family
+    (Ideogram 4's path; a Custom path with model type ideogram4 after an earlier load), lora_rank abc and hull_clip
+    7.0. from_config fails after the model changed; the roll-back puts back the values, to_config(), the loaded
+    settings without a field (the page's own, hull_clip 5.0 / the earlier load's 3.0: a built page always holds a loaded
+    config object) and the model type; the classic message; the file is not written (append_missing runs only after a
+    load that worked)."""
+    s = steps(run, name)["a failed Load"]
+    assert s["status"].startswith("Could not load config:"), s["status"]
+    assert s["changed"] == [] and s["file_same"] is True
+    rolled_back_whole(s, model_path)  # (the Wizard's member included: repair 4)
+    # (the type itself is set after the widget loop, so a lora_rank that fails inside it has not changed the type yet:
+    # the earlier type put back is the headless roll-back tests' in test_loaded_model_type.py)
+    assert s["roll_backs"][0]["explicit_arch"] is None
+    assert s["hull_clip"] == s["base_hull_clip"] == hull_clip and s["base_none"] is False
+    assert s["model_arch"] == "auto" and s["family"] == "moss_image"
+    # the record from before (failed_load_typed: the earlier load had already made it a noted family, nothing applied)
+    before = steps(run, name)["load" if name == "failed_load_typed" else "the Wizard set up"]
+    assert s["model_auto_applied"] == (APPLIED_AFTER_A_ROLLED_BACK_UPLOAD if name == "failed_load" else {})
+    assert s["member_now"] == before["member_now"] and not s["stale"]
+    assert s["extras_on"] == before["extras_on"]  # ([], or the earlier load's own optimizer)
+
+
+@pytest.mark.parametrize("name", ["load_missing", "load_not_yaml"])
+def test_a_load_button_file_that_is_not_a_config_changes_nothing(run, name):
+    """Reading or parsing fails before the form is touched: no roll-back, the page's whole saved state, Form.loads,
+    the loaded config object and the Wizard's record stay, with the classic message; the file is not written."""
+    set_up, after = run["scenarios"][name]
+    assert after["status"].startswith("Could not load config:"), after["status"]
+    assert after["roll_backs"] == [] and after["page_state_diff"] == [] and after["loads_added"] == 0
+    assert after["base_same_object"] and after["cfg_same"] is True and after["file_same"] is True
+    assert after["model_auto_applied"] == set_up["model_auto_applied"] == MOSS_AUTO and not after["stale"]
+    assert after["extras_on"] == [] and after["applies"] == set_up["applies"]
+
+
+@pytest.mark.parametrize(("name", "roll_backs"), [("continue_prep", 0), ("continue_load", 1), ("open_job_name", 0),
+                                                  ("open_network", 0), ("open_load", 1)])
+def test_continue_and_open_in_train_roll_back_only_a_load_that_failed(run, name, roll_backs):
+    """B4 repair 3: a failure of their own preparation (config_from_dict, checked_job_name, a network path) changed
+    nothing, so nothing is rolled back and the Wizard keeps its record; a from_config that fails is rolled back once
+    (Form.load_with_undo). The message is the same either way."""
+    set_up, after = run["scenarios"][name]
+    assert after["roll_backs"] == roll_backs and len(after["notices"]) == 1, after
+    assert after["page_state_diff"] == ([] if not roll_backs else ROLLED_BACK_PAGE_DIFF), after["page_state_diff"]
+    if not roll_backs:
+        assert after["loads_added"] == 0 and after["model_auto_applied"] == set_up["model_auto_applied"] == MOSS_AUTO
+    if name.startswith("open_"):
+        assert after["via"] in ("page", "built")
+
+
+def test_continues_undo_puts_back_the_values_and_the_wizards_record(run):
+    """Continue with an Ideogram 4 config that loads, then the Undo of its card (one roll-back, Form.load_with_undo's):
+    the form, the Wizard's record from before (repair 4), the page's saved state as UNDO_PAGE_DIFF pins."""
+    set_up, loaded_step, undo = run["scenarios"]["continue_undo"]
+    assert loaded_step["family"] == "ideogram4" and loaded_step["model_auto_applied"] == {}
+    assert undo["roll_backs"] == 1 and undo["notices"] == []
+    assert set_up["model_auto_applied"] == MOSS_AUTO
+    assert undo["model_auto_applied"] == APPLIED_AFTER_A_ROLLED_BACK_UPLOAD
+    assert undo["extras_on"] == []
+    assert undo["values"] == set_up["values"] and undo["applies"] == set_up["applies"]
+    assert sorted(undo["page_state_diff"]) == sorted(UNDO_PAGE_DIFF), undo["page_state_diff"]

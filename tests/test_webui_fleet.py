@@ -816,7 +816,8 @@ def test_continue_on_this_pc_refuses_a_fleet_records_network_paths():
     import inspect
 
     src = inspect.getsource(webui.continue_on_this_pc)
-    assert src.index("far = continue_pc_network_paths(record, send)") < src.index("train_form.from_config(cfg)")
+    # (since stage 2b B4 the load is Form.load_with_undo, the one load with a roll-back)
+    assert src.index("far = continue_pc_network_paths(record, send)") < src.index("train_form.load_with_undo(cfg)")
 
 
 def test_the_hf_zip_refresh_reads_each_path_of_an_item_of_several():

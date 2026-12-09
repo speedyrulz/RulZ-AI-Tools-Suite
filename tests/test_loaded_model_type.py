@@ -229,6 +229,116 @@ def test_a_roll_back_puts_the_settings_without_a_field_back_before_the_restore()
     assert f.to_config().hull_clip == 3.0
 
 
+# ---- stage 2b B4: Form.load_with_undo, the one load with a roll-back of Load, upload, Continue and Open in Train
+def test_load_with_undo_returns_the_roll_back_for_the_undo_button():
+    """A load that works: the opened config is in, and the returned function puts back the values, the type, the
+    loaded settings without a field and to_config() from before (Open in Train's and Continue's Undo)."""
+    f = loaded(model_path=NO_FAMILY, model_arch="ltx25", hull_clip=3.0, job_name="a")
+    was = f.to_config().to_dict()
+    undo = f.load_with_undo(TrainConfig(model_path=NO_FAMILY, model_arch="krea2", hull_clip=9.0, job_name="b"))
+    f.rules.settle()
+    assert (f.to_config().model_arch, f.to_config().hull_clip) == ("krea2", 9.0)
+    undo()
+    f.rules.settle()
+    assert f.to_config().to_dict() == was and f.effective_family() == "ltx25"
+
+
+@pytest.mark.parametrize("earlier", [True, False])
+def test_load_with_undo_rolls_a_failed_load_back_and_raises(earlier):
+    """from_config fails after it set the opened model (lora_rank text, inside its widget loop): the error is raised
+    again after the roll-back; the values, to_config(), the type and _base (the earlier load's, or none) are those
+    from before."""
+    f = loaded(model_path=NO_FAMILY, model_arch="ltx25", hull_clip=3.0) if earlier else webui.headless_form()
+    before, was, base = f.snapshot(), f.to_config().to_dict(), f.__dict__.get("_base")
+    seen = []
+    real = f.roll_back
+    f.roll_back = lambda *a, **k: (seen.append(f.w["model_path"].value), real(*a, **k))
+    with pytest.raises(ValueError):
+        f.load_with_undo(TrainConfig(model_path="ideogram-ai/ideogram-4-fp8", model_arch="krea2", lora_rank="abc"))
+    f.rules.settle()
+    assert seen == ["ideogram-ai/ideogram-4-fp8"]  # (the model had changed when it was rolled back)
+    assert f.snapshot() == before and f.to_config().to_dict() == was and not f.in_load()
+    assert (f.__dict__.get("_base") is None) is (base is None)
+    if earlier:
+        assert f.__dict__["_base"].hull_clip == 3.0 and f.__dict__["_base"] is not base  # (the copy taken before)
+
+
+def test_load_with_undo_runs_each_undo_keeper_after_the_roll_back():
+    """The pairs registered in undo_keepers (the setup Wizard's record on the page): take() with the snapshot, and
+    put_back(what it took) after the roll-back's load scope has ended, on a failed load and on the returned Undo."""
+    f = loaded(model_path=NO_FAMILY, model_arch="ltx25")
+    calls = []
+    f.undo_keepers = [(lambda: "taken", lambda kept: calls.append((kept, f.in_load())))]
+    undo = f.load_with_undo(TrainConfig(model_path=NO_FAMILY, model_arch="krea2"))
+    assert calls == []
+    undo()
+    assert calls == [("taken", False)]
+    with pytest.raises(ValueError):
+        f.load_with_undo(TrainConfig(model_path=NO_FAMILY, lora_rank="abc"))
+    assert calls == [("taken", False), ("taken", False)]
+
+
+def test_a_keeper_that_raises_leaves_the_loads_error_and_the_other_keepers_run():
+    """B4 fix 1: a put_back that raises in a failed load's roll-back: the load's own error is raised (the message
+    names it), the roll-back's is reported (rules._report), and every other keeper still runs; on the Undo, every
+    keeper runs and the first error is raised."""
+    from rulztrainer.app import rules as form_rules
+
+    f = loaded(model_path=NO_FAMILY, model_arch="ltx25", hull_clip=3.0)
+    before, calls, reported = f.snapshot(), [], []
+
+    def broken(kept):
+        calls.append(("broken", kept))
+        raise RuntimeError("the keeper broke")
+
+    f.undo_keepers = [(lambda: 1, broken), (lambda: 2, lambda kept: calls.append(("second", kept)))]
+    form_rules.ERROR_SINKS.append(reported.append)
+    try:
+        with pytest.raises(ValueError, match="abc"):
+            f.load_with_undo(TrainConfig(model_path="ideogram-ai/ideogram-4-fp8", lora_rank="abc"))
+    finally:
+        form_rules.ERROR_SINKS.remove(reported.append)
+    f.rules.settle()
+    assert calls == [("broken", 1), ("second", 2)]
+    assert [str(e) for e in reported] == ["the keeper broke"]
+    assert f.snapshot() == before and not f.in_load()
+    undo = f.load_with_undo(TrainConfig(model_path=NO_FAMILY, model_arch="krea2"))
+    with pytest.raises(RuntimeError, match="the keeper broke"):
+        undo()
+    f.rules.settle()
+    assert calls[2:] == [("broken", 1), ("second", 2)] and f.snapshot() == before
+
+
+def test_every_roll_back_error_is_reported_and_a_failing_sink_never_replaces_the_loads_error():
+    """B4, Codex's second look: two keepers that raise are both reported (not only the first), and an error sink that
+    raises itself does not put its error in place of the load's."""
+    from rulztrainer.app import rules as form_rules
+
+    f = loaded(model_path=NO_FAMILY, model_arch="ltx25", hull_clip=3.0)
+    before, reported = f.snapshot(), []
+
+    def broken(text):
+        def put_back(kept):
+            raise RuntimeError(text)
+        return put_back
+
+    def sink_that_breaks(e):
+        raise OSError("the log is gone")
+
+    f.undo_keepers = [(lambda: 1, broken("first keeper")), (lambda: 2, broken("second keeper"))]
+    # (rules._report calls the sinks in order: the one that collects first, then the one that raises)
+    form_rules.ERROR_SINKS.extend([reported.append, sink_that_breaks])
+    try:
+        with pytest.raises(ValueError, match="abc"):
+            f.load_with_undo(TrainConfig(model_path="ideogram-ai/ideogram-4-fp8", lora_rank="abc"))
+    finally:
+        form_rules.ERROR_SINKS.remove(sink_that_breaks)
+        form_rules.ERROR_SINKS.remove(reported.append)
+    f.rules.settle()
+    assert sorted(str(e) for e in reported) == ["first keeper", "second keeper"], reported
+    assert f.snapshot() == before and not f.in_load()
+
+
 @pytest.mark.parametrize("path", ["D:/models/Z-Image", "D:/models/Anima", "D:/models/LTX-2.5", "D:/models/LTX-2.3",
                                   "D:/models/Wan2.2-TI2V-5B", "D:/models/Wan2.2-T2V-A14B", "D:/models/Wan2.2-I2V-A14B",
                                   "D:/models/FLUX.2-klein-base-4B"])

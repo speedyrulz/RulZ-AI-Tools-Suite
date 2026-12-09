@@ -1065,7 +1065,10 @@ comes with it:
   roll-back's restore (`Form.roll_back`). While it is up the Wizard's refresh applies none of its family values
   (`MODEL_WIZARD_AUTO`); when the outermost one ends, failed or not, `Wizard.after_load` marks the values as the
   config's own and refreshes, which notes the family as followed and applies nothing. The Wizard's own set-up, its
-  Reset and a goal change apply the family's values as before.
+  Reset and a goal change apply the family's values as before, once, after the set-up's basics are in
+  (`Wizard.holding_family` is up while they are written): up to 4.75.1 a bound control's refresh put them in half-way
+  and the basics wrote over them, so on Ideogram 4 the learning-rate box showed 1e-4 where the family's value is
+  1e-5. What a Reset displaced is now what the Reset itself put in, as after a set-up.
 - **A page reload applies nothing.** `restore_page` and the Train tab's Reset are outside the load scope. Up to
   4.75.1 a reloaded page's Wizard started without its record of the family values, so its first refresh put them over
   the restored form: a Wizard value changed by hand was lost, an extra switched on was switched back, a loaded
@@ -1092,14 +1095,29 @@ comes with it:
   values go in where they did before (its own handler on the model choice, which runs after the rules; a bound
   control's refresh), and the end of a load only notes the family. The live test asserts in every Wizard state that
   its family equals `to_config().arch_name()`.
-- **A roll-back puts the earlier type back.** Undo after Open in Train and after Continue, and a config upload that
-  fails, call `Form.roll_back` with the type from before the load (up to 4.75.1 the type of the opened config
-  stayed on the restored fields). Undo, and an upload that fails while loading (`from_config`), also give it the
-  settings without a field from before the load (`_base`; none when nothing was loaded), which it puts back first, so
-  every handler of the restore reads `to_config()` with them. An upload that cannot be read as a config changed
-  nothing and rolls nothing back, so the Wizard's record stays. A roll-back itself is a load to the Wizard: it no
-  longer knows which values were its own, as after Undo up to 4.75.1 (a known limit, pinned). The Load button has
-  no roll-back (an older fault, pinned).
+- **Every load with a way back goes through one routine.** The Load button, a config upload, Continue and Open in
+  Train load with `Form.load_with_undo(cfg)`: it takes the snapshot, the loaded type, a copy of the settings without
+  a field (`_base`; a built page always has one) and what each undo keeper takes (`Form.undo_keepers`), then runs
+  `from_config`. When that raises, it rolls everything back (`Form.roll_back` with the type and `_base` from before,
+  which it puts back first so every handler of the restore reads `to_config()` with them; then each keeper's
+  put-back, after the roll-back's load scope has ended; every step runs even when one raises, and an error of the
+  roll-back is reported, never shown in place of the load's) and raises the load's error; otherwise it returns the same roll-back for an Undo button. A failure before the form is touched changes
+  nothing and rolls nothing back: a file that cannot be read or is not a config (Load, upload), and Continue's and
+  Open in Train's own checks (a record this version cannot read, a job name that is a path, a network path). A
+  failed Load never writes to the file (missing settings are appended only after a load that worked). Up to 4.75.1
+  the Load button had no roll-back, and the type of an opened config stayed on the restored fields.
+- **A roll-back puts the Wizard's record back.** The Wizard registers a keeper: at the snapshot it takes its record
+  (`model_auto_state()`) and the values that decide the family (`Wizard.MODEL_SELECTING`: the model choice, the
+  Custom path, the single-file box, and the loaded type); after the roll-back `restore_model_auto` decides for the
+  Wizard as it is then, the same function a page reload uses. So after an Undo with nothing done in between, the
+  Wizard knows its values as before, as in 4.75.1 (whose restore ran outside a load scope and applied the family's
+  values again); with something done in between (a set-up, a Reset, a goal change, a model pick, another load) its
+  record is what fits the Wizard now, and a refresh after the Undo applies nothing (when the roll-back itself
+  succeeded). Only for a roll-back: when the Wizard is set up, the form gives no config (a number box empty), the
+  record taken is valid for its family, and the model-selecting values and type are the ones taken, the record taken
+  is current again. The Undo puts back neither the set-up flag nor the goal (as in 4.75.1). Known limit, as in
+  4.75.1: an Undo does not put back the page's notes outside the form (`preset_note`, `save_path_typed`,
+  `last_save_path`, `wizard_cfg_path`).
 - **After a load, a change of the model by the owner is a model switch like any other**: with the Wizard set up,
   typing another path and typing the loaded one back applies the new family's values each time, and the loaded
   values the first switch replaced do not come back.
