@@ -612,6 +612,8 @@ class PickHistory:
 #   {"family": [...]} / {"family_not": [...]}   visibility_family(values): the family the page's bindings read
 #   {"effective_family_not": [...]}             the form's effective_family() (a loaded model_arch in force counts):
 #                                               the model source radio and the single-file fields only, as on the page
+#                                               (the low-noise expert file's own Wan 2.2 A14B test is a {"family": ...}
+#                                               like any other: the path's)
 #   {"key": k, "in": [...]} / {"key": k, "not_in": [...]}
 #   {"key": k, "truthy": True | False}
 #   {"key": k, "above": x, "empty": d}          a number box above x, an emptied box (None, "") read as d: the race

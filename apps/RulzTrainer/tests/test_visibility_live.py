@@ -118,6 +118,11 @@ def test_the_page_equals_the_table(swept):
                      f"{swept['nicegui']}):\n  {shown}")
     never = sorted(k for k in rules.VISIBLE if swept["seen"].get(k) != [False, True])
     assert not never, f"table entries the sweep never saw both shown and hidden: {never}"
+    # the entries the table does not chain to the control they read (the EVA boxes, the FP4 backward cache): each
+    # was compared in the state where that control is hidden and the entry's own condition holds
+    apart = swept["apart"]
+    assert not apart["not_reached"], f"states the sweep could not reach on the page: {apart['not_reached']}"
+    print(f"\nshown by their own condition while the control they read is hidden: {apart['reached']}")
     print(f"\n{swept['states']} states, {swept['infeasible']} impossible assignments, {swept['seconds']} s, "
           f"NiceGUI {swept['nicegui']}: {swept['timing']}")
 

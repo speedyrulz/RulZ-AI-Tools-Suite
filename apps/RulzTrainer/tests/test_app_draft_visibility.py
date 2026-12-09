@@ -91,7 +91,39 @@ def test_a_hidden_reset_is_skipped():
     out = ch(d, {"element_boost": False})
     out = ch(d, reset=["element_boost_weight"])
     assert out["skipped"] == [{"key": "element_boost_weight", "reason": "hidden"}]
-    assert out["values"]["element_boost_weight"] == 3.0
+    assert out["values"]["element_boost_weight"] == 3.0 and out["fields"]["element_boost_weight"]["yours"]
+
+
+def test_the_source_radio_of_a_model_that_reads_hugging_face_only():
+    """The radio is hidden for such a model: single files keep their own reason (the value's check comes first), the
+    Hugging Face choice it already holds is skipped as hidden, and neither makes the value the owner's."""
+    d = make()
+    hf_only = next(p for p in MODEL_PRESETS if rules.preset_arch(p) in rules.HF_ONLY_ARCHS)
+    out = ch(d, {"model_preset": hf_only})
+    assert out["values"]["model_source"] == rules.HF_SOURCE and not out["fields"]["model_source"]["visible"]
+    out = ch(d, {"model_source": rules.FILE_SOURCE})
+    assert out["skipped"] == [{"key": "model_source", "reason": "hidden for this model: it reads Hugging Face only"}]
+    out = ch(d, {"model_source": rules.HF_SOURCE})
+    assert out["skipped"] == [{"key": "model_source", "reason": "hidden"}]
+    assert not out["fields"]["model_source"]["yours"]
+
+
+def test_the_source_radio_reads_a_loaded_model_type_and_the_other_entries_the_path():
+    """The two family sources of stage 2a, as on the classic page: a loaded model type in force hides the source radio
+    (the effective family), while an entry that reads the family goes by the path (stage 2b switches those)."""
+    d = make()
+    d.replace(config=TrainConfig(model_path="me/my-finetune", model_arch="ltx25"), source="file", name="a.yaml")
+    body = d.get()
+    assert d.form.rules.effective_family() == "ltx25" and rules.visibility_family(body["values"]) != "ltx25"
+    assert not body["fields"]["model_source"]["visible"]
+    assert not body["fields"]["audio_loss_weight"]["visible"]  # (LTX only: the path names another family)
+
+
+def test_fields_visible_follows_the_rule_the_draft_is_given():
+    d = make()
+    d.hidden = lambda key: key == "seed"  # (a stand-in rule in the table's place)
+    body = d.get()
+    assert not body["fields"]["seed"]["visible"] and body["fields"]["job_name"]["visible"]
 
 
 def test_a_whole_replacement_skips_nothing():
@@ -126,10 +158,39 @@ def test_a_key_the_order_puts_before_the_one_that_shows_it_is_taken_on_the_secon
 
 def test_the_second_try_skips_with_the_reason_the_key_has_then():
     d = make()
-    out = ch(d, {"automagic_lr_reset_to": 0.5, "seed": 7})  # (automagic off: still hidden)
+    out = ch(d, {"automagic_lr_reset_to": 0.5, "seed": 7})  # (automagic off: still hidden on the second try)
     assert out["skipped"] == [{"key": "automagic_lr_reset_to", "reason": "hidden"}]
-    out = ch(d, {"optimizer": "automagic4", "automagic_lr_reset_to": "x"})  # shown now, but not a number
+    # the reason is the second try's, not the first's: greyed out at its turn, enabled by a later key, hidden then
+    d = make()
+    a, b = "seed", "flip_augment"
+    assert position(a) < position(b)
+    d.form.w[a].disable()
+    d.form.w[b].on_value_change(lambda e: d.form.w[a].enable())
+    d.hidden = lambda key: key == a  # (a stand-in rule)
+    out = ch(d, {a: 5, b: True})
+    assert out["skipped"] == [{"key": a, "reason": "hidden"}] and out["values"][b] is True
+    assert not out["fields"][a]["yours"]
+
+
+def test_keys_put_aside_come_last_in_skipped_and_a_refused_value_is_not_tried_again():
+    d = make()
+    assert d._order({"seed": None, "model_path": None}) == ["model_path", "seed"]  # (its turn comes before seed's)
+    out = ch(d, {"model_path": "me/x", "seed": "many"})  # (the path field shows with Custom only)
+    assert out["skipped"] == [{"key": "seed", "reason": "not a number"}, {"key": "model_path", "reason": "hidden"}]
+    out = ch(d, {"optimizer": "automagic4", "automagic_lr_reset_to": "x"})  # (hidden too, but the value's check first)
     assert out["skipped"] == [{"key": "automagic_lr_reset_to", "reason": "not a number"}]
+
+
+def test_greyed_out_comes_before_hidden():
+    d = make()
+    a = "seed"
+    ch(d, {a: 5})
+    d.form.w[a].disable()
+    d.hidden = lambda key: key == a  # (a stand-in rule: greyed out and hidden at once)
+    assert ch(d, {a: 6})["skipped"] == [{"key": a, "reason": "greyed out"}]
+    out = ch(d, reset=[a])
+    assert out["skipped"] == [{"key": a, "reason": "greyed out"}]
+    assert out["values"][a] == 5.0 and out["fields"][a]["yours"]
 
 
 def test_a_greyed_out_key_gets_the_second_try_too():
@@ -156,6 +217,17 @@ def test_a_reset_gets_the_second_try():
     ch(d, {b: True})
     out = ch(d, reset=[a])
     assert out["skipped"] == [{"key": a, "reason": "hidden"}]
+
+
+def test_a_greyed_out_reset_gets_the_second_try():
+    d = make()
+    a, b = "seed", "flip_augment"
+    ch(d, {a: 5, b: True})
+    d.form.w[a].disable()
+    d.form.w[b].on_value_change(lambda e: d.form.w[a].enable())  # (the reset of b enables a)
+    out = ch(d, reset=[a, b])
+    assert out["skipped"] == [] and out["values"][b] is False
+    assert out["values"][a] == d.app_values([a])[a] and not out["fields"][a]["yours"]
 
 
 # ---------------------------------------------------------------- the datasets picker's own fields
