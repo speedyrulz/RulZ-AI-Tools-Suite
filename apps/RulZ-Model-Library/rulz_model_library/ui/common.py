@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from urllib.parse import quote
 from typing import Any
 
 from nicegui import ui
@@ -42,12 +43,14 @@ FLAG_LABELS: dict[str, str] = {
     'damaged?': 'Damaged?',
     'copies differ': 'Copies differ',
     'hash mismatch': 'Hash mismatch',
+    'unsafe pickle': 'Unsafe pickle',
     'duplicate': 'Duplicate',
 }
 
 FLAG_TONES: dict[str, str] = {
     'damaged?': 'rz-danger',
     'hash mismatch': 'rz-danger',
+    'unsafe pickle': 'rz-danger',
     'copies differ': 'rz-warn',
     'duplicate': 'rz-muted',
 }
@@ -105,6 +108,32 @@ def hash_state_tone(state: str) -> str:
     if state in ('stale', 'error'):
         return 'rz-warn'
     return 'rz-muted'
+
+
+def pickle_icon(pickle: Any) -> tuple[str, str]:
+    """(tone class, tooltip) of the warning icon in the table for a record's pickle check; ('', '') = no icon.
+    danger: red. warn (unusual references) and unknown (could not be fully checked): amber."""
+    if not isinstance(pickle, dict) or pickle.get('state') != 'checked':
+        return '', ''
+    verdict = pickle.get('verdict')
+    if verdict == 'danger':
+        return 'rz-err', 'Unsafe pickle: this file can run code when it is loaded.'
+    if verdict == 'warn':
+        return 'rz-warn', 'Unusual code references in this pickle file: check where it came from.'
+    if verdict == 'unknown':
+        return 'rz-warn', 'This pickle file could not be fully checked.'
+    return '', ''
+
+
+def preview_url(key: str, n: int, rev: Any = 0) -> str:
+    """Where the browser asks for the n-th picture of a file. Only the file's key is sent, never a path."""
+    return f'/preview/{int(n)}?key={quote(key, safe="")}&r={int(rev or 0)}'
+
+
+def copy_text(text: str, done: str = 'Copied.') -> None:
+    """Copy text to the browser clipboard."""
+    ui.run_javascript(f'navigator.clipboard.writeText({json.dumps(text)})')
+    notify_ok(done)
 
 
 def notify_ok(message: str) -> None:
