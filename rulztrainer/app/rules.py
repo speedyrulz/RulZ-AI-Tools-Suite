@@ -298,15 +298,32 @@ def explicit_arch_in_force(explicit, preset: str, path: str) -> str | None:
     return None
 
 
+def written_arch(explicit, preset: str, path: str) -> str:
+    """The model_arch Form.to_config writes: the kept model type while it is in force (explicit_arch_in_force) AND the
+    path does not already say it (preset_arch, the path's family only: never the file names arch_name also reads, so
+    from_config(to_config()) keeps the type whatever a single file is called); else "auto", as before a type was kept.
+    A preset path, or a custom path whose name tells the same family, writes "auto": configs the LoRA tester, the
+    render recipe and the same-settings hashes compare as raw text stay as they were. Where a single file's name hides
+    the path's family from arch_name() (path and file are read as one text; an older fault of its own), "auto" is still
+    written, as for a load without the type (the values such a load takes for its family are from_config's, as before
+    B2)."""
+    arch = explicit_arch_in_force(explicit, preset, path)
+    if arch and preset_arch(preset, path) != arch:
+        return arch
+    return "auto"
+
+
 def anima_29b(name: str) -> bool:
     """Does a model path, repo id or file name say Anima 2.9B (the community's 40-block expansion)?"""
     return bool(re.search(r"2[._-]?9b", str(name or "").lower()))
 
 
-def family_blocks(preset: str, model_path: str = "") -> int:
-    """The blocks of the model a preset (or a custom path) names: N_BLOCKS by family, and 40 for Anima 2.9B."""
+def family_blocks(preset: str, model_path: str = "", family: str | None = None) -> int:
+    """The blocks of the model a preset (or a custom path) names: N_BLOCKS by family, and 40 for Anima 2.9B (told by
+    the path's name). `family`: the form's effective family when known (a loaded model type in force), else the
+    path's."""
     path = (model_path or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
-    fam = TrainConfig(model_path=path).arch_name()
+    fam = family or TrainConfig(model_path=path).arch_name()
     return 40 if fam == "anima" and anima_29b(path) else N_BLOCKS[fam]
 
 
@@ -609,11 +626,12 @@ class PickHistory:
 # collapsed section, a tab that is not open.
 #
 # Conditions:
-#   {"family": [...]} / {"family_not": [...]}   visibility_family(values): the family the page's bindings read
-#   {"effective_family_not": [...]}             the form's effective_family() (a loaded model_arch in force counts):
-#                                               the model source radio and the single-file fields only, as on the page
-#                                               (the low-noise expert file's own Wan 2.2 A14B test is a {"family": ...}
-#                                               like any other: the path's)
+#   {"family": [...]} / {"family_not": [...]}   visibility_family(values, effective): the family the page's bindings
+#                                               read, the form's effective family (a loaded model_arch in force, else
+#                                               the path's)
+#   {"effective_family_not": [...]}             the form's effective_family(): the model source radio and the
+#                                               single-file fields (the same family as "family" since stage 2b B2; kept
+#                                               apart as the page's own sites are)
 #   {"key": k, "in": [...]} / {"key": k, "not_in": [...]}
 #   {"key": k, "truthy": True | False}
 #   {"key": k, "above": x, "empty": d}          a number box above x, an emptied box (None, "") read as d: the race
@@ -822,10 +840,12 @@ VISIBLE: dict[str, dict] = {
 
 
 def visibility_family(values, effective: str | None = None) -> str:
-    """The family the classic page's show and hide bindings read: the path's (the preset's, or the custom path's).
-    The one place both the table and the page's model sites (model_state) read it. `effective`: the form's
-    effective_family() when known (a loaded model type in force counts there); not read yet, the path's family is the
-    rule (stage 2b part B switches it here, for the table and the page at once)."""
+    """The family the classic page's show and hide bindings read: the form's effective family when it is given (a
+    loaded model type in force, else the path's), else the path's (the preset's, or the custom path's). The one place
+    both the table and the page's model sites (model_state) read it. Without a model type in force the two are the
+    same family."""
+    if effective is not None:
+        return effective
     return preset_arch(values.get("model_preset"), values.get("model_path") or "")
 
 
@@ -1344,6 +1364,13 @@ class RulesEngine:
         path = self.w["model_path"].value if self.w.get("model_path") is not None else ""
         return explicit_arch_in_force(getattr(self, "explicit_arch", None), preset, path) or preset_arch(preset, path)
 
+    def written_arch(self) -> str:
+        """The model_arch the form's config carries (written_arch): the loaded model type while it is in force and
+        the path does not already say it, else "auto". The one place Form.to_config takes it from."""
+        preset = self.w["model_preset"].value
+        path = self.w["model_path"].value if self.w.get("model_path") is not None else ""
+        return written_arch(getattr(self, "explicit_arch", None), preset, path)
+
     def follow_family_targets(self) -> None:
         """On a model change, tick the new family's default LoRA targets and train every block. Each family names its
         layers and numbers its blocks its own way, so ticks, a block list and the photos' layers chosen for the
@@ -1486,7 +1513,9 @@ class RulesEngine:
                 sel.set_options(opts, value=value)
 
     def current_family(self) -> str:
-        return preset_arch(self.w["model_preset"].value, self.w["model_path"].value)
+        """The form's family for the merge-LoRA list and the datasets' edit rows: the effective one (a loaded model
+        type in force, else the path's)."""
+        return self.effective_family()
 
     def apply_video_data_preset(self, name: str) -> None:
         """The "Training data" menu (a video model): its preset's clip frames, LoRA layers and blocks and the
@@ -1624,7 +1653,7 @@ class RulesEngine:
             self.notify(FINETUNE_NOTICE, type="info")
 
     def n_blocks(self) -> int:
-        return family_blocks(self.w["model_preset"].value, self.w["model_path"].value)
+        return family_blocks(self.w["model_preset"].value, self.w["model_path"].value, self.effective_family())
 
     def blocks_from_text(self) -> None:
         from rulztrainer.lora import parse_blocks

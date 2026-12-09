@@ -424,8 +424,8 @@ LOADING = [name for name, steps in rec.SCENARIOS
 def test_golden_scenarios_with_a_load_through_replace(tmp_path, name):
     """The classic page's loads (the recorder's: form.from_config of the config) as the draft's whole replacement, the
     rest as PATCH, a reload as a restart: the golden's config and notices at every step. Among them
-    explicit_arch_identity: the Identity preset's snapshot after a loaded model_arch (the classic page loses the
-    model_arch; the draft keeps the classic's result, whose values included)."""
+    explicit_arch_identity: the Identity preset's snapshot after a loaded model_arch (since stage 2b B2 the classic page
+    keeps the model_arch through it; the draft keeps the classic's result, whose values included)."""
     assert "explicit_arch_identity" in LOADING
     srv = Server(tmp_path)
     fresh = srv.get()

@@ -285,7 +285,8 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
                            ("load", {"dataset_dir": "datasets/carl", "reg_dir": "reg/men"}),
                            ("tick", "datasets/carl", False), ("tick", "datasets/dora", True)]),
     # (added in phase 3 release 2) the Identity preset after a loaded model_arch for a custom path: the preset reloads
-    # the form from to_config(), which writes model_arch auto (known, left as it is; the owner decides that class)
+    # the form from to_config(), which since stage 2b B2 writes the type in force (the path names no family), so the
+    # type and its frames are kept (before B2 it wrote auto and the type ended)
     ("explicit_arch_identity", [("load", {"model_path": "me/my-finetune", "model_arch": "wan22_5b", "train_frames": 17,
                                           "sample_frames": 17, "probe_frames": 9}),
                                 ("set", "preset_toggle", True), ("set", "preset_toggle", False),

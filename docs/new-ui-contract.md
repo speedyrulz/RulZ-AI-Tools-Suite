@@ -398,10 +398,20 @@ Needs the token. Body `{"rev": <the rev the change was made on>, "set": {<key>: 
   last loaded config's model_arch with the model fields it holds for, or null>}`. The Advanced state is never in it.
   `explicit_arch` is in force only while the form's model and path equal its own (another model picked and the loaded
   one picked back: in force again); a load replaces it, Reset clears it, and a restart or reload keeps it as saved
-  when it is a well-formed triple of a known family, in force or not (else null). While it is in force the rules
-  that change values follow its family (the limits an optimizer change applies again, the turbo mode's sample
-  defaults, the Training data menu's preset); on the classic page what is shown or hidden still follows the preset
-  and path (a known limit). `turbo_last` (the turbo mode before
+  when it is a well-formed triple of a known family, in force or not (else null). While it is in force its family
+  is the form's family everywhere (the effective family): the rules that change values (the limits an optimizer
+  change applies again, the turbo mode's sample defaults, the Training data menu's preset), what is shown or hidden
+  on the classic page and in `fields[key].visible`, the block count, and what `to_config()` keeps of the sample
+  start and end pictures. `to_config()` writes it as `model_arch` only where the path does not already say it
+  (`rules.written_arch`: the type in force and `preset_arch(preset, path)` another family, else `"auto"` as before;
+  the path's family alone is compared, never a single file's name, so a save and a load keep the type). A listed
+  model, or a Custom path whose name tells the same family, therefore still writes `"auto"`, also where a single
+  file's name hides the path's family from `arch_name()` (it reads the path and the file name as one text, with
+  either source: an older fault of its own); a typed load there writes `"auto"` as a load without the type does,
+  and the two configs differ only where `from_config` takes a family's values from the loaded config's own
+  `arch_name()` (the file quantization choices, the default LoRA targets), as up to 4.75.1. The single-file fields
+  never end the type: a file of another family under a written type is refused by the trainer when the run starts
+  (`archs.detect_arch`). `turbo_last` (the turbo mode before
   the last change) is not saved: restoring the form leaves it equal to the restored turbo mode (a file that holds it
   is read without it).
 - On the first request after a start the server reads it back: a new form, `restore(form)`, then the engine's page
@@ -705,11 +715,10 @@ draft id, takes every control and skips hidden ones, and the "Still to come (pha
 - **`fields[key].visible`**: false while the classic page hides the control for the values the draft holds (the
   model family, another setting's value). The Advanced switch is not part of it: the new UI's levels come from the
   settings list (`level`). The page never shows a control whose `visible` is false. Source: the table
-  `rules.VISIBLE`; a test on the real classic page fails when the page and the table disagree (below). Two family
-  sources, as on the classic page: the test "this model reads Hugging Face only" (`model_source`, the six
-  single-file fields and `transformer_file_2`) reads the form's effective family (a loaded model type in force
-  counts); every other family test, `transformer_file_2`'s own "Wan 2.2 A14B only" among them, reads the family of
-  the model fields as they are now (`rules.visibility_family`, the one place the next stage changes).
+  `rules.VISIBLE`; a test on the real classic page fails when the page and the table disagree (below). One family
+  source, as on the classic page: every family test reads the form's effective family, a loaded model type in force
+  and else the family of the model fields as they are now (`rules.visibility_family(values, effective)`, the one
+  place the table and the page read it).
 - **`fields["datasets"].shows`**: `{"edit": bool, "probe": bool}`: which of each row's own fields the classic picker
   shows (the control folder, for a model that trains edit pairs; the per-person probe prompts, with LoRA Isolation).
   The fields inside a composite value are not in the table, and a PATCH is not refused on them. The Merge LoRAs
@@ -986,7 +995,8 @@ When a whole copy cannot be put back:
 
 The classic page keeps its own show and hide bindings until phase 8 removes the page; the draft reads
 `rules.VISIBLE` (226 keys; a key without an entry is always shown). Conditions are data: the family in or not in a
-list; the effective family, for the "reads Hugging Face only" test of the model source and the single-file fields;
+list (the effective family: a loaded model type in force, else the path's; the "reads Hugging Face only" test of
+the model source and the single-file fields is written as a kind of its own and reads the same family);
 another key's value in or not in a list; another key on or off; a number box above a value, with what an emptied
 box counts as; one named rule (`h3_fl2va`: whether the model the samples use loads as MiniMax H3's
 first-and-last-frame base, a rule on file names); all / any / not. A key's condition includes its rows' and groups'
@@ -1037,7 +1047,35 @@ callback after the bound sites; a listener that raises is reported like a change
 still run. On the page they were not stale before (the Wizard's own model controls ran its refresh, which re-checks
 every condition); what changed is that they no longer depend on that refresh succeeding and that they follow a
 loaded model type. A test in the boundary scan keeps a Wizard condition from reading the model path on its own. The
-Wizard's model-source and single-file conditions still read the Wizard's own family (`to_config().arch_name()`).
+Wizard's model-source and single-file conditions read the Wizard's own family (`to_config().arch_name()`: with a
+model type written it is the type's; without one a single file's name can tell another family than the path, where
+the Wizard and the Train tab then differ as before).
+
+**A loaded model type stays with the run** (the owner's decision of 2026-12-08, in release 2 of phase 3). Up to
+4.75.1 `to_config()` always wrote `model_arch: auto`, so a config for a Custom path that names no family lost its
+type at Start, Save, Add to queue and at the Identity preset. Now the type in force is written where the path does
+not say it (`rules.written_arch`, above), and everything that reads the form's family reads the effective one. What
+comes with it:
+
+- **A load is never changed by the Wizard.** `Form.load_scope()` is up for the whole of `from_config` and of a
+  roll-back's restore (`Form.roll_back`). While it is up the Wizard's refresh applies none of its family values
+  (`MODEL_WIZARD_AUTO`); when the outermost one ends, failed or not, `Wizard.after_load` marks the values as the
+  config's own and refreshes, which notes the family as followed and applies nothing. The Wizard's own set-up, its
+  Reset and a goal change apply the family's values as before. A page reload (`restore_page`) and Reset are outside
+  the scope.
+- **The Wizard's family never lags the form.** The model source's listener (`Wizard.follow_model_source`) runs the
+  family conditions and then a refresh, on a change of the model choice, of the path and of the loaded type alone.
+  The listener never applies a value: it runs before the Model rules of the same change, so the Wizard's family
+  values go in where they did before (its own handler on the model choice, which runs after the rules; a bound
+  control's refresh), and the end of a load only notes the family. The live test asserts in every Wizard state that
+  its family equals `to_config().arch_name()`.
+- **A roll-back puts the earlier type back.** Undo after Open in Train and after Continue, and a config upload that
+  fails, call `Form.roll_back` with the type from before the load (up to 4.75.1 the type of the opened config
+  stayed on the restored fields). Undo also gives it the settings without a field from before the load (`_base`),
+  which it puts back first, so every handler of the restore reads `to_config()` with them.
+- **After a load, a change of the model by the owner is a model switch like any other**: with the Wizard set up,
+  typing another path and typing the loaded one back applies the new family's values each time, and the loaded
+  values the first switch replaced do not come back.
 
 ### Errors added
 

@@ -158,7 +158,7 @@ class _W:
 def _wizard(recs: dict, form_values: dict):
     wz = webui.Wizard.__new__(webui.Wizard)
     wz.w = {k: _W(v) for k, v in form_values.items()}
-    wz.f = SimpleNamespace(loads=0)
+    wz.f = SimpleNamespace(loads=0, in_load=lambda: False)  # (no load under way: Form.load_scope)
     wz.set_up, wz.family, wz.recs = True, "", {}
     wz.model_auto_family, wz.model_auto_applied, wz.model_auto_prev, wz.model_auto_loads = "", {}, {}, 0
     state = {"family": "ideogram4"}
