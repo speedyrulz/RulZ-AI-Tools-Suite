@@ -291,3 +291,45 @@ def test_the_fav_column_and_the_table_pickle_icon_are_in_the_rows_and_the_slots(
 
     asyncio.run(_run())
 
+
+
+def test_a_favourite_or_tag_change_does_not_replace_a_note_box_with_unsaved_text() -> None:
+    async def _run() -> None:
+        lib = WiringLibrary()
+        async with user_simulation() as user:
+            h, page = await select(user, lib, notes_ok=True, note='old', tags=['one'], favourite=False)
+            box = area(page)
+            box.set_value('half a note')
+            click(button(page, icon='star_border'))
+            await asyncio.sleep(0.4)
+            assert lib.file(WIN_KEY)['favourite'] is True
+            assert area(page) is box and not box.is_deleted  # focus and text stay
+            click(button(page, 'one'))
+            await asyncio.sleep(0.4)
+            assert area(page) is box
+            click(button(page, 'Save note'))
+            await asyncio.sleep(0.4)
+            page.library_tab.refresh_detail(force=False)  # the poll draws what changed once the text is saved
+            assert area(page) is not box and button(page, icon='star')
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+def test_typing_during_a_note_save_keeps_the_newer_draft() -> None:
+    async def _run() -> None:
+        lib = SlowLibrary()
+        lib.delay = 0.1
+        async with user_simulation() as user:
+            h, page = await select(user, lib, notes_ok=True, note='', tags=[], favourite=False)
+            tab = page.library_tab
+            lib.during_save = lambda: tab._note_drafts.__setitem__(WIN_KEY, 'first words and more')
+            area(page).set_value('first words')
+            click(button(page, 'Save note'))
+            await asyncio.sleep(0.5)
+            assert tab._note_drafts.get(WIN_KEY) == 'first words and more'
+            tab.refresh_detail()
+            assert area(page).value == 'first words and more'
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())

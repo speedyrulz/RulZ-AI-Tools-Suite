@@ -858,7 +858,7 @@ class LibraryTab:
             await run.io_bound(lambda: self.library.set_notes(key, **fields))
         except ValueError as exc:
             notify_error(str(exc))
-            self.refresh_detail()
+            self._redraw_detail()
             return False
         except Exception as exc:
             log.exception('set_notes failed')
@@ -866,10 +866,17 @@ class LibraryTab:
             return False
         if on_ok is not None:
             on_ok()
-        self.refresh_detail()
+        self._redraw_detail()
         self.refresh_table()
         self._render_chips()
         return True
+
+    def _redraw_detail(self) -> None:
+        """Draw the panel after a tag or favourite change, unless the user has unsaved text in a note or tag box: the
+        box must stay under the cursor, and the poll draws the panel once the text is saved."""
+        key = self.selected_key
+        unsaved = self._has_unsaved_text(key, self.library.file(key) if key else None)
+        self.refresh_detail(force=not unsaved)
 
     async def _change_tags(self, key: str, change: Callable[[list[str]], list[str] | None],
                            on_ok: Callable[[], None] | None = None) -> bool:
@@ -930,7 +937,8 @@ class LibraryTab:
             log.exception('set_notes failed')
             notify_error(f'Could not save: {exc}')
             return
-        self._note_drafts.pop(key, None)
+        if (self._note_drafts.get(key) or '').strip() == text:  # typing went on during the write: keep the newer text
+            self._note_drafts.pop(key, None)
         if key == self.selected_key:
             # The panel already shows the saved note, so a poll must not rebuild it for the note alone. Anything else
             # that changed meanwhile (a hash, a picture, a pickle check) is left for the poll to draw.

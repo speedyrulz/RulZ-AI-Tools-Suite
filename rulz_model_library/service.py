@@ -225,6 +225,7 @@ class Library:
         self._pv_queue: dict[str, str] = {}  # sha256 -> picture URL, in the order asked
         self._pv_thread: threading.Thread | None = None
         self._pv_errors: dict[str, str] = {}  # sha256 -> why the picture could not be downloaded (this run)
+        self._pv_gens: dict[str, int] = {}  # sha256 -> the generation current when the picture was queued
         self._pv_gen = 0  # bumped by "Remove downloaded previews" and by close(): a download started before is dropped
         self._pv_save_lock = threading.Lock()  # held while a downloaded picture is saved, and while the gen is bumped
         self._runs_cache: tuple[float, dict[str, dict]] = (0.0, {})
@@ -1422,6 +1423,7 @@ class Library:
             if sha in self._pv_queue or len(self._pv_queue) >= PREVIEW_QUEUE_MAX:
                 return
             self._pv_queue[sha] = url
+            self._pv_gens[sha] = self._pv_gen
             t = self._pv_thread
             if t is None or not t.is_alive():
                 self._pv_thread = threading.Thread(target=self._preview_worker, name='ml-previews', daemon=True)
@@ -1440,10 +1442,12 @@ class Library:
                         return
                     sha = next(iter(self._pv_queue))
                     url = self._pv_queue[sha]
+                    gen = self._pv_gens.get(sha, self._pv_gen)  # from when it was queued, not from now
                 civitai._wait_turn()
                 if self._shutdown.is_set() or not self._settings.civitai_previews:
                     continue
-                gen = self._pv_gen
+                if gen != self._pv_gen:
+                    continue  # removed or closed while it waited its turn: the queue was cleared, drop it
                 try:
                     previews.download_civitai_preview(url, self._dir, sha, guard=lambda: self._pv_save_guard(gen))
                     self._pv_errors.pop(sha, None)
@@ -1456,7 +1460,9 @@ class Library:
                     self._pv_errors[sha] = 'The picture could not be downloaded.'
                     log.exception('civitai preview of %s failed', sha[:12])
                 with self._lock:
-                    self._pv_queue.pop(sha, None)
+                    if self._pv_gens.get(sha, gen) == gen:  # not queued again since
+                        self._pv_queue.pop(sha, None)
+                        self._pv_gens.pop(sha, None)
                 self._bump_extra()
         finally:
             with self._lock:
