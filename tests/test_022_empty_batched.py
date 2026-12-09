@@ -516,6 +516,16 @@ def test_one_id_that_raises_does_not_stop_the_others_in_one_operation(models, ho
     assert not (hold_dir / ids[0]).exists() and (hold_dir / ids[1]).is_dir() and not (hold_dir / ids[2]).exists()
 
 
+def test_a_request_without_a_holding_folder_is_refused_as_a_whole(models, hold_dir):
+    """A fault of the request itself (no holding folder) refuses the operation, as before 0.2.2, rather than
+    becoming one 'bad request' result per id."""
+    ids = [hold_one(models, hold_dir, 'h%d.safetensors' % i) for i in range(2)]
+    with pytest.raises(fsops.OpError) as e:
+        fsops.run_op({'op': 'empty', 'side': 'wsl', 'ids': ids})
+    assert e.value.code == 'invalid' and 'holding' in e.value.message
+    assert all((hold_dir / i).is_dir() for i in ids)
+
+
 def test_the_operation_reports_progress_after_each_id(models, hold_dir):
     ids = [hold_one(models, hold_dir, 'p%d.safetensors' % i) for i in range(3)]
     done: list[tuple] = []

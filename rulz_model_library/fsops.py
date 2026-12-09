@@ -1995,13 +1995,14 @@ def run_op(req: dict, progress=None, cancel=None, notify=None) -> dict:
             older = req.get('older_than')
             if older is not None and not _finite_time(older):
                 raise OpError('invalid', 'bad older_than')
+            holding = req['holding']  # a fault of the request itself refuses the whole operation
             # many ids in one run: each id is emptied and reported on its own, and one id's error (whatever it is)
             # never stops the others; progress after each id keeps the app's stall timer per entry
             results = []
             for eid in ids:
                 try:
                     expect = (req.get('expect') or {}).get(eid) if isinstance(req.get('expect'), dict) else None
-                    results.append(dict(empty(req['holding'], side, eid, older, expect), ok=True))
+                    results.append(dict(empty(holding, side, eid, older, expect), ok=True))
                 except (OpError, OSError) as e:
                     results.append({'id': eid, 'ok': False, 'code': getattr(e, 'code', 'os'),
                                     'error': getattr(e, 'message', None) or str(e)})
