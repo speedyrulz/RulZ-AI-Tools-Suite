@@ -29,7 +29,7 @@ class OpFailed(Exception):
 
 
 def run_win(req: dict, progress: Callable[[int, str], None] | None = None,
-            cancel: threading.Event | None = None, notify: Callable[[str, str], None] | None = None) -> dict:
+            cancel: threading.Event | None = None, notify: Callable[..., None] | None = None) -> dict:
     """A Windows-side operation, in this process."""
     req = dict(req, side='win')
     try:
@@ -41,9 +41,9 @@ def run_win(req: dict, progress: Callable[[int, str], None] | None = None,
 
 
 def run_wsl(distro: str, req: dict, progress: Callable[[int, int, str], None] | None = None,
-            cancel: threading.Event | None = None, notify: Callable[[str, str], None] | None = None) -> dict:
+            cancel: threading.Event | None = None, notify: Callable[..., None] | None = None) -> dict:
     """A WSL-side operation through the agent. progress(done, total, phase) gets the agent's progress lines,
-    notify(kind, path) its partial and folder notices."""
+    notify(kind, path, ident) its partial and folder notices (ident: a partial's (st_dev, st_ino, gen), else None)."""
     if not distro:
         raise OpFailed('unsupported', 'WSL is not available.')
     graceful = cancel is not None and req.get('op') == 'copy' and not req.get('dry_run')
@@ -62,8 +62,11 @@ def run_wsl(distro: str, req: dict, progress: Callable[[int, int, str], None] | 
                     pass
         elif t in NOTICES:
             if notify and isinstance(line.get('path'), str):
-                dev, ino = line.get('dev'), line.get('ino')
-                notify(t, line['path'], (dev, ino) if isinstance(dev, int) and isinstance(ino, int) else None)
+                # a partial's (st_dev, st_ino, gen): gen None when absent (no generation on that file system) or not
+                # an int; no identity at all without dev and ino
+                dev, ino, gen = line.get('dev'), line.get('ino'), line.get('gen')
+                ok = [isinstance(x, int) and not isinstance(x, bool) for x in (dev, ino, gen)]
+                notify(t, line['path'], (dev, ino, gen if ok[2] else None) if ok[0] and ok[1] else None)
         elif t == 'result':
             result.update(line)
         elif t == 'error':

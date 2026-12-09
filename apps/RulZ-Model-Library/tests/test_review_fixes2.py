@@ -193,7 +193,10 @@ def test_codex2_the_copy_reports_the_identity_of_each_partial(tree):
                      **expect(tree['model'])),
                  notify=lambda kind, path, ident=None: seen.append((kind, ident)))
     created = [i for k, i in seen if k == 'partial-created']
-    assert created and all(isinstance(i, tuple) and len(i) == 2 and i[1] for i in created)
+    # (st_dev, st_ino, gen): gen is the inode generation, None where the file system keeps none (always on Windows)
+    assert created and all(isinstance(i, tuple) and len(i) == 3 and isinstance(i[0], int) and i[1]
+                           and (i[2] is None or (isinstance(i[2], int) and not isinstance(i[2], bool)))
+                           and (i[2] is None or not IS_WIN) for i in created)
 
 
 # ---- Antigravity 1: the Windows ACL is inspected

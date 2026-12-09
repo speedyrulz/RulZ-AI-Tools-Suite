@@ -283,7 +283,8 @@ def side_files(path: str):
     """(side files, shared): the regular files next to the model named <stem> + one of SIDE_SUFFIXES, as
     [(path, suffix as written)]. When another model file in the folder has the same stem in any case (x.safetensors
     and X.safetensors on Linux, or x.gguf) the side files are shared: then none are returned and shared names that
-    model file."""
+    model file. OpError('os') when the folder cannot be listed: "no side files" would let a rename, move, copy or
+    hold go ahead with the model alone and leave its side files behind."""
     folder, name = os.path.split(path)
     ext = model_ext(name)
     if not ext:
@@ -299,8 +300,9 @@ def side_files(path: str):
     try:
         with os.scandir(folder) as it:
             entries = sorted(it, key=lambda e: e.name)
-    except OSError:
-        return [], ''
+    except OSError as err:
+        raise OpError('os', 'The folder of this file cannot be read (%s: %s), so its side files cannot be checked. '
+                            'Nothing was changed.' % (folder, err.strerror or err))
     for e in entries:
         if not e.name.lower().startswith(low_stem):
             continue
@@ -555,11 +557,101 @@ def partial_path(dst_dir: str, final_name: str, op_id: str) -> str:
     return os.path.join(dst_dir, final_name + '.rulz-partial-' + op_id)
 
 
+# A partial's identity is (st_dev, st_ino, gen). The only answers of FS_IOC_GETVERSION that mean "this file system
+# keeps no generation number" (gen None); any other error leaves a partial alone.
+_NO_GENERATION = {errno.ENOTTY, errno.EOPNOTSUPP, getattr(errno, 'ENOTSUP', errno.EOPNOTSUPP), errno.ENOSYS}
+
+
+def _is_int(x) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _getversion_request():
+    """FS_IOC_GETVERSION = _IOR('v', 1, long): 0x80087601 on 64-bit Linux (checked against linux/fs.h on x86_64),
+    for the CPU families with the generic ioctl number layout (read = 2 at bit 30, size at bit 16): x86, ARM,
+    RISC-V. None elsewhere: no generation is read there."""
+    machine = os.uname().machine.lower() if hasattr(os, 'uname') else ''
+    if not machine.startswith(('x86_64', 'amd64', 'i386', 'i486', 'i586', 'i686', 'aarch64', 'arm', 'riscv')):
+        return None
+    import array
+    return (2 << 30) | (array.array('l').itemsize << 16) | (ord('v') << 8) | 1
+
+
+def _inode_generation(fd: int):
+    """The inode generation number of the open file fd (Linux FS_IOC_GETVERSION; ext4, btrfs, xfs, f2fs): a new
+    number for every inode made, so a file made at a name right after an unlink differs even where it gets the inode
+    number just freed (ext4 does that). None on Windows and where the file system keeps none (the ioctl answers
+    ENOTTY, EOPNOTSUPP/ENOTSUP or ENOSYS: tmpfs, WSL's drvfs, ...). Any other error is raised (OSError)."""
+    if IS_WINDOWS:
+        return None
+    try:
+        import array
+        import fcntl
+    except ImportError:
+        return None
+    request = _getversion_request()
+    if request is None:
+        return None
+    buf = array.array('l', [0])
+    try:
+        fcntl.ioctl(fd, request, buf, True)
+    except OSError as e:
+        if e.errno in _NO_GENERATION:
+            return None
+        raise
+    return int(buf[0])
+
+
+def _generation_of(path: str, lst):
+    """The generation (see _inode_generation) of the file at path, as its file system reports it now. Linux: read
+    through a descriptor of the file itself (O_NOFOLLOW, O_NONBLOCK), which must be the very file lst (its lstat)
+    describes. Windows: None, and the file is not opened at all (NTFS file ids carry a sequence number: dev+ino
+    decide). Raises OSError when the file cannot be checked."""
+    if IS_WINDOWS:
+        return None
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_CLOEXEC', 0)
+    fd = os.open(path, flags)
+    try:
+        fst = os.fstat(fd)
+        if (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino) or not stat.S_ISREG(fst.st_mode):
+            raise OSError(errno.ESTALE, 'the file changed while it was checked', path)
+        return _inode_generation(fd)
+    finally:
+        os.close(fd)
+
+
+def _partial_ident(ident):
+    """(st_dev, st_ino, gen) as recorded when a partial was made (gen an int, or None where the file system keeps
+    none); a (st_dev, st_ino) pair of an older caller reads as gen None. None when it is not one of those."""
+    if not isinstance(ident, (tuple, list)):
+        return None
+    t = tuple(ident)
+    if len(t) == 2:
+        t += (None,)
+    if len(t) != 3 or not _is_int(t[0]) or not _is_int(t[1]) or not (t[2] is None or _is_int(t[2])):
+        return None
+    return t
+
+
+def _made_ident(fd: int) -> tuple:
+    """(st_dev, st_ino, gen) of the partial this copy just made, read from its own descriptor. A generation that
+    cannot be read is None: the worst case is the partial left behind later (and named in the error)."""
+    fst = os.fstat(fd)
+    try:
+        gen = _inode_generation(fd)
+    except Exception:
+        gen = None
+    return (fst.st_dev, fst.st_ino, gen)
+
+
 def remove_partial(path: str, ident=None) -> bool:
     """Delete one partial copy: the name must end with .rulz-partial-<12 hex> and it must be a regular file (not a
-    link, not a folder). ident = (st_dev, st_ino) recorded when this copy created it: the file there must still be
-    that file (a file someone put at that name since is left alone: OpError('changed')). Without ident nothing is
-    removed unless the caller is the copy itself (ident is then always given). True when removed or not there."""
+    link, not a folder). ident = (st_dev, st_ino, gen) recorded when this copy created it (gen: the inode generation,
+    None where the file system keeps none; a (st_dev, st_ino) pair reads as gen None). The file there must still be
+    that file, all three compared: device and inode by lstat, the generation read through the file itself on Linux.
+    A file someone put at that name since is left alone (OpError('changed')), also where it got the same inode
+    number (ext4), and so is a file whose generation cannot be read. Without ident nothing is removed unless the
+    caller is the copy itself (ident is then always given). True when removed or not there."""
     if not isinstance(path, str) or not PARTIAL.search(os.path.basename(path)):
         raise OpError('invalid', 'not a partial copy')
     try:
@@ -568,7 +660,15 @@ def remove_partial(path: str, ident=None) -> bool:
         return True
     if not stat.S_ISREG(st.st_mode):
         raise OpError('invalid', 'the partial copy is not a regular file: left alone')
-    if ident is None or (st.st_dev, st.st_ino) != tuple(ident):
+    want = _partial_ident(ident)
+    if want is None or (st.st_dev, st.st_ino) != want[:2]:
+        raise OpError('changed', 'The file at %s is not the partial copy this action made: left alone.' % path)
+    try:
+        gen = _generation_of(path, st)
+    except Exception as e:  # cannot tell it is ours
+        raise OpError('changed', 'The file at %s could not be checked to be the partial copy this action made (%s): '
+                                 'left alone.' % (path, e))
+    if gen != want[2]:  # the file system has a generation and the request another or none, or the other way round
         raise OpError('changed', 'The file at %s is not the partial copy this action made: left alone.' % path)
     os.unlink(path)
     return True
@@ -592,7 +692,8 @@ def copy_verify(src: str, dst_dir: str, final_name: str, partial: str, expected_
     independent expected_sha256; the source must be unchanged. Then the partial gets the source's mtime and (commit)
     is renamed to final_name without overwriting. On any failure only the partial is deleted, and only when this call
     created it (an existing file of that name is never touched); the source is never touched. Progress counts both
-    passes (2 x size). notify('partial-created' / 'partial-removed', path) reports the partial's life."""
+    passes (2 x size). notify('partial-created', path, (st_dev, st_ino, gen)) / notify('partial-removed', path)
+    report the partial's life; the same identity is returned as 'ident'."""
     if not _match(HEX64, expected_sha256):
         raise OpError('invalid', 'a copy needs an independent expected SHA-256')
     final = os.path.join(dst_dir, final_name)
@@ -616,8 +717,7 @@ def copy_verify(src: str, dst_dir: str, final_name: str, partial: str, expected_
             raise OpError('exists', 'A file named like this copy is already there: %s. It was left alone.'
                           % os.path.basename(partial))
         created = True
-        fst = os.fstat(out.fileno())
-        ident = (fst.st_dev, fst.st_ino)  # the file this call made: only that is ever removed
+        ident = _made_ident(out.fileno())  # the file this call made (dev, inode, generation): only that is ever removed
         if notify:
             notify('partial-created', partial, ident)
         with out:
@@ -1185,9 +1285,9 @@ def hold(path: str, holding, side: str, root_id: str, reason: str, sha256, roots
     check_expect(path, expect_size, expect_mtime)
     if reason not in ('delete', 'move-source'):
         raise OpError('invalid', 'bad reason')
+    sides, shared = side_files(path)  # before the holding folder may be made: a folder that cannot be listed refuses
     holding = holding or default_holding(path)
     holding = _holding_ok(holding, path, all_roots, create=not dry)
-    sides, shared = side_files(path)
     files = []
     for p, is_model in [(path, True)] + [(s, False) for s, _ in sides]:
         st = os.stat(p)  # a link row: the size and time of the file it points to, as the scan reads them
@@ -1738,8 +1838,8 @@ def op_move(req, dry: bool) -> dict:
 
 def op_copy(req, dry: bool, progress=None, cancel=None, notify=None) -> dict:
     """A verified copy of the model and its side files into dest_dir (another filesystem). Every file is copied and
-    verified into its partial first; only then are the partials renamed to their final names. notify(kind, path)
-    reports partials and folders as this op creates and removes them ('partial-created', 'partial-removed',
+    verified into its partial first; only then are the partials renamed to their final names. notify(kind, path[,
+    ident]) reports partials and folders as this op creates and removes them ('partial-created', 'partial-removed',
     'dir-created', 'dir-removed'), so a caller that has to clean up after a killed helper removes only those."""
     roots = _roots(req) + _roots(req, 'dest_roots')
     src = check_path(req['src'], 'That file')
@@ -1904,8 +2004,10 @@ def run_op(req: dict, progress=None, cancel=None, notify=None) -> dict:
         if op == 'cleanup-partial':
             path = check_path(req['path'], 'That file')
             require_inside(path, _roots(req) + _roots(req, 'dest_roots'))
-            dev, ino = req.get('dev'), req.get('ino')
-            ident = (dev, ino) if isinstance(dev, int) and isinstance(ino, int) else None
+            dev, ino, gen = req.get('dev'), req.get('ino'), req.get('gen')
+            ident = None  # no identity (or a malformed one): remove_partial leaves the file alone
+            if _is_int(dev) and _is_int(ino) and ('gen' not in req or _is_int(gen)):
+                ident = (dev, ino, gen if 'gen' in req else None)  # gen absent: the file system keeps none
             return {'removed': remove_partial(path, ident)}
         if op == 'cleanup-dirs':
             return op_cleanup_dirs(req)

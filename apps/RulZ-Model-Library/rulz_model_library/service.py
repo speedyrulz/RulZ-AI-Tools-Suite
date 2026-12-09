@@ -1453,15 +1453,15 @@ class Library:
             base = int(row['size'] or 0) if info['needs_hash'] else 0
             self._act.update(phase='copy', done=base, total=base + 2 * total, _base=base)
         req = dict(self._bound(info), sha256=expected)
-        # what this copy created and has not taken away again: partials with the identity (st_dev, st_ino) they
-        # had when made, folders in creation order
+        # what this copy created and has not taken away again: partials with the identity (st_dev, st_ino, gen)
+        # they had when made, folders in creation order
         made: dict = {'partial': {}, 'dir': []}
 
         def notify(kind: str, path: str, ident=None) -> None:
             what, _, how = kind.partition('-')
             if what == 'partial':
                 if how == 'created':
-                    made['partial'][path] = ident
+                    made['partial'][path] = ident  # kept whole: (st_dev, st_ino, gen), gen None without one
                 else:
                     made['partial'].pop(path, None)
             elif how == 'created':
@@ -1523,8 +1523,14 @@ class Library:
             if not ident:  # no identity reported: not sure the file there is ours, so it stays
                 left.append('%s (not removed: not sure it is the copy this action made)' % p)
                 continue
-            try:  # removed only while it is still the very file the copy made (st_dev, st_ino)
-                self._op('wsl', dict(roots, op='cleanup-partial', path=p, dev=ident[0], ino=ident[1]))
+            # removed only while it is still the very file the copy made: (st_dev, st_ino) and, where the file
+            # system keeps one, its inode generation (ext4 gives a new file the inode number just freed)
+            ask = dict(roots, op='cleanup-partial', path=p, dev=ident[0], ino=ident[1])
+            gen = ident[2] if len(ident) > 2 else None
+            if isinstance(gen, int) and not isinstance(gen, bool):
+                ask['gen'] = gen
+            try:
+                self._op('wsl', ask)
             except OpFailed as e:
                 left.append('%s (%s)' % (p, e.message))
                 log.warning('could not remove the partial copy %s: %s', p, e.message)

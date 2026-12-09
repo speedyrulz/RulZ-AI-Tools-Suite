@@ -561,6 +561,8 @@ class FakeAgent:
                 line = {'type': kind, 'path': path}
                 if ident:
                     line.update(dev=ident[0], ino=ident[1])
+                    if len(ident) > 2:  # the inode generation, where the file system keeps one
+                        line['gen'] = ident[2]
                 on_line(line)
             on_line({'type': 'error', 'message': self.fail_copy, 'code': 'mismatch'})
             return 0
@@ -688,7 +690,7 @@ def test_a_failed_wsl_copy_cleans_up_only_what_it_made(libs, monkeypatch, tree):
     dest = wsl.to_wsl_path(str(tree['b'] / 'new'))
     mine = dest + '/w.safetensors.rulz-partial-0123456789ab'
     unsure = dest + '/w.txt.rulz-partial-0123456789ab'
-    fake.notices = [('dir-created', dest), ('partial-created', mine, 11, 22), ('partial-created', unsure),
+    fake.notices = [('dir-created', dest), ('partial-created', mine, 11, 22, 33), ('partial-created', unsure),
                     ('partial-created', dest + '/w.json.rulz-partial-0123456789ab'),
                     ('partial-removed', dest + '/w.json.rulz-partial-0123456789ab')]
     lib = libs([WROOT] + roots_for(tree), wsl_distro='Ubuntu-24.04')
@@ -697,7 +699,7 @@ def test_a_failed_wsl_copy_cleans_up_only_what_it_made(libs, monkeypatch, tree):
     st = wait_action(lib)
     assert st['error_code'] == 'mismatch' and lib.file('wsl:' + fake.path) is not None
     cleanups = [r for r in fake.reqs if r['op'] == 'cleanup-partial']
-    assert [(r['path'], r['dev'], r['ino']) for r in cleanups] == [(mine, 11, 22)]  # only with its identity
+    assert [(r['path'], r['dev'], r['ino'], r.get('gen')) for r in cleanups] == [(mine, 11, 22, 33)]  # its identity
     assert 'not sure it is the copy' in st['error'] and unsure in st['error']  # no identity: left, reported
     assert [r['paths'] for r in fake.reqs if r['op'] == 'cleanup-dirs'] == [[dest]]
     assert not [r for r in fake.reqs if r['op'] == 'hold' and not r.get('dry_run')]
