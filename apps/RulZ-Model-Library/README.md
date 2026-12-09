@@ -85,8 +85,8 @@ files under 1 MB are skipped).
 - **Library:** sortable table of all indexed model files with filter chips (source, kind, base model, flags, and *From a
   RulZ run*), totals (files, total size, hashed count), and a detail panel showing the full path, SHA-256, every header
   metadata key, Civitai match, Hugging Face cache info, and linked RulZ AI Trainer run (job, date, trigger word).
-  **Export CSV** downloads the rows the filters show (name, folder, kind, base model, size, date, hash, flags,
-  favourite, tags and note).
+  **Export CSV** downloads the rows the filters show (name, kind, base model, size, modified date, source, side, path,
+  SHA-256, hash state, Civitai model and version, linked run, favourite, tags and note).
 - **Trigger words:** for a file found on Civitai the detail panel shows its type and its trigger words, each with a
   copy button, plus **Copy all**. The trigger word of a linked RulZ run has a copy button too.
 - **Preview pictures:** the detail panel shows a picture of the model: a picture next to it with the same name
