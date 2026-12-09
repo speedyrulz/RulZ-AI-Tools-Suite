@@ -2707,6 +2707,7 @@ class Form:
         self.emptied: list[str] = []  # the number boxes the last to_config read empty (each took its default)
         self.load_depth = 0  # load_scope: a load or a roll-back's restore under way
         self.load_end_listeners: list = []  # run when the outermost load_scope ends (the setup Wizard's after_load)
+        self.undo_keepers: list = []  # (take, put_back) pairs load_with_undo runs around its roll-back (the Wizard's)
         # the Model rules and their state (target_family, loading, preset_sync, family_limited ...: the properties
         # below) are its engine's, rulztrainer/app/rules.py, which the headless form runs too
         self._rules = form_rules.RulesEngine(self)
@@ -3180,6 +3181,52 @@ class Form:
             if base is not KEEP:  # first: the restore's handlers and the end listeners read to_config()
                 self._base = base
             self.restore(values, explicit_arch=explicit_arch)
+
+    def load_with_undo(self, cfg: TrainConfig):
+        """Load cfg with a way back, the one load with a roll-back the page's Load, upload, Continue and Open in Train
+        share: the snapshot, the loaded model type and a copy of the loaded settings without a field (_base) are taken
+        first, with what each undo keeper takes (undo_keepers: (take, put_back) pairs, e.g. the setup Wizard's record of
+        its family values); then from_config. When it raises, everything is rolled back (Form.roll_back, then each
+        keeper's put_back, after the roll-back's load scope has ended) and the error is raised again. Returns the
+        roll-back as a no-argument function, for an Undo button."""
+        before, before_arch = self.snapshot(), self.explicit_arch
+        before_base = copy.deepcopy(getattr(self, "_base", None))  # (None: nothing loaded)
+        keepers = list(getattr(self, "undo_keepers", ()))
+        held = [take() for take, _ in keepers]
+
+        def report(e: Exception) -> None:
+            try:
+                form_rules._report(e)
+            except Exception:  # noqa: BLE001 - a failing error sink never replaces the error being handled
+                pass
+
+        def roll_back() -> None:
+            """The form back, then every keeper's put_back, each run even when an earlier step raised; the first
+            error is raised again at the end, every later one reported."""
+            errors = []
+            try:
+                self.roll_back(before, before_arch, base=before_base)
+            except Exception as e:  # noqa: BLE001 - the keepers still run
+                errors.append(e)
+            for (_, put_back), kept in zip(keepers, held):
+                try:
+                    put_back(kept)
+                except Exception as e:  # noqa: BLE001 - the other keepers still run
+                    errors.append(e)
+            for e in errors[1:]:
+                report(e)
+            if errors:
+                raise errors[0]
+
+        try:
+            self.from_config(cfg)
+        except Exception as load_error:
+            try:
+                roll_back()
+            except Exception as e:  # noqa: BLE001 - the load's error is the one shown; this one is reported
+                report(e)
+            raise load_error  # (not the roll-back's: the caller's message names what went wrong with the load)
+        return roll_back
 
     def from_config(self, cfg: TrainConfig) -> None:
         with self.load_scope():
@@ -5744,17 +5791,14 @@ def continue_on_this_pc(record: dict, train_form, goto) -> None:
                   "never looks up for a vast.ai run's record: pick the files on the Train tab and continue from there",
                   type="negative", multi_line=True)
         return
-    before, before_base = train_form.snapshot(), copy.deepcopy(getattr(train_form, "_base", None))
-    before_arch = train_form.explicit_arch  # (the loaded model type from before: the roll-back puts it back too)
-
-    def put_back():
-        train_form.roll_back(before, before_arch, base=before_base)
-
-    try:
+    try:  # (before the form is touched: a failure here changed nothing, so nothing is rolled back)
         cfg, unknown = config_from_dict(data)
-        train_form.from_config(cfg)
-    except Exception as exc:  # noqa: BLE001 - a config this version cannot take leaves the form as it was
-        put_back()
+    except Exception as exc:  # noqa: BLE001
+        ui.notify(f"Could not open the settings: {exc}", type="negative", multi_line=True)
+        return
+    try:  # a config this version cannot take leaves the form as it was (load_with_undo rolled it back)
+        put_back = train_form.load_with_undo(cfg)
+    except Exception as exc:  # noqa: BLE001
         ui.notify(f"Could not open the settings: {exc}", type="negative", multi_line=True)
         return
 
@@ -11614,6 +11658,9 @@ class Wizard:
             model_view.listeners.append(self.follow_model_source)
         # the end of a load or a roll-back (Form.load_scope): the loaded values are the config's own
         f.__dict__.setdefault("load_end_listeners", []).append(self.after_load)
+        # a roll-back (Form.load_with_undo: a failed load, an Undo) puts back the record of the family values from
+        # before it
+        f.__dict__.setdefault("undo_keepers", []).append((self.take_model_auto, self.put_back_model_auto))
         self.gpus = gpus  # torch device names for the device select
         self.start = start  # start_job(): starts training from the form, True when it started
         self.enqueue = enqueue  # queue_job(): adds the form's run to the training queue
@@ -11890,8 +11937,10 @@ class Wizard:
             self.check_race()
         self.recs = wizard_recommendations(cfg, self.goal, self.smi, self.data, self.focus)
         # never while a load or a roll-back is under way (Form.load_scope): its values are not the Wizard's to change,
-        # and the stale mark waits for its end; never from the model source's listener (follow_model_source)
+        # and the stale mark waits for its end; never from the model source's listener (follow_model_source); never
+        # while set_up_identity writes its basics (holding_family: the family's values go in after them)
         if (self.set_up and not self.f.in_load() and not getattr(self, "following_source", False)
+                and not getattr(self, "holding_family", False)
                 and (self.family != self.model_auto_family or self.model_auto_stale())):
             self.follow_model_auto()  # also a family picked by a custom model path, or after a mid-edit field
             # it may have changed values (and refreshed), or only noted the family: the rows for the form as it is now
@@ -11964,17 +12013,23 @@ class Wizard:
         self.model_auto_family, self.model_auto_applied, self.model_auto_prev = "", {}, {}
         self.model_auto_loads = getattr(self.f, "loads", 0)
         self.set_up = True
-        for key, value in WIZARD_BASICS.items():
-            self.w[key].value = value
-        self.experiments_off()
-        if character:
-            self.apply_focus()
-        else:
-            self.drop_likeness()
-        self.apply_kind()
-        if not (self.w["sample_prompts"].value or "").strip():
-            self.w["sample_prompts"].value = "\n".join(suggested_prompts(
-                self.goal, (self.w["trigger_word"].value or "").strip(), self.focus))
+        # the family's values wait until the basics are in: a bound control's refresh would otherwise put them in
+        # half-way and the basics loop write over them (Ideogram 4's learning rate: 1e-4 in the box, 1e-5 recorded)
+        self.holding_family = True
+        try:
+            for key, value in WIZARD_BASICS.items():
+                self.w[key].value = value
+            self.experiments_off()
+            if character:
+                self.apply_focus()
+            else:
+                self.drop_likeness()
+            self.apply_kind()
+            if not (self.w["sample_prompts"].value or "").strip():
+                self.w["sample_prompts"].value = "\n".join(suggested_prompts(
+                    self.goal, (self.w["trigger_word"].value or "").strip(), self.focus))
+        finally:
+            self.holding_family = False
         self.refresh()
         self.apply([k for k in WIZARD_AUTO if k in self.recs])
         if not character:  # nothing to score, so the goal's own starting values (WIZARD_BASICS has the person's)
@@ -12082,6 +12137,48 @@ class Wizard:
         """The wizard's family for a config: refresh's self.family and restore_model_auto's check read it here."""
         return cfg.arch_name()
 
+    @staticmethod
+    def model_auto_fits(saved, family: str) -> bool:
+        """Is a saved record of the family values (model_auto_state's shape) valid for `family`: a known family equal
+        to it, applied within that family's MODEL_WIZARD_AUTO keys, prev within applied, plain JSON values."""
+        from rulztrainer.config import ARCH_NAMES
+
+        def plain_values(d) -> bool:
+            return isinstance(d, dict) and all(isinstance(k, str) and (v is None or isinstance(v, (str, int, float)))
+                                               for k, v in d.items())
+
+        return (isinstance(saved, dict) and saved.get("family") == family
+                and family in ARCH_NAMES and plain_values(saved.get("applied")) and plain_values(saved.get("prev"))
+                and set(saved["applied"]) <= set(MODEL_WIZARD_AUTO.get(family, ()))
+                and set(saved["prev"]) <= set(saved["applied"]))
+
+    # what decides the family (to_config's model_path, transformer_file and model_arch, which arch_name() reads):
+    # the model choice, the Custom path, the single-file box, and the loaded model type (explicit_arch)
+    MODEL_SELECTING = ("model_preset", "model_path", "transformer_file")
+
+    def model_selecting(self) -> tuple:
+        return (tuple(self.w[k].value if self.w.get(k) is not None else None for k in self.MODEL_SELECTING),
+                copy.deepcopy(self.f.explicit_arch))
+
+    def take_model_auto(self) -> tuple:
+        """Form.load_with_undo's keeper, at its snapshot: the record (None while not set up or stale) and the values
+        that decide the family."""
+        return copy.deepcopy(self.model_auto_state()), self.model_selecting()
+
+    def put_back_model_auto(self, kept: tuple) -> None:
+        """Form.load_with_undo's keeper, after the roll-back's load scope has ended: restore_model_auto decides for the
+        Wizard as it is now (as on a reload). Only for a roll-back, never a reload: when that ended with the stale mark
+        because the form gives no config (the Wizard set up), and the model-selecting values and the type are the
+        kept ones, and the kept record is valid for its own family, the kept record is current again (the roll-back
+        has put back the form it was taken from; its family cannot be read from a form without a config)."""
+        saved, model = kept
+        self.restore_model_auto(saved)
+        if (self.set_up and self.model_auto_loads == -1 and isinstance(saved, dict)
+                and self.model_auto_fits(saved, saved.get("family")) and self.model_selecting() == model):
+            self.model_auto_family = saved["family"]
+            self.model_auto_applied, self.model_auto_prev = dict(saved["applied"]), dict(saved["prev"])
+            self.model_auto_loads = getattr(self.f, "loads", 0)
+
     def restore_model_auto(self, saved) -> None:
         """A reload or Reset (restore_page, right after set_up is put back), decided here, never later, so the first
         refresh applies nothing and changes nothing in the page's saved state (a family that differs is not read as a
@@ -12093,12 +12190,6 @@ class Wizard:
         - set up, anything else (none saved, a file of 4.75.1 or older, another family, not well-formed): the form's
           family noted with nothing applied, current (what the stale mark gives at the first refresh, done now); only
           a form that gives no config gets the stale mark."""
-        from rulztrainer.config import ARCH_NAMES
-
-        def plain_values(d) -> bool:
-            return isinstance(d, dict) and all(isinstance(k, str) and (v is None or isinstance(v, (str, int, float)))
-                                               for k, v in d.items())
-
         loads = getattr(self.f, "loads", 0)
         if not self.set_up:
             self.model_auto_family, self.model_auto_applied, self.model_auto_prev = "", {}, {}
@@ -12109,10 +12200,7 @@ class Wizard:
         except Exception:  # noqa: BLE001 - a form that cannot give a config: the stale mark, the first refresh decides
             self.model_auto_loads = -1
             return
-        ok = (isinstance(saved, dict) and saved.get("family") == family
-              and family in ARCH_NAMES and plain_values(saved.get("applied")) and plain_values(saved.get("prev"))
-              and set(saved["applied"]) <= set(MODEL_WIZARD_AUTO.get(family, ()))
-              and set(saved["prev"]) <= set(saved["applied"]))
+        ok = self.model_auto_fits(saved, family)
         self.model_auto_family = family
         self.model_auto_applied = dict(saved["applied"]) if ok else {}
         self.model_auto_prev = dict(saved["prev"]) if ok else {}
@@ -16983,14 +17071,8 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         if not data:
             ui.notify("This run has no settings on record.", type="warning")
             return
-        before, before_base = f.snapshot(), copy.deepcopy(getattr(f, "_base", None))  # the form's values and the rest
-        before_arch = f.explicit_arch  # (and the loaded model type from before)
-
-        def put_back():
-            f.roll_back(before, before_arch, base=before_base)
-
         cleared = []
-        try:
+        try:  # (before the form is touched: a failure here changed nothing, so nothing is rolled back)
             cfg, unknown = config_from_dict(data)
             if instance_record(rec):  # (the instance wrote it: a name that is a path is refused, and a network
                 checked_job_name(cfg.job_name)  # path in it is never looked up here, nor put in the form)
@@ -17004,9 +17086,12 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                         cleared.append(f"{key} ({getattr(cfg, key)})")
                         setattr(cfg, key, default)
             cfg.job_name = free_job_name(cfg.job_name, busy_job_names(), cfg.output_dir, cfg.resume_state)
-            f.from_config(cfg)
-        except Exception as e:  # noqa: BLE001 - a config this version cannot take leaves the form as it was
-            put_back()
+        except Exception as e:  # noqa: BLE001
+            ui.notify(f"Could not open the settings: {e}", type="negative", multi_line=True)
+            return
+        try:  # a config this version cannot take leaves the form as it was (load_with_undo rolled it back)
+            put_back = f.load_with_undo(cfg)
+        except Exception as e:  # noqa: BLE001
             ui.notify(f"Could not open the settings: {e}", type="negative", multi_line=True)
             return
 
@@ -20636,9 +20721,13 @@ def build_page(local: bool = True):
 
                             def on_load():
                                 path = cfg_path.value.strip()
-                                try:
+                                try:  # a file that cannot be read or is not a config: nothing was changed
                                     cfg, missing, unknown = TrainConfig.load_report(path)
-                                    f.from_config(cfg)
+                                except Exception as e:  # noqa: BLE001
+                                    status_msg.text = f"Could not load config: {e}"
+                                    return
+                                try:  # one the form cannot take: the form as it was (load_with_undo rolled it back)
+                                    f.load_with_undo(cfg)
                                 except Exception as e:  # noqa: BLE001
                                     status_msg.text = f"Could not load config: {e}"
                                     return
@@ -20702,8 +20791,6 @@ def build_page(local: bool = True):
                                 computer than the WebUI. A file the form cannot take leaves the form as it was."""
                                 upload_cfg.reset()
                                 name = e.file.name
-                                before, before_arch = f.snapshot(), f.explicit_arch
-                                before_base = copy.deepcopy(getattr(f, "_base", None))  # (None: nothing loaded)
                                 try:  # a file that cannot be read or is not a config: nothing was changed
                                     text = (await e.file.read()).decode("utf-8-sig")
                                     cfg, missing, unknown = TrainConfig.parse_report(text, name)
@@ -20711,10 +20798,9 @@ def build_page(local: bool = True):
                                     status_msg.text = f"Could not load {name}: {err}"
                                     ui.notify(status_msg.text, type="negative")
                                     return
-                                try:
-                                    f.from_config(cfg)
+                                try:  # one the form cannot take: the form as it was (load_with_undo rolled it back)
+                                    f.load_with_undo(cfg)
                                 except Exception as err:  # noqa: BLE001
-                                    f.roll_back(before, before_arch, base=before_base)
                                     status_msg.text = f"Could not load {name}: {err}"
                                     ui.notify(status_msg.text, type="negative")
                                     return

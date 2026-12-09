@@ -38,17 +38,28 @@ Stage 2b B3 (the bookkeeping through a reload, "wizard_model_auto" in the page's
 - lr_setup_reload: Ideogram 4 picked, the set-up, a reload (a known older fault on the learning rate box, pinned).
 - upload_after_load / upload_fresh: the real upload handler with a file from_config fails on part-way (lora_rank
   "abc", hull_clip 7.0), after a load with hull_clip 3.0 / on a fresh page.
-- failed_load: the Load button with the same file (no roll-back there: a known older fault, pinned).
+- failed_load: the Load button with the same file (stage 2b B4: now rolled back).
 
 The B3 fix round:
 - upload_yaml_list / upload_not_yaml: the Wizard set up, then a file that is not a config (nothing changed).
-- upload_set_up: the Wizard set up, then the failing config (the roll-back's known limit, pinned).
+- upload_set_up: the Wizard set up, then the failing config (the roll-back puts back the Wizard's record: repair 4).
 - upload_after_undo: a load, Open in Train and its Undo (the roll-back it makes: the Runs view is not reachable
   here), then the failing config.
 - never_used: the style goal chosen without a set-up, then a reload.
 - dropped_loaded_type / dropped_corner: the set-up, a load (a Custom path with a type; B2's pinned corner of a telling
   path and a neutral single-file name), the member removed from the saved file, a reload.
 - setup_then_typed_path_refresh / _reload: setup_then_typed_path, then one Wizard refresh / a reload.
+
+Stage 2b B4 (the failing file now names Ideogram 4's path, so the model has changed before from_config fails):
+- failed_load / failed_load_typed: the Wizard set up (failed_load_typed: after a load with hull_clip 3.0, and a file
+  with a Custom path and model type ideogram4), then the Load button with the failing file: rolled back.
+- load_missing / load_not_yaml: the Load button on a file that does not exist / is not YAML: nothing changed.
+- continue_prep / continue_load: Continue on this PC (its look-ups stubbed) with a record config_from_dict refuses /
+  a config from_config fails on.
+- open_job_name / open_network / open_load: the History tab's Open in Train with a made-up run (a vast.ai
+  run's record with a job name that is a path / a network path in its settings; a config from_config fails on).
+The failed loads keep the page's whole saved state before and after (page_state_diff), to_config(), the loaded config
+object, Form.loads, and per Form.roll_back call the model the form held when it was called.
 Reload steps also keep the member in the page's baseline (persist's, read when the page's timer is made), the writes
 of the saved file between the build and the settled first refresh (and the keys they changed), and whether the
 Wizard's family equals the noted one.
@@ -116,6 +127,7 @@ class Run:
                 form_state = callback.__closure__[callback.__code__.co_freevars.index("form_state")].cell_contents
                 self.build = {"mark": len(self.writes), "text": form_state["text"],
                               "member": json.loads(form_state["text"]).get("wizard_model_auto", "<absent>")}
+                self.page_state = self.cell(callback, "page_state")  # (the page's own page_state())
             return real_while(callback)
 
         webui.save_form_state, webui.while_connected = save, while_connected
@@ -165,19 +177,42 @@ class Run:
         return out
 
     async def page(self) -> None:
+        # an earlier scenario's card timer (30 s) belongs to a page left behind: stopped, so the new page's
+        # Recorder.settle(set()) does not wait for it
+        for t in self.card_timers():
+            t.cancel()
         await self.rec.new_page()
         wiz = self.wizard()
         with self.rec.client:
             wiz.adv_switch.value = True
-        await self.rec.settle(set())
+        await self.rec.settle(self.card_timers())  # (an earlier page's card timer may still run)
 
     async def call(self, label: str, fn) -> dict:
         with self.rec.client:
             fn()
-        await self.rec.settle(set())
-        await asyncio.sleep(0.6)  # (the Wizard's review runs 0.5 s later)
-        await self.rec.settle(set())
+        # (a card's 30-second dismiss timer, Continue's and Open in Train's, is not waited for)
+        await self.settle_past_cards()
+        await asyncio.sleep(0.5)  # (the Wizard's review runs 0.5 s later)
+        await self.settle_past_cards()
         return self.snap(label)
+
+    def card_timers(self) -> set:
+        return {t for t in self.rec.tasks.running_tasks if "dismiss" in t.get_name()}
+
+    async def settle_past_cards(self) -> None:
+        """Recorder.settle, not waiting for a card's dismiss timer: its task can start after any given moment, so the
+        timers are taken anew each round (until nothing else runs, 10 s at most)."""
+        end = time.monotonic() + 10.0
+        while True:
+            timers = self.card_timers()
+            if not [t for t in self.rec.tasks.running_tasks if t not in timers and not t.done()
+                    and not t.get_name().startswith(R.LOOPS)
+                    and not getattr(t.get_coro(), "__qualname__", "").endswith("_run_in_loop")]:
+                break
+            if time.monotonic() > end:
+                break  # (Recorder.settle below names what still runs)
+            await asyncio.sleep(0.02)
+        await self.rec.settle(self.card_timers())
 
     async def member_saved(self) -> None:
         """Until the saved file holds the Wizard's bookkeeping as it is now (Recorder.saved waits for the form and
@@ -201,12 +236,15 @@ class Run:
         if reload and wait_saved:  # (not after edit_saved: the file is the edited one on purpose)
             await self.rec.saved()
             await self.member_saved()
+        if reload:  # (the same for a card on the page the reload leaves)
+            for t in self.card_timers():
+                t.cancel()
         await self.rec.step(action)
         await asyncio.sleep(0.6)
-        await self.rec.settle(set())
+        await self.rec.settle(self.card_timers())
         if reload:  # the first refresh (the GPU look's) settled, and a few persist ticks after it
             await asyncio.sleep(1.2)
-            await self.rec.settle(set())
+            await self.rec.settle(self.card_timers())
         out = self.snap(R.describe(action))
         if reload:
             wiz = self.wizard()
@@ -269,22 +307,122 @@ class Run:
         out.append(await self.call("the goal changed to a style", lambda: self.wizard().set_goal("style")))
         return out
 
-    async def s_undo_open(self) -> list:
+    async def s_undo_open(self, no_config: bool = False) -> list:
+        """The set-up, Open in Train's load and its Undo; no_config: first a text field the form cannot give a config
+        with (finetune_extract_ranks "x": to_config raises at the snapshot and after the roll-back), and after the
+        Undo the field put right (repair 4's case where the record cannot be checked against the form's family)."""
         out = []
         await self.page()
         out.append(await self.set_up())
         f = self.rec.form
         held = {}
+        if no_config:  # (the page's state cannot be read without a config: the one from before the field changed)
+            held["page_set_up"], held["field"] = plain(self.page_state()), f.w["finetune_extract_ranks"].value
+            out.append(await self.call("no config", lambda: setattr(f.w["finetune_extract_ranks"], "value", "x")))
+            try:
+                f.to_config()
+                out[-1]["to_config_raises"] = False
+            except Exception:  # noqa: BLE001 - what the scenario needs
+                out[-1]["to_config_raises"] = True
         opened = self.config(model_path=CUSTOM_PATH, model_arch="ideogram4", job_name="opened", **LOADED)
 
-        def open_it():  # (Open in Train's own steps: the snapshot, the base and the type from before, then the load)
-            held["before"], held["base"], held["arch"] = f.snapshot(), f.__dict__.get("_base"), f.explicit_arch
-            f.from_config(opened)
+        def open_it():  # (Open in Train's own load: Form.load_with_undo, whose return is its Undo)
+            held["before"], held["member"] = f.snapshot(), plain(self.wizard().model_auto_state())
+            held["page"] = None if no_config else plain(self.page_state())
+            held["undo"] = f.load_with_undo(opened)
 
         out.append(await self.call("opened", open_it))
-        out.append(await self.call("Undo", lambda: f.roll_back(held["before"], held["arch"], base=held["base"])))
+        out.append(await self.call("Undo", lambda: held["undo"]()))
         out[-1]["restored_values"] = all(plain(f.w[k].value) == plain(held["before"][k]) for k in self.keys)
+        out[-1]["member_before"] = held["member"]
+        if not no_config:
+            out[-1]["page_state_diff"] = self.page_diff(held["page"], plain(self.page_state()))
+            return out
+        # (then one refresh: that field is not one the Wizard follows, so its rows wait for the next refresh anyway)
+        out.append(await self.call("the field put right", lambda: (
+            setattr(f.w["finetune_extract_ranks"], "value", held["field"]), self.wizard().refresh())))
+        out[-1]["page_state_diff"] = self.page_diff(held["page_set_up"], plain(self.page_state()))
         return out
+
+    def decided_now(self, held) -> dict:
+        """What restore_model_auto decides for the Wizard as it is now with `held` (B3's three cases, read from the
+        page's own model_auto_fits and family_of): the record a roll-back must end with when the form gives a
+        config."""
+        wiz = self.wizard()
+        if not wiz.set_up:
+            return {"family": "", "applied": {}, "prev": {}}
+        family = wiz.family_of(self.rec.form.to_config())
+        if wiz.model_auto_fits(held, family):
+            return plain(held)
+        return {"family": family, "applied": {}, "prev": {}}
+
+    async def s_delayed_undo(self, set_up_first: bool, between: str) -> list:
+        """B4 fix 2, the matrix's delayed Undo on the real page: (the set-up,) Open in Train's load (load_with_undo,
+        whose return is its Undo), then the Wizard's set-up / the Train tab's Reset / the Wizard's Reset, then the
+        Undo; then one refresh and a wait of several persist ticks (writes counted from the Undo's end)."""
+        out = []
+        await self.page()
+        if set_up_first:
+            out.append(await self.set_up())
+        f, held = self.rec.form, {}
+        opened = self.config(model_path=CUSTOM_PATH, model_arch="ideogram4", job_name="opened", **LOADED)
+
+        def open_it():
+            held["before"], held["member"] = plain(f.snapshot()), plain(self.wizard().model_auto_state())
+            held["undo"] = f.load_with_undo(opened)
+
+        out.append(await self.call("opened", open_it))
+        if between == "wizard_setup":
+            out.append(await self.set_up())
+        elif between == "wizard_reset":
+            out.append(await self.call("Reset (the Wizard's)", lambda: self.wizard().reset()))
+        elif between == "train_reset":
+            reset = self.handler("on_reset_form")
+            restore_page, form_state = self.cell(reset, "restore_page"), self.cell(reset, "form_state")
+            adv = self.cell(reset, "train_adv_switch")
+            out.append(await self.call("Reset (the Train tab's, confirmed)",
+                                       lambda: restore_page({**form_state["pristine"], "advanced": adv.value})))
+        out.append(await self.call("Undo", lambda: held["undo"]()))
+        undo = out[-1]
+        now = plain(f.snapshot())
+        undo["form_diff"] = sorted(k for k in set(now) | set(held["before"])
+                                   if k != "wizard_cfg_path" and now.get(k) != held["before"].get(k))
+        undo["member_before"], undo["decided_now"] = held["member"], self.decided_now(held["member"])
+        undo["record"] = {"family": undo["model_auto_family"], "applied": undo["model_auto_applied"],
+                          "prev": undo["model_auto_prev"]}
+        await asyncio.sleep(1.0)  # (persist's 0.4 s ticks write what the Undo changed)
+        mark = len(self.writes)
+        out.append(await self.call("one refresh", lambda: self.wizard().refresh()))
+        await asyncio.sleep(1.0)
+        out[-1]["writes_after_undo"] = len(self.writes) - mark
+        return out
+
+    async def s_keeper_no_config(self, other_model: bool) -> list:
+        """B4 fix 3: the Wizard's keeper itself (put_back_model_auto) on a form that gives no config (finetune_extract_
+        ranks "x"): with the model-selecting values the kept ones the kept record is current again; with another model
+        picked since take() (Ideogram 4 for MOSS-Image) it is not taken and the stale mark stays."""
+        out = []
+        await self.page()
+        out.append(await self.set_up())
+        f, held = self.rec.form, {}
+        held["field"] = f.w["finetune_extract_ranks"].value
+        held["kept"] = self.wizard().take_model_auto()
+        if other_model:
+            out.append(await self.step(("set", "model_preset", self.preset(IDEOGRAM_PATH))))
+            out[-1]["step"] = "model picked"
+        out.append(await self.call("no config", lambda: setattr(f.w["finetune_extract_ranks"], "value", "x")))
+        out.append(await self.call("Undo", lambda: self.wizard().put_back_model_auto(held["kept"])))
+        out[-1]["kept"] = plain(held["kept"][0])
+        out.append(await self.call("the field put right", lambda: (
+            setattr(f.w["finetune_extract_ranks"], "value", held["field"]), self.wizard().refresh())))
+        return out
+
+    @staticmethod
+    def page_diff(was: dict, page: dict) -> list:
+        """The keys of the page's saved state that differ (the form's one by one, as form.<key>)."""
+        return sorted([k for k in set(was) | set(page) if k != "form" and was.get(k) != page.get(k)]
+                      + [f"form.{k}" for k in set(was["form"]) | set(page["form"])
+                         if was["form"].get(k) != page["form"].get(k)])
 
     async def s_failed_upload(self) -> list:
         out = []
@@ -450,17 +588,56 @@ class Run:
         out.append(await self.reload())
         return out
 
-    def bad_file(self) -> str:
+    def bad_file(self, **fields) -> str:
         """A real config file the form cannot take (lora_rank text: from_config raises part-way, after it has put the
-        file's settings without a field in place), with a setting without a field."""
+        file's settings without a field in place and the model with them), with a setting without a field and another
+        model family (Ideogram 4's path unless fields say otherwise)."""
         import yaml
 
-        return yaml.safe_dump({"job_name": "bad_file", "lora_rank": "abc", "hull_clip": 7.0})
+        return yaml.safe_dump({"job_name": "bad_file", "model_path": IDEOGRAM_PATH, "lora_rank": "abc",
+                               "hull_clip": 7.0, **fields})
+
+    def before_load(self) -> dict:
+        """What a failed load must leave as it was: the page's whole saved state, to_config(), the loaded config and
+        Form.loads; and a watch on Form.roll_back that keeps the model the form held when it was called (the failed
+        load had changed it by then)."""
+        f = self.rec.form
+        held = {"page": plain(self.page_state()), "cfg": plain(f.to_config().to_dict()),
+                "base": f.__dict__.get("_base"), "loads": getattr(f, "loads", 0), "roll_backs": []}
+        real = f.roll_back
+
+        def watched(*a, **k):
+            held["roll_backs"].append({"model_path": f.w["model_path"].value,
+                                       "explicit_arch": plain(f.explicit_arch)})
+            return real(*a, **k)
+
+        f.roll_back = watched
+        held["unwatch"] = lambda: f.__dict__.pop("roll_back", None)
+        return held
+
+    def after_load(self, held: dict, out: dict) -> dict:
+        """The comparison with before_load's: the keys of the page's saved state that differ, and the rest."""
+        held["unwatch"]()
+        f = self.rec.form
+        page = plain(self.page_state())
+        was = held["page"]
+        out["page_state_diff"] = sorted(
+            [k for k in set(was) | set(page) if k != "form" and was.get(k) != page.get(k)]
+            + [f"form.{k}" for k in set(was["form"]) | set(page["form"]) if was["form"].get(k) != page["form"].get(k)])
+        try:
+            out["cfg_same"] = plain(f.to_config().to_dict()) == held["cfg"]
+        except Exception as e:  # noqa: BLE001
+            out["cfg_same"] = f"{type(e).__name__}: {e}"
+        out["base_same_object"] = f.__dict__.get("_base") is held["base"]
+        out["loads_added"] = getattr(f, "loads", 0) - held["loads"]
+        out["roll_backs"] = held["roll_backs"]
+        return out
 
     async def upload(self, label: str, text: str | None = None, name: str = "bad.yaml") -> dict:
         upload = self.handler("on_upload_config")
         text = self.bad_file() if text is None else text
         f = self.rec.form
+        held = self.before_load()
         base, loads, values = f.__dict__.get("_base"), getattr(f, "loads", 0), plain(f.snapshot())
 
         class File:
@@ -474,15 +651,15 @@ class Run:
 
         with self.rec.client:
             await upload(Event())
-        await self.rec.settle(set())
-        await asyncio.sleep(0.6)
-        await self.rec.settle(set())
+        await self.settle_past_cards()
+        await asyncio.sleep(0.5)
+        await self.settle_past_cards()
         out = self.snap(label)
         out["status"] = self.cell(upload, "status_msg").text
         out["base_same_object"] = f.__dict__.get("_base") is base
         out["loads_added"] = getattr(f, "loads", 0) - loads
         out["form_unchanged"] = plain(f.snapshot()) == values
-        return out
+        return self.after_load(held, out)
 
     async def s_upload_not_a_config(self, text: str, name: str) -> list:
         """The Wizard set up on MOSS-Image, then a file that is not a config picked by mistake (fix 3)."""
@@ -494,7 +671,7 @@ class Run:
 
     async def s_upload_set_up(self) -> list:
         """The Wizard set up on MOSS-Image, then the failing config (lora_rank abc): from_config's roll-back (a known
-        limit: the Wizard forgets its own values)."""
+        limit until B4's repair 4: the Wizard forgot its own values; now its record is put back)."""
         out = []
         await self.page()
         out.append(await self.set_up())
@@ -514,7 +691,7 @@ class Run:
         opened = self.config(model_path=CUSTOM_PATH, model_arch="ideogram4", job_name="opened", hull_clip=9.0)
         via = "simulated"
         try:
-            open_in_train = self.handler("open_in_train")
+            open_in_train = self.open_in_train_handler()[0]
             cell = open_in_train.__closure__[open_in_train.__code__.co_freevars.index("selected_runs")]
             real_selected, real_record = cell.cell_contents, webui.record_config
             run = {"id": "wizard-loads-run", "job": "opened", "label": "opened"}
@@ -525,7 +702,7 @@ class Run:
                     open_in_train()
             finally:
                 cell.cell_contents, webui.record_config = real_selected, real_record
-            await self.rec.settle(set())
+            await self.settle_past_cards()
             out.append(self.snap("opened (Open in Train)"))
             undo = self.handler("undo")
             with self.rec.client:
@@ -537,7 +714,7 @@ class Run:
             with self.rec.client:
                 f.from_config(opened)
                 f.roll_back(before, arch, base=base)
-        await self.rec.settle(set())
+        await self.settle_past_cards()
         out.append(self.snap("Undo"))
         out[-1]["undo_via"] = via
         out.append(await self.upload("a failed upload"))
@@ -581,25 +758,174 @@ class Run:
         out.append(await self.upload("a failed upload"))
         return out
 
-    async def s_failed_load(self) -> list:
-        """The Load button with the same real file (no roll-back there: a known older fault, pinned)."""
-        out = []
-        await self.page()
+    async def load_button(self, label: str, path: Path, text: str | None) -> dict:
+        """The Load button (the page's on_load) on `path`, written with `text` first (None: no file there)."""
         f = self.rec.form
-        path = self.rec.tmp / "bad_load.yaml"
-        path.write_text(self.bad_file(), encoding="utf-8")
-        before = {k: plain(v) for k, v in f.snapshot().items()}
-        loads = getattr(f, "loads", 0)
+        if text is not None:
+            path.write_text(text, encoding="utf-8")
+        data = path.read_bytes() if path.exists() else None
         load = self.handler("on_load")
         with self.rec.client:
             self.cell(load, "cfg_path").value = str(path)
-        out.append(await self.call("a failed Load", load))
+        before = {k: plain(v) for k, v in f.snapshot().items()}  # (with the path typed)
+        held = self.before_load()
+        out = await self.call(label, load)
         now = {k: plain(v) for k, v in f.snapshot().items()}
-        out[-1]["changed"] = sorted(k for k in now if now[k] != before.get(k))
-        out[-1]["loads_added"] = getattr(f, "loads", 0) - loads
-        out[-1]["base_hull_clip"] = getattr(f.__dict__.get("_base"), "hull_clip", None)
-        out[-1]["lora_rank"] = plain(f.w["lora_rank"].value)
-        out[-1]["status"] = self.cell(load, "status_msg").text
+        out["changed"] = sorted(k for k in now if now[k] != before.get(k))
+        out["base_hull_clip"] = getattr(f.__dict__.get("_base"), "hull_clip", None)
+        out["status"] = self.cell(load, "status_msg").text
+        out["file_same"] = (path.read_bytes() if path.exists() else None) == data
+        return self.after_load(held, out)
+
+    async def s_failed_load(self, earlier: bool, **fields) -> list:
+        """The Wizard set up (after a load with hull_clip 3.0 when earlier), then the Load button with a real file the
+        form cannot take (bad_file(**fields): another model family, lora_rank abc, hull_clip 7.0): rolled back."""
+        out = []
+        await self.page()
+        out.append(await self.set_up())
+        if earlier:
+            cfg = self.config(job_name="earlier", hull_clip=3.0)
+            out.append(await self.call("load", lambda: self.rec.form.from_config(cfg)))
+        out.append(await self.load_button("a failed Load", self.rec.tmp / "bad_load.yaml", self.bad_file(**fields)))
+        return out
+
+    async def s_load_not_a_config(self, text: str | None, name: str) -> list:
+        """The Wizard set up, then the Load button on a file that does not exist (text None) or is not YAML."""
+        out = []
+        await self.page()
+        out.append(await self.set_up())
+        out.append(await self.load_button("a file that is not a config", self.rec.tmp / name, text))
+        return out
+
+    # ---- stage 2b B4 repair 3: Continue and Open in Train roll back only a load that failed
+    def watch_roll_back(self) -> dict:
+        f = self.rec.form
+        held = {"page": plain(self.page_state()), "loads": getattr(f, "loads", 0), "roll_backs": 0}
+        real = f.roll_back
+
+        def watched(*a, **k):
+            held["roll_backs"] += 1
+            return real(*a, **k)
+
+        f.roll_back = watched
+        return held
+
+    def end_watch(self, held: dict, out: dict) -> dict:
+        f = self.rec.form
+        f.__dict__.pop("roll_back", None)
+        page, was = plain(self.page_state()), held["page"]
+        out["page_state_diff"] = sorted(
+            [k for k in set(was) | set(page) if k != "form" and was.get(k) != page.get(k)]
+            + [f"form.{k}" for k in set(was["form"]) | set(page["form"]) if was["form"].get(k) != page["form"].get(k)])
+        out["roll_backs"], out["loads_added"] = held["roll_backs"], getattr(f, "loads", 0) - held["loads"]
+        out["notices"] = [m for m in self.rec.notices.messages if m.startswith("Could not open the settings")]
+        return out
+
+    async def s_continue(self, kind: str) -> list:
+        """Continue on this PC (continue_on_this_pc, the module function the History tab and the Monitor call) with
+        its look-ups of the pulled state stubbed: kind "prep", a record config_from_dict refuses (not a mapping: the
+        form is never touched); "load", a config from_config fails on (bad_file's: rolled back once); "undo", an
+        Ideogram 4 config that loads, then the Undo button of the card it opens."""
+        import yaml
+
+        out = []
+        await self.page()
+        out.append(await self.set_up())
+        webui = self.webui
+        data = (["not", "a", "config"] if kind == "prep" else yaml.safe_load(self.bad_file()) if kind == "load" else
+                {"job_name": "continued", "model_path": IDEOGRAM_PATH, **{k: v for k, v in LOADED.items()}})
+        known = set(self.rec.client.elements)
+        stubs = {"_newest_pulled": lambda record: {"path": str(self.rec.tmp)},
+                 "_pulled_state_complete": lambda record: True, "send_entry_for_job": lambda job: None,
+                 "continue_pc_config": lambda record, send: data, "continue_pc_network_paths": lambda record, send: []}
+        real = {k: getattr(webui, k) for k in stubs}
+        self.rec.notices.messages.clear()
+        held = self.watch_roll_back()
+        try:
+            for k, v in stubs.items():
+                setattr(webui, k, v)
+            out.append(await self.call("Continue" if kind == "undo" else f"Continue ({kind} fails)",
+                                       lambda: webui.continue_on_this_pc(
+                {"job": "bad_file"}, self.rec.form, lambda _: None)))
+        finally:
+            for k, v in real.items():
+                setattr(webui, k, v)
+        if kind == "undo":  # (the Undo button of the card Continue opened: the elements it made)
+            undo = next(h for el_id, el in list(self.rec.client.elements.items()) if el_id not in known
+                        for listener in getattr(el, "_event_listeners", {}).values()
+                        for h in [getattr(listener, "handler", None)]
+                        + [c.cell_contents for c in (getattr(getattr(listener, "handler", None), "__closure__", None)
+                                                     or ())]
+                        if getattr(h, "__name__", "") == "undo")
+            out.append(await self.call("Continue's Undo", undo))
+        self.end_watch(held, out[-1])
+        return out
+
+    def open_in_train_handler(self):
+        """The History tab's open_in_train: the page's own when it can be found, else one from build_history_tab
+        built on this page for the form (the same function); (handler, via)."""
+        def deep(name, elements):
+            """handler()'s search, through the closures of the closures too (and partials), three levels down."""
+            def walk(fn, depth):
+                if fn is None or depth > 3:
+                    return None
+                if getattr(fn, "__name__", "") == name:
+                    return fn
+                inner = [getattr(fn, "func", None)] + list(getattr(fn, "args", ()) or ())
+                inner += [c.cell_contents for c in (getattr(fn, "__closure__", None) or ())
+                          if callable(getattr(c, "cell_contents", None))]
+                for g in inner:
+                    if callable(g):
+                        found = walk(g, depth + 1)
+                        if found is not None:
+                            return found
+                return None
+
+            for el in elements:
+                for listener in getattr(el, "_event_listeners", {}).values():
+                    found = walk(getattr(listener, "handler", None), 0)
+                    if found is not None:
+                        return found
+            raise LookupError(name)
+
+        try:
+            return deep("open_in_train", list(self.rec.client.elements.values())), "page"
+        except LookupError:
+            from nicegui import ui
+
+            known = set(self.rec.client.elements)
+            with self.rec.client, ui.element("div"):
+                self.webui.build_history_tab([], self.rec.form, goto=lambda _: None)
+            return deep("open_in_train", [el for k, el in self.rec.client.elements.items() if k not in known]), "built"
+
+    async def s_open_in_train(self, kind: str) -> list:
+        """Open in Train with one made-up run ticked (selected_runs and record_config stubbed, as upload_after_undo):
+        kind "job_name", a vast.ai run's record whose job name is a path (checked_job_name refuses it); "network", one
+        whose settings name a network path; "load", a config from_config fails on (bad_file's)."""
+        import yaml
+
+        out = []
+        await self.page()
+        out.append(await self.set_up())
+        webui = self.webui
+        data = yaml.safe_load(self.bad_file()) if kind == "load" else \
+            {"job_name": "a/b" if kind == "job_name" else "fine", "model_path": IDEOGRAM_PATH,
+             **({"datasets": [{"path": "\\\\host\\share\\photos"}]} if kind == "network" else {})}
+        run = {"id": "wizard-loads-run", "job": "made_up", "label": "made up",
+               **({"source": {"kind": "vast"}} if kind != "load" else {})}
+        open_in_train, via = self.open_in_train_handler()
+        cell = open_in_train.__closure__[open_in_train.__code__.co_freevars.index("selected_runs")]
+        real_selected, real_record = cell.cell_contents, webui.record_config
+        self.rec.notices.messages.clear()
+        held = self.watch_roll_back()
+        cell.cell_contents = lambda: [run]
+        webui.record_config = lambda rec, runs: (data, [])
+        try:
+            out.append(await self.call(f"Open in Train ({kind} fails)", open_in_train))
+        finally:
+            cell.cell_contents, webui.record_config = real_selected, real_record
+        self.end_watch(held, out[-1])
+        out[-1]["via"] = via
         return out
 
     async def run(self) -> dict:
@@ -608,7 +934,14 @@ class Run:
         rec = self.rec
         scenarios = {"custom_identity": lambda: self.s_custom(True), "custom_plain": lambda: self.s_custom(False),
                      "preset_on_moss": self.s_preset_on_moss, "own_setup": self.s_own_setup,
-                     "undo_open": self.s_undo_open, "failed_upload": self.s_failed_upload,
+                     "undo_open": self.s_undo_open, "undo_open_no_config": lambda: self.s_undo_open(True),
+                     # (B4 fixes 2 and 3)
+                     "delayed_undo_setup": lambda: self.s_delayed_undo(False, "wizard_setup"),
+                     "delayed_undo_train_reset": lambda: self.s_delayed_undo(True, "train_reset"),
+                     "delayed_undo_wizard_reset": lambda: self.s_delayed_undo(True, "wizard_reset"),
+                     "keeper_no_config_same": lambda: self.s_keeper_no_config(False),
+                     "keeper_no_config_other": lambda: self.s_keeper_no_config(True),
+                     "failed_upload": self.s_failed_upload,
                      "setup_then_pick": self.s_setup_then_pick, "setup_then_typed_path": self.s_setup_then_typed_path,
                      "load_then_setup_identity": lambda: self.s_load_then_setup(True, IDEOGRAM_PATH, "auto"),
                      "load_then_setup_plain": lambda: self.s_load_then_setup(False, IDEOGRAM_PATH, "auto"),
@@ -624,7 +957,13 @@ class Run:
                          {"family": "moss_image", "applied": {"optimizer": "adamw"}, "prev": {}}]),
                      "reset_then_setup": self.s_reset_then_setup, "lr_setup_reload": self.s_lr_setup_reload,
                      "upload_after_load": lambda: self.s_upload(True), "upload_fresh": lambda: self.s_upload(False),
-                     "failed_load": self.s_failed_load,
+                     "failed_load": lambda: self.s_failed_load(False),
+                     "failed_load_typed": lambda: self.s_failed_load(True, model_path=CUSTOM_PATH,
+                                                                     model_arch="ideogram4"),
+                     "load_missing": lambda: self.s_load_not_a_config(None, "missing.yaml"),
+                     "load_not_yaml": lambda: self.s_load_not_a_config("{torn: [", "torn_load.yaml"),
+                     **{f"continue_{k}": (lambda k=k: self.s_continue(k)) for k in ("prep", "load", "undo")},
+                     **{f"open_{k}": (lambda k=k: self.s_open_in_train(k)) for k in ("job_name", "network", "load")},
                      "upload_yaml_list": lambda: self.s_upload_not_a_config("- a\n- b\n", "list.yaml"),
                      "upload_not_yaml": lambda: self.s_upload_not_a_config("{torn: [", "torn.yaml"),
                      "upload_set_up": self.s_upload_set_up, "upload_after_undo": self.s_upload_after_undo,
