@@ -18,6 +18,11 @@ safety filter); Ideogram's pipeline rewrites them with an LLM ("magic prompt") f
     text is wrapped. The empty prompt stays empty: no text tokens at all, the reference pipeline's unconditional
     (image-only) branch, which is the default negative.
 
+Ideogram 4.6 reads plain captions too (as_prompt46 and the *46 functions below): a plain caption goes to the encoder as
+written, a JSON caption is compacted as above, a trigger word goes in front of a plain caption (the other plain-caption
+families' rule) or into a JSON one as above, and the empty prompt is not empty text: Ideogram's pipeline puts it through
+the chat template like any prompt (there is no text-free branch), so it has tokens.
+
 The verifier rules are ported from Ideogram's caption_verifier.py (Apache-2.0)."""
 from __future__ import annotations
 
@@ -232,3 +237,44 @@ def check_ascii_escapes(raw: str) -> list[str]:
     if _NON_ASCII_ESCAPE.search(raw or "") and not any(ord(c) > 0x7F for c in raw):
         return ["non-ASCII characters saved as \\u escapes: save the caption with ensure_ascii=False"]
     return []
+
+
+# ---------------------------------------------------------------- Ideogram 4.6: plain captions are fed as written
+
+
+def as_prompt46(prompt: str) -> str:
+    """What the text encoder reads for a prompt on Ideogram 4.6: a JSON caption compacted (a template around one merged
+    into its high_level_description, as as_caption does), a plain caption unchanged, "" for none (the encoder still
+    puts "" through the chat template: it has tokens)."""
+    if prompt is None or not prompt.strip():
+        return ""
+    caption = parse_caption(prompt)
+    if caption is not None:
+        return compact(caption)
+    found = _embedded(prompt)
+    if found is not None:
+        return as_caption(prompt)
+    return prompt
+
+
+def clean_prompt46(prompt: str) -> str:
+    """A .json caption file's text on Ideogram 4.6: compact, key order kept (what the verifier would flag is logged). A
+    file that is not a JSON object is a plain caption, as written."""
+    caption = parse_caption(prompt)
+    if caption is None:
+        log.warning("A .json caption is not a JSON object; it is used as a plain caption: %.60s", prompt)
+        return prompt
+    issues = verify(caption) + check_ascii_escapes(prompt)
+    if issues:
+        log.warning("Ideogram 4.6 caption %.60s...: %s", compact(caption), "; ".join(issues[:3]))
+    return compact(caption)
+
+
+def add_trigger46(caption_text: str, trigger: str) -> str:
+    """The trigger word on Ideogram 4.6: into a JSON caption where its subject is described (add_trigger), in front of
+    a plain caption as the other plain-caption families do ("trigger, caption")."""
+    if caption_text and parse_caption(caption_text) is not None:
+        return add_trigger(caption_text, trigger)
+    if not trigger:
+        return caption_text
+    return f"{trigger}, {caption_text}" if caption_text else trigger

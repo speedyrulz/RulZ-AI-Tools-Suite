@@ -1341,6 +1341,11 @@ def download_model(model_path: str, arch: str | None = None) -> str:
         from rulztrainer.anima.loading import resolve_model_dir
     if arch == "ideogram4":  # without its unconditional model (9.3 GB)
         from rulztrainer.ideogram4.loading import resolve_model_dir
+    if arch == "ideogram46":  # the transformer, text encoder and VAE of the gated bf16 repo (4.6 has no unconditional model)
+        from rulztrainer.ideogram4.loading import resolve_model_dir as _resolve_ideogram
+
+        def resolve_model_dir(path, models_dir):
+            return _resolve_ideogram(path, models_dir, family="ideogram46")
     try:
         return f"Ready: {resolve_model_dir(model_path, 'models')}"
     except Exception as e:  # noqa: BLE001
@@ -7460,12 +7465,12 @@ class StepGallery:
 
 
 # the families whose caption is a same-name .json when there is one (archs.py caption_file); the others read the .txt
-JSON_CAPTION_ARCHS = frozenset({"fibo2", "ideogram4"})
+JSON_CAPTION_ARCHS = frozenset({"fibo2", "ideogram4", "ideogram46"})
 
 
 def caption_target(image, json_wins: bool) -> tuple[Path, bool]:
     """The caption file the Dataset tab shows and saves for a picture, and whether it is JSON: the same file training
-    reads. With `json_wins` (the selected model is Ideogram 4 or FIBO 2.0) a same-name .json when there is one, else
+    reads. With `json_wins` (the selected model is Ideogram 4, Ideogram 4.6 or FIBO 2.0) a same-name .json when there is one, else
     the .txt; other models always read the .txt, so a .json beside it is left alone."""
     image = Path(image)
     j = image.with_suffix(".json")
@@ -7984,7 +7989,7 @@ def build_dataset_tab(f: Form):
                  "and the files already sent stay, so keep the page open until it says Uploaded (on a phone the "
                  "screen is kept on meanwhile where the browser allows it). A file with the same name is replaced. "
                  "Click a picture to see it full size. Captions are saved as you type, to the image's .txt file, or "
-                 "to its .json when one exists (Ideogram 4 and FIBO 2.0 train on a same-name .json instead of the "
+                 "to its .json when one exists (Ideogram 4, Ideogram 4.6 and FIBO 2.0 train on a same-name .json instead of the "
                  ".txt). Face ref / Body ref pick the images that character LoRAs are scored against.")
             hint("Ideogram 4 was trained on structured JSON captions. A same-name .json caption in its schema "
                  "(github.com/ideogram-oss/ideogram4, docs/prompting.md) wins over the .txt; a plain .txt caption is "
@@ -8003,6 +8008,11 @@ def build_dataset_tab(f: Form):
                  "trainers also put the full caption and the trigger in high_level_description and only the "
                  "trigger in the character element (a colour palette there shifts hair colour); this trainer does "
                  "not move the trigger there. Test the LoRA with prompts in the same style as the captions.")
+            hint("Ideogram 4.6 reads plain captions as written, so a .txt caption is not wrapped into JSON (Ideogram's "
+                 "guide says JSON captions train best for text-to-image; a same-name .json wins over the .txt). The "
+                 "warnings above about plain captions are for Ideogram 4 only. A dropped caption (caption "
+                 "dropout) and the negative prompt are the empty prompt run through the chat template. Not tested "
+                 "in RulZ AI Trainer yet.")
         with section("Look consistency filter", "Find the pictures whose face drifts from the look you want",
                      "face_retouching_natural", open_=False):
             hint("Tick Baseline on a few pictures below that nail the look (3 is a good number), then Scan, worst "
@@ -8187,7 +8197,7 @@ def build_dataset_tab(f: Form):
                                                 "" if cap.is_file() else "no caption yet").classes("text-xs text-grey")
                         if problem:
                             status_label.classes(add="rz-warn")
-                    ui.textarea(value=text, label="JSON caption: Ideogram 4 and FIBO 2.0 train on this" if is_json
+                    ui.textarea(value=text, label="JSON caption: Ideogram 4, Ideogram 4.6 and FIBO 2.0 train on this" if is_json
                                 else None, placeholder=f"type a caption; it is saved to the {cap.suffix} automatically",
                                 on_change=lambda e, c=cap, j=is_json, sl=status_label: save_caption(c, j, e.value, sl)) \
                         .props("dense outlined autogrow").classes("w-full px-2 pb-2 text-xs")
@@ -9407,6 +9417,9 @@ MODEL_GB["sdxl"] = {"bf16": 5.0, "int8": 3.2, "nvfp4": 5.0}
 # Ideogram 4: 9.29 B weights (the release's fp8 file, 9.29 GB): bf16 about 18.6 GB; Comfy-Org's int8_convrot file
 # 9.58 GB, nvfp4_mixed 5.49 GB
 MODEL_GB["ideogram4"] = {"bf16": 18.6, "int8": 9.6, "nvfp4": 5.5}
+# Ideogram 4.6: the same 9.3 B backbone (Comfy-Org's bf16 file 18.56 GB, int8_convrot 9.59 GB; the Trainer makes nvfp4, about
+# 5.5 GB as for Ideogram 4)
+MODEL_GB["ideogram46"] = {"bf16": 18.6, "int8": 9.6, "nvfp4": 5.5}
 # MiniMax H3 pruned (Comfy-Org's file sizes: bf16 40.2 GB, int8_convrot 21.0 GB; nvfp4 is an estimate: the blocks at
 # 4.5 bits per weight, 10.9 GB, and the bf16 token refiner, 1.5 GB)
 MODEL_GB["minimax_h3"] = {"bf16": 40.2, "int8": 21.0, "nvfp4": 12.5}
@@ -9537,7 +9550,8 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
                      "wan22_14b_i2v": "bf16" if vram >= 40 else "int8" if vram >= 20 else "nvfp4",
                      "ltx2": "bf16" if vram >= 64 else "int8" if vram >= 32 else "nvfp4",  # ltx2/loading.py (estimates)
                      "ltx25": "bf16" if vram >= 64 else "int8" if vram >= 32 else "nvfp4",  # ltx2/loading25.py (estimates)
-                     "ideogram4": "bf16" if vram >= 30 else "int8" if vram >= 15 else "nvfp4"}.get(fam, "bf16")
+                     "ideogram4": "bf16" if vram >= 30 else "int8" if vram >= 15 else "nvfp4",
+                     "ideogram46": "bf16" if vram >= 30 else "int8" if vram >= 15 else "nvfp4"}.get(fam, "bf16")
     return {"int8_convrot": "int8", "none": "bf16"}.get(quant, quant)
 
 
@@ -9554,7 +9568,7 @@ ESTIMATED_NOTE = "; estimated (no comparable finished run of yours yet)"
 
 # Families whose `auto` quantization of a model that is quantized as it loads is known by card size (plan_quant_of)
 AUTO_QUANT_BY_CARD = ("krea2", "fibo2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "ideogram4",
-                      "sdxl", "zimage", "anima", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
+                      "ideogram46", "sdxl", "zimage", "anima", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
 # Families whose bf16 file is quantized for the card too (h3_recommendations: "a bf16 source is quantized for the GPUs")
 QUANTIZED_FROM_BF16 = H3_PLAN_FAMILIES + ("pan2",)
 
@@ -9754,6 +9768,16 @@ MODEL_NOTES = {
                        "Agreement: non-commercial use only; a LoRA trained on it is a Model Derivative under the same "
                        "terms (share it with the agreement and its notice), and images made for revenue-generating "
                        "uses are not allowed either."),
+    "Ideogram-4.6": ("", "Ideogram 4.6 dev (9.3B): the Ideogram 4 backbone with a reference-picture path, text-to-image "
+                         "LoRAs here (editing training comes in a later release). It renders in 12 steps without "
+                         "guidance and reads plain captions as written (JSON captions train best for text-to-image, "
+                         "Ideogram's guide). Gated: accept the Ideogram 4.6 Non-Commercial licence on Hugging Face "
+                         "first (ideogram-ai/Ideogram-4.6-dev-Comfy; a Hugging Face token is needed to download). "
+                         "Comfy-Org's text encoder and VAE are not gated. int8 ConvRot (9.6 GB) trains on one 16 GB "
+                         "card, bf16 is 18.6 GB. Licence: Ideogram 4.6 Non-Commercial (huggingface.co/ideogram-ai/"
+                         "Ideogram-4.6-dev-Comfy/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL): read "
+                         "it before sharing a LoRA. LoRAs load in ComfyUI once it supports Ideogram 4.6. Not yet run "
+                         "on the real model in RulZ AI Trainer."),
     "MiniMax-H3-FL2VA": ("Experimental", "MiniMax H3 (33B video + audio), the FL2VA checkpoint (text / first-last "
                                          "frame to video): image LoRAs train as one-frame videos, as musubi-tuner "
                                          "does, for use in H3 video generation. Comfy-Org's pruned int8 file is "
@@ -9942,6 +9966,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     k2_note = " (measured on the 9B, reused for 4B)" if klein2_4b else ""
     klein2_distilled = klein2 and get_arch(cfg).distilled_sample_model(cfg.sample_model_path or "")
     ideo = cfg.arch_name() == "ideogram4"
+    ideo46 = cfg.arch_name() == "ideogram46"
     sdxl = cfg.arch_name() == "sdxl"
     zimage = cfg.arch_name() == "zimage"
     wan22 = cfg.arch_name() == "wan22_5b"
@@ -9963,6 +9988,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     moss = cfg.arch_name() == "moss_image"
     character = goal == "character"
     ideo_character = ideo and character and not cfg.finetune  # Ideogram 4's community character setup
+    ideo46_character = ideo46 and character and not cfg.finetune
     vram = min(g["total"] for g in gpus) / 1024 if gpus else None
     gpu_name = "your smallest GPU" if len(gpus) > 1 else "your GPU"
     # hardware
@@ -10005,6 +10031,10 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             r["transformer_quant"] = ("auto", "Ideogram 4 (released in fp8) picks for the memory it runs in: bf16 "
                                               "(about 18.6 GB) on 32 GB cards, int8 (9.6 GB) on 16 GB ones, else "
                                               "nvfp4 (5.5 GB)")
+        elif ideo46:
+            r["transformer_quant"] = ("auto", "Ideogram 4.6 (bf16 18.6 GB) picks for the memory it runs in: bf16 from "
+                                              "30 GB, int8 (9.6 GB) from 15 GB, else nvfp4 (about 5.5 GB, made by the "
+                                              "trainer). Estimated, not measured here")
         elif vram >= 22:
             r["transformer_quant"] = ("auto", f"{gpu_name} has {vram:.0f} GB, so the 10 GB bf16 model fits as it is")
         elif vram >= 11:
@@ -10014,7 +10044,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             r["transformer_quant"] = ("nvfp4", f"{gpu_name} has {vram:.0f} GB: nvfp4 quarters the model so it fits "
                                                "(slower, fp4 weights are expanded every step)")
         te_gb = 9 if fibo or krea or klein else 17 if qwen else 19
-        te_gb = 17 if ideo else te_gb  # Ideogram 4's Qwen3-VL-8B (bf16 17.5 GB)
+        te_gb = 17 if ideo or ideo46 else te_gb  # Ideogram 4's and 4.6's Qwen3-VL-8B (bf16 17.5 GB)
         if vram >= te_gb + 4:
             r["text_encoder_quant"] = ("auto", f"the {te_gb} GB text encoder fits on {gpu_name} as it is")
         else:
@@ -10104,6 +10134,12 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                       "in RulZ AI Trainer; 0.5 MP stands in for 768 px)"
                       + (f"; sizes above your photos' {data['median_mp']:.2f} MP are left out"
                          if data and data.get("median_mp") and data["median_mp"] < 0.9 else ""))
+    if ideo46_character:  # 512-768 px buckets (0.25-0.5 MP), capped at the photos' size by the rule above
+        sizes = [mp for mp in (0.25, 0.5) if mp <= target + 1e-9] or [0.25]
+        reason = ("512 and 768 px buckets (0.25 and 0.5 MP) are a fast starting size for one person; Ideogram's "
+                  "own recipe trains larger. Not compared with larger buckets in RulZ AI Trainer yet"
+                  + (f"; sizes above your photos' {data['median_mp']:.2f} MP are left out"
+                     if data and data.get("median_mp") and data["median_mp"] < 0.9 else ""))
     r["resolutions"] = (sizes, reason)
     r["enable_buckets"] = (True, "keeps every image's aspect ratio instead of cropping it square")
     if character:
@@ -10225,6 +10261,10 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                             "uses 1e-4; OneTrainer's 3e-4 is for rank 16 with alpha 1)" + zi_note)
             if klein2 and cfg.network_type == "lora":
                 r["learning_rate"] = (1e-4, "Fizgig's Klein 9B full-model recipe (\"Old Reliable\")" + k2_note)
+            if ideo46 and cfg.network_type == "lora":
+                r["learning_rate"] = (1e-4, "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 at 1e-4 to 2e-4: "
+                                            "the low end. Ideogram's own recipe is AdamW at 1e-5 with batch 48 on 8 "
+                                            "GPUs. Not tested in RulZ AI Trainer yet")
         r["network_type"] = ("oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; "
                                     "loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"
                              ) if character and krea else (
@@ -10256,6 +10296,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                 rank = 16
                 r["lora_rank"] = (rank, "Fizgig's Klein 9B full-model recipe (\"Old Reliable\"): rank 16, alpha 16"
                                   + k2_note)
+            if ideo46:
+                rank = 16
+                r["lora_rank"] = (rank, "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 (Ideogram's own "
+                                        "recipe is rank 256 on 8 GPUs, batch 48); alpha 16. Not tested in RulZ AI "
+                                        "Trainer yet")
             r["lora_alpha"] = (float(rank), "alpha equal to rank keeps the adapter's scale at 1")
     if anima and not cfg.finetune:
         if goal != "style":  # (a style's optimizer and rate are the Style goal's CAME pick, set further down)
@@ -10297,6 +10342,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             r["optimizer"] = ("adamw8bit", "AdamW learned a style on Ideogram 4 where Automagic 3 did not (one "
                                            "community report)")
             r["learning_rate"] = (8e-5, "community reports: AdamW8bit 5e-5 to 8e-5; 2e-4 destroyed a model by step 1500")
+    if ideo46 and not cfg.finetune:
+        r["optimizer"] = ("adamw8bit", "AdamW with 8-bit state, as Ideogram's recipe uses AdamW and Fizgig's Fast preset "
+                                       "trained Ideogram 4.6 at 1e-4 to 2e-4; not tested in RulZ AI Trainer yet")
     if moss and not cfg.finetune and cfg.optimizer not in AUTOMAGIC:  # AdamW-style decay: a fine-tune has none
         r["weight_decay"] = (1e-4, "MOSS-Image users ran 5e-5 to 2e-4 (the trainer's default is 0.01): 1e-4 is the "
                                    "middle; community values, not compared in RulZ AI Trainer")
@@ -10304,6 +10352,12 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["timestep_sampling"] = ("reference", "logit-normal timesteps, unshifted: what diffusion-pipe, sd-scripts and "
                                                "Fizgig train Anima on (the shift of 3 is the sampler's only)")
         r["timestep_shift"] = (1.0, "leave it at 1: this setting would be applied on top of the reference draw")
+    elif ideo46:
+        r["timestep_sampling"] = ("reference", "Ideogram's official 4.6 recipe (diffusers' trainer): logit-normal, mean 1 "
+                                               "shifted by the picture's size, std 1. Not compared with other "
+                                               "samplers in RulZ AI Trainer")
+        r["timestep_shift"] = (1.0, "leave it at 1: the reference timesteps already shift by the picture's size, and "
+                                    "this setting would be applied on top of it")
     elif goal == "style":
         r["timestep_sampling"] = ("logsnr", "spends most steps at very high noise, where an art style is learned "
                                             "(the style-friendly sampler)")
@@ -10354,7 +10408,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                        "and BFL's samplers shift by size too")
     r["batch_size"] = (1, "small batches with more steps beat large batches for LoRAs"
                        + ("; on Ideogram 4 batches above 1 spiked memory and trained oddly (community reports)"
-                          if ideo else ""))
+                          if ideo else "")
+                       + ("; Ideogram's own 4.6 recipe uses batch 48 on 8 GPUs, which one card cannot do" if ideo46
+                          else ""))
     if zimage and not cfg.finetune:
         if zi_turbo:
             r["adapter_mode"] = ("auto", "Fizgig's Z-Image Turbo training adapter (on while the LoRA trains, off for "
@@ -10421,6 +10477,10 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     elif wan22:
         r["sample_steps"] = (40, "Wan 2.2 TI2V-5B flow-match Euler preview (shift 5.0; Wan's own pipeline uses UniPC)")
         r["sample_cfg"] = (5.0, "Wan 2.2 TI2V-5B guidance scale (5.0)")
+    elif ideo46:  # no turbo LoRA exists; the released model renders in 12 steps without guidance
+        r["sample_steps"] = (12, "Ideogram samples Ideogram 4.6 in 12 steps (its V4_6_TURBO_12 preset); no turbo LoRA "
+                                 "exists, the model is already few-step")
+        r["sample_cfg"] = (1.0, "Ideogram samples 4.6 without guidance (CFG 1): the negative prompt is not used at CFG 1")
     elif klein2_4b and cfg.turbo_lora in ("auto", ""):  # no turbo LoRA exists for Klein 4B
         r["sample_steps"] = (50, "the diffusers Klein pipeline's 50 steps for Klein 4B Base (the distilled Klein 4B as "
                                  "the sampling model takes 4)")
@@ -11163,13 +11223,19 @@ MODEL_WIZARD_AUTO = {"moss_image": ("timestep_sampling", "timestep_shift", "weig
                      # Ideogram 4 (community reports, not run here): full-rank LoKr factor 4, Automagic 3 from 1e-5
                      # (AdamW8bit with isolation on), logit-normal timesteps, no turbo LoRA for previews
                      "ideogram4": ("network_type", "lokr_factor", "optimizer", "learning_rate", "timestep_sampling",
-                                   "turbo_mode")}
+                                   "turbo_mode"),
+                     # Ideogram 4.6 (Ideogram's recipe and Fizgig's values, not run here): rank 16 / alpha 16 and the
+                     # official reference timesteps, AdamW8bit at 1e-4 (listed even though it is the wizard's basics: a
+                     # goal recipe or the previous family may have put another optimizer in the form)
+                     "ideogram46": ("lora_rank", "lora_alpha", "optimizer", "learning_rate", "timestep_sampling",
+                                    "timestep_shift")}
 MODEL_AUTO_OFF = {"timestep_sampling": "logit_normal",  # the identity recipe's, back after leaving the family
                   "timestep_shift": TrainConfig.timestep_shift, "weight_decay": TrainConfig.weight_decay,
                   "sample_skip_layer": TrainConfig.sample_skip_layer,
                   "network_type": WIZARD_BASICS["network_type"], "lokr_factor": TrainConfig.lokr_factor,
                   "optimizer": WIZARD_BASICS["optimizer"], "learning_rate": WIZARD_BASICS["learning_rate"],
-                  "turbo_mode": "auto"}
+                  "turbo_mode": "auto", "lora_rank": WIZARD_BASICS["lora_rank"],
+                  "lora_alpha": WIZARD_BASICS["lora_alpha"]}
 # The wizard's goals: (icon, title, what it trains). Character / person is the identity recipe with likeness probes;
 # a style or an object runs without probes (no automatic score for a look), so its best checkpoint is picked by eye.
 WIZARD_GOALS = {
@@ -12274,7 +12340,7 @@ class Wizard:
             ui.button("Download / verify", icon="download", on_click=download).props("outline")
         with self.setting(None, "File formats to download",
                           "int8 ConvRot is about half the size of bf16, trains as fast and loses under 1% accuracy (the "
-                          "default). Krea 2 also offers fp8, Ideogram 4 fp8 and nvfp4.",
+                          "default). Krea 2 also offers fp8, Ideogram 4 fp8 and nvfp4; Ideogram 4.6 has int8 ConvRot and bf16.",
                           adv=True, show_if=("model_source", lambda x: x == FILE_SOURCE),
                           when=lambda: single_file_source_allowed(self.family)):
             self.f.quant_copies["model_file_quant"] = self.bind(
@@ -12306,7 +12372,7 @@ class Wizard:
                 ("text_encoder_file", "Text encoder file", "Qwen3.5-9B for MOSS-Image, Qwen3-VL-4B for Krea 2, FIBO 2.0 "
                                                            "and FLUX 3 Klein, Qwen3-8B for FLUX.2 Klein 9B, Qwen3-4B for FLUX.2 Klein 4B and Z-Image, "
                                                            "Qwen3-VL-8B for Qwen-Image 2.1 and "
-                                                           "Ideogram 4, Qwen3-VL-32B (cut to 50 layers) for MiniMax "
+                                                           "Ideogram 4 and 4.6, Qwen3-VL-32B (cut to 50 layers) for MiniMax "
                                                            "H3 and MiniMax-H3-Image (the same file), P-H3-Image's "
                                                            "Qwen3-VL-4B with its text connector for P-H3-Image, "
                                                            "UMT5-XXL for Wan 2.2 TI2V-5B, Gemma 3 12B (with its "
@@ -12314,7 +12380,7 @@ class Wizard:
                                                            "SDXL: leave it empty and both CLIP text encoders are "
                                                            "read from the checkpoint above.",
                  "file"),
-                ("vae_file", "VAE file", "The Flux2 VAE for MOSS-Image, FIBO 2.0, both Kleins and Ideogram 4, the "
+                ("vae_file", "VAE file", "The Flux2 VAE for MOSS-Image, FIBO 2.0, both Kleins and Ideogram 4 and 4.6, the "
                                          "Qwen-Image VAE for Krea 2, its own for Qwen-Image 2.1, the video VAE for "
                                          "MiniMax H3 (its audio VAE is found next to it or downloaded), its own "
                                          "single-frame VAE for P-H3-Image, its own image VAE for MiniMax-H3-Image, "
@@ -12749,7 +12815,7 @@ class Wizard:
                           "A step-distilled LoRA used only while rendering samples and probes, never in training: "
                           "previews take seconds. The model's own is downloaded, all at CFG 1: MOSS-Image 12 steps; "
                           "Krea 2, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and SDXL (DMD2) 8; FIBO 2.0 and FLUX.2 "
-                          "Klein 9B 4. FLUX 3 Klein, FLUX.2 Klein 4B, Z-Image and Anima have none (Anima previews on Turbo, set as the sampling model). The steps and guidance "
+                          "Klein 9B 4. Ideogram 4.6, FLUX 3 Klein, FLUX.2 Klein 4B, Z-Image and Anima have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself) (Anima previews on Turbo, set as the sampling model). The steps and guidance "
                           "below follow it. A new Ideogram 4 setup starts with none: community reports say its turbo "
                           "LoRA at CFG 1 wrecks character LoRAs.",
                           adv=True):
@@ -20744,7 +20810,8 @@ def build_page(local: bool = True):
                                                                   "now (Hugging Face's cache keeps them for later runs)")
                                 files_status = hint("")
                                 hint("A file left empty is downloaded on the first run, from Comfy-Org's ComfyUI repackages "
-                                     "(MOSS-Image, Krea 2, FIBO 2.0, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and "
+                                     "(MOSS-Image, Krea 2, FIBO 2.0, Qwen-Image 2.1, Ideogram 4 and 4.6 (its diffusion model from the gated "
+                                     "ideogram-ai/Ideogram-4.6-dev-Comfy; accept the licence and set a Hugging Face token), MiniMax H3 and "
                                      "H3-Image, Z-Image, FLUX.2 Klein 4B, Wan 2.2 TI2V-5B); Anima's (the DiT, Qwen3 0.6B and the VAE) from "
                                      "circlestone-labs/Anima, the 2.9B's DiT from Gazingstars123/Anima-2.9B. Exceptions: FLUX 3 Klein comes from "
                                      "black-forest-labs/flux-3-image-klein-comfy (gated); FLUX.2 Klein 9B's diffusion "
@@ -20783,13 +20850,13 @@ def build_page(local: bool = True):
                                 path_input(f, "text_encoder_file", "Text encoder file (optional)", "file", "",
                                            "w-[40rem]").tooltip("Empty: downloaded. Qwen3.5-9B: MOSS-Image. Qwen3-VL-4B: "
                                                                 "Krea 2, FIBO 2.0, FLUX 3 Klein, P-H3-Image. Qwen3-VL-8B: "
-                                                                "Qwen-Image 2.1, Ideogram 4. Qwen3-8B: FLUX.2 Klein 9B. "
+                                                                "Qwen-Image 2.1, Ideogram 4, Ideogram 4.6. Qwen3-8B: FLUX.2 Klein 9B. "
                                                                 "Qwen3-4B: Klein 4B, Z-Image. Qwen3 0.6B: Anima. Qwen3-VL-32B: MiniMax H3 and "
                                                                 "H3-Image. UMT5-XXL: Wan 2.2 TI2V-5B. Gemma 3 12B (with "
                                                                 "tokenizer inside): LTX-2.3. SDXL: the checkpoint's own.")
                                 path_input(f, "vae_file", "VAE file (optional)", "file", "", "w-[40rem]") \
                                     .tooltip("Empty: downloaded. Flux2 VAE: FIBO 2.0, FLUX 3 Klein, both FLUX.2 Kleins, "
-                                             "Ideogram 4 (MOSS-Image: its small variant). Qwen-Image VAE: Krea 2, Anima. "
+                                             "Ideogram 4 and 4.6 (MOSS-Image: its small variant). Qwen-Image VAE: Krea 2, Anima. "
                                              "FLUX.1 VAE (ae.safetensors): Z-Image. Wan 2.2 VAE: PAN 2, Wan 2.2 TI2V-5B. "
                                              "Qwen-Image 2.1, MiniMax H3, H3-Image and P-H3-Image: their own. SDXL and "
                                              "LTX-2.3: the checkpoint's own (nothing is downloaded).")
@@ -21585,8 +21652,10 @@ def build_page(local: bool = True):
                                 .tooltip("A LoRA that stays on while your LoRA trains and is off for samples and "
                                          "probes, never saved into yours, so yours works on the plain model. auto "
                                          "downloads the model's own: Qwen-Image 2.1, MiniMax H3, P-H3-Image, "
-                                         "MiniMax-H3-Image and Z-Image Turbo have one; Z-Image Base and the other "
-                                         "models use none. A file works on any model.")
+                                         "MiniMax-H3-Image and Z-Image Turbo have one; Z-Image Base, Ideogram 4.6 and the "
+                                         "other models use none. A file works on any model (for Ideogram 4.6, ostris' "
+                                         "ideogram46_training_adapter_v1.safetensors from ostris/ideogram_4_training_adapter: "
+                                         "download it and pick it here, not tested in RulZ AI Trainer yet).")
                             path_input(f, "training_adapter", "Training adapter file", "file", "", "w-[30rem]")
                             f.w["training_adapter"].parent_slot.parent.bind_visibility_from(w["adapter_mode"], "value",
                                                                                             lambda x: x == "file")
@@ -22299,7 +22368,7 @@ def build_page(local: bool = True):
                                          "training. auto downloads the model's own, at CFG 1: MOSS-Image 12 steps; "
                                          "Krea 2, Qwen-Image 2.1, MiniMax H3, SDXL and Ideogram 4 (a new setup starts "
                                          "with none) 8 steps; FIBO 2.0 and FLUX.2 Klein 9B 4 steps. The other models "
-                                         "have none.")
+                                         "have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself).")
                             path_input(f, "turbo_lora", "Turbo / step-distill LoRA file", "file", "", "w-[30rem]")
                             f.w["turbo_lora"].parent_slot.parent.bind_visibility_from(w["turbo_mode"], "value",
                                                                                       lambda x: x == "file")
@@ -22358,6 +22427,13 @@ def build_page(local: bool = True):
                              "pass.").bind_visibility_from(
                             w["model_preset"], "value",
                             lambda p: preset_arch(p, w["model_path"].value) == "ideogram4")
+                        hint("Ideogram 4.6: previews render 12 steps at CFG 1, how Ideogram samples it (its V4_6_TURBO_12 "
+                             "preset); there is no turbo LoRA and no unconditional model, and at CFG 1 the negative "
+                             "prompt is not used. Prompts can be plain sentences or JSON captions; use the caption "
+                             "style you trained on. Not compared with anything in RulZ AI Trainer yet."
+                             ).bind_visibility_from(
+                            w["model_preset"], "value",
+                            lambda p: preset_arch(p, w["model_path"].value) == "ideogram46")
                         hint("MiniMax H3: samples are single-frame videos on the plain model (the training adapter "
                              "off): with lightx2v's 8-step turbo LoRA 8 steps at CFG 1, without it 30 steps at CFG 1 "
                              "(H3 is guidance-distilled). Its shifts are its own (12 video, 3 audio): Shift is "
@@ -26268,6 +26344,43 @@ image = pipe(prompt="<trigger>, <a full scene caption>", output="images")[0]
 
 BFL suggests a LoRA strength of about 0.75 on the distilled model. The FLUX Kommunity License allows non-commercial
 use, plus commercial outputs for companies under US$5M revenue; read it before you share or sell a LoRA.
+
+## Ideogram 4.6
+
+Pick **Ideogram-4.6** as the model. It is the Ideogram 4 backbone (9.3B, 34 blocks) with a reference-picture path for
+editing; this release trains text-to-image LoRAs only. The diffusion model comes as ideogram-ai's single files from
+ideogram-ai/Ideogram-4.6-dev-Comfy, which is **gated**: accept the Ideogram 4.6 Non-Commercial licence on its Hugging
+Face page and set a Hugging Face token before downloading. int8 ConvRot (9.59 GB) is the default and trains on one 16 GB
+card; bf16 is 18.56 GB (there is no fp8 or nvfp4 file: the trainer makes nvfp4 on load when your card needs it). The
+text encoder is the same Qwen3-VL-8B as Ideogram 4's (Comfy-Org/Qwen-Image-2.1, int8 ConvRot 9.4 GB or bf16 17.5 GB) and
+the VAE is the Flux2 VAE, both from ungated repos. Auto picks bf16 from 30 GB of card memory, int8 from 15 GB, else
+nvfp4.
+
+**Captions**: plain `.txt` captions go to the text encoder as written (4.6 reads plain prompts), not wrapped into JSON as
+for Ideogram 4. Ideogram's guide says JSON captions train best for text-to-image: a same-name `.json` caption wins over
+the `.txt` as it does for Ideogram 4. A dropped caption and the negative prompt are the empty prompt run through the chat
+template. Ideogram 4's warnings about plain captions do not apply.
+
+**Setup the wizard picks** (Ideogram's recipe and Fizgig's values, none run in RulZ AI Trainer yet): a LoRA of rank 16
+with alpha 16, AdamW8bit at 1e-4 (Fizgig's tested Fast preset used rank 16 at 1e-4 to 2e-4; Ideogram's own recipe is
+rank 256, AdamW at 1e-5, batch 48 on 8 GPUs), *reference* timesteps (Ideogram's official 4.6 distribution: logit-normal,
+mean 1 shifted by the picture's size, std 1), 512 + 768 px buckets for a character, batch size 1, and no turbo LoRA (none
+exists).
+
+**Previews** render 12 steps at CFG 1, how Ideogram samples 4.6 (its V4_6_TURBO_12 preset): one pass per step, no
+unconditional model, and the negative prompt is not used at CFG 1.
+
+**Training adapter**: off by default. ostris' adapter (ai-toolkit trains with it) can be tried: download
+`ideogram46_training_adapter_v1.safetensors` from ostris/ideogram_4_training_adapter, set *Training adapter* to *file*
+and pick it. Not compared in RulZ AI Trainer yet.
+
+LoRAs are saved with the same layout as Ideogram 4's; ComfyUI needs Ideogram 4.6 support to load them.
+
+Not supported yet: edit (before/after) training, slider LoRAs, and a full fine-tune is untested.
+
+Ideogram 4.6 is under the Ideogram 4.6 Non-Commercial licence
+(huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL): read
+it before sharing a LoRA or using images commercially.
 
 ## Ideogram 4
 
