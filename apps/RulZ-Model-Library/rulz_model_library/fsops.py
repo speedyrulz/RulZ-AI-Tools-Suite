@@ -1992,6 +1992,8 @@ def run_op(req: dict, progress=None, cancel=None, notify=None) -> dict:
             older = req.get('older_than')
             if older is not None and not _finite_time(older):
                 raise OpError('invalid', 'bad older_than')
+            # many ids in one run: each id is emptied and reported on its own, and one id's error (whatever it is)
+            # never stops the others; progress after each id keeps the app's stall timer per entry
             results = []
             for eid in ids:
                 try:
@@ -2000,6 +2002,10 @@ def run_op(req: dict, progress=None, cancel=None, notify=None) -> dict:
                 except (OpError, OSError) as e:
                     results.append({'id': eid, 'ok': False, 'code': getattr(e, 'code', 'os'),
                                     'error': getattr(e, 'message', None) or str(e)})
+                except Exception as e:  # as the agent reports it for a run of its own: a bad request
+                    results.append({'id': eid, 'ok': False, 'code': 'invalid', 'error': 'bad request: %s' % e})
+                if progress is not None:
+                    progress(1, 'empty')
             return {'results': results}
         if op == 'cleanup-partial':
             path = check_path(req['path'], 'That file')
