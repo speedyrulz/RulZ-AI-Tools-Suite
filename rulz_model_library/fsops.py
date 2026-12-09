@@ -27,9 +27,11 @@ import os
 import re
 import shutil
 import stat
+import sys
 import time
 
 IS_WINDOWS = os.name == 'nt'
+IS_LINUX = sys.platform.startswith('linux')  # the inode generation is read on Linux only
 
 # The same list as headers.FORMATS (a test checks): a renamed file must keep one, so it stays in the index.
 MODEL_EXTS = ('.safetensors', '.sft', '.gguf', '.ckpt', '.pt', '.pth', '.bin', '.onnx')
@@ -581,8 +583,9 @@ def _inode_generation(fd: int):
     """The inode generation number of the open file fd (Linux FS_IOC_GETVERSION; ext4, btrfs, xfs, f2fs): a new
     number for every inode made, so a file made at a name right after an unlink differs even where it gets the inode
     number just freed (ext4 does that). None on Windows and where the file system keeps none (the ioctl answers
-    ENOTTY, EOPNOTSUPP/ENOTSUP or ENOSYS: tmpfs, WSL's drvfs, ...). Any other error is raised (OSError)."""
-    if IS_WINDOWS:
+    ENOTTY, EOPNOTSUPP/ENOTSUP or ENOSYS: tmpfs, WSL's drvfs, ...). Any other error is raised (OSError). None on any
+    other system too (macOS, BSD): the request number is Linux's and may mean something else there."""
+    if IS_WINDOWS or not IS_LINUX:
         return None
     try:
         import array

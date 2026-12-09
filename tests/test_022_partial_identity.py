@@ -280,6 +280,29 @@ def test_linux_the_generation_reader_and_its_errors(tmp_path, monkeypatch):
 
 
 @LINUX_ONLY
+def test_the_generation_request_is_sent_on_linux_only(tmp_path, monkeypatch):
+    """FS_IOC_GETVERSION's number is Linux's: another POSIX system (macOS, BSD) may give the same number another
+    meaning, so it is never sent there; no generation is read (None) and device + inode decide, as on Windows."""
+    import fcntl
+    p = tmp_path / PART
+    p.write_bytes(b'x')
+    sent = []
+
+    def record(*a):
+        sent.append(a)
+        raise AssertionError('the ioctl was sent')
+
+    monkeypatch.setattr(fcntl, 'ioctl', record)
+    fd = os.open(str(p), os.O_RDONLY)
+    try:
+        monkeypatch.setattr(fsops, 'IS_LINUX', False, raising=False)  # this process as if on macOS or a BSD
+        assert fsops._inode_generation(fd) is None
+        assert sent == []
+    finally:
+        os.close(fd)
+
+
+@LINUX_ONLY
 def test_linux_remove_partial_reads_the_generation_through_the_file_itself(partial, monkeypatch):
     other = partial.parent / 'other-file'
     other.write_bytes(b'other')
