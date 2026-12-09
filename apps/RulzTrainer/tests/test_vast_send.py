@@ -358,6 +358,11 @@ class FakeFiles:
         self._go("fetch_from_repo", got["source"]["sha256"], got["dest"], progress=got["progress"],
                  cancel=got["cancel"])
 
+    def fetch_from_link(self, *args, **kw):
+        got = bound("files.fetch_from_link", rulz_files.fetch_from_link, *args, **kw)
+        self._go("fetch_from_link", got["source"]["sha256"], got["dest"], progress=got["progress"],
+                 cancel=got["cancel"])
+
     def unzip_on_instance(self, *args, **kw):
         got = bound("files.unzip_on_instance", rulz_files.unzip_on_instance, *args, **kw)
         self.passwords.append(got["password"])
@@ -710,6 +715,31 @@ def test_a_model_file_is_uploaded_and_the_config_reads_where_it_landed(world):
     sent = world.files.calls[0]
     assert sent[0] == "upload_file" and sent[2].startswith("models/sent/") and sent[2].endswith("/unet.safetensors")
     assert world.machines["1"].configs["t1"]["transformer_file"] == sent[2]
+
+
+def test_a_model_link_is_fetched_by_the_instance_pinned_and_no_token_is_kept(world, monkeypatch):
+    token, sha = "0123456789abcdef0123456789abcdef", "ab" * 32
+    source = {"kind": "civitai", "link": "https://civitai.com/api/download/models/9?fileId=22", "name": "m.safetensors",
+              "size": 1000, "sha256": sha, "version": "9", "file": "22", "model": "555", "base_model": "SDXL 1.0"}
+    asked = []
+
+    def check_links(config, check=None):
+        asked.append(config["transformer_link"])
+        return {config["transformer_link"]: dict(source)}
+
+    monkeypatch.setattr(send_module.rulz_plan, "check_links", check_links)
+    link = f"https://civitai.com/models/555?modelVersionId=9&token={token}"
+    send = world.create(config=world.config(model_arch="sdxl", model_source="files", transformer_link=link))
+    assert asked == ["https://civitai.com/models/555?modelVersionId=9"]  # (the token was dropped first)
+    done = world.run_to_end(send["id"])
+    assert done["state"] == "done" and len(asked) == 1  # pinned once, at create: the worker's plans reuse it
+    dest = f"models/sent/{sha[:12]}/m.safetensors"
+    assert ("fetch_from_link", sha, dest) in world.files.calls
+    sent = world.machines["1"].configs["t1"]
+    assert sent["transformer_file"] == dest and sent["transformer_link"] == ""
+    for f in world.tmp.rglob("*"):
+        if f.is_file():
+            assert token not in f.read_text(encoding="utf-8", errors="replace"), f
 
 
 def test_a_model_file_by_bucket_goes_up_then_the_instance_fetches_it(world):

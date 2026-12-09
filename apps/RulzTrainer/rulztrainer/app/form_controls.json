@@ -13,6 +13,7 @@
   {"key": "model_file_quant", "in": "w", "kind": "select", "value": "int8_convrot", "option_pairs": [["int8_convrot", "int8 ConvRot (about half of bf16)"], ["bf16", "bf16 (full size)"]]},
   {"key": "text_encoder_file_quant", "in": "w", "kind": "select", "value": "int8_convrot", "option_pairs": [["int8_convrot", "int8 ConvRot (about half of bf16)"], ["bf16", "bf16 (full size)"]]},
   {"key": "transformer_file", "in": "w", "kind": "input", "value": ""},
+  {"key": "transformer_link", "in": "w", "kind": "input", "value": ""},
   {"key": "transformer_file_2", "in": "w", "kind": "input", "value": ""},
   {"key": "text_encoder_file", "in": "w", "kind": "input", "value": ""},
   {"key": "vae_file", "in": "w", "kind": "input", "value": ""},

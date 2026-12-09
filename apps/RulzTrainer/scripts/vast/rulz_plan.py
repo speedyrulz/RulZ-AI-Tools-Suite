@@ -34,6 +34,14 @@ _FAMILY_NAMES = ("model_path", "transformer_file")
 # samples_on_base_model, zimage_variant_resolved), the sampling model's included
 _VARIANT_KEYS = {"turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter"}
 _VARIANT_NAMES = _FAMILY_NAMES + ("sample_model_path",)
+# a model given as a Civitai / Hugging Face link (rulztrainer.modellink): not a path of this PC, so in neither PATH_KEYS
+# nor NOT_PATHS (its name ends in none of the path suffixes). plan_send gives it a files entry of kind "link" (the
+# instance downloads the file itself from a signed address) and apply turns it into the instance's transformer_file.
+LINK_KEYS = ("transformer_link",)
+LINK_FILE = {"transformer_link": "transformer_file"}  # the setting a link stands for
+# what of a checked source goes into a plan, a send and the sent config (never a token, never a signed address)
+LINK_SOURCE_KEYS = ("kind", "link", "name", "size", "sha256", "repo_id", "path", "commit", "version", "file", "model",
+                    "base_model", "early_access")
 
 
 @dataclass
@@ -43,6 +51,7 @@ class SendPlan:
     changes: list[dict] = field(default_factory=list)
     blockers: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # why something goes another way than expected (shown as is)
+    links: dict = field(default_factory=dict)  # {link as set: its checked source} of the links the plan used
     total_bytes: int = 0  # bytes this PC uploads (an hf_zip dataset counts 0: the instance downloads it)
     config: dict = field(default_factory=dict, repr=False)
     _rewrites: list = field(default_factory=list, repr=False)
@@ -125,6 +134,61 @@ def _hf_sources(datasets_root):
             return None
         return rows.get(src["name"]) if src else None
     return find
+
+
+def _modellink():
+    """rulztrainer.modellink (the app's own folder on the path, as _hf_sources)."""
+    app = str(Path(__file__).resolve().parents[2])
+    if app not in sys.path:
+        sys.path.insert(0, app)
+    from rulztrainer import modellink
+    return modellink
+
+
+def config_links(config: dict) -> list:
+    """(location, key, link text as set, effective config) of each model link a run of this config reads: the base
+    config's, and in a race each row's own (a race refuses a row that changes the model; plan_send says so)."""
+    out = []
+    for key in LINK_KEYS:
+        value = config.get(key)
+        if isinstance(value, str) and value.strip():
+            out.append(((key,), key, value.strip(), config))
+    for i, row in race_rows(config):
+        for key in LINK_KEYS:
+            value = row.get(key)
+            if isinstance(value, str) and value.strip():
+                out.append((("race_configs", i, key), key, value.strip(), {**config, **row}))
+    return out
+
+
+def check_links(config: dict, check=None) -> dict:
+    """{link as set: checked source} for every model link of the config (config_links), asked on this PC with its
+    tokens (network: modellink.check_for_config, which also holds the Civitai file's base model against the run's
+    family). A link that cannot be used maps to {"error": <readable, scrubbed message>}."""
+    out = {}
+    for _loc, _key, link, effective in config_links(config):
+        if link in out:
+            continue
+        try:
+            ml = _modellink()
+            source = (check or ml.check_for_config)(effective)
+            out[link] = {k: source[k] for k in LINK_SOURCE_KEYS if k in source}
+        except ValueError as e:
+            try:
+                text = _modellink().scrub(e)
+            except Exception:  # noqa: BLE001
+                text = "the link could not be checked"
+            out[link] = {"error": text}
+        except Exception as e:  # noqa: BLE001  (the module could not be loaded, say)
+            out[link] = {"error": f"the link could not be checked ({type(e).__name__})"}
+    return out
+
+
+def link_dest(source: dict) -> str:
+    """Where a linked file lands on the instance: models/sent/<sha256[:12]>/<its clean name> (as an uploaded file)."""
+    sha = str(source.get("sha256") or "").lower()
+    name = re.sub(r"[^A-Za-z0-9._+-]+", "_", str(source.get("name") or "")).lstrip(".")[:120]
+    return f"models/sent/{sha[:12]}/{name}" if re.fullmatch(r"[0-9a-f]{64}", sha) and name else ""
 
 
 def network_text(value) -> bool:
@@ -337,11 +401,18 @@ def local_files(config: dict, overrides: dict | None = None) -> list:
     return found
 
 
-def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | None = None) -> SendPlan:
+def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | None = None,
+              links: dict | None = None) -> SendPlan:
     """datasets_root: where the WebUI keeps its datasets and the Hugging Face zip sources (default root/datasets). A
     dataset folder that came from a source goes as kind "hf_zip" (the instance downloads the zip; nothing uploads),
     even when the folder is not on this PC, unless its files changed here since it was unpacked: then it is uploaded
-    as a folder and plan.notes says why."""
+    as a folder and plan.notes says why.
+
+    links: {link as set: checked source or {"error": text}} (check_links: the network is asked there, once, never
+    here). A model link (transformer_link) becomes one files entry of kind "link" {"keys", "path": <pinned link>,
+    "name", "bytes", "kind": "link", "standard": None, "source", "dest"}: the instance downloads it (nothing uploads,
+    total_bytes counts it 0); apply sets transformer_file to its dest and clears the link. A link not in `links`, one
+    whose check failed, one the offline rules refuse (modellink.link_problem) and one in a race row are blockers."""
     root = Path(root).resolve()
     plan = SendPlan(config=copy.deepcopy(config))
     dataset_requests, references, model_requests, hf_requests, hf_refs = [], [], [], [], []
@@ -424,6 +495,7 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
     gather(config)
     for i, row in race_rows(config):
         gather(row, ("race_configs", i), {**config, **row})
+    _plan_links(plan, config, links or {}, blocker)
     # Parents precede children so an inner dataset is sent only once.
     dataset_requests.sort(key=lambda item: len(item[0].parts))
     used = set()
@@ -547,8 +619,43 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
             entry["standard"] = None
         plan._rewrites.append((loc, ("file", entry["path"])))
     plan.total_bytes = sum(d["bytes"] for d in plan.datasets if d.get("kind") != "hf_zip") + sum(
-        f["bytes"] for f in plan.files)
+        f["bytes"] for f in plan.files if f.get("kind") != "link")
     return plan
+
+
+def _plan_links(plan: SendPlan, config: dict, links: dict, blocker) -> None:
+    """plan_send's model links: a files entry of kind "link" per checked source, or a blocker."""
+    for loc, key, link, effective in config_links(config):
+        if loc[0] == "race_configs":
+            blocker(key, "", "a race configuration cannot change the model: set the model link in the base settings")
+            continue
+        try:
+            problem = _modellink().link_problem(effective)
+        except Exception as e:  # noqa: BLE001
+            problem = f"the model link could not be read ({type(e).__name__})"
+        if problem:
+            blocker(key, "", problem)
+            continue
+        source = links.get(link)
+        if not isinstance(source, dict):
+            blocker(key, "", "model link not checked yet")
+            continue
+        if source.get("error"):
+            blocker(key, "", f"model link: {source['error']}")
+            continue
+        dest = link_dest(source)
+        if not remote_ok(dest) or not isinstance(source.get("size"), int) or source["size"] <= 0:
+            blocker(key, "", "model link: its check gave no usable file name, size or sha256")
+            continue
+        clean = {k: source[k] for k in LINK_SOURCE_KEYS if k in source}
+        plan.links[link] = clean
+        entry = next((f for f in plan.files if f.get("kind") == "link" and f["dest"] == dest), None)
+        if entry is None:
+            entry = {"keys": [key], "path": clean["link"], "name": clean["name"], "bytes": clean["size"],
+                     "kind": "link", "standard": None, "source": clean, "dest": dest}
+            plan.files.append(entry)
+        plan._rewrites.append((loc[:-1] + (LINK_FILE[key],), dest))
+        plan._rewrites.append((loc, ""))
 
 
 def apply(plan: SendPlan, choices: dict) -> dict:

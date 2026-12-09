@@ -25,6 +25,12 @@ def _file_quant(fam: str, quant: str) -> str:
     return COMFY_DEFAULT_QUANT.get(fam, quant) if quant == "int8_convrot" else quant
 
 
+def _has_model(cfg: TrainConfig) -> bool:
+    """The diffusion model is the user's own: transformer_file, or a link (transformer_link) the start's pre-pass
+    downloads (rulztrainer.modellink.materialize_links). Never planned as the standard download then."""
+    return bool(cfg.transformer_file or getattr(cfg, "transformer_link", ""))
+
+
 def _ltx2_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
     """LTX-2.3's files: Lightricks' all-in-one model file (bf16 or fp8; it holds both VAEs and the vocoder, so
     vae_file stays empty and means the same file) and Comfy-Org's Gemma 3 12B. The defaults (int8_convrot) name no
@@ -32,7 +38,7 @@ def _ltx2_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
     from .config import LTX2_DEFAULT_QUANTS, LTX2_MODEL_FILES, LTX2_TEXT_ENCODER_REPO
 
     out = []
-    if not cfg.transformer_file:
+    if not _has_model(cfg):
         quant = cfg.model_file_quant
         quant = LTX2_DEFAULT_QUANTS["model"] if quant == "int8_convrot" else "fp8" if quant == "fp8_scaled" else quant
         if quant not in LTX2_MODEL_FILES:
@@ -92,7 +98,7 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
         # SDXL's all-in-one checkpoint holds the UNet, both text encoders and the VAE: transformer_file alone (an empty
         # text_encoder_file / vae_file means the same file; a separate VAE file may be set). Left empty, the base 1.0
         # checkpoint is downloaded
-        if not cfg.transformer_file:
+        if not _has_model(cfg):
             out.append(("transformer_file", *SDXL_SINGLE_FILE))
     elif cfg.model_source == "files" and fam == "ltx2":
         out += _ltx2_downloads(cfg)
@@ -106,13 +112,14 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
         out += _wan14_downloads(cfg, fam)
     elif cfg.model_source == "files" and fam not in COMFY_REPOS:
         # a family nobody publishes single files of (PAN 2): every file has to be set
-        missing = [f for f in ("transformer_file", "text_encoder_file", "vae_file") if not getattr(cfg, f)]
+        missing = [f for f in ("transformer_file", "text_encoder_file", "vae_file")
+                   if not (_has_model(cfg) if f == "transformer_file" else getattr(cfg, f))]
         if missing:
             raise ValueError(f"No single-file download exists for {fam}: set {', '.join(missing)} (for PAN 2, the "
                              "files scripts/pan2/convert_pan2.py makes), or use the Hugging Face source")
     elif cfg.model_source == "files":
         repo = COMFY_REPOS[fam]
-        if not cfg.transformer_file:
+        if not _has_model(cfg):
             pattern = COMFY_DIFFUSION_FILES.get(cfg.model_path)
             if pattern is None:
                 raise ValueError(f"No single-file download for {cfg.model_path}: pick one of the listed models, set the "
