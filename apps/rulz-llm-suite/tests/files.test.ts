@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -6,7 +6,8 @@ import { expandPath, findFiles, formatSize, grepFiles, listDirectory, nameMatche
 import { McpManager } from '../src/main/mcp/manager'
 import { runGrepInWorker } from '../src/main/files/grepRunner'
 
-const root = mkdtempSync(join(tmpdir(), 'rulz-files-'))
+// The real path: CI's temp folder is an 8.3 short name (RUNNER~1), which grep refuses as a link or short name.
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'rulz-files-')))
 mkdirSync(join(root, 'App', 'resources', 'qml'), { recursive: true })
 writeFileSync(join(root, 'App', 'Some App.exe'), 'x'.repeat(2048))
 writeFileSync(join(root, 'App', 'engine.dll'), 'y')
