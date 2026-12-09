@@ -114,7 +114,9 @@ set `RULZ_HF_CONFIG_DIR` to a folder before starting the app.
   preview exactly what will be uploaded/downloaded/deleted, then run it.
 - Repos: **Push a whole folder** (a big folder goes in several commits; a push that broke off continues where it
   stopped), optionally mirroring: remote files that are gone locally are deleted in a last commit, once every upload
-  has gone through.
+  has gone through. Type or browse to the folder's full path. Before anything is sent, the app always asks you to
+  confirm, showing the folder, how many files it holds, their total size and where they go. A folder with nothing
+  to send is not pushed, also with Mirror ticked (nothing is deleted then).
 - Copy the `hf://` path of any folder for use with the `hf` CLI or Python.
 
 **vast.ai: send models straight to your instance**
@@ -145,13 +147,21 @@ set `RULZ_HF_CONFIG_DIR` to a folder before starting the app.
   in a terminal. **Open terminal** opens a real ssh window on your computer logged in to the instance (vast.ai keeps
   that session in tmux); **Copy ssh command** copies the line to paste into your own terminal.
 
-**Model cards from RulZ AI Trainer**: when you upload from this computer and pick a trainer `card` folder (or a
-LoRA `.safetensors` file next to its `card` folder, or any file inside it), the app offers to upload it as a model
-card: exactly the files `card.json` lists (`README.md`, the LoRA, the sample images), from the card folder to the
-**repo root**, whichever folder you have open. `card.json` and `civitai.txt` are never uploaded. The card's
-`README.md` replaces the repo's README, and the upload dialog says so and warns when the repo is public. Untick
-**Upload as model card** to upload the files you picked as usual. A card whose `card.json` is damaged or lists
-files that are missing is refused with the reason.
+**Model cards from RulZ AI Trainer**: when you upload from this computer into a **model repo** and pick a trainer
+`card` folder (or a LoRA `.safetensors` file next to its `card` folder, or any file inside it), the app offers to
+upload it as a model card: exactly the files `card.json` lists (`README.md`, the LoRA, the sample images), from the
+card folder to the **repo root**, whichever folder you have open. The card's `README.md` replaces the repo's
+README, and the upload dialog says so and warns when the repo is public (or when that could not be checked). Untick
+**Upload as model card** to upload the files you picked as usual. In model repos, a card whose `card.json` is
+damaged or lists files that are missing is refused with the reason. Datasets, Spaces and buckets get no model-card
+offer; the files go up as usual.
+
+The card's two helper files, `card.json` and `civitai.txt`, are never uploaded: they are left out of every upload
+from this computer (whatever you pick), of **Push a whole folder** and of bucket **Sync**. When you upload files,
+the upload dialog says how many were left out. A `card.json` counts as a helper file when its folder is named
+`card` or its content says it is a RulZ model card; a `civitai.txt` counts when such a `card.json` is in the same
+folder. Through the browser there are no folders, so only a `card.json` that is recognisable by its content is left
+out, together with a `civitai.txt` dropped with it.
 
 **Activity panel**: uploads, downloads and moves run in the background with progress; the panel lists every
 job with its result, errors in plain language, and an **Open folder** button for downloads.
