@@ -63,6 +63,28 @@ def test_1_an_undo_that_cannot_be_put_back_raises_and_keeps_the_draft(tmp_path):
     assert d.undo() is None  # (forgotten: it would never work)
 
 
+def test_1_an_undo_that_fails_after_the_values_were_put_back_keeps_the_draft(tmp_path):
+    """A rule that raises on the form being prepared, after _restore has put the values and whose they are into it:
+    the draft still stands as it was, whose values included, and the error is the Undo's own."""
+    d = make(tmp_path / "d.json")
+    ch(d, {"seed": 7})
+    d.replace(config=TrainConfig(seed=5), source="file", name="b.yaml", what="Loaded b.yaml")
+    before = d.get()
+    real = d._sync_notes
+
+    def sync(form):
+        if form is not d.form:  # (the form being prepared)
+            raise RuntimeError("a rule broke")
+        real(form)
+
+    d._sync_notes = sync
+    with pytest.raises(ValueError, match="The settings from before could not be put back"):
+        d.undo()
+    after = d.get()
+    assert (after["id"], after["rev"]) == (before["id"], before["rev"]) and after["values"] == before["values"]
+    assert owners(after) == owners(before) and after["base"] == before["base"]
+
+
 # ---------------------------------------------------------------- 2. a fallback that fails too
 
 def test_2_a_replacement_whose_fallback_fails_says_so_saves_and_forgets_the_undo(tmp_path):
@@ -425,6 +447,22 @@ def test_10_untick_everything_restart_tick_another_is_a_new_training(tmp_path):
     again = make(path)
     out = ch(again, {"datasets": [{"path": bob}]})
     assert out["values"]["reg_dir"] == "" and len(out["notices"]) == 1
+
+
+def test_10_a_saved_history_that_is_not_the_restored_ticks_is_dropped(tmp_path):
+    """A file whose history says a folder is ticked that the restored list does not hold: the ticks stand, the
+    history is dropped, and the next pick is a first pick (no new training, the subject settings stay)."""
+    path = tmp_path / ".webui_draft.json"
+    anna, bob = str(tmp_path / "anna"), str(tmp_path / "bob")
+    ch(make(path), {"reg_dir": "reg/women"})
+    data = json.loads(path.read_text(encoding="utf-8"))
+    key = rules.DatasetsControl.key
+    data["kept"]["picks"] = {"now": [key(anna)], "run": [key(anna)], "gap_anchor": []}  # (but no row is ticked)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    again = make(path)
+    assert (again.id, again.rev) == (data["id"], data["rev"])
+    out = ch(again, {"datasets": [{"path": bob}]})
+    assert out["values"]["reg_dir"] == "reg/women" and out["notices"] == []
 
 
 def test_10_a_version_2_file_without_the_history_loads(tmp_path):

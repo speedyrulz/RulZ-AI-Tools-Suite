@@ -448,7 +448,8 @@ class Draft:
         """Put a whole copy back into `form`: whose each value is first (rule 7: the Alpha rule reads it while Rank is
         restored), then the loaded config, the values, the engine's page state (with the Advanced state off) and the
         Identity preset's note, and the datasets picker's history after the values (their ticks are tracked as the
-        program's: the saved history replaces what that left)."""
+        program's: the saved history replaces what that left). A saved history whose `now` is not the ticks the
+        restore left (a row this version could not put back, a file changed by hand) is dropped: the ticks stand."""
         self._origins = set(data.get("origins") or ())
         kept = dict(data.get("kept") or {})
         picks = kept.pop("picks", None)
@@ -465,7 +466,8 @@ class Draft:
             form.rules.label("identity_preset").text = note
         form.rules.settle()
         picker = form.w.get("datasets")
-        if isinstance(picks, dict) and isinstance(picker, rules.PickHistory):
+        if isinstance(picks, dict) and isinstance(picker, rules.PickHistory) \
+                and set(picks.get("now") or ()) == set(picker._picked()):
             for member, attr in PICK_MEMBERS.items():
                 if member in picks:
                     setattr(picker, attr, set(picks[member]))
@@ -508,6 +510,9 @@ class Draft:
                         return snap.get(k) == json_safe(saved[k])
 
                     self._origins = {k for k in self._origins if k in saved and holds(k)}
+                # (inside the try: a rule that raises here must leave whose values and the kept record as they were)
+                self._sync_notes(form)
+                form.rules.settle()
             except Exception as e:  # noqa: BLE001 - a file this version cannot take: aside, and a fresh draft
                 why = f"{type(e).__name__}: {e}"
                 if state is not None and not fallback:
@@ -519,8 +524,8 @@ class Draft:
         if form is None:
             self._origins, self._kept, self._base_source = set(), {}, None
             form = self._new_form()
-        self._sync_notes(form)
-        form.rules.settle()
+            self._sync_notes(form)
+            form.rules.settle()
         self.form = form
         self._values = {}
         self._app_cache = {}
