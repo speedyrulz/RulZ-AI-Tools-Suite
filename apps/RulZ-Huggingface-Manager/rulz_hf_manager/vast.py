@@ -388,8 +388,10 @@ def ssh_failure(stderr: bytes | str, conn: Conn) -> VastError:
     if 'host key verification failed' in low or 'remote host identification has changed' in low:
         why = (f'{conn.where} answered with a different host key than last time, so ssh stopped (nothing was sent). '
                'That happens when vast.ai gives the address to a new rental, or the instance was rebuilt.')
-        return HostKeyChanged(why + ' If this is your instance, press "Forget this host\'s key" on the vast.ai page, '
-                              'then try again.', conn, why)
+        # Test first: the card shows "Forget this host's key" only once it was drawn with this error, and a background
+        # call (Follow, the folder picker, the Send dialog) can meet the changed key while the card still looks healthy.
+        return HostKeyChanged(why + ' If this is your instance, press Test on the attached instance on the vast.ai '
+                              'page, then "Forget this host\'s key", and try again.', conn, why)
     if 'permission denied' in low:
         return KeyRefused(
             f'{conn.title} refused your ssh key. Add your public key (e.g. ~/.ssh/id_ed25519.pub) under '
@@ -556,11 +558,10 @@ def reconnect(conn: Conn, key_changed: bool = False) -> Conn | None:
                             and any(r['route'] == conn.route for r in inst.routes)):
         return None
     def save(cand: Conn) -> None:
-        # Only while the attached record is still the address this reconnect started from: another tab may have
-        # reconnected the same instance meanwhile, and its newer address must not be overwritten by this late answer.
-        now = attached()
-        if same_instance(now, cand) and same_address(now, conn):
-            save_attached(cand)
+        # Only while the attached record is still the address this reconnect started from (one compare-and-save step):
+        # another tab may have reconnected the same instance or detached meanwhile, and that must not be overwritten by
+        # this late answer.
+        save_attached_if(conn, cand)
 
     for r in inst.routes:
         cand = Conn(host=r['host'], port=r['port'], route=r['route'], instance_id=inst.id, label=inst.title)
@@ -641,8 +642,22 @@ def attached() -> Conn | None:
 
 
 def save_attached(conn: Conn | None) -> None:
-    config.get().vast_conn = asdict(conn) if conn else {}
-    config.save()
+    with config.lock():  # waits for a save_attached_if in progress: a Detach is never lost between its check and write
+        config.get().vast_conn = asdict(conn) if conn else {}
+        config.save()
+
+
+def save_attached_if(expected: Conn, new: Conn) -> bool:
+    """Save ``new`` as the attached instance only while the attached record is still ``expected``'s address and the
+    same instance as ``new``; True when saved. The check and the write are one step under the settings lock, so another
+    tab's newer address or a Detach in between always wins over a late answer. The lock is this process's only: two
+    app processes on one settings file are not coordinated."""
+    with config.lock():
+        now = attached()
+        if not (same_instance(now, new) and same_address(now, expected)):
+            return False
+        save_attached(new)
+        return True
 
 
 def remote() -> Remote:

@@ -322,7 +322,7 @@ async def pick_vast_folder(start: str = '/workspace', title: str = 'Choose a fol
                 listing.clear()
                 path_input.value = state['path']  # Choose still means the last folder that did open
                 choose.enable()
-                notify_error(e)
+                notify_vast_error(e)
             return
         if ticket != state['ticket']:
             return
@@ -494,7 +494,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             r = await run.io_bound(lambda: vast.Remote(conn).call('df', timeout=30, path=path))
         except Exception as e:  # noqa: BLE001
             if ticket == state['space_ticket'] and path == (dest.value or '').strip():
-                free_label.text = f'Could not check the space there: {e}'
+                free_label.text = f'Could not check the space there: {error_text(e, vast.attached())}'
             return
         if ticket != state['space_ticket'] or path != (dest.value or '').strip():
             return
@@ -576,7 +576,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             # To the instance this dialog shows (conn), never to whatever is attached by the time Send is pressed.
             st = await run.io_bound(lambda: vast.start_transfer(plan, path, mode, title, conn, send_token))
         except Exception as e:  # noqa: BLE001
-            notify_error(e, prefix='Could not start: ')
+            notify_vast_error(e, prefix='Could not start: ')
             state['starting'] = False
             update_warning()
             return
@@ -591,7 +591,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             try:
                 state['info'] = await instance_info(conn=conn)
             except Exception as e:  # noqa: BLE001
-                inst_note.text = f'(not reachable: {e})'
+                inst_note.text = f'(not reachable: {error_text(e, vast.attached())})'
                 return
             i = state['info'] or {}
             ws = i.get('workspace') or i.get('home_disk') or {}
@@ -637,6 +637,52 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
     await dialog
 
 
+def host_key_text(e: vast.HostKeyChanged, card: vast.Conn | None) -> str:
+    """The text to show for a changed host key. ``card``: the address the attached card shows (it has the "Forget this
+    host's key" button when the key changed there), or None. At the card's address the error's own text is right; at
+    any other address that button is not there (or would act on the card's address), so name the way that works:
+    Attach connects on a route that works or offers "Forget key and connect" for the one whose key changed; Connect
+    (a manual address: one route) offers it."""
+    if card is not None and (e.conn is None or vast.same_address(e.conn, card)):
+        return str(e)
+    if e.conn is None or not e.conn.instance_id:
+        hint = 'To fix it: Connect with its ssh command again below; that offers "Forget key and connect".'
+    elif vast.same_instance(e.conn, card):
+        # Attach stops at the first route that answers: when another route works, it connects there and never asks.
+        hint = ('To fix it: Detach, then Attach this instance again in the list below: it connects on a route that '
+                'works, or offers "Forget key and connect" for the one whose key changed.')
+    else:
+        hint = ('To fix it: Attach this instance in the list below: it connects on a route that works, or offers '
+                '"Forget key and connect" for the one whose key changed.')
+    return f'{e.why} {hint}'
+
+
+def error_text(e: BaseException, card: vast.Conn | None = None) -> str:
+    """``str(e)``, except for a changed host key: ``host_key_text``."""
+    return host_key_text(e, card) if isinstance(e, vast.HostKeyChanged) else str(e)
+
+
+def notify_vast_error(e: BaseException, prefix: str = '', card: vast.Conn | None = None) -> None:
+    """notify_error, with ``host_key_text`` for a changed host key. ``card``: the attached card's address, default the
+    attached instance."""
+    if isinstance(e, vast.HostKeyChanged):
+        notify_error(host_key_text(e, card if card is not None else vast.attached()), prefix)
+    else:
+        notify_error(e, prefix)
+
+
+def follow_outcome(job_id: str, job: Job | None, conn: vast.Conn | None) -> str:
+    """Follow the transfer to its end and describe it. A changed host key anywhere but the attached address gets the
+    text that works there: the page shows no "Forget this host's key" for it."""
+    try:
+        return vast.describe_outcome(vast.follow(job_id, job, conn))
+    except vast.HostKeyChanged as e:
+        text = host_key_text(e, vast.attached())
+        if text == str(e):
+            raise
+        raise vast.VastError(text) from e
+
+
 _following: dict[tuple[str, str], Job] = {}  # (instance, transfer id) -> the Activity job mirroring it
 
 
@@ -651,7 +697,7 @@ def follow_job(job_id: str, title: str, conn: vast.Conn | None = None) -> Job:
 
     def work(job: Job) -> str:
         job.set(message='Starting on the instance...')
-        return vast.describe_outcome(vast.follow(job_id, job, conn))
+        return follow_outcome(job_id, job, conn)
 
     job = run_job(title, work, icon='cloud_upload', success=lambda job: f'Sent: {job.result}', limited=False)
     for k in [k for k, j in _following.items() if not j.active]:
@@ -840,8 +886,9 @@ async def vast_page() -> None:
 
     def show_attached_error(e: BaseException, conn: vast.Conn) -> None:
         # Forget only for the card's own address: a changed key at another route (the proxy while the direct one only
-        # refused) is shown, but Forget and the Test after it would act on the card's address, not on that route.
-        render_attached(conn, error=hub.friendly_error(e) if not isinstance(e, vast.VastError) else str(e),
+        # refused) is shown, but Forget and the Test after it would act on the card's address, not on that route; its
+        # text then names the way that works (host_key_text), not the button.
+        render_attached(conn, error=hub.friendly_error(e) if not isinstance(e, vast.VastError) else error_text(e, conn),
                         host_key_changed=isinstance(e, vast.HostKeyChanged)
                         and (e.conn is None or vast.same_address(e.conn, conn)))
 
@@ -1179,7 +1226,7 @@ async def vast_page() -> None:
             now = vast.attached()
             if ticket == state['jobs_ticket'] and not attached_elsewhere_shown() \
                     and (vast.same_address(conn, now) or key_changed_at(e, now)):
-                render_jobs(str(e))
+                render_jobs(error_text(e, now))
                 if isinstance(e, vast.HostKeyChanged):
                     show_attached_error(e, now)
         finally:
@@ -1196,7 +1243,7 @@ async def vast_page() -> None:
         try:
             await run.io_bound(vast.cancel_transfer, st['id'], conn)
         except Exception as e:  # noqa: BLE001
-            notify_error(e)
+            notify_vast_error(e, card=state['shown'])
         await load_jobs()
 
     async def retry(st: dict, with_token: bool | None = None) -> None:
@@ -1211,7 +1258,7 @@ async def vast_page() -> None:
         try:
             await run.io_bound(vast.retry_transfer, st['id'], conn, token)
         except Exception as e:  # noqa: BLE001
-            notify_error(e)
+            notify_vast_error(e, card=state['shown'])
             return
         follow_job(st['id'], f'To vast.ai: {st.get("title") or st["id"]}', conn)
         await load_jobs()
@@ -1223,7 +1270,7 @@ async def vast_page() -> None:
         try:
             await run.io_bound(vast.forget_transfer, st['id'], conn)
         except Exception as e:  # noqa: BLE001
-            notify_error(e)
+            notify_vast_error(e, card=state['shown'])
         await load_jobs()
 
     # ======================================================================== command prompt
