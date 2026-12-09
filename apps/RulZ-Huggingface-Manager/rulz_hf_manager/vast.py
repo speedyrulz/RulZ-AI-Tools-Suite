@@ -22,8 +22,10 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -34,7 +36,15 @@ from .platform_utils import IS_WINDOWS, config_dir, is_wsl, windows_home_in_wsl
 if TYPE_CHECKING:
     from .jobs import Job
 
-VAST_API = os.environ.get('VAST_URL', 'https://console.vast.ai').rstrip('/') + '/api/v0'
+INSTANCE_PAGE = 25  # instances per page of /api/v1/instances/
+INSTANCE_PAGES = 40  # more pages than this: something is wrong, and a partial list would hide an instance
+
+
+def vast_root() -> str:
+    """vast.ai's server root (VAST_URL overrides it, e.g. for tests)."""
+    return os.environ.get('VAST_URL', 'https://console.vast.ai').rstrip('/')
+
+
 AGENT = Path(__file__).with_name('remote_agent.py')
 PAYLOAD_SLOT = "PAYLOAD = ''"
 # The instance's Python: vast's own venv when there is one (it has pip), else the system python3.
@@ -51,6 +61,22 @@ LAYOUTS = {
 
 class VastError(Exception):
     """Something the user can act on: no key, no instance, ssh refused..."""
+
+
+class KeyRefused(VastError):
+    """The instance refused the ssh key. Its address is right (the host key matched), so asking vast.ai for a new
+    address and trying again would not help: nothing reconnects on this."""
+
+
+class HostKeyChanged(VastError):
+    """The address answered with another host key than the one saved for it: vast.ai gave it to a new rental, or the
+    instance was rebuilt. ssh stopped before anything was sent. ``conn`` is the connection whose saved key differs
+    (``forget_host_key(conn)``); ``why`` is the message without the hint where to press, for a page that asks itself."""
+
+    def __init__(self, message: str, conn: Conn | None = None, why: str = '') -> None:
+        super().__init__(message)
+        self.conn = conn
+        self.why = why or message
 
 
 # --------------------------------------------------------------------------------------------------
@@ -151,12 +177,13 @@ def to_instance(raw: dict) -> Instance:
 
 
 def _api_get(path: str, key: str) -> Any:
-    req = urllib.request.Request(f'{VAST_API}{path}', headers={'Authorization': f'Bearer {key}',
-                                                               'Accept': 'application/json',
-                                                               'User-Agent': 'rulz-hf-manager'})
+    """GET ``path`` (from the server root, e.g. /api/v1/instances/) with the API key; the JSON answer."""
+    req = urllib.request.Request(f'{vast_root()}{path}', headers={'Authorization': f'Bearer {key}',
+                                                                  'Accept': 'application/json',
+                                                                  'User-Agent': 'rulz-hf-manager'})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
-            return json.loads(r.read().decode('utf-8'))
+            body = r.read()
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
             raise VastError('vast.ai refused the API key. Check it under Settings or at '
@@ -164,15 +191,65 @@ def _api_get(path: str, key: str) -> Any:
         raise VastError(f'vast.ai answered {e.code} {e.reason}.') from e
     except urllib.error.URLError as e:
         raise VastError(f'Could not reach vast.ai: {e.reason}') from e
+    try:
+        return json.loads(body.decode('utf-8'))
+    except ValueError as e:  # not JSON, or not UTF-8 (UnicodeDecodeError is a ValueError)
+        raise VastError('vast.ai sent an answer the app could not read. Try again.') from e
+
+
+def _instance_id(row: Any) -> int | None:
+    """A row's instance id, or None when it has none the app can use."""
+    if not isinstance(row, dict):
+        return None
+    iid = row.get('id')
+    if isinstance(iid, bool):
+        return None
+    if isinstance(iid, int):
+        return iid if iid > 0 else None
+    if isinstance(iid, str) and iid.strip().isascii() and iid.strip().isdigit():  # not "²", which int() refuses
+        return int(iid.strip()) or None
+    return None
 
 
 def list_instances() -> list[Instance]:
+    """Every instance of the account: /api/v1/instances/ page by page, following ``next_token`` (the v0 list answers
+    410 Gone). Raises unless every page was read: a partial list would hide an instance."""
     key = api_key()
     if not key:
         raise VastError('No vast.ai API key. Add one on the vast.ai page (or run "vastai set api-key <key>").')
-    data = _api_get('/instances/?owner=me', key)
-    raw = data.get('instances', []) if isinstance(data, dict) else data
-    return sorted((to_instance(r) for r in raw or []), key=lambda i: (not i.running, -i.id))
+    found: dict[int, dict] = {}
+    seen: set[str] = set()
+    token = ''
+    total: int | None = None
+    for _ in range(INSTANCE_PAGES):
+        path = f'/api/v1/instances/?limit={INSTANCE_PAGE}'
+        if token:
+            path += '&after_token=' + urllib.parse.quote(token, safe='')
+        data = _api_get(path, key)
+        rows = data.get('instances') if isinstance(data, dict) else data
+        if not isinstance(rows, list):
+            raise VastError('vast.ai sent an instance list the app could not read.')
+        for row in rows:
+            iid = _instance_id(row)
+            if iid is None:  # a row the app cannot read might be an instance that bills: do not drop it silently
+                raise VastError('vast.ai sent an instance without a usable id, so the list is not trusted. Try again.')
+            found[iid] = row
+        if isinstance(data, dict):
+            t = data.get('total_instances')
+            if isinstance(t, int) and not isinstance(t, bool):
+                if total is not None and t != total:  # instances came or went between pages: rows may be missing
+                    raise VastError('The instance list changed while it was read, so it may be incomplete. Try again.')
+                total = t
+        nxt = str(data.get('next_token') or '') if isinstance(data, dict) else ''
+        if not nxt:
+            if total is not None and total != len(found):
+                raise VastError(f'vast.ai listed {len(found)} instances but says there are {total}. Try again.')
+            return sorted((to_instance(r) for r in found.values()), key=lambda i: (not i.running, -i.id))
+        if nxt in seen:  # any earlier page again (a, b, a), not only the one just read
+            raise VastError('vast.ai sent the same page of instances twice, so the list may be incomplete. Try again.')
+        seen.add(nxt)
+        token = nxt
+    raise VastError('vast.ai kept sending more pages of instances, so the list may be incomplete. Try again.')
 
 
 # --------------------------------------------------------------------------------------------------
@@ -190,11 +267,31 @@ class Conn:
 
     @property
     def key(self) -> str:
+        """Names this connection's known-hosts file and its follow jobs. Not an identity: a manual attach has only the
+        host, and two rentals behind ssh4.vast.ai share it. "Is it the same instance?" is ``same_instance``."""
         return f'{self.instance_id or self.host.replace(":", "_")}'
 
     @property
     def title(self) -> str:
         return self.label or f'{self.user}@{self.host}:{self.port}'
+
+
+def same_instance(a: Conn | None, b: Conn | None) -> bool:
+    """Whether two connections reach the same instance: by vast.ai's instance id when both have one (a restart moves
+    an instance to a new port, the id stays), else by host, port and user."""
+    if a is None or b is None:
+        return False
+    if a.instance_id and b.instance_id:
+        return str(a.instance_id) == str(b.instance_id)
+    return (a.host.lower(), int(a.port), a.user) == (b.host.lower(), int(b.port), b.user)
+
+
+def same_address(a: Conn | None, b: Conn | None) -> bool:
+    """Whether two connections go to the same address (host, port, user). An error from an address the instance has
+    left since is stale: that address may belong to another rental now."""
+    if a is None or b is None:
+        return False
+    return (a.host.lower(), int(a.port), a.user) == (b.host.lower(), int(b.port), b.user)
 
 
 _SSH_PORT_RE = re.compile(r'(?:^|\s)-p\s*(\d+)')
@@ -240,7 +337,7 @@ def ssh_exe() -> str:
 def ssh_command(conn: Conn, batch: bool = True) -> list[str]:
     """ssh with this app's options. Each rental gets its own known-hosts file: vast hands the same host and port to new
     rentals with new host keys, and that must not read as an attack on the next one."""
-    known = config_dir() / 'ssh' / f'known_hosts_{conn.key}'
+    known = known_hosts_file(conn)
     known.parent.mkdir(parents=True, exist_ok=True)
     cmd = [ssh_exe(), '-p', str(conn.port), '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=20',
            '-o', 'ServerAliveCountMax=4', '-o', 'LogLevel=ERROR', '-o', 'StrictHostKeyChecking=accept-new',
@@ -253,21 +350,51 @@ def ssh_command(conn: Conn, batch: bool = True) -> list[str]:
     return cmd + [f'{conn.user}@{conn.host}']
 
 
+def known_hosts_file(conn: Conn) -> Path:
+    return config_dir() / 'ssh' / f'known_hosts_{conn.key}'
+
+
+def forget_host_key(conn: Conn) -> bool:
+    """Delete the host keys saved for this connection (its own known-hosts file, nothing else), so the next ssh call
+    accepts the key the address shows now. True when there was a file to delete."""
+    path = known_hosts_file(conn)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    except OSError as e:  # Windows: another program has it open, or it is read-only
+        raise VastError(f'Could not delete the saved host key ({path}): {e.strerror or e}. Close any program that has '
+                        'it open, then try again.') from e
+    return True
+
+
 _NO_WINDOW = 0x08000000 if IS_WINDOWS else 0  # CREATE_NO_WINDOW: no console flashing up on every call
 
 
-def _ssh_error(stderr: bytes | str, conn: Conn) -> str:
+def ssh_failure(stderr: bytes | str, conn: Conn) -> VastError:
+    """The error to raise for a failed ssh call: ``HostKeyChanged``, ``KeyRefused`` or a plain ``VastError``."""
     text = stderr.decode('utf-8', 'replace') if isinstance(stderr, bytes) else stderr
     text = text.strip()
     low = text.lower()
+    # Before "permission denied": the host key is checked first, and a refusal after it means the key matched.
+    if 'host key verification failed' in low or 'remote host identification has changed' in low:
+        why = (f'{conn.title} answered with a different host key than last time, so ssh stopped (nothing was sent). '
+               'That happens when vast.ai gives the address to a new rental, or the instance was rebuilt.')
+        return HostKeyChanged(why + ' If this is your instance, press "Forget this host\'s key" on the vast.ai page, '
+                              'then try again.', conn, why)
     if 'permission denied' in low:
-        return (f'{conn.title} refused your ssh key. Add your public key (e.g. ~/.ssh/id_ed25519.pub) under '
-                'Keys on cloud.vast.ai; an instance rented before the key was added needs it added to the instance '
-                '(its key button on vast.ai).')
+        return KeyRefused(
+            f'{conn.title} refused your ssh key. Add your public key (e.g. ~/.ssh/id_ed25519.pub) under '
+            'Keys on cloud.vast.ai; an instance rented before the key was added needs it added to the instance '
+            '(its key button on vast.ai).')
     if 'connection refused' in low or 'timed out' in low or 'no route' in low or 'closed by remote' in low \
             or 'connection reset' in low:
-        return f'Could not connect to {conn.title} ({text.splitlines()[-1] if text else "no answer"}).'
-    return text.splitlines()[-1] if text else f'ssh to {conn.title} failed.'
+        return VastError(f'Could not connect to {conn.title} ({text.splitlines()[-1] if text else "no answer"}).')
+    return VastError(text.splitlines()[-1] if text else f'ssh to {conn.title} failed.')
+
+
+def _ssh_error(stderr: bytes | str, conn: Conn) -> str:
+    return str(ssh_failure(stderr, conn))
 
 
 def agent_program(payload: dict) -> bytes:
@@ -310,14 +437,16 @@ class Remote:
             done = self._run(payload, timeout)
         except subprocess.TimeoutExpired as e:
             raise VastError(f'{self.conn.title} did not answer within {int(timeout)} s.') from e
-        if done.returncode == SSH_FAILED and self.conn.instance_id:
+        if done.returncode == SSH_FAILED and self.conn.instance_id \
+                and not isinstance(ssh_failure(done.stderr, self.conn), KeyRefused):
             # The instance may have moved (new port after a restart): ask vast for its current address once.
+            # Not when it refused the key: the address was right, and a new one would only be refused again.
             fresh = reconnect(self.conn)
             if fresh:
                 self.conn = fresh
                 done = self._run(payload, timeout)
         if done.returncode == SSH_FAILED:
-            raise VastError(_ssh_error(done.stderr, self.conn))
+            raise ssh_failure(done.stderr, self.conn)
         stdout = done.stdout.decode('utf-8', 'replace')
         if done.returncode != 0 and not stdout.strip():
             err = done.stderr.decode('utf-8', 'replace').strip()
@@ -333,11 +462,21 @@ class Remote:
         with tempfile.TemporaryFile() as err:
             proc = subprocess.Popen(ssh_command(self.conn) + [REMOTE_PYTHON], stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=err, creationflags=_NO_WINDOW)
-            got = False
+            got = sent = False
             try:
                 assert proc.stdin and proc.stdout
-                proc.stdin.write(agent_program({'cmd': cmd, **args}))
-                proc.stdin.close()
+                try:
+                    proc.stdin.write(agent_program({'cmd': cmd, **args}))
+                    proc.stdin.close()
+                    sent = True
+                except OSError:
+                    # ssh reads its stdin only after the host key check and the login, and the program is larger
+                    # than a Windows pipe: when ssh ended first (refused key, changed host key, dead address) the
+                    # write fails. Why it ended is in its exit code and stderr, read below.
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
                 for line in proc.stdout:
                     line = line.strip()
                     if line.startswith(b'{'):
@@ -351,13 +490,13 @@ class Remote:
                     proc.wait(timeout=30)
                 except subprocess.TimeoutExpired as e:
                     raise VastError(f'{self.conn.title} stopped answering.') from e
-                if proc.returncode == SSH_FAILED or (proc.returncode and not got):
+                if proc.returncode == SSH_FAILED or ((proc.returncode or not sent) and not got):
                     # Nothing understandable came back (ssh failed, or the instance could not run the helper):
                     # a failure, so the caller backs off instead of reconnecting at once, forever.
                     err.seek(0)
                     text = err.read()
                     if proc.returncode == SSH_FAILED:
-                        raise VastError(_ssh_error(text, self.conn))
+                        raise ssh_failure(text, self.conn)
                     raise VastError('The instance could not run the helper: '
                                     + (text.decode('utf-8', 'replace').strip()[-400:] or f'exit {proc.returncode}'))
             finally:
@@ -370,7 +509,9 @@ class Remote:
 
 
 def reconnect(conn: Conn) -> Conn | None:
-    """Look the instance up on vast.ai again and return the first route that answers."""
+    """Look the instance up on vast.ai again and return the first route that answers. The new address is saved as the
+    attached one only when this instance is the attached one: following a transfer on another instance (attached
+    earlier, or in another tab) must not attach that instance."""
     if not conn.instance_id:
         return None
     try:
@@ -382,7 +523,8 @@ def reconnect(conn: Conn) -> Conn | None:
     for r in inst.routes:
         cand = Conn(host=r['host'], port=r['port'], route=r['route'], instance_id=inst.id, label=inst.title)
         if reachable(cand):
-            save_attached(cand)
+            if same_instance(attached(), cand):
+                save_attached(cand)
             return cand
     return None
 
@@ -403,16 +545,25 @@ def attach_instance(inst: Instance) -> tuple[Conn, dict]:
     if not inst.routes:
         raise VastError(f'Instance {inst.id} has no ssh address yet: it may still be starting. Try again in a minute.')
     errors = []
+    changed: HostKeyChanged | None = None
     for r in inst.routes:
         conn = Conn(host=r['host'], port=r['port'], route=r['route'], instance_id=inst.id, label=inst.title)
         try:
             info = Remote(conn).test()
+        except HostKeyChanged as e:
+            changed = changed or e
+            errors.append(f'{r["route"]}: {e.why}')
+            continue
         except VastError as e:
             errors.append(f'{r["route"]}: {e}')
             continue
         save_attached(conn)
         return conn, info
-    raise VastError('Could not reach the instance.\n' + '\n'.join(errors))
+    text = 'Could not reach the instance.\n' + '\n'.join(errors)
+    if changed:
+        # Kept as a changed host key, so the page can offer to forget it (no card with that button exists yet).
+        raise HostKeyChanged(text, changed.conn, text)
+    raise VastError(text)
 
 
 def attach_manual(conn: Conn) -> tuple[Conn, dict]:
@@ -688,8 +839,24 @@ def source_from_text(text: str) -> Source:
         return Source(kind, repo_id, revision)
     is_dir = '/tree/' in text or text.rstrip().endswith('/')
     if kind == 'bucket' and not is_dir:
-        is_dir = not posixpath.splitext(path)[1]
+        found = _bucket_path_is_folder(repo_id, path.strip('/'))
+        # The Hub could not be asked: guess from the name (a dot means a file), as before 1.8.3.
+        is_dir = found if found is not None else not posixpath.splitext(path)[1]
     return Source(kind, repo_id, revision, [path.strip('/')], [path.strip('/')] if is_dir else [])
+
+
+def _bucket_path_is_folder(bucket_id: str, path: str) -> bool | None:
+    """Ask the Hub once whether a bucket path is a file: False for a file, True otherwise (a folder; a path that is not
+    there lists no files), None when the Hub could not be asked. A name says nothing: "v1.5" can be a folder and
+    "README" a file."""
+    try:
+        infos = list(hub.api().get_bucket_paths_info(bucket_id, [path]))
+    except Exception:  # noqa: BLE001
+        return None
+    for x in infos:
+        if str(getattr(x, 'path', '')).rstrip('/') == path:
+            return getattr(x, 'type', 'file') != 'file'
+    return True
 
 
 @dataclass
@@ -700,6 +867,10 @@ class PlanItem:
     path: str
     size: int
     dest: str
+    # How the instance tells a file already there from a different one of the same size: the content's sha256 (LFS /
+    # Xet files) or the git blob id (plain git files). None when unknown (buckets, plans from before 1.8.3).
+    sha256: str | None = None
+    blob_id: str | None = None
 
 
 def _identity(i: PlanItem) -> tuple:
@@ -737,41 +908,53 @@ def _relative(path: str, source: Source) -> str:
 
 
 def matches(path: str, patterns: list[str]) -> bool:
+    """Whether a pattern matches the file's path or name, in any letter case on every system (fnmatch alone ignores
+    case on Windows only, so the same filter picked different files in WSL)."""
+    path = path.lower()
     name = posixpath.basename(path)
-    return any(fnmatch.fnmatch(path, p) or fnmatch.fnmatch(name, p) for p in patterns)
+    return any(fnmatch.fnmatchcase(path, p.lower()) or fnmatch.fnmatchcase(name, p.lower()) for p in patterns)
 
 
 def split_patterns(text: str | None) -> list[str]:
     return [p.strip() for p in re.split(r'[,;\s]+', text or '') if p.strip()]
 
 
-def list_source_files(source: Source) -> list[tuple[str, int, str]]:
-    """(path in repo, size, path relative to the selection) for every file the source covers."""
+Checksum = dict[str, str | None]  # {'sha256': ..., 'blob_id': ...}, either or both None
+
+
+def _checksum(sha256: str | None = None, blob_id: str | None = None) -> Checksum:
+    return {'sha256': sha256, 'blob_id': blob_id}
+
+
+def list_source_files(source: Source) -> list[tuple[str, int, str, Checksum]]:
+    """(path in repo, size, path relative to the selection, checksum) for every file the source covers."""
     fs = hub.open_fs(source.kind, source.repo_id, source.revision)
     if source.whole:
         files = fs.list_files('')
-        return [(f.path, int(f.size or 0), f.path) for f in files]
+        return [(f.path, int(f.size or 0), f.path, _checksum(f.sha256, f.blob_id)) for f in files]
     # Files picked in the browser come with sizes; a pasted link does not, and may even name a folder.
     unknown = [p for p in source.paths if p not in source.dirs]
     info = _paths_info(fs, unknown) if unknown else {}
     missing = [p for p in unknown if p not in info]
     if missing:
         raise VastError(f'Not found in {source.repo_id}: {", ".join(missing[:5])}')
-    dirs = set(source.dirs) | {p for p, size in info.items() if size is None}
+    dirs = set(source.dirs) | {p for p, (size, _) in info.items() if size is None}
     if dirs != set(source.dirs):
         source = Source(source.kind, source.repo_id, source.revision, source.paths, sorted(dirs))
-    out: list[tuple[str, int, str]] = []
+    out: list[tuple[str, int, str, Checksum]] = []
     for p in source.paths:
         if p in dirs:
-            out += [(f.path, int(f.size or 0), _relative(f.path, source)) for f in fs.list_files(p)]
+            out += [(f.path, int(f.size or 0), _relative(f.path, source), _checksum(f.sha256, f.blob_id))
+                    for f in fs.list_files(p)]
         else:
-            out.append((p, int(info.get(p) or 0), _relative(p, source)))
+            size, checksum = info[p]
+            out.append((p, int(size or 0), _relative(p, source), checksum))
     return out
 
 
-def _paths_info(fs: hub.RemoteFS, paths: list[str]) -> dict[str, int | None]:
-    """Size of each path that exists (None for a folder)."""
-    found: dict[str, int | None] = {}
+def _paths_info(fs: hub.RemoteFS, paths: list[str]) -> dict[str, tuple[int | None, Checksum]]:
+    """Size (None for a folder) and checksum of each path that exists."""
+    found: dict[str, tuple[int | None, Checksum]] = {}
     for i in range(0, len(paths), 500):
         chunk = paths[i:i + 500]
         if fs.is_bucket:
@@ -781,7 +964,12 @@ def _paths_info(fs: hub.RemoteFS, paths: list[str]) -> dict[str, int | None]:
         for x in infos:
             is_dir = getattr(x, 'type', None) in {'directory', 'folder'} or type(x).__name__ in {'RepoFolder',
                                                                                               'BucketFolder'}
-            found[x.path.rstrip('/')] = None if is_dir else int(getattr(x, 'size', 0) or 0)
+            if is_dir:
+                found[x.path.rstrip('/')] = (None, _checksum())
+            else:
+                # Buckets have only a Xet hash, which the instance cannot check a file against: size only.
+                checksum = _checksum() if fs.is_bucket else _checksum(*hub.repo_file_checksums(x))
+                found[x.path.rstrip('/')] = (int(getattr(x, 'size', 0) or 0), checksum)
     return found
 
 
@@ -794,9 +982,10 @@ def layout_dest(source: Source, rel: str, layout: str) -> str:
 
 
 def build_plan(sources: list[Source], layout: str, include: list[str] | None = None,
-               exclude: list[str] | None = None, listed: dict[int, list[tuple[str, int, str]]] | None = None) -> Plan:
+               exclude: list[str] | None = None, listed: dict[int, list[tuple]] | None = None) -> Plan:
     """Turn sources into a list of files with their destination paths. ``listed`` reuses file lists already fetched
-    (keyed by the source's position) so changing the layout or filter does not ask the Hub again."""
+    (keyed by the source's position) so changing the layout or filter does not ask the Hub again: rows of
+    ``list_source_files`` (path, size, rel, checksum), or (path, size, rel) without a checksum."""
     if layout not in LAYOUTS:
         raise ValueError(f'Unknown layout {layout!r}')
     items: list[PlanItem] = []
@@ -806,22 +995,50 @@ def build_plan(sources: list[Source], layout: str, include: list[str] | None = N
             raise ValueError(f'{src.repo_id} is a bucket: buckets cannot go into the Hugging Face cache. '
                              'Pick another layout.')
         files = listed[n] if listed is not None and n in listed else list_source_files(src)
-        for path, size, rel in files:
+        for row in files:
+            path, size, rel = row[:3]
+            checksum = (row[3] if len(row) > 3 else None) or {}
             if path.startswith('.cache/') or path in {'.gitattributes'} and layout == 'flat':
                 filtered += 1
                 continue
             if (include and not matches(path, include)) or (exclude and matches(path, exclude)):
                 filtered += 1
                 continue
-            items.append(PlanItem(src.kind, src.repo_id, src.revision, path, size, layout_dest(src, rel, layout)))
+            items.append(PlanItem(src.kind, src.repo_id, src.revision, path, size, layout_dest(src, rel, layout),
+                                  sha256=checksum.get('sha256'), blob_id=checksum.get('blob_id')))
     unique: dict[tuple, PlanItem] = {}  # a repo and one of its folders in the basket list a file twice
     for i in items:
         unique.setdefault((*_identity(i), i.dest), i)
     return Plan(list(unique.values()), filtered)
 
 
-def start_transfer(plan: Plan, dest: str, layout: str, title: str, workers: int = 4) -> dict:
-    """Hand the plan to the instance. Returns the job's first status (with its id)."""
+# --------------------------------------------------------------------------------------------------
+# Acting on an instance: always through the Conn the page or dialog was opened for
+# --------------------------------------------------------------------------------------------------
+
+def _refuse_if_switched(conn: Conn, nothing: str, again: str) -> None:
+    """Refuse when the attached instance is no longer the one this action was opened for (another tab attached
+    another one, or detached). A courtesy: what keeps the files and the token on the right machine is that every
+    action goes through ``Remote(conn)``, never through whatever is attached at that moment."""
+    now = attached()
+    if now is None:
+        raise VastError(f'The instance was detached while this was open: {nothing}. Attach one on the vast.ai page.')
+    if not same_instance(conn, now):
+        raise VastError(f'The attached instance changed to {now.title} while this was open: {nothing}. {again}')
+
+
+_RELOAD = 'Reload the page to see its transfers.'
+
+
+def hf_token() -> str:
+    """The Hugging Face token this app uses ('' when there is none)."""
+    return hub.configured_token() or hub.external_token() or ''
+
+
+def start_transfer(plan: Plan, dest: str, layout: str, title: str, conn: Conn, send_token: bool,
+                   workers: int = 4) -> dict:
+    """Hand the plan to the instance ``conn`` reaches (the one the Send dialog showed). The Hugging Face token goes
+    along only when ``send_token`` is True (``token_needed``). Returns the job's first status (with its id)."""
     if not plan.items:
         raise VastError('Nothing to send: no file matches.')
     dest = dest.strip()
@@ -830,15 +1047,82 @@ def start_transfer(plan: Plan, dest: str, layout: str, title: str, workers: int 
     if clashes := plan.collisions():
         raise VastError(f'{len(clashes)} file(s) would land on the same name ({", ".join(clashes[:3])}...). '
                         'Pick "Keep the repo\'s folders" or "In a new folder named after the repo".')
+    _refuse_if_switched(conn, 'nothing was sent', 'Open Send again.')
     job = {'title': title, 'dest': dest, 'mode': layout, 'workers': workers,
            'items': [asdict(i) for i in plan.items]}
-    token = hub.configured_token() or hub.external_token() or ''
-    return remote().call('start', timeout=120, job=job, token=token, source=runner_source())
+    token = hf_token() if send_token is True else ''
+    return Remote(conn).call('start', timeout=120, job=job, token=token, source=runner_source())
 
 
-def retry_transfer(job_id: str) -> dict:
-    token = hub.configured_token() or hub.external_token() or ''
-    return remote().call('retry', id=job_id, token=token, source=runner_source())
+def retry_transfer(job_id: str, conn: Conn, with_token: bool) -> dict:
+    """Resume a transfer on the instance ``conn`` reaches; the token goes along only when ``with_token`` is True
+    (``token_was_sent``, or the card's Retry with token)."""
+    _refuse_if_switched(conn, 'nothing was retried', _RELOAD)
+    token = hf_token() if with_token is True else ''
+    return Remote(conn).call('retry', id=job_id, token=token, source=runner_source())
+
+
+def cancel_transfer(job_id: str, conn: Conn) -> dict:
+    _refuse_if_switched(conn, 'nothing was cancelled', _RELOAD)
+    return Remote(conn).call('cancel', id=job_id)
+
+
+def forget_transfer(job_id: str, conn: Conn) -> dict:
+    _refuse_if_switched(conn, 'nothing was removed', _RELOAD)
+    return Remote(conn).call('forget', id=job_id)
+
+
+def token_check(sources: list[Source]) -> tuple[bool | None, str | None]:
+    """Whether the Hugging Face token must go to the instance: (True when any repo or bucket is private or gated, False
+    when all are public, None when a lookup failed; the first repo whose lookup failed). One lookup per repo. A
+    known private or gated repo beats a failed lookup: the token goes anyway."""
+    repos = list(dict.fromkeys((s.kind, s.repo_id) for s in sources))
+    if not repos:
+        return False, None
+
+    def needs(repo: tuple[str, str]) -> bool | None:
+        try:
+            info = hub.repo_summary(*repo)  # buckets: only "private"
+        except Exception:  # noqa: BLE001  (any failure: unknown)
+            return None
+        return bool(info.get('private')) or info.get('gated') not in (None, False)
+
+    with ThreadPoolExecutor(max_workers=min(8, len(repos))) as pool:
+        answers = list(pool.map(needs, repos))
+    if any(a is True for a in answers):
+        return True, None
+    failed = next((repo_id for (_, repo_id), a in zip(repos, answers) if a is None), None)
+    return (None, failed) if failed else (False, None)
+
+
+def token_needed(sources: list[Source]) -> bool | None:
+    """True: a private or gated source, the token goes. False: all public, no token. None: unknown, so no token (it
+    fails closed: a public transfer never needs it, and Retry with token is there if a private one fails)."""
+    return token_check(sources)[0]
+
+
+def token_note(needed: bool | None, failed_repo: str | None = None, have_token: bool = True) -> str:
+    """The line the Send dialog shows before Send: whether the token goes to the instance, and why."""
+    if not have_token:
+        return 'No token is sent: no Hugging Face token is configured. Add one in Settings for private or gated repos.'
+    if needed is True:
+        return 'Your Hugging Face token is sent: a private or gated repo is in the list.'
+    if needed is False:
+        return 'No token is sent: every repo is public.'
+    return (f'No token is sent: could not check whether {failed_repo or "a repo"} is private. '
+            'If the transfer fails, use Retry with token.')
+
+
+def token_was_sent(st: dict) -> bool:
+    """Whether the transfer's last start or retry sent the token (the instance records ``token_sent``). Plain Retry
+    does the same again. A job from before 1.8.3 has no record: it was started with the token."""
+    return st.get('token_sent') is not False
+
+
+def offers_token_retry(st: dict) -> bool:
+    """A failed transfer that ran without the token gets a Retry with token button. Not a stopped one: its runner died
+    (the instance restarted, the process was killed), which a token cannot cause (live test 2026-12-09)."""
+    return st.get('state') == 'error' and st.get('token_sent') is False
 
 
 def follow(job_id: str, job: Job | None = None, conn: Conn | None = None) -> dict:
@@ -858,6 +1142,17 @@ def follow(job_id: str, job: Job | None = None, conn: Conn | None = None) -> dic
                     return st
             if not last:
                 raise VastError('The instance sent no status.')
+        except KeyRefused:
+            raise  # waiting and reconnecting will not make it accept the key: say so now (the transfer itself goes on)
+        except HostKeyChanged:
+            # A restart may have moved the instance and its old address gone to another rental: look it up by id,
+            # once, at once. When that finds nothing, waiting will not change the key either.
+            failures += 1
+            fresh = reconnect(rem.conn) if rem.conn.instance_id and failures <= 8 else None
+            if not fresh:
+                raise
+            rem = Remote(fresh)
+            continue
         except VastError:
             failures += 1
             if failures > 8:
@@ -886,11 +1181,27 @@ def report(job: Job, st: dict) -> None:
     job.set(progress=progress, message=message, detail=detail)
 
 
+def already_there(st: dict) -> str:
+    """'4 already there, 1 of them checked by size only; 2 replaced' (or '' when none): files the instance had with the
+    same size and checksum (or the same size only, where there was no checksum to compare), and same-size files whose
+    content differed and were downloaded again."""
+    skipped = int(st.get('skipped') or 0)
+    by_size = min(int(st.get('skipped_by_size') or 0), skipped)
+    replaced = int(st.get('replaced') or 0)
+    parts = []
+    if skipped:
+        parts.append(f'{skipped} already there' + (', checked by size only' if by_size == skipped else
+                                                   f', {by_size} of them checked by size only' if by_size else ''))
+    if replaced:
+        parts.append(f'{replaced} replaced')
+    return '; '.join(parts)
+
+
 def describe_outcome(st: dict) -> str:
     state = st.get('state')
     n, total = st.get('files_done', 0), st.get('files_total', 0)
-    skipped = st.get('skipped') or 0
-    extra = f' ({skipped} already there)' if skipped else ''
+    there = already_there(st)
+    extra = f' ({there})' if there else ''
     if state == 'done':
         return f'{n} file(s), {hub.human_size(st.get("bytes_total") or 0)} on the instance in {st.get("dest")}{extra}'
     if state == 'cancelled':

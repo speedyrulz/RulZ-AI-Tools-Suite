@@ -1,4 +1,4 @@
 """RulZ Huggingface Manager - a friendly local web UI for managing Hugging Face repos and buckets."""
 
-__version__ = '1.8.2'
+__version__ = '1.8.3'
 APP_NAME = 'RulZ Huggingface Manager'

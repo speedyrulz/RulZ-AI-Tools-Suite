@@ -136,16 +136,27 @@ set `RULZ_HF_CONFIG_DIR` to a folder before starting the app.
 - Choose where they go on the instance: type a path, browse the instance's folders, or click a suggestion (the
   instance's ComfyUI model folders, RulZ Trainer's models folder, `/workspace`, your recent destinations). Choose how:
   keep the repo's folders, files only (for ComfyUI's `loras`, `checkpoints`...), a folder named after the repo, or
-  the Hugging Face cache (`HF_HOME`) for `from_pretrained()`. Optional filters (`*.safetensors`, skip `*.bin`...).
-  The dialog shows the total size against the free space there.
+  the Hugging Face cache (`HF_HOME`) for `from_pretrained()`. Optional filters (`*.safetensors`, skip `*.bin`...;
+  letter case does not matter). The dialog shows the total size against the free space there.
+- A transfer goes to the instance the Send dialog shows. If another tab attaches a different instance while the dialog
+  is open, Send refuses and nothing is sent; Cancel, Retry and removing a transfer likewise act only on the instance
+  whose transfers the page shows. The page stays with the instance it shows: when another tab attaches a different
+  one, its transfer list says so instead of switching, and the command prompt, Copy ssh command and Open terminal
+  refuse until you reload the page or press Test.
 - The **instance downloads the files itself**, straight from Hugging Face at datacenter speed: nothing passes through
   your computer. The transfer runs in the background on the instance and keeps going if you close the app or lose
   your connection. Progress shows in the Activity panel and under *Transfers on the instance*, with Cancel and
-  Retry; sending again skips files that are already there with the same size.
-- Your Hugging Face token goes to the instance over ssh for private and gated repos, inside the transfer process's
-  environment only (never on a command line or on the instance's disk). The first transfer installs
-  `huggingface_hub` into `~/.rulz-hf` on the instance (about 30 MB); the instance's own Python environments are not
-  touched.
+  Retry; sending again skips files that are already there with the same size and the same checksum (the Hub's sha256
+  of the file, or its git blob id). A file of the same size whose content differs is downloaded again and replaced
+  (before 1.8.3 it was kept), and the transfer line counts every existing file it overwrote as replaced. Bucket
+  files have no checksum the instance can check, so they are still compared by size only.
+- Your Hugging Face token goes to the instance only when a repo or bucket in the transfer is private or gated; for
+  public ones it stays on your computer. The Send dialog says before you press Send whether it goes. When the app
+  cannot check whether a repo is private, no token is sent: if that transfer then fails, **Retry with token** on its
+  card sends it. Plain **Retry** sends the token only if the transfer's last start or retry did. The token travels
+  over ssh, inside the transfer process's environment only (never on a command line or on the instance's disk). The
+  first transfer installs `huggingface_hub` into `~/.rulz-hf` on the instance (about 30 MB); the instance's own Python
+  environments are not touched.
 - **Command prompt** on the vast.ai page: run shell commands on the attached instance (`nvidia-smi`, `ls`, `df -h`,
   `pip list`...) and watch their output as it comes, with progress bars shown as one live line. Commands run in bash
   with the instance's `/venv/main` Python on PATH; `cd` carries over to the next command (variables do not). ↑ / ↓
@@ -195,7 +206,10 @@ want; switch any time with the sun / moon button at the top right or under Setti
 - Requires `nicegui>=4.0` and `huggingface_hub>=2.4` (bucket support).
 - vast.ai needs an `ssh` program (built into Windows 10/11 and Linux) and your ssh key in your vast.ai account.
   The vast.ai API key and the attached instance are stored in the same settings file as the token. Each instance gets
-  its own known-hosts file next to it (`ssh/`), because vast.ai reuses addresses for new rentals.
+  its own known-hosts file next to it (`ssh/`), because vast.ai reuses addresses for new rentals. If ssh reports a
+  changed host key for an instance you restarted, rebuilt or rented anew, **Forget this host's key** on the attached
+  instance clears that instance's file (after a confirm). When it happens while attaching or connecting, the app asks
+  right there, then connects again.
 
 ## Project layout
 
