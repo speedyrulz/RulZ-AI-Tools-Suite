@@ -519,7 +519,9 @@ def test_the_page_shows_the_settings_problem_and_turns_the_settings_off(data, mo
      ['The settings file is missing, but a backup from', 'Use the backup from', 'Start with default settings'],
      ['The settings file is damaged']),
     ({'state': 'damaged', 'invalid_fields': [], 'problem': True, 'backup_at': None, 'index_damaged': True},
-     ['The settings file is damaged', 'The library index also looks damaged and was left as it is'], []),
+     ['The settings file is damaged',
+      'The library index could not be checked or looks damaged; it was left as it is.'],
+     ['The library index also looks damaged']),
     ({'state': 'unreadable', 'invalid_fields': [], 'problem': True, 'backup_at': 1.0e9},
      ['could not be opened', 'Close the other program', 'Nothing was removed or changed'],
      ['Start with default settings', 'Use the backup from']),
@@ -619,15 +621,101 @@ def test_f1_missing_file_with_a_clean_backup_can_start_with_defaults(data, detec
         lib.close()
 
 
-def test_f1_missing_file_with_a_damaged_backup_is_a_first_start(data, models, detected):
-    (data / 'settings.json.bak').write_bytes(b'{not json')
+# ---- G1: a missing settings.json with ANY backup file is a settings problem (a backup proves it is not new)
+
+def unusable_backup_library(data, models, detected, monkeypatch, kind):
+    """No settings.json; a backup that is damaged, invalid, or cannot be read now. Returns (lib, backup bytes)."""
+    raw = {'damaged': b'{not json', 'invalid': json.dumps({'roots': [], 'holding_days': -1}).encode(),
+           'unreadable': json.dumps({'roots': [], 'holding_days': 5}).encode()}[kind]
+    bak = data / 'settings.json.bak'
+    bak.write_bytes(raw)
+    if kind == 'unreadable':
+        real = config._read_bytes
+
+        def held(path):
+            if Path(path).name == 'settings.json.bak':
+                raise PermissionError(13, 'in use by another program')
+            return real(path)
+
+        monkeypatch.setattr(config, '_read_bytes', held)
     detected['roots'] = [Root('win-llm', 'LLM', 'win', str(models), 'llm')]
-    lib = Library(data_dir=data)
+    return Library(data_dir=data), raw
+
+
+@pytest.mark.parametrize('kind', ['damaged', 'invalid', 'unreadable'])
+def test_g1_missing_file_with_an_unusable_backup_is_inert(data, models, detected, monkeypatch, kind):
+    lib, raw = unusable_backup_library(data, models, detected, monkeypatch, kind)
     try:
-        assert lib.settings_status()['problem'] is False
-        wait_until(lambda: (data / 'settings.json').exists())
+        assert lib._init_thread is None  # no first-start detection was started
+        st = lib.settings_status()
+        assert st['state'] == 'missing' and st['problem'] is True
+        assert st['backup_exists'] is True and st['backup_at'] is None
+        assert st['backup_state'] == ('unreadable' if kind == 'unreadable' else kind)
+        assert detected['calls'] == 0
+        assert not (data / 'settings.json').exists()
+        assert (data / 'settings.json.bak').read_bytes() == raw
+    finally:
+        lib.close()
+
+
+def test_g1_reset_keeps_the_unusable_backup_aside_and_the_next_start_is_normal(data, models, detected,
+                                                                               monkeypatch):
+    old = held_entry(models, 'old.safetensors', 40)
+    lib, raw = unusable_backup_library(data, models, detected, monkeypatch, 'damaged')
+    try:
+        lib.settings_reset()
+    finally:
+        lib.close()
+    assert json.loads((data / 'settings.json').read_text()) == {'holding_days': 0}
+    assert config.read_settings(data)[1].state == 'ok'
+    kept = list(data.glob('settings.json.bak.broken-*'))
+    assert len(kept) == 1 and kept[0].read_bytes() == raw
+    # The next start: settings.json read ok, so automatic emptying may run (the rule: only when settings.json itself
+    # read cleanly at start), but holding_days 0 keeps deleted files until they are emptied by hand.
+    monkeypatch.setattr(Library, 'AUTO_EMPTY', True)
+    lib2 = Library(data_dir=data)
+    try:
+        settle(lib2)
+        st = lib2.settings_status()
+        assert st['problem'] is False and st['auto_empty'] is True
+        assert detected['calls'] == 1
         assert [r['id'] for r in json.loads((data / 'settings.json').read_text())['roots']] == ['win-llm']
-        wait_until(lambda: not lib.scan_status()['running'])
+        assert json.loads((data / 'settings.json').read_text())['holding_days'] == 0
+        assert still_held(old)
+        wait_until(lambda: not lib2.scan_status()['running'])
+    finally:
+        lib2.close()
+
+
+def test_g1_use_backup_refuses_an_unusable_backup_and_changes_nothing(data, models, detected, monkeypatch):
+    lib, raw = unusable_backup_library(data, models, detected, monkeypatch, 'damaged')
+    try:
+        before = sorted(p.name for p in data.iterdir() if p.name != 'app.log')
+        with pytest.raises(ValueError):
+            lib.settings_use_backup()
+        assert sorted(p.name for p in data.iterdir() if p.name != 'app.log') == before
+        assert (data / 'settings.json.bak').read_bytes() == raw
+        assert lib.settings_status()['resolved'] == ''
+    finally:
+        lib.close()
+
+
+def test_g1_a_reset_that_fails_leaves_the_unusable_backup_in_place(data, models, detected, monkeypatch):
+    """The new settings.json is written before the backup is moved aside. A reset that fails must not leave the folder
+    with neither file: the next start would then be a first start with the 30-day default."""
+    lib, raw = unusable_backup_library(data, models, detected, monkeypatch, 'damaged')
+    try:
+        def refuse(folder, new):
+            raise OSError(28, 'No space left on device')
+
+        monkeypatch.setattr(config, '_replace_bad_file', refuse)
+        with pytest.raises(OSError):
+            lib.settings_reset()
+        assert (data / 'settings.json.bak').read_bytes() == raw
+        assert not list(data.glob('settings.json.bak.broken-*'))
+        assert not (data / 'settings.json').exists()
+        assert lib.settings_status()['resolved'] == ''
+        assert config.read_settings(data)[1].problem is True  # the next start is still a settings problem
     finally:
         lib.close()
 
@@ -642,15 +730,16 @@ def test_f4_an_invalid_file_with_no_folders_is_not_rewritten_by_first_start_dete
     detected['roots'] = [Root('win-llm', 'LLM', 'win', str(models), 'llm')]
     lib = Library(data_dir=data)
     try:
-        time.sleep(1.0)
+        assert lib._init_thread is None  # the first-start thread was never started
+        wait_until(lambda: lib._ready.is_set())
         assert detected['calls'] == 0
         assert (data / 'settings.json').read_bytes() == raw
         assert (data / 'settings.json.bak').read_bytes() == bak
         assert lib.settings_status()['state'] == 'invalid'
         found = lib.detect_roots()  # by hand it still works and saves
+        assert detected['calls'] == 1
         assert lib.add_detected_roots(found) == 1
         assert [r['id'] for r in json.loads((data / 'settings.json').read_text())['roots']] == ['win-llm']
-        wait_until(lambda: not lib.scan_status()['running'])
     finally:
         lib.close()
 
@@ -734,6 +823,7 @@ def test_f7_a_replace_refused_twice_then_allowed_succeeds(data, monkeypatch):
 @pytest.mark.parametrize('state, kept_line', [
     ('missing', 'There is no settings file now, so nothing is kept aside.'),
     ('damaged', 'The damaged settings file is kept next to it as settings.json.broken-<date>.'),
+    ('invalid', 'The current settings file is kept next to it as settings.json.broken-<date>.'),
 ])
 def test_the_confirm_texts_fit_the_case(state, kept_line):
     from nicegui import ui
@@ -742,7 +832,8 @@ def test_the_confirm_texts_fit_the_case(state, kept_line):
     from rulz_model_library.ui import ModelLibraryPage, theme
     from test_ui_pages import FakeLibrary
 
-    status = {'state': state, 'invalid_fields': [], 'problem': True, 'backup_at': 1.0e9, 'backup_roots': 1,
+    status = {'state': state, 'invalid_fields': ['roots'] if state == 'invalid' else [], 'problem': True,
+              'backup_at': 1.0e9, 'backup_roots': 1,
               'backup_holding_days': 3, 'detail': '', 'resolved': '', 'auto_empty': False, 'index_damaged': False}
 
     class StatusLibrary(FakeLibrary):
@@ -767,12 +858,97 @@ def test_the_confirm_texts_fit_the_case(state, kept_line):
                 page.build()
 
             await user.open('/')
-            holder['client'].__enter__()
-            for which in ('backup', 'reset'):
+            client = holder['client']
+            client.__enter__()
+            for which, title in (('backup', 'Use the backup?'), ('reset', 'Start with default settings?')):
                 holder['page']._confirm_way_out(which, lib.settings_status())
-            await user.should_see(kept_line)
-            if state == 'missing':
-                await user.should_not_see('The damaged settings file')
-            holder['client'].__exit__(None, None, None)
+                dialogs = [e for e in client.elements.values() if isinstance(e, ui.dialog)]
+                assert len(dialogs) == 1, which
+                texts = [e.text for e in dialogs[0].descendants() if isinstance(e, ui.label)]
+                assert title in texts, which
+                assert texts.count(kept_line) == 1, which  # this dialog has the line
+                if state != 'damaged':
+                    assert not any('damaged settings file' in t for t in texts), which
+                dialogs[0].close()
+                dialogs[0].delete()
+            client.__exit__(None, None, None)
 
     asyncio.run(_run())
+
+
+# ---- G1: the banner for a missing file whose backup cannot be used
+
+@pytest.mark.parametrize('backup_state, advice', [('damaged', False), ('unreadable', True)])
+def test_g1_the_banner_for_an_unusable_backup_offers_only_defaults(backup_state, advice):
+    from nicegui import ui
+    from nicegui.testing import user_simulation
+
+    from rulz_model_library.ui import ModelLibraryPage, theme
+    from test_ui_pages import FakeLibrary
+
+    status = {'state': 'missing', 'invalid_fields': [], 'problem': True, 'backup_at': None, 'backup_roots': None,
+              'backup_holding_days': None, 'detail': '', 'resolved': '', 'auto_empty': False,
+              'index_damaged': False, 'backup_exists': True, 'backup_state': backup_state, 'rewritten': False}
+
+    class StatusLibrary(FakeLibrary):
+        def settings_status(self) -> dict[str, Any]:
+            return dict(status)
+
+        def notices(self) -> list[dict[str, Any]]:
+            return []
+
+    lib = StatusLibrary()
+
+    async def _run() -> None:
+        async with user_simulation() as user:
+            theme.setup()
+
+            @ui.page('/')
+            def _p() -> None:
+                ModelLibraryPage(lib).build()
+
+            await user.open('/')
+            await user.should_see('The settings file is missing, and its backup could not be read.')
+            await user.should_see('Start with default settings')
+            await user.should_not_see('Use the backup')
+            if advice:
+                await user.should_see('Close the other program')
+            else:
+                await user.should_not_see('Close the other program')
+
+    asyncio.run(_run())
+
+
+# ---- G3: a save in this run counts for every page, not per Settings tab
+
+def test_g3_the_days_confirmation_is_per_run(data, models, detected):
+    from types import SimpleNamespace
+
+    from rulz_model_library.ui import settings_tab
+
+    (data / 'settings.json').write_text(json.dumps({'roots': [root_dict(models)], 'holding_days': 'x',
+                                                    'hash_auto': False}))
+    lib = Library(data_dir=data)
+    try:
+        tab = SimpleNamespace(library=lib)  # what a new Settings tab (a reloaded page) looks at
+        assert lib.settings_status()['rewritten'] is False
+        assert settings_tab.SettingsTab._holding_days_invalid(tab) is True
+        lib.update_settings(holding_days=0)
+        st = lib.settings_status()
+        assert st['rewritten'] is True
+        assert st['state'] == 'invalid' and st['invalid_fields'] == ['holding_days']  # as read at start
+        assert settings_tab.SettingsTab._holding_days_invalid(SimpleNamespace(library=lib)) is False
+    finally:
+        lib.close()
+
+
+# ---- G4: no hard links on this file system and no settings.json: nothing to keep, the way out works
+
+def test_g4_reset_without_hard_links_and_without_a_settings_file(data, monkeypatch):
+    def refused(src, dst):
+        raise PermissionError(1, 'hard links are not supported here')
+
+    monkeypatch.setattr(config.os, 'link', refused)
+    assert config.settings_reset(data) is None
+    assert json.loads((data / 'settings.json').read_text()) == {'holding_days': 0}
+    assert not list(data.glob('settings.json.broken-*'))

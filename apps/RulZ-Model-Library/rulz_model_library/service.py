@@ -105,6 +105,9 @@ class Library:
         # the life of the process. Nothing is written, scanned, hashed or removed; the user picks a way out on the page.
         self._inert = self._settings_status.problem
         self._resolved = ''  # 'backup' or 'reset' once the user picked a way out (then: restart)
+        # Set by the first successful settings save in this run: the whole file was written from memory, so every
+        # field in it is valid from then on (the status read at start stays as it was).
+        self._rewritten = False
         self._backup_info: tuple[int, int] | None = None  # (folders, holding_days) of a clean backup
         if self._inert:
             log.warning('settings.json could not be used (%s: %s): nothing is changed in this run',
@@ -130,8 +133,8 @@ class Library:
         except IndexDamaged as e:
             self._index_damaged = True
             self._scratch_dir = tempfile.mkdtemp(prefix='rulz-ml-scratch-')
-            log.warning('the index looks damaged (%s); with the settings problem it is left as it is, and an empty '
-                        'scratch index is used in this run', e)
+            log.warning('the index could not be checked or looks damaged (%s); with the settings problem it is left '
+                        'as it is, and an empty scratch index is used in this run', e)
             self._index = Index(Path(self._scratch_dir) / 'index.sqlite')
         rebuilt = getattr(self._index, 'rebuilt', None)
         if rebuilt:
@@ -206,7 +209,13 @@ class Library:
                 'backup_at': st.backup_at if (b is not None or not self._inert) else None,
                 'backup_roots': b[0] if b else None, 'backup_holding_days': b[1] if b else None,
                 'problem': self._inert, 'resolved': self._resolved, 'auto_empty': self._may_auto_empty,
-                'index_damaged': self._index_damaged}
+                'index_damaged': self._index_damaged, 'backup_exists': st.backup_exists,
+                'backup_state': st.backup_state, 'rewritten': self._rewritten}
+
+    def _write_settings(self, s: Settings) -> None:
+        """The one place the settings writers save settings.json (under self._lock)."""
+        config.save_settings(s, self._dir)
+        self._rewritten = True
 
     def _way_out(self, which: str) -> None:
         with self._lock:
@@ -257,7 +266,7 @@ class Library:
         (see active_distro / distro_restart_needed)."""
         self._refuse_if_inert()
         with self._lock:
-            config.save_settings(s, self._dir)
+            self._write_settings(s)
             self._settings = s
 
     def update_settings(self, **changes) -> None:
@@ -270,7 +279,7 @@ class Library:
             raise ValueError('Unknown setting: %s' % ', '.join(bad))
         with self._lock:
             new = dataclasses.replace(self._settings, **changes)
-            config.save_settings(new, self._dir)
+            self._write_settings(new)
             self._settings = new
 
     def set_wsl_distro(self, name: str) -> None:
@@ -283,7 +292,7 @@ class Library:
             roots = [dataclasses.replace(r, enabled=bool(enabled)) if r.id == root_id else r
                      for r in self._settings.roots]
             new = dataclasses.replace(self._settings, roots=roots)
-            config.save_settings(new, self._dir)
+            self._write_settings(new)
             self._settings = new
 
     def add_detected_roots(self, found: list[Root]) -> int:
@@ -304,7 +313,7 @@ class Library:
                     added += 1
             if added:
                 new = dataclasses.replace(self._settings, roots=roots)
-                config.save_settings(new, self._dir)
+                self._write_settings(new)
                 self._settings = new
             return added
 
@@ -460,7 +469,7 @@ class Library:
                                                                    else (base or path)),
                         side=side, path=path, kind='custom', enabled=True, detected=False)
             new = dataclasses.replace(self._settings, roots=list(self._settings.roots) + [root])
-            config.save_settings(new, self._dir)  # written first, published only when that worked
+            self._write_settings(new)  # written first, published only when that worked
             self._settings = new
         return root
 
@@ -469,7 +478,7 @@ class Library:
         self._refuse_if_inert()
         with self._lock:
             new = dataclasses.replace(self._settings, roots=[r for r in self._settings.roots if r.id != root_id])
-            config.save_settings(new, self._dir)
+            self._write_settings(new)
             self._settings = new
         self._index.delete_root(root_id)
 
@@ -488,7 +497,7 @@ class Library:
                 return
             new = dataclasses.replace(self._settings, roots=roots)
             try:
-                config.save_settings(new, self._dir)
+                self._write_settings(new)
             except OSError:
                 log.exception('could not save the detected folders')
                 return

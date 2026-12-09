@@ -164,3 +164,9 @@ def test_main_checks_the_port_before_it_builds_the_library(folder, monkeypatch, 
     main_mod.main(['--no-browser'])
     assert 'already running' in capsys.readouterr().out
     # main kept its lock for the life of the process; release() lets the next test take it
+
+
+def test_the_did_not_answer_text_at_the_top_port():
+    top = main_mod._not_answering_text('/data', 65535)
+    assert 'on port 65535.' in top and 'next' not in top
+    assert 'on port 8785 or the next 29.' in main_mod._not_answering_text('/data', 8785)
