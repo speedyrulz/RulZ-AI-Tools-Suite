@@ -94,7 +94,7 @@ def test_a_root_whose_scan_raises_keeps_old_rows_and_the_records_so_far(tmp_path
         assert len(lib._index.all_files()) == 3
         new = make_st(root_dir / 'new.safetensors', {'n': ('F32', [2])})
 
-        def failing(root, distro, emit, errors, cancel=None, known=None):
+        def failing(root, distro, emit, errors, cancel=None, known=None, has_known=None):
             st = new.stat()
             emit(scan.build_record(root, str(new), st.st_size, st.st_mtime, 'safetensors', False, str(new), None, ''))
             raise RuntimeError('boom')

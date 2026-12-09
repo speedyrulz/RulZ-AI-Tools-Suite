@@ -549,7 +549,7 @@ def test_b3_close_waits_for_the_scan_thread_before_closing_the_index(tmp_path, m
     a.mkdir()
     entered = threading.Event()
 
-    def slow_scan(root, distro, emit, errors, cancel=None, known=None):
+    def slow_scan(root, distro, emit, errors, cancel=None, known=None, has_known=None):
         entered.set()
         cancel.wait(10)
         time.sleep(0.3)  # still busy for a moment after the cancel

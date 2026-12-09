@@ -85,6 +85,7 @@ class Index:
         self._revision = 0
         self._closed = False
         self.rebuilt: dict | None = None  # set when a damaged index was moved aside and a new one made
+        self.replaced: dict | None = None  # set when the user had the index replaced (replace_on_purpose)
         self._open()
 
     # ---- opening, and a damaged file
@@ -139,6 +140,20 @@ class Index:
         log.warning('the index was damaged (%s): kept as %s, a new index is made', reason, kept)
         self._conn().executescript(SCHEMA)
         self.rebuilt = {'reason': reason, 'kept': str(kept), 'at': time.time()}
+
+    def replace_on_purpose(self) -> Path:
+        """The user asked for a clean index: every connection is closed, index.sqlite and its -wal / -shm are moved
+        aside as index.sqlite.before-rebuild-<time> (never overwritten, never deleted) and a new, empty index is
+        made. Returns the kept file. When the move fails nothing is changed (IndexMoveError); the connections that
+        were closed are opened again by the threads that use them next. The caller makes sure no other thread is
+        writing (a scan, hashing, a Civitai run or a file action): a page read at this very moment can fail once."""
+        self._drop_conns()
+        kept = self._move_aside('before-rebuild')
+        log.warning('the index was replaced on purpose: the old one is kept as %s, a new index is made', kept)
+        self._conn().executescript(SCHEMA)
+        self.replaced = {'kept': str(kept), 'at': time.time()}
+        self._bump()
+        return kept
 
     @staticmethod
     def _quick_check(conn: sqlite3.Connection) -> list[str]:
@@ -195,15 +210,15 @@ class Index:
                 pass
         self._local = threading.local()
 
-    def _move_aside(self) -> Path:
-        """index.sqlite -> index.sqlite.broken-<time>, and its -wal / -shm to ...broken-<time>-wal / -shm. A name that
-        is taken is never overwritten. If a rename fails, the ones already done are undone and IndexMoveError is
-        raised."""
+    def _move_aside(self, label: str = 'broken') -> Path:
+        """index.sqlite -> index.sqlite.<label>-<time>, and its -wal / -shm to ...<label>-<time>-wal / -shm (label:
+        'broken' for a damaged file, 'before-rebuild' for one replaced on purpose). A name that is taken is never
+        overwritten. If a rename fails, the ones already done are undone and IndexMoveError is raised."""
         stamp = time.strftime('%Y%m%d-%H%M%S')
-        base = self.path.with_name('%s.broken-%s' % (self.path.name, stamp))
+        base = self.path.with_name('%s.%s-%s' % (self.path.name, label, stamp))
         n = 2
         while any(os.path.lexists(str(base) + s) for s in ('', '-wal', '-shm')):
-            base = self.path.with_name('%s.broken-%s-%d' % (self.path.name, stamp, n))
+            base = self.path.with_name('%s.%s-%s-%d' % (self.path.name, label, stamp, n))
             n += 1
         moves = [(self.path, base)]
         for s in ('-wal', '-shm'):
@@ -246,6 +261,25 @@ class Index:
             with self._lock:
                 self._conns.append(conn)
         return conn
+
+    def release_thread(self) -> None:
+        """Close the calling thread's connection, if it has one. A background thread calls this when its work ends
+        (a scan, a file action, a hash run, a Civitai run, the startup): without it every new thread would leave a
+        connection open until close(). Safe to call twice or after close(); the thread may use the index again
+        (a new connection is made then)."""
+        conn = getattr(self._local, 'conn', None)
+        if conn is None:
+            return
+        self._local.conn = None
+        with self._lock:
+            try:
+                self._conns.remove(conn)
+            except ValueError:
+                pass
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
 
     @property
     def revision(self) -> int:
@@ -457,6 +491,10 @@ class Index:
 
     def keys_for_root(self, root_id: str) -> list[str]:
         return [r['key'] for r in self._conn().execute('SELECT key FROM files WHERE root_id=?', (root_id,))]
+
+    def has_rows(self, root_id: str) -> bool:
+        """Does the index hold at least one row of this root? (One indexed look-up, not a list of the keys.)"""
+        return self._conn().execute('SELECT 1 FROM files WHERE root_id=? LIMIT 1', (root_id,)).fetchone() is not None
 
     def rows_by_real(self, side: str, real_path: str) -> list[dict]:
         return [self._row(r) for r in

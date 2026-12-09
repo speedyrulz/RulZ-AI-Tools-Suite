@@ -34,7 +34,7 @@ NiceGUI. Then click **Launch**: a console window opens and the app opens in your
 Double-click **`start-windows.bat`**.
 
 The first run creates a virtual environment (`.venv`) and installs the dependencies. After that the app opens in your
-browser at <http://localhost:8785>. You need Python 3.10 or newer (<https://www.python.org/downloads/>, tick "Add
+browser at <http://localhost:8785>. You need Python 3.11 or newer (<https://www.python.org/downloads/>, tick "Add
 python.exe to PATH" during install).
 
 ### WSL / Ubuntu
@@ -94,7 +94,13 @@ files under 1 MB are skipped).
 - **Settings:** manage scanned folders, choose the WSL distro, configure automatic hashing and Civitai lookups, set how
   many days deleted files are kept, and switch between dark and light themes. While files are looked up on Civitai, a
   line under the button shows how far it is; if the run stops (for example because Civitai asks to slow down), the line
-  says why.
+  says why. If `settings.json` lists the same folder id twice, the second entry is ignored and the Settings tab says
+  so once; the next time you change a setting the file is written without it.
+- **Rebuild index** (Settings, *Index*): makes a new, empty index and scans your folders again. Every file is hashed
+  again (the confirm window says how much data that is) and the Civitai details are fetched again. The index you had
+  is not deleted: it stays next to the new one as `index.sqlite.before-rebuild-<date>` in the data folder. Your model
+  files are never touched. The button is off, with the reason, while a scan, hashing, a Civitai lookup or a file
+  action is running, and while the settings file has a problem.
 
 **Hash all** and the automatic hashing after a scan only cover folders that are turned on in **Settings**. If Civitai
 asks the app to slow down, the lookup waits (as long as Civitai asks, at most 5 minutes; otherwise 30, 60 and 120
@@ -181,11 +187,13 @@ What you can find there:
 - `settings.json`: your settings and folder list.
 - `settings.json.bak`: a copy of the last good settings, used by **Use the backup** above.
 - `index.sqlite`: the index of your model files and their hashes.
-- `app.log` and `actions.log`: what the app did, and every rename, move, delete, restore and empty.
+- `app.log` and `actions.log`: what the app did, and every rename, move, delete, restore and empty. When
+  `actions.log` passes 5 MB it becomes `actions.log.1` (one older file is kept) and a new one starts.
 - `app.lock`: lets the app tell that it is already running. It is empty; do not delete it while the app runs.
 - `settings.json.broken-<date>`, `settings.json.bak.broken-<date>` and `index.sqlite.broken-<date>`: a file the app
-  set aside after a problem (the index may also have `-wal` and `-shm` files with it). They are never deleted for
-  you; delete them yourself when you no longer need them.
+  set aside after a problem (the index may also have `-wal` and `-shm` files with it). `index.sqlite.before-rebuild-<date>`
+  is the index you had before **Rebuild index**. They are never deleted for you; delete them yourself when you no
+  longer need them.
 
 Set `RULZ_ML_HOME` before starting the app to use another folder.
 

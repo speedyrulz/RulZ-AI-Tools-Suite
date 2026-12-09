@@ -447,6 +447,16 @@ def test_a_batch_the_helper_fails_as_a_whole_fails_each_of_its_ids_and_the_next_
     assert sorted(entries_by_id(lib)) == sorted(ids[:MAX_IDS])  # the failed batch was really not run
 
 
+def test_empty_refuses_no_entries_whatever_it_is_given(make_lib, agent):
+    """'Choose an entry.' for an empty list, and for an empty iterable too (it is made a list first)."""
+    lib = make_lib()
+    for nothing in ([], (), iter([]), (e for e in [])):
+        with pytest.raises(ValueError) as e:
+            lib.empty(nothing)
+        assert str(e.value) == 'Choose an entry.'
+    assert lib.action_status()['running'] is False
+
+
 def test_every_id_sent_gets_a_result(make_lib, agent, monkeypatch):
     lib = make_lib()
     monkeypatch.setattr(lib, '_op', lambda side, req, *a, **kw: {'results': [{'id': req['ids'][0], 'ok': True,
