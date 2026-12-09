@@ -184,6 +184,14 @@ def remove_sent(sent: list[vast.Source]) -> None:
 NO_TOKEN_FOR_RETRY = 'No Hugging Face token is configured: add one in Settings, then Retry with token.'
 
 
+def cache_hub_dir(folder: str | None, info: dict | None) -> str:
+    """Where the Hugging Face cache layout puts repos for the folder in the Send dialog: the folder itself when it is
+    already named hub, else its hub subfolder (as remote_agent's Runner.cache_dir does). With no folder typed yet, the
+    instance's own HF_HOME."""
+    base = (folder or '').strip() or (((info or {}).get('hf_home') or ['HF_HOME'])[0])
+    return base.rstrip('/') if posixpath.basename(base.rstrip('/')) == 'hub' else posixpath.join(base, 'hub')
+
+
 def retry_token_problem(with_token: bool | None) -> str:
     """Why a card's Retry cannot go ahead ('' when it can). Retry with token needs a token to send: without one it
     would quietly retry without it, and fail the same way."""
@@ -534,10 +542,10 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
         summary.text = f'{len(plan.items)} file(s), {hub.human_size(plan.total)}{skipped}'
         if plan.items:
             sample = max(plan.items, key=lambda i: i.size)
-            where = (state['info'] or {}).get('hf_home', ['HF_HOME'])[0] if layout.value == 'cache' else dest.value
-            example.text = (f'e.g. {sample.repo}/{sample.path}  ->  ' +
-                            (f'{where}/hub/{sample.kind}s--{sample.repo.replace("/", "--")}/...'
-                             if layout.value == 'cache' else posixpath.join(where or '', sample.dest)))
+            example.text = f'e.g. {sample.repo}/{sample.path}  ->  ' + (
+                posixpath.join(cache_hub_dir(dest.value, state['info']),
+                               f'{sample.kind}s--{sample.repo.replace("/", "--")}', '...')
+                if layout.value == 'cache' else posixpath.join(dest.value or '', sample.dest))
         update_warning()
 
     def on_layout() -> None:

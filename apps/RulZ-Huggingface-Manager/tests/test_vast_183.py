@@ -20,7 +20,7 @@ from huggingface_hub.hf_api import RepoFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from rulz_hf_manager import config, hub, vast  # noqa: E402
+from rulz_hf_manager import config, hub, remote_agent, vast  # noqa: E402
 from rulz_hf_manager.platform_utils import config_dir  # noqa: E402
 from rulz_hf_manager.ui import vast_page  # noqa: E402
 
@@ -1106,6 +1106,14 @@ def test_instance_list_reads_every_v1_page(monkeypatch):
     ([{'instances': [_row(1)], 'next_token': 't1', 'total_instances': 2},
       {'instances': [], 'total_instances': 2}], 'says there are 2'),
     ([{'detail': 'nope'}], 'could not read'),
+    # second review (Codex, Sonnet): rows the app cannot read, a token cycle, a count given on an earlier page only
+    ([{'instances': [_row(1), {'actual_status': 'running'}]}], 'without a usable id'),
+    ([{'instances': [_row(1), {**_row(2), 'id': 'abc'}]}], 'without a usable id'),
+    ([{'instances': [_row(1), 'junk']}], 'without a usable id'),
+    ([{'instances': [_row(1)], 'next_token': 'a'}, {'instances': [_row(2)], 'next_token': 'b'},
+      {'instances': [_row(3)], 'next_token': 'a'}, {'instances': [_row(4)]}], 'same page'),
+    ([{'instances': [_row(1)], 'next_token': 't1', 'total_instances': 3},
+      {'instances': [_row(2)]}], 'says there are 3'),
 ])
 def test_instance_list_refuses_a_partial_answer(monkeypatch, pages, match):
     _fake_api(monkeypatch, pages)
@@ -1150,6 +1158,37 @@ def test_instance_list_url_is_from_the_server_root(monkeypatch, env, url):
     monkeypatch.setattr(vast.urllib.request, 'urlopen', urlopen)
     assert vast.list_instances() == []
     assert [r.full_url for r in sent] == [url] and sent[0].get_header('Authorization') == 'Bearer k'
+
+
+def test_instance_list_accepts_a_numeric_text_id(monkeypatch):
+    _fake_api(monkeypatch, [{'instances': [{**_row(7), 'id': '7'}], 'total_instances': 1}])
+    assert [i.id for i in vast.list_instances()] == [7]
+
+
+@pytest.mark.parametrize('body', [b'<html>busy</html>', b'\xff\xfe not utf-8'])
+def test_an_unreadable_vast_answer_is_a_plain_error(monkeypatch, body):
+    monkeypatch.setattr(vast, 'api_key', lambda: 'k')
+    monkeypatch.setattr(vast.urllib.request, 'urlopen', lambda req, timeout=None: _Answer(body))
+    with pytest.raises(vast.VastError, match='could not read'):
+        vast.list_instances()
+
+
+@pytest.mark.parametrize('folder, info, hub', [
+    ('/workspace/custom', None, '/workspace/custom/hub'),
+    ('/workspace/.hf_home/hub', None, '/workspace/.hf_home/hub'),
+    ('/workspace/.hf_home/hub/', None, '/workspace/.hf_home/hub'),
+    ('', {'hf_home': ['/workspace/.hf_home']}, '/workspace/.hf_home/hub'),
+    ('', {'hf_home': []}, 'HF_HOME/hub'),
+    (None, None, 'HF_HOME/hub'),
+])
+def test_cache_example_shows_where_the_instance_puts_the_files(folder, info, hub):
+    """The Send dialog's example for the Hugging Face cache layout follows the folder box, like remote_agent's
+    Runner.cache_dir (live test and second review, 2026-12-09: it showed the detected HF_HOME instead)."""
+    assert vast_page.cache_hub_dir(folder, info) == hub
+    if folder:
+        runner = remote_agent.Runner.__new__(remote_agent.Runner)
+        runner.dest = folder
+        assert runner.cache_dir().replace('\\', '/').rstrip('/') == hub  # remote_agent runs on Linux; os.path here
 
 
 @pytest.mark.parametrize('code, match', [(401, 'refused the API key'), (403, 'refused the API key'),
