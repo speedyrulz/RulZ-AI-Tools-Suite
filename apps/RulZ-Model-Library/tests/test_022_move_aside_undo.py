@@ -89,3 +89,19 @@ def test_a_move_whose_undo_was_complete_still_says_nothing_was_changed(tmp_path,
         assert not [p for p in tmp_path.iterdir() if '.before-rebuild-' in p.name]
     finally:
         idx.close()
+
+    # The message itself, through the damaged-index path (it is raised there; a requested rebuild keeps only the
+    # cause): a junk index with a -wal, the -wal rename refused, the undo of index.sqlite's rename working.
+    damaged = tmp_path / 'damaged'
+    damaged.mkdir()
+    junk = damaged / 'index.sqlite'
+    junk.write_bytes(JUNK)
+    Path(str(junk) + '-wal').write_bytes(WAL)
+    with monkeypatch.context() as m:
+        m.setattr(index_mod.os, 'rename', refuse_wal)
+        with pytest.raises(index_mod.IndexMoveError) as err:
+            Index(junk)
+    assert type(err.value) is index_mod.IndexMoveError  # not the "could not be undone" kind
+    assert 'Nothing was changed' in str(err.value)
+    assert junk.read_bytes() == JUNK and Path(str(junk) + '-wal').read_bytes() == WAL
+    assert not [p for p in damaged.iterdir() if '.broken-' in p.name]
