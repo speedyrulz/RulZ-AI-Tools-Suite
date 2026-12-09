@@ -411,7 +411,7 @@ def test_forget_host_key_deletes_only_that_instances_file():
 def test_key_refusal_does_not_reconnect(monkeypatch):
     vast.save_attached(A)
     looked: list = []
-    monkeypatch.setattr(vast, 'reconnect', lambda c: looked.append(c))
+    monkeypatch.setattr(vast, 'reconnect', lambda c, **kw: looked.append(c))
     _fake_ssh(monkeypatch, [(255, b'root@1.1.1.1: Permission denied (publickey).')])
     with pytest.raises(vast.KeyRefused, match='refused your ssh key'):
         vast.Remote(A).call('info')
@@ -424,7 +424,7 @@ def test_key_refusal_does_not_reconnect(monkeypatch):
 
 def test_follow_stops_at_a_key_refusal(monkeypatch):
     looked, sleeps, streams = [], [], []
-    monkeypatch.setattr(vast, 'reconnect', lambda c: looked.append(c))
+    monkeypatch.setattr(vast, 'reconnect', lambda c, **kw: looked.append(c))
     monkeypatch.setattr(vast.time, 'sleep', sleeps.append)
 
     def stream(self, cmd, **args):
@@ -449,12 +449,12 @@ def test_follow_looks_for_a_moved_instance_once_on_a_changed_host_key(monkeypatc
         return iter([{'state': 'done', 'files_done': 1}])
 
     monkeypatch.setattr(vast.Remote, 'stream', stream)
-    monkeypatch.setattr(vast, 'reconnect', lambda c: looked.append(c) or A_MOVED)
+    monkeypatch.setattr(vast, 'reconnect', lambda c, **kw: looked.append(c) or A_MOVED)
     assert vast.follow('job', conn=A)['state'] == 'done'
     assert hosts == [A.host, A_MOVED.host] and looked == [A] and sleeps == []
     # Not moved (nothing else answers): the plain message at once, no waiting.
     looked.clear()
-    monkeypatch.setattr(vast, 'reconnect', lambda c: looked.append(c))
+    monkeypatch.setattr(vast, 'reconnect', lambda c, **kw: looked.append(c))
     with pytest.raises(vast.HostKeyChanged):
         vast.follow('job', conn=A)
     assert looked == [A] and sleeps == []
@@ -849,7 +849,7 @@ def test_stream_explains_an_ssh_that_ended_before_reading_the_program(monkeypatc
 def test_follow_gets_the_clear_message_when_ssh_ended_before_reading_the_program(monkeypatch):
     _dead_ssh(monkeypatch, HOST_KEY_CHANGED)
     looked: list = []
-    monkeypatch.setattr(vast, 'reconnect', lambda c: looked.append(c))
+    monkeypatch.setattr(vast, 'reconnect', lambda c, **kw: looked.append(c))
     monkeypatch.setattr(vast.time, 'sleep', lambda s: None)
     with pytest.raises(vast.HostKeyChanged):
         vast.follow('j1', conn=A)
@@ -994,13 +994,17 @@ def test_attach_keeps_a_changed_host_key(monkeypatch):
     inst = vast.Instance(id=111, status='running', label='Instance 111 - A',
                          routes=[{'route': 'direct', 'host': '1.1.1.1', 'port': 40001},
                                  {'route': 'proxy', 'host': 'ssh4.vast.ai', 'port': 10111}])
-    monkeypatch.setattr(vast, 'reconnect', lambda c: None)
-    _fake_ssh(monkeypatch, [(255, HOST_KEY_CHANGED), (255, b'ssh: connect to host ssh4.vast.ai: Connection refused')])
+    monkeypatch.setattr(vast, 'reconnect', lambda c, **kw: None)
+    monkeypatch.setattr(vast, 'list_instances', lambda: [inst])  # Attach looks the instance up afresh first
+    runs = _fake_ssh(monkeypatch, [(255, HOST_KEY_CHANGED),
+                                   (255, b'ssh: connect to host ssh4.vast.ai: Connection refused')])
     with pytest.raises(vast.HostKeyChanged) as caught:
         vast.attach_instance(inst)
     e = caught.value
     assert e.conn.host == '1.1.1.1' and e.conn.instance_id == 111
-    assert 'different host key' in str(e) and 'Could not connect' in str(e)
+    # 1.8.4: a changed host key stops the attach; the proxy route is not tried after it.
+    assert [c.host for c in runs] == ['1.1.1.1']
+    assert 'different host key' in str(e) and 'Could not connect' not in str(e)
     assert 'press' not in str(e) and 'press' not in e.why  # no card with that button exists while attaching
 
 

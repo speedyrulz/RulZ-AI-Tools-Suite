@@ -839,8 +839,17 @@ async def vast_page() -> None:
                 ui.button('Detach', icon='link_off', on_click=lambda: detach()).props('flat no-caps')
 
     def show_attached_error(e: BaseException, conn: vast.Conn) -> None:
+        # Forget only for the card's own address: a changed key at another route (the proxy while the direct one only
+        # refused) is shown, but Forget and the Test after it would act on the card's address, not on that route.
         render_attached(conn, error=hub.friendly_error(e) if not isinstance(e, vast.VastError) else str(e),
-                        host_key_changed=isinstance(e, vast.HostKeyChanged))
+                        host_key_changed=isinstance(e, vast.HostKeyChanged)
+                        and (e.conn is None or vast.same_address(e.conn, conn)))
+
+    def key_changed_at(e: BaseException, now: vast.Conn | None) -> bool:
+        """A changed host key at the address attached now: the call found the instance moved and saved its new address,
+        which answered with a changed key. Not stale, though the address changed during the call: drawn on the card
+        for ``now``, so its Forget acts on the new address (never the old one, maybe another rental by now)."""
+        return isinstance(e, vast.HostKeyChanged) and vast.same_address(e.conn, now)
 
     async def confirm_forget_key(conn: vast.Conn, why: str = '', ok_label: str = 'Forget key') -> bool:
         """Ask, then delete ``conn``'s saved host key. True when it was forgotten."""
@@ -880,7 +889,7 @@ async def vast_page() -> None:
                     render_attached(now)
                     ui.notify(f'Another tab attached {now.title} meanwhile: showing it now.' if now
                               else 'The instance was detached in another tab meanwhile.', type='warning')
-            elif error is not None and not vast.same_address(conn, now):
+            elif error is not None and not vast.same_address(conn, now) and not key_changed_at(error, now):
                 render_attached(now)  # the error came from the address it left meanwhile: stale, not drawn
             elif error is not None:
                 show_attached_error(error, now)
@@ -1165,12 +1174,14 @@ async def vast_page() -> None:
                 render_jobs()
         except Exception as e:  # noqa: BLE001
             # Not when another tab reconnected the instance at a new address meanwhile: the error came from the old
-            # one (maybe another rental by now) and is stale; the next refresh uses the new address.
+            # one (maybe another rental by now) and is stale; the next refresh uses the new address. Except a changed
+            # host key at the new address itself (this call moved the instance there): drawn for the new address.
+            now = vast.attached()
             if ticket == state['jobs_ticket'] and not attached_elsewhere_shown() \
-                    and vast.same_address(conn, vast.attached()):
+                    and (vast.same_address(conn, now) or key_changed_at(e, now)):
                 render_jobs(str(e))
                 if isinstance(e, vast.HostKeyChanged):
-                    show_attached_error(e, conn)
+                    show_attached_error(e, now)
         finally:
             if state.get('jobs_inflight') == ticket:
                 state['jobs_inflight'] = None
