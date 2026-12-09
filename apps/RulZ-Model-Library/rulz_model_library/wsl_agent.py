@@ -3,6 +3,8 @@ file actions (rename, move, verified copy, holding folder) there.
 
     python3 wsl_agent.py ping
     python3 wsl_agent.py scan [kind=]<root>...        kind is comfyui, trainer, llm, hf_cache or custom
+    python3 wsl_agent.py scan-list [kind=]<root>...   the same walk and lines, without reading any header
+    python3 wsl_agent.py scan-headers                 stdin: one JSON line per file {"root": ..., "path": ...}
     python3 wsl_agent.py hash <path>
     python3 wsl_agent.py find-comfyui
     python3 wsl_agent.py find-hf-cache
@@ -12,6 +14,11 @@ One JSON object per line on stdout, flushed after each. scan, hash and the find 
 files, always through fsops.py (the same code the app runs on Windows): {"op": ..., ...} as one argument, answered by
 progress lines (copies only), then one {"type": "result", ...} or {"type": "error", "message", "code"}. Errors about a
 file or folder are lines; the exit code is 0 unless the command itself is malformed.
+
+A rescan is two passes: scan-list lists every file (size, mtime, link, format; no header), the app keeps the rows whose
+size and mtime did not change, and scan-headers reads the headers of the others only. scan-headers reads ALL of its
+standard input (paths are never on the command line: its length is limited on Windows) before it prints anything, and
+looks at each file fresh: the lines carry that moment's size, mtime and header, and a file that is gone prints nothing.
 """
 from __future__ import annotations
 
@@ -78,7 +85,19 @@ def _split_root(arg: str):
     return 'custom', arg
 
 
-def cmd_scan(args) -> int:
+def _file_line(root: str, item: dict, with_header: bool) -> dict:
+    line = {'type': 'file', 'root': root, 'path': item['path'], 'size': item['size'], 'mtime': item['mtime'],
+            'is_link': item['is_link'], 'real_path': item['real_path'], 'format': item['fmt'],
+            'error': item['error']}
+    if with_header:
+        if item['error']:  # a broken link: there is nothing to read
+            line['header'] = None
+        else:
+            line['header'], line['error'] = headers.inspect_file(item['path'], item['fmt'], item['size'])
+    return line
+
+
+def _walk(args, with_header: bool) -> int:
     if not args:
         sys.stderr.write('scan needs at least one folder\n')
         return 2
@@ -91,14 +110,78 @@ def cmd_scan(args) -> int:
                 continue
             for item in headers.iter_model_files(
                     root, kind, on_error=lambda p, m: emit({'type': 'error', 'path': p, 'message': m})):
-                if item['error']:  # a broken link: there is nothing to read
-                    header, error = None, item['error']
-                else:
-                    header, error = headers.inspect_file(item['path'], item['fmt'], item['size'])
-                emit({'type': 'file', 'root': root, 'path': item['path'], 'size': item['size'],
-                      'mtime': item['mtime'], 'is_link': item['is_link'], 'real_path': item['real_path'],
-                      'format': item['fmt'], 'header': header, 'error': error})
+                emit(_file_line(root, item, with_header))
                 state['count'] += 1
+    emit({'type': 'done', 'count': state['count']})
+    return 0
+
+
+def cmd_scan(args) -> int:
+    return _walk(args, True)
+
+
+def cmd_scan_list(args) -> int:
+    """The walk of `scan` without the header reads: the same files in the same order, each line with what is known
+    from the directory alone (no "header" key; "error" is only the broken-link message)."""
+    return _walk(args, False)
+
+
+def _fresh_item(path: str, on_error):
+    """What iter_model_files would have yielded for this path right now, or None when it would not list it (gone, not
+    a model format, a small .bin/.pt): the walker's own per-file rules (headers.model_file_item); a file that is gone
+    is silent, as a scan now would not list it."""
+    return headers.model_file_item(path, on_error, missing_ok=True)
+
+
+def _through_folder_link(root: str, path: str) -> bool:
+    """A folder between root and the file is a link now (or the file is not under root): the walker (os.walk,
+    followlinks=False) would not reach the file, so scan-headers does not list it either. No root: no check."""
+    if not root:
+        return False
+    root = os.path.normpath(root)
+    d = os.path.dirname(os.path.normpath(path))
+    while len(d) > len(root):
+        if os.path.islink(d):
+            return True
+        d = os.path.dirname(d)
+    return d != root
+
+
+def cmd_scan_headers(args) -> int:
+    """Reads the headers of the files given on standard input, one JSON object {"root", "path"} per line (a JSON
+    string is a path with no root; one per line because file names can contain newlines). Everything is read from
+    standard input before the first line is printed, so a long list can never block against a full output pipe."""
+    if args:
+        sys.stderr.write('scan-headers takes its paths on standard input\n')
+        return 2
+    state = {'count': 0}
+    with Heartbeat(lambda: {'type': 'progress', 'files': state['count']}):
+        raw = sys.stdin.buffer.read()
+        wanted = []
+        for text in raw.decode('utf-8', errors='replace').split('\n'):
+            text = text.strip()
+            if not text:
+                continue
+            try:
+                obj = json.loads(text)
+            except ValueError:
+                emit({'type': 'error', 'path': '', 'message': 'scan-headers: a line is not JSON'})
+                continue
+            if isinstance(obj, str):
+                obj = {'path': obj}
+            if not isinstance(obj, dict) or not isinstance(obj.get('path'), str):
+                emit({'type': 'error', 'path': '', 'message': 'scan-headers: a line has no path'})
+                continue
+            wanted.append((str(obj.get('root') or ''), obj['path']))
+        on_error = lambda p, m: emit({'type': 'error', 'path': p, 'message': m})  # noqa: E731
+        for root, path in wanted:
+            if _through_folder_link(root, path):
+                continue
+            item = _fresh_item(path, on_error)
+            if item is None:
+                continue
+            emit(_file_line(root, item, True))
+            state['count'] += 1
     emit({'type': 'done', 'count': state['count']})
     return 0
 
@@ -108,23 +191,39 @@ def cmd_hash(args) -> int:
         sys.stderr.write('hash needs exactly one path\n')
         return 2
     path = args[0]
+    changed = {'type': 'error', 'path': path, 'message': 'the file changed while it was hashed'}
     try:
-        st = os.stat(path)
-        total = st.st_size
         h = hashlib.sha256()
         state = {'done': 0}
-        with Heartbeat(lambda: {'type': 'progress', 'done': state['done'], 'total': total}):
-            with open(path, 'rb') as f:
+        # The checks use the OPENED file (fstat of the handle) and then confirm that the path still names that very
+        # file (same device and inode): a rename over the path during the read leaves the old bytes under a new name.
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0))
+        try:
+            st = os.fstat(fd)
+            f = open(fd, 'rb')  # takes over the descriptor: it is closed with the file
+        except BaseException:
+            os.close(fd)
+            raise
+        with f:
+            if not os.path.samestat(st, os.stat(path)):  # replaced between the open and now
+                emit(changed)
+                return 0
+            total = st.st_size
+            with Heartbeat(lambda: {'type': 'progress', 'done': state['done'], 'total': total}):
                 while True:
                     block = f.read(CHUNK)
                     if not block:
                         break
                     h.update(block)
                     state['done'] += len(block)
-        st2 = os.stat(path)
-        if st2.st_size != st.st_size or st2.st_mtime != st.st_mtime:
-            emit({'type': 'error', 'path': path, 'message': 'the file changed while it was hashed'})
-            return 0
+            st2 = os.fstat(fd)
+            if st2.st_size != st.st_size or st2.st_mtime != st.st_mtime:
+                emit(changed)
+                return 0
+            st3 = os.stat(path)
+            if not os.path.samestat(st, st3) or st3.st_size != st.st_size or st3.st_mtime != st.st_mtime:
+                emit(changed)
+                return 0
         emit({'type': 'hash', 'sha256': h.hexdigest(), 'size': st.st_size, 'mtime': st.st_mtime})
     except OSError as e:
         emit({'type': 'error', 'path': path, 'message': str(e)})
@@ -221,8 +320,13 @@ def cmd_fileop(args) -> int:
 
     def notify(kind, path, ident=None) -> None:
         line = {'type': kind, 'path': path}
-        if ident:  # (st_dev, st_ino) of a partial this run created: cleanup removes only that very file
-            line.update(dev=ident[0], ino=ident[1])
+        if ident:  # (st_dev, st_ino, gen) of a partial this run created: cleanup removes only that very file
+            gen = ident[2] if len(ident) > 2 else None
+            is_int = isinstance(gen, int) and not isinstance(gen, bool)
+            if gen is None or is_int:  # anything else: no identity at all (the partial is never removed by it)
+                line.update(dev=ident[0], ino=ident[1])
+                if is_int:  # None: the file system keeps no generation
+                    line['gen'] = gen
         safe_emit(line)
 
     stop = threading.Event()
@@ -257,8 +361,9 @@ def cmd_fileop(args) -> int:
     return 0
 
 
-COMMANDS = {'ping': cmd_ping, 'scan': cmd_scan, 'hash': cmd_hash, 'find-comfyui': cmd_find_comfyui,
-            'find-hf-cache': cmd_find_hf_cache, 'fileop': cmd_fileop}
+COMMANDS = {'ping': cmd_ping, 'scan': cmd_scan, 'scan-list': cmd_scan_list, 'scan-headers': cmd_scan_headers,
+            'hash': cmd_hash, 'find-comfyui': cmd_find_comfyui, 'find-hf-cache': cmd_find_hf_cache,
+            'fileop': cmd_fileop}
 
 
 def main(argv) -> int:

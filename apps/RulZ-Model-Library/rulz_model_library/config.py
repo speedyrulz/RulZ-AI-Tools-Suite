@@ -5,6 +5,7 @@ import json
 import logging
 import logging.handlers
 import os
+import stat
 import sys
 import time
 from dataclasses import asdict, dataclass, field
@@ -79,10 +80,11 @@ def settings_to_dict(s: Settings) -> dict:
     return d
 
 
-def _check_settings(data) -> tuple[Settings, list[str]]:
+def _check_settings(data, dupes: list[str] | None = None) -> tuple[Settings, list[str]]:
     """Settings from a JSON object, and the names of the known keys whose value the app does not accept. Each such
     field falls back to its default, except holding_days, which becomes 0 (never): an unreadable number of days must
-    not turn the permanent removal on. Unknown and absent keys are fine."""
+    not turn the permanent removal on. Unknown and absent keys are fine. A repeated folder id is dropped (the first
+    one stays) and is not a problem; when `dupes` is given the dropped ids are added to it."""
     s = Settings()
     bad: list[str] = []
     if not isinstance(data, dict):
@@ -127,6 +129,8 @@ def _check_settings(data) -> tuple[Settings, list[str]]:
             elif r.id not in seen:  # a repeated id is dropped, as before
                 seen.add(r.id)
                 roots.append(r)
+            elif dupes is not None and r.id not in dupes:
+                dupes.append(r.id)
         if rejected and 'roots' not in bad:
             bad.append('roots')
         s.roots = roots
@@ -153,6 +157,8 @@ class SettingsStatus:
     # settings.json.bak: 'none' (definitely not there), 'ok', 'damaged', 'invalid' or 'unreadable' (there, but it
     # could not be read now: held by another program, permission denied, ...)
     backup_state: str = 'none'
+    # ids of folder entries dropped because an earlier entry had the same id (not a problem: only told to the user)
+    duplicate_roots: list[str] = field(default_factory=list)
 
     @property
     def backup_exists(self) -> bool:
@@ -190,10 +196,12 @@ def _parse(raw: bytes) -> tuple[Settings, SettingsStatus]:
         return Settings(), SettingsStatus('damaged', detail=str(e))
     if not isinstance(data, dict):
         return Settings(), SettingsStatus('damaged', detail='not a JSON object')
-    s, bad = _check_settings(data)
+    dupes: list[str] = []
+    s, bad = _check_settings(data, dupes)
     if bad:
-        return s, SettingsStatus('invalid', detail='values not accepted: %s' % ', '.join(bad), invalid_fields=bad)
-    return s, SettingsStatus('ok')
+        return s, SettingsStatus('invalid', detail='values not accepted: %s' % ', '.join(bad), invalid_fields=bad,
+                                 duplicate_roots=dupes)
+    return s, SettingsStatus('ok', duplicate_roots=dupes)
 
 
 def _read_file(path: Path) -> tuple[Settings, SettingsStatus, bytes | None]:
@@ -331,8 +339,30 @@ def ensure_backup(folder: Path | None = None) -> None:
 def _replace_bad_file(folder: Path | None, raw: bytes) -> Path | None:
     """Write raw as the new settings.json and keep the old one as settings.json.broken-<time>. The new file is
     written to a temp file first, so there is never a moment without a settings.json (that would read as missing).
-    Returns the kept file's path, or None when there was no settings.json to keep."""
+    Returns the kept file's path, or None when there was no settings.json to keep.
+
+    A read-only settings.json (Windows) cannot be replaced, and a hard link kept of it shares its attributes, so that
+    copy could not be removed again after a failure either. The attribute is therefore lifted first, before anything
+    is made (a file whose attribute cannot be lifted is refused with ValueError, nothing changed), and put back on
+    whichever file is left holding the old bytes."""
     path = settings_path(folder)
+    lifted = _lift_or_refuse(path, 'The settings file')
+    try:
+        kept = _swap_in_settings(path, raw)
+    except BaseException:
+        if lifted:
+            _set_readonly(path)  # nothing was swapped (the kept copy is already removed): as the user had the file
+        raise
+    if lifted and kept is not None:
+        _set_readonly(kept)  # the kept copy is as the user had the file
+    return kept
+
+
+def _swap_in_settings(path: Path, raw: bytes) -> Path | None:
+    """The swap of _replace_bad_file: temp file, the old file kept under the broken name (hard link, else a copy of
+    its bytes), os.replace. A swap that fails (or is stopped by any exception) before the replace happened removes the
+    kept copy again; one stopped after the replace keeps it (then it is the only copy of the old settings). The temp
+    file is removed on every way out."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name('%s.%d.new' % (path.name, os.getpid()))
     try:
@@ -363,12 +393,17 @@ def _replace_bad_file(folder: Path | None, raw: bytes) -> Path | None:
                     raise
         try:
             _replace_retrying(tmp, path)
-        except OSError:
-            if kept is not None:
+        except BaseException:  # any way out (also an interrupt): the callers restore the rest
+            # Only a swap that did not happen takes the kept copy back. os.replace moves tmp away, so when tmp is gone
+            # the new file is in place and the kept copy is the only copy of the old settings: it stays.
+            if kept is not None and os.path.lexists(tmp):
                 try:
                     os.unlink(kept)
                 except OSError:
-                    pass
+                    logging.getLogger(__name__).warning('could not remove %s again', kept)
+            elif kept is not None:
+                logging.getLogger(__name__).warning('the settings swap was stopped after the new file was in place; '
+                                                    'the old settings are kept as %s', kept)
             raise
         return kept
     finally:
@@ -376,6 +411,38 @@ def _replace_bad_file(folder: Path | None, raw: bytes) -> Path | None:
             tmp.unlink()
         except OSError:
             pass
+
+
+def _lift_readonly(path: Path) -> bool:
+    """Windows only: clear the read-only attribute of path. True when it was set and is cleared now; False when it
+    was not set (or there is no file to look at). Raises OSError when it is set and could not be cleared."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return False  # no file (or it cannot be looked at): nothing to lift; what follows goes as it would
+    if mode & stat.S_IWRITE:
+        return False
+    os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    return True
+
+
+def _lift_or_refuse(path: Path, what: str) -> bool:
+    """_lift_readonly, or ValueError (nothing was changed) when the attribute is set and cannot be lifted: a copy
+    kept as a hard link of a read-only file could not be removed again after a failed way out."""
+    try:
+        return _lift_readonly(path)
+    except OSError as e:
+        raise ValueError('%s (%s) is read-only, and that could not be changed (%s). Remove the read-only attribute '
+                         'and try again. Nothing was changed.' % (what, path.name, e)) from e
+
+
+def _set_readonly(path: Path) -> None:
+    try:
+        os.chmod(path, stat.S_IREAD)
+    except OSError:
+        logging.getLogger(__name__).warning('could not set the read-only attribute on %s again', path)
 
 
 def _write_new(path: Path, raw: bytes) -> None:
@@ -405,17 +472,38 @@ def settings_reset(folder: Path | None = None) -> Path:
     another program holds the file on Windows), else a copy of its bytes. The backup itself keeps its own name, so
     whatever fails, the folder never ends up with neither file (that would read as a new install, which saves the
     30-day default). When no copy can be made, ValueError and nothing is changed. The next clean start replaces
-    settings.json.bak by temp file + os.replace, which leaves a hard-linked copy with the old bytes."""
-    copy = _keep_backup_copy(folder)
+    settings.json.bak by temp file + os.replace, which leaves a hard-linked copy with the old bytes.
+
+    Read-only files (Windows): the attributes of settings.json.bak and settings.json are lifted before either copy is
+    made (a hard link shares the attribute, and a read-only copy could not be removed after a failure); one that
+    cannot be lifted refuses the reset with ValueError, nothing changed. Each attribute is put back as it was: on
+    the backup (and so on its hard-linked copy) always; on settings.json, or on its kept copy after a swap that
+    worked."""
+    path, bak = settings_path(folder), backup_path(folder)
+    raw = (json.dumps({'holding_days': 0}, indent=2) + '\n').encode('utf-8')
+    lifted_bak = _lift_or_refuse(bak, 'The backup of the settings')
     try:
-        kept = _replace_bad_file(folder, (json.dumps({'holding_days': 0}, indent=2) + '\n').encode('utf-8'))
-    except BaseException:
-        if copy is not None:
+        lifted = _lift_or_refuse(path, 'The settings file')
+        try:
+            copy = _keep_backup_copy(folder)
             try:
-                os.unlink(copy)
-            except OSError:
-                pass
-        raise
+                kept = _replace_bad_file(folder, raw)  # settings.json is writable now: nothing more to lift there
+            except BaseException:
+                if copy is not None:
+                    try:
+                        os.unlink(copy)  # before the backup's attribute goes back: a hard link shares it
+                    except OSError:
+                        logging.getLogger(__name__).warning('could not remove %s again', copy)
+                raise
+        except BaseException:
+            if lifted:
+                _set_readonly(path)  # nothing was swapped: as the user had the file
+            raise
+        if lifted and kept is not None:
+            _set_readonly(kept)  # the kept copy is as the user had the file
+    finally:
+        if lifted_bak:
+            _set_readonly(bak)
     if copy is not None:
         logging.getLogger(__name__).warning('settings reset: a copy of the settings backup was kept as %s', copy)
     return kept

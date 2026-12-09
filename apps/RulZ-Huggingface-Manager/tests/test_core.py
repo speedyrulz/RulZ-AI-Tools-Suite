@@ -287,6 +287,8 @@ def test_retry_keeps_the_status_a_fast_runner_wrote(tmp_path, monkeypatch):
         return 999999
 
     monkeypatch.setattr(remote_agent, 'spawn', spawn)
+    # This test process stands in for the runner (since 1.8.3 the instance also checks a pid's command line).
+    monkeypatch.setattr(remote_agent, 'runner_alive', lambda pid, folder: pid == os.getpid())
     st = remote_agent.cmd_retry({'id': 'j1', 'token': '', 'source': ''})
     assert st['state'] == 'running' and st['pid'] == os.getpid()
 

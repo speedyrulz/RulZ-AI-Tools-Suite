@@ -1,6 +1,7 @@
 """Walking the roots: Windows folders directly, WSL folders through wsl_agent.py. Read only."""
 from __future__ import annotations
 
+import json
 import logging
 import ntpath
 import os
@@ -64,10 +65,45 @@ def build_record(root: Root, path: str, size: int, mtime: float, fmt: str, is_li
     }
 
 
+def _unchanged(old: dict | None, item_error: str, size, mtime) -> bool:
+    """The rule to skip a header read (Windows and WSL alike): the index has a row, its header was read fine, the
+    file lists without an error and its size and mtime are the row's."""
+    return bool(old and not item_error and old.get('header_ok')
+                and same_stat(size, mtime, old.get('size'), old.get('mtime')))
+
+
+def _from_row(root: Root, old: dict, path: str, size, mtime, fmt: str, is_link: bool, real_path: str) -> dict:
+    rec = build_record(root, path, size, mtime, fmt, is_link, real_path, None, '')
+    rec.update(kind=old['kind'], base_model=old['base_model'], meta=old['meta'], tensors=old['tensors'],
+               sig=old.get('sig'))
+    return rec
+
+
+def _root_has_rows(root: Root, known, has_known) -> bool:
+    """Does the index hold any row of this root? (Only then is the two-pass WSL rescan worth its second helper
+    start.) `has_known` says so when the caller gives it (the Library does: Index.has_rows); a caller that gives
+    nothing has the index `known` belongs to asked, by has_rows, else by listing the keys. When the index cannot
+    say (an exception from any of them), False: the one-pass scan is always right."""
+    try:
+        if has_known is not None:
+            return bool(has_known())
+        owner = getattr(known, '__self__', None)
+        ask = getattr(owner, 'has_rows', None)
+        if ask is not None:
+            return bool(ask(root.id))
+        keys_for_root = getattr(owner, 'keys_for_root', None)
+        return bool(keys_for_root(root.id)) if keys_for_root else False
+    except Exception as e:  # the index could not say: the full scan is always right
+        log.warning('could not ask the index whether %s has rows (%s): one-pass scan', root.id, e)
+        return False
+
+
 def scan_root(root: Root, distro: str, emit: Callable[[dict], None], errors: list[str],
-              cancel: threading.Event | None = None, known: Callable[[str], dict | None] | None = None) -> bool:
+              cancel: threading.Event | None = None, known: Callable[[str], dict | None] | None = None,
+              has_known: Callable[[], bool] | None = None) -> bool:
     """List one root, calling emit(record) per file. Returns True only when the whole root was seen (no error, not
-    cancelled): then the caller may drop the rows this scan did not see."""
+    cancelled): then the caller may drop the rows this scan did not see. `known(key)` gives the index row of a file:
+    a file whose size and mtime did not change is not read again."""
     problems = []
 
     def note(path: str, message: str) -> None:
@@ -76,7 +112,7 @@ def scan_root(root: Root, distro: str, emit: Callable[[dict], None], errors: lis
             errors.append('%s: %s' % (path, message))
 
     if root.side == 'wsl':
-        ok = _scan_wsl(root, distro, emit, note, cancel)
+        ok = _scan_wsl(root, distro, emit, note, cancel, known if _root_has_rows(root, known, has_known) else None)
         return ok and not problems
     if not os.path.isdir(root.path):
         note(root.path, 'folder not found')
@@ -87,13 +123,9 @@ def scan_root(root: Root, distro: str, emit: Callable[[dict], None], errors: lis
         key = 'win:' + item['path']
         header, error = None, item['error']
         old = known(key) if known else None
-        if old and not error and old.get('header_ok') and same_stat(item['size'], item['mtime'], old.get('size'),
-                                                                    old.get('mtime')):
-            rec = build_record(root, item['path'], item['size'], item['mtime'], item['fmt'], item['is_link'],
-                               item['real_path'], None, '')
-            rec.update(kind=old['kind'], base_model=old['base_model'], meta=old['meta'], tensors=old['tensors'],
-                       sig=old.get('sig'))
-            emit(rec)
+        if _unchanged(old, error, item['size'], item['mtime']):
+            emit(_from_row(root, old, item['path'], item['size'], item['mtime'], item['fmt'], item['is_link'],
+                           item['real_path']))
             continue
         if not error:  # a broken link has nothing to read
             header, error = headers.inspect_file(item['path'], item['fmt'], item['size'])
@@ -102,28 +134,62 @@ def scan_root(root: Root, distro: str, emit: Callable[[dict], None], errors: lis
     return not problems
 
 
-def _scan_wsl(root: Root, distro: str, emit, note, cancel) -> bool:
+def _scan_wsl(root: Root, distro: str, emit, note, cancel, known=None) -> bool:
+    """One WSL root. With `known` (the index has rows of this root) in two passes: the helper lists the files without
+    reading a header (scan-list), the files whose size and mtime did not change are taken from their rows, and the
+    helper reads the headers of the others only (scan-headers, paths on its stdin). Without it in one pass (scan)."""
     if not distro:
         note(root.path, 'WSL is not available')
         return False
     state = {'done': False}
+    need: list[dict] = []  # pass 2: the listed files whose header has to be read
+
+    def full_record(line: dict) -> dict:
+        return build_record(root, line['path'], int(line.get('size') or 0), float(line.get('mtime') or 0),
+                            line.get('format') or '', bool(line.get('is_link')),
+                            line.get('real_path') or line['path'], line.get('header'), line.get('error') or '')
 
     def on_line(line: dict) -> None:
         t = line.get('type')
         if t == 'file':
-            emit(build_record(root, line['path'], int(line.get('size') or 0), float(line.get('mtime') or 0),
-                              line.get('format') or '', bool(line.get('is_link')),
-                              line.get('real_path') or line['path'], line.get('header'), line.get('error') or ''))
+            if known is None or 'header' in line:  # the one-pass scan (or a helper that read the header anyway)
+                emit(full_record(line))
+                return
+            size, mtime = int(line.get('size') or 0), float(line.get('mtime') or 0)
+            error = line.get('error') or ''
+            old = known('wsl:' + line['path'])
+            if _unchanged(old, error, size, mtime):
+                emit(_from_row(root, old, line['path'], size, mtime, line.get('format') or '',
+                               bool(line.get('is_link')), line.get('real_path') or line['path']))
+            elif error:  # a broken link: nothing to read
+                emit(full_record(dict(line, header=None)))
+            else:
+                need.append(line)
         elif t == 'error':
             note(line.get('path') or root.path, line.get('message') or 'error')
         elif t == 'done':
             state['done'] = True
 
-    rc = wsl.run_agent(distro, ['scan', '%s=%s' % (root.kind, root.path)], on_line, cancel,
-                        idle_timeout=WSL_IDLE_TIMEOUT, stall_timeout=WSL_STALL_TIMEOUT)
+    spec = '%s=%s' % (root.kind, root.path)
+    rc = wsl.run_agent(distro, ['scan' if known is None else 'scan-list', spec], on_line, cancel,
+                       idle_timeout=WSL_IDLE_TIMEOUT, stall_timeout=WSL_STALL_TIMEOUT)
     if cancel is not None and cancel.is_set():
         return False
     if rc != 0 or not state['done']:
         note(root.path, 'the WSL scan did not finish (exit code %s)' % rc)
+        return False
+    if not need:
+        return True
+    # pass 2: the headers of the changed and new files, read by the helper at this moment (it looks at each file
+    # again: a file that changed since the list is read as it is now, one that is gone gives no line). The paths go
+    # to its stdin, one JSON line each (a path may hold a newline), never on the command line.
+    state['done'] = False
+    data = ''.join(json.dumps({'root': root.path, 'path': line['path']}) + '\n' for line in need).encode('ascii')
+    rc = wsl.run_agent(distro, ['scan-headers'], on_line, cancel, idle_timeout=WSL_IDLE_TIMEOUT,
+                       stall_timeout=WSL_STALL_TIMEOUT, input_data=data)
+    if cancel is not None and cancel.is_set():
+        return False
+    if rc != 0 or not state['done']:
+        note(root.path, 'the WSL scan did not finish reading headers (exit code %s)' % rc)
         return False
     return True

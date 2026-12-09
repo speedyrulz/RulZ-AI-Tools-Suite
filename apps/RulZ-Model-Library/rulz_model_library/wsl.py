@@ -121,7 +121,8 @@ def agent_command(distro: str, args: list[str]) -> list[str]:
 
 def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
               cancel: threading.Event | None = None, idle_timeout: float | None = None,
-              stall_timeout: float | None = None, cancel_grace: float = 0.0) -> int:
+              stall_timeout: float | None = None, cancel_grace: float = 0.0,
+              input_data: bytes | None = None) -> int:
     """Run the agent, calling on_line for each JSON line it prints. Returns its exit code (-1: could not start,
     killed because cancel was set, or killed with an error line sent to on_line first because
     - it printed nothing for idle_timeout seconds (the helper or its pipe is gone), or
@@ -131,11 +132,17 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
 
     cancel_grace > 0: the agent's stdin is kept open, and a cancel first closes it (the agent's fileop then stops
     by itself and cleans up after itself); only when it has not ended within cancel_grace seconds is it killed. Its
-    lines are still read meanwhile."""
+    lines are still read meanwhile.
+
+    input_data: these bytes are written to the agent's stdin from a thread of their own (so a long input cannot
+    block against a full output pipe), then stdin is closed. Not together with cancel_grace (both use stdin)."""
+    if input_data is not None and cancel_grace > 0:
+        raise ValueError('input_data and cancel_grace both need the standard input of the agent')
     cmd = agent_command(distro, args)
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                stdin=subprocess.PIPE if cancel_grace > 0 else subprocess.DEVNULL,
+                                stdin=subprocess.PIPE if (cancel_grace > 0 or input_data is not None)
+                                else subprocess.DEVNULL,
                                 creationflags=CREATE_NO_WINDOW if IS_WINDOWS else 0)
     except (OSError, ValueError) as e:
         log.warning('could not start the WSL agent: %s', e)
@@ -186,6 +193,18 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
                 return
             stop.wait(0.2)
 
+    def feed_stdin() -> None:
+        try:
+            assert proc.stdin is not None
+            proc.stdin.write(input_data)
+            proc.stdin.close()
+        except (OSError, ValueError):  # the agent is gone (killed, or it ended): nothing more to send
+            pass
+
+    feeder = None
+    if input_data is not None:
+        feeder = threading.Thread(target=feed_stdin, name='wsl-agent-stdin', daemon=True)
+        feeder.start()
     watcher = threading.Thread(target=watch, name='wsl-agent-watch', daemon=True)
     watcher.start()
     try:
@@ -215,10 +234,12 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
             proc.wait()
         if proc.stdout:
             proc.stdout.close()
+        if feeder is not None:
+            feeder.join(2)  # the process has ended: a write that was blocked has failed by now
         if proc.stdin:
             try:
                 proc.stdin.close()
-            except OSError:
+            except (OSError, ValueError):
                 pass
         drainer.join(2)
     if stalled.is_set() and not killed.is_set():

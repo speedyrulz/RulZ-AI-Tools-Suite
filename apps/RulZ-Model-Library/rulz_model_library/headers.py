@@ -5,6 +5,7 @@ distro's own python3 may be old. Nothing here writes to disk.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -172,13 +173,43 @@ def _gguf_skip_array(f, etype: int, count: int) -> None:
         f.skip(count * _GGUF_FIXED[etype])
         return
     if etype == 8:
-        for _ in range(count):
-            (n,) = struct.unpack('<Q', _gguf_read(f, 8))
-            f.skip(n)
-            if f.tell() > GGUF_BUDGET:
-                raise _Budget()
+        _gguf_skip_strings(f, count)
         return
     raise HeaderError('unsupported GGUF array of type %d' % etype)
+
+
+GGUF_BLOCK = 1 << 20  # a string array is walked from blocks of this many bytes held in memory
+
+
+def _gguf_skip_strings(f, count: int) -> None:
+    """Walk `count` strings (an 8-byte length, then that many bytes) without reading their bytes one string at a
+    time: the length fields are taken from a block of the file held in memory, and a new block is read only when the
+    next length field is not inside the current one. Same results and errors as a seek+read per string: a string
+    that ends past the end of the file, or a length field cut short, is 'GGUF header is cut off'; a string ending
+    past GGUF_BUDGET raises _Budget with the file position after that string. On return the file is positioned after
+    the last string."""
+    raw = f._f
+    pos = raw.tell()  # where the next length field starts
+    buf = b''
+    buf_at = pos
+    size = f.size
+    for _ in range(count):
+        off = pos - buf_at
+        if off + 8 > len(buf):
+            raw.seek(pos)
+            buf = raw.read(GGUF_BLOCK)
+            buf_at = pos
+            off = 0
+            if len(buf) < 8:
+                raise HeaderError('GGUF header is cut off')
+        (n,) = struct.unpack_from('<Q', buf, off)
+        pos += 8 + n
+        if pos > size:
+            raise HeaderError('GGUF header is cut off')
+        if pos > GGUF_BUDGET:
+            raw.seek(pos)
+            raise _Budget()
+    raw.seek(pos)
 
 
 def read_gguf(path) -> dict:
@@ -324,28 +355,38 @@ def iter_model_files(root: str, kind: str = 'custom', on_error=None):
             if 'snapshots' not in rel_parts:
                 continue  # descend, but list nothing outside snapshots/
         for name in sorted(filenames):
-            fmt = FORMATS.get(os.path.splitext(name)[1].lower())
-            if not fmt:
-                continue
-            path = os.path.join(dirpath, name)
-            is_link = os.path.islink(path)
-            error = ''
-            try:
-                st = os.stat(path)
-                size, mtime = st.st_size, st.st_mtime
-            except OSError as e:
-                if not is_link:
-                    err(path, e)
-                    continue
-                size, mtime, error = 0, 0.0, BROKEN_LINK
-            if fmt in SMALL_SKIPPED and size < SMALL_FILE and not error:
-                continue
-            try:
-                real = os.path.realpath(path) if is_link else path
-            except OSError:
-                real = path
-            yield {'path': path, 'size': size, 'mtime': mtime, 'fmt': fmt, 'is_link': is_link,
-                   'real_path': real, 'error': error}
+            item = model_file_item(os.path.join(dirpath, name), on_error)
+            if item is not None:
+                yield item
+
+
+def model_file_item(path: str, on_error=None, missing_ok: bool = False):
+    """What iter_model_files yields for the file at path, looked at now, or None when it would not list it: not a
+    model format, a small .bin/.pt, or a file that cannot be stat'ed (reported through on_error; with missing_ok a
+    file that is gone is not reported). A link whose target is missing is listed with error BROKEN_LINK. The WSL
+    helper's scan-headers uses it too, so a two-pass rescan lists exactly what one walk would."""
+    fmt = FORMATS.get(os.path.splitext(path)[1].lower())
+    if not fmt:
+        return None
+    is_link = os.path.islink(path)
+    error = ''
+    try:
+        st = os.stat(path)
+        size, mtime = st.st_size, st.st_mtime
+    except OSError as e:
+        if not is_link:
+            if on_error and not (missing_ok and e.errno in (errno.ENOENT, errno.ENOTDIR)):
+                on_error(path, str(e))
+            return None
+        size, mtime, error = 0, 0.0, BROKEN_LINK
+    if fmt in SMALL_SKIPPED and size < SMALL_FILE and not error:
+        return None
+    try:
+        real = os.path.realpath(path) if is_link else path
+    except OSError:
+        real = path
+    return {'path': path, 'size': size, 'mtime': mtime, 'fmt': fmt, 'is_link': is_link, 'real_path': real,
+            'error': error}
 
 
 def _skip_dir(name: str, kind: str) -> bool:

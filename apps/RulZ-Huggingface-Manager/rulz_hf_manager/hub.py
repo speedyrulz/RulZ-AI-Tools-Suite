@@ -203,6 +203,14 @@ def forget_identity() -> None:
     _who_cache.clear()
 
 
+# A request that ran out of time (see make_limits_hook): huggingface_hub's own client is httpx2; httpx where installed.
+try:
+    import httpx as _httpx  # type: ignore[import-not-found]
+    HTTP_TIMEOUTS: tuple[type[BaseException], ...] = (httpx2.TimeoutException, _httpx.TimeoutException)
+except ImportError:
+    HTTP_TIMEOUTS = (httpx2.TimeoutException,)
+
+
 def friendly_error(e: BaseException) -> str:
     """Turn huggingface_hub exceptions into short, human-readable messages."""
     if isinstance(e, hf_errors.GatedRepoError):
@@ -234,6 +242,8 @@ def friendly_error(e: BaseException) -> str:
             return 'Rate limited by the Hub (429). Wait a minute and try again.'
         first = (server_msg or str(e)).strip().splitlines()[0] if (server_msg or str(e)).strip() else ''
         return f'Hub error {status or ""}: {first}'.strip()
+    if isinstance(e, HTTP_TIMEOUTS):  # its own text is only "timed out"
+        return 'The Hugging Face Hub did not answer in time. Check your connection and try again.'
     if isinstance(e, (ConnectionError, TimeoutError)):
         return f'Network problem: {e}'
     text = str(e).strip() or type(e).__name__
@@ -482,6 +492,8 @@ class Entry:
     lfs: bool = False
     xet_hash: str | None = None
     raw: Any = None
+    sha256: str | None = None  # repo files in LFS / Xet: the content's sha256
+    blob_id: str | None = None  # plain git files: the git blob id, sha1(b'blob <size>\0' + content)
 
     @property
     def name(self) -> str:
@@ -893,11 +905,14 @@ def job_tqdm(job: Job, file_size: int | None = None):
             total = getattr(self, 'total', None)
             if self._job_unit == 'B':
                 if file_size is not None:
-                    # hf_hub_download: an http bar named after the file, or xet's "<file>: downloading bytes" next
-                    # to its "reconstructing" bar (the same bytes again, so that one is left out).
-                    if 'reconstructing' not in self._job_desc:
-                        job.set(progress=min(1.0, self._job_n / file_size) if file_size else None,
-                                detail=f'{human_size(self._job_n)} of {human_size(file_size)}')
+                    # hf_hub_download: an http bar named after the file, or xet's pair "<file>: reconstructing file"
+                    # (file bytes written) and "<file>: downloading bytes" (network bytes: compressed and deduplicated,
+                    # so fewer than the file's). Only file bytes count, or a finished download read "376.0 KB of
+                    # 527.6 KB".
+                    if not self._job_desc.endswith(': downloading bytes'):
+                        done = min(self._job_n, file_size) if file_size else self._job_n
+                        job.set(progress=min(1.0, done / file_size) if file_size else None,
+                                detail=f'{human_size(done)} of {human_size(file_size)}')
                 elif self._job_desc.startswith('Downloading'):
                     job.set(detail=f'{human_size(self._job_n)} transferred')
             elif total:
@@ -1109,6 +1124,20 @@ def _rel_to_selection(f: Entry, selection: list[Entry]) -> str:
     return f.name
 
 
+def repo_file_checksums(item: Any) -> tuple[str | None, str | None]:
+    """(sha256, blob_id) of a repo file, to tell a copy elsewhere apart from a different file of the same size: the
+    content's sha256 for an LFS / Xet file, the git blob id for a plain git file. An LFS file's blob id is its
+    pointer's, not the content's, so it is left out; so is the blob id of a Xet file without LFS info."""
+    lfs = getattr(item, 'lfs', None)
+    if lfs is not None:
+        sha = getattr(lfs, 'sha256', None) or (lfs.get('sha256') if isinstance(lfs, dict) else None)
+        return (str(sha) if sha else None), None
+    if getattr(item, 'xet_hash', None):
+        return None, None
+    blob = getattr(item, 'blob_id', None)
+    return None, (str(blob) if blob else None)
+
+
 class RepoFS(RemoteFS):
     """Model / dataset / space repository (git based: every change is a commit)."""
 
@@ -1117,8 +1146,9 @@ class RepoFS(RemoteFS):
         modified = getattr(last, 'date', None) if last else None
         if isinstance(item, RepoFolder):
             return Entry(item.path, True, modified=modified, raw=item)
+        sha256, blob_id = repo_file_checksums(item)
         return Entry(item.path, False, size=item.size, modified=modified, lfs=item.lfs is not None,
-                     xet_hash=item.xet_hash, raw=item)
+                     xet_hash=item.xet_hash, raw=item, sha256=sha256, blob_id=blob_id)
 
     def list_dir(self, folder: str, expand: bool = False) -> list[Entry]:
         # Without expand: asking for every file's last commit is about 10x slower (2.6 s against 0.3 s for 300 files),
@@ -1293,6 +1323,10 @@ class RepoFS(RemoteFS):
                 failed.append(f.path)
         if failed:
             raise RuntimeError(f'{len(failed)} of {len(files)} file(s) were not downloaded (first: {failed[0]}).')
+        if job and len(entries) == 1 and not entries[0].is_dir and files[0].size:
+            # The whole file is there: say so, also when no bar counted it (a cached copy, Xet's network bar only).
+            size = human_size(files[0].size)
+            job.set(progress=1.0, detail=f'{size} of {size}')
         return local_dir
 
     def _files_at(self, revision: str | None, entries: list[Entry]) -> list[Entry]:

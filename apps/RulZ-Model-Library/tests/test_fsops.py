@@ -334,7 +334,18 @@ def test_cleanup_partial_only_removes_partials(tree):
     with pytest.raises(OpError) as e:  # without the identity it had when the copy made it: left alone
         fsops.run_op(req('cleanup-partial', path=str(p), roots=[str(tree['other'])]))
     assert e.value.code == 'changed' and p.exists()
-    fsops.run_op(req('cleanup-partial', path=str(p), roots=[str(tree['other'])], dev=st.st_dev, ino=st.st_ino))
+    fd = os.open(str(p), os.O_RDONLY)
+    try:
+        gen = fsops._inode_generation(fd)  # None on Windows and where the file system keeps no generation
+    finally:
+        os.close(fd)
+    if gen is not None:  # 0.2.2: device and inode alone do not prove it is ours there (ext4 reuses inode numbers)
+        with pytest.raises(OpError) as e:
+            fsops.run_op(req('cleanup-partial', path=str(p), roots=[str(tree['other'])], dev=st.st_dev,
+                             ino=st.st_ino))
+        assert e.value.code == 'changed' and p.exists()
+    ident = dict(dev=st.st_dev, ino=st.st_ino, **({} if gen is None else {'gen': gen}))
+    fsops.run_op(req('cleanup-partial', path=str(p), roots=[str(tree['other'])], **ident))
     assert not p.exists()
     m = tree['other'] / 'x.safetensors'
     m.write_bytes(b'x')

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
 from nicegui import run, ui
 
-from .actions import OP_LABELS, ActionDialogs
+from .actions import DEBOUNCE_SECONDS, OP_LABELS, ActionDialogs
 from .common import APP_NAME, fmt_size, notify_error, notify_ok
 from .duplicates_tab import DuplicatesTab
 from .holding_tab import HoldingTab
@@ -53,8 +54,15 @@ class ModelLibraryPage:
         self._notice_sig: Any = None
         self._hidden_notices: set[str] = set()
 
+        self._client: Any = None
+        self._search_input: Any = None
+        self._search_handle: Any = None  # the wait before a typed search is applied
+        self._search_applied = ''
+        self._last_view_version: Any = None
+
     def build(self) -> None:
         self.look = PageLook(self.library)
+        self._client = ui.context.client
         ui.page_title(APP_NAME)
 
         # Top bar
@@ -75,7 +83,9 @@ class ModelLibraryPage:
                     .props('dense outlined clearable').classes('rz-search-input w-[320px] max-w-[34vw]')
                 with search_input.add_slot('prepend'):
                     ui.icon('search')
+                self._search_input = search_input
                 search_input.on_value_change(lambda e: self._on_search(e.value))
+                search_input.on('keydown.enter', lambda _=None: self._search_now())
 
                 self._rescan_btn = ui.button('Rescan', icon='refresh', on_click=self._on_rescan) \
                     .props('unelevated dense no-caps color=primary')
@@ -130,6 +140,7 @@ class ModelLibraryPage:
                 ui.tab('settings', label='Settings', icon='settings')
 
             self.library_tab = LibraryTab(self.library, actions=self.actions)
+            self.library_tab.clear_search_box = self._clear_search_box
             self.duplicates_tab = DuplicatesTab(self.library, on_inspect=self._inspect_file, actions=self.actions)
             self.problems_tab = ProblemsTab(self.library, on_inspect=self._inspect_file)
             self.holding_tab = HoldingTab(self.library, self.actions, on_count=self._set_holding_count)
@@ -151,6 +162,7 @@ class ModelLibraryPage:
 
         self._update_badges()
         self.holding_tab.refresh()
+        self._last_view_version = self._view_version()  # what is drawn now; the poll redraws when it changes
         self.poll_status()
         ui.timer(1.0, self.poll_status)
 
@@ -164,10 +176,52 @@ class ModelLibraryPage:
         self._switch_tab('library')
 
     def _on_search(self, value: str | None) -> None:
+        """The search box changed. Typing waits until the user stops for DEBOUNCE_SECONDS (each keystroke starts the
+        wait again, on the server); emptying the box, or no event loop to wait on, applies at once."""
+        self._cancel_pending_search()
+        text = (value or '').strip()
+        if not text:
+            self._apply_search(text)
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._apply_search(text)
+            return
+        self._search_handle = loop.call_later(DEBOUNCE_SECONDS, self._apply_pending_search, text)
+
+    def _cancel_pending_search(self) -> None:
+        if self._search_handle is not None:
+            self._search_handle.cancel()
+            self._search_handle = None
+
+    def _apply_pending_search(self, text: str) -> None:
+        self._search_handle = None
+        client = self._client
+        if client is not None:
+            with client:
+                self._apply_search(text)
+        else:
+            self._apply_search(text)
+
+    def _search_now(self) -> None:
+        """Enter in the search box: apply what is typed without waiting."""
+        self._cancel_pending_search()
+        text = ((self._search_input.value if self._search_input is not None else '') or '').strip()
+        self._apply_search(text)
+
+    def _apply_search(self, text: str) -> None:
+        self._search_applied = text
         if self.library_tab is not None:
-            self.library_tab.set_search(value or '')
-        if value and self.tabs is not None and self.tabs.value != 'library':
+            self.library_tab.set_search(text)
+        if text and self.tabs is not None and self.tabs.value != 'library':
             self._switch_tab('library')
+
+    def _clear_search_box(self) -> None:
+        """"Clear filters" on the Library tab: the search box goes empty too."""
+        self._cancel_pending_search()
+        if self._search_input is not None and (self._search_input.value or ''):
+            self._search_input.set_value('')
 
     def _on_tab_change(self, tab_name: str | None) -> None:
         if tab_name == 'library' and self.library_tab is not None:
@@ -309,6 +363,10 @@ class ModelLibraryPage:
             for n in notices:
                 if n.get('id') == 'index-rebuilt':
                     self._index_rebuilt_banner(n)
+                elif n.get('id') == 'index-replaced':
+                    self._index_replaced_banner(n)
+                elif n.get('id') == 'index-rebuild-failed':
+                    self._index_rebuild_failed_banner(n)
 
     def _settings_problem_banner(self, status: dict[str, Any]) -> None:
         state = str(status.get('state') or '')
@@ -420,6 +478,35 @@ class ModelLibraryPage:
             ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('index-rebuilt')) \
                 .props('flat round dense').classes('rz-icon-btn')
 
+    def _index_replaced_banner(self, n: dict[str, Any]) -> None:
+        """After a start that made the new index the user asked for on the Settings tab (not the damaged-index
+        notice: nothing was wrong)."""
+        kept = str(n.get('kept') or '')
+        kept_name = kept.replace('\\', '/').rsplit('/', 1)[-1]
+        with ui.row().classes('w-full items-start gap-2 rz-banner info no-wrap'):
+            ui.icon('info')
+            with ui.column().classes('gap-1 min-w-0 flex-1'):
+                ui.label('The library index was rebuilt as you asked.').classes('text-sm font-semibold')
+                hashing = 'Every file is hashed again after the scan.' if n.get('hash_auto') else \
+                    'Every file needs to be hashed again: use Hash all.'
+                civ = ' Civitai details are fetched again, because the automatic lookup is on.' \
+                    if n.get('civitai_auto') else ''
+                ui.label(f'Your folders are scanned again. {hashing}{civ}').classes('text-sm')
+                if kept_name:
+                    ui.label(f'The old index was kept as {kept_name}.').classes('text-xs')
+            ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('index-replaced')) \
+                .props('flat round dense').classes('rz-icon-btn')
+
+    def _index_rebuild_failed_banner(self, n: dict[str, Any]) -> None:
+        """A rebuild was asked for, but this start could not make it: the old index is in use, nothing changed."""
+        reason = str(n.get('reason') or 'an unknown error').rstrip('.')
+        with ui.row().classes('w-full items-start gap-2 rz-banner warn no-wrap'):
+            ui.icon('warning_amber')
+            ui.label(f'The index could not be rebuilt: {reason}. Nothing was changed; you can ask again in '
+                     'Settings.').classes('text-sm flex-1 min-w-0')
+            ui.button(icon='close', color=None, on_click=lambda _=None: self._close_notice('index-rebuild-failed')) \
+                .props('flat round dense').classes('rz-icon-btn')
+
     def _close_notice(self, notice_id: str) -> None:
         self._hidden_notices.add(notice_id)
         dismiss = getattr(self.library, 'dismiss_notice', None)
@@ -495,11 +582,21 @@ class ModelLibraryPage:
             self._prob_badge.set_text(str(prob_count) if prob_count else '')
             self._prob_badge.set_visibility(prob_count > 0)
 
-    def _refresh_all_data(self) -> None:
+    def _view_version(self) -> Any:
+        """The Library's change counter (None when it has none: then every poll compares what it would draw)."""
+        get = getattr(self.library, 'view_version', None)
+        try:
+            return get() if callable(get) else None
+        except Exception:
+            return None
+
+    def _refresh_all_data(self, force: bool = True) -> None:
+        """Redraw the open tab. `force=False` (the status poll): the Library tab redraws only the parts whose data
+        changed, so an open list stays open and nothing flickers."""
         self._update_badges()
         active = self.tabs.value if self.tabs is not None else 'library'
         if active == 'library' and self.library_tab is not None:
-            self.library_tab.refresh()
+            self.library_tab.refresh(force)
         elif active == 'duplicates' and self.duplicates_tab is not None:
             self.duplicates_tab.refresh()
         elif active == 'problems' and self.problems_tab is not None:
@@ -602,18 +699,22 @@ class ModelLibraryPage:
             else:
                 self._progress_card.set_visibility(False)
 
-        # Refresh data when a scan or hash completes, or when hash bytes advance
+        # Redraw data only when the Library says what the tabs show may have changed (or a scan or hash just ended).
+        # Hash progress bytes are not part of that: a tick while hashing touches the progress strip only.
+        version = self._view_version()
         should_refresh = (
             (self._last_scan_running and not scan_running)
             or (self._last_hash_running and not hash_running)
-            or (hash_running and done_bytes != self._last_hash_done)
+            or version is None
+            or version != self._last_view_version
         )
         self._last_scan_running = scan_running
         self._last_hash_running = hash_running
         self._last_hash_done = done_bytes
 
         if should_refresh:
-            self._refresh_all_data()
+            self._last_view_version = version
+            self._refresh_all_data(force=False)
 
         # A file action ended (not one that was already over when the page loaded): say how it went, redraw
         last = act.get('last') if isinstance(act.get('last'), dict) else None
