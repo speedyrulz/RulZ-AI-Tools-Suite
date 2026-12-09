@@ -26,7 +26,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import civitai, config, fileops, fsops, hashing, runs, scan, sources, wsl
+from . import civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, wsl
 from .config import Root, RootKind, Settings, Side
 from .fileops import OpFailed
 from .hashing import HashQueue
@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 
 __all__ = ['Library', 'Root', 'Settings', 'Side', 'RootKind']
 
-FLAG_ORDER = ('damaged?', 'copies differ', 'hash mismatch', 'duplicate')
+FLAG_ORDER = ('damaged?', 'copies differ', 'hash mismatch', 'unsafe pickle', 'duplicate')
 COMMIT_EVERY = 200  # no longer used by the scan (see SCAN_BATCH); kept for old imports
 SCAN_BATCH = 50  # scanned files collected in memory before one short write transaction
 SCAN_FLUSH_SECONDS = 0.5  # ... or this long since the last write, whichever comes first
@@ -61,7 +61,14 @@ AUTO_RESCAN_TICK = 15.0
 AUTO_RESCAN_QUIET = 60.0
 HISTORY_MAX = 500  # the history of file actions shows at most this many (the newest)
 CSV_COLUMNS = ('name', 'kind', 'base model', 'size (bytes)', 'modified', 'source', 'side', 'path', 'sha256',
-               'hash state', 'Civitai model', 'Civitai version', 'linked run')
+               'hash state', 'Civitai model', 'Civitai version', 'linked run', 'favourite', 'tags', 'note')
+# 0.3.0: previews and the pickle check
+PREVIEW_SAMPLES = previews.MAX_RUN_SAMPLES  # the linked run's pictures shown under the main one
+RUNS_CACHE_SECONDS = 30.0  # the Trainer's run records are read again after this long (a preview asks for them)
+PICKLE_WAIT = 60.0  # a file action waits this long for the pickle check to let go of its file
+PICKLE_KEEP = 200  # at most this many references of each kind are kept in the index per file
+PREVIEW_QUEUE_MAX = 5000
+_PREVIEW_NAME = re.compile(r'^[0-9a-f]{64}\.(?:png|jpg|webp|gif)$')
 
 
 def _norm_path(side: str, path: str) -> str:
@@ -210,6 +217,20 @@ class Library:
         self._log_rotate_floor = 0  # the size actions.log must pass before it is rotated again (see _rotate_actions_log)
         self._held_seen: dict[str, dict] = {}  # entry string -> entry, from the latest held() listing
         self._current_aid: str | None = None  # id of the file action the worker is running (action_history: "running")
+        # 0.3.0: notes, tags and favourites live in notes.json in the data folder (outside the index, keyed by SHA-256)
+        self._notes = notes.NotesStore(self._dir)
+        self._extra_rev = 0  # bumped by a notes change or a finished preview download (part of view_version)
+        # Civitai preview pictures: downloaded one at a time by a small worker, paced like the lookups
+        self._pv_queue: dict[str, str] = {}  # sha256 -> picture URL, in the order asked
+        self._pv_thread: threading.Thread | None = None
+        self._pv_errors: dict[str, str] = {}  # sha256 -> why the picture could not be downloaded (this run)
+        self._runs_cache: tuple[float, dict[str, dict]] = (0.0, {})
+        self._runs_lock = threading.Lock()
+        # the pickle check: one background thread, only while nothing else works on the files
+        self._pickle_thread: threading.Thread | None = None
+        self._pickle_again = False  # asked to start while the check was still running: it looks once more
+        self._pickle_idle = threading.Event()  # set while the pickle check holds no file open
+        self._pickle_idle.set()
         # automatic rescan (F10): see _auto_rescan_tick
         self._auto_clock = time.monotonic
         self._started_mono = self._auto_clock()
@@ -314,6 +335,10 @@ class Library:
         failed = self._rebuild_failed or getattr(self._index, 'rebuild_failed', '')
         if failed and 'index-rebuild-failed' not in self._dismissed:  # asked for, but nothing was changed
             out.append({'id': 'index-rebuild-failed', 'kind': 'warn', 'reason': str(failed)})
+        st = self._notes.status()
+        if st['read_only'] and 'notes-problem' not in self._dismissed:  # unreadable or damaged: notes are read-only
+            out.append({'id': 'notes-problem', 'kind': 'warn', 'state': st['state'], 'detail': st['detail'],
+                        'backup_ok': bool(st['backup_ok'])})
         return out
 
     def dismiss_notice(self, notice_id: str) -> None:
@@ -736,6 +761,10 @@ class Library:
             roots = [r for r in self._settings.roots if r.enabled and (not root_ids or r.id in root_ids)]
             distro: str | None = None  # looked up when the first WSL root comes: Windows roots do not wait
             scan_id = self._index.begin_scan([r.id for r in roots])
+            try:
+                self._index.clear_unchecked_pickle()  # files the pickle check could not read are tried again
+            except Exception:
+                log.exception('could not reset the unchecked pickle files')
             errors: list[str] = self._scan['errors']
             for root in roots:
                 if self._scan_cancel.is_set():
@@ -821,6 +850,7 @@ class Library:
                 self._scan.update(running=False, root='')
                 if finished:
                     self._scan['finished_at'] = time.time()
+            self._start_pickle_check()
             self._release_index()
 
     # ------------------------------------------------------------------ reading
@@ -833,7 +863,8 @@ class Library:
         write, the sources or the WSL distro, the hash queue or the file being hashed). Equal values mean the page
         can keep what it shows. (Hash progress bytes are not part of it: hash_status() has those.)"""
         return (self._index.revision, self._enabled_ids(), self._active,
-                tuple(sorted((r.id, r.kind, r.label) for r in self._settings.roots)), self._hash.version)
+                tuple(sorted((r.id, r.kind, r.label) for r in self._settings.roots)), self._hash.version,
+                self._extra_rev)
 
     def _assemble(self) -> tuple[list[dict], dict[str, dict]]:
         sig = (self._index.revision, self._enabled_ids(), self._active,
@@ -845,6 +876,7 @@ class Library:
         root_kinds = dict(sig[3])
         rows = [r for r in self._index.all_files() if r['root_id'] in enabled]
         civ = self._index.civitai_map()
+        pickles = self._index.pickle_map()
         done = [r for r in rows if r['sha256'] and r['hash_state'] == 'done']
 
         by_sha: dict[str, set] = {}
@@ -890,6 +922,9 @@ class Library:
                 flags.append('hash mismatch')
             if is_done and sha in dup_shas:
                 flags.append('duplicate')
+            pickle = self._pickle_record(r, pickles.get(r['key']))
+            if pickle and pickle['verdict'] == 'danger':
+                flags.append('unsafe pickle')
             records.append({
                 'key': r['key'], 'side': r['side'], 'path': r['path'], 'name': r['name'], 'folder': r['folder'],
                 'root_id': r['root_id'], 'root_label': r['root_label'], 'rel': r['rel'], 'size': r['size'],
@@ -898,6 +933,7 @@ class Library:
                 'is_link': r['is_link'], 'real_path': r['real_path'], 'sha256': sha,
                 'hash_state': r['hash_state'] or 'none', 'hash_error': r.get('hash_error') or '',
                 'hf': hf, 'civitai': civ.get(sha) if is_done else None, 'run': r.get('run'),
+                'pickle': pickle, 'notes_ok': is_done,
                 'flags': [f for f in FLAG_ORDER if f in flags],
                 'actions_allowed': (root_kinds.get(r['root_id']) not in (None, 'hf_cache')
                                     and not _broken_link(r) and not (r['side'] == 'wsl' and not self._active)),
@@ -908,19 +944,28 @@ class Library:
             self._cache = (sig, records, by_key)
         return records, by_key
 
-    def _overlay(self, rec: dict, queued: set, current: str | None) -> dict:
+    def _overlay(self, rec: dict, queued: set, current: str | None, notes_items: dict | None = None) -> dict:
         out = dict(rec)
         if out['key'] == current:
             out['hash_state'] = 'hashing'
         elif out['key'] in queued:
             out['hash_state'] = 'queued'
+        # notes, tags and the favourite flag belong to the content (SHA-256), and only while the hash is current
+        e = None
+        if rec.get('notes_ok') and rec.get('sha256'):
+            e = notes_items.get(rec['sha256']) if notes_items is not None else self._notes.get(rec['sha256'])
+        out['favourite'] = bool(e and e['favourite'])
+        out['tags'] = list(e['tags']) if e else []
+        out['note'] = e['note'] if e else ''
         return out
 
     def files(self, search: str = '', root_id: str = '', kind: str = '', base_model: str = '',
-              flag: str = '', linked_only: bool = False) -> list[dict]:
+              flag: str = '', linked_only: bool = False, favourites_only: bool = False, tag: str = '') -> list[dict]:
         records, _ = self._assemble()
         words = [w for w in (search or '').lower().split() if w]
         queued, current = self._hash.queued_keys(), self._hash.current_key()
+        items = self._notes.items()
+        tag_key = (tag or '').strip().casefold()
         out = []
         for r in records:
             if root_id and r['root_id'] != root_id:
@@ -933,11 +978,18 @@ class Library:
                 continue
             if linked_only and not r['run']:
                 continue
+            e = items.get(r['sha256']) if r.get('notes_ok') and r.get('sha256') else None
+            if favourites_only and not (e and e['favourite']):
+                continue
+            if tag_key and not (e and any(t.casefold() == tag_key for t in e['tags'])):
+                continue
             if words:
                 hay = self._haystack(r)
+                if e:  # the search also looks in the note and the tags
+                    hay += ' ' + ' '.join(e['tags'] + [e['note']]).lower()
                 if not all(w in hay for w in words):
                     continue
-            out.append(self._overlay(r, queued, current))
+            out.append(self._overlay(r, queued, current, items))
         return out
 
     @staticmethod
@@ -958,8 +1010,16 @@ class Library:
 
     def facets(self) -> dict:
         records, _ = self._assemble()
-        out = {'kinds': {}, 'base_models': {}, 'roots': {}, 'flags': {}}
+        out = {'kinds': {}, 'base_models': {}, 'roots': {}, 'flags': {}, 'tags': {}, 'favourites': 0}
+        items = self._notes.items()
+        spelled: dict[str, str] = {}
         for r in records:
+            e = items.get(r['sha256']) if r.get('notes_ok') and r.get('sha256') else None
+            if e:
+                out['favourites'] += 1 if e['favourite'] else 0
+                for t in e['tags']:
+                    name = spelled.setdefault(t.casefold(), t)  # "Anime" and "anime" count as one tag
+                    out['tags'][name] = out['tags'].get(name, 0) + 1
             out['kinds'][r['kind']] = out['kinds'].get(r['kind'], 0) + 1
             if r['base_model']:
                 out['base_models'][r['base_model']] = out['base_models'].get(r['base_model'], 0) + 1
@@ -1024,6 +1084,7 @@ class Library:
         self._relink()
         if self._settings.civitai_auto and not self._closed:
             self.civitai_lookup_all()
+        self._start_pickle_check()
 
     def _trainer_outputs(self) -> list[str]:
         outs = [r.path for r in self._settings.roots if r.kind == 'trainer' and r.side == 'win']
@@ -1062,7 +1123,8 @@ class Library:
             raise ValueError('Hash this file first: Civitai is asked by SHA-256.')
         if rec['hash_state'] == 'stale':
             raise ValueError('The file changed since it was hashed: hash it again first.')
-        civitai.lookup(rec['sha256'], self._index, force=True)
+        res = civitai.lookup(rec['sha256'], self._index, force=True)
+        self._queue_preview(rec['sha256'], res.get('preview_url') if isinstance(res, dict) else None)
         return self.file(key) or rec
 
     def civitai_lookup_all(self) -> None:
@@ -1086,8 +1148,11 @@ class Library:
                 sha = r['sha256']
                 if sha and r['hash_state'] == 'done' and sha not in seen:
                     seen.add(sha)
-                    if not civitai.fresh(self._index.get_civitai(sha)):
+                    cached = self._index.get_civitai(sha)
+                    if not civitai.fresh(cached):
                         shas.append(sha)
+                    else:  # known already: only the picture is missing (when the setting is on)
+                        self._queue_preview(sha, (cached or {}).get('preview_url'))
             with self._lock:
                 self._civ['total'] = len(shas)
             streak = 0
@@ -1098,7 +1163,8 @@ class Library:
                 slowdowns = 0  # waits for this file after 429 / 503
                 while True:
                     try:
-                        civitai.lookup(sha, self._index)
+                        res = civitai.lookup(sha, self._index)
+                        self._queue_preview(sha, res.get('preview_url') if isinstance(res, dict) else None)
                         streak = 0
                         break
                     except civitai.CivitaiError as e:
@@ -1151,6 +1217,401 @@ class Library:
             with self._lock:
                 self._civ['running'] = False
             self._release_index()
+
+    # ------------------------------------------------------------------ notes, tags, favourites (0.3.0, F6)
+    #
+    # Kept in notes.json in the data folder, outside the index, per file content (SHA-256): they follow renames, moves
+    # and identical copies, and an index rebuild never touches them.
+
+    def _bump_extra(self) -> None:
+        with self._lock:
+            self._extra_rev += 1
+
+    def notes_status(self) -> dict:
+        """{'state': ok|missing|unreadable|damaged, 'detail', 'read_only', 'backup_ok'} of notes.json."""
+        return self._notes.status()
+
+    def restore_notes_backup(self) -> None:
+        """Only for a damaged notes file with a clean backup (the damaged file is kept aside). ValueError otherwise."""
+        self._refuse_if_inert()
+        self._notes.restore_backup()
+        self._bump_extra()
+
+    def all_tags(self) -> list[str]:
+        return self._notes.all_tags()
+
+    def set_notes(self, key: str, note: str | None = None, tags: list[str] | None = None,
+                  favourite: bool | None = None) -> dict:
+        """Change the note, the tags and/or the favourite flag of the content of this file (only the fields given).
+        ValueError, with a sentence for the user, when the file is not hashed yet (nothing is ever stored by path),
+        the notes are read-only, or a value is not accepted. Returns the new entry."""
+        self._refuse_if_inert()
+        rec = self.file(key)
+        if rec is None:
+            raise ValueError('That file is not in the library any more.')
+        if not rec.get('notes_ok') or not rec.get('sha256'):
+            raise ValueError('Hash this file first: notes belong to the content of a file, not to its name.')
+        before = self._notes.get(rec['sha256'])
+        entry = self._notes.set(rec['sha256'], note=note, tags=tags, favourite=favourite)
+        if entry != before:
+            self._bump_extra()
+        return entry
+
+    # ------------------------------------------------------------------ previews (0.3.0, F5)
+    #
+    # A picture for a file: next to the file, else the newest sample of the linked RulZ Trainer run, else the Civitai
+    # picture in the data folder's previews/ (only downloaded when the setting is on). The browser never names a file:
+    # it asks for the n-th picture of a file key, and the Library lists what it may serve.
+
+    def _local_path(self, side: str, path: str) -> str:
+        """A path this process can open for a file of that side ('' when there is none)."""
+        if side == 'wsl' and fsops.IS_WINDOWS:
+            distro = self._active or self._index.get_meta('wsl_distro') or ''
+            return wsl.unc_path(distro, path) if distro else ''
+        return path
+
+    def _local_dir(self, path: str) -> str:
+        """A folder written by the Trainer (a Windows or a WSL path) as a path this process can open."""
+        if fsops.IS_WINDOWS:
+            return self._local_path('wsl', path) if path.startswith('/') else path
+        return wsl.to_wsl_path(path) if re.match(r'^[A-Za-z]:[\\/]', path) else path
+
+    def _run_dir(self, run: dict) -> str:
+        """The job folder of a linked run ('' when its record cannot be found). The records are read again at most
+        every RUNS_CACHE_SECONDS."""
+        rid = run.get('run_id')
+        if not rid:
+            return ''
+        with self._runs_lock:
+            at, cache = self._runs_cache
+            if not at or time.monotonic() - at > RUNS_CACHE_SECONDS:
+                try:
+                    found = runs.load_runs(runs.history_dirs(self._trainer_outputs()))
+                except Exception:
+                    log.exception('reading the run records for previews failed')
+                    found = []
+                cache = {r['run_id']: r for r in found}
+                self._runs_cache = (time.monotonic(), cache)
+        jd = (cache.get(rid) or {}).get('job_dir') or ''
+        return self._local_dir(jd) if jd else ''
+
+    @staticmethod
+    def _mature(value) -> bool:
+        """Civitai's nsfwLevel (1 = none, 2 and up = soft, mature, X, XXX) or its older true/false flag."""
+        if value is True:
+            return True
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        return value > 1
+
+    def _preview_entries(self, rec: dict) -> list[dict]:
+        """[{'source': 'local'|'run'|'civitai', 'path', 'mature', 'rev'}]: the main picture first, then the other
+        pictures of the linked run (at most PREVIEW_SAMPLES). Empty while the settings have a problem."""
+        if self._inert:
+            return []
+        try:
+            main = None
+            model_path = self._local_path(rec['side'], rec['path'])
+            for p in previews.local_candidates(model_path) if model_path else []:
+                if previews.servable(p):
+                    main = {'source': 'local', 'path': p, 'mature': False}
+                    break
+            samples: list[str] = []
+            if isinstance(rec.get('run'), dict):
+                jd = self._run_dir(rec['run'])
+                if jd:
+                    samples = previews.run_samples({'job_dir': jd}, PREVIEW_SAMPLES)
+            if main is None and samples:
+                main = {'source': 'run', 'path': samples[0], 'mature': False}
+                samples = samples[1:]
+            if main is None and rec.get('sha256') and rec.get('hash_state') in ('done', 'queued', 'hashing'):
+                cached = previews.civitai_preview_path(self._dir, rec['sha256'])
+                if cached.is_file() and previews.servable(cached):
+                    civ = rec.get('civitai') if isinstance(rec.get('civitai'), dict) else {}
+                    main = {'source': 'civitai', 'path': str(cached), 'mature': self._mature(civ.get('preview_nsfw'))}
+            out = ([main] if main else []) + [{'source': 'run', 'path': p, 'mature': False} for p in samples]
+            for e in out:
+                try:
+                    e['rev'] = int(os.stat(e['path']).st_mtime)
+                except OSError:
+                    e['rev'] = 0
+            return out
+        except Exception:  # a picture that cannot be read never stops the page
+            log.exception('listing the previews of %s failed', rec.get('key'))
+            return []
+
+    def preview_list(self, key: str) -> list[dict]:
+        """The pictures of a file as [{'n', 'source', 'mature', 'rev'}] (no paths): n 0 is the main picture."""
+        rec = self.file(key)
+        if rec is None:
+            return []
+        return [{'n': i, 'source': e['source'], 'mature': e['mature'], 'rev': e['rev']}
+                for i, e in enumerate(self._preview_entries(rec))]
+
+    def preview_file(self, key: str, n: int) -> tuple[str, str] | None:
+        """(a path this process can open, media type) of the n-th picture of the file with this key, or None. Only a
+        picture this Library listed for that key, that really is a picture and is at most 20 MiB, is ever returned."""
+        rec = self.file(key or '')
+        if rec is None or isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            return None
+        entries = self._preview_entries(rec)
+        if n >= len(entries):
+            return None
+        path = entries[n]['path']
+        media = previews.servable(path)
+        return (path, media) if media else None
+
+    def preview_hint(self, key: str) -> dict:
+        """What the detail panel says about Civitai pictures: {'enabled', 'cached', 'queued', 'error', 'can_download',
+        'lookup_again'}. lookup_again: the switch is on and the stored Civitai answer is from before 0.3.0 (it has no
+        picture address): the single lookup gets one."""
+        out = {'enabled': False, 'cached': False, 'queued': False, 'error': '', 'can_download': False,
+               'lookup_again': False}
+        rec = self.file(key or '')
+        if rec is None or self._inert:
+            return out
+        out['enabled'] = bool(self._settings.civitai_previews)
+        sha = rec.get('sha256') or ''
+        civ = rec.get('civitai') if isinstance(rec.get('civitai'), dict) else None
+        if not out['enabled'] or not sha or not civ or not civ.get('model'):
+            return out
+        try:
+            out['cached'] = previews.civitai_preview_path(self._dir, sha).is_file()
+        except ValueError:
+            return out
+        with self._lock:
+            out['queued'] = sha in self._pv_queue
+        out['error'] = self._pv_errors.get(sha, '')
+        if not out['cached']:
+            if civ.get('preview_url'):
+                out['can_download'] = not out['queued']
+            elif 'preview_url' not in civ:
+                out['lookup_again'] = True
+        return out
+
+    def request_preview(self, key: str) -> None:
+        """Download the Civitai picture of this file (its address is already known) in the background."""
+        self._refuse_if_inert()
+        if not self._settings.civitai_previews:
+            raise ValueError('Turn on "Download Civitai preview pictures" in Settings first.')
+        rec = self.file(key or '')
+        civ = rec.get('civitai') if rec and isinstance(rec.get('civitai'), dict) else None
+        if not rec or not rec.get('sha256') or not civ or not civ.get('preview_url'):
+            raise ValueError('There is no Civitai picture to download for this file: look it up on Civitai first.')
+        self._pv_errors.pop(rec['sha256'], None)
+        self._queue_preview(rec['sha256'], civ['preview_url'])
+
+    def _queue_preview(self, sha: str, url) -> None:
+        """Queue one Civitai picture. Nothing happens while the setting is off, the settings have a problem, the
+        picture is already there or already queued."""
+        if not url or not isinstance(url, str) or self._inert or self._closed or not self._settings.civitai_previews:
+            return
+        try:
+            if previews.civitai_preview_path(self._dir, sha).is_file():
+                return
+        except ValueError:
+            return
+        with self._lock:
+            if sha in self._pv_queue or len(self._pv_queue) >= PREVIEW_QUEUE_MAX:
+                return
+            self._pv_queue[sha] = url
+            t = self._pv_thread
+            if t is None or not t.is_alive():
+                self._pv_thread = threading.Thread(target=self._preview_worker, name='ml-previews', daemon=True)
+                self._pv_thread.start()
+
+    def _preview_worker(self) -> None:
+        """Downloads the queued pictures one at a time, with the same pacing as the lookups (one request a second).
+        Ends when the queue is empty, the setting is turned off (the queue is dropped) or the app closes."""
+        try:
+            while not self._shutdown.is_set():
+                with self._lock:
+                    if self._inert or not self._settings.civitai_previews:
+                        self._pv_queue.clear()
+                    if not self._pv_queue:
+                        self._pv_thread = None
+                        return
+                    sha = next(iter(self._pv_queue))
+                    url = self._pv_queue[sha]
+                civitai._wait_turn()
+                if self._shutdown.is_set() or not self._settings.civitai_previews:
+                    continue
+                try:
+                    previews.download_civitai_preview(url, self._dir, sha)
+                    self._pv_errors.pop(sha, None)
+                except previews.PreviewError as e:
+                    self._pv_errors[sha] = str(e)
+                    log.warning('civitai preview of %s: %s', sha[:12], e)
+                except Exception:
+                    self._pv_errors[sha] = 'The picture could not be downloaded.'
+                    log.exception('civitai preview of %s failed', sha[:12])
+                with self._lock:
+                    self._pv_queue.pop(sha, None)
+                self._bump_extra()
+        finally:
+            with self._lock:
+                if self._pv_thread is threading.current_thread():
+                    self._pv_thread = None
+
+    def _preview_cache_files(self) -> list[tuple[str, int]]:
+        """(path, size) of the downloaded pictures: only <data folder>/previews/<sha256>.<ext>, never a link."""
+        folder = self._dir / previews.CACHE_DIR
+        found: list[tuple[str, int]] = []
+        try:
+            with os.scandir(folder) as it:
+                for e in it:
+                    try:
+                        if _PREVIEW_NAME.match(e.name) and e.is_file(follow_symlinks=False):
+                            found.append((e.path, e.stat(follow_symlinks=False).st_size))
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        return found
+
+    def preview_cache_info(self) -> dict:
+        """{'count', 'bytes'} of the Civitai pictures downloaded so far."""
+        files = self._preview_cache_files()
+        return {'count': len(files), 'bytes': sum(s for _p, s in files)}
+
+    def remove_downloaded_previews(self) -> dict:
+        """Delete the downloaded Civitai pictures (only files named <sha256>.<png|jpg|webp|gif> inside the data
+        folder's previews/ folder). Returns {'removed', 'bytes', 'failed'}."""
+        self._refuse_if_inert()
+        with self._lock:
+            self._pv_queue.clear()
+        removed = size = failed = 0
+        for path, n in self._preview_cache_files():
+            try:
+                os.unlink(path)
+                removed += 1
+                size += n
+            except OSError:
+                failed += 1
+                log.warning('could not remove the downloaded preview %s', path)
+        if removed:
+            self._bump_extra()
+        return {'removed': removed, 'bytes': size, 'failed': failed}
+
+    # ------------------------------------------------------------------ the pickle check (0.3.0, F8)
+    #
+    # .ckpt, .pt, .pth and .bin files may hold Python pickles, and loading one can run code. picklescan lists what a
+    # file refers to without loading it. One background thread checks the files that have no result for their current
+    # size and mtime, one file at a time, only while no scan, hashing or file action runs. The result is cached in the
+    # index (pickle_scans); a file that could not be read is marked "unchecked" and tried again at the next scan.
+
+    @staticmethod
+    def _pickle_record(row: dict, entry: dict | None) -> dict | None:
+        """The 'pickle' field of a record: None for a file that is not a pickle-type name."""
+        if not picklescan.is_pickle_name(row['path']):
+            return None
+        out = {'state': 'pending', 'verdict': '', 'format': '', 'dangerous': [], 'unknown': [], 'expected': [],
+               'unresolved': 0, 'reduce': 0, 'error': ''}
+        if entry and same_stat(entry['size'], entry['mtime'], row['size'], row['mtime']):
+            res = entry['result']
+            out.update(format=str(res.get('format') or ''), dangerous=list(res.get('dangerous') or []),
+                       unknown=list(res.get('unknown') or []), expected=list(res.get('expected') or []),
+                       unresolved=int(res.get('unresolved') or 0), reduce=int(res.get('reduce') or 0),
+                       error=str(res.get('error') or ''))
+            if entry['verdict'] == 'unchecked':
+                out.update(state='not-checked', verdict='')
+            else:
+                out.update(state='checked', verdict=str(entry['verdict']))
+        return out
+
+    def _start_pickle_check(self) -> None:
+        with self._lock:
+            if self._closed or self._inert:
+                return
+            t = self._pickle_thread
+            if t is not None and t.is_alive():
+                self._pickle_again = True  # it looks once more before it ends
+                return
+            self._pickle_again = False
+            self._pickle_thread = threading.Thread(target=self._pickle_worker, name='ml-pickle', daemon=True)
+            self._pickle_thread.start()
+
+    def _pickle_turn(self) -> bool:
+        """The pickle check may open one file now: nothing else scans, hashes or acts. On True the check holds the
+        'busy' mark (_pickle_idle is cleared) and must call _pickle_idle.set() when it has let go of the file."""
+        hs = self._hash.status()
+        if hs.get('running') or hs.get('queue'):
+            return False
+        with self._lock:
+            if self._closed or self._inert or self._shutdown.is_set() or self._act['running'] \
+                    or self._scan['running']:
+                return False
+            self._pickle_idle.clear()
+            return True
+
+    def _pickle_worker(self) -> None:
+        try:
+            while not self._shutdown.is_set():
+                self._pickle_pass()
+                with self._lock:
+                    if not self._pickle_again:
+                        self._pickle_thread = None
+                        return
+                    self._pickle_again = False
+        except Exception:
+            log.exception('the pickle check failed')
+        finally:
+            self._pickle_idle.set()
+            with self._lock:
+                if self._pickle_thread is threading.current_thread():
+                    self._pickle_thread = None
+            self._release_index()
+
+    def _pickle_candidates(self, skip: set) -> list[dict]:
+        enabled = set(self._enabled_ids())
+        known = self._index.pickle_map()
+        out = []
+        for r in self._index.all_files():
+            if r['root_id'] not in enabled or r['key'] in skip or _broken_link(r) \
+                    or not picklescan.is_pickle_name(r['path']):
+                continue
+            e = known.get(r['key'])
+            if e and same_stat(e['size'], e['mtime'], r['size'], r['mtime']):
+                continue
+            out.append(r)
+        return out
+
+    def _pickle_pass(self) -> None:
+        skip: set = set()
+        while not self._shutdown.is_set():
+            rows = self._pickle_candidates(skip)
+            if not rows:
+                break
+            for row in rows:
+                skip.add(row['key'])
+                if not self._pickle_turn():
+                    return  # busy: whatever ends that work starts the check again
+                try:
+                    self._pickle_one(row)
+                except Exception:
+                    log.exception('the pickle check of %s failed', row['key'])
+                finally:
+                    self._pickle_idle.set()
+        if not self._shutdown.is_set():
+            self._index.prune_pickle()
+
+    def _pickle_one(self, row: dict) -> None:
+        path = self._local_path(row['side'], row['path'])
+        if not path:
+            return
+        try:
+            st = os.stat(path)
+        except OSError:
+            return  # gone or not reachable now: the next scan decides
+        if not same_stat(st.st_size, st.st_mtime, row['size'], row['mtime']):
+            return  # changed since it was listed: the next scan updates the row, then it is checked
+        res = picklescan.scan(path)
+        for field in ('expected', 'dangerous', 'unknown'):
+            res[field] = list(res.get(field) or [])[:PICKLE_KEEP]
+        verdict = 'unchecked' if res.get('format') == 'unreadable' else picklescan.verdict(res)
+        if verdict == 'unchecked':
+            log.warning('the pickle check of %s could not read it: %s', row['key'], res.get('error'))
+        self._index.put_pickle(row['key'], row['size'], row['mtime'], verdict, res)
 
     # ------------------------------------------------------------------ file actions (0.2.0)
     #
@@ -1602,6 +2063,9 @@ class Library:
                 released = (row['side'], row['real_path'])
                 if not self._hash.release(row['side'], row['real_path'], HASH_RELEASE_TIMEOUT):
                     raise OpFailed('busy', 'The file is still being hashed: try again in a moment.')
+                # the pickle check never starts a file once an action runs; one it has open is let go of first
+                if not self._pickle_idle.wait(PICKLE_WAIT):
+                    raise OpFailed('busy', 'The file is still being checked for unsafe code: try again in a moment.')
             result, message = getattr(self, '_do_' + info['kind'])(info)
             ok = True
         except OpFailed as e:
@@ -1623,6 +2087,7 @@ class Library:
                                  last={'op': info['op'], 'ok': ok, 'message': message, 'time': time.time(),
                                        'key': (result or {}).get('key') if ok else None,
                                        'from_key': row['key'] if row is not None else None})
+            self._start_pickle_check()
             self._release_index()
 
     def _do_rename(self, info: dict) -> tuple:
@@ -2277,13 +2742,17 @@ class Library:
             w.writerow([text(r.get('name')), text(r.get('kind')), text(r.get('base_model')),
                         int(r.get('size') or 0), modified, text(r.get('root_label')), text(r.get('side')),
                         text(r.get('path')), text(r.get('sha256')), text(r.get('hash_state')),
-                        text(civ.get('model')), text(civ.get('version')), text(run.get('job'))])
+                        text(civ.get('model')), text(civ.get('version')), text(run.get('job')),
+                        'yes' if r.get('favourite') else '', text('; '.join(r.get('tags') or [])),
+                        text(r.get('note'))])
         return codecs.BOM_UTF8 + out.getvalue().encode('utf-8')
 
     def export_csv(self, search: str = '', root_id: str = '', kind: str = '', base_model: str = '',
-                   flag: str = '', linked_only: bool = False) -> bytes:
+                   flag: str = '', linked_only: bool = False, favourites_only: bool = False,
+                   tag: str = '') -> bytes:
         """files(...) with the same filters as CSV bytes (records_csv). Writes no file."""
-        return self.records_csv(self.files(search, root_id, kind, base_model, flag, linked_only))
+        return self.records_csv(self.files(search, root_id, kind, base_model, flag, linked_only, favourites_only,
+                                           tag))
 
     # ------------------------------------------------------------------ helpers for the UI
 
@@ -2325,6 +2794,12 @@ class Library:
         if act is not None and act is not threading.current_thread():
             act.join(10)
         self._hash.close()
+        pickle_t = self._pickle_thread
+        if pickle_t is not None and pickle_t is not threading.current_thread():
+            pickle_t.join(10)  # it writes to the index: let it end before the index closes
+        pv_t = self._pv_thread
+        if pv_t is not None and pv_t is not threading.current_thread():
+            pv_t.join(2)  # a picture download in flight is not waited for long
         scan_t = self._scan_thread
         if scan_t is not None and scan_t is not threading.current_thread():
             scan_t.join(10)  # the scan thread writes to the index: let it end before the index closes

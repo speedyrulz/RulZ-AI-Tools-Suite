@@ -3,7 +3,10 @@
 Guarantees:
 - Stored outside the index, so an index rebuild never touches it. Keyed by SHA-256: renames, moves and identical
   copies share one entry.
-- Every write is atomic (temp file + os.replace) and keeps the previous content as notes.json.bak.
+- Every write is atomic (temp file + os.replace) and keeps the previous content as notes.json.bak, written first: if
+  the backup cannot be written the save is refused (ValueError) and nothing changes. The first save needs no backup.
+- Every entry must have exactly note, tags, favourite and updated_at with the right types; any other shape makes the
+  whole file damaged.
 - A missing file is an empty store. A file that cannot be read now or is damaged (not JSON, wrong shape, written by
   a newer version) makes the store read-only for this run: it is never overwritten, moved or repaired on its own.
   Only restore_backup(), called on purpose, replaces a damaged file (the damaged one is kept as
@@ -103,7 +106,9 @@ def _parse(raw: bytes) -> dict[str, dict]:
     for key, e in data['items'].items():
         if not isinstance(key, str) or not _SHA.match(key) or not isinstance(e, dict):
             raise ValueError('it has an entry that is not a file hash')
-        note, tags, fav, upd = e.get('note', ''), e.get('tags', []), e.get('favourite', False), e.get('updated_at', 0)
+        if set(e) != {'note', 'tags', 'favourite', 'updated_at'}:
+            raise ValueError('it has an entry with missing or unknown fields')
+        note, tags, fav, upd = e['note'], e['tags'], e['favourite'], e['updated_at']
         if (not isinstance(note, str) or not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)
                 or not isinstance(fav, bool) or isinstance(upd, bool) or not isinstance(upd, (int, float))):
             raise ValueError('it has an entry with the wrong kind of value')
@@ -242,12 +247,14 @@ class NotesStore:
 
     def _save(self, items: dict) -> None:
         raw = (json.dumps({'version': VERSION, 'items': items}, indent=1, sort_keys=True) + '\n').encode('utf-8')
+        if self._raw is not None:  # the backup comes first; without it the save is refused
+            try:
+                config._write_atomic(self._bak, self._raw)
+            except OSError as e:
+                log.exception('could not write the notes backup')
+                raise ValueError('Your notes could not be saved: the backup could not be written (%s). '
+                                 'Nothing was changed.' % (e.strerror or e))
         try:
-            if self._raw is not None:
-                try:
-                    config._write_atomic(self._bak, self._raw)
-                except OSError:
-                    log.exception('could not write the notes backup')  # the save itself goes on
             config._write_atomic(self._path, raw)
         except OSError as e:
             log.exception('could not save the notes')

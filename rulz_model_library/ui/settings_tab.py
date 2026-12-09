@@ -38,6 +38,8 @@ class SettingsTab:
         self._distro_note: Any = None
         self._hash_auto_switch: Any = None
         self._civitai_auto_switch: Any = None
+        self._civitai_previews_switch: Any = None
+        self._remove_previews_button: Any = None
         self._theme_toggle: Any = None
         self._holding_days_input: Any = None
         self._holding_state_row: Any = None  # "Not saved", Save and Undo: shown while the field differs from the saved number
@@ -152,6 +154,18 @@ class SettingsTab:
                     self._save_bool('civitai_auto', bool(e.value), self._civitai_auto_switch),
                 )
                 ui.label("Only the file's SHA-256 is sent to civitai.com.").classes('text-xs rulz-muted')
+                self._civitai_previews_switch = ui.switch(
+                    'Download Civitai preview pictures',
+                    value=bool(getattr(settings, 'civitai_previews', False)),
+                    on_change=lambda e: None if self._syncing_values else
+                    self._save_bool('civitai_previews', bool(e.value), self._civitai_previews_switch),
+                )
+                ui.label("Pictures are saved in the app's data folder, never next to your models.") \
+                    .classes('text-xs rulz-muted')
+                self._remove_previews_button = ui.button(
+                    'Remove downloaded previews', icon='delete_outline', on_click=self._ask_remove_previews,
+                    color=None,
+                ).props('outline dense no-caps size=sm')
 
                 self._auto_rescan_input = ui.number(
                     label='Rescan automatically every N minutes (0 = never)',
@@ -242,7 +256,7 @@ class SettingsTab:
         if locked:
             for control in (self._detect_button, self._side_select, self._path_input, self._label_input,
                             self._add_button, self._distro_select, self._hash_auto_switch, self._civitai_auto_switch,
-                            self._civitai_button, self._holding_days_input, self._auto_rescan_input,
+                            self._civitai_previews_switch, self._remove_previews_button, self._civitai_button, self._holding_days_input, self._auto_rescan_input,
                             self._theme_toggle):
                 if control is not None:
                     control.disable()
@@ -745,7 +759,8 @@ class SettingsTab:
         settings = self.library.settings()
         self._syncing_values = True
         try:
-            for switch, field in ((self._hash_auto_switch, 'hash_auto'), (self._civitai_auto_switch, 'civitai_auto')):
+            for switch, field in ((self._hash_auto_switch, 'hash_auto'), (self._civitai_auto_switch, 'civitai_auto'),
+                                  (self._civitai_previews_switch, 'civitai_previews')):
                 if switch is not None and bool(switch.value) != bool(getattr(settings, field, False)):
                     switch.set_value(bool(getattr(settings, field, False)))
             inp = self._holding_days_input
@@ -821,6 +836,48 @@ class SettingsTab:
         label.set_text(text)
         label.classes(add='rz-warn' if warn else 'rulz-muted', remove='rulz-muted' if warn else 'rz-warn')
         label.set_visibility(bool(text))
+
+    async def _ask_remove_previews(self) -> None:
+        """Say how many pictures and how much space, and ask before deleting. Only the pictures downloaded from Civitai
+        into the app's own data folder are removed."""
+        try:
+            info = await run.io_bound(self.library.preview_cache_info) or {}
+        except Exception as exc:
+            notify_error(f'Could not look at the downloaded previews: {exc}')
+            return
+        count, size = int(info.get('count') or 0), int(info.get('bytes') or 0)
+        if count == 0:
+            notify_ok('There are no downloaded previews.')
+            return
+        with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+            ui.label('Remove the downloaded previews?').classes('rz-title')
+            ui.label(f'{count:,} picture{"" if count == 1 else "s"} ({fmt_size(size)}) from Civitai will be deleted '
+                     "from the app's data folder. Your model files and the pictures next to them are not touched.") \
+                .classes('text-sm')
+            with ui.row().classes('w-full justify-end gap-2'):
+                ui.button('Cancel', color=None, on_click=dialog.close).props('flat dense no-caps')
+
+                async def go(_=None) -> None:
+                    dialog.close()
+                    await self._remove_previews()
+
+                ui.button('Remove', color=None, on_click=go).props('unelevated dense no-caps').classes('rz-danger-btn')
+        dialog.open()
+
+    async def _remove_previews(self) -> None:
+        try:
+            res = await run.io_bound(self.library.remove_downloaded_previews) or {}
+        except ValueError as exc:
+            notify_error(str(exc))
+            return
+        except Exception as exc:
+            notify_error(f'Could not remove the previews: {exc}')
+            return
+        removed, failed = int(res.get('removed') or 0), int(res.get('failed') or 0)
+        if failed:
+            notify_error(f'Removed {removed:,} picture(s); {failed:,} could not be removed.')
+        else:
+            notify_ok(f'Removed {removed:,} picture{"" if removed == 1 else "s"}.')
 
     def _civitai_lookup_all(self) -> None:
         try:

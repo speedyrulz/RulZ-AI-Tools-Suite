@@ -51,6 +51,7 @@ class Settings:
     civitai_auto: bool = False  # look up every hashed file on Civitai (sends only the SHA-256)
     holding_days: int = 30  # held (deleted) files are removed for good after this many days at a start; 0 = never
     auto_rescan_minutes: int = 0  # rescan the folders that are on every N minutes; 0 = off; allowed 0 or 5..1440
+    civitai_previews: bool = False  # download Civitai preview pictures into the app's data folder (never next to models)
 
 
 def data_dir() -> Path:
@@ -102,7 +103,7 @@ def _check_settings(data, dupes: list[str] | None = None) -> tuple[Settings, lis
             s.port = p
         else:
             bad.append('port')
-    for name in ('dark', 'hash_auto', 'civitai_auto'):
+    for name in ('dark', 'hash_auto', 'civitai_auto', 'civitai_previews'):
         if name in data:
             if isinstance(data[name], bool):
                 setattr(s, name, data[name])
