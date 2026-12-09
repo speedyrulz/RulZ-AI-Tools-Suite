@@ -22,7 +22,7 @@ echo Creating virtual environment in %VENV% ...
 %PY% -m venv "%VENV%" || (echo Failed to create the virtual environment. & pause & exit /b 1)
 
 :have_venv
-"%VENV%\Scripts\python.exe" -c "import nicegui, huggingface_hub" >nul 2>nul
+"%VENV%\Scripts\python.exe" -m rulz_hf_manager.depcheck >nul 2>nul
 if errorlevel 1 (
     echo Installing dependencies ...
     "%VENV%\Scripts\python.exe" -m pip install --upgrade pip >nul

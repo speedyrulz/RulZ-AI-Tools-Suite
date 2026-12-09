@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -24,6 +25,32 @@ from .common import (SIZE_FORMAT_JS, browse_url, commit_fields, confirm, fmt_ago
 from .pickers import pick_local, pick_remote_folder
 from .repo_actions import delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .vast_page import add_to_basket, send_dialog
+
+
+async def run_date_batches(batches: list, gate: asyncio.Semaphore, is_current, fetch, apply) -> dict:
+    """Fetch the date batches, each one through ``gate`` (one gate per page, so quick folder changes cannot stack up
+    more requests than it allows). ``is_current()`` is checked after getting a place and again before applying.
+    Returns {'failed': bool, 'skipped': bool}; ``fetch`` is an async function of one batch."""
+    outcome = {'failed': False, 'skipped': False}
+
+    async def one(batch: list) -> None:
+        async with gate:
+            if not is_current():  # another folder (or a refresh) was opened while this batch waited
+                outcome['skipped'] = True
+                return
+            try:
+                dates = await fetch(batch)
+            except Exception as e:  # noqa: BLE001  (the list is already there: missing dates are no error)
+                log.info('No dates for a batch: %s', e)
+                outcome['failed'] = True
+                return
+            if not is_current():
+                outcome['skipped'] = True
+                return
+            apply(dates)
+
+    await asyncio.gather(*(one(b) for b in batches))
+    return outcome
 
 TEXT_EXT = {'.md', '.txt', '.json', '.jsonl', '.yaml', '.yml', '.toml', '.py', '.js', '.ts', '.tsx', '.jsx', '.sh',
             '.cfg', '.ini', '.csv', '.tsv', '.html', '.css', '.xml', '.sql', '.gitattributes', '.gitignore',
@@ -561,28 +588,52 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 col['classes'] = col['headerClasses'] = cls
 
     async def fill_dates(folder: str, ticket: int) -> None:
-        """Fill in each repo file's last-commit date after the list shows: that listing is about 10x slower."""
-        try:
-            dates = await run.io_bound(fs.last_commit_dates, folder, hub.DATES_LIMIT,
-                                       lambda: state['listing'] != ticket)
-        except Exception as e:  # noqa: BLE001  (the list is already there: missing dates are not worth an error)
-            log.info('No dates for %s: %s', folder, e)
+        """Fill in each repo file's last-commit date after the list shows. The dates come 500 paths at a time, four
+        calls at once (10x to 30x faster than listing the folder with dates); each batch shows as it arrives. When a
+        batch fails, the slower folder listing fills in what is still missing."""
+        paths = [r['path'] for r in table.rows if not r.get('virtual')][:hub.DATES_LIMIT]
+        if not paths:
             return
-        if state['listing'] != ticket or not dates:
-            return  # another folder (or a refresh) was opened meanwhile
+        batches = [paths[i:i + hub.RepoFS.DATES_BATCH] for i in range(0, len(paths), hub.RepoFS.DATES_BATCH)]
+        got: dict = {}
+        gate = state.setdefault('dates_gate', asyncio.Semaphore(4))  # one for the page: every listing shares it
+
+        def apply(dates: dict) -> None:
+            got.update(dates)
+            for row in table.rows:
+                d = dates.get(row['path'])
+                if d:
+                    row['modified'], row['modified_ago'] = fmt_date(d), fmt_ago(d)
+                    entry = state['entries'].get(row['path'])
+                    if entry:
+                        entry.modified = d
+            show_date_columns(table.rows)
+            table.update()
+
+        async def fetch(batch: list[str]) -> dict:
+            return await run.io_bound(fs.paths_dates, batch)
+
+        outcome = await run_date_batches(batches, gate, lambda: state['listing'] == ticket, fetch, apply)
+        if state['listing'] != ticket or outcome['skipped']:
+            return
+        if outcome['failed']:
+            try:
+                rest = await run.io_bound(fs.last_commit_dates, folder, hub.DATES_LIMIT,
+                                          lambda: state['listing'] != ticket)
+            except Exception as e:  # noqa: BLE001
+                log.info('No dates for %s: %s', folder, e)
+                return
+            if state['listing'] != ticket:
+                return
+            rest = {p: d for p, d in rest.items() if p not in got}
+            got.update(rest)
+            apply(rest)
+        if not got:
+            return
         cache = state.setdefault('dates', {})
-        cache[(fs.revision, folder)] = dates
+        cache[(fs.revision, folder)] = got
         while len(cache) > 50:
             cache.pop(next(iter(cache)))
-        for row in table.rows:
-            d = dates.get(row['path'])
-            if d:
-                row['modified'], row['modified_ago'] = fmt_date(d), fmt_ago(d)
-                entry = state['entries'].get(row['path'])
-                if entry:
-                    entry.modified = d
-        show_date_columns(table.rows)
-        table.update()
 
     async def navigate(folder: str) -> None:
         state['folder'] = folder.strip('/')

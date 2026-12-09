@@ -23,8 +23,11 @@ from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import quote, unquote, urlparse
 
+import httpx2
 from huggingface_hub import CommitOperationAdd, CommitOperationCopy, CommitOperationDelete, HfApi, get_token
 from huggingface_hub import errors as hf_errors
+from huggingface_hub import set_client_factory
+from huggingface_hub.utils._http import default_client_factory
 from huggingface_hub.hf_api import DEFAULT_IGNORE_PATTERNS, RepoFolder
 from huggingface_hub.utils import build_hf_headers, filter_repo_objects, paginate, parse_datetime, parse_hf_uri
 from huggingface_hub.utils import tqdm as hf_tqdm
@@ -43,6 +46,54 @@ _URL_PREFIX_TO_KIND = {'datasets': 'dataset', 'spaces': 'space', 'buckets': 'buc
 
 # Files we never upload when walking a local folder.
 _SKIP_DIRS = {'.git', '__pycache__', '.ipynb_checkpoints'}  # and .cache/huggingface (see local_items_to_uploads)
+
+
+# --------------------------------------------------------------------------------------------------
+# Time limits on Hub requests
+# --------------------------------------------------------------------------------------------------
+
+# huggingface_hub's shared web client has no time limit, so a silent server made a listing wait for ever.
+# Seconds. connect and pool: nothing has been sent yet when they run out, so they are safe on every request.
+HTTP_CONNECT_LIMIT = 15
+HTTP_POOL_LIMIT = 60
+HTTP_READ_LIMIT = 30  # waiting for an answer: only for requests that change nothing (see make_limits_hook)
+
+
+def make_limits_hook(connect: float = HTTP_CONNECT_LIMIT, read: float = HTTP_READ_LIMIT,
+                     pool: float = HTTP_POOL_LIMIT) -> Callable[[httpx2.Request], None]:
+    """A request hook that fills in the time limits a call left as None (many library calls pass timeout=None,
+    which switches a client-wide default off). Limits a call set itself, like the downloads' 10 s, stay.
+
+    A read limit only for GET, HEAD and the paths-info POST (a read in POST form): a commit POST is sent once without
+    retry and may land although its answer is lost, and bucket batch and LFS calls are retried, so a time-out on
+    those could repeat a write. No write limit at all: uploads send for as long as they need."""
+
+    def hook(request: httpx2.Request) -> None:
+        limits = dict(request.extensions.get('timeout') or {})
+        reads = request.method in ('GET', 'HEAD') or (request.method == 'POST' and '/paths-info/' in request.url.path)
+        for key, value in (('connect', connect), ('pool', pool), ('read', read if reads else None)):
+            if limits.get(key) is None and value is not None:
+                limits[key] = value
+        request.extensions['timeout'] = limits
+
+    return hook
+
+
+def install_http_limits(connect: float = HTTP_CONNECT_LIMIT, read: float = HTTP_READ_LIMIT,
+                        pool: float = HTTP_POOL_LIMIT) -> None:
+    """Make huggingface_hub's shared client the library's own default one plus the limits hook (tests pass tiny
+    limits, then call this again without arguments)."""
+    hook = make_limits_hook(connect, read, pool)
+
+    def factory() -> httpx2.Client:
+        client = default_client_factory()  # keeps the library's own request hook
+        client.event_hooks['request'] = [*client.event_hooks.get('request', []), hook]
+        return client
+
+    set_client_factory(factory)
+
+
+install_http_limits()
 
 
 # --------------------------------------------------------------------------------------------------
@@ -186,7 +237,9 @@ def friendly_error(e: BaseException) -> str:
     if isinstance(e, (ConnectionError, TimeoutError)):
         return f'Network problem: {e}'
     text = str(e).strip() or type(e).__name__
-    return text.splitlines()[0] if len(text) < 400 else text[:400] + '...'
+    # Up to three lines: a failed transfer says "Stopped after 2/5 files." first and names the file on the next line.
+    text = ' '.join([ln.strip() for ln in text.splitlines() if ln.strip()][:3])
+    return text if len(text) <= 400 else text[:400] + '...'
 
 
 # --------------------------------------------------------------------------------------------------
@@ -214,6 +267,7 @@ def hf_uri(kind: str, repo_id: str, path: str = '', revision: str | None = None)
 
 
 _ID_RE = re.compile(r'^[\w.\-]+/[\w.\-]+$')
+_HF_HOSTS = {'huggingface.co', 'www.huggingface.co', 'hf.co'}
 
 
 def _parse(text: str) -> tuple[str | None, str, str, str | None]:
@@ -232,6 +286,8 @@ def _parse(text: str) -> tuple[str | None, str, str, str | None]:
         if kind not in KINDS:
             raise ValueError(f'This app cannot open {kind} repos.')
     else:
+        if '://' not in text and text.split('/', 1)[0].lower() in _HF_HOSTS:
+            text = 'https://' + text  # "huggingface.co/user/model" typed without https
         parts = [p for p in (urlparse(text).path if '://' in text else text).split('/') if p]
         kind = _URL_PREFIX_TO_KIND[parts.pop(0)] if parts and parts[0] in _URL_PREFIX_TO_KIND else None
         if len(parts) < 2:
@@ -403,8 +459,10 @@ def set_private(kind: str, repo_id: str, private: bool) -> None:
         api().update_repo_settings(repo_id, private=private, repo_type=kind)
 
 
-def duplicate_repo(kind: str, from_id: str, to_id: str, private: bool) -> str:
-    return str(api().duplicate_repo(from_id, to_id, repo_type=kind, private=private))
+def duplicate_repo(kind: str, from_id: str, to_id: str, private: bool) -> tuple[str, bool]:
+    """(url of the copy, whether the Hub is still copying the large files in the background)."""
+    url = api().duplicate_repo(from_id, to_id, repo_type=kind, private=private)
+    return str(url), bool(getattr(url, 'files_copy_pending', False))
 
 
 # --------------------------------------------------------------------------------------------------
@@ -443,11 +501,33 @@ def join(folder: str, name: str) -> str:
 def local_target(root: Path, remote_path: str) -> Path:
     """Where a remote file goes under ``root`` on this computer. Refuses paths that would land outside it
     (``../x``, ``/etc/x``, ``C:\\x``): a download must never write anywhere but the folder it was given."""
-    windows = os.name == 'nt'  # there "\" separates folders too, and "C:x" would switch drives
+    windows = _on_windows()  # there "\" separates folders too, and "C:x" would switch drives
     parts = (remote_path.replace('\\', '/') if windows else remote_path).split('/')
     if not remote_path or any(p in {'', '.', '..'} or (windows and ':' in p) for p in parts):
         raise ValueError(f'Refusing to download "{remote_path}": that path would leave the download folder.')
+    if windows and (problem := windows_name_problem(remote_path)):
+        raise ValueError(f'Windows cannot store "{remote_path}": {problem}.')
     return root.joinpath(*parts)
+
+
+def _on_windows() -> bool:
+    return os.name == 'nt'
+
+
+_WINDOWS_BAD_CHARS = set('<>:"|?*')
+
+
+def windows_name_problem(remote_path: str) -> str | None:
+    """Why Windows cannot store a remote path under its own name, or None when it can. Parts that end in "." or a space
+    are stored without it (two remote files can collide); < > : " | ? * and control characters are refused.
+    Reserved device names (aux, con, nul...) are stored as they are, so they are no problem."""
+    for part in remote_path.replace('\\', '/').split('/'):
+        if part.endswith(('.', ' ')) and part not in ('.', '..'):
+            return f'the name "{part}" ends in a dot or a space'
+        bad = next((c for c in part if c in _WINDOWS_BAD_CHARS or ord(c) < 32), None)
+        if bad is not None:
+            return f'the name contains the character {bad!r}, which Windows does not allow'
+    return None
 
 
 def validate_name(name: str) -> str:
@@ -775,7 +855,15 @@ def push_file_summary(folder: Path) -> tuple[int, int]:
 
 def local_relative_files(folder: Path,ignore_patterns: list[str]) -> set[str]:
     """The files an upload_folder of ``folder`` sends, as paths relative to it (same filter as huggingface_hub)."""
-    rel = [p.relative_to(folder).as_posix() for p in folder.glob('**/*') if p.is_file()]
+    # Walked with pruning: a git checkout's .git tree and a download cache are ignored by DEFAULT_IGNORE_PATTERNS
+    # anyway, and globbing through tens of thousands of their files took seconds. Anything else is listed like
+    # folder.glob('**/*') with is_file() does it: a link to a file counts, a symbolic link to a folder is not walked,
+    # a Windows junction is (os.walk does not follow symbolic links either, so only the junction needs care).
+    rel: list[str] = []
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if d != '.git' and not (d == 'huggingface' and os.path.basename(root) == '.cache')]
+        rel_root = Path(root).relative_to(folder).as_posix()
+        rel += [f if rel_root == '.' else f'{rel_root}/{f}' for f in files if os.path.isfile(os.path.join(root, f))]
     return set(filter_repo_objects(rel, ignore_patterns=[*ignore_patterns, *DEFAULT_IGNORE_PATTERNS]))
 
 
@@ -922,6 +1010,9 @@ class RemoteFS:
         dest_folder = dest_folder.strip('/')
         if dest_kind == 'bucket' and self.kind == 'bucket':
             files = self.expand(entries)
+            missing = [f.path for f in files if not f.xet_hash]
+            if missing:  # same refusal as BucketFS._server_copy
+                raise ValueError(f'Missing content hash for {len(missing)} file(s); refresh and try again.')
             pairs = [(f, join(dest_folder, _rel_to_selection(f, entries))) for f in files]
             self.api.batch_bucket_files(dest_id, copy=[('bucket', self.repo_id, f.xet_hash, d) for f, d in pairs])
         elif dest_kind == 'bucket':
@@ -1054,6 +1145,23 @@ class RepoFS(RemoteFS):
                 out[e.path] = e.modified
         return out
 
+    DATES_BATCH = 500  # paths per get_paths_info call (1,000 gives HTTP 413)
+
+    def paths_dates(self, paths: list[str]) -> dict[str, datetime]:
+        """Last-commit date of each of ``paths`` (files and folders), at most 500 per call. Far faster than
+        last_commit_dates for a big folder: 3,000 items took 3 s instead of 25 s."""
+        if len(paths) > self.DATES_BATCH:
+            raise ValueError(f'paths_dates takes at most {self.DATES_BATCH} paths at a time.')
+        if not paths:
+            return {}
+        infos = self.api.get_paths_info(self.repo_id, paths, expand=True, repo_type=self.kind, revision=self.revision)
+        out: dict[str, datetime] = {}
+        for item in infos:
+            e = self._entry(item)
+            if e.modified:
+                out[e.path] = e.modified
+        return out
+
     def list_folders(self, folder: str) -> list[str]:
         return sorted(e.path for e in self.list_dir(folder) if e.is_dir)
 
@@ -1151,18 +1259,65 @@ class RepoFS(RemoteFS):
         # Ask the Hub for the commit first. When the Hub cannot be reached, snapshot_download quietly returns
         # whatever is already in local_dir: an earlier download there turned an outage into "Saved to ...".
         sha = self.api.repo_info(self.repo_id, repo_type=self.kind, revision=self.revision, expand=['sha']).sha
+        revision = sha or self.revision
+        # What there is to download at that commit (not the browser's rows, whose sizes may be from an older one).
+        # snapshot_download with a sha lists the repo again, and when that listing fails it returns whatever is in
+        # local_dir: so everything is checked against this list afterwards.
+        files = self._files_at(revision, entries)
+        if not files:
+            raise ValueError('Nothing to download: the selection holds no files at this revision.')
+        if _on_windows():
+            bad = [(f.path, windows_name_problem(f.path)) for f in files if windows_name_problem(f.path)]
+            if bad:
+                raise ValueError(f'Nothing was downloaded: {len(bad)} file(s) of {len(files)} have names Windows '
+                                 f'cannot store. First: "{bad[0][0]}": {bad[0][1]}.')
         if len(entries) == 1 and not entries[0].is_dir:
             # One file: fetch just it. snapshot_download lists the whole repo first, which on a big dataset takes
             # longer than the file itself (and a browser download always starts in a fresh folder).
-            e = entries[0]
-            self.api.hf_hub_download(self.repo_id, e.path, repo_type=self.kind, revision=sha, local_dir=local_dir,
+            e = files[0]
+            self.api.hf_hub_download(self.repo_id, e.path, repo_type=self.kind, revision=revision, local_dir=local_dir,
                                      tqdm_class=job_tqdm(job, file_size=e.size or 0) if job else None)
-            return local_dir
-        patterns = [glob.escape(e.path) + ('/*' if e.is_dir else '') for e in entries]
-        self.api.snapshot_download(self.repo_id, repo_type=self.kind, revision=sha or self.revision,
-                                   local_dir=local_dir, allow_patterns=patterns,
-                                   tqdm_class=job_tqdm(job) if job else None)
+        else:
+            patterns = [glob.escape(e.path) + ('/*' if e.is_dir else '') for e in entries]
+            self.api.snapshot_download(self.repo_id, repo_type=self.kind, revision=revision,
+                                       local_dir=local_dir, allow_patterns=patterns,
+                                       tqdm_class=job_tqdm(job) if job else None)
+        failed = []
+        for f in files:
+            target = local_dir.joinpath(*f.path.split('/'))
+            try:
+                ok = target.is_file() and (f.size is None or target.stat().st_size == f.size)
+            except OSError:
+                ok = False
+            if not ok:
+                failed.append(f.path)
+        if failed:
+            raise RuntimeError(f'{len(failed)} of {len(files)} file(s) were not downloaded (first: {failed[0]}).')
         return local_dir
+
+    def _files_at(self, revision: str | None, entries: list[Entry]) -> list[Entry]:
+        """The files the selection means at ``revision``: folders listed recursively, files looked up by path (500 per
+        call). A selected file that is not there is an error naming it."""
+        found: dict[str, Entry] = {}
+        for e in entries:
+            if e.is_dir:
+                for item in self.api.list_repo_tree(self.repo_id, path_in_repo=e.path, recursive=True,
+                                                    repo_type=self.kind, revision=revision):
+                    if not isinstance(item, RepoFolder):
+                        found[item.path] = self._entry(item)
+        wanted = [e.path for e in entries if not e.is_dir]
+        listed: dict[str, Entry] = {}
+        for i in range(0, len(wanted), 500):
+            for item in self.api.get_paths_info(self.repo_id, wanted[i:i + 500], repo_type=self.kind,
+                                                revision=revision):
+                if not isinstance(item, RepoFolder):
+                    listed[item.path] = self._entry(item)
+        missing = [p for p in wanted if p not in listed]
+        if missing:
+            raise ValueError(f'"{missing[0]}" is no longer on the Hub at this revision ({len(missing)} of '
+                             f'{len(wanted)} selected file(s) missing). Refresh the list and try again.')
+        found.update(listed)
+        return list(found.values())
 
     def revision_sha(self) -> str:
         """Commit sha this revision points at now. A preview passes it back as ``parent_commit`` on save."""
