@@ -209,7 +209,10 @@ want; switch any time with the sun / moon button at the top right or under Setti
   its own known-hosts file next to it (`ssh/`), because vast.ai reuses addresses for new rentals. If ssh reports a
   changed host key for an instance you restarted, rebuilt or rented anew, **Forget this host's key** on the attached
   instance clears that instance's file (after a confirm). When it happens while attaching or connecting, the app asks
-  right there, then connects again.
+  right there, then connects again. A changed host key on an address the instance still uses stops the app until you
+  press **Forget this host's key**: it does not switch to the instance's other route, and following a transfer stops
+  too (the transfer keeps running on the instance). An instance that moved after a restart is still found at its new
+  address.
 
 ## Project layout
 
