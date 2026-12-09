@@ -399,7 +399,7 @@ def test_scans_and_actions_exclude_each_other(libs, tree, monkeypatch):
     assert wait_action(lib)['last']['ok']
     # and an action is refused while a scan runs
     scan_gate = threading.Event()
-    monkeypatch.setattr('rulz_model_library.scan.scan_root',
+    monkeypatch.setattr(service.scan, 'scan_root',
                         lambda *a, **k: (scan_gate.wait(10), True)[1])
     lib.rescan()
     wait_until(lambda: lib.scan_status()['running'])

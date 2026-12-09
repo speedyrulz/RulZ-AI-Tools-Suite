@@ -220,8 +220,13 @@ class HashQueue:
                 except Exception as e:  # one bad file must not stop the queue
                     log.exception('hashing %s failed', key)
                     self._error('%s: %s' % (key, e))
-                    if row is not None:
-                        self.index.set_hash_error(row['side'], row['real_path'], str(e))
+                    if row is not None and not self._closed:
+                        # closed: the hash was fine, only the write was cut short; the row stays as it is and the
+                        # file is hashed at the next start
+                        try:
+                            self.index.set_hash_error(row['side'], row['real_path'], str(e))
+                        except Exception:  # the index is still locked: go on with the next file
+                            log.exception('could not store the hash error of %s', key)
                 finally:
                     with self._lock:
                         # every way out of a job (skipped, error, cancel, done) frees the path it was queued under
@@ -284,6 +289,8 @@ class HashQueue:
                 end = time.monotonic() + LOCK_RETRY_PAUSE
                 while time.monotonic() < end and not self._closed:
                     time.sleep(min(0.1, max(0.0, end - time.monotonic())))
+                if self._closed:  # closed during the pause: no new write (it could wait 30 s at shutdown)
+                    raise
 
     def _hash_windows(self, path: str) -> dict | None:
         try:
