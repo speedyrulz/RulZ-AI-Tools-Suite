@@ -114,11 +114,12 @@ async def duplicate_dialog(kind: str, repo_id: str) -> None:
         return
     ui.notify(f'Duplicating to {new_id}...', type='ongoing')
     try:
-        await run.io_bound(hub.duplicate_repo, kind, repo_id, new_id, True)
+        _, pending = await run.io_bound(hub.duplicate_repo, kind, repo_id, new_id, True)
     except Exception as e:  # noqa: BLE001
         notify_error(e)
         return
-    notify_ok(f'Duplicated to {new_id}')
+    notify_ok(f'Duplicated to {new_id}.' + (' The Hub is still copying the large files: they appear over the next '
+                                            'minutes.' if pending else ''))
     ui.navigate.to(browse_url(kind, new_id))
 
 

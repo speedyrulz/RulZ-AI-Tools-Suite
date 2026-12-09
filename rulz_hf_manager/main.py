@@ -35,6 +35,20 @@ def _already_running(port: int) -> bool:
         return False
 
 
+def choose_port(port: int, port_free, already_running) -> tuple[str, int]:
+    """Go through the configured port and the next 29 in order. A busy one that answers as this app -> ('open', port);
+    the first free one -> ('start', port). Nothing free and nothing running: ('start', configured port), as before."""
+    candidates = range(port, min(port + 30, 65536))  # 65535 is the highest port: binding 65536 raises OverflowError
+    free: int | None = None
+    for candidate in candidates:  # a running copy anywhere in the range wins over a free port
+        if port_free(candidate):
+            if free is None:
+                free = candidate
+        elif already_running(candidate):
+            return 'open', candidate
+    return 'start', port if free is None else free
+
+
 def main(argv: list[str] | None = None) -> None:
     settings = config.get()
     parser = argparse.ArgumentParser(prog='rulz-hf-manager', description=APP_NAME)
@@ -52,17 +66,16 @@ def main(argv: list[str] | None = None) -> None:
     port = args.port or settings.port or 8765
     url = f'http://localhost:{port}'
 
-    if not _port_free(host, port):
-        if _already_running(port):
-            print(f'{APP_NAME} is already running at {url} - opening it.')
-            if not args.no_browser:
-                open_url(url)
-            return
-        for candidate in range(port + 1, port + 30):
-            if _port_free(host, candidate):
-                print(f'Port {port} is busy, using {candidate} instead.')
-                port, url = candidate, f'http://localhost:{candidate}'
-                break
+    action, chosen = choose_port(port, lambda p: _port_free(host, p), _already_running)
+    if action == 'open':
+        url = f'http://localhost:{chosen}'
+        print(f'{APP_NAME} is already running at {url} - opening it.')
+        if not args.no_browser:
+            open_url(url)
+        return
+    if chosen != port:
+        print(f'Port {port} is busy, using {chosen} instead.')
+        port, url = chosen, f'http://localhost:{chosen}'
 
     from nicegui import app, ui
 
