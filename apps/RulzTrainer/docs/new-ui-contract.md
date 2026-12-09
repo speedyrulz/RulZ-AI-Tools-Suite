@@ -353,7 +353,9 @@ Needs the token. Body `{"rev": <the rev the change was made on>, "set": {<key>: 
   page's order (the control spec's order). Each value is set as a person's change (`.value = `), so every rule
   wired to it runs; deferred work then settles.
 - **`skipped`**: `[{"key", "reason"}]`, values a person could not give on the page at that moment, checked as each key
-  comes (after the keys before it have applied): a greyed-out control (`greyed out`), a choice not among its options,
+  comes (after the keys before it have applied; from release 2 a key greyed out or hidden at its turn is tried once
+  more after the others, see "Phase 3, release 2"): a greyed-out control (`greyed out`), a control the classic page
+  hides (`hidden`, from release 2), a choice not among its options,
   a number box given anything but a finite number a float can hold or `null` (`null`: an emptied box, which is set;
   a JSON integer of 400 digits is `not a number`), a switch or checkbox given anything but `true` / `false`, a text
   box given anything but text, or text with a C0 control character other than tab, line feed and carriage return
@@ -363,9 +365,8 @@ Needs the token. Body `{"rev": <the rev the change was made on>, "set": {<key>: 
   a `path` the picker can hold (also a row whose text holds such a control character, or whose number is not finite
   or too large, as given or as the picker reads it: `"weight": "inf"`), and single files (`model_source`) for a
   model that reads Hugging Face only (the page hides that radio). The other keys still apply. A skipped value is this request's answer, never an
-  issue. Number boxes take numbers as the browser sends them (as floats: `32` is kept as `32.0`). Any other control
-  the classic page hides for the picked model is still taken in release 2 (phase 3 brings the page's visibility
-  rules to the draft).
+  issue. Number boxes take numbers as the browser sends them (as floats: `32` is kept as `32.0`). Up to 4.75.1 any
+  other control the classic page hides was still taken; from release 2 of phase 3 it is skipped (`hidden`).
 - **`overridden`**: keys of `set` that no longer hold the value asked for once the whole PATCH has applied (a later
   key's rule changed them: `optimizer` adamw with `finetune` on, whose rule sets adafactor). A `datasets` value is
   compared as the picker keeps it: the picker keeps its rows in the order it first saw them and the spelling of a
@@ -704,7 +705,14 @@ draft id, takes every control and skips hidden ones, and the "Still to come (pha
 - **`fields[key].visible`**: false while the classic page hides the control for the values the draft holds (the
   model family, another setting's value). The Advanced switch is not part of it: the new UI's levels come from the
   settings list (`level`). The page never shows a control whose `visible` is false. Source: the table
-  `rules.VISIBLE`; a test on the real classic page fails when the page and the table disagree (below).
+  `rules.VISIBLE`; a test on the real classic page fails when the page and the table disagree (below). Two family
+  sources, as on the classic page: `model_source`, the six single-file fields and `transformer_file_2` read the
+  form's effective family (a loaded model type in force counts); every other entry reads the family of the model
+  fields as they are now (`rules.visibility_family`, the one place the next stage changes).
+- **`fields["datasets"].shows`**: `{"edit": bool, "probe": bool}`: which of each row's own fields the classic picker
+  shows (the control folder, for a model that trains edit pairs; the per-person probe prompts, with LoRA Isolation).
+  The fields inside a composite value are not in the table, and a PATCH is not refused on them. The Merge LoRAs
+  rows' expert choice comes with the row editors.
 - **`fields[key].yours`**: whose value the control holds: true = the owner's, false = the app's ("Whose value" below).
 - **`fields[key].follows`**: on a control that follows another while its value is the app's, the key it follows
   (`lora_alpha`: `lora_rank`). The page says "Follows rank" while `yours` is false and offers "Follow rank again"
@@ -752,8 +760,9 @@ same record for a model switch.
 4. Load, upload, Run again, Continue and Bring from the classic page: every key becomes the owner's, except
    `lora_alpha` when it equals `lora_rank` (the app's, so it goes on following). This is done by those routes, not by
    `Form.from_config`: the Identity preset also goes through `from_config` and follows rules 3 and 6.
-5. `PATCH reset`, Reset of the whole draft: the app's. A `reset` of a key that is greyed out or hidden is skipped
-   like a `set` of it (`greyed out`, `hidden`), and the value a reset would put back is checked like a `set` value:
+5. `PATCH reset`, Reset of the whole draft: the app's. A `reset` of a key that is greyed out or hidden is put aside
+   and tried once more after the other resets; still so, it is skipped like a `set` of it (`greyed out`, `hidden`).
+   The value a reset would put back is checked like a `set` value:
    one the control cannot take now is skipped with the same reason, and the key keeps its value and whose it was.
    A `reset` of a key with `follows` takes the followed key's value in the draft.
 6. The record travels with every whole copy of the values: the draft file, Undo, and the snapshot the Identity
@@ -810,8 +819,16 @@ Body `{"id", "rev", "set"?: {key: value}, "reset"?: [key]}`. A key in both is 40
   `race_configs` or `merge_loras` value is checked by the classic row editors' own checks, moved to shared code that
   the editors call too; a value a row editor could not hold is skipped with the editor's text as the reason ("A race
   shares these, so a configuration cannot change them: ...").
-- **A hidden control is skipped** (`reason`: `hidden`), checked as each key comes, like a greyed-out one. This
-  closes "a control the page hides is still taken".
+- **A hidden control is skipped** (`reason`: `hidden`). This closes "a control the page hides is still taken". For
+  a `set` the value's own checks come first (single files on a model that reads Hugging Face only keep their own
+  reason; a value the control cannot hold keeps its own), then `hidden`.
+- **One second try.** A `set` or `reset` key that is greyed out or hidden when its turn comes is put aside. After
+  every other key of its list has been applied and the rules have settled, each key put aside is tried once more, in
+  the same order; refused again, it is skipped with the reason it has then, and such keys come last in `skipped`. So
+  a key the order applies before the one that shows or enables it (`automagic_lr_reset_to` before
+  `automagic_lr_reset`) is taken, as a person could have set the two one after the other, and every key taken at its
+  turn applies in exactly the order above. A whole replacement (Load, Run again, Bring from the classic page) skips
+  nothing: a loaded file may hold a value for a setting its other values hide.
 - A person's tick of a dataset that was not ticked before clears the last run's subject settings, as on the classic
   page (`new_training`, now an engine rule). A `set` of `datasets` is applied as a whole list and decided once, on
   the final list: it is a new training when the list is not empty and holds none of the folders picked last (every
@@ -967,13 +984,35 @@ When a whole copy cannot be put back:
 ### Visibility: one table, checked against the classic page
 
 The classic page keeps its own show and hide bindings until phase 8 removes the page; the draft reads
-`rules.VISIBLE` (conditions as data: the family in or not in a list, another key's value in a list, all / any).
-This is a second copy of the visibility rules only (never of a rule that changes a value), kept honest three ways:
-a test builds the real page and compares every control's effective visibility with the table for a sweep of states
-(every model; each select, radio and switch moved once; every truth assignment of each condition's own atoms, on one
-family per family group); `tests/test_rules_boundary.py` scans the page's visibility bindings against a list that
-maps each to the table's keys, so a new binding fails until the table has it; and the key sweep sets each key in a
-state where it is visible.
+`rules.VISIBLE` (226 keys; a key without an entry is always shown). Conditions are data: the family in or not in a
+list; the effective family, for the model source and the single-file fields; another key's value in or not in a
+list; another key on or off; a number box above a value, with what an emptied box counts as; one named rule
+(`h3_fl2va`: whether the model the samples use loads as MiniMax H3's first-and-last-frame base, a rule on file
+names); all / any / not. A key's condition includes its rows' and groups' conditions (a control inside a hidden row
+is hidden). Not visibility: the Advanced switch, a collapsed section, a tab that is not open.
+
+This is a second copy of the visibility rules only (never of a rule that changes a value), kept honest two ways:
+
+- **The live test** (`tests/test_visibility_live.py`, which runs `tests/golden/visibility_sweep.py` in a process of
+  its own) builds the real page and reads every control's effective visibility (its own and its rows' and groups').
+  Part 1, the consistent states: the page equals the table for every control, and every entry is seen both shown and
+  hidden (every model; a Custom path of each family; each select, radio and switch moved once; every truth
+  assignment of each condition's own atoms, on a family that makes its family atoms hold and on the fresh page's;
+  the emptied number boxes and the name rule's inputs). Part 2, the classic page's own faults, pinned
+  (`PINNED_FAULTS`): ten places bound to the model choice alone that read the path inside, so after "Custom, then
+  type the path", a Load or a reload they show the family that was in force when the model choice last changed; and
+  the model source after a Load with a model type. In those orders the page must equal the table read as the faulty
+  places read it; any other difference fails, and so does a pinned place that no longer differs (a repair takes
+  places off that one list). The run in the suite takes about 100 s; `RULZ_VISIBILITY_FULL=1` runs every family in
+  every part (about 9 minutes). Both NiceGUI versions (3.18.0 and 4.0.0) give the same result.
+- **The boundary scan** (`tests/test_rules_boundary.py`, `VISIBILITY_SITES`) names every show and hide place of the
+  Train tab by its source text with the keys it reaches: a new or removed place fails until the list and the table
+  have it.
+
+The key sweep (`tests/golden/sweep_keys.py`) is not part of this: it sets values on the form, not through PATCH.
+The table is the rule itself, each condition on the values the form holds now; the draft never copies a fault of
+the page. The owner decided (2026-12-09) that the classic page's faults are repaired in the next stage, which
+empties `PINNED_FAULTS`.
 
 ### Errors added
 

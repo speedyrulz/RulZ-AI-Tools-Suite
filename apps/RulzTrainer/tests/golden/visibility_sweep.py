@@ -1,0 +1,291 @@
+"""The real classic page against rules.VISIBLE (run by tests/test_visibility_live.py, in a process of its own).
+
+Builds the real page in NiceGUI's user simulation (record_model_rules.Recorder) and, in a sweep of states, reads each
+Form control's effective visibility: its own and its ancestors' `.visible`, up to a section's pane (`rz-pane`: the
+side menu opens it). Not visibility: the Advanced switch (the class rz-adv-hidden), a collapsed section, a closed tab.
+NiceGUI attributes read: `visible`, `parent_slot`, `parent`, `classes` (the same in 3.18 and 4.0); a composite widget
+(the datasets picker, the race rows, the Merge LoRAs rows) through its `box`.
+
+The consistent states (the table must equal the page in each):
+1. the fresh page, and every model preset;
+2. a Custom path of each family group, typed and then Custom picked (the order the table follows);
+3. from the fresh page, each select and radio option and each switch and checkbox moved once;
+4. for each distinct condition of the table, every truth assignment of its own value atoms (one value per key that
+   makes them hold together; an impossible one is counted), on one family per family group (CI: a family that makes
+   its family atoms true, and the fresh page's), and the branches no assignment reaches (an emptied number box, the
+   H3 name rule through each of its inputs).
+
+The pinned states: the orders in which the page shows a known fault of its own (tests/test_visibility_live.py,
+PINNED_FAULTS): Custom picked and then the path set, for each family group; and on pages of their own, Custom picked
+and the path typed, a Load of a Custom path, a reload after either, a Load of a Custom path with a model type. Each is written with the page's visibility, the values, the form's effective family,
+the family that was in force when the model preset last changed (`preset_family`: the path the form held before the
+preset changed) and whether a Load just ran (`loaded`); the test judges them.
+
+python tests/golden/visibility_sweep.py <out.json> [--full]   (--full: every family group in part 4 and in the
+pinned orders; without it, one family per condition and the pinned orders on Wan 2.2 TI2V-5B)"""
+import asyncio
+import itertools
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import record_model_rules as R  # noqa: E402
+
+
+def effective(widget) -> bool:
+    """A control's effective visibility on the page (see the module's docstring)."""
+    el = widget if hasattr(widget, "parent_slot") else getattr(widget, "box", None)
+    while el is not None:
+        if "rz-pane" in el.classes:
+            return True
+        if not el.visible:
+            return False
+        slot = el.parent_slot
+        el = slot.parent if slot is not None else None
+    return True
+
+
+def plain(value):
+    return json.loads(json.dumps(value, default=str))
+
+
+async def sweep(rec: R.Recorder, full: bool) -> dict:
+    import nicegui
+    from nicegui import ui
+    from nicegui.elements.choice_element import ChoiceElement
+    from rulztrainer.app import rules
+    from rulztrainer.app.rules import CUSTOM, preset_arch
+    from rulztrainer.config import MODEL_PRESETS, TrainConfig
+
+    t_start = time.monotonic()
+    out: dict = {"nicegui": nicegui.__version__, "full": full, "mismatches": [], "pinned": [], "seen": {},
+                 "infeasible": 0, "states": 0}
+    seen: dict[str, set] = {}
+    await rec.new_page()
+    f = rec.form
+    controls = {**f.w, **f.extras}
+    out["missing"] = sorted(k for k in rules.VISIBLE if k not in controls)
+    base = f.snapshot()
+
+    def page_shows(form) -> dict:
+        return {k: effective(w) for k, w in {**form.w, **form.extras}.items()}
+
+    def compare(label: str, form=None) -> None:
+        form = form or f
+        out["states"] += 1
+        values = form.snapshot()
+        eff = form.effective_family()
+        for key, shown in page_shows(form).items():
+            table = rules.visible(key, values, eff)
+            if key in rules.VISIBLE:
+                seen.setdefault(key, set()).add(table)
+            if shown != table:
+                out["mismatches"].append({"state": label, "key": key, "page": shown, "table": table})
+
+    def pin(label: str, preset_family: str, loaded: bool) -> None:
+        form = rec.form
+        out["pinned"].append({"state": label, "values": plain(form.snapshot()), "effective": form.effective_family(),
+                              "preset_family": preset_family, "loaded": loaded, "page": page_shows(form)})
+
+    async def put(key, value) -> None:
+        with rec.client:
+            controls[key].value = value
+        await rec.settle(set())
+
+    async def to_base() -> None:
+        with rec.client:
+            f.restore(base)
+        await rec.settle(set())
+
+    presets = list(MODEL_PRESETS)
+    families: dict[str, str] = {}
+    for p in presets:
+        families.setdefault(preset_arch(p), p)
+    reps = list(families.values())  # one preset per family group, the fresh page's first
+    reps.sort(key=lambda p: p != base["model_preset"])
+
+    def custom_path(fam: str) -> str:
+        path = MODEL_PRESETS[families[fam]]
+        return path + "-ft" if preset_arch(CUSTOM, path + "-ft") == fam else path
+
+    timing = {}
+    # 1. the fresh page and every preset
+    compare("fresh")
+    for p in presets:
+        await to_base()
+        await put("model_preset", p)
+        compare(f"preset {p}")
+    timing["presets"] = time.monotonic() - t_start
+    # 2. a custom path of each family group, path first, then Custom
+    other = {fam: next(p for p in presets if preset_arch(p) != fam) for fam in families}
+    for fam in families:
+        await to_base()
+        await put("model_preset", CUSTOM)
+        await put("model_path", custom_path(fam))
+        await put("model_preset", other[fam])
+        await put("model_preset", CUSTOM)
+        compare(f"custom {fam}: the path, then Custom")
+        # (pinned) the other order: Custom picked while the form holds the fresh page's path, then the path
+        await to_base()
+        before = f.w["model_path"].value
+        await put("model_preset", CUSTOM)
+        await put("model_path", custom_path(fam))
+        pin(f"custom {fam}: Custom, then the path", preset_arch(CUSTOM, before), False)
+    # 3. each choice and switch moved once
+    for key, widget in controls.items():
+        if key in ("model_preset", "model_path") or key in R.EXCLUDED:
+            continue
+        if isinstance(widget, (ui.switch, ui.checkbox)):
+            moves = [not bool(base.get(key))]
+        elif isinstance(widget, ChoiceElement) and not getattr(widget, "multiple", False):
+            opts = widget.options
+            moves = [o for o in (list(opts) if isinstance(opts, (dict, list)) else []) if o != base.get(key)]
+        else:
+            continue
+        for value in moves:
+            await to_base()
+            await put(key, value)
+            compare(f"{key} = {value!r}")
+    timing["moved"] = time.monotonic() - t_start
+
+    # 4. every truth assignment of each condition's own value atoms
+    def candidates(key):
+        if key == "sample_model_path":
+            return ["", "me/h3#ref2va"]
+        w = controls[key]
+        if isinstance(w, (ui.switch, ui.checkbox)):
+            return [True, False]
+        if isinstance(w, ui.number):
+            return [1.0, 0.0, None]
+        return list(w.options)
+
+    def holds_alone(atom, value) -> bool:
+        if "h3_fl2va" in atom:
+            return (value == "") == atom["h3_fl2va"]
+        return rules.condition_holds(atom, {atom["key"]: value}, "", "")
+
+    def joint(pairs):
+        by_key: dict[str, list] = {}
+        for atom, want in pairs:
+            by_key.setdefault(atom.get("key", "sample_model_path"), []).append((atom, want))
+        chosen = []
+        for key, need in by_key.items():
+            pick = [v for v in candidates(key) if all(holds_alone(a, v) == want for a, want in need)]
+            if not pick:
+                return None
+            chosen.append((key, pick[0]))
+        return chosen
+
+    def family_holds(atom, fam) -> bool:
+        return rules.condition_holds(atom, {}, fam, fam)
+
+    conditions = {json.dumps(c, sort_keys=True): c for c in rules.VISIBLE.values()}
+    for cond in conditions.values():
+        atoms = rules.condition_atoms(cond)
+        value_atoms = list({json.dumps(a, sort_keys=True): a for a in atoms if "key" in a or "h3_fl2va" in a}.values())
+        family_atoms = [a for a in atoms if not ("key" in a or "h3_fl2va" in a)]
+        if not family_atoms:
+            use = reps[:1]
+        elif full:
+            use = reps
+        else:
+            good = [r for r in reps if all(family_holds(a, preset_arch(r)) for a in family_atoms)] or \
+                [r for r in reps if any(family_holds(a, preset_arch(r)) for a in family_atoms)]
+            use = list(dict.fromkeys(good[:1] + reps[:1]))
+        for rep in use:
+            for combo in itertools.product((True, False), repeat=len(value_atoms)):
+                pairs = joint(list(zip(value_atoms, combo)))
+                if pairs is None:
+                    out["infeasible"] += 1
+                    continue
+                await to_base()
+                await put("model_preset", rep)
+                for key, value in pairs:
+                    await put(key, value)
+                compare(f"{rep}: " + ", ".join(f"{json.dumps(a, sort_keys=True)} {w}"
+                                               for a, w in zip(value_atoms, combo)))
+    margin_default = TrainConfig.__dataclass_fields__["race_drop_margin"].default
+    extra = [
+        ("the margin box emptied", "", [("race_drop_lowest", True), ("race_drop_margin", None)]),
+        ("the drift box emptied", "", [("race_drop_lowest", False), ("race_drop_drift", None)]),
+        ("drift 0.5", "", [("race_drop_lowest", False), ("race_drop_drift", 0.5)]),
+        ("H3: a Ref2VA sample model while fine-tuning", "minimax_h3",
+         [("sample_model_path", "me/h3#ref2va"), ("finetune", True)]),
+        ("H3: single files, a Ref2VA transformer file", "minimax_h3",
+         [("model_source", R.FILES), ("transformer_file", "C:/m/minimax_h3_ref2va.safetensors")]),
+        ("H3: Hugging Face, a Ref2VA transformer file", "minimax_h3",
+         [("model_source", R.HF), ("transformer_file", "C:/m/minimax_h3_ref2va.safetensors")]),
+        ("H3: a custom Ref2VA path", "", [("model_path", "MiniMaxAI/MiniMax-H3#ref2va"), ("model_preset", CUSTOM)]),
+        ("H3: a custom FL2VA path", "", [("model_path", "MiniMaxAI/MiniMax-H3-ft"), ("model_preset", CUSTOM)]),
+    ]
+    out["margin_default"] = margin_default
+    for label, fam, pairs in extra:
+        await to_base()
+        if fam:
+            await put("model_preset", families[fam])
+        for key, value in pairs:
+            await put(key, value)
+        compare(label)
+    timing["assignments"] = time.monotonic() - t_start
+
+    # the pinned states (each on pages of its own: the steps as a person makes them)
+    default_path = TrainConfig().model_path
+    pinned_families = list(families) if full else ["wan22_5b"]  # (a video family: the most preset-only sites)
+    for fam in pinned_families:
+        path = custom_path(fam)
+        await rec.new_page()
+        before = rec.form.w["model_path"].value
+        await rec.step(("set", "model_preset", CUSTOM))
+        await rec.step(("type", "model_path", path))
+        pin(f"{fam}: Custom, then the path typed", preset_arch(CUSTOM, before), False)
+        await rec.new_page()
+        before = rec.form.w["model_path"].value
+        await rec.step(("load", {"model_path": path}))
+        pin(f"{fam}: a Load of the custom path", preset_arch(CUSTOM, before), True)
+        await rec.step(("reload",))
+        pin(f"{fam}: a Load of the custom path, then a reload", preset_arch(CUSTOM, default_path), False)
+        await rec.new_page()
+        for step in (("set", "model_preset", CUSTOM), ("type", "model_path", path),
+                     ("set", "model_preset", other[fam]), ("set", "model_preset", CUSTOM)):
+            await rec.step(step)
+        compare(f"{fam}: the path, then Custom (a page of its own)", rec.form)
+        await rec.step(("reload",))
+        pin(f"{fam}: the path, then Custom, then a reload", preset_arch(CUSTOM, default_path), False)
+    for arch in (("ltx25", "wan22_5b") if full else ("ltx25",)):
+        await rec.new_page()
+        before = rec.form.w["model_path"].value
+        await rec.step(("load", {"model_path": "me/my-finetune", "model_arch": arch}))
+        pin(f"a Load of a custom path with model type {arch}", preset_arch(CUSTOM, before), True)
+        await rec.step(("reload",))
+        pin(f"a Load of a custom path with model type {arch}, then a reload", preset_arch(CUSTOM, default_path),
+            False)
+    timing["pinned"] = time.monotonic() - t_start
+    out["seen"] = {k: sorted(v) for k, v in seen.items()}
+    out["timing"] = {k: round(v, 1) for k, v in timing.items()}
+    out["failures"] = list(rec.failures)
+    out["background"] = sorted(set(rec.background))
+    return out
+
+
+async def main(path: Path, full: bool) -> None:
+    tmp = R.setup_environment()
+    rec = R.Recorder(tmp)
+    from nicegui.testing.user_simulation import user_simulation
+
+    t0 = time.monotonic()
+    async with user_simulation(root=lambda: rec.webui.build_page(local=True)) as user:
+        rec.user = user
+        user.javascript_rules[re.compile(r".*localStorage\.getItem\((.*?)\).*", re.S)] = \
+            lambda m: "dark" if "rulz.theme" in m.group(1) else None
+        rec.app.on_exception(rec.on_exception)
+        out = await sweep(rec, full)
+    out["seconds"] = round(time.monotonic() - t0, 1)
+    path.write_text(json.dumps(out, indent=1), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    asyncio.run(main(Path(sys.argv[1]).resolve(), "--full" in sys.argv[2:]))

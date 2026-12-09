@@ -44,6 +44,9 @@ ID_RE = re.compile(r"[0-9a-f]{16}")
 # single-files choice the page offers only for a model that takes it, so it is checked on the model this PATCH
 # picks), then the turbo mode and the optimizer, whose rules follow the model, then the rest in the page's order
 FIRST_KEYS = ("model_preset", "model_path", "model_source", "turbo_mode", "optimizer")
+# a PATCH key refused for one of these when its turn comes is tried once more after the other keys (an earlier key of
+# the same PATCH may enable or show it: automagic_lr_reset_to after automagic_lr_reset, which the order puts later)
+AGAIN = ("greyed out", "hidden")
 # a control that follows another while its value is the app's: the key it follows (a reset takes that key's value)
 FOLLOWS = {"lora_alpha": "lora_rank"}
 # values a model rule gives back on leaving a model, with the engine flag that says the rule took them (rule 3's
@@ -244,8 +247,8 @@ class Draft:
 
     `gpus` (Hooks.gpus, webui._gpus): this machine's GPUs, which the draft's device controls hold as a fresh classic
     page does; None: the control spec's neutral values. `hidden(key)`: whether the classic page hides the control for
-    the draft's values now (stage 2 sets it from rules.VISIBLE; until then nothing is hidden): a PATCH reset of a hidden
-    key is skipped."""
+    the draft's values now (rules.VISIBLE, through rules.form_visible): a PATCH set or reset of a hidden key is
+    skipped, and the answer's fields[key].visible is its opposite."""
 
     def __init__(self, factory: Callable[..., Any], path=None, log: Callable[[str], None] | None = None,
                  gpus: Callable[[], list[str]] | None = None):
@@ -253,7 +256,7 @@ class Draft:
         self.path = Path(path) if path is not None else None
         self.log = log or (lambda line: print(line, flush=True))
         self.gpus = gpus
-        self.hidden: Callable[[str], bool] = lambda key: False  # (stage 2: rules.VISIBLE)
+        self.hidden: Callable[[str], bool] = self._table_hidden
         self.lock = threading.RLock()
         self._id = ""
         self._rev = 0
@@ -357,7 +360,17 @@ class Draft:
         toggle = form.w.get("preset_toggle")
         if toggle is not None:  # (after the engine's own handler: the preset has been applied or taken back)
             toggle.on_value_change(lambda e, f=form: self._on_preset(f, e))
+        picker, isolation = form.w.get("datasets"), form.w.get("isolation")
+        if isinstance(picker, rules.DatasetsControl) and isolation is not None:
+            # the page's own handler (build_page: the per-person probe prompts show with LoRA Isolation), which the
+            # headless form leaves to its owner: the picker's flag is what fields["datasets"]["shows"] reads
+            picker.set_probe_visible(bool(isolation.value))
+            isolation.on_value_change(lambda e, p=picker: p.set_probe_visible(bool(e.value)))
         return form
+
+    def _table_hidden(self, key: str) -> bool:
+        """Draft.hidden: whether the classic page hides `key` for the values the form holds now (rules.VISIBLE)."""
+        return not rules.form_visible(self.form, key)
 
     def _on_preset(self, form, e) -> None:
         """The Identity preset switch, after the engine's handler: switched on by a person, the record of whose each
@@ -687,10 +700,21 @@ class Draft:
         values = self.form.snapshot(self._values)
         self._values = values
         notes = self._notes()
+        if self.hidden == self._table_hidden:  # (the table on the values just read, its family worked out once)
+            family, effective = rules.visibility_family(values), self.form.rules.effective_family()
+
+            def shown(k):
+                return rules.visible(k, values, effective, family)
+        else:
+            def shown(k):
+                return not self.hidden(k)
         fields = {}
         for key in self.keys():
             ctl = self.control(key)
-            item: dict = {"enabled": bool(getattr(ctl, "enabled", True)), "yours": key in self._origins}
+            item: dict = {"enabled": bool(getattr(ctl, "enabled", True)), "visible": shown(key),
+                          "yours": key in self._origins}
+            if isinstance(ctl, rules.DatasetsControl):  # which of each row's fields the page's picker shows
+                item["shows"] = {"edit": bool(ctl.edit_visible), "probe": bool(ctl.probe_visible)}
             options = getattr(ctl, "options", None)
             if options is not None and getattr(ctl, "kind", None) in rules.CHOICE_KINDS:
                 pairs = options.items() if isinstance(options, dict) else ((o, o) for o in options)
@@ -958,37 +982,51 @@ class Draft:
         self._judging = judging = {"baseline": json_safe(before["form"]), "flags": self._flags(self.form),
                                    "held": dict(self.form.rules.prodigyplus_held)}
         try:
-            for key in self._order(changes):
+            def set_one(key: str, last: bool) -> bool:
+                """A `set` key: refused (_refusal first, then hidden), or applied. Greyed out or hidden on the first
+                try is put aside (False) for the second, after the other keys (an earlier key may show or enable it)."""
                 ctl = self.control(key)
                 why, value = self._refusal(key, ctl, changes[key])
+                if why is None and self.hidden(key):
+                    why = "hidden"
                 if why is not None:
+                    if not last and why in AGAIN:
+                        return False
                     skipped.append({"key": key, "reason": why})
-                    continue
+                    return True
                 if key == "preset_toggle" and value is True and not ctl.value:
                     self._checkpoint(judging, asked, reset_done)
                 self._apply(ctl, value)
                 asked[key] = value
                 self._origins.add(key)  # (rule 2 at once: a later key's rule reads it, the Alpha rule above all)
-            self.form.rules.settle()
-            for key in self._order({k: None for k in resets}):
+                return True
+
+            def reset_one(key: str, last: bool) -> bool:
+                """A `reset` key: greyed out, hidden, then the value's check; the first two put aside as for set."""
                 ctl = self.control(key)
-                if not getattr(ctl, "enabled", True):
-                    skipped.append({"key": key, "reason": "greyed out"})
-                    continue
-                if self.hidden(key):
-                    skipped.append({"key": key, "reason": "hidden"})
-                    continue
-                _found, value = self._reset_value(key)
-                why, value = self._refusal(key, ctl, copy.deepcopy(value))  # (checked as a set value is)
+                why = "greyed out" if not getattr(ctl, "enabled", True) else "hidden" if self.hidden(key) else None
+                if why is not None and not last:
+                    return False
+                if why is None:
+                    _found, value = self._reset_value(key)
+                    why, value = self._refusal(key, ctl, copy.deepcopy(value))  # (checked as a set value is)
                 if why is not None:
                     skipped.append({"key": key, "reason": why})
-                    continue
+                    return True
                 if key == "preset_toggle" and value is True and not ctl.value:
                     self._checkpoint(judging, asked, reset_done)
                 self._origins.discard(key)
                 ctl.value = value  # (the program's, not a person's clicks: a reset of the datasets ticks no one's row)
                 reset_done.add(key)
-            self.form.rules.settle()
+                return True
+
+            for one, keys in ((set_one, list(changes)), (reset_one, resets)):
+                aside = [key for key in self._order({k: None for k in keys}) if not one(key, last=False)]
+                self.form.rules.settle()
+                if aside:  # the second try, in the same order: refused again, skipped with the reason it has now
+                    for key in aside:
+                        one(key, last=True)
+                    self.form.rules.settle()
             self._judge(before, judging, asked, reset_done)
         except Exception as e:  # noqa: BLE001 - checked before setting: a change that still raises leaves the
             self._judging = None  # form half-changed, so the draft goes back to its state before this PATCH

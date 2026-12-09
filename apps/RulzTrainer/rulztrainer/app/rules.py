@@ -27,8 +27,9 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 from rulztrainer import capabilities
+from rulztrainer import combined as _combined
 from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO_DEFAULT_OFF,
-                                AUTOMAGIC, MEGAPIXEL_CHOICES, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
+                                AUTOMAGIC, KEEL, KEEL_FB, MEGAPIXEL_CHOICES, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
                                 VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
                                 detect_video_data_preset, effective_optimizer, video_data_preset, weight_noise_reason)
 
@@ -595,6 +596,326 @@ class PickHistory:
         if prev and key not in prev:
             for fn in self.user_listeners:
                 fn(prev, self.selected)
+
+
+# ---------------------------------------------------------------- which settings the classic page shows
+# A second copy of the classic Train tab's show and hide rules (its bind_visibility_from / set_visibility sites, which
+# stay as they are), as data. The new UI's draft marks and refuses what it hides. Kept honest by
+# tests/test_visibility_live.py (the real page against this table) and tests/test_rules_boundary.py (VISIBILITY_SITES:
+# each site of the page and the keys it reaches).
+#
+# A key's condition is the AND of its own site and its ancestors' sites (a control inside a hidden row is hidden). A key
+# without an entry is always shown. Not visibility: the Advanced switch (a CSS class; the new UI has its own levels), a
+# collapsed section, a tab that is not open.
+#
+# Conditions:
+#   {"family": [...]} / {"family_not": [...]}   visibility_family(values): the family the page's bindings read
+#   {"effective_family_not": [...]}             the form's effective_family() (a loaded model_arch in force counts):
+#                                               the model source radio and the single-file fields only, as on the page
+#   {"key": k, "in": [...]} / {"key": k, "not_in": [...]}
+#   {"key": k, "truthy": True | False}
+#   {"key": k, "above": x, "empty": d}          a number box above x, an emptied box (None, "") read as d: the race
+#                                               rules' handler reads an empty drift box as 0 and an empty margin box as
+#                                               the config's default
+#   {"h3_fl2va": True | False}                  a named predicate (h3_fl2va): does the model the samples use load as the
+#                                               FL2VA base (TrainConfig.h3_fl2va_base, a rule on file names)
+#   {"all": [...]}, {"any": [...]}, {"not": c}
+#
+# Not in the table, and a PATCH is not refused on them: the fields inside a composite value. The datasets list's per-row
+# edit fields (control folder: capabilities.edit_training of the family) and probe prompts (with LoRA Isolation) show
+# by the picker's own edit_visible / probe_visible, which the draft passes on in fields["datasets"]["shows"]; the Merge
+# LoRAs rows' expert select (Wan 2.2 A14B only) waits for stage 2c.
+#
+# Known faults of the classic page (tests/test_visibility_live.py, PINNED_FAULTS): ten of its sites are bound to the
+# model preset alone and read the path inside, so after "Custom, then type the path", a Load or a reload they show the
+# family in force when the preset last changed; and after a Load of a custom path with a model_arch, the model source
+# radio keeps the family from before the model type. The table is the rule (what the page shows after "type the path,
+# then pick Custom"), not the fault.
+def _T(key: str) -> dict:
+    return {"key": key, "truthy": True}
+
+
+def _IN(key: str, *values) -> dict:
+    return {"key": key, "in": list(values)}
+
+
+def _NOT_IN(key: str, *values) -> dict:
+    return {"key": key, "not_in": list(values)}
+
+
+def _ALL(*conds) -> dict:
+    return {"all": list(conds)}
+
+
+# the adapters by the settings they show (webui.ADAPTER_NAMES and RANK_NAMES, rebuilt here from rulztrainer.combined:
+# the live test fails when the two drift apart)
+ADAPTER_KINDS = ("lora", "loha", "glora") + tuple(_combined.combined_with("lora"))  # rank and alpha
+RANK_KINDS = ADAPTER_KINDS + ("delora", "psoft", "hra")  # a rank
+OFT_KINDS = ("oft", "boft") + tuple(_combined.combined_with("oft"))
+LOKR_KINDS = ("lokr",) + tuple(k for k in _combined.COMBINED_KINDS if _combined.has_part(k, "lokr"))
+
+_FILES_FAMILY = {"effective_family_not": list(HF_ONLY_ARCHS)}
+_FILES = _ALL(_FILES_FAMILY, _IN("model_source", FILE_SOURCE))
+_WAN14 = {"family": list(WAN22_14B_FAMILIES)}
+_NOT_WAN14 = {"family_not": list(WAN22_14B_FAMILIES)}
+_VIDEO = {"family": list(VIDEO_ARCHS)}
+_RELAY = _T("race_follow")
+_NOT_RELAY = {"key": "race_follow", "truthy": False}
+_DRIFT = {"key": "race_drop_drift", "above": 0, "empty": 0}
+_PAIRED_ON = _ALL(_NOT_RELAY, _T("race_drop_lowest"))
+_MARGIN_ON = _ALL(_PAIRED_ON, {"key": "race_drop_margin", "above": 0,
+                               "empty": TrainConfig.__dataclass_fields__["race_drop_margin"].default})
+_AUTOMAGIC_ON = _IN("optimizer", *AUTOMAGIC)
+_H3_FL2VA = _ALL({"family": ["minimax_h3"]}, {"h3_fl2va": True})
+
+VISIBLE: dict[str, dict] = {
+    # ---- Model
+    "model_source": _FILES_FAMILY,
+    "model_path": _IN("model_preset", CUSTOM),
+    **{k: _FILES for k in ("model_file_quant", "text_encoder_file_quant", "transformer_file", "text_encoder_file",
+                           "vae_file", "tokenizer_path")},
+    "transformer_file_2": _ALL(_FILES, _WAN14),
+    "zimage_variant": {"family": ["zimage"]},
+    "sdxl_prediction": {"family": ["sdxl"]},
+    "sdxl_zero_terminal_snr": {"family": ["sdxl"]},
+    "wan_experts": _WAN14,
+    "expert_switch_every": _ALL(_WAN14, _IN("wan_experts", "both")),
+    # ---- GPUs and memory
+    "device": _IN("multi_gpu", "off"),
+    "devices": _NOT_IN("multi_gpu", "off"),
+    "split_plan": _IN("multi_gpu", "model_split"),
+    "parallel_jobs": _NOT_IN("multi_gpu", "off"),
+    "dp_balance": _IN("multi_gpu", "data_parallel"),
+    "checkpoint_keep_blocks": _T("gradient_checkpointing"),
+    "block_swap": _IN("multi_gpu", "off"),
+    "block_swap_compile": _IN("multi_gpu", "off"),
+    "activation_offload": _T("gradient_checkpointing"),
+    "checkpoint_save_attention": _T("gradient_checkpointing"),
+    "int8_backward": _T("int8_matmul"),
+    "fused_lora": _T("int8_matmul"),
+    "nvfp4_backward": _T("nvfp4_matmul"),
+    "nvfp4_backward_cache": _IN("nvfp4_backward", "fp4"),
+    # ---- Data
+    "step_up_patience": _T("resolution_step_up"),
+    "step_up_stop_patience": _T("resolution_step_up"),
+    "train_frames": _VIDEO,
+    "train_video_mode": _VIDEO,
+    "video_resolution": _VIDEO,
+    "audio_loss_weight": _ALL(_VIDEO, {"family": list(LTX_ARCHS)}),
+    **{k: _NOT_IN("crop_augment", "none") for k in (
+        "crop_augment_min_px", "crop_face_scale", "crop_bust_scale", "crop_augment_weight", "crop_face_caption",
+        "crop_bust_caption", "crop_skip_face_frac", "crop_skip_cover")},
+    # ---- Adapter
+    "lora_rank": _IN("network_type", *RANK_KINDS),
+    "delora_lambda": _IN("network_type", "delora"),
+    "lora_alpha": _IN("network_type", *ADAPTER_KINDS),
+    "oft_block_size": _IN("network_type", *OFT_KINDS),
+    "boft_stages": _IN("network_type", "boft"),
+    "oft_constraint": _IN("network_type", *OFT_KINDS),
+    "oft_scaled_lr": _IN("network_type", *OFT_KINDS),
+    "oftlora_oft_lr_ratio": _IN("network_type", *_combined.combined_with("oft")),
+    "combined_lokr_lr_ratio": _IN("network_type", *_combined.combined_with("lokr")),
+    "lokr_factor": _IN("network_type", *LOKR_KINDS),
+    **{k: _IN("network_type", "psoft") for k in ("psoft_svd", "psoft_svd_niter", "psoft_scales", "psoft_orthogonal")},
+    "dora": _NOT_IN("network_type", "oft", "boft", "delora", "psoft", "hra", *_combined.COMBINED_KINDS),
+    "lora_plus_ratio": _IN("network_type", "lora", *_combined.combined_with("lora")),
+    "lora_init": _IN("network_type", "lora"),
+    **{k: _IN("lora_init", "eva") for k in ("eva_batches", "eva_rho", "eva_tau", "eva_whiten")},
+    **{k: _T("finetune") for k in ("finetune_rotate_epochs", "finetune_extract_ranks", "finetune_window_gb",
+                                   "finetune_reserve_gb", "finetune_save_delta", "finetune_anchor",
+                                   "finetune_step_in_backward", "finetune_resume")},
+    "training_adapter": _IN("adapter_mode", "file"),
+    "training_adapter_strength": _NOT_IN("adapter_mode", "none"),
+    **{f"target_{t}": {"family": list(fams)} for t, (fams, _tip) in EXTRA_TARGETS.items()},
+    "train_text_embedder": {"family": ["moss_image"]},
+    "still_lora_targets": _VIDEO,
+    "still_lora_blocks": _VIDEO,
+    # ---- Optimizer
+    "lr_min_factor": _NOT_IN("lr_scheduler", "constant"),
+    "lr_cycles": _IN("lr_scheduler", "cosine_restarts"),
+    **{k: _IN("optimizer", "adamw", "adamw8bit") for k in ("adam_beta1", "adam_beta2", "adam_eps")},
+    "hull_rho": _IN("optimizer", "hull"),
+    "hull_regions": _IN("optimizer", "hull"),
+    "hull_gain_body": _ALL(_IN("optimizer", "hull"), _IN("hull_regions", "parts")),
+    "prodigyplus_args": _IN("optimizer", *SCHEDULE_FREE),
+    **{k: _AUTOMAGIC_ON for k in ("automagic_min_lr", "automagic_max_lr", "automagic_lr_reset", "automagic_groups",
+                                  "automagic_polarity_history", "automagic_clip_threshold")},
+    "automagic_lr_reset_to": _ALL(_AUTOMAGIC_ON, _T("automagic_lr_reset")),
+    **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic4", "keel", "keel_fb")) for k in (
+        "automagic_sensitivity_quantile", "automagic_vote", "automagic_max_lr_change")},
+    **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL)) for k in (
+        "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands", "keel_band_weights",
+        "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_lookahead", "keel_lookahead_pullback",
+        "keel_lookahead_lr", "keel_lookahead_lr_to", "keel_lookahead_lock", "keel_lookahead_grace", "keel_face_gain",
+        "keel_face_gain_max", "keel_face_gain_beta")},
+    "keel_body_weight": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL_FB)),
+    # ---- Loss and timesteps
+    "logsnr_mean": _IN("timestep_sampling", "logsnr"),
+    "logsnr_std": _IN("timestep_sampling", "logsnr"),
+    "content_power": _IN("timestep_sampling", "content", "style"),
+    "sigmoid_scale": _IN("timestep_sampling", "sigmoid"),
+    "logit_mean": _IN("timestep_sampling", "logit_normal"),
+    "logit_std": _IN("timestep_sampling", "logit_normal"),
+    # ---- Samples
+    "sample_start_images": {"any": [{"family": ["wan22_14b_i2v"]}, _H3_FL2VA]},
+    "sample_end_images": _H3_FL2VA,
+    "sample_reference_images": _ALL({"family": ["minimax_h3"]}, {"h3_fl2va": False}),
+    "turbo_lora": _IN("turbo_mode", "file"),
+    "turbo_lora_2": _ALL(_WAN14, _IN("turbo_mode", "file")),
+    "turbo_lora_strength": _NOT_IN("turbo_mode", "none"),
+    "sample_frames": _VIDEO,
+    "sample_lora": _IN("sample_lora_mode", "file"),
+    "sample_lora_strength": _NOT_IN("sample_lora_mode", "none"),
+    # ---- Likeness scoring
+    "nlf_model": _IN("body_score", "smplx", "smplx_ratio"),
+    "sam3_model": _IN("body_backend", "mediapipe+sam3"),
+    "body_device": {"any": [_IN("body_backend", "mediapipe+sam3"), _IN("body_score", "smplx", "smplx_ratio")]},
+    **{k: _T("element_boost") for k in ("element_boost_areas", "element_boost_weight", "element_boost_cycle_on",
+                                        "element_boost_cycle_off", "element_boost_until_epochs",
+                                        "element_boost_until_steps")},
+    **{k: _T("region_steer") for k in ("region_steer_regions", "region_steer_cap", "region_steer_ahead",
+                                       "region_steer_boost", "region_steer_prior", "region_steer_min",
+                                       "region_steer_step", "region_steer_strength", "region_steer_signal",
+                                       "region_steer_holdout", "region_steer_subject_ahead")},
+    "look_warmup_start": _T("look_warmup"),
+    "look_warmup_epochs": _T("look_warmup"),
+    **{k: _T("training_maps") for k in ("training_maps_images", "training_maps_every", "training_maps_trigger_off")},
+    **{k: _T("isolation") for k in ("isolation_class", "isolation_kind", "dop_weight", "dop_every", "isolation_pairs",
+                                    "isolation_pair_weight", "isolation_balance", "isolation_keep_optimizer")},
+    **{k: _T("likeness_normalize") for k in ("face_scale_span", "face_scale_curve", "body_scale_span",
+                                             "body_scale_curve")},
+    "face_gold_select": _NOT_IN("face_gold", "off"),
+    **{k: _T("likeness_lr_control") for k in ("likeness_lr_min", "likeness_lr_max", "likeness_lr_step")},
+    "likeness_curriculum_strength": _T("likeness_curriculum"),
+    "likeness_curriculum_framing": _T("likeness_curriculum"),
+    "copy_max": _NOT_IN("copy_check", "off"),
+    "probe_frames": _VIDEO,
+    "probe_device": {"any": [_T("probe_async"), _T("sample_async"), _T("maps_async"), _T("sweep_async")]},
+    # ---- Race (the page's race_rules_visible handler)
+    "race_pick": _RELAY,
+    "race_pick_minutes": _ALL(_RELAY, _T("race_pick")),
+    "race_drop_lowest": _NOT_RELAY,
+    "race_drop_drift": _NOT_RELAY,
+    "race_drop_drift_probes": _ALL(_NOT_RELAY, _DRIFT),
+    "race_warmup_probes": _ALL(_NOT_RELAY, {"any": [_T("race_drop_lowest"), _DRIFT]}),
+    "race_paired": _PAIRED_ON,
+    "race_drop_confidence": _ALL(_PAIRED_ON, _T("race_paired")),
+    "race_drop_margin": _PAIRED_ON,
+    "race_max_close_rounds": _ALL(_PAIRED_ON, {"any": [_MARGIN_ON, _T("race_paired")]}),
+    "race_patience_drop": _NOT_RELAY,
+    "race_patience": _ALL(_NOT_RELAY, _T("race_patience_drop")),
+    "race_patience_rising": _ALL(_NOT_RELAY, _T("race_patience_drop")),
+    "race_parallel": _IN("multi_gpu", "data_parallel"),
+    # ---- Tools (their bodies hidden for Wan 2.2 A14B)
+    **{k: _NOT_WAN14 for k in ("soup_files", "soup_rank", "soup_strengths", "soup_run")},
+    **{k: _NOT_WAN14 for k in ("noise_files", "noise_seeds", "noise_run")},
+    "video_data_preset": _VIDEO,
+    "ema_files": _NOT_WAN14,
+    "ema_mode": _NOT_WAN14,
+    "ema_rank": _NOT_WAN14,
+    "ema_beta": _ALL(_NOT_WAN14, _IN("ema_mode", "beta")),
+    "ema_beta2": _ALL(_NOT_WAN14, _IN("ema_mode", "beta")),
+    "ema_sigma": _ALL(_NOT_WAN14, _IN("ema_mode", "sigma_rel")),
+}
+
+
+def visibility_family(values) -> str:
+    """The family the classic page's show and hide bindings read: the path's (the preset's, or the custom path's).
+    The one place the table reads it (stage 2b changes it here)."""
+    return preset_arch(values.get("model_preset"), values.get("model_path") or "")
+
+
+def _number_or(value, empty):
+    if value is None or value == "":
+        value = empty
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def h3_fl2va(values) -> bool:
+    """The named predicate {"h3_fl2va": ...}: does the model the samples use load as MiniMax H3's FL2VA base (start and
+    end frames) rather than Ref2VA (references)? TrainConfig.h3_fl2va_base on the form's model fields (a name rule)."""
+    preset = values.get("model_preset")
+    path = (values.get("model_path") or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
+    return TrainConfig(model_path=path, sample_model_path=str(values.get("sample_model_path") or "").strip(),
+                       model_source="files" if values.get("model_source") == FILE_SOURCE else "hf",
+                       transformer_file=str(values.get("transformer_file") or "").strip(),
+                       finetune=bool(values.get("finetune"))).h3_fl2va_base()
+
+
+def condition_holds(cond: dict, values, family: str, effective: str) -> bool:
+    """One VISIBLE condition on a form's values (anything with .get), the family visibility_family gives and the
+    form's effective family."""
+    if "all" in cond:
+        return all(condition_holds(c, values, family, effective) for c in cond["all"])
+    if "any" in cond:
+        return any(condition_holds(c, values, family, effective) for c in cond["any"])
+    if "not" in cond:
+        return not condition_holds(cond["not"], values, family, effective)
+    if "family" in cond:
+        return family in cond["family"]
+    if "family_not" in cond:
+        return family not in cond["family_not"]
+    if "effective_family_not" in cond:
+        return effective not in cond["effective_family_not"]
+    if "h3_fl2va" in cond:
+        return h3_fl2va(values) == cond["h3_fl2va"]
+    value = values.get(cond["key"])
+    if "in" in cond:
+        return value in cond["in"]
+    if "not_in" in cond:
+        return value not in cond["not_in"]
+    if "truthy" in cond:
+        return bool(value) == cond["truthy"]
+    if "above" in cond:
+        number = _number_or(value, cond["empty"])
+        return number is not None and number > cond["above"]
+    raise ValueError(f"not a visibility condition: {cond!r}")
+
+
+def condition_atoms(cond: dict) -> list[dict]:
+    """The atoms of a condition (its family, key and predicate tests), left to right."""
+    if "all" in cond or "any" in cond:
+        return [a for c in cond.get("all", cond.get("any")) for a in condition_atoms(c)]
+    if "not" in cond:
+        return condition_atoms(cond["not"])
+    return [cond]
+
+
+def visible(key: str, values, effective_family: str | None = None, family: str | None = None) -> bool:
+    """Does the classic page show the control `key` for these values? `values`: the form's (anything with .get);
+    effective_family: the form's effective_family() (the model source and the single-file fields read it; None: the
+    path's); family: visibility_family(values) when worked out already."""
+    cond = VISIBLE.get(key)
+    if cond is None:
+        return True
+    if family is None:
+        family = visibility_family(values)
+    return condition_holds(cond, values, family, effective_family or family)
+
+
+def form_visible(form, key: str) -> bool:
+    """visible() on a form's controls as they hold now (Form.w, Form.extras)."""
+    controls = {**form.w, **form.extras}
+    return visible(key, _ControlValues(controls), form.rules.effective_family())
+
+
+class _ControlValues:
+    """A form's values read on demand (Form.snapshot reads each control's .value the same way)."""
+
+    def __init__(self, controls: dict):
+        self.controls = controls
+
+    def get(self, key, default=None):
+        ctl = self.controls.get(key)
+        if ctl is None:
+            return default
+        try:
+            return ctl.value
+        except (TypeError, ValueError):  # (a value that cannot be read right now: a race row being typed)
+            return default
 
 
 # ---------------------------------------------------------------- the composite widgets, for a headless form
