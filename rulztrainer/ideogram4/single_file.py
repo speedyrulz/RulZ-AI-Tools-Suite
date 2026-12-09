@@ -16,6 +16,13 @@ model.diffusion_model. / conditional_transformer.):
   - diffusers' layout (attention.to_q / to_k / to_v / to_out.0; ideogram-ai/ideogram-4-nf4 and its unsloth mirror
     store it as bitsandbytes nf4): q / k / v are fused into qkv on load (fuse_diffusers_attention), nf4 is
     dequantized (dequantize_nf4).
+Ideogram 4.6 (ideogram-ai/Ideogram-4.6-dev-Comfy diffusion_models/ideogram_4.6_{bf16, int8_convrot}.safetensors, and
+its diffusers repo's transformer/) has the same names plus ref_latent_proj.{weight, bias} and
+reference_latent_indicator.weight: that key, never a file name, tells the two apart (is_ideogram46_state). The two do
+not run each other's weights: a 4.6 checkpoint through the Ideogram 4 code renders silently wrong (row 0 of its reference
+indicator is added to every token), and an Ideogram 4 one has no such weights, so build_transformer refuses each under
+the other's family. 4.6 ships bf16 and int8_convrot only (no fp8 / nvfp4 files): an nvfp4 or int8 run is made by the
+trainer itself from the bf16 (or int8) file on load, as for any float file (install_state).
 A plain diffusers from_pretrained of the release layout would leave the attention randomly initialized (its fused
 names are not diffusers'): here every key is mapped and anything left over is an error.
 
@@ -44,25 +51,58 @@ log = logging.getLogger("rulztrainer")
 
 DIT_PREFIXES = ("model.diffusion_model.", "diffusion_model.", "conditional_transformer.", "transformer.")
 MARKERS = ("embed_image_indicator.weight", "llm_cond_proj.weight")  # ComfyUI detects the family by the first
+REF_MARKER = "ref_latent_proj.weight"  # Ideogram 4.6's reference-picture projection (512 -> width); Ideogram 4 has none
+FAMILY_LABELS = {"ideogram4": "Ideogram 4", "ideogram46": "Ideogram 4.6"}
 FLOAT8 = sf.FLOAT8
 NF4_SUFFIXES = (".absmax", ".quant_map", ".nested_absmax", ".nested_quant_map")
 
 
 def is_ideogram4_state(keys) -> bool:
+    """The Ideogram 4 family's names (4 and 4.6 alike: a 4.6 state has these too; is_ideogram46_state tells it)."""
     keys = set(keys)
     return all(m in keys for m in MARKERS)
 
 
-def is_ideogram4_file(path: str | Path) -> bool:
-    """A cheap look at a safetensors header: does this file hold an Ideogram 4 diffusion model?"""
+def is_ideogram46_state(keys) -> bool:
+    """An Ideogram 4.6 diffusion model: the Ideogram 4 names and the reference-picture projection."""
+    keys = set(keys)
+    return all(m in keys for m in (*MARKERS, REF_MARKER))
+
+
+def family_of_state(keys) -> str | None:
+    """"ideogram46", "ideogram4", or None for a state that is neither."""
+    keys = set(keys)
+    return "ideogram46" if is_ideogram46_state(keys) else "ideogram4" if is_ideogram4_state(keys) else None
+
+
+def _file_keys(path: str | Path) -> list[str] | None:
     from safetensors import safe_open
 
     try:
         with safe_open(str(path), "pt") as f:
-            keys = list(f.keys())
+            return list(f.keys())
     except Exception:  # noqa: BLE001
-        return False
-    return any(is_ideogram4_state(k[len(p):] for k in keys if k.startswith(p)) for p in ("", *DIT_PREFIXES))
+        return None
+
+
+def file_family(path: str | Path) -> str | None:
+    """A cheap look at a safetensors header: "ideogram46" for an Ideogram 4.6 diffusion model, "ideogram4" for an
+    Ideogram 4 one, None for anything else (or a file that cannot be read)."""
+    keys = _file_keys(path)
+    if keys is None:
+        return None
+    found = {family_of_state(k[len(p):] for k in keys if k.startswith(p)) for p in ("", *DIT_PREFIXES)}
+    return "ideogram46" if "ideogram46" in found else "ideogram4" if "ideogram4" in found else None
+
+
+def is_ideogram4_file(path: str | Path) -> bool:
+    """A cheap look at a safetensors header: does this file hold an Ideogram 4 diffusion model (4.6 not counted)?"""
+    return file_family(path) == "ideogram4"
+
+
+def is_ideogram46_file(path: str | Path) -> bool:
+    """A cheap look at a safetensors header: does this file hold an Ideogram 4.6 diffusion model?"""
+    return file_family(path) == "ideogram46"
 
 
 # ---------------------------------------------------------------- dequantization
@@ -221,43 +261,61 @@ def transformer_config_from_state(state: dict) -> dict:
     head_dim = shape("layers.0.attention.norm_q.weight")[0]
     dim = shape("input_proj.weight")[0]
     sections = [24, 20, 20] if head_dim == 256 else [max(1, round(s * head_dim / 256)) for s in (24, 20, 20)]
-    return dict(in_channels=shape("input_proj.weight")[1], num_layers=_count(state, "layers.{}.attention.qkv.weight"),
-                attention_head_dim=head_dim, num_attention_heads=dim // head_dim,
-                intermediate_size=shape("layers.0.feed_forward.w1.weight")[0], adaln_dim=shape("adaln_proj.weight")[0],
-                llm_features_dim=shape("llm_cond_proj.weight")[1], rope_theta=5_000_000, mrope_section=sections,
-                norm_eps=1e-5)
+    out = dict(in_channels=shape("input_proj.weight")[1], num_layers=_count(state, "layers.{}.attention.qkv.weight"),
+               attention_head_dim=head_dim, num_attention_heads=dim // head_dim,
+               intermediate_size=shape("layers.0.feed_forward.w1.weight")[0], adaln_dim=shape("adaln_proj.weight")[0],
+               llm_features_dim=shape("llm_cond_proj.weight")[1], rope_theta=5_000_000, mrope_section=sections,
+               norm_eps=1e-5)
+    if REF_MARKER in state:  # Ideogram 4.6: the reference projection's input width (512: 4 x 4 patches of 32 channels)
+        out["ref_in_channels"] = shape(REF_MARKER)[1]
+    return out
+
+
+def check_family(state_keys, family: str, source: str = "") -> None:
+    """Refuse a state dict of the other family: family is "ideogram4" or "ideogram46" (the arch that loads it). An
+    Ideogram 4.6 checkpoint run as Ideogram 4 (or the reverse) would load without an error and render wrong."""
+    found = family_of_state(state_keys)
+    what = source or "state dict"
+    if found is None:
+        raise ValueError(f"{what}: not an {FAMILY_LABELS[family]} diffusion model (no embed_image_indicator / "
+                         "llm_cond_proj)")
+    if found != family:
+        raise ValueError(f"{what} is an {FAMILY_LABELS[found]} diffusion model, not {FAMILY_LABELS[family]}: it "
+                         f"{'has' if found == 'ideogram46' else 'has no'} the reference-picture weights "
+                         f"({REF_MARKER}) and the two cannot run each other's weights (4.6 adds a row of its "
+                         f"reference indicator to every token). Set model_arch to {found} (or auto) to train it")
 
 
 def build_transformer(state: dict, device, quant: str, dtype=torch.bfloat16, quant_devices=None,
-                      source: str = "", config: dict | None = None) -> Ideogram4Transformer:
+                      source: str = "", config: dict | None = None, family: str = "ideogram4") -> Ideogram4Transformer:
     """The port from a normalized state dict (consumed). quant "auto" keeps a ComfyUI int8 / nvfp4 file's format and
     sizes an unquantized one (bf16, or fp8 / nf4 dequantized on load) for the memory it will run in. config: a
-    transformer/config.json's values (else read from the shapes)."""
+    transformer/config.json's values (else read from the shapes). family: "ideogram4" or "ideogram46", the arch that
+    loads it: the state must be that family's (check_family)."""
     from .loading import QUANT_FILTER, resolve_quant
 
-    if not is_ideogram4_state(state):
-        raise ValueError(f"{source or 'state dict'}: not an Ideogram 4 diffusion model (no embed_image_indicator / "
-                         "llm_cond_proj)")
-    config = {**transformer_config_from_state(state),
-              **{k: v for k, v in (config or {}).items() if k in Ideogram4Transformer.CONFIG_KEYS}}
+    check_family(state, family, source)
+    shapes = transformer_config_from_state(state)
+    config = {**shapes, **{k: v for k, v in (config or {}).items() if k in Ideogram4Transformer.CONFIG_KEYS}}
+    config["ref_in_channels"] = shapes.get("ref_in_channels", 0)  # the weights decide, never a config's claim
     if quant == "auto" and not any(isinstance(v, Q.QuantWeight) for v in state.values()):
         quant = resolve_quant("auto", quant_devices or device)
     with torch.device("meta"):
         model = Ideogram4Transformer.from_config(config)
     sf.install_state(model, state, quant, dtype, quant_filter=QUANT_FILTER, **sf.quant_target(device, quant_devices))
     model = model.to(device).eval().requires_grad_(False)
-    log.info("Loaded Ideogram 4 transformer from %s: %d layers, dim %d, quant=%s", source, config["num_layers"],
-             config["attention_head_dim"] * config["num_attention_heads"], quant)
+    log.info("Loaded %s transformer from %s: %d layers, dim %d, quant=%s", FAMILY_LABELS[family], source,
+             config["num_layers"], config["attention_head_dim"] * config["num_attention_heads"], quant)
     return model
 
 
 def load_transformer_file(path: str | Path, device, quant: str = "auto", dtype=torch.bfloat16,
-                          quant_devices=None) -> Ideogram4Transformer:
+                          quant_devices=None, family: str = "ideogram4") -> Ideogram4Transformer:
     state = normalize_dit_state(read_state(path, dtype))
     if "unconditional" in Path(path).name.lower():
         log.warning("%s is Ideogram 4's unconditional model (the guidance branch without text): LoRAs train on the "
                     "conditional model (ideogram4_int8_convrot / _fp8_scaled / _nvfp4_mixed)", Path(path).name)
-    return build_transformer(state, device, quant, dtype, quant_devices, Path(path).name)
+    return build_transformer(state, device, quant, dtype, quant_devices, Path(path).name, family=family)
 
 
 # ---------------------------------------------------------------- LoRA layouts

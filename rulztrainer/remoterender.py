@@ -47,6 +47,7 @@ RENDER_SOURCES = ["probeworker.py", "remoterender.py", "trainer.py", "archs.py",
                   "multigpu.py"]
 FAMILY_DIRS = {"moss_image": "moss", "fibo2": "fibo", "krea2": "krea2", "qwen_image21": "qwen21",
                "flux3_klein": "flux3", "flux2_klein": "flux2", "flux2_klein4b": "flux2", "ideogram4": "ideogram4",
+               "ideogram46": "ideogram4",
                "minimax_h3": "h3", "p_h3_image": "ph3", "minimax_h3_image": "h3image", "pan2": "pan2",
                "sdxl": "sdxl", "zimage": "zimage", "wan22_5b": "wan22", "ltx2": "ltx2", "ltx25": "ltx2",
                "anima": "anima"}
