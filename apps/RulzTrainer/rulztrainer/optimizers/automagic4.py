@@ -32,6 +32,153 @@ from .automagic3 import Automagic3
 log = logging.getLogger("rulztrainer")
 
 VOTES = ("graded", "extremes")
+# A full fine-tune's slab size: at 4M a fine-tune weight's step is bound by kernel launches (~30 small ops per slab);
+# 16M cut Keel's optimizer step 22-50% per window on Krea 2 (RTX 5090, 2026-11-30) at the same windows and bytes per
+# weight, while 64M changed the code path and cost more windows. LoRA keeps the 4M default.
+FINETUNE_BUCKET_ELEMS = 16_000_000
+
+
+# ---------------------------------------------------------------------- compiled slab pass (compile_slabs)
+# Pass 2 of _update_large (one row slab of a weight larger than bucket_elems) as one torch.compile'd function: about
+# 30 small kernels per slab become a few fused ones (RTX 5090, torch 2.14: _update_large 5.48 -> 2.78 ms on a 37.7M
+# bf16 weight, 14.87 -> 6.95 ms on 100.7M; history bytes identical to eager, lr within 5e-7 relative). The function
+# is module-level and takes tensors and a few constants only: the trainer builds a new optimizer for every fine-tune
+# window, so anything keyed on the instance would compile again per window. It is pure (nothing it is given is
+# written): it returns the slab's sign plane and new weights, which the caller commits after it returned, so a call
+# that raises leaves no slab half-updated and the slab is redone eagerly. Any failure turns it off for the process.
+
+_COMPILE_BACKEND = "inductor"
+# torch's recompile limit (8 graphs per function, global) is left alone: a run makes 2 to 4 graphs (vote or not x the
+# gain's kind); past the limit dynamo runs the function uncompiled, slower but with the same results.
+_compiled_fn = None
+_compile_off = False  # set for good after a failure: the process runs eagerly
+_compile_ready_cache: Dict[str, bool] = {}
+_compile_noted: set = set()
+_IJ: Dict[tuple, List[torch.Tensor]] = {}
+_SLAB_DTYPES = (torch.float32, torch.bfloat16, torch.float16)  # (fp32 copied, the others rounded stochastically)
+
+
+def _note_once(key: str, level: int, msg: str, *args) -> None:
+    if key not in _compile_noted:
+        _compile_noted.add(key)
+        log.log(level, msg, *args)
+
+
+def _slab_pass2_impl(u, r, c, scale, kbal, clip, wd, gain, ugain, hist_win, ij, lr_t, p_slab,
+                     do_vote: bool, extremes: bool):
+    """One slab of pass 2, out of place. u: the gradient slab [rows, C] fp32 (read only); r: [rows]; c: [C]; scale,
+    kbal, clip, lr_t, ugain: 0-dim fp32; wd: 0-dim fp32 or None (no decay); gain: 0-dim or [rows, C]; hist_win:
+    hist[:, w0:w1] [H, rows*C/8] uint8 (read only); ij: int64 [idx_old, idx] (the plane this step writes, the oldest
+    after it). Returns (packed sign plane [rows*C/8] uint8, new weights in p_slab's dtype, num, den); num and den are
+    None without a vote. The same operations in the same order as the eager loop body of _update_large. No Python
+    int argument: with dynamic shapes it would be traced as a symbol (H comes from hist_win, the rounding from the
+    dtype); gain and ugain must not be the same tensor (aliasing is guarded: one more graph)."""
+    H = hist_win.shape[0]
+    rr = r.unsqueeze(1)
+    u = (u * rr * c / scale).clamp(-clip, clip)
+    u = u * torch.mul(rr * kbal, c).clamp(max=1.0)
+    u = u * gain
+    sh = torch.arange(8, device=u.device, dtype=torch.int32)
+    packed = ((u > 0.0).reshape(-1, 8).to(torch.int32) << sh).sum(-1).to(torch.uint8)
+    num = den = None
+    if do_vote:
+        # the window with this step's plane at ij[0], without writing it: positive signs per element, and the flips
+        # of chronological neighbours = every ring pair (j, j+1 mod H) minus the pair (newest, oldest) = (ij[0], ij[1])
+        # (eager _window_counts' `if idx != 0` branch as arithmetic: idx stays a tensor, no recompile per position)
+        newest = torch.arange(H, device=u.device).unsqueeze(1) == ij[0]
+        h32 = torch.where(newest, packed.unsqueeze(0), hist_win).to(torch.int32)
+        ones = ((h32.unsqueeze(-1) >> sh) & 1).sum(0).reshape(-1)
+        ring = h32 ^ torch.roll(h32, -1, 0)
+        ring_bits = ((ring.unsqueeze(-1) >> sh) & 1).sum(0)
+        pair = h32.index_select(0, ij)
+        flips = (ring_bits - (((pair[0] ^ pair[1]).unsqueeze(-1) >> sh) & 1)).reshape(-1)
+        w = u.abs().reshape(-1)
+        den = w.sum()
+        if extremes:
+            up = (ones == H) | (ones == 0)
+            down = flips == H - 1
+            num = (w * up).sum() - (w * down).sum()
+        else:
+            kf = ones.to(torch.float32)
+            wk = (w * kf).sum()
+            wk2 = (w * (kf * kf)).sum()
+            wf = (w * flips.to(torch.float32)).sum()
+            num = wk2 * (4.0 / (H * H)) - wk * (4.0 / H) + den * (1.5 - 1.0 / H) - wf / (H - 1)
+    u = u * ugain
+    new_p = p_slab.to(torch.float32)
+    if wd is not None:
+        u = u + new_p * wd
+    new_p = new_p - u * lr_t
+    drop_bits = 16 if p_slab.dtype == torch.bfloat16 else 13 if p_slab.dtype == torch.float16 else 0
+    if drop_bits:  # stochastic rounding into bf16 / fp16, as Automagic3._sr_truncate
+        as_int = new_p.view(torch.int32)
+        as_int = (as_int + torch.randint_like(as_int, 1 << drop_bits)) & -(1 << drop_bits)
+        new_p = as_int.view(torch.float32)
+    return packed, new_p.to(p_slab.dtype), num, den
+
+
+def _compile_ready(device: torch.device) -> bool:
+    """Whether the compiled pass can run on this device: CUDA and an importable Triton (else eager, said once)."""
+    if device.type != "cuda":
+        _note_once("device", logging.INFO, "Automagic4: compile_slabs needs the weights on a CUDA GPU (they are on "
+                   "%s): the large-weight update runs eagerly", device.type)
+        return False
+    ok = _compile_ready_cache.get("triton")
+    if ok is None:
+        try:
+            import triton  # noqa: F401
+            ok = True
+        except Exception:
+            ok = False
+        _compile_ready_cache["triton"] = ok
+    if not ok:
+        _note_once("triton", logging.INFO, "Automagic4: compile_slabs needs Triton, which is not installed: the "
+                   "large-weight update runs eagerly")
+    return ok
+
+
+def _slab_fn():
+    """The compiled pass (built on first use)."""
+    global _compiled_fn
+    if _compiled_fn is None:
+        # dynamic=None with the slab's sizes marked dynamic per call: one graph per variant for every weight shape
+        # and slab height. (dynamic=True would also make the views' storage offsets symbols, and the first slab's
+        # offset 0 would get a graph of its own.)
+        compiled = torch.compile(_slab_pass2_impl, backend=_COMPILE_BACKEND, fullgraph=True, dynamic=None)
+        import torch._dynamo as dynamo
+
+        mark = dynamo.maybe_mark_dynamic
+
+        def call(u, r, c, scale, kbal, clip, wd, gain, ugain, hist_win, ij, lr_t, p_slab, do_vote, extremes):
+            for t in (u, p_slab) + ((gain,) if gain.dim() == 2 else ()):
+                mark(t, 0)
+                mark(t, 1)
+            mark(r, 0)
+            mark(c, 0)
+            mark(hist_win, 1)
+            return compiled(u, r, c, scale, kbal, clip, wd, gain, ugain, hist_win, ij, lr_t, p_slab, do_vote, extremes)
+
+        _compiled_fn = call
+        _note_once("compiling", logging.INFO, "Automagic4: compile_slabs: the large-weight update is compiled "
+                   "(torch.compile, a few seconds on the first steps)")
+    return _compiled_fn
+
+
+def _compile_failed(err: BaseException) -> None:
+    global _compile_off
+    _compile_off = True
+    log.warning("Automagic4: compile_slabs failed (%s: %s); the large-weight update runs eagerly from here on",
+                type(err).__name__, str(err).strip().splitlines()[0][:300] if str(err).strip() else "")
+
+
+def _ij_rows(device: torch.device, H: int) -> List[torch.Tensor]:
+    # per history position idx_old: a tensor [idx_old, (idx_old + 1) % H] of its own (no view offsets)
+    key = (device, H)
+    rows = _IJ.get(key)
+    if rows is None:
+        rows = [torch.tensor([i, (i + 1) % H], dtype=torch.int64, device=device) for i in range(H)]
+        _IJ[key] = rows
+    return rows
 
 
 class Automagic4(Automagic3):
@@ -118,6 +265,10 @@ class Automagic4(Automagic3):
         False updates every tensor on its own (for tests; same results).
     step_target : ignored
         Accepted so ai-toolkit job configs written for upstream v4 still load.
+    compile_slabs : bool
+        Run the row-slab update of a tensor larger than bucket_elems (a full fine-tune weight) through
+        torch.compile (_slab_pass2_impl): about twice as fast on that part, the same results. Only on CUDA with
+        Triton, for fp32 / bf16 / fp16 weights; anything else, and any failure, runs the eager code.
     """
 
     def __init__(
@@ -130,6 +281,7 @@ class Automagic4(Automagic3):
         bucket_elems: int = 4_000_000,
         bucketing: bool = True,
         step_target: Optional[float] = None,
+        compile_slabs: bool = False,
         **kwargs,
     ):
         if not 0.0 < sensitivity_quantile <= 1.0:
@@ -143,6 +295,7 @@ class Automagic4(Automagic3):
         self.max_vote = float(max_vote)
         self.bucket_elems = max(0, int(bucket_elems))
         self.bucketing = bool(bucketing)
+        self.compile_slabs = bool(compile_slabs)
         if step_target is not None:
             log.info("Automagic4: step_target %s is ignored (the vote is zero-centred; there is no target flip rate)",
                      step_target)
@@ -283,6 +436,26 @@ class Automagic4(Automagic3):
         whole tensor), applied after the sensitivity balance and before the sign history so the vote sees the gated
         magnitude, or None: a hook for a subclass (Keel's consensus gate and face-token gain)."""
         return None
+
+    def _slab_compiler(self, p: torch.Tensor):
+        """The compiled slab pass for p (compile_slabs), or None: eager (off, turned off by a failure, not on a CUDA
+        GPU with Triton, a weight dtype other than fp32 / bf16 / fp16, or a subclass with its own rounding)."""
+        if not self.compile_slabs or _compile_off:
+            return None
+        if p.dtype not in _SLAB_DTYPES:
+            _note_once("dtype", logging.INFO, "Automagic4: compile_slabs does not take %s weights: they update "
+                       "eagerly", p.dtype)
+            return None
+        if p.dtype != torch.float32 and \
+                getattr(type(self)._stochastic_copy_, "__func__", None) is not Automagic3._stochastic_copy_.__func__:
+            return None
+        if not _compile_ready(p.device):
+            return None
+        try:
+            return _slab_fn()
+        except Exception as err:
+            _compile_failed(err)
+            return None
 
     def _init_state(self, p: torch.Tensor, group: dict) -> None:
         super()._init_state(p, group)
@@ -576,18 +749,51 @@ class Automagic4(Automagic3):
         lr_t = self._group_lr[gi]
         if lr_t.device != grad.device:
             lr_t = lr_t.to(grad.device)
+        fast = self._slab_compiler(p)
+        if fast is not None:  # the compiled pass's per-call tensors: no Python number that changes per step
+            dev = grad.device
+            one = torch.ones((), dtype=torch.float32, device=dev)  # gain None: x 1 is exact
+            ug = self.update_gain
+            consts = (torch.full((), float(clip), dtype=torch.float32, device=dev),
+                      None if wd == 0.0 else torch.full((), float(wd), dtype=torch.float32, device=dev))
+            ug_t = (torch.ones((), dtype=torch.float32, device=dev) if ug is None else ug.detach().to(dev, torch.float32).reshape(()) if isinstance(ug, torch.Tensor)
+                    else torch.full((), float(ug), dtype=torch.float32, device=dev))  # (Keel's band weight: a float)
+            ij = _ij_rows(dev, H)[idx_old]
+            flags = (fill == H, self.vote == "extremes")
+        bounds = [(i0, min(R, i0 + slab)) for i0 in range(0, R, slab)]
+        if fast is not None and len(bounds) > 1 and bounds[-1][1] - bounds[-1][0] == 1:
+            bounds[-2:] = [(bounds[-2][0], R)]  # a 1-row slab would compile a graph of its own (size-1 specialization)
         num = den = None
-        for i0 in range(0, R, slab):
-            i1 = min(R, i0 + slab)
+        for i0, i1 in bounds:
+            # once per slab, for whichever path runs (Keel's counts the consensus gate it hands out)
+            gain = self._element_gain(p, i0, i1)
+            w0, w1 = i0 * C // 8, i1 * C // 8
+            out = None
+            if fast is not None:
+                try:
+                    out = fast(grad[i0:i1], r[i0:i1], c, scale, kbal, consts[0], consts[1],
+                               one if gain is None else gain, ug_t, hist[:, w0:w1], ij, lr_t, p[i0:i1], *flags)
+                except Exception as err:  # nothing was written (the function is pure): this slab and the rest eagerly
+                    _compile_failed(err)
+                    fast = out = None
+            if out is not None:
+                packed, new_p, nm, dn = out
+                hist[idx_old, w0:w1] = packed
+                p[i0:i1].copy_(new_p)
+                if nm is not None:
+                    if num is None:
+                        num, den = nm, dn
+                    else:
+                        num.add_(nm)
+                        den.add_(dn)
+                continue
             u = grad[i0:i1]
             u.mul_(r[i0:i1, None]).mul_(c).div_(scale).clamp_(-clip, clip)
             balance = torch.mul(r[i0:i1, None] * kbal, c).clamp_(max=1.0)
             u.mul_(balance)
             del balance
-            gain = self._element_gain(p, i0, i1)
             if gain is not None:
                 u.mul_(gain)
-            w0, w1 = i0 * C // 8, i1 * C // 8
             n_el = (i1 - i0) * C
             hist[idx_old, w0:w1] = self._pack_rows(u.gt(0.0).reshape(1, -1), w1 - w0)[0]
             if fill == H:

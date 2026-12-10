@@ -1371,6 +1371,10 @@ class TrainConfig:
     #                                 a third of the gain)
     automagic_max_lr_change: float = 0.05  # automagic4: the lr moves at most this fraction per step (0.05 = 5%): bounds
     #                                        the climb over the sign window's lag
+    automagic_compile_slabs: bool = False  # fine-tunes with automagic4 / keel / keel_fb: the large-weight update
+    #                                        through torch.compile, the same results; about twice as fast on that part
+    #                                        (-49 to -53% on an RTX 5090), a few seconds of compiling at the start,
+    #                                        about 90 MB more GPU memory. Needs Triton; without it (or a GPU) eager
     keel_gauge: bool = True  # keel: the r x r gauge preconditioner on each LoRA pair's gradient (lora_up by the down's
     #                          Gram, lora_down by the up's), so neither factor takes the whole update
     keel_gauge_eps: float = 0.01  # keel: the preconditioner's floor as a fraction of the larger Gram's mean diagonal

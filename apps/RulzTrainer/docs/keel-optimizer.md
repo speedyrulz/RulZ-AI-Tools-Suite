@@ -402,7 +402,9 @@ What differs, all of it from Automagic 3 and not from Keel:
   `automagic_sensitivity_quantile` settings do not apply to `keel3` / `keel3_fb`.
 - No sensitivity balance: the step of the most sensitive weights is not capped.
 - Automagic 3's step is whole-tensor (no bucketing, no row slabs): slower than Automagic 4's, and the fine-tune
-  memory table counts it as `automagic3` (18 bytes per weight).
+  memory table counts it as `automagic3` (18 bytes per weight). `automagic_compile_slabs` (Automagic 4's row-slab
+  update through torch.compile, for fine-tunes) does not apply to `keel3` / `keel3_fb` either; on `keel` and
+  `keel_fb` the band weight enters it as a 0-dim tensor, so a weight that changes every step compiles nothing new.
 - The band weight and the consensus gate / face gain reach Automagic 3's update at the places they reach Automagic 4's:
   the gate before the sign history (the vote sees the gated size), the band weight after the vote and before weight
   decay (`Automagic3.update_gain` and `_element_gain`, which are neutral on plain `automagic3`).

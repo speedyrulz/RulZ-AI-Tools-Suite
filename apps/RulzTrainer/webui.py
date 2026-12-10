@@ -3009,6 +3009,7 @@ class Form:
             automagic_clip_threshold=float(v("automagic_clip_threshold")),
             automagic_sensitivity_quantile=float(v("automagic_sensitivity_quantile")), automagic_vote=v("automagic_vote"),
             automagic_max_lr_change=float(v("automagic_max_lr_change")),
+            automagic_compile_slabs=bool(v("automagic_compile_slabs")),
             hull_rho=float(v("hull_rho")), hull_regions=v("hull_regions"), hull_gain_body=float(v("hull_gain_body")),
             keel_gauge=bool(v("keel_gauge")), keel_gauge_eps=float(v("keel_gauge_eps")),
             keel_cautious=bool(v("keel_cautious")), keel_pair_sigma=bool(v("keel_pair_sigma")),
@@ -9313,6 +9314,7 @@ RACE_LABELS = {
     "automagic_polarity_history": "Automagic polarity history", "automagic_clip_threshold": "Automagic clip threshold",
     "automagic_groups": "Automagic lr groups", "automagic_sensitivity_quantile": "Automagic sensitivity quantile",
     "automagic_vote": "Automagic vote", "automagic_max_lr_change": "Automagic max lr change",
+    "automagic_compile_slabs": "Automagic compiled fine-tune update",
     "hull_rho": "Hull step", "hull_betas": "Hull betas", "hull_state_dtype": "Hull momentum dtype",
     "hull_clip": "Hull channel clip", "hull_factor_cap": "Hull factor cap", "hull_safety_cap": "Hull safety cap",
     "hull_gain_max": "Hull largest gain", "hull_ns_iters": "Hull matrix-root iterations",
@@ -22285,6 +22287,12 @@ def build_page(local: bool = True):
                                     .tooltip("The most the learning rate may move in one step (0.05 = about 5%); the "
                                              "signs that judge a step only arrive over the next polarity-history "
                                              "steps, so this bounds how far the rate can overshoot meanwhile.")
+                                w["automagic_compile_slabs"] = ui.switch("Compiled fine-tune update",
+                                                                         value=d.automagic_compile_slabs)                                     .tooltip("Fine-tunes with Automagic 4 or Keel: run the large-weight update "
+                                             "through torch.compile, about twice as fast on that part (measured -49 "
+                                             "to -53% on an RTX 5090), a few seconds of compiling at the start, "
+                                             "about 90 MB more GPU memory. Needs Triton (Linux). The same results; "
+                                             "without Triton or a GPU it runs as before. No effect on a LoRA.")
                             with fields().bind_visibility_from(w["optimizer"], "value", lambda x: x in KEEL):
                                 w["keel_gauge"] = ui.switch("Gauge preconditioner", value=d.keel_gauge) \
                                     .tooltip("Each LoRA pair's gradient is scaled by the other factor's r x r Gram "
