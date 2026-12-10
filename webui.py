@@ -11236,7 +11236,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                           if ideo else "")
                        + ("; Ideogram's own 4.6 recipe uses batch 48 on 8 GPUs, which one card cannot do" if ideo46
                           else ""))
-    if zimage and not cfg.finetune:
+    if zimage:  # (a Turbo fine-tune keeps its adapter since 4.86.0, as Fizgig)
         if zi_turbo:
             r["adapter_mode"] = ("auto", "Fizgig's Z-Image Turbo training adapter (on while the LoRA trains, off for "
                                          "samples, never saved): the model is distilled, and the adapter lets a LoRA "
@@ -11244,9 +11244,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                          "likeness, ostris v2 72.3, Fizgig's 78.1")
         else:
             r["adapter_mode"] = ("none", "Z-Image Base is not distilled: it needs no training adapter")
-    if qwen and not cfg.finetune:
+    if qwen:
         r["adapter_mode"] = ("auto", "Fizgig's training adapter: without one Qwen-Image 2.1 LoRAs collapse into "
-                                     "texture or wobble part-way (likeness 77 with it, 56 without)")
+                                     "texture or wobble part-way (likeness 77 with it, 56 without)"
+                             + ("; a fine-tune keeps it on too, as Fizgig's trainer does (not measured on a "
+                                "fine-tune)" if cfg.finetune else ""))
     if krea:
         r["target_text_fusion"] = (True, "the attention + feed-forward recipe leaves Krea's text fusion under-trained: "
                                          "Fizgig measured 2-7 likeness points from boosting it on finished LoRAs")
