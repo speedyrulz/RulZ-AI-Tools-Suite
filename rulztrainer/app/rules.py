@@ -1278,6 +1278,7 @@ def identity_recipe(values: dict) -> dict:
 # config (form.base_state()) and its model_arch (explicit_arch)
 PRESET_HELD_KEY, PRESET_BASE_KEY, PRESET_ARCH_KEY = "_prodigyplus_held", "_base", "_explicit_arch"
 PRESET_PRIVATE_KEYS = (PRESET_HELD_KEY, PRESET_BASE_KEY, PRESET_ARCH_KEY)
+QUANT_KEYS = ("model_file_quant", "text_encoder_file_quant")  # the download formats (set_quant_options)
 
 
 def legacy_preset_snapshot(snapshot) -> bool:
@@ -1982,19 +1983,21 @@ class RulesEngine:
                 snapshot[PRESET_BASE_KEY] = base_state() if base_state is not None else None
                 snapshot[PRESET_ARCH_KEY] = list(self.explicit_arch) if self.explicit_arch else None
                 self.preset_snapshot = snapshot
-                # every control's own value back with the recipe's over it (restore() picks the download formats
-                # for the model again first, which would fill an empty one); not the model link, whose Civitai token
-                # the snapshot does not keep
-                own = {k: v for k, v in copy.deepcopy(snapshot).items()
-                       if k != "transformer_link" and k not in PRESET_PRIVATE_KEYS}
+                # only the recipe's values (setting a control the recipe does not change can still change it: the
+                # race rows re-read their text, the datasets picker starts a new run of picks), and the download
+                # formats as they are: restore() picks them for the model again first, which fills an empty one
+                quants = {k: snapshot[k] for k in QUANT_KEYS if k in snapshot}
                 with self.load_scope():
-                    self.form.restore({**own, **identity_recipe(snapshot), "preset_toggle": True})
+                    self.form.restore({**quants, **identity_recipe(snapshot), "preset_toggle": True})
                 note.text = IDENTITY_NOTE.format(n=len(PRESETS["identity"]))
             elif legacy_preset_snapshot(self.preset_snapshot):  # (a state saved before 4.83.0)
                 self.form.from_config(self.preset_snapshot)
                 note.text = "Previous settings restored."
             elif self.preset_snapshot is not None:
                 values = {**copy.deepcopy(self.preset_snapshot), "preset_toggle": False}
+                now = self.form.snapshot()  # only the controls that differ (the download formats always, as on)
+                values = {k: v for k, v in values.items()
+                          if k in PRESET_PRIVATE_KEYS or k in QUANT_KEYS or k not in now or now[k] != v}
                 held = values.pop(PRESET_HELD_KEY, None)
                 has_base, base = PRESET_BASE_KEY in values, values.pop(PRESET_BASE_KEY, None)
                 arch = {"explicit_arch": values.pop(PRESET_ARCH_KEY)} if PRESET_ARCH_KEY in values else {}
