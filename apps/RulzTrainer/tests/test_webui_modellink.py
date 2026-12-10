@@ -177,3 +177,40 @@ def test_the_remote_page_guard_uses_the_same_check_as_the_hugging_face_dialog(mo
     monkeypatch.setattr(webui, "is_local_viewer", lambda request: True)
     assert webui.hf_page_is_remote(object()) is False
     assert webui.hf_page_is_remote(None) is False
+
+
+# ---------------------------------------------------------------- the Wizard
+
+
+def test_the_wizard_carries_the_link_in_the_config_it_builds():
+    form = webui.headless_form()  # the Wizard edits this same Form (its controls are bound to its widgets)
+    form.w["transformer_link"].value = HF_LINK
+    cfg = form.to_config()
+    assert cfg.transformer_link == HF_LINK
+    assert webui.model_review_text(cfg) == "model_v1.safetensors (link)"  # the review's Model row
+    form.w["model_source"].value = webui.HF_SOURCE
+    assert form.to_config().transformer_link == ""  # only with the single-file source
+
+
+def test_the_wizard_review_and_start_refuse_with_the_link_problem(tmp_path):
+    form = webui.headless_form()
+    form.w["transformer_link"].value = LINK
+    form.w["transformer_file"].value = "C:/models/x.safetensors"
+    cfg = form.to_config()
+    cfg.dataset_dir = str(tmp_path)  # (a folder that exists: the dataset check comes first)
+    problem = modellink.link_problem(cfg)
+    assert problem
+    assert ("error", problem) in webui.review_issues(cfg, "character", None, 0)  # the wizard's last page
+    assert webui.start_training(cfg).endswith(problem)  # Start from the wizard goes through the same check
+
+
+def test_the_wizard_has_the_link_box_after_the_file_and_the_guarded_token_box():
+    import inspect
+
+    assert hasattr(webui.Wizard, "model_link_setting")
+    assert "self.model_link_setting()" in inspect.getsource(webui.Wizard)
+    src = inspect.getsource(webui.Wizard.model_link_setting)
+    assert '"transformer_link"' in src and "check_link_config" in src and "run.io_bound" in src
+    assert "hf_page_is_remote" in src and "CIVITAI_REMOTE_PAGE_NOTE" in src
+    assert "save_civitai_token_action(typed, remote)" in src and "clear_civitai_token_action(remote)" in src
+    assert "LINK_TIP" in src and "LINK_PLACEHOLDER" in src

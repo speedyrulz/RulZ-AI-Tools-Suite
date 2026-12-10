@@ -12508,7 +12508,86 @@ class Wizard:
                 inp = self.bind(path_field(title, kind, width="w-full"), key)
             if key == "transformer_file":  # the Train tab's label: for A14B it holds the high-noise expert
                 self.follow_transformer_label(sbox, inp)
+                self.model_link_setting()
         self.nav()
+
+    def model_link_setting(self) -> None:
+        """The wizard's model link (the Train tab's link box, Check and Civitai token box): instead of a diffusion
+        model file, a Civitai or Hugging Face link downloaded when the run starts. It edits the form's
+        transformer_link, so the config the wizard builds and saves carries it (only with the single-file source)."""
+        with self.setting(None, "Or a link (Civitai / Hugging Face)", LINK_TIP, adv=True,
+                          show_if=("model_source", lambda x: x == FILE_SOURCE),
+                          when=lambda: single_file_source_allowed(self.family)):
+            with ui.row().classes("w-full items-center gap-1 no-wrap"):
+                link_inp = self.bind(ui.input(LINK_LABEL, placeholder=LINK_PLACEHOLDER).props("clearable"),
+                                     "transformer_link").classes("flex-grow min-w-0")
+                check_btn = ui.button("Check", icon="fact_check").props("outline no-caps") \
+                    .tooltip("Looks the file up (name, size, source) and pins the link")
+            status = hint("")
+
+            def show_clash(_=None):
+                msg = link_clash_message(link_inp.value or "", self.w["transformer_file"].value or "")
+                status.text = msg
+                status.classes(add="rz-warn") if msg else status.classes(remove="rz-warn")
+
+            link_inp.on_value_change(show_clash)
+            self.w["transformer_file"].on_value_change(show_clash)
+
+            async def check_link():
+                try:
+                    cfg = self.f.to_config()
+                except Exception as e:  # noqa: BLE001  (another box of the form is not valid)
+                    status.text = f"Cannot check yet: {e}"
+                    status.classes(add="rz-warn")
+                    return
+                asked = (link_inp.value or "").strip()
+                check_btn.set_enabled(False)
+                status.text = "Checking the link..."
+                status.classes(remove="rz-warn")
+                try:
+                    ok, text, pinned = await run.io_bound(check_link_config, cfg)
+                finally:
+                    check_btn.set_enabled(True)
+                if (link_inp.value or "").strip() != asked:  # changed while checking: the answer is for an old link
+                    show_clash()
+                    return
+                if ok:
+                    link_inp.value = pinned
+                    clash = link_clash_message(link_inp.value or "", self.w["transformer_file"].value or "")
+                    status.text = clash or text  # a file set meanwhile: the clash shows
+                    status.classes(add="rz-warn") if clash else status.classes(remove="rz-warn")
+                else:
+                    status.text = text
+                    status.classes(add="rz-warn")
+
+            check_btn.on_click(check_link)
+            # the Civitai token: its own box, never part of the form (not saved, not in a draft)
+            remote = hf_page_is_remote(getattr(ui.context.client, "request", None))
+            with ui.row().classes("w-full items-center gap-1 no-wrap"):
+                token_inp = ui.input("Civitai token", password=True, password_toggle_button=True) \
+                    .props("dense").classes("flex-grow min-w-0").tooltip(CIVITAI_TOKEN_HINT)
+                save_btn = ui.button("Save", icon="save").props("outline dense no-caps")
+                clear_btn = ui.button("Clear", icon="delete").props("flat dense no-caps")
+            token_status = hint(civitai_token_line())
+            hint(CIVITAI_TOKEN_HINT)
+            if remote:
+                hint(CIVITAI_REMOTE_PAGE_NOTE, warn=True)
+                for control in (token_inp, save_btn, clear_btn):
+                    control.set_enabled(False)
+
+            def save_token():
+                typed, token_inp.value = token_inp.value or "", ""  # cleared at once, as a sign-in box is
+                ok, msg = save_civitai_token_action(typed, remote)
+                ui.notify(msg, type="positive" if ok else "warning")
+                token_status.text = civitai_token_line()
+
+            def clear_token():
+                ok, msg = clear_civitai_token_action(remote)
+                ui.notify(msg, type="positive" if ok else "warning")
+                token_status.text = civitai_token_line()
+
+            save_btn.on_click(save_token)
+            clear_btn.on_click(clear_token)
 
     def follow_transformer_label(self, box, inp) -> None:
         """The wizard's Diffusion model file box reads "High-noise expert file" for Wan 2.2 A14B, as the Train tab's."""

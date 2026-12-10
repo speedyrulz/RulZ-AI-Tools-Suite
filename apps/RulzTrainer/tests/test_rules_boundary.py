@@ -63,6 +63,7 @@ DISPLAY_ONLY = {
         "shows the per-person probe prompts with LoRA Isolation (the headless DatasetsControl keeps the flag)",
     "build_page | show_probe_gpu": "shows or hides the probe GPU",
     "build_page | show_link_clash": "the either-or note under the model link (file and link both set)",
+    "Wizard.model_link_setting | show_clash": "the either-or note under the wizard's model link (file and link both set)",
     "build_page | race_rules_visible": "shows the race rules that apply",
     "build_page | race_summary_update": "the race summary line",
     "build_page | lambda _: race_summary_update()": "the race summary line",
