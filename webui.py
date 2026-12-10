@@ -40,12 +40,13 @@ from rulztrainer.config import (ANIMA_TURBO_SAMPLE, AUTOMAGIC, KEEL, SCHEDULE_FR
                                 PRESET_PROBE_PROMPTS, PRESETS, TrainConfig, mp_to_side, side_to_mp)
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
-from rulztrainer.train_queue import TrainQueue
+from rulztrainer.train_queue import StartDeferred, TrainQueue
 from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
 from rulztrainer import modellink
+from rulztrainer import modelstore  # deleting downloaded models on a rental: every start holds its lock briefly
 from rulztrainer.dataset import skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
 from rulztrainer.pictures import to_rgb
@@ -216,7 +217,16 @@ def size_aspect(width: int, height: int) -> tuple[str, float]:
 
 
 def download_files(cfg: TrainConfig) -> str:
-    """Download (or find in the cache) the single files and turbo LoRA a config leaves to Comfy-Org. Runs in a worker."""
+    """Download (or find in the cache) the single files and turbo LoRA a config leaves to Comfy-Org. Runs in a worker.
+    Marked as model work (rulztrainer.modelstore.activity): no deletion of downloaded models runs beside it."""
+    try:
+        with modelstore.activity("a model download from the WebUI"):
+            return _download_files(cfg)
+    except modelstore.CleanupBusy:
+        return f"Download not started: {modelstore.BUSY_MESSAGE}"
+
+
+def _download_files(cfg: TrainConfig) -> str:
     from rulztrainer.comfy_files import planned_downloads, resolve_downloads
 
     try:
@@ -252,6 +262,7 @@ NOTIFIER = None  # rulz_notify.Notifier, created by notifier() on first use
 _FLEET_READER = None  # rulz_notify.FleetEventReader for fleet().home
 _slow_sent: dict = {"key": None}  # (job folder, level, step) of the last run_slow message sent
 _queue_empty: dict = {"was": None}  # was the queue empty on the last tick (None: not seen yet; no message at startup)
+_cleanup_waited: dict = {"said": False}  # the queue's "models are being deleted, waiting" line was printed
 
 
 def notify_settings() -> dict:
@@ -690,9 +701,16 @@ def keep_earlier_logs(job_dir: Path) -> str | None:
     return None
 
 
-def start_training(cfg: TrainConfig) -> str:
-    with JOB.start_lock:
-        return _start_training(cfg)
+def start_training(cfg: TrainConfig, defer: bool = False) -> str:
+    """defer: the queue's start (StartDeferred while models are being deleted: _start_run). The model cleanup lock is
+    taken before the start lock (the order every holder of both takes: _start_run)."""
+    try:
+        with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT), JOB.start_lock:
+            return _start_training(cfg, defer=defer)
+    except modelstore.CleanupBusy:
+        if defer:
+            raise StartDeferred(modelstore.BUSY_MESSAGE) from None
+        return f"Not started: {modelstore.BUSY_MESSAGE}"
 
 
 def start_training_result(cfg: TrainConfig) -> dict:
@@ -700,17 +718,25 @@ def start_training_result(cfg: TrainConfig) -> dict:
     "message": start_training's text, "job_dir": the started run's folder or None}. The same checks and the same
     start, under the same lock. An exception after the process was started (recording the job) does not hide that it
     started: {"ok": True, ..., "notice": what failed}; one before it passes to the caller."""
-    with JOB.start_lock:
-        before = JOB.proc
-        try:
-            return _start_run(cfg)
-        except Exception as e:
-            proc = JOB.proc
-            if proc is None or proc is before:
-                raise
-            return {"ok": True, "message": f"Started job '{cfg.job_name}' (pid {proc.pid}).",
-                    "job_dir": JOB.job_dir, "notice": f"The run started, but recording it failed: "
-                                                      f"{type(e).__name__}: {e}"}
+    try:
+        guard = modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT)
+        guard.__enter__()  # (before the start lock: the order every holder of both takes)
+    except modelstore.CleanupBusy:
+        return {"ok": False, "message": f"Not started: {modelstore.BUSY_MESSAGE}", "job_dir": None}
+    try:
+        with JOB.start_lock:
+            before = JOB.proc
+            try:
+                return _start_run(cfg)
+            except Exception as e:
+                proc = JOB.proc
+                if proc is None or proc is before:
+                    raise
+                return {"ok": True, "message": f"Started job '{cfg.job_name}' (pid {proc.pid}).",
+                        "job_dir": JOB.job_dir, "notice": f"The run started, but recording it failed: "
+                                                          f"{type(e).__name__}: {e}"}
+    finally:
+        guard.__exit__(None, None, None)
 
 
 def start_checks(cfg: TrainConfig, recovery_note: str | None = None, *, reattach: bool = True, merge_issues=None,
@@ -801,14 +827,29 @@ def start_refusal(cfg: TrainConfig, recovery_note: str | None = None, **kw) -> s
     return next(start_checks(cfg, recovery_note, **kw), None)
 
 
-def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
+def _start_training(cfg: TrainConfig, recovery_note: str | None = None, defer: bool = False) -> str:
     """Start a run. recovery_note: the start is out-of-memory recovery's (oom_recovery), and the new train.log opens
-    with this note; any other start begins with no recovery tries."""
-    return _start_run(cfg, recovery_note)["message"]
+    with this note; any other start begins with no recovery tries. defer: see _start_run."""
+    return _start_run(cfg, recovery_note, defer=defer)["message"]
 
 
-def _start_run(cfg: TrainConfig, recovery_note: str | None = None) -> dict:
-    """_start_training with the started run's folder: {"ok", "message", "job_dir"} (start_training_result)."""
+def _start_run(cfg: TrainConfig, recovery_note: str | None = None, defer: bool = False) -> dict:
+    """_start_training with the started run's folder: {"ok", "message", "job_dir"} (start_training_result). The checks
+    and the start hold the model cleanup lock (rulztrainer.modelstore), so a deletion of downloaded models on a rental
+    never runs beside a run's start. Every caller takes that lock before the start lock (it is re-entrant, so this
+    hold is then a no-op); taken here first it could only wait while holding the start lock. While a deletion runs
+    the start waits a few seconds, then refuses; defer=True (the queue) raises StartDeferred instead, so the run stays
+    waiting and the queue is not paused."""
+    try:
+        with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT):
+            return _start_run_checked(cfg, recovery_note)
+    except modelstore.CleanupBusy:
+        if defer:
+            raise StartDeferred(modelstore.BUSY_MESSAGE) from None
+        return {"ok": False, "message": f"Not started: {modelstore.BUSY_MESSAGE}", "job_dir": None}
+
+
+def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None) -> dict:
     from rulztrainer.runplan import carries_on
 
     refusal = start_refusal(cfg, recovery_note)
@@ -929,7 +970,9 @@ def when_valid(do, cfg: TrainConfig) -> dict:
 
 def _start_queued(config: dict) -> tuple[bool, str]:
     try:
-        msg = start_training(validated_config(TrainConfig.from_dict(config)))
+        msg = start_training(validated_config(TrainConfig.from_dict(config)), defer=True)
+    except StartDeferred:
+        raise  # (QUEUE.advance: the run stays first, the queue goes on later)
     except (TypeError, ValueError) as e:
         return False, f"A setting is invalid: {e}"
     except Exception as e:  # noqa: BLE001 - a full disk, a folder it cannot write: recorded, the queue pauses
@@ -1009,7 +1052,16 @@ def queue_add_result(cfg: TrainConfig) -> dict:
     """queue_run for a caller that needs the entry (the new UI's POST /draft/queue): {"ok", "message", "entry": the
     added queue entry or None}. The checks hold the start lock; the names in use are read and the run added under the
     queue's lock inside it, the order every other holder of both takes (queue_tick, kill_training): two adds of one
-    job name at once, or an add beside a start, cannot both pass the name check."""
+    job name at once, or an add beside a start, cannot both pass the name check. The model cleanup lock comes first
+    (a deletion keeps what the queued runs need, so none is added while one runs)."""
+    try:
+        with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT):
+            return _queue_add_locked(cfg)
+    except modelstore.CleanupBusy:
+        return {"ok": False, "message": f"Not queued: {modelstore.BUSY_MESSAGE}", "entry": None}
+
+
+def _queue_add_locked(cfg: TrainConfig) -> dict:
     with JOB.start_lock:
         reattach_job()
         refusal = next(queue_checks(cfg), None)
@@ -1316,7 +1368,26 @@ def recover_after_oom(job_dir: Path, returncode: int | None = None, killed: bool
 def queue_tick() -> None:
     """One step of the queue: start the next waiting run when the job has ended (under the start lock, so a run the
     page starts in between is seen as running, not failed as "already running" with the queue paused). A watched run
-    that ran out of memory is started again first (recover_after_oom); it then holds the queue like any run."""
+    that ran out of memory is started again first (recover_after_oom); it then holds the queue like any run.
+    The tick holds the model cleanup lock (rulztrainer.modelstore) first, before the start lock and the queue's, the
+    order every holder takes: a start inside it (the queue's, out-of-memory recovery's) never waits for it under those
+    locks. While a deletion of downloaded models runs (a rental) the tick is skipped and the next one looks again."""
+    try:
+        guard = modelstore.start_guard(wait=1.0)
+        guard.__enter__()
+    except modelstore.CleanupBusy:
+        if not _cleanup_waited["said"] and modelstore.cleanup_running():
+            _cleanup_waited["said"] = True
+            print("[queue] models are being deleted to free disk: the queue waits until that ends", flush=True)
+        return
+    _cleanup_waited["said"] = False
+    try:
+        _queue_tick_locked()
+    finally:
+        guard.__exit__(None, None, None)
+
+
+def _queue_tick_locked() -> None:
     note = None
     ended = None  # the event for a watched run that ended (not one out-of-memory recovery started again)
     countdown = None
@@ -1650,7 +1721,16 @@ def undo_pair_copy(created: list[Path]) -> list[str]:
 
 
 def download_model(model_path: str, arch: str | None = None) -> str:
-    """Download (or verify) a model. `arch`: the family the form chose (cfg.arch_name()), else guessed from the path."""
+    """Download (or verify) a model. `arch`: the family the form chose (cfg.arch_name()), else guessed from the path.
+    Marked as model work (rulztrainer.modelstore.activity): no deletion of downloaded models runs beside it."""
+    try:
+        with modelstore.activity("a model download from the WebUI"):
+            return _download_model(model_path, arch)
+    except modelstore.CleanupBusy:
+        return f"Failed: {modelstore.BUSY_MESSAGE}"
+
+
+def _download_model(model_path: str, arch: str | None = None) -> str:
     from rulztrainer.moss.loading import resolve_model_dir
 
     arch = arch or TrainConfig(model_path=model_path).arch_name()
@@ -15756,26 +15836,34 @@ def lt_start(spec: dict, held: dict[str, str], base: Path | None = None, launch=
     again inside it (held_fn() gives the GPUs a training job holds right now; else `held` is used): a test and a
     training run cannot both start in the same moment. A second test is not started beside a live one."""
     base = Path(base) if base is not None else ROOT
-    with JOB.start_lock:
-        live = lt_live_test(loratest.tests_root(base))
-        if live:
-            return None, f"Not started: test {live} is still running. Stop it or wait for it to finish."
-        busy = held_fn() if held_fn is not None else held
-        clash = [d for d in spec.get("devices") or [] if d in busy]
-        if clash:
-            return None, f"Not started: {clash[0]} is busy ({busy[clash[0]]}). Pick another GPU."
-        try:
-            tid = loratest.cmd_new(json.dumps(spec), base)
-        except loratest.SpecError as e:
-            return None, f"Not started: {e}"
-        test_dir = loratest.tests_root(base) / tid
-        try:
-            (launch or lt_launch)(test_dir, base)
-        except OSError as e:
-            loratest.write_json(test_dir / "status.json", {"state": "failed", "test_id": tid, "pid": None,
-                                                             "error": f"could not start: {e}"})
-            return tid, f"The test was saved but did not start: {e}"
-        return tid, f"Started test {tid}."
+    try:  # a deletion of downloaded models (a rental) must not run beside a test's start; its lock comes first
+        with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT), JOB.start_lock:
+            return _lt_start_checked(spec, held, base, launch, held_fn)
+    except modelstore.CleanupBusy:
+        return None, f"Not started: {modelstore.BUSY_MESSAGE}"
+
+
+def _lt_start_checked(spec: dict, held: dict[str, str], base: Path, launch, held_fn) -> tuple[str | None, str]:
+    """lt_start's checks and start (the caller holds the start lock and the model cleanup lock)."""
+    live = lt_live_test(loratest.tests_root(base))
+    if live:
+        return None, f"Not started: test {live} is still running. Stop it or wait for it to finish."
+    busy = held_fn() if held_fn is not None else held
+    clash = [d for d in spec.get("devices") or [] if d in busy]
+    if clash:
+        return None, f"Not started: {clash[0]} is busy ({busy[clash[0]]}). Pick another GPU."
+    try:
+        tid = loratest.cmd_new(json.dumps(spec), base)
+    except loratest.SpecError as e:
+        return None, f"Not started: {e}"
+    test_dir = loratest.tests_root(base) / tid
+    try:
+        (launch or lt_launch)(test_dir, base)
+    except OSError as e:
+        loratest.write_json(test_dir / "status.json", {"state": "failed", "test_id": tid, "pid": None,
+                                                         "error": f"could not start: {e}"})
+        return tid, f"The test was saved but did not start: {e}"
+    return tid, f"Started test {tid}."
 
 
 def lt_launch(test_dir: Path, base: Path | None = None) -> int:
@@ -16617,39 +16705,49 @@ def it_start(path, lambdas, top_k, threshold, lowrank: bool, device: str, held: 
     at a time; a busy GPU (held_fn() gives the busy GPUs now, else `held`), a file the tool refuses (check_file), a file
     without its run's config and an output that already exists (output_path) are refused."""
     root = Path(root) if root is not None else it_root()
-    with JOB.start_lock:
-        live = it_latest_run(root, now)
-        if live is not None:
-            return None, f"Not started: a run is still going ({live.name}). Stop it or wait for it to finish."
-        busy = held_fn() if held_fn is not None else held
-        if device != "cpu" and device in busy:
-            return None, f"Not started: {device} is busy ({busy[device]}). Pick another device."
-        try:
-            mod = _it_mod()
-        except ImportError:
-            return None, "Not started: the intruder tool (rulztrainer/intruders.py) is not in this install."
-        try:
-            info = mod.check_file(path)
-            if not (info or {}).get("run_config"):
-                return None, ("Not started: no config.yaml next to this file; the base model comes from the run's "
-                              "config.")
-            for lam in lambdas:
-                out = Path(mod.output_path(path, lam, top_k, threshold))
-                if out.exists():
-                    return None, f"Not started: {out.name} already exists. Move or delete it, or use other lambdas."
-        except mod.IntruderError as e:
-            return None, f"Not started: {e}"
-        folder = it_new_folder(path, root, now)
-        loratest.write_json(folder / "run.json", {"file": str(path), "format": (info or {}).get("format"),
-                                                  "lambdas": list(lambdas), "device": device, "top_k": int(top_k),
-                                                  "threshold": float(threshold)})
-        cmd = it_command(path, lambdas, top_k, threshold, lowrank, device, folder / "status.json")
-        try:
-            (launch or it_launch)(folder, cmd)
-        except OSError as e:
-            loratest.write_json(folder / "status.json", {"state": "failed", "error": f"could not start: {e}"})
-            return folder, f"The run was saved but did not start: {e}"
-        return folder, "Started."
+    try:  # a deletion of downloaded models (a rental) must not run beside the run's start; its lock comes first
+        with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT), JOB.start_lock:
+            return _it_start_checked(path, lambdas, top_k, threshold, lowrank, device, held, root, launch, now,
+                                     held_fn)
+    except modelstore.CleanupBusy:
+        return None, f"Not started: {modelstore.BUSY_MESSAGE}"
+
+
+def _it_start_checked(path, lambdas, top_k, threshold, lowrank, device, held, root, launch, now,
+                      held_fn) -> tuple[Path | None, str]:
+    """it_start's checks and start (the caller holds the start lock and the model cleanup lock)."""
+    live = it_latest_run(root, now)
+    if live is not None:
+        return None, f"Not started: a run is still going ({live.name}). Stop it or wait for it to finish."
+    busy = held_fn() if held_fn is not None else held
+    if device != "cpu" and device in busy:
+        return None, f"Not started: {device} is busy ({busy[device]}). Pick another device."
+    try:
+        mod = _it_mod()
+    except ImportError:
+        return None, "Not started: the intruder tool (rulztrainer/intruders.py) is not in this install."
+    try:
+        info = mod.check_file(path)
+        if not (info or {}).get("run_config"):
+            return None, ("Not started: no config.yaml next to this file; the base model comes from the run's "
+                          "config.")
+        for lam in lambdas:
+            out = Path(mod.output_path(path, lam, top_k, threshold))
+            if out.exists():
+                return None, f"Not started: {out.name} already exists. Move or delete it, or use other lambdas."
+    except mod.IntruderError as e:
+        return None, f"Not started: {e}"
+    folder = it_new_folder(path, root, now)
+    loratest.write_json(folder / "run.json", {"file": str(path), "format": (info or {}).get("format"),
+                                              "lambdas": list(lambdas), "device": device, "top_k": int(top_k),
+                                              "threshold": float(threshold)})
+    cmd = it_command(path, lambdas, top_k, threshold, lowrank, device, folder / "status.json")
+    try:
+        (launch or it_launch)(folder, cmd)
+    except OSError as e:
+        loratest.write_json(folder / "status.json", {"state": "failed", "error": f"could not start: {e}"})
+        return folder, f"The run was saved but did not start: {e}"
+    return folder, "Started."
 
 
 def it_option_for(options: list[dict], path) -> tuple[dict, dict] | None:

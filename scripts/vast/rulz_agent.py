@@ -628,7 +628,7 @@ def cmd_test_start(args):
     lock = hold_lock(OUTPUT / "_test-start.lock")
     if lock is None:
         raise Refused("Another test start is in progress")
-    with lock:
+    with lock, CleanupGuard("test-start"):
         return start_test_locked(spec)
 
 
@@ -835,7 +835,8 @@ def cmd_start(args) -> int:
         # that overlap could both pass it); an install from before that option is left with the check above
         extra = {"refuse_duplicate": True} if "refuse_duplicate" in inspect.signature(q.add).parameters else {}
         try:
-            entry = q.add(cfg.to_dict(), label=cfg.arch_name(), **extra)
+            with CleanupGuard("start"):  # a deletion of downloaded models keeps what the queued runs need
+                entry = q.add(cfg.to_dict(), label=cfg.arch_name(), **extra)
         except ValueError as e:  # train_queue.DuplicateJob
             raise Refused(f"Job name {cfg.job_name!r} is already running or queued.") from e
     except BaseException:  # not queued after all: the earlier run goes back under its name
@@ -1030,6 +1031,43 @@ def hold_lock(path: Path):
         f.close()
         return None
     return f
+
+
+class CleanupGuard:
+    """Hold the model cleanup lock (rulztrainer.modelstore) around a start's check + announce, so a deletion of
+    downloaded models on this rental never runs beside it. A deletion under way is waited for (up to
+    modelstore.AUTO_WAIT seconds, said on stderr), then the start is refused. An install from before modelstore has no
+    deletion to wait for: nothing is held."""
+
+    def __init__(self, what: str):
+        self.what = what
+        self.guard = None
+
+    def __enter__(self):
+        try:
+            from rulztrainer import modelstore
+        except ImportError:
+            return self
+        try:
+            self.guard = modelstore.start_guard(wait=2.0)  # a start or the WebUI's queue tick holds it briefly
+            self.guard.__enter__()
+        except modelstore.CleanupBusy:
+            if modelstore.cleanup_running():
+                print(f"[{self.what}] downloaded models are being deleted on this machine: waiting for that to end "
+                      f"(up to {modelstore.AUTO_WAIT / 60:.0f} min)", file=sys.stderr, flush=True)
+            try:
+                self.guard = modelstore.start_guard(wait=modelstore.AUTO_WAIT)
+                self.guard.__enter__()
+            except modelstore.CleanupBusy:
+                self.guard = None
+                raise Refused(f"Not started: {modelstore.BUSY_MESSAGE}") from None
+        return self
+
+    def __exit__(self, *exc):
+        if self.guard is not None:
+            self.guard.__exit__(*exc)
+            self.guard = None
+        return False
 
 
 def supervisorctl() -> list[str] | None:
@@ -1756,7 +1794,7 @@ def cmd_file_fetch(args) -> int:
     if lock is None:
         show(fetch_status(rel, size))
         return 0
-    with lock:
+    with lock, CleanupGuard("file-fetch"):
         now = fetch_status(rel, size)
         if now["state"] in ("starting", "running"):
             show(now)
@@ -2701,7 +2739,7 @@ def cmd_dataset_unzip(args) -> int:
     if lock is None:
         show(unzip_status(name))
         return 0
-    with lock:
+    with lock, CleanupGuard("dataset-unzip"):  # (the zip is in models/sent, which a deletion may clear)
         now = unzip_status(name)
         if now["state"] in ("starting", "running"):
             show(now)
