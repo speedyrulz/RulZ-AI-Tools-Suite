@@ -2422,7 +2422,8 @@ These levers change the training objective and data for likeness, all off by def
   optional prior-preservation term on background cells toward the base model's prediction (extra forward).
 - **Reduce the background sent through the model** (`background_kept: all | half | quarter`; Krea 2 since 4.64.0;
   MOSS-Image, FIBO 2.0 (text-to-image LoRAs), Qwen-Image 2.1, FLUX 3 Klein, FLUX.2 Klein 9B and 4B, Ideogram 4,
-  Z-Image and Anima since 4.70.0; MiniMax-H3-Image and P-H3-Image since 4.71.0; after Fizgig's background thinning):
+  Z-Image and Anima since 4.70.0; MiniMax-H3-Image and P-H3-Image since 4.71.0; Ideogram 4.6 since 4.77.0, not
+  measured on a GPU; after Fizgig's background thinning):
   with the region-weighted loss on, each step
   sends only some of a picture's image tokens through the model: every cell of the person mask and face box, a ring
   2 cells wide around them, and a fresh random half or quarter of the rest of the background. Each kept token keeps
