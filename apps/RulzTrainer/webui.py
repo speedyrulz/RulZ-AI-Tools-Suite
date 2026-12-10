@@ -44,6 +44,7 @@ from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
+from rulztrainer import modellink
 from rulztrainer.dataset import skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
 from rulztrainer.pictures import to_rgb
@@ -724,6 +725,9 @@ def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
     if foreign:  # TrainConfig.validate refuses it in the job too: say so here instead of in its log
         return (f"Not started: this run trains {cfg.arch_name()}, but these settings name another model's files: "
                 f"{'; '.join(foreign)}. Clear them (or set auto).")
+    link_block = modellink.link_problem(cfg)  # a model link: the offline rules (the file is downloaded at the run's start)
+    if link_block:
+        return f"Not started: {link_block}"
     if cfg.model_source == "files":
         for n in ("transformer_file", "text_encoder_file", "vae_file"):
             if getattr(cfg, n) and not Path(getattr(cfg, n)).is_file():
@@ -2917,6 +2921,9 @@ class Form:
             model_source="files" if v("model_source") == FILE_SOURCE else "hf",
             model_path=model_path, transformer_file=s("transformer_file"),
             transformer_file_2=s("transformer_file_2"),
+            # a model link only means something with the single-file source (its box is hidden otherwise)
+            **({"transformer_link": s("transformer_link") if v("model_source") == FILE_SOURCE else ""}
+               if "transformer_link" in self.w else {}),
             wan_experts=(v("wan_experts") or "both") if "wan_experts" in self.w else "both",
             expert_switch_every=num("expert_switch_every", int) if "expert_switch_every" in self.w else 10,
             text_encoder_file=s("text_encoder_file"),
@@ -3301,6 +3308,8 @@ class Form:
                 out[key] = widget.value
             except (TypeError, ValueError):
                 pass
+        if out.get("transformer_link"):  # a pasted Civitai token= never goes into a snapshot or draft
+            out["transformer_link"] = modellink.strip_token(out["transformer_link"])
         return out
 
     def restore(self, values: dict, explicit_arch=KEEP) -> None:
@@ -7547,6 +7556,99 @@ def hf_page_is_remote(request) -> bool:
         return False
 
 
+# ---- a base model from a link (rulztrainer/modellink.py): the Train page's link box, its Check and the Civitai token
+LINK_LABEL = "Or a link (Civitai / Hugging Face)"
+LINK_PLACEHOLDER = "https://civitai.com/models/101055?modelVersionId=128078"
+LINK_TIP = ("Instead of a file on this PC: paste a Civitai link (civitai.com/models/<id>?modelVersionId=<version> or "
+            "civitai.com/api/download/models/<version>) or a Hugging Face link to a .safetensors file "
+            "(huggingface.co/<repo>/blob|resolve/<revision>/<file>.safetensors). It is downloaded into models/linked "
+            "when the run starts; on vast.ai, Send downloads it on the rental itself. Your tokens stay on this PC. "
+            "Check looks the file up and pins the link.")
+CIVITAI_TOKEN_HINT = ("Needed for Civitai models that require sign-in or early access. Saved only on this PC, never in "
+                      "configs, reports or rentals.")
+CIVITAI_REMOTE_PAGE_NOTE = ("This page runs on another machine: a token saved here would sit on that machine's disk, so "
+                            "saving is off. Save it on the Trainer page of your own PC.")
+_CLASH_PROBE_LINK = "civitai:1"  # a link that parses: link_problem then answers with its own either-or message
+LINK_NAMES: dict[str, str] = {}  # pinned link -> file name, from Check (the review shows the name without the network)
+
+
+def link_clash_message(link: str, file: str) -> str:
+    """The either-or message when both the diffusion model file and a link are set (modellink's own words), else ''."""
+    if not (link or "").strip() or not (file or "").strip():
+        return ""
+    return modellink.link_problem({"transformer_link": _CLASH_PROBE_LINK, "transformer_file": file}) or ""
+
+
+def link_display_name(link: str) -> str:
+    """The file a link names, for the review and the Model line: the name Check found, else the Hugging Face file's
+    name, else a short Civitai description (the name of a Civitai file is only known from its page)."""
+    link = (link or "").strip()
+    if link in LINK_NAMES:
+        return LINK_NAMES[link]
+    try:
+        info = modellink.parse_link(link)
+    except ValueError:
+        return "a link"
+    if info["kind"] == "hf":
+        return info["path"].rsplit("/", 1)[-1]
+    return f"Civitai version {info['version']}" if info.get("version") else f"Civitai model {info['model']}"
+
+
+def link_source_text(source: dict) -> str:
+    """What Check found, in one line: the file name, size in GB and where it comes from."""
+    gb = f"{int(source.get('size') or 0) / 1e9:.1f} GB"
+    if source.get("kind") == "civitai":
+        where = f"Civitai model {source.get('model') or '?'} version {source.get('version') or '?'}"
+        if source.get("base_model"):
+            where += f", base model {source['base_model']}"
+    else:
+        where = f"Hugging Face {source.get('repo_id', '')} @ {str(source.get('commit') or '')[:8]}"
+    return f"{source.get('name', '')}, {gb}, {where}"
+
+
+def check_link_config(cfg) -> tuple[bool, str, str]:
+    """Check (network: run it off the event loop) the link in a config: (ok, text, pinned link). On a refusal ok is
+    False, text its message and the pinned link ''."""
+    try:
+        source = modellink.check_for_config(cfg)
+    except ValueError as e:  # LinkError too; its message never holds a token
+        return False, str(e), ""
+    except Exception as e:  # noqa: BLE001
+        return False, f"The link could not be checked ({type(e).__name__}).", ""
+    LINK_NAMES[source["link"]] = source.get("name") or ""
+    return True, link_source_text(source), source["link"]
+
+
+def civitai_token_line() -> str:
+    """The token box's status line (where the token comes from, never its value)."""
+    status = modellink.civitai_token_status()
+    if not status.get("set"):
+        return "Civitai token: not set"
+    return "Civitai token: from CIVITAI_TOKEN" if status.get("from") == "env" else "Civitai token: saved on this PC"
+
+
+def save_civitai_token_action(value: str, remote: bool) -> tuple[bool, str]:
+    """Save the typed token (the page clears its box at once, whatever happens). (ok, message); the message never
+    holds the value. A page served from another machine saves nothing."""
+    if remote:
+        return False, CIVITAI_REMOTE_PAGE_NOTE
+    try:
+        modellink.save_civitai_token(value)
+    except ValueError as e:  # a malformed one: modellink's message does not repeat it
+        return False, str(e)
+    except OSError:
+        return False, "The token could not be saved on this PC."
+    return True, "Civitai token saved on this PC."
+
+
+def clear_civitai_token_action(remote: bool) -> tuple[bool, str]:
+    if remote:
+        return False, CIVITAI_REMOTE_PAGE_NOTE
+    if modellink.clear_civitai_token():
+        return True, "Saved Civitai token removed."
+    return True, "No saved Civitai token to remove."
+
+
 def hf_zip_actions(on_changed=None, on_forgotten=None, on_replaced=None):
     """The Hugging Face zip dataset dialogs, one set shared by the Datasets tab and the run's dataset picker. Returns
     a namespace: open() the Add dialog (links, names, passwords), and the async fetch(name), download(name),
@@ -11015,6 +11117,9 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
         cfg.validate()
     except ValueError as e:
         out.append(("error", str(e)))
+    link_block = modellink.link_problem(cfg)
+    if link_block:
+        out.append(("error", link_block))
     if cfg.model_source == "files":
         try:
             from rulztrainer.comfy_files import planned_downloads
@@ -11026,6 +11131,9 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
         if planned:
             out.append(("info", "Downloads on start (cached after the first run): "
                                 + ", ".join(file.rsplit("/", 1)[-1] for _, _, file in planned)))
+        if cfg.transformer_link:
+            out.append(("info", f"Base model from a link: {link_display_name(cfg.transformer_link)}, downloaded when "
+                                "the run starts (a copy already downloaded is reused)."))
         for key, label in (("transformer_file", "Diffusion model"), ("transformer_file_2", "Low-noise expert"),
                            ("text_encoder_file", "Text encoder"), ("vae_file", "VAE")):
             if getattr(cfg, key) and not Path(getattr(cfg, key)).is_file():
@@ -11664,6 +11772,8 @@ def model_review_text(cfg: TrainConfig) -> str:
         return f"{preset} (Hugging Face)"
     if cfg.transformer_file:
         return f"{Path(cfg.transformer_file).name} (your file)"
+    if cfg.transformer_link:
+        return f"{link_display_name(cfg.transformer_link)} (link)"
     return f"{preset} (single files, downloaded on start)"
 
 
@@ -12420,7 +12530,86 @@ class Wizard:
                 inp = self.bind(path_field(title, kind, width="w-full"), key)
             if key == "transformer_file":  # the Train tab's label: for A14B it holds the high-noise expert
                 self.follow_transformer_label(sbox, inp)
+                self.model_link_setting()
         self.nav()
+
+    def model_link_setting(self) -> None:
+        """The wizard's model link (the Train tab's link box, Check and Civitai token box): instead of a diffusion
+        model file, a Civitai or Hugging Face link downloaded when the run starts. It edits the form's
+        transformer_link, so the config the wizard builds and saves carries it (only with the single-file source)."""
+        with self.setting(None, "Or a link (Civitai / Hugging Face)", LINK_TIP, adv=True,
+                          show_if=("model_source", lambda x: x == FILE_SOURCE),
+                          when=lambda: single_file_source_allowed(self.family)):
+            with ui.row().classes("w-full items-center gap-1 no-wrap"):
+                link_inp = self.bind(ui.input(LINK_LABEL, placeholder=LINK_PLACEHOLDER).props("clearable"),
+                                     "transformer_link").classes("flex-grow min-w-0")
+                check_btn = ui.button("Check", icon="fact_check").props("outline no-caps") \
+                    .tooltip("Looks the file up (name, size, source) and pins the link")
+            status = hint("")
+
+            def show_clash(_=None):
+                msg = link_clash_message(link_inp.value or "", self.w["transformer_file"].value or "")
+                status.text = msg
+                status.classes(add="rz-warn") if msg else status.classes(remove="rz-warn")
+
+            link_inp.on_value_change(show_clash)
+            self.w["transformer_file"].on_value_change(show_clash)
+
+            async def check_link():
+                try:
+                    cfg = self.f.to_config()
+                except Exception as e:  # noqa: BLE001  (another box of the form is not valid)
+                    status.text = f"Cannot check yet: {e}"
+                    status.classes(add="rz-warn")
+                    return
+                asked = (link_inp.value or "").strip()
+                check_btn.set_enabled(False)
+                status.text = "Checking the link..."
+                status.classes(remove="rz-warn")
+                try:
+                    ok, text, pinned = await run.io_bound(check_link_config, cfg)
+                finally:
+                    check_btn.set_enabled(True)
+                if (link_inp.value or "").strip() != asked:  # changed while checking: the answer is for an old link
+                    show_clash()
+                    return
+                if ok:
+                    link_inp.value = pinned
+                    clash = link_clash_message(link_inp.value or "", self.w["transformer_file"].value or "")
+                    status.text = clash or text  # a file set meanwhile: the clash shows
+                    status.classes(add="rz-warn") if clash else status.classes(remove="rz-warn")
+                else:
+                    status.text = text
+                    status.classes(add="rz-warn")
+
+            check_btn.on_click(check_link)
+            # the Civitai token: its own box, never part of the form (not saved, not in a draft)
+            remote = hf_page_is_remote(getattr(ui.context.client, "request", None))
+            with ui.row().classes("w-full items-center gap-1 no-wrap"):
+                token_inp = ui.input("Civitai token", password=True, password_toggle_button=True) \
+                    .props("dense").classes("flex-grow min-w-0").tooltip(CIVITAI_TOKEN_HINT)
+                save_btn = ui.button("Save", icon="save").props("outline dense no-caps")
+                clear_btn = ui.button("Clear", icon="delete").props("flat dense no-caps")
+            token_status = hint(civitai_token_line())
+            hint(CIVITAI_TOKEN_HINT)
+            if remote:
+                hint(CIVITAI_REMOTE_PAGE_NOTE, warn=True)
+                for control in (token_inp, save_btn, clear_btn):
+                    control.set_enabled(False)
+
+            def save_token():
+                typed, token_inp.value = token_inp.value or "", ""  # cleared at once, as a sign-in box is
+                ok, msg = save_civitai_token_action(typed, remote)
+                ui.notify(msg, type="positive" if ok else "warning")
+                token_status.text = civitai_token_line()
+
+            def clear_token():
+                ok, msg = clear_civitai_token_action(remote)
+                ui.notify(msg, type="positive" if ok else "warning")
+                token_status.text = civitai_token_line()
+
+            save_btn.on_click(save_token)
+            clear_btn.on_click(clear_token)
 
     def follow_transformer_label(self, box, inp) -> None:
         """The wizard's Diffusion model file box reads "High-noise expert file" for Wan 2.2 A14B, as the Train tab's."""
@@ -20854,6 +21043,77 @@ def build_page(local: bool = True):
                                                ".safetensors checkpoint (LTX-2.3 holds transformer, video VAE, audio "
                                                "VAE and vocoder; the nvfp4 file is refused; Comfy-Org has no SDXL "
                                                "files to download).")
+                                with ui.row().classes("items-center gap-1 no-wrap max-w-full"):
+                                    tl_inp = ui.input(LINK_LABEL, placeholder=LINK_PLACEHOLDER).props("clearable") \
+                                        .classes("w-[40rem] min-w-0").tooltip(LINK_TIP)
+                                    f.w["transformer_link"] = tl_inp
+                                    tl_check = ui.button("Check", icon="fact_check").props("outline no-caps") \
+                                        .tooltip("Looks the file up (name, size, source) and pins the link")
+                                tl_status = hint("")
+
+                                def show_link_clash(_=None):
+                                    msg = link_clash_message(tl_inp.value or "", tf_inp.value or "")
+                                    tl_status.text = msg
+                                    tl_status.classes(add="rz-warn") if msg else tl_status.classes(remove="rz-warn")
+
+                                tl_inp.on_value_change(show_link_clash)
+                                tf_inp.on_value_change(show_link_clash)
+
+                                async def on_check_link():
+                                    try:
+                                        cfg = f.to_config()
+                                    except Exception as e:  # noqa: BLE001  (another box of the form is not valid)
+                                        tl_status.text = f"Cannot check yet: {e}"
+                                        tl_status.classes(add="rz-warn")
+                                        return
+                                    asked = (tl_inp.value or "").strip()
+                                    tl_check.set_enabled(False)
+                                    tl_status.text = "Checking the link..."
+                                    tl_status.classes(remove="rz-warn")
+                                    try:
+                                        ok, text, pinned = await run.io_bound(check_link_config, cfg)
+                                    finally:
+                                        tl_check.set_enabled(True)
+                                    if (tl_inp.value or "").strip() != asked:  # changed while checking: the answer
+                                        show_link_clash()  # is for an old link, so it is dropped
+                                        return
+                                    if ok:
+                                        tl_inp.value = pinned
+                                        clash = link_clash_message(tl_inp.value or "", tf_inp.value or "")
+                                        tl_status.text = clash or text  # a file set meanwhile: the clash shows
+                                        tl_status.classes(add="rz-warn") if clash else tl_status.classes(remove="rz-warn")
+                                    else:
+                                        tl_status.text = text
+                                        tl_status.classes(add="rz-warn")
+
+                                tl_check.on_click(on_check_link)
+                                # the Civitai token: its own box, never part of the form (not saved, not in a draft)
+                                civ_remote = hf_page_is_remote(getattr(ui.context.client, "request", None))
+                                with ui.row().classes("items-center gap-1 no-wrap max-w-full"):
+                                    civ_inp = ui.input("Civitai token", password=True, password_toggle_button=True) \
+                                        .props("dense").classes("w-80 min-w-0").tooltip(CIVITAI_TOKEN_HINT)
+                                    civ_save = ui.button("Save", icon="save").props("outline dense no-caps")
+                                    civ_clear = ui.button("Clear", icon="delete").props("flat dense no-caps")
+                                civ_status = hint(civitai_token_line())
+                                hint(CIVITAI_TOKEN_HINT)
+                                if civ_remote:
+                                    hint(CIVITAI_REMOTE_PAGE_NOTE, warn=True)
+                                    for _w in (civ_inp, civ_save, civ_clear):
+                                        _w.set_enabled(False)
+
+                                def on_civ_save():
+                                    typed, civ_inp.value = civ_inp.value or "", ""  # cleared at once, as a sign-in box is
+                                    ok, msg = save_civitai_token_action(typed, civ_remote)
+                                    ui.notify(msg, type="positive" if ok else "warning")
+                                    civ_status.text = civitai_token_line()
+
+                                def on_civ_clear():
+                                    ok, msg = clear_civitai_token_action(civ_remote)
+                                    ui.notify(msg, type="positive" if ok else "warning")
+                                    civ_status.text = civitai_token_line()
+
+                                civ_save.on_click(on_civ_save)
+                                civ_clear.on_click(on_civ_clear)
                                 tf2_inp = path_input(f, "transformer_file_2", "Low-noise expert file (optional)",
                                                      "file", "", "w-[40rem]")
                                 tf2_inp.tooltip("Wan 2.2 A14B only: the low-noise expert file "

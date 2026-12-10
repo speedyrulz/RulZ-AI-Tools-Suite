@@ -44,7 +44,7 @@ STEP_ORDER = ("rent", "boot", "reach", "setup", "update", "files", "datasets", "
 BEFORE_QUEUE = STEP_ORDER[:STEP_ORDER.index("queue")]
 ENDED_STATES = ("done", "failed", "cancelled")
 HOW_LABELS = {"upload": "Upload to the instance", "bucket": "Via a Hugging Face bucket",
-              "standard": "Use the standard file"}
+              "standard": "Use the standard file", "link": "The instance downloads it from the link"}
 
 
 # ---------------------------------------------------------------- the services (replaced by fakes in tests)
@@ -664,7 +664,10 @@ def cost_lines(credit, burn_per_hour, add_per_hour, run_hours=None) -> list[tupl
 
 
 def file_options(entry: dict) -> list[tuple[str, str]]:
-    """The choices for one local model file: both uploads, and the standard file when there is one."""
+    """The choices for one local model file: both uploads, and the standard file when there is one. A model link
+    (kind "link"): the instance downloads it, the only choice."""
+    if entry.get("kind") == "link":
+        return [("link", HOW_LABELS["link"])]
     out = [("upload", HOW_LABELS["upload"]), ("bucket", HOW_LABELS["bucket"])]
     if entry.get("standard"):
         out.append(("standard", HOW_LABELS["standard"]))
@@ -672,7 +675,10 @@ def file_options(entry: dict) -> list[tuple[str, str]]:
 
 
 def default_choice(entry: dict) -> str | None:
-    """`standard` when the instance can download the family's own file, else undecided: the user must choose."""
+    """`standard` when the instance can download the family's own file, `link` for a model link, else undecided: the
+    user must choose."""
+    if entry.get("kind") == "link":
+        return "link"
     return "standard" if entry.get("standard") else None
 
 
@@ -703,6 +709,8 @@ def send_state(plan, choices: dict, *, bucket: str = "", bucket_ok: bool = False
         where = b.get("path") or b.get("key") or ""
         why.append(f"{b.get('reason', 'A problem')}: {where}".strip(": "))
     for entry in getattr(plan, "files", None) or []:
+        if entry.get("kind") == "link":  # (the instance downloads it: nothing to choose)
+            continue
         how = _how((choices or {}).get(entry["path"]))
         if how not in ("upload", "bucket", "standard") or (how == "standard" and not entry.get("standard")):
             why.append(f"Choose how to send {Path(entry['path']).name}.")
@@ -2995,7 +3003,7 @@ class SendDialog:
             for e in plan.files:
                 with ui.element("div").classes("rz-vast-file"):
                     with ui.column().classes("gap-0 min-w-0"):
-                        ui.label(Path(e["path"]).name).classes("rz-setting-title")
+                        ui.label(e.get("name") or Path(e["path"]).name).classes("rz-setting-title")
                         ui.label(f"{e['path']} · {size_text(e.get('bytes'))}"
                                  + (" · folder" if e.get("kind") == "folder" else "")).classes("rz-hint rz-vast-path")
                         if e.get("standard"):

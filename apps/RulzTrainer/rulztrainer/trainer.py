@@ -1406,6 +1406,21 @@ class Trainer(RaceParallelMixin):
         return bool(cfg.wants_regions() or (cfg.crop_augment or "none") != "none" or cfg.likeness_curriculum
                     or (cfg.isolation and cfg.isolation_pairs > 0))  # pairs crop the subject around the face
 
+    def _materialize_link(self, cfg) -> None:
+        """transformer_link -> the downloaded file (rulztrainer.modellink.materialize_links, into models/linked/): this
+        run's config gets transformer_file = that file and no link, config.yaml is saved again with it (an
+        out-of-memory restart or a resume then reads the same bytes without the network or a token), and
+        model_link.json says which file the link was (the pinned link and its sha256)."""
+        from . import modellink
+
+        self.status.update(stage="model link")
+        record = modellink.materialize_links(cfg, progress=self._stage_progress,
+                                             cancel=lambda: self.stop_file.exists())
+        if record:
+            cfg.save(self.job_dir / "config.yaml")
+            modellink.write_record(self.job_dir, record)
+            log.info("transformer_link: %s (sha256 %s) -> %s", record["link"], record["sha256"], record["file"])
+
     def _stage_progress(self, text: str, frac=None) -> None:
         """A loader's progress(text, fraction) callback: the stage line, and how far it is (0-1) when it says."""
         try:
@@ -1927,6 +1942,8 @@ class Trainer(RaceParallelMixin):
 
     def _run(self):
         cfg = self.cfg
+        if cfg.transformer_link:  # a Civitai / Hugging Face link: the file first, before anything reads the model
+            self._materialize_link(cfg)
         from .runplan import check_edit_settings, edit_run_settings
 
         for note in edit_run_settings(cfg):  # an edit run: probes, remote render and side-GPU jobs off (said once)

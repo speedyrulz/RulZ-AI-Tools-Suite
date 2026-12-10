@@ -952,6 +952,31 @@ VAEs, so caching latents works with either.
 **Hugging Face / diffusers folder** (`model_source: hf`): the original diffusers repos (pick Base or SFT, or any
 local folder with `transformer/`, `text_encoder/`, `tokenizer/`, `vae/`), downloaded into `models/`.
 
+**Base model from a link** (`transformer_link`): instead of a local diffusion model file (for SDXL: the all-in-one
+checkpoint), give a link to its `.safetensors` file on Civitai or Hugging Face. The run downloads it when it starts,
+into `models/linked/<sha256[:12]>/<name>` (resumable, its size and sha256 checked; busy servers and dropped
+connections are retried), and trains on that file. A link pinned to one file (a Civitai version, a Hugging Face
+commit) whose download is finished starts without the network (`models/linked/links.json` remembers it); a link
+without a version means the latest and is checked at every start. The run's job folder says which file it was
+(`model_link.json`: the pinned link and its sha256; its `config.yaml` names the downloaded file).
+
+- Accepted links: `https://civitai.com/models/<id>[/<name>][?modelVersionId=<version>]` (no version: the model's
+  newest), `https://civitai.com/api/download/models/<version>[?fileId=<file>]`, `civitai:<version>` (civitai.green
+  too); `https://huggingface.co/<owner>/<repo>/resolve/<revision>/<file>.safetensors` (or its `blob` link) and
+  `hf://<owner>/<repo>[@revision]/<file>.safetensors` (model repositories only).
+- Only the diffusion model: not the text encoder, VAE or Wan 2.2's second expert. Not together with
+  `transformer_file`, only with `model_source: files`, and the model family must be picked (`model_arch`, or a
+  model path that names it): the link alone does not say which model it is. Wan 2.2 A14B (two expert files) cannot
+  take a link. A Civitai model must be a Checkpoint (a LoRA is refused, with what it is), and a file of a family
+  this trainer does not train (SD 1.5, Flux.1, ...) or of another family than the run's is refused before anything
+  downloads.
+- Tokens stay on this PC. Hugging Face: `HF_TOKEN`, else your saved Hugging Face login (gated repos: accept the
+  licence on the model's page first). Civitai: `CIVITAI_TOKEN`, else the token saved on this PC
+  (`~/.rulztrainer/civitai_token.json`, readable by you only); public files need none. A `token=` pasted into a link
+  is dropped, never kept. Send to vast.ai never gives the instance a token: this PC asks for a short-lived signed
+  download address and the instance downloads the file itself (docs/vast-send-contract.md, section 12). A run queued
+  on an instance some other way downloads the link there without a token, so only a public file works that way.
+
 **FIBO 2.0 from single files**: ComfyUI's FIBO file fuses `to_q/to_k/to_v` into `qkv`, the cross-attention and
 Perceiver `to_k/to_v` into `to_kv` and the feed-forward `w1/w3` into `w13`, and zero-pads the feed-forward width from
 9536 to 9728. On load the fused weights are split back (an int8 weight is cut by rows with its per-row scales) and the

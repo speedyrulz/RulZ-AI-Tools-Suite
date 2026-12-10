@@ -13,6 +13,7 @@
   "model_path": ["model_preset", "model_path"],
   "models_dir": [],
   "transformer_file": ["transformer_file"],
+  "transformer_link": ["transformer_link"],
   "transformer_file_2": ["transformer_file_2"],
   "wan_experts": ["wan_experts"],
   "expert_switch_every": ["expert_switch_every"],
