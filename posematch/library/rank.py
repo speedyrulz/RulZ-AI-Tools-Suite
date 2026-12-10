@@ -1,0 +1,351 @@
+"""Ranking a library against one query person, from the saved analyses only (docs/library.md).
+
+Nothing here writes: the database is opened read-only, the folders of the library are not
+walked, no thumbnail is made, and a reference file is only `os.stat`-ed.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from posematch.contract import Person, ScoreWeights
+from posematch.scoring import facing_batch, score_batch, stack_people
+
+from .store import (
+    LibraryNotFound,
+    MEMBERS_SQL,
+    connect_readonly,
+    person_from_row,
+)
+from .thumbs import thumb_path
+
+GROUP_ORDER = (
+    "missing", "not_analysed", "engine_error", "unreadable", "no_person", "not_enough_body",
+)
+GROUP_TITLES = {
+    "missing": "File not found",
+    "not_analysed": "Not analysed yet: run index",
+    "engine_error": "Engine error at the last index run",
+    "unreadable": "Could not read file",
+    "no_person": "No person found",
+    "not_enough_body": "Not enough body visible",
+}
+
+
+@dataclass
+class RankedEntry:
+    path: str
+    key: str
+    total: float
+    pose: float
+    facing: float | None
+    facing_angle_deg: float | None
+    mirrored: bool
+    limbs_compared: int
+    facing_uncertain: bool
+    reference_facing: str | None  # plain-words label of the reference's facing
+    reference_yaw_deg: float | None
+    people_in_reference: int
+    thumbnail: str | None
+    file_id: int = -1  # the files row; not in to_dict() (the JSON output is unchanged)
+
+
+@dataclass
+class GroupEntry:
+    path: str
+    key: str
+    error: str | None = None  # stored error text (engine_error and unreadable only)
+
+
+@dataclass
+class RankResult:
+    library: str
+    engine_id: str
+    settings: dict[str, Any]
+    members: int
+    scored: int
+    scoring_seconds: float
+    ranked: list[RankedEntry] = field(default_factory=list)
+    groups: dict[str, list[GroupEntry]] = field(default_factory=dict)
+    other_engines: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Plain dicts, lists, strings, numbers, booleans and None; no NaN."""
+        return {
+            "library": self.library,
+            "engine_id": self.engine_id,
+            "settings": self.settings,
+            "members": self.members,
+            "scored": self.scored,
+            "scoring_seconds": self.scoring_seconds,
+            "ranked": [_clean({k: v for k, v in vars(e).items() if k != "file_id"}) for e in self.ranked],
+            "groups": {
+                name: [_clean(vars(e)) for e in self.groups.get(name, [])]
+                for name in GROUP_ORDER
+            },
+            "other_engines": list(self.other_engines),
+        }
+
+
+def _clean(d: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    for k, v in d.items():
+        if isinstance(v, float) and not math.isfinite(v):
+            v = None
+        out[k] = v
+    return out
+
+
+def _stored_valid(a, stat_result: os.stat_result) -> bool:
+    return (
+        a["status"] != "engine_error"
+        and a["size"] == stat_result.st_size
+        and a["mtime_ns"] == stat_result.st_mtime_ns
+    )
+
+
+def require_library(data_dir: str | Path, library_name: str) -> None:
+    """Open the store read-only and check that the library exists, so a command can fail
+    before it loads a model. Raises NoLibraryData, LibraryVersionError or LibraryNotFound."""
+    conn = connect_readonly(data_dir)
+    try:
+        if conn.execute("SELECT 1 FROM libraries WHERE name = ?", (library_name,)).fetchone() is None:
+            raise LibraryNotFound(f"no library named {library_name!r}")
+    finally:
+        conn.close()
+
+
+@dataclass(frozen=True)
+class ReferenceRow:
+    """One scorable reference of a ReferenceSet, in the row order of the stacked arrays."""
+
+    file_id: int
+    key: str
+    path: str
+    thumbnail: str | None
+    people_in_reference: int
+    reference_facing: str | None  # plain-words label of the reference's facing
+    reference_yaw_deg: float | None
+    reference_facing_uncertain: bool
+
+
+@dataclass(frozen=True)
+class ReferenceSet:
+    """What `rank_references` needs from the database, loaded once (see `load_reference_set`).
+
+    It holds no database connection and is never changed after it is built (the arrays are
+    read-only), so one set may be scored many times, from any thread. `groups` holds every group
+    except `not_enough_body`, which depends on the query; do not modify it.
+    """
+
+    library: str
+    engine_id: str
+    has_joint_conf: bool
+    members: int
+    groups: dict[str, list[GroupEntry]]
+    other_engines: tuple[str, ...]
+    ref_joints: np.ndarray
+    ref_conf: np.ndarray
+    rows: tuple[ReferenceRow, ...]
+
+    @property
+    def scored(self) -> int:
+        return len(self.rows)
+
+
+def load_reference_set(
+    data_dir: str | Path, library_name: str, engine_id: str, has_joint_conf: bool
+) -> ReferenceSet:
+    """Read a library's membership and saved analyses of `engine_id`, `os.stat` each member, sort
+    the files into groups, stack the first person of every scorable file and work out the
+    references' facing. Nothing depends on the query. Writes nothing.
+    Raises LibraryError if there is no database and LibraryNotFound for an unknown name.
+    """
+    conn = connect_readonly(data_dir)
+    try:
+        # One read transaction (a WAL snapshot) for every query below, so a commit by `index` or
+        # `library remove` in another process cannot give a mix of old and new rows.
+        conn.execute("BEGIN")
+        lib = conn.execute("SELECT id, name FROM libraries WHERE name = ?", (library_name,)).fetchone()
+        if lib is None:
+            raise LibraryNotFound(f"no library named {library_name!r}")
+        lid = int(lib["id"])
+        members = conn.execute(MEMBERS_SQL, (lid,)).fetchall()
+        file_ids = (
+            "SELECT sf.file_id FROM source_files sf JOIN sources s ON s.id = sf.source_id "
+            "WHERE s.library_id = ?"
+        )
+        analyses: dict[int, Any] = {}
+        other_by_file: dict[int, list[Any]] = {}
+        for a in conn.execute(
+            f"SELECT file_id, engine_id, size, mtime_ns, status, error FROM analyses "
+            f"WHERE file_id IN ({file_ids})", (lid,),
+        ):
+            if a["engine_id"] == engine_id:
+                analyses[a["file_id"]] = a
+            else:
+                other_by_file.setdefault(a["file_id"], []).append(a)
+        first_people = {
+            r["file_id"]: r
+            for r in conn.execute(
+                f"SELECT * FROM people WHERE engine_id = ? AND idx = 0 AND file_id IN ({file_ids})",
+                (engine_id, lid),
+            )
+        }
+        counts = {
+            r["file_id"]: int(r["n"])
+            for r in conn.execute(
+                f"SELECT file_id, COUNT(*) AS n FROM people WHERE engine_id = ? "
+                f"AND file_id IN ({file_ids}) GROUP BY file_id", (engine_id, lid),
+            )
+        }
+        conn.execute("COMMIT")  # ends the read transaction; nothing was written
+        stats: dict[int, os.stat_result | None] = {}
+        for m in members:
+            try:
+                stats[m["id"]] = os.stat(m["path"])
+            except (OSError, ValueError):
+                stats[m["id"]] = None
+        # Rows are read in full before the connection closes; the stat calls above are done.
+        member_rows = [(m["id"], m["key"], m["path"]) for m in members]
+        people_rows = first_people
+        library_real_name = lib["name"]
+    finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        conn.close()
+
+    groups: dict[str, list[GroupEntry]] = {name: [] for name in GROUP_ORDER}
+    other_engines: set[str] = set()
+    to_score: list[tuple[int, str, str]] = []
+    for file_id, key, path in member_rows:
+        st = stats[file_id]
+        if st is None:
+            groups["missing"].append(GroupEntry(path, key))
+            continue
+        for a in other_by_file.get(file_id, ()):
+            if _stored_valid(a, st):
+                other_engines.add(a["engine_id"])
+        a = analyses.get(file_id)
+        if a is None or a["size"] != st.st_size or a["mtime_ns"] != st.st_mtime_ns:
+            groups["not_analysed"].append(GroupEntry(path, key))
+        elif a["status"] == "engine_error":
+            groups["engine_error"].append(GroupEntry(path, key, a["error"]))
+        elif a["status"] == "unreadable":
+            groups["unreadable"].append(GroupEntry(path, key, a["error"]))
+        elif a["status"] == "no_person":
+            groups["no_person"].append(GroupEntry(path, key))
+        elif file_id in people_rows:
+            to_score.append((file_id, key, path))
+        else:  # status ok but no person saved: cannot be scored, treat as not analysed
+            groups["not_analysed"].append(GroupEntry(path, key))
+
+    # Saved people come back as float32 joints and confidences (store.person_from_row).
+    ref_joints, ref_conf = stack_people(
+        [person_from_row(people_rows[fid]) for fid, _, _ in to_score]
+    )
+    faces = facing_batch(ref_joints, ref_conf, has_joint_conf=has_joint_conf)
+    rows = []
+    for i, (file_id, key, path) in enumerate(to_score):
+        face = faces.facing(i)
+        a = analyses[file_id]
+        thumb = thumb_path(data_dir, key, a["size"], a["mtime_ns"])
+        rows.append(ReferenceRow(
+            file_id=int(file_id), key=key, path=path,
+            thumbnail=None if thumb is None else str(thumb),
+            people_in_reference=counts.get(file_id, 1),
+            reference_facing=None if face is None else face.label,
+            reference_yaw_deg=None if face is None else face.yaw_deg,
+            reference_facing_uncertain=False if face is None else bool(face.uncertain),
+        ))
+    for arr in (ref_joints, ref_conf):  # the set is shared between threads: never written
+        arr.flags.writeable = False
+    return ReferenceSet(
+        library=library_real_name, engine_id=engine_id, has_joint_conf=has_joint_conf,
+        members=len(member_rows), groups=groups, other_engines=tuple(sorted(other_engines)),
+        ref_joints=ref_joints, ref_conf=ref_conf, rows=tuple(rows),
+    )
+
+
+def rank_references(
+    refset: ReferenceSet,
+    query: Person,
+    *,
+    weights: ScoreWeights = ScoreWeights(),
+    allow_mirror: bool = True,
+) -> RankResult:
+    """Score a loaded ReferenceSet against `query`, best match first. Touches no database and no
+    file, never changes `refset`, and may be called again with other weights from any thread."""
+    t0 = time.perf_counter()
+    scores = score_batch(
+        query, refset.ref_joints, refset.ref_conf, weights, allow_mirror,
+        has_joint_conf=refset.has_joint_conf,
+    )
+    scoring_seconds = time.perf_counter() - t0
+
+    groups: dict[str, list[GroupEntry]] = {
+        name: list(refset.groups.get(name, ())) for name in GROUP_ORDER
+    }
+    ranked: list[RankedEntry] = []
+    for i, row in enumerate(refset.rows):
+        if not scores.ok[i]:
+            groups["not_enough_body"].append(GroupEntry(row.path, row.key))
+            continue
+        # Plain Python types only (float, bool, int): the entries go to json.dumps.
+        ranked.append(RankedEntry(
+            path=row.path, key=row.key, total=float(scores.total[i]), pose=float(scores.pose[i]),
+            facing=float(scores.facing[i]),
+            facing_angle_deg=float(scores.facing_angle_deg[i]),
+            mirrored=bool(scores.mirrored[i]), limbs_compared=int(scores.limbs_compared[i]),
+            facing_uncertain=bool(scores.facing_uncertain[i]),
+            reference_facing=row.reference_facing,
+            reference_yaw_deg=row.reference_yaw_deg,
+            people_in_reference=row.people_in_reference,
+            thumbnail=row.thumbnail,
+            file_id=row.file_id,
+        ))
+    ranked.sort(key=lambda e: (-e.total, e.key))
+    for entries in groups.values():
+        entries.sort(key=lambda e: e.key)
+
+    return RankResult(
+        library=refset.library, engine_id=refset.engine_id,
+        settings={
+            "pose_weight": weights.pose, "facing_weight": weights.facing,
+            "combine": weights.combine, "allow_mirror": allow_mirror,
+            "has_joint_conf": refset.has_joint_conf,
+        },
+        members=refset.members, scored=len(refset.rows), scoring_seconds=scoring_seconds,
+        ranked=ranked, groups=groups, other_engines=list(refset.other_engines),
+    )
+
+
+def rank_library(
+    data_dir: str | Path,
+    library_name: str,
+    engine_id: str,
+    has_joint_conf: bool,
+    query: Person,
+    *,
+    weights: ScoreWeights = ScoreWeights(),
+    allow_mirror: bool = True,
+) -> RankResult:
+    """Rank the members of a library against `query`, best match first.
+
+    Reads the stored membership and the saved analyses of `engine_id` only (never another
+    engine's numbers). Each member file is `os.stat`-ed: a file that is gone is in the group
+    `missing`; a file whose size or modified time differs from the saved analysis is in
+    `not_analysed` until `index` runs again. Writes nothing.
+    Raises LibraryError if there is no database and LibraryNotFound for an unknown name.
+    This is `rank_references(load_reference_set(...), ...)`; a window that scores the same
+    library many times calls the two parts itself.
+    """
+    refset = load_reference_set(data_dir, library_name, engine_id, has_joint_conf)
+    return rank_references(refset, query, weights=weights, allow_mirror=allow_mirror)

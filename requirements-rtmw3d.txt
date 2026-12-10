@@ -1,0 +1,4 @@
+# Install with: pip install --no-deps rtmlib==0.0.16
+# (--no-deps on purpose: its declared opencv and onnxruntime requirements would pull a CPU-only
+# onnxruntime next to the onnxruntime-gpu already installed; see docs/engine-notes.md)
+rtmlib==0.0.16
