@@ -187,7 +187,7 @@ SAMPLE_LORA_MODES = {"auto": "The model's sampling LoRA (downloaded; MOSS-Image 
 ADAPTER_MODES = {"auto":"The model's training adapter (downloaded; Qwen-Image 2.1)", "none": "None",
                  "file": "A LoRA file"}
 ADAPTER_MODES["auto"] = ("The model's training adapter (downloaded; Qwen-Image 2.1, MiniMax H3, P-H3-Image, "
-                         "MiniMax-H3-Image, Z-Image Turbo)")
+                         "MiniMax-H3-Image, Z-Image Turbo, Ideogram 4.6)")
 SAMPLE_ASPECTS = {"1:1": "1:1 square", "4:5": "4:5 portrait", "3:4": "3:4 portrait", "2:3": "2:3 portrait",
                   "9:16": "9:16 portrait", "5:4": "5:4 landscape", "4:3": "4:3 landscape", "3:2": "3:2 landscape",
                   "16:9": "16:9 landscape", "21:9": "21:9 wide"}
@@ -21986,10 +21986,11 @@ def build_page(local: bool = True):
                                 .tooltip("A LoRA that stays on while your LoRA trains and is off for samples and "
                                          "probes, never saved into yours, so yours works on the plain model. auto "
                                          "downloads the model's own: Qwen-Image 2.1, MiniMax H3, P-H3-Image, "
-                                         "MiniMax-H3-Image and Z-Image Turbo have one; Z-Image Base, Ideogram 4.6 and the "
-                                         "other models use none. A file works on any model (for Ideogram 4.6, ostris' "
-                                         "ideogram46_training_adapter_v1.safetensors from ostris/ideogram_4_training_adapter: "
-                                         "download it and pick it here, not tested in RulZ AI Trainer yet).")
+                                         "MiniMax-H3-Image, Z-Image Turbo and Ideogram 4.6 (Fizgig's) have one; "
+                                         "Z-Image Base and the other models use none. A file works on any model (for "
+                                         "Ideogram 4.6, ostris' ideogram46_training_adapter_v1.safetensors from "
+                                         "ostris/ideogram_4_training_adapter instead: download it and pick it here, not "
+                                         "tested in RulZ AI Trainer yet).")
                             path_input(f, "training_adapter", "Training adapter file", "file", "", "w-[30rem]")
                             f.w["training_adapter"].parent_slot.parent.bind_visibility_from(w["adapter_mode"], "value",
                                                                                             lambda x: x == "file")
@@ -26723,9 +26724,14 @@ exists).
 **Previews** render 12 steps at CFG 1, how Ideogram samples 4.6 (its V4_6_TURBO_12 preset): one pass per step, no
 unconditional model, and the negative prompt is not used at CFG 1.
 
-**Training adapter**: off by default. ostris' adapter (ai-toolkit trains with it) can be tried: download
-`ideogram46_training_adapter_v1.safetensors` from ostris/ideogram_4_training_adapter, set *Training adapter* to *file*
-and pick it. Not compared in RulZ AI Trainer yet.
+**Training adapter**: on by default since 4.83.0. *auto* downloads Fizgig's
+`fizgig_ideogram_4.6_training_adapter.safetensors` (85 MB) from ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter and
+keeps it on at strength 1 while your LoRA trains, off for samples and probes, never in your saved file. Fizgig's test
+(24 photos of one person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture
+instead of going smooth; the two met by epoch 70. Not compared in RulZ AI Trainer yet. A full fine-tune trains without
+it. To train without one, set *Training adapter* to *none*. ostris' adapter (ai-toolkit trains with it) can be tried
+instead: download `ideogram46_training_adapter_v1.safetensors` from ostris/ideogram_4_training_adapter, set *Training
+adapter* to *file* and pick it.
 
 LoRAs are saved with the same layout as Ideogram 4's; ComfyUI needs Ideogram 4.6 support to load them.
 

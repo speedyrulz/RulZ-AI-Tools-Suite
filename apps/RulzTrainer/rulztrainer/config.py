@@ -954,8 +954,14 @@ ARCH_TRAINING_ADAPTER["zimage"] = {"repo": "ShootTheSound/Fizgig-Z-Image-Turbo-T
                                    "file": "fizgig_z_image_turbo_training_adapter.safetensors"}
 ZIMAGE_OSTRIS_ADAPTER = {"repo": "ostris/zimage_turbo_training_adapter",
                          "file": "zimage_turbo_training_adapter_v2.safetensors"}
-# Ideogram 4.6: ostris' training adapter is not on by default (ARCH_TRAINING_ADAPTER has no "ideogram46" entry, so
-# training_adapter "auto" gives none); like Z-Image's it is used by setting training_adapter to the downloaded file
+# Ideogram 4.6 (since 4.83.0): Fizgig's training adapter by default (Fizgig 9.9.5, 2026-12-10: rank 16 on attention +
+# feed-forward of the 34 layers, kohya names, 85 MB, used at 1.0 on every Fizgig preset; its card states no licence).
+# Fizgig's A/B (Fast preset, 24 photos of one person): close-up likeness at epoch 20 81.8 with it, 71.4 without, skin
+# detail kept (~0.95 of the base render against ~0.7), the two meeting by epoch 70. Not compared in RulZ AI Trainer.
+# Fizgig keeps it on for fine-tunes too; here, as for every family, a fine-tune trains without one. ostris' adapter
+# (IDEOGRAM46_OSTRIS_ADAPTER) can still be set by path. Ideogram 4 (the older model) has none.
+ARCH_TRAINING_ADAPTER["ideogram46"] = {"repo": "ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
+                                       "file": "fizgig_ideogram_4.6_training_adapter.safetensors"}
 IDEOGRAM46_OSTRIS_ADAPTER = {"repo": "ostris/ideogram_4_training_adapter",
                              "file": "ideogram46_training_adapter_v1.safetensors"}
 COMFY_REPOS["zimage"] = "Comfy-Org/z_image_turbo"  # the Turbo repo holds the text encoder and VAE of both variants
