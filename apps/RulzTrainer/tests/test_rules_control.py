@@ -436,3 +436,23 @@ def test_the_identity_preset_runs_in_the_form_load_scope(webui_module):
     f.w["preset_toggle"].value = False
     f.rules.settle()
     assert seen == [False, False]
+
+
+def test_the_identity_preset_sets_no_control_its_recipe_leaves_alone(webui_module, monkeypatch):
+    """Switching on sets only the recipe's controls (and the download formats, as they are): setting any other one
+    can change it even with its own value (the race rows re-read their text, the datasets picker starts a new run of
+    picks). Switching off sets only the controls that differ from the snapshot."""
+    f = webui_module.headless_form()
+    f.rules.settle()
+    f.w["optimizer"].value = "adamw"
+    set_keys = []
+    real = f.restore
+    monkeypatch.setattr(f, "restore", lambda values, **kw: (set_keys.append(set(values)), real(values, **kw))[1])
+    f.w["preset_toggle"].value = True
+    f.rules.settle()
+    allowed = set(rules.PRESETS["identity"]) | {"probe_face_prompt", "probe_body_prompt", "preset_toggle"}
+    assert set_keys[0] <= allowed | set(rules.QUANT_KEYS)
+    f.w["preset_toggle"].value = False
+    f.rules.settle()
+    assert "datasets" not in set_keys[1] and "race_configs" not in set_keys[1]
+    assert "optimizer" in set_keys[1] and f.w["optimizer"].value == "adamw"
