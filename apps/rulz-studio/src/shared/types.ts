@@ -238,6 +238,18 @@ export interface Job {
   progress?: { value: number; max: number; node?: string }
   error?: string
   resultIds: string[] // LibraryItem ids
+  /** Set for the cells of a LoRA test (M2): the library files the result with this test id. */
+  testId?: string
+  /** Tags the library gives each result when it is filed (M2: tests tag their cells). */
+  tags?: string[]
+}
+
+/** Queue jobs whose settings differ (one per test cell). Seeds are used exactly as given. */
+export interface JobListRequest {
+  jobs: { settings: JobSettings }[] // 1..400
+  gpu: GpuChoice
+  testId?: string
+  tags?: string[]
 }
 
 export interface PreviewFrame {
@@ -261,7 +273,11 @@ export interface LibraryItem {
   id: string // = '<jobId>-<n>' (n = 1-based output index)
   file: string // absolute path of the picture in the library folder
   sidecar: string // absolute path of the settings file (<same name>.json)
-  kind: 'image'
+  /** 'grid' = the labelled picture of a LoRA test (id '<testId>-1', jobId = batchId = testId, promptId '',
+   *  settings = the test's base settings, apiPrompt {}); its sidecar also holds `test` (the TestRun). */
+  kind: 'image' | 'grid'
+  /** The LoRA test this picture belongs to (a cell or the grid itself). */
+  testId?: string
   width: number
   height: number
   createdAt: number
@@ -289,6 +305,8 @@ export interface LibraryQuery {
   lora?: string // file name contains
   model?: string // diffusion file contains
   tag?: string
+  kind?: 'image' | 'grid'
+  testId?: string
   minRating?: number
   from?: number // ms epoch
   to?: number
@@ -325,4 +343,79 @@ export interface HandoffTargets {
   imageTournament?: string // exe path when installed
   imageGrid?: string
   comfyLauncher?: string
+}
+
+// ---------------------------------------------------------------------------------------------
+// LoRA tests (M2)
+// ---------------------------------------------------------------------------------------------
+/** One axis of a test. Values are applied to a copy of TestSpec.base for each cell. */
+export type TestAxis =
+  /** Strength of base.loras[loraIndex] (strength sweep). */
+  | { kind: 'loraStrength'; loraIndex: number; values: number[] }
+  /** File of base.loras[loraIndex] (checkpoint compare, or "LoRA" on an X/Y grid). '' = that LoRA left out
+   *  (a baseline cell). Trigger words stay those of base.loras[loraIndex]. */
+  | { kind: 'loraFile'; loraIndex: number; files: string[] }
+  /** Model variant of base.recipeId; each cell uses that variant's default model files. */
+  | { kind: 'variant'; variantIds: string[] }
+  | { kind: 'steps' | 'guidance' | 'seed'; values: number[] }
+  | { kind: 'sampler'; values: string[] }
+  /** Every occurrence of `find` in the prompt replaced by each text in turn ('' allowed). */
+  | { kind: 'promptReplace'; find: string; replacements: string[] }
+
+export const TEST_MAX_CELLS = 400
+/** Above this many pictures the Test page asks before it runs (owner's choice, 2026-12-10). */
+export const TEST_CONFIRM_CELLS = 64
+
+export interface TestSpec {
+  name: string // shown on the grid and used in the tag; 1..80 chars
+  base: JobSettings
+  /** Columns. */
+  x: TestAxis
+  /** Optional second axis; rows. */
+  y?: TestAxis
+  /** A prompt set's prompts: each replaces base.values.prompt, as more rows (inside each y value). */
+  prompts?: string[]
+  /** The same seeds for every column: more rows (innermost). Ignored (base seed only) when x or y is 'seed'. 1..16. */
+  seeds: number[]
+  gpu: GpuChoice
+}
+
+export interface TestCell {
+  col: number // index into TestRun.cols
+  row: number // index into TestRun.rows
+  jobId: string
+}
+
+export interface TestRun {
+  id: string // same form as a job id; also the grid item's '<id>-1'
+  createdAt: number
+  spec: TestSpec
+  /** Column labels (x values), e.g. '0.75', 'step 1730', 'no LoRA'. */
+  cols: string[]
+  /** Row labels: y value, prompt (shortened) and seed joined with ' · ', only the parts that vary. */
+  rows: string[]
+  cells: TestCell[] // cols.length * rows.length, row-major
+  /** Set once the grid picture is saved. */
+  gridItemId?: string
+}
+
+/** A test with its cells' live state, for the Test page. */
+export interface TestStatus {
+  run: TestRun
+  /** Per cell, same order as run.cells. itemId = the cell's picture once filed. */
+  cells: { state: JobState | 'gone'; itemId?: string; error?: string }[]
+  /** Every cell is done, failed, cancelled or gone, at least one is done, and no grid is saved yet. */
+  needsGrid: boolean
+}
+
+export interface PromptSet {
+  id: string
+  name: string
+  prompts: string[] // 1..50, each 1..4000 chars
+}
+
+/** Files that look like saved steps of one training run: same name apart from a trailing step number. */
+export interface CheckpointGroup {
+  stem: string // e.g. 'krea2/run-a' for 'krea2/run-a_001384.safetensors'
+  files: { file: string; step: number }[] // ascending step
 }
