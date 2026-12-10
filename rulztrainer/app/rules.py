@@ -1273,7 +1273,10 @@ def identity_recipe(values: dict) -> dict:
     return {k: v for k, v in out.items() if k in PRESETS["identity"] or v != prompts.get(k)}
 
 
-PRESET_HELD_KEY = "_prodigyplus_held"  # in a preset snapshot: the values prodigyplus held (no control has this key)
+# in a preset snapshot, beside the controls' values (no control has these keys): the values prodigyplus held, the loaded
+# config (form.base_state()) and its model_arch (explicit_arch)
+PRESET_HELD_KEY, PRESET_BASE_KEY, PRESET_ARCH_KEY = "_prodigyplus_held", "_base", "_explicit_arch"
+PRESET_PRIVATE_KEYS = (PRESET_HELD_KEY, PRESET_BASE_KEY, PRESET_ARCH_KEY)
 
 
 def legacy_preset_snapshot(snapshot) -> bool:
@@ -1966,8 +1969,17 @@ class RulesEngine:
                 # the values prodigyplus holds while it locks their boxes (the snapshot has the locked ones): put back
                 # with it, so leaving prodigyplus after switching the preset off still gives the user's values
                 snapshot[PRESET_HELD_KEY] = dict(self.prodigyplus_held)
+                # and the loaded config (the settings without a control) and its model_arch: a Load while the preset
+                # is on replaces both, and switching off gives back the settings from before it, all of them
+                base_state = getattr(self.form, "base_state", None)
+                snapshot[PRESET_BASE_KEY] = base_state() if base_state is not None else None
+                snapshot[PRESET_ARCH_KEY] = list(self.explicit_arch) if self.explicit_arch else None
                 self.preset_snapshot = snapshot
-                self.form.restore({**identity_recipe(snapshot), "preset_toggle": True})  # only what it sets
+                # every control's own value back with the recipe's over it (restore() picks the download formats
+                # for the model again first, which would fill an empty one); not the model link, whose Civitai token
+                # the snapshot does not keep
+                own = {k: v for k, v in snapshot.items() if k != "transformer_link" and k not in PRESET_PRIVATE_KEYS}
+                self.form.restore({**own, **identity_recipe(snapshot), "preset_toggle": True})
                 note.text = IDENTITY_NOTE.format(n=len(PRESETS["identity"]))
             elif legacy_preset_snapshot(self.preset_snapshot):  # (a state saved before 4.83.0)
                 self.form.from_config(self.preset_snapshot)
@@ -1975,10 +1987,15 @@ class RulesEngine:
             elif self.preset_snapshot is not None:
                 values = {**self.preset_snapshot, "preset_toggle": False}
                 held = values.pop(PRESET_HELD_KEY, None)
+                has_base, base = PRESET_BASE_KEY in values, values.pop(PRESET_BASE_KEY, None)
+                arch = {"explicit_arch": values.pop(PRESET_ARCH_KEY)} if PRESET_ARCH_KEY in values else {}
+                restore_base = getattr(self.form, "restore_base", None)
+                if has_base and restore_base is not None and base != self.form.base_state():
+                    restore_base(base)  # (a Load while the preset was on: the loaded config from before it)
                 link = self.w.get("transformer_link")
                 if link is not None and modellink.strip_token(link.value) == values.get("transformer_link"):
                     values.pop("transformer_link")  # the snapshot keeps no Civitai token: a typed one stays
-                self.form.restore(values)
+                self.form.restore(values, **arch)
                 if isinstance(held, dict) and self.prodigyplus_held:  # (as restore_page_state)
                     for key in PRODIGYPLUS_LOCKS:
                         if key in held and held_value(held[key]):
