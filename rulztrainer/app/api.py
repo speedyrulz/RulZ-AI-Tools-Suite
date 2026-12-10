@@ -26,7 +26,7 @@ from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, Plain
                                  Response)
 from starlette.websockets import WebSocket
 
-from . import live, runroutes, runview, schema, security, state
+from . import linkroutes, live, runactions, runroutes, runview, schema, security, state, trainroutes
 from .draft import MAX_BODY, Draft
 from .runlist import RunLister
 from .runs import Resolver, contained
@@ -83,17 +83,22 @@ async def json_body(request: Request):
     """The request's JSON body, read up to draft.MAX_BODY (256 KB; more: 413). NaN and Infinity are refused (JSON has
     neither), and so is a number too large for a float (1e309). A dependency, so the route itself stays a plain def
     that runs in the worker pool. A Content-Length that is not a number is left to the read's own cap."""
+    return await read_json(request, MAX_BODY)
+
+
+async def read_json(request: Request, cap: int):
+    """json_body with its own cap in bytes (draft/load: an uploaded config's text rides in the body)."""
     length = request.headers.get("content-length") or ""
-    too_large = ApiError(413, "too_large", f"The body is larger than {MAX_BODY // 1024} KB.")
+    too_large = ApiError(413, "too_large", f"The body is larger than {cap // 1024} KB.")
     # (a superscript two is a digit to isdigit; int() refuses more than 4,300 digits, which are too large anyway;
     # leading zeros are allowed in HTTP and do not make a length larger)
     digits = length.lstrip("0") or "0"
-    if length.isascii() and length.isdigit() and (len(digits) > 12 or int(digits) > MAX_BODY):
+    if length.isascii() and length.isdigit() and (len(digits) > 12 or int(digits) > cap):
         raise too_large
     data = bytearray()
     async for chunk in request.stream():
         data += chunk
-        if len(data) > MAX_BODY:
+        if len(data) > cap:
             raise too_large
     try:
         return json.loads(data.decode("utf-8"), parse_constant=_no_constant, parse_float=_finite_float)
@@ -152,7 +157,8 @@ class NewUI:
              "machine": lambda: state.machine_topic(hooks),
              "runs": lambda: {"rev": self.lister.build(local=True)["rev"]},
              "queue": lambda: self.lister.queue_view(local=True) or {},
-             "gpus": lambda: state.gpus_topic(hooks)},
+             "gpus": lambda: state.gpus_topic(hooks),
+             "draft": self.draft_topic},
             timing, compute_run={"run.status": self.run_status_topic, "run.log": self.run_log_topic,
                                  "run.images": self.run_images_topic})
         self._draft: Draft | None = None
@@ -177,8 +183,18 @@ class NewUI:
             if self._draft is None:
                 if self.hooks.form_factory is None:
                     raise ApiError(503, "draft", "The settings draft is not available here.")
-                self._draft = Draft(self.hooks.form_factory, self.hooks.draft_file)
+                self._draft = Draft(self.hooks.form_factory, self.hooks.draft_file, gpus=self.hooks.gpus,
+                                    link_clash=self.hooks.link_clash)
             return self._draft
+
+    def draft_topic(self) -> dict:
+        """The live topic `draft`: the draft's {"id", "rev"}, read from its own numbers (no disk read, never waiting on
+        the draft's lock); both null until a request has made the draft."""
+        made = self._draft
+        if made is None:
+            return {"id": None, "rev": None}
+        ident, rev = made.ident
+        return {"id": ident, "rev": rev}
 
     def index(self) -> Response:
         try:
@@ -280,6 +296,9 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
 
     runroutes.register(api, ui, json_body=json_body, error=error, send_file=send_file, inline_types=RUN_INLINE_TYPES,
                        file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)
+    trainroutes.register(api, ui, json_body=json_body, read_json=read_json, no_store=NO_STORE)
+    runactions.register(api, ui, json_body=json_body, no_store=NO_STORE)
+    linkroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
 
     @api.api_route("/{rest:path}", methods=ALL_METHODS, include_in_schema=False)
     def api_unknown(rest: str) -> Response:

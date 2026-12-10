@@ -1,0 +1,150 @@
+// Small hand-made fixtures of the version 2 shapes (docs/new-ui-contract.md, phase 3 release 2), for the tests.
+import type { Draft, Schema, SchemaSetting, Summary, TrainOptions } from './trainTypes'
+
+let n = 0
+export function setting(over: Partial<SchemaSetting> & { key: string }): SchemaSetting {
+  n++
+  return {
+    type: 'float',
+    level: 'all',
+    section: 'Adapter',
+    section_order: 4,
+    subgroup: 'Type and size',
+    order: n,
+    label: over.key,
+    hint: `hint of ${over.key}`,
+    form_keys: [over.key],
+    form_key: over.key,
+    ...over
+  }
+}
+
+const SECTIONS = ['Goal and model', 'Dataset', 'Training', 'Adapter', 'Likeness', 'Previews and saving', 'Experiment', 'Where to run', 'Tool (not a setting)', 'Summary panel']
+
+export function schemaFixture(): Schema {
+  n = 0
+  const targetKeys = ['target_q', 'target_k']
+  return {
+    version: 1,
+    sections: SECTIONS.map((name, i) => ({ name, order: i + 1 })),
+    settings: [
+      setting({ key: 'model_preset', type: 'str', section: 'Goal and model', section_order: 1, subgroup: 'Model', label: 'Model', form_keys: ['model_preset'] }),
+      setting({ key: 'model_path', type: 'str', section: 'Goal and model', section_order: 1, subgroup: 'Model', label: 'Model path', form_keys: ['model_preset', 'model_path'], form_key: null }),
+      setting({ key: 'datasets', type: 'list[dict]', section: 'Dataset', section_order: 2, subgroup: 'Datasets', label: '', form_keys: ['datasets'], level: 'guided' }),
+      setting({ key: 'dataset_dir', type: 'str', section: 'Dataset', section_order: 2, subgroup: 'Datasets', label: '', form_keys: ['datasets'], level: 'guided' }),
+      setting({ key: 'learning_rate', section: 'Training', section_order: 3, subgroup: 'Length and learning rate', label: 'Learning rate', level: 'guided' }),
+      setting({ key: 'lora_rank', type: 'int', label: 'Rank', level: 'guided' }),
+      setting({ key: 'lora_alpha', label: 'Alpha' }),
+      setting({ key: 'network_type', type: 'str', label: 'Adapter type (LoRA, LoKr)' }),
+      setting({ key: 'dora', type: 'bool', level: 'experimental', label: 'DoRA' }),
+      setting({ key: 'lora_targets', type: 'list[str]', level: 'config', subgroup: 'Layers and blocks', label: 'Layers', form_keys: targetKeys, form_key: null }),
+      setting({ key: 'lora_dropout', level: 'config', subgroup: 'Layers and blocks', label: 'Dropout' }),
+      setting({ key: 'element_boost', type: 'bool', level: 'experimental', section: 'Likeness', section_order: 5, subgroup: 'Regions and loss watch', label: 'Element boost' }),
+      setting({ key: 'element_boost_weight', level: 'experimental', section: 'Likeness', section_order: 5, subgroup: 'Regions and loss watch', label: 'Boost weight' }),
+      setting({ key: 'reward_steps', type: 'int', level: 'experimental', section: 'Likeness', section_order: 5, subgroup: 'Controller', label: 'Reward steps' }),
+      setting({ key: 'reward_lr', level: 'experimental', section: 'Likeness', section_order: 5, subgroup: 'Controller', label: 'Reward learning rate', notes: 'only with Reward steps; split: Reward' }),
+      setting({ key: 'race_configs', type: 'list[dict]', level: 'experimental', section: 'Experiment', section_order: 7, subgroup: 'Race settings', label: 'Configurations', form_keys: ['race_configs'] }),
+      setting({ key: 'race', type: 'bool', level: 'experimental', section: 'Experiment', section_order: 7, subgroup: 'Run as', label: 'Race' }),
+      setting({ key: 'device', type: 'str', section: 'Where to run', section_order: 8, subgroup: 'GPUs', label: 'Training GPU' }),
+      setting({ key: 'soup_rank', type: 'int', section: 'Tool (not a setting)', section_order: 9, subgroup: 'Seed soup', label: 'Soup rank' }),
+      setting({ key: 'job_name', type: 'str', section: 'Summary panel', section_order: 10, subgroup: 'Run name and output folder', label: 'Job name', level: 'guided' }),
+      setting({ key: 'no_control', type: 'str', section: 'Training', section_order: 3, subgroup: 'Length and learning rate', label: 'No control', form_keys: [], form_key: null })
+    ],
+    controls: {
+      lora_rank: { kind: 'number', label: 'Rank', min: 1, max: 4096, step: 1 },
+      learning_rate: { kind: 'number', label: 'Learning rate' },
+      lora_alpha: { kind: 'number', label: 'Alpha' },
+      network_type: { kind: 'select', label: 'Adapter type' },
+      dora: { kind: 'switch', label: 'DoRA' },
+      model_preset: { kind: 'select', label: 'Model' },
+      model_path: { kind: 'text', label: 'Model path' },
+      job_name: { kind: 'text', label: 'Job name' },
+      datasets: { kind: 'datasets', label: 'Datasets' },
+      race_configs: {
+        kind: 'race_rows',
+        label: 'Configurations',
+        rows_of: {
+          name: { kind: 'text', label: 'Name' },
+          settings: {
+            learning_rate: { control: true },
+            optimizer: { control: true },
+            seed: { control: true },
+            keel_gauge: { control: true },
+            hull_betas: { type: 'numbers', label: 'Hull betas' },
+            hull_face_safe: { type: 'switch', label: 'Hull face-safe gain' },
+            lora_targets: { type: 'names', label: 'Layer groups', choices: ['q', 'k', 'v'] },
+            lora_dropout: { type: 'number', label: 'LoRA dropout (0 = off)' }
+          }
+        }
+      },
+      optimizer: { kind: 'select', label: 'Optimizer' },
+      seed: { kind: 'number', label: 'Seed' },
+      keel_gauge: { kind: 'switch', label: 'Keel gauge' },
+      race: { kind: 'switch', label: 'Race' },
+      element_boost: { kind: 'switch', label: 'Element boost' },
+      element_boost_weight: { kind: 'number', label: 'Boost weight' },
+      reward_steps: { kind: 'number', label: 'Reward steps' },
+      reward_lr: { kind: 'number', label: 'Reward learning rate' },
+      target_q: { kind: 'checkbox', label: 'q' },
+      target_k: { kind: 'checkbox', label: 'k' },
+      device: { kind: 'select', label: 'Training GPU' }
+    }
+  }
+}
+
+export function draftFixture(over: Partial<Draft> = {}): Draft {
+  return {
+    version: 2,
+    id: '9f2c41d07ab35e61',
+    rev: 12,
+    values: {
+      model_preset: 'Krea-2-Raw', model_path: 'org/krea', datasets: [], learning_rate: 0.0001, lora_rank: 32, lora_alpha: 32, network_type: 'lora',
+      dora: false, element_boost: false, element_boost_weight: 1.5, reward_steps: 0, reward_lr: 0.00001, race: false, race_configs: [], target_q: true, target_k: false,
+      device: 'cuda:0', job_name: 'elena_v4', output_dir: 'output'
+    },
+    fields: {
+      lora_alpha: { enabled: true, visible: true, yours: false, follows: 'lora_rank' },
+      lora_rank: { enabled: true, visible: true, yours: true },
+      learning_rate: { enabled: false, visible: true, yours: true, note: 'prodigyplus sets it' },
+      network_type: { options: [['lora', 'LoRA'], ['lokr', 'LoKr']] },
+      optimizer: { options: [['adamw', 'AdamW'], ['automagic', 'Automagic']] },
+      device: { options: [['cuda:0', 'cuda:0'], ['cpu', 'cpu']] },
+      model_path: { visible: false }
+    },
+    config: {},
+    issues: [],
+    base: null,
+    undo: null,
+    notices: [],
+    errors: [],
+    ...over
+  }
+}
+
+export function summaryFixture(over: Partial<Summary> = {}): Summary {
+  return {
+    id: '9f2c41d07ab35e61',
+    rev: 12,
+    rows: [{ label: 'Job', text: 'elena_v4' }, { label: 'Dataset', text: 'nvrss_elena: 62 images, 62 captioned' }],
+    notes: { steps: 'About 96 epochs: 3,000 steps', race: '', noise: '' },
+    issues: [
+      { level: 'info', message: 'A note', blocks: [] },
+      { level: 'error', message: 'Dataset folder not found: D:/x', blocks: ['start'] },
+      { level: 'warning', message: 'Rank is high', blocks: [] }
+    ],
+    changes: [{ key: 'lora_rank', label: 'Rank', value: 64, app: 32 }],
+    start: { can: false, why: 'Dataset folder not found: D:/x' },
+    queue: { can: true, why: '' },
+    later: 'Some checks run when you press Start: whether a run started elsewhere is still going.',
+    ...over
+  }
+}
+
+export const optionsFixture: TrainOptions = {
+  gpus: [{ id: 'cuda:0', label: 'cuda:0', name: null, vram_gb: null }, { id: 'cuda:1', label: 'cuda:1', name: null, vram_gb: null }],
+  configs: ['configs/elena.yaml'],
+  megapixels: [0.25, 0.5, 1, 1.5],
+  dataset_kinds: ['auto', 'person', 'thing', 'style'],
+  race: { groups: [{ name: 'LR & optimizer', keys: ['learning_rate', 'optimizer'] }, { name: 'Seed', keys: ['seed'] }] },
+  merge_experts: [{ value: 'both', label: 'Both experts' }, { value: 'high', label: 'High-noise expert' }, { value: 'low', label: 'Low-noise expert' }]
+}

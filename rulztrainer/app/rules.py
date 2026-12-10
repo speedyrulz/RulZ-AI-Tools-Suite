@@ -24,11 +24,12 @@ import os
 import re
 import sys
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from rulztrainer import capabilities
+from rulztrainer import combined as _combined
 from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO_DEFAULT_OFF,
-                                AUTOMAGIC, MEGAPIXEL_CHOICES, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
+                                AUTOMAGIC, KEEL, KEEL_FB, MEGAPIXEL_CHOICES, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
                                 VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
                                 detect_video_data_preset, effective_optimizer, sample_size_defaults, video_data_preset,
                                 weight_noise_reason)
@@ -299,15 +300,32 @@ def explicit_arch_in_force(explicit, preset: str, path: str) -> str | None:
     return None
 
 
+def written_arch(explicit, preset: str, path: str) -> str:
+    """The model_arch Form.to_config writes: the kept model type while it is in force (explicit_arch_in_force) AND the
+    path does not already say it (preset_arch, the path's family only: never the file names arch_name also reads, so
+    from_config(to_config()) keeps the type whatever a single file is called); else "auto", as before a type was kept.
+    A preset path, or a custom path whose name tells the same family, writes "auto": configs the LoRA tester, the
+    render recipe and the same-settings hashes compare as raw text stay as they were. Where a single file's name hides
+    the path's family from arch_name() (path and file are read as one text; an older fault of its own), "auto" is still
+    written, as for a load without the type (the values such a load takes for its family are from_config's, as before
+    B2)."""
+    arch = explicit_arch_in_force(explicit, preset, path)
+    if arch and preset_arch(preset, path) != arch:
+        return arch
+    return "auto"
+
+
 def anima_29b(name: str) -> bool:
     """Does a model path, repo id or file name say Anima 2.9B (the community's 40-block expansion)?"""
     return bool(re.search(r"2[._-]?9b", str(name or "").lower()))
 
 
-def family_blocks(preset: str, model_path: str = "") -> int:
-    """The blocks of the model a preset (or a custom path) names: N_BLOCKS by family, and 40 for Anima 2.9B."""
+def family_blocks(preset: str, model_path: str = "", family: str | None = None) -> int:
+    """The blocks of the model a preset (or a custom path) names: N_BLOCKS by family, and 40 for Anima 2.9B (told by
+    the path's name). `family`: the form's effective family when known (a loaded model type in force), else the
+    path's."""
     path = (model_path or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
-    fam = TrainConfig(model_path=path).arch_name()
+    fam = family or TrainConfig(model_path=path).arch_name()
     return 40 if fam == "anima" and anima_29b(path) else N_BLOCKS[fam]
 
 
@@ -335,9 +353,27 @@ def setting_label(field: str) -> str:
     return _LABELS.get(field) or field
 
 
+def readable_allows(rule, widget) -> bool:
+    """Whether a model's rule allows the control's value; a value the control cannot read (a race row whose text
+    cannot be read raises ValueError) is not allowed, so a model that does not take the setting puts it back to its
+    default whatever the rows hold (stage 2c: the switch to Wan 2.2 A14B, or a Load on it, wipes unreadable race rows
+    as it wipes readable ones)."""
+    try:
+        value = widget.value
+    except ValueError:
+        return False
+    return rule.allows(value)
+
+
 def is_wan22_14b_arch(family: str) -> bool:
     """True for Wan 2.2 A14B two-expert families (T2V-A14B and I2V-A14B)."""
     return family in WAN22_14B_FAMILIES
+
+
+def transformer_file_label(family: str) -> str:
+    """Label for the primary diffusion-model file field (relabelled for Wan 2.2 A14B's high-noise expert): the classic
+    page's box follows it, and the draft serves it as fields["transformer_file"]["label"] where it differs."""
+    return "High-noise expert file (optional)" if is_wan22_14b_arch(family) else "Diffusion model file (optional)"
 
 
 def single_file_source_allowed(family: str) -> bool:
@@ -369,6 +405,8 @@ def file_quant_options(family: str, kind: str) -> dict[str, str]:
 
 
 MERGE_EXPERTS = {"both": "Both experts", "high": "High-noise expert", "low": "Low-noise expert"}
+# the Merge LoRAs row's strength box (the classic editor's ui.number; the schema's controls describe it as rows_of)
+MERGE_STRENGTH = {"min": -10, "max": 10, "step": 0.05}
 
 
 def merge_loras_clean(rows, family: str | None = None, keep_empty: bool = False) -> list[dict]:
@@ -416,6 +454,18 @@ def sync_alpha_scale(cfg, boxes, why) -> None:
 
 
 PRODIGYPLUS_LOCKS = {"learning_rate": 1.0, "lora_ema": 0.0, "max_grad_norm": 0.0}  # what prodigyplus needs in these boxes
+# the classic page's note under Optimizer while prodigyplus is picked (moved from webui.py; the draft serves it on the
+# three boxes it locks)
+PRODIGYPLUS_NOTE = ("prodigyplus (Prodigy + Schedule-Free, vendored from prodigy-plus-schedule-free; never run on a "
+                    "real model here) finds its own learning rate, so the Learning rate box is a multiplier locked to "
+                    "1.0, and it averages its weights instead of following a schedule: saves, samples and probes use "
+                    "that average, so the weight average (EMA) and the gradient clip are off and locked, and the "
+                    "schedule and warm-up do nothing. It cannot be raced, trained on a split model or used for a "
+                    "full fine-tune, and takes neither LoRA+, per-image learning rate, likeness lr control, weight "
+                    "noise nor the reward stage. It keeps a full-precision copy of every weight (about 4.4 bytes a "
+                    "weight of optimizer state).")
+# why Split the region sweeps is greyed out (sync_sweep_split): the sentence of its classic tooltip that says so
+SWEEP_SPLIT_NOTE = "Needs Region sweeps on the second GPU."
 
 
 def held_value(value) -> bool:
@@ -460,20 +510,563 @@ def default_save_path(current: str, typed: bool, job_name: str) -> str:
     return current if typed and current else f"configs/{job_name}.yaml"
 
 
+# ---------------------------------------------------------------- the controls this machine fills
+DEVICE_KEYS = ("device", "devices", "text_encoder_device")
+
+
+def device_entries(gpus: list[str], default_devices: str) -> dict[str, dict]:
+    """What a fresh classic page holds in the three controls this machine fills, from its GPU list (webui._gpus():
+    "cuda:0", ... or ["cpu"] without one): the Training GPU (the GPUs, the first picked), Devices (the first two GPUs,
+    comma separated, with two or more; else the setting's default) and the text encoder device (auto, the GPUs, cpu,
+    each once; auto picked). build_page's three lines, the headless form and the control spec's neutral entries all
+    read it."""
+    gpus = list(gpus) or ["cpu"]
+    return {"device": {"value": gpus[0], "options": gpus},
+            "devices": {"value": ",".join(gpus[:2]) if len(gpus) > 1 else default_devices},
+            "text_encoder_device": {"value": "auto", "options": list(dict.fromkeys(["auto"] + gpus + ["cpu"]))}}
+
+
+# ---------------------------------------------------------------- a new training (moved from webui.py)
+SUBJECT_REG_KEYS = ("reg_dir", "reg_caption", "reg_weight", "reg_per_epoch")
+SUBJECT_ISOLATION_KEYS = ("isolation", "isolation_class", "isolation_kind", "dop_weight", "dop_every",
+                          "isolation_pairs", "isolation_pair_weight", "isolation_balance", "isolation_keep_optimizer")
+
+
+def _inside_any(path: str, folders: list[str]) -> bool:
+    """Whether `path` is one of the folders or lies inside one (slash style, case on Windows and a trailing slash
+    do not matter; a relative path is read from the working folder, as the trainer does)."""
+    def norm(p: str) -> str:
+        return os.path.normcase(os.path.abspath(os.path.expanduser(p.strip().strip('"'))))
+
+    me = norm(path)
+    for folder in folders:
+        base = norm(folder)
+        if me == base or me.startswith(base.rstrip("/\\") + os.sep):
+            return True
+    return False
+
+
+def reset_subject_settings(w: dict, picked: list[str]) -> list[str]:
+    """What a new training clears from the last run's subject: the regularisation folder and its settings, LoRA
+    Isolation and its settings (back to TrainConfig's defaults) and the face and body references that name something
+    outside every picked dataset (those inside a picked folder stay). `w` is the form's widgets. Returns what was
+    cleared, in words ([] when there was nothing to clear)."""
+    dflt = TrainConfig()
+    cleared: list[str] = []
+
+    def reset(keys) -> dict[str, bool]:
+        changed = {}
+        for k in keys:
+            el = w.get(k)
+            if el is None:
+                continue
+            cur, want = el.value, getattr(dflt, k)
+            if cur == want or (cur in (None, "") and want in (None, "")):
+                continue
+            el.value = want
+            changed[k] = True
+        return changed
+
+    reg = reset(SUBJECT_REG_KEYS)
+    if reg:
+        cleared.append("the regularisation folder" if "reg_dir" in reg else "the regularisation settings")
+    iso = reset(SUBJECT_ISOLATION_KEYS)
+    if iso:
+        cleared.append("Isolation" if "isolation" in iso else "the Isolation settings")
+    for key, name in (("face_refs", "the face references"), ("body_refs", "the body references")):
+        el = w.get(key)
+        if el is None:
+            continue
+        value = el.value
+        lines = [str(x) for x in value] if isinstance(value, (list, tuple)) else str(value or "").splitlines()
+        lines = [x for x in lines if x.strip()]
+        kept = [x for x in lines if _inside_any(x, picked)]
+        if len(kept) != len(lines):
+            el.value = kept if isinstance(value, (list, tuple)) else "\n".join(kept)
+            cleared.append(name)
+    return cleared
+
+
+def new_training_note(cleared: list[str]) -> str:
+    """The note after a new training cleared `cleared` (reset_subject_settings' answer)."""
+    words = cleared[0] if len(cleared) == 1 else ", ".join(cleared[:-1]) + " and " + cleared[-1]
+    return f"New dataset: cleared {words} from the last run."
+
+
+class PickHistory:
+    """What the datasets picker remembers of a person's picks, to tell a new training (moved from webui.DatasetPicker,
+    which the headless DatasetsControl now shares): the picks of the current run of non-empty picks and those of the run
+    before it. The picker supplies `rows` (key -> row), `selected` (the picked paths), `user_listeners` and
+    `_picked()` (the keys picked now)."""
+
+    # what _track keeps (instance values replace these; they stand in for a picker made without __init__)
+    _now: frozenset = frozenset()
+    _run: frozenset = frozenset()
+    _gap_anchor: frozenset = frozenset()
+    user_listeners: tuple = ()
+
+    def _picked(self) -> set[str]:
+        raise NotImplementedError
+
+    def _track(self) -> None:
+        """Keeps what _user_ticked needs: the picks of the current run of non-empty picks, and those of the run
+        before it. Safe to call any number of times for one change."""
+        cur = self._picked()
+        if cur and not self._now:  # a run of picks begins: the last run's picks become the ones to compare with
+            self._gap_anchor = self._run
+            self._run = set()
+        if cur:
+            self._run |= cur
+        self._now = cur
+
+    def _user_ticked(self, key: str, new=None) -> None:
+        """A person ticked or unticked a row in the browser. Calls user_listeners when that starts a new training:
+        the row is picked, no other row is, and none of the folders picked last time (before everything was
+        unticked) is picked now. Adding a folder beside a picked one, unticking and re-ticking the same folder
+        are not a new training."""
+        if self.rows.get(key) is None:
+            return
+        picked = self._picked()
+        if not (new if isinstance(new, bool) else key in picked):
+            return
+        if any(k != key for k in picked):
+            return
+        prev = set(self._gap_anchor)
+        if prev and key not in prev:
+            for fn in self.user_listeners:
+                fn(prev, self.selected)
+
+
+# ---------------------------------------------------------------- which settings the classic page shows
+# A second copy of the classic Train tab's show and hide rules (its bind_visibility_from / set_visibility sites, which
+# stay as they are), as data. The new UI's draft marks and refuses what it hides. Kept honest by
+# tests/test_visibility_live.py (the real page against this table) and tests/test_rules_boundary.py (VISIBILITY_SITES:
+# each site of the page and the keys it reaches).
+#
+# A key's condition is the AND of its own site and its ancestors' sites (a control inside a hidden row is hidden). A key
+# without an entry is always shown. Not visibility: the Advanced switch (a CSS class; the new UI has its own levels), a
+# collapsed section, a tab that is not open.
+#
+# Conditions:
+#   {"family": [...]} / {"family_not": [...]}   visibility_family(values, effective): the family the page's bindings
+#                                               read, the form's effective family (a loaded model_arch in force, else
+#                                               the path's)
+#   {"effective_family_not": [...]}             the form's effective_family(): the model source radio and the
+#                                               single-file fields (the same family as "family" since stage 2b B2; kept
+#                                               apart as the page's own sites are)
+#   {"key": k, "in": [...]} / {"key": k, "not_in": [...]}
+#   {"key": k, "truthy": True | False}
+#   {"key": k, "above": x, "empty": d}          a number box above x, an emptied box (None, "") read as d: the race
+#                                               rules' handler reads an empty drift box as 0 and an empty margin box as
+#                                               the config's default
+#   {"h3_fl2va": True | False}                  a named predicate (h3_fl2va): does the model the samples use load as the
+#                                               FL2VA base (TrainConfig.h3_fl2va_base, a rule on file names)
+#   {"all": [...]}, {"any": [...]}, {"not": c}
+#
+# Not in the table, and a PATCH is not refused on them: the fields inside a composite value. The datasets list's per-row
+# edit fields (control folder: capabilities.edit_training of the family) and probe prompts (with LoRA Isolation) show
+# by the picker's own edit_visible / probe_visible, which the draft passes on in fields["datasets"]["shows"]; the Merge
+# LoRAs rows' expert select (Wan 2.2 A14B only) by the editor's own a14b (set_family, the family callback), passed on
+# in fields["merge_loras"]["shows"]["expert"] (stage 2c).
+#
+# The page's model sites follow one source per page (webui.ModelShowHide, holding model_state(): preset, path,
+# visibility_family, effective family), which a change of the model preset, of the model path and an assignment of
+# explicit_arch move. Until stage 2b ten of them were bound to the preset alone (they showed the family from when the
+# preset last changed after "Custom, then type the path", a Load or a reload) and the model source radio missed a
+# Load's model type; tests/test_visibility_live.py compares those orders with the table like every other state.
+def _T(key: str) -> dict:
+    return {"key": key, "truthy": True}
+
+
+def _IN(key: str, *values) -> dict:
+    return {"key": key, "in": list(values)}
+
+
+def _NOT_IN(key: str, *values) -> dict:
+    return {"key": key, "not_in": list(values)}
+
+
+def _ALL(*conds) -> dict:
+    return {"all": list(conds)}
+
+
+# the adapters by the settings they show (webui.ADAPTER_NAMES and RANK_NAMES, rebuilt here from rulztrainer.combined:
+# the live test fails when the two drift apart)
+ADAPTER_KINDS = ("lora", "loha", "glora") + tuple(_combined.combined_with("lora"))  # rank and alpha
+RANK_KINDS = ADAPTER_KINDS + ("delora", "psoft", "hra")  # a rank
+OFT_KINDS = ("oft", "boft") + tuple(_combined.combined_with("oft"))
+LOKR_KINDS = ("lokr",) + tuple(k for k in _combined.COMBINED_KINDS if _combined.has_part(k, "lokr"))
+
+_FILES_FAMILY = {"effective_family_not": list(HF_ONLY_ARCHS)}
+_FILES = _ALL(_FILES_FAMILY, _IN("model_source", FILE_SOURCE))
+_WAN14 = {"family": list(WAN22_14B_FAMILIES)}
+_NOT_WAN14 = {"family_not": list(WAN22_14B_FAMILIES)}
+_VIDEO = {"family": list(VIDEO_ARCHS)}
+_RELAY = _T("race_follow")
+_NOT_RELAY = {"key": "race_follow", "truthy": False}
+_DRIFT = {"key": "race_drop_drift", "above": 0, "empty": 0}
+_PAIRED_ON = _ALL(_NOT_RELAY, _T("race_drop_lowest"))
+_MARGIN_ON = _ALL(_PAIRED_ON, {"key": "race_drop_margin", "above": 0,
+                               "empty": TrainConfig.__dataclass_fields__["race_drop_margin"].default})
+_AUTOMAGIC_ON = _IN("optimizer", *AUTOMAGIC)
+_H3_FL2VA = _ALL({"family": ["minimax_h3"]}, {"h3_fl2va": True})
+
+VISIBLE: dict[str, dict] = {
+    # ---- Model
+    "model_source": _FILES_FAMILY,
+    "model_path": _IN("model_preset", CUSTOM),
+    **{k: _FILES for k in ("model_file_quant", "text_encoder_file_quant", "transformer_file", "transformer_link",
+                           "text_encoder_file", "vae_file", "tokenizer_path")},
+    "transformer_file_2": _ALL(_FILES, _WAN14),
+    "zimage_variant": {"family": ["zimage"]},
+    "sdxl_prediction": {"family": ["sdxl"]},
+    "sdxl_zero_terminal_snr": {"family": ["sdxl"]},
+    "wan_experts": _WAN14,
+    "expert_switch_every": _ALL(_WAN14, _IN("wan_experts", "both")),
+    # ---- GPUs and memory
+    "device": _IN("multi_gpu", "off"),
+    "devices": _NOT_IN("multi_gpu", "off"),
+    "split_plan": _IN("multi_gpu", "model_split"),
+    "parallel_jobs": _NOT_IN("multi_gpu", "off"),
+    "dp_balance": _IN("multi_gpu", "data_parallel"),
+    "checkpoint_keep_blocks": _T("gradient_checkpointing"),
+    "block_swap": _IN("multi_gpu", "off"),
+    "block_swap_compile": _IN("multi_gpu", "off"),
+    "activation_offload": _T("gradient_checkpointing"),
+    "checkpoint_save_attention": _T("gradient_checkpointing"),
+    "int8_backward": _T("int8_matmul"),
+    "fused_lora": _T("int8_matmul"),
+    "nvfp4_backward": _T("nvfp4_matmul"),
+    "nvfp4_backward_cache": _IN("nvfp4_backward", "fp4"),
+    # ---- Data
+    "step_up_patience": _T("resolution_step_up"),
+    "step_up_stop_patience": _T("resolution_step_up"),
+    "train_frames": _VIDEO,
+    "train_video_mode": _VIDEO,
+    "video_resolution": _VIDEO,
+    "audio_loss_weight": _ALL(_VIDEO, {"family": list(LTX_ARCHS)}),
+    **{k: _NOT_IN("crop_augment", "none") for k in (
+        "crop_augment_min_px", "crop_face_scale", "crop_bust_scale", "crop_augment_weight", "crop_face_caption",
+        "crop_bust_caption", "crop_skip_face_frac", "crop_skip_cover")},
+    # ---- Adapter
+    "lora_rank": _IN("network_type", *RANK_KINDS),
+    "delora_lambda": _IN("network_type", "delora"),
+    "lora_alpha": _IN("network_type", *ADAPTER_KINDS),
+    "oft_block_size": _IN("network_type", *OFT_KINDS),
+    "boft_stages": _IN("network_type", "boft"),
+    "oft_constraint": _IN("network_type", *OFT_KINDS),
+    "oft_scaled_lr": _IN("network_type", *OFT_KINDS),
+    "oftlora_oft_lr_ratio": _IN("network_type", *_combined.combined_with("oft")),
+    "combined_lokr_lr_ratio": _IN("network_type", *_combined.combined_with("lokr")),
+    "lokr_factor": _IN("network_type", *LOKR_KINDS),
+    **{k: _IN("network_type", "psoft") for k in ("psoft_svd", "psoft_svd_niter", "psoft_scales", "psoft_orthogonal")},
+    "dora": _NOT_IN("network_type", "oft", "boft", "delora", "psoft", "hra", *_combined.COMBINED_KINDS),
+    "lora_plus_ratio": _IN("network_type", "lora", *_combined.combined_with("lora")),
+    "lora_init": _IN("network_type", "lora"),
+    **{k: _IN("lora_init", "eva") for k in ("eva_batches", "eva_rho", "eva_tau", "eva_whiten")},
+    **{k: _T("finetune") for k in ("finetune_rotate_epochs", "finetune_extract_ranks", "finetune_window_gb",
+                                   "finetune_reserve_gb", "finetune_save_delta", "finetune_anchor",
+                                   "finetune_step_in_backward", "finetune_resume")},
+    "training_adapter": _IN("adapter_mode", "file"),
+    "training_adapter_strength": _NOT_IN("adapter_mode", "none"),
+    **{f"target_{t}": {"family": list(fams)} for t, (fams, _tip) in EXTRA_TARGETS.items()},
+    "train_text_embedder": {"family": ["moss_image"]},
+    "still_lora_targets": _VIDEO,
+    "still_lora_blocks": _VIDEO,
+    # ---- Optimizer
+    "lr_min_factor": _NOT_IN("lr_scheduler", "constant"),
+    "lr_cycles": _IN("lr_scheduler", "cosine_restarts"),
+    **{k: _IN("optimizer", "adamw", "adamw8bit") for k in ("adam_beta1", "adam_beta2", "adam_eps")},
+    "hull_rho": _IN("optimizer", "hull"),
+    "hull_regions": _IN("optimizer", "hull"),
+    "hull_gain_body": _ALL(_IN("optimizer", "hull"), _IN("hull_regions", "parts")),
+    "prodigyplus_args": _IN("optimizer", *SCHEDULE_FREE),
+    **{k: _AUTOMAGIC_ON for k in ("automagic_min_lr", "automagic_max_lr", "automagic_lr_reset", "automagic_groups",
+                                  "automagic_polarity_history", "automagic_clip_threshold")},
+    "automagic_lr_reset_to": _ALL(_AUTOMAGIC_ON, _T("automagic_lr_reset")),
+    **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic4", "keel", "keel_fb")) for k in (
+        "automagic_sensitivity_quantile", "automagic_vote", "automagic_max_lr_change", "automagic_compile_slabs")},
+    **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL)) for k in (
+        "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands", "keel_band_weights",
+        "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_lookahead", "keel_lookahead_pullback",
+        "keel_lookahead_lr", "keel_lookahead_lr_to", "keel_lookahead_lock", "keel_lookahead_grace", "keel_face_gain",
+        "keel_face_gain_max", "keel_face_gain_beta")},
+    "keel_body_weight": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL_FB)),
+    # ---- Loss and timesteps
+    "logsnr_mean": _IN("timestep_sampling", "logsnr"),
+    "logsnr_std": _IN("timestep_sampling", "logsnr"),
+    "content_power": _IN("timestep_sampling", "content", "style"),
+    "sigmoid_scale": _IN("timestep_sampling", "sigmoid"),
+    "logit_mean": _IN("timestep_sampling", "logit_normal"),
+    "logit_std": _IN("timestep_sampling", "logit_normal"),
+    # ---- Samples
+    "sample_start_images": {"any": [{"family": ["wan22_14b_i2v"]}, _H3_FL2VA]},
+    "sample_end_images": _H3_FL2VA,
+    "sample_reference_images": _ALL({"family": ["minimax_h3"]}, {"h3_fl2va": False}),
+    "turbo_lora": _IN("turbo_mode", "file"),
+    "turbo_lora_2": _ALL(_WAN14, _IN("turbo_mode", "file")),
+    "turbo_lora_strength": _NOT_IN("turbo_mode", "none"),
+    "sample_frames": _VIDEO,
+    "sample_lora": _IN("sample_lora_mode", "file"),
+    "sample_lcm_noise": _IN("sample_sampler", "lcm"),
+    "sample_lcm_noise_end": _IN("sample_sampler", "lcm"),
+    "sample_lora_strength": _NOT_IN("sample_lora_mode", "none"),
+    # ---- Likeness scoring
+    "nlf_model": _IN("body_score", "smplx", "smplx_ratio"),
+    "sam3_model": _IN("body_backend", "mediapipe+sam3"),
+    "body_device": {"any": [_IN("body_backend", "mediapipe+sam3"), _IN("body_score", "smplx", "smplx_ratio")]},
+    **{k: _T("element_boost") for k in ("element_boost_areas", "element_boost_weight", "element_boost_cycle_on",
+                                        "element_boost_cycle_off", "element_boost_until_epochs",
+                                        "element_boost_until_steps")},
+    **{k: _T("region_steer") for k in ("region_steer_regions", "region_steer_cap", "region_steer_ahead",
+                                       "region_steer_boost", "region_steer_prior", "region_steer_min",
+                                       "region_steer_step", "region_steer_strength", "region_steer_signal",
+                                       "region_steer_holdout", "region_steer_subject_ahead")},
+    "look_warmup_start": _T("look_warmup"),
+    "look_warmup_epochs": _T("look_warmup"),
+    **{k: _T("training_maps") for k in ("training_maps_images", "training_maps_every", "training_maps_trigger_off")},
+    **{k: _T("isolation") for k in ("isolation_class", "isolation_kind", "dop_weight", "dop_every", "isolation_pairs",
+                                    "isolation_pair_weight", "isolation_balance", "isolation_keep_optimizer")},
+    **{k: _T("likeness_normalize") for k in ("face_scale_span", "face_scale_curve", "body_scale_span",
+                                             "body_scale_curve")},
+    "face_gold_select": _NOT_IN("face_gold", "off"),
+    **{k: _T("likeness_lr_control") for k in ("likeness_lr_min", "likeness_lr_max", "likeness_lr_step")},
+    "likeness_curriculum_strength": _T("likeness_curriculum"),
+    "likeness_curriculum_framing": _T("likeness_curriculum"),
+    "copy_max": _NOT_IN("copy_check", "off"),
+    "probe_frames": _VIDEO,
+    "probe_device": {"any": [_T("probe_async"), _T("sample_async"), _T("maps_async"), _T("sweep_async")]},
+    # ---- Race (the page's race_rules_visible handler)
+    "race_pick": _RELAY,
+    "race_pick_minutes": _ALL(_RELAY, _T("race_pick")),
+    "race_drop_lowest": _NOT_RELAY,
+    "race_drop_drift": _NOT_RELAY,
+    "race_drop_drift_probes": _ALL(_NOT_RELAY, _DRIFT),
+    "race_warmup_probes": _ALL(_NOT_RELAY, {"any": [_T("race_drop_lowest"), _DRIFT]}),
+    "race_paired": _PAIRED_ON,
+    "race_drop_confidence": _ALL(_PAIRED_ON, _T("race_paired")),
+    "race_drop_margin": _PAIRED_ON,
+    "race_max_close_rounds": _ALL(_PAIRED_ON, {"any": [_MARGIN_ON, _T("race_paired")]}),
+    "race_patience_drop": _NOT_RELAY,
+    "race_patience": _ALL(_NOT_RELAY, _T("race_patience_drop")),
+    "race_patience_rising": _ALL(_NOT_RELAY, _T("race_patience_drop")),
+    "race_parallel": _IN("multi_gpu", "data_parallel"),
+    # ---- Tools (their bodies hidden for Wan 2.2 A14B)
+    **{k: _NOT_WAN14 for k in ("soup_files", "soup_rank", "soup_strengths", "soup_run")},
+    **{k: _NOT_WAN14 for k in ("noise_files", "noise_seeds", "noise_run")},
+    "video_data_preset": _VIDEO,
+    "ema_files": _NOT_WAN14,
+    "ema_mode": _NOT_WAN14,
+    "ema_rank": _NOT_WAN14,
+    "ema_beta": _ALL(_NOT_WAN14, _IN("ema_mode", "beta")),
+    "ema_beta2": _ALL(_NOT_WAN14, _IN("ema_mode", "beta")),
+    "ema_sigma": _ALL(_NOT_WAN14, _IN("ema_mode", "sigma_rel")),
+}
+
+
+def visibility_family(values, effective: str | None = None) -> str:
+    """The family the classic page's show and hide bindings read: the form's effective family when it is given (a
+    loaded model type in force, else the path's), else the path's (the preset's, or the custom path's). The one place
+    both the table and the page's model sites (model_state) read it. Without a model type in force the two are the
+    same family."""
+    if effective is not None:
+        return effective
+    return preset_arch(values.get("model_preset"), values.get("model_path") or "")
+
+
+class ModelState(NamedTuple):
+    """What the classic page's model show/hide sites read, in one value (webui.ModelShowHide holds it per page): the
+    model preset, the model path, the family the show/hide rules read (visibility_family) and the form's effective
+    family (the model source radio and the single-file fields read it)."""
+    preset: str
+    path: str
+    family: str
+    effective: str
+
+
+def model_state(engine) -> ModelState:
+    """The engine's form's model as the show/hide sites read it, worked out again from its controls now."""
+    preset = engine.w["model_preset"].value
+    path = engine.w["model_path"].value if engine.w.get("model_path") is not None else ""
+    effective = engine.effective_family()
+    return ModelState(preset, path, visibility_family({"model_preset": preset, "model_path": path}, effective),
+                      effective)
+
+
+def _number_or(value, empty):
+    if value is None or value == "":
+        value = empty
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def h3_fl2va(values) -> bool:
+    """The named predicate {"h3_fl2va": ...}: does the model the samples use load as MiniMax H3's FL2VA base (start and
+    end frames) rather than Ref2VA (references)? TrainConfig.h3_fl2va_base on the form's model fields (a name rule)."""
+    preset = values.get("model_preset")
+    path = (values.get("model_path") or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
+    return TrainConfig(model_path=path, sample_model_path=str(values.get("sample_model_path") or "").strip(),
+                       model_source="files" if values.get("model_source") == FILE_SOURCE else "hf",
+                       transformer_file=str(values.get("transformer_file") or "").strip(),
+                       finetune=bool(values.get("finetune"))).h3_fl2va_base()
+
+
+def condition_holds(cond: dict, values, family: str, effective: str) -> bool:
+    """One VISIBLE condition on a form's values (anything with .get), the family visibility_family gives and the
+    form's effective family."""
+    if "all" in cond:
+        return all(condition_holds(c, values, family, effective) for c in cond["all"])
+    if "any" in cond:
+        return any(condition_holds(c, values, family, effective) for c in cond["any"])
+    if "not" in cond:
+        return not condition_holds(cond["not"], values, family, effective)
+    if "family" in cond:
+        return family in cond["family"]
+    if "family_not" in cond:
+        return family not in cond["family_not"]
+    if "effective_family_not" in cond:
+        return effective not in cond["effective_family_not"]
+    if "h3_fl2va" in cond:
+        return h3_fl2va(values) == cond["h3_fl2va"]
+    value = values.get(cond["key"])
+    if "in" in cond:
+        return value in cond["in"]
+    if "not_in" in cond:
+        return value not in cond["not_in"]
+    if "truthy" in cond:
+        return bool(value) == cond["truthy"]
+    if "above" in cond:
+        number = _number_or(value, cond["empty"])
+        return number is not None and number > cond["above"]
+    raise ValueError(f"not a visibility condition: {cond!r}")
+
+
+def condition_atoms(cond: dict) -> list[dict]:
+    """The atoms of a condition (its family, key and predicate tests), left to right."""
+    if "all" in cond or "any" in cond:
+        return [a for c in cond.get("all", cond.get("any")) for a in condition_atoms(c)]
+    if "not" in cond:
+        return condition_atoms(cond["not"])
+    return [cond]
+
+
+def visible(key: str, values, effective_family: str | None = None, family: str | None = None) -> bool:
+    """Does the classic page show the control `key` for these values? `values`: the form's (anything with .get);
+    effective_family: the form's effective_family() (the model source and the single-file fields read it; None: the
+    path's); family: visibility_family(values) when worked out already."""
+    cond = VISIBLE.get(key)
+    if cond is None:
+        return True
+    if family is None:
+        family = visibility_family(values, effective_family)
+    return condition_holds(cond, values, family, effective_family or family)
+
+
+def form_visible(form, key: str) -> bool:
+    """visible() on a form's controls as they hold now (Form.w, Form.extras)."""
+    controls = {**form.w, **form.extras}
+    return visible(key, _ControlValues(controls), form.rules.effective_family())
+
+
+class _ControlValues:
+    """A form's values read on demand (Form.snapshot reads each control's .value the same way)."""
+
+    def __init__(self, controls: dict):
+        self.controls = controls
+
+    def get(self, key, default=None):
+        ctl = self.controls.get(key)
+        if ctl is None:
+            return default
+        try:
+            return ctl.value
+        except (TypeError, ValueError):  # (a value that cannot be read right now: a race row being typed)
+            return default
+
+
 # ---------------------------------------------------------------- the composite widgets, for a headless form
-class DatasetsControl:
+class DatasetsControl(PickHistory):
     """Stands in for webui.DatasetPicker: .value is the config's `datasets` list (the ticked rows) and .selected their
     paths, read and written as the picker's own fields keep them (a resolution snapped to MEGAPIXEL_CHOICES, repeats at
     least 1, a field left out of an entry when it holds its default). A row stays, unticked, when a value leaves it
-    out, as the picker's rows do. Which of its fields are shown (set_edit_visible, set_probe_visible) is kept only."""
+    out, as the picker's rows do. Which of its fields are shown (set_edit_visible, set_probe_visible) is kept only.
+
+    A person's click on a tick is user_tick(path, on) (the page's browser event: user_listeners hear a new training);
+    person_set(entries) is a whole list given as a person's clicks (the draft's PATCH). A value set by the program
+    (.value, .selected) is never one, and is tracked tick by tick as the page's checkboxes are (PickHistory)."""
 
     def __init__(self, value=None):
         self.rows: dict[str, dict] = {}
         self.on_change = None
         self.edit_visible = False
         self.probe_visible = False
+        self.user_listeners: list = []  # (the last picks, the picked paths) when a person's tick starts a new training
+        self._now: set[str] = set()
+        self._run: set[str] = set()
+        self._gap_anchor: set[str] = set()
         if value:
             self.value = value
+
+    def _picked(self) -> set[str]:
+        return {k for k, r in self.rows.items() if r["use"]}
+
+    def _tick(self, row: dict, on: bool) -> None:
+        """A row's tick set, as the page's checkbox: a change runs the picker's tracking (its on_value_change)."""
+        if row["use"] != on:
+            row["use"] = on
+            self._track()
+
+    def _fill(self, r: dict, d: dict) -> None:
+        r["res"] = sorted({min(MEGAPIXEL_CHOICES, key=lambda m, x=float(x): abs(m - x))
+                           for x in (d.get("resolutions") or [])})
+        r["rep"] = int(d.get("repeats") or 1)
+        r["trig"] = str(d.get("trigger") or "")
+        r["cls"] = str(d.get("class") or "")
+        r["kind"] = str(d.get("kind") or "auto")
+        r["wt"] = 1.0 if d.get("weight") is None else float(d.get("weight"))
+        r["smp"] = int(d.get("samples") or 0)
+        r["ctrl"] = str(d.get("control_dir") or "")
+        r["pface"] = str(d.get("probe_face_prompt") or "")
+        r["pbody"] = str(d.get("probe_body_prompt") or "")
+
+    def user_tick(self, path: str, on: bool) -> None:
+        """A person's click on a row's tick (the row added first when there is none): the value, then the browser's
+        event, which tells user_listeners when it starts a new training. A click that changes nothing is no event."""
+        row = self.ensure(path)
+        if row["use"] != bool(on):
+            row["use"] = bool(on)
+            self.changed()
+            self._user_ticked(self.key(path), bool(on))
+
+    def person_set(self, entries) -> None:
+        """A whole list given as a person's change: the rows it leaves out unticked, each row's fields set, the rows
+        it adds ticked (the history tracked tick by tick, as the page's checkboxes are), then one decision on the final
+        list: a new training when it is not empty and holds none of the folders picked last (the run of picks up to
+        this change: every folder picked since the list was last empty, and, when it is empty now, the run before it
+        was emptied: what a person's unticking and ticking compare with), heard once with the final selection. For a
+        change of one row this is what user_tick gives."""
+        want: dict[str, dict] = {}
+        for d in entries or []:
+            d = d if isinstance(d, dict) else {"path": str(d)}
+            path = str(d.get("path") or "").strip()
+            if path:
+                want[self.key(path)] = {**d, "path": path}
+        last = set(self._run) | self._picked()
+        for key, r in list(self.rows.items()):
+            if r["use"] and key not in want:
+                self._tick(r, False)
+        for key, d in want.items():
+            self._fill(self.ensure(d["path"]), d)
+        for key in want:
+            if not self.rows[key]["use"]:
+                self._tick(self.rows[key], True)
+        self.changed()
+        final = self._picked()
+        if final and last and not final & last:
+            for fn in self.user_listeners:
+                fn(set(last), self.selected)
 
     @staticmethod
     def key(path) -> str:
@@ -510,25 +1103,15 @@ class DatasetsControl:
     @value.setter
     def value(self, entries) -> None:
         for r in self.rows.values():
-            r["use"] = False
+            self._tick(r, False)
         for d in entries or []:
             d = d if isinstance(d, dict) else {"path": str(d)}
             path = str(d.get("path") or "").strip()
             if not path:
                 continue
             r = self.ensure(path)
-            r["res"] = sorted({min(MEGAPIXEL_CHOICES, key=lambda m, x=float(x): abs(m - x))
-                               for x in (d.get("resolutions") or [])})
-            r["rep"] = int(d.get("repeats") or 1)
-            r["trig"] = str(d.get("trigger") or "")
-            r["cls"] = str(d.get("class") or "")
-            r["kind"] = str(d.get("kind") or "auto")
-            r["wt"] = 1.0 if d.get("weight") is None else float(d.get("weight"))
-            r["smp"] = int(d.get("samples") or 0)
-            r["ctrl"] = str(d.get("control_dir") or "")
-            r["pface"] = str(d.get("probe_face_prompt") or "")
-            r["pbody"] = str(d.get("probe_body_prompt") or "")
-            r["use"] = True
+            self._fill(r, d)
+            self._tick(r, True)
         self.changed()
 
     @property
@@ -541,7 +1124,7 @@ class DatasetsControl:
         for p in paths or []:
             self.ensure(p)
         for k, r in self.rows.items():
-            r["use"] = k in want
+            self._tick(r, k in want)
         self.changed()
 
     def set_edit_visible(self, visible: bool) -> None:
@@ -551,6 +1134,7 @@ class DatasetsControl:
         self.probe_visible = bool(visible)
 
     def changed(self) -> None:
+        self._track()
         if self.on_change is not None:
             self.on_change()
 
@@ -585,6 +1169,13 @@ class RaceRowsControl:
             self.rows.append([name or f"c{len(self.rows) + 1}", race.format_overrides(race.row_overrides(r))])
         if self.on_change is not None:
             self.on_change()
+
+    @property
+    def checks(self) -> list[str]:
+        """Each row's check as the page's editor shows it under the row (race.row_check)."""
+        from rulztrainer import race
+
+        return [race.row_check(text)[0] for _name, text in self.rows]
 
 
 class MergeRowsControl:
@@ -666,6 +1257,9 @@ ROLES = {  # what wire(role, *keys) hangs on the keys' controls (Form.w, else Fo
     "identity_preset": "the Identity preset switch (preset_toggle): on applies the identity recipe, off puts back the "
                        "settings from before it (on_preset_toggle)",
     "sweep_split": "sweep_async: Split the region sweeps is greyed out without Region sweeps on the second GPU",
+    "new_training": "datasets: a person's tick of a dataset that starts a new training clears the last run's subject "
+                    "settings (new_training, on the picker's user_listeners: the browser's event, never a value set "
+                    "by the program)",
 }
 IDENTITY_NOTE = ("Identity preset applied ({n} settings: region loss, LoRA+ 4, adamw8bit, crops without upscaling, "
                  "SAM 3 masks, probes every 25, best/early-stop, curriculum 0.5, loss watch + per-image lr). Set "
@@ -685,6 +1279,9 @@ class RulesEngine:
     def __init__(self, form):
         self.form = form
         self.target_family = TrainConfig().arch_name()  # the family whose default LoRA targets the boxes started from
+        # run after every assignment of explicit_arch (the page's model show/hide source follows it; a headless owner
+        # sets none)
+        self.explicit_arch_hook: Callable[[], Any] | None = None
         self.explicit_arch = None  # (model_arch, preset, path) of a loaded config, while the model fields are as loaded
         self.hf_source_by_family = False  # model_source was moved to Hugging Face by an HF-only family
         self.turbo_none_by_family = False  # turbo_mode was moved to none by a family that starts without turbo
@@ -703,11 +1300,33 @@ class RulesEngine:
         self.start_lr = None  # the Automagic / Keel "Start lr" box
         self.labels: dict = {}  # role -> the page's label for it (why controls are greyed out; the preset's note)
         self.advanced = False  # the owner's Advanced switch (the page's, both tabs): off, Alpha follows Rank
+        # whether a Rank change moves Alpha now, set by the form's owner: the classic page's "Advanced is off"
+        # (advanced_off, the default); the draft's "lora_alpha is not the owner's"
+        self.alpha_follows_rank: Callable[[], bool] = self.advanced_off
         self.preset_snapshot: TrainConfig | None = None  # the settings from before the Identity preset was switched on
         self.preset_applying = False  # on_preset_toggle is loading the preset's values (or the ones before it)
         self.review: Callable[[], Any] | None = None  # the owner's job after a change its review follows
         self.wired: list[tuple[str, tuple]] = []  # (role, keys) in the order wire() was called
         self.jobs: list[Callable[[], Any]] = []  # deferred work (defer / settle): a headless owner's event loop
+
+    # ---- the loaded config's model type: (model_arch, preset, path), or None
+    @property
+    def explicit_arch(self) -> tuple | None:
+        return self.__dict__.get("_explicit_arch")
+
+    @explicit_arch.setter
+    def explicit_arch(self, value) -> None:
+        """Every assignment runs explicit_arch_hook: one of the three inputs of the page's model show/hide source (with
+        the model preset's and the model path's changes), so a load that sets only the type moves it too. A hook that
+        raises is reported like a change handler's error and the caller carries on: an assignment in the middle of a
+        load (from_config, restore) must not leave the form half-loaded because a show or hide function failed."""
+        self.__dict__["_explicit_arch"] = value
+        hook = self.__dict__.get("explicit_arch_hook")
+        if hook is not None:
+            try:
+                hook()
+            except Exception as e:  # noqa: BLE001 - reported, as a change handler's (Control._fire)
+                _report(e)
 
     # ---- the form's parts
     @property
@@ -776,6 +1395,13 @@ class RulesEngine:
         preset = self.w["model_preset"].value
         path = self.w["model_path"].value if self.w.get("model_path") is not None else ""
         return explicit_arch_in_force(getattr(self, "explicit_arch", None), preset, path) or preset_arch(preset, path)
+
+    def written_arch(self) -> str:
+        """The model_arch the form's config carries (written_arch): the loaded model type while it is in force and
+        the path does not already say it, else "auto". The one place Form.to_config takes it from."""
+        preset = self.w["model_preset"].value
+        path = self.w["model_path"].value if self.w.get("model_path") is not None else ""
+        return written_arch(getattr(self, "explicit_arch", None), preset, path)
 
     def follow_family_targets(self) -> None:
         """On a model change, tick the new family's default LoRA targets and train every block. Each family names its
@@ -936,7 +1562,9 @@ class RulesEngine:
                 sel.set_options(opts, value=value)
 
     def current_family(self) -> str:
-        return preset_arch(self.w["model_preset"].value, self.w["model_path"].value)
+        """The form's family for the merge-LoRA list and the datasets' edit rows: the effective one (a loaded model
+        type in force, else the path's)."""
+        return self.effective_family()
 
     def apply_video_data_preset(self, name: str) -> None:
         """The "Training data" menu (a video model): its preset's clip frames, LoRA layers and blocks and the
@@ -1016,7 +1644,7 @@ class RulesEngine:
             # model and back does not lose it; only a refused setting is put back and its choices filtered
             ignored = rule is not None and rule.ignored
             disabled = ignored or (rule is not None and getattr(widget, "options", None) is None)
-            if disabled and not ignored and not rule.allows(widget.value):
+            if disabled and not ignored and not readable_allows(rule, widget):
                 widget.value = rule.default
                 if not rule.ignored:
                     reset.append(field)
@@ -1074,7 +1702,7 @@ class RulesEngine:
             self.notify(FINETUNE_NOTICE, type="info")
 
     def n_blocks(self) -> int:
-        return family_blocks(self.w["model_preset"].value, self.w["model_path"].value)
+        return family_blocks(self.w["model_preset"].value, self.w["model_path"].value, self.effective_family())
 
     def blocks_from_text(self) -> None:
         from rulztrainer.lora import parse_blocks
@@ -1278,10 +1906,16 @@ class RulesEngine:
 
     # ---- moved from the wizard and build_page in 4.74.0 (recorded first on the code before the move)
     def follow_rank(self, e) -> None:
-        """Alpha follows Rank while the Advanced switch is off: on any change of Rank (a user's, a rule's, a load's or
-        a restore's; the wizard ran it through its bound copy of Rank, so before Rank's own handlers)."""
-        if not self.advanced and e.value:
+        """Alpha follows Rank while the owner's predicate says so (alpha_follows_rank: the classic page's is "the
+        Advanced switch is off", the draft's "lora_alpha is not the owner's"): on any change of Rank (a user's, a
+        rule's, a load's or a restore's; the wizard ran it through its bound copy of Rank, so before Rank's own
+        handlers)."""
+        if self.alpha_follows_rank() and e.value:
             self.w["lora_alpha"].value = float(e.value)
+
+    def advanced_off(self) -> bool:
+        """The classic page's alpha_follows_rank: Alpha follows Rank while the Advanced switch is off."""
+        return not self.advanced
 
     def on_preset_toggle(self, e) -> None:
         """The Identity preset switch: on keeps the settings as they are (the snapshot) and loads the identity recipe
@@ -1295,6 +1929,11 @@ class RulesEngine:
         try:
             if e.value:
                 snapshot = self.to_config()
+                # to_config() gives Start 0 steps while a noise or soup run is on: keep the Steps box's own value, or
+                # the preset would load 0 into it and switching the preset off would not bring the old value back
+                raw = self.w["steps"].value
+                if not snapshot.steps and raw not in (None, ""):
+                    snapshot.steps = int(raw)
                 snapshot.preset = ""  # the switch already reads on; the snapshot is pre-preset
                 self.preset_snapshot = snapshot
                 self.form.from_config(TrainConfig.from_dict(apply_preset(snapshot.to_dict(), "identity")))
@@ -1308,6 +1947,14 @@ class RulesEngine:
     def sync_sweep_split(self, _=None) -> None:
         """Split the region sweeps is greyed out while Region sweeps on the second GPU is off."""
         self.w["sweep_split"].set_enabled(bool(self.w["sweep_async"].value))
+
+    # ---- moved from build_page in phase 3 release 2 (recorded first on the code before the move)
+    def new_training(self, _prev, now) -> None:
+        """A person picked a different dataset: the last run's subject settings go (a restore, a Reset, the wizard or a
+        loaded config set the datasets without this event)."""
+        cleared = reset_subject_settings(self.w, now)
+        if cleared:
+            self.notify(new_training_note(cleared), type="info")
 
     # ---- wiring
     def wire(self, role: str, *keys: str, boxes=None, start_lr=None, why=None, note=None) -> None:
@@ -1370,5 +2017,7 @@ class RulesEngine:
                 ctl.on_value_change(self.on_preset_toggle)
             elif role == "sweep_split":
                 ctl.on_value_change(self.sync_sweep_split)
+            elif role == "new_training":
+                ctl.user_listeners.append(self.new_training)
         if role == "sweep_split":
             self.sync_sweep_split()  # (as the bind_enabled_from it replaces: greyed out from the start)

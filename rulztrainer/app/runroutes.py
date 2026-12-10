@@ -46,7 +46,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
     @api.get("/runs/{run_id}")
     def api_run(run_id: str) -> Response:
         run = get_run(run_id)
-        return reply({**run.summary(), "canonical": run.canonical})
+        return reply({**run.summary(), "canonical": run.canonical, "actions": ui.lister.run_actions(run)})
 
     @api.get("/runs/{run_id}/status")
     def api_run_status(run_id: str) -> Response:
