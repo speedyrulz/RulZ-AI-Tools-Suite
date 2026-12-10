@@ -135,7 +135,7 @@ this PC and in Previous Runs, grouped by state, with the queue; and a page per r
 charts, newest pictures, every picture by step, the training maps, the log and the saved files, plus Stop, Kill, Drop
 and Continue from for a race, rename, remove and Keep newest N. A Settings page (gear menu) holds notifications, what
 happens when the queue ends, the Previous Runs save folder and the ComfyUI LoRA folder. It works on a phone too.
-Since 4.82.0 **Train** works too, with every setting (All settings): eight sections with their sub-groups, the
+Since 4.84.0 **Train** works too, with every setting (All settings): eight sections with their sub-groups, the
 same show/hide and greyed-out rules as the classic Train tab, a summary of what will run with its problems, Start and
 Add to queue, the config menu (load, upload, save, download, Undo, reset, and moving the settings to and from the classic
 page), the dataset rows, the configuration race editor, and the model link with its Check button and the Civitai token
