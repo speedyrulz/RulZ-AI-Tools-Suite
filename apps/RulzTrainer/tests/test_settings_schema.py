@@ -185,6 +185,9 @@ PAGE_ONLY = {
     "sample_reference_images": "reference pictures: only MiniMax H3 takes them",
     "sample_int8_attention": "an int8 sampling attention for MiniMax-H3-Image only",
     "sample_speed_boost": "a sampling speed-up for MiniMax-H3-Image only",
+    "sample_sampler": "the sampler choice (Euler or LCM-style) of MiniMax-H3-Image only",
+    "sample_lcm_noise": "the LCM-style sampler's first-step noise strength: MiniMax-H3-Image only",
+    "sample_lcm_noise_end": "the LCM-style sampler's last-step noise strength: MiniMax-H3-Image only",
     "audio_loss_weight": "the audio loss: only the LTX audio + video models have an audio branch",
     "video_resolution": "the clip resolution: any video model reads it; stills never do and nothing refuses it",
 }
