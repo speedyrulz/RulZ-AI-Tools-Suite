@@ -5532,7 +5532,7 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         if not cfg.training_adapter or cfg.training_adapter == "auto":
             return
-        if self.ft is not None and not training_adapter_in_finetune(self.arch.name):
+        if self.ft is not None and not training_adapter_in_finetune(self.arch.name, cfg):
             if log_it:
                 log.info("Training adapter %s is not used by a fine-tune (it trains the weights themselves)",
                          cfg.training_adapter)
