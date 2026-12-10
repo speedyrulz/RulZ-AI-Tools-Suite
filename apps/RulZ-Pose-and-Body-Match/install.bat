@@ -6,6 +6,9 @@ cd /d "%~dp0"
 set "PY_BASE="
 where py >nul 2>nul && py -3.12 -c "import sys" >nul 2>nul && set "PY_BASE=py -3.12"
 if not defined PY_BASE (
+    where py >nul 2>nul && py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" >nul 2>nul && set "PY_BASE=py -3"
+)
+if not defined PY_BASE (
     where python >nul 2>nul && python -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" >nul 2>nul && set "PY_BASE=python"
 )
 if not defined PY_BASE (

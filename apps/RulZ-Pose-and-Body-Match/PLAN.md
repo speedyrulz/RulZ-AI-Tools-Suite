@@ -968,7 +968,7 @@ guide's tokens, not from the sibling apps.
 #### Phase 3 progress (2026-12-07)
 
 The design guide link still answers "not found", so on 2026-12-07 you chose the local copy in
-`C:\coding\RulZ AI Tools\RulZ AI Tools Suite\_research\trainer-ui-mocks\guide\`. Its
+the suite repo's `_research\trainer-ui-mocks\guide\`. Its
 `tokens.json` is copied byte for byte into `posematch/ui/design/`, with its source and date in
 `SOURCE.md`. Six Lucide icons the copy lacked (folder-plus, image-plus, clipboard-paste, power,
 flip-horizontal-2, folder) were taken unchanged from lucide-react 0.544.0, the version the guide
