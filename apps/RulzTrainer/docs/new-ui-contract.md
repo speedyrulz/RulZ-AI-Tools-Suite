@@ -952,43 +952,54 @@ blocks has changed: the run's id, whether a run is going, the queue's entries (n
  "issues": [{"level": "error", "message": "Dataset folder not found: D:/x", "blocks": ["start"]}],
  "changes": [{"key": "lora_rank", "label": "Rank", "value": 64, "app": 32}],
  "start": {"can": false, "why": "Dataset folder not found: D:/x"},
- "queue": {"can": true, "why": ""}}
+ "queue": {"can": true, "why": ""},
+ "later": "Some checks run when you press Start: whether a run started elsewhere is still going."}
 ```
 
 - `rows`: the classic wizard's review rows, from its own text builders (`datasets_line`, `model_review_text`,
   `extra_review_rows`, `likeness_review_text`, `race_review_line`).
 - `notes.steps`: the classic epochs readout (`steps_readout`); `notes.race`: the race summary line; `notes.noise`:
-  the noise check's line when the noise switch is on.
+  always "" in release 2 (the noise check's line comes with phase 4).
+- `later`: what only the click checks, as one sentence: "Some checks run when you press Start: whether a run started
+  elsewhere is still going." With a model link, ", and the linked model's download." is added. The summary never
+  reattaches a job, uses the network or checks a link (`check_link_config`).
 - The VRAM fit line and the time and disk estimates come with release 3 (the classic "Fits your GPU" badge judges
   the model alone, not this config's quantization and block swap; the memory plan that does is part of the
   recommendations).
-- **One function decides what blocks** (`blocking(config) -> {"start": [text], "queue": [text]}`), and the summary,
-  `POST /draft/start` and `POST /draft/queue` all call it, so the page can never start what the summary forbids:
-  - both: `to_config` refusing the form, `validated_config` (a race's checks), `TrainConfig.validate()` (the trainer
-    itself stops on it);
+- **One function decides what blocks** (`blocking(config) -> {"start": [text], "queue": [text], "warnings":
+  [text]}`), and the summary, `POST /draft/start` and `POST /draft/queue` all call it, so the page can never start
+  what the summary forbids:
+  - both: `to_config` refusing the form, `validated_config` (a race's checks), and `runplan.first_checks` on a copy:
+    the trainer's own first checks in its order (edit-run settings, expert-pair settings, `TrainConfig.validate()`),
+    the same function `trainer._run` calls, so the page refuses what the trainer would stop on, with its words;
   - Start only: classic Start's own checks at that moment (a job or LoRA test already running, Hugging Face
     downloads, the Merge LoRAs files, the dataset, regularisation, model and Turbo LoRA files, another model's
     sampling files, the job name);
   - Add to queue only: `queue_run`'s own checks (the training state paths, Hugging Face downloads, the Merge LoRAs
-    files, a job name that is running, queued or taken). It does not check that the files exist now, and a running
-    job does not stop it.
-- `issues`, sorted error, warning, info: what blocks, then what `review_issues` and `start_warnings` say (a text is
-  listed once). `blocks` lists what the issue stops (`start`, `queue`), `[]` for none. An error of the review that
+    files, a job name that is running, queued or taken) and the model link's own rules (`link_problem`, "Not
+    queued: ..."). It does not check that the files exist now, and a running job does not stop it.
+  - A model link on an automatic model type: the type is known only once the file is downloaded, so a refusal of
+    `first_checks` blocks nothing when some family that takes single files would pass. It is a warning instead, in
+    `warnings`: "<refusal>. The settings are checked again when the linked file is downloaded." The link's own rules
+    and the classic checks still block.
+- `issues`, sorted error, warning, info: what blocks, then `blocking`'s warnings, then what `review_issues` and
+  `start_warnings` say (one text is listed once, with the level of the first of these that names it). `blocks` lists what the issue stops (`start`, `queue`), `[]` for none. An error of the review that
   blocks nothing is still shown as an error: the classic Train tab starts such a run, so this page does too.
 - `changes`: the owner's keys whose value differs from the app's value, in the settings list's order, without keys
   that are hidden or greyed out now. The page shows four and "and N more", each with a reset (`PATCH reset`).
 - `start.can` / `queue.can`: false while something blocks; `why` is the first text.
 - **Cost.** The parts that read the disk are cached: the dataset scan, captions and the saved dataset check by the
-  dataset folders' change times; the Merge LoRAs and model file checks by those files' sizes and change times; the
-  job and queue state is read on every request. The click's own check (the two routes) is the one that counts; the
+  dataset folders' change times (and the change times of what is inside them, so an added picture counts); the Merge
+  LoRAs and model file checks by those files' sizes and change times; the job and queue state is read on every
+  request. A check that fails to run is an error issue, never a pass. The click's own check (the two routes) is the one that counts; the
   summary can be up to one request behind.
 
 ### Start and Add to queue
 
 | Route | Does |
 | --- | --- |
-| `POST /api/v1/draft/start` `{"id", "rev"}` | Checks with the summary's `blocking` function, then the classic Start (`start_training`, which makes its own checks once more as it starts). Answer `{"started": true, "run": "<run id>", "message": "Started job ..."}`; the page opens the run page. Refused: 409 `refused` with the text as `message` (the classic's own for its checks); 400 `invalid` "A setting is invalid: ..." when the form cannot be read. Emptied number boxes are named in `notices`, as the classic warns. |
-| `POST /api/v1/draft/queue` `{"id", "rev"}` | The same check for queueing, then the classic Add to queue (`queue_run`): `{"queued": true, "entry": "queue:<id>", "message"}`, or 409 `refused`. |
+| `POST /api/v1/draft/start` `{"id", "rev"}` | Reads the config in the same draft lock that checks `id` and `rev` (409 `rev` when the draft moved on), checks with the summary's `blocking` function, then the classic Start's starting part (the same code the classic button runs, under the one start lock, which makes its own checks once more as it starts). Answer `{"started": true, "run": "<run id>", "message": "Started job ...", "notices": [...]}`; the page opens the run page. Refused: 409 `refused` with "Not started: <text>" (the classic's own text for its checks); 400 `invalid` "A setting is invalid: ..." when the form cannot be read. A file that could not be written is a 409 `refused` too, never a 500. Emptied number boxes are named in `notices` as `{"level": "warning", "message": "Empty boxes use their defaults: ..."}`, as the classic warns. Two Starts at once: one starts, the other is refused with the classic text. |
+| `POST /api/v1/draft/queue` `{"id", "rev"}` | The same check for queueing, then the classic Add to queue (its name check and the add under one lock, after the start lock): `{"queued": true, "entry": "queue:<id>", "message", "notices"}`, or 409 `refused` "Not queued: <text>". Once the entry is in the queue the answer is `queued` even when something after the add fails. A name already waiting in the queue does not stop a later Start (the classic Start does not refuse it either). |
 
 Warnings never ask a second time: they are in the summary beside the button all the time (the classic "Before you
 start" dialog showed them only on the click).
