@@ -12,6 +12,7 @@ import { toast } from 'sonner'
 import type { BibleEntry, NovelOutline, NovelProjectState, RecordLine } from '@shared/novel'
 import { defaultProject } from '@shared/novelPrompts'
 import { classifyOutcome, finishOf, isRecordId, locateFinal, outcomeRegion, recordId, regionOf } from '../src/renderer/src/lib/novelRecord'
+import { gateFake, type GateFake } from './helpers/gateFake'
 
 const busy = vi.hoisted(() => ({ reason: null as string | null }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), message: vi.fn(), success: vi.fn(), warning: vi.fn() } }))
@@ -135,6 +136,7 @@ describe('stage 4 store', () => {
   let replies: { text: string; stopReason?: string }[]
   let st: NovelProjectState
   let recordReply: () => unknown
+  let lock: GateFake
 
   const loadStore = async () => {
     vi.resetModules()
@@ -161,8 +163,11 @@ describe('stage 4 store', () => {
     st = projectState()
     texts = { [P1]: S1, [P2]: 'Oskar slept.', 'style.md': '' }
     recordReply = () => true
+    lock = gateFake()
     const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
       calls.push({ channel, args })
+      const g = lock.handle(channel, args)
+      if (g) return g.value
       if (channel === 'novel:openProject') return st
       if (channel === 'novel:readFile') {
         const path = args[1] as string

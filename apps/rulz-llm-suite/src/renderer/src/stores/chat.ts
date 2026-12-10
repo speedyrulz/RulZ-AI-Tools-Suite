@@ -25,6 +25,7 @@ import { editMessages, idsToDelete, removeMessages, restoreMessages } from '../l
 import { chatDefaultsFor, followChatDefaults, isFollowable, modesFor } from '../lib/modes'
 import { once } from '../lib/once'
 import { WBENCH_BUSY, wbenchRunning } from '../lib/wbenchFlag'
+import { acquireModelLock, isCloudModel, ModelLockCancelled, type ModelLockHold } from '../lib/modelLock'
 import { buildWire } from '../lib/wire'
 import { isCloudModelId } from '@shared/cloud'
 import { isRemoteModelId } from '@shared/remote'
@@ -386,6 +387,61 @@ let tokenTimer: ReturnType<typeof setTimeout> | null = null
 /** A "Send now" note waiting for its interrupted reply to finish stopping. */
 let interject: { requestId: string; text: string; attachments: Attachment[] } | null = null
 
+/**
+ * The model gate held for the chat turn under way (lib/modelLock.ts, kind 'chat'): from the send to the turn's done,
+ * error or stop, its tool rounds, tool approvals and an interjected note included. Null between turns.
+ */
+let turnHold: ModelLockHold | null = null
+/** The same for a hand-off summary: from its start to its end (into the new chat's first turn, which shares it). */
+let handoffHold: ModelLockHold | null = null
+
+/**
+ * Steps of a live turn that run between two of its requests (a finished tool round going on to the next request, an
+ * interjected note), counted while they run. The safety net at the end of this file never ends the turn while one is
+ * under way, even if a step awaits something while no reply or model load shows in the store.
+ */
+let turnSteps = 0
+
+/** Stops a turn's wait for the model gate (a load from the picker holds it): Stop while it waits. */
+let turnWait: AbortController | null = null
+
+/** Runs one step of the turn (see turnSteps); when the last step ends, the safety net looks at the turn again. */
+async function turnStep<T>(fn: () => Promise<T>): Promise<T> {
+  turnSteps++
+  try {
+    return await fn()
+  } finally {
+    turnSteps--
+    if (turnSteps === 0) checkTurnIdle()
+  }
+}
+
+/** Ends the turn's hold on the model gate (nothing when no turn holds it). */
+function endTurn(): void {
+  const h = turnHold
+  turnHold = null
+  h?.release()
+}
+
+function endHandoffHold(): void {
+  const h = handoffHold
+  handoffHold = null
+  h?.release()
+}
+
+/** Gives back one handoff's hold (a later handoff's hold stays). */
+function dropHandoffHold(hold: ModelLockHold): void {
+  if (handoffHold === hold) handoffHold = null
+  hold.release()
+}
+
+/**
+ * Handoffs cancelled while their request was writing, by request id: the window stopped showing them at once, but each
+ * one's hold on the model gate is kept until main says that request has really ended (its done or error event). Each is
+ * its own: a later handoff never lets one of them go.
+ */
+const abortedHandoffs = new Map<string, ModelLockHold>()
+
 function markInterrupted(conv: Conversation, messageId: string): Conversation {
   return { ...conv, messages: conv.messages.map((m) => (m.id === messageId ? { ...m, interrupted: true, error: undefined } : m)) }
 }
@@ -400,14 +456,23 @@ export const useChat = create<ChatState>((set, get) => {
         if (e.content) set({ handoff: { ...ho, text: ho.text + e.content, promptProgress: null } })
         break
       case 'error':
+        endHandoffHold()
         set({ handoff: { ...ho, status: 'error', error: e.error } })
         break
       case 'done': {
-        if (e.stats.stopReason === 'stopped') return set({ handoff: null })
+        if (e.stats.stopReason === 'stopped') {
+          endHandoffHold()
+          return set({ handoff: null })
+        }
         // Some models put their reasoning inline; keep only the final answer.
         const text = ho.text.replace(/^\s*<think>[\s\S]*?<\/think>/, '').trim()
-        if (!text) return set({ handoff: { ...ho, status: 'error', error: 'The model returned an empty handoff message.' } })
-        void finishHandoff(ho, text)
+        if (!text) {
+          endHandoffHold()
+          return set({ handoff: { ...ho, status: 'error', error: 'The model returned an empty handoff message.' } })
+        }
+        // This handoff's own hold: a new handoff started before finishHandoff settles keeps its own.
+        const hold = handoffHold
+        void finishHandoff(ho, text).finally(() => hold && dropHandoffHold(hold))
         break
       }
     }
@@ -446,6 +511,16 @@ export const useChat = create<ChatState>((set, get) => {
     // run here lets it go at once.
     const releaseUnused = (): void => {
       if (e.type === 'done' && e.toolCalls?.length) void invoke('chat:releaseTurn', e.requestId)
+    }
+    const aborted = abortedHandoffs.get(e.requestId)
+    if (aborted) {
+      releaseUnused()
+      if (e.type === 'done' || e.type === 'error') {
+        // That cancelled handoff's request has ended in main: its hold goes now.
+        abortedHandoffs.delete(e.requestId)
+        dropHandoffHold(aborted)
+      }
+      return
     }
     const ho = get().handoff
     if (ho && e.requestId === ho.requestId) {
@@ -494,9 +569,12 @@ export const useChat = create<ChatState>((set, get) => {
         const note = interject?.requestId === gen.requestId ? interject : null
         interject = null
         if (conv && note) {
-          void appendAndGenerate(markInterrupted(conv, gen.messageId), note.text, note.attachments)
+          // The interjected note goes on in the same turn, with the same hold on the model.
+          void turnStep(() => appendAndGenerate(markInterrupted(conv, gen.messageId), note.text, note.attachments))
           break
         }
+        // The turn is over: the model is free for other jobs (a queued note below starts a new turn).
+        endTurn()
         if (conv) void persistNow({ ...conv, updatedAt: Date.now() })
         get().refreshTokenCount()
         if (conv && e.type === 'done' && e.stats.stopReason !== 'stopped') {
@@ -567,9 +645,11 @@ export const useChat = create<ChatState>((set, get) => {
         }))
         const conv = get().genConversation
         set({ generation: null, genConversation: null, toolApproval: null })
+        endTurn()
         if (conv) void persistNow(conv)
       } else {
         toast.error(`The tool round failed: ${errorMessage(e)}`)
+        endTurnIfIdle()
       }
     } finally {
       // By now the next round has started (and holds the model itself) or the turn has ended.
@@ -579,7 +659,7 @@ export const useChat = create<ChatState>((set, get) => {
 
   const runToolRound = async (requestId: string, calls: ToolCall[]): Promise<void> => {
     for (let call of calls) {
-      if (!inToolPhase(requestId)) return
+      if (!inToolPhase(requestId)) return endTurnIfIdle()
       if (META_TOOLS.has(call.name)) {
         const r = runMetaTool(call)
         updateCall(call.id, { status: r.isError ? 'error' : 'done', result: r.text })
@@ -612,12 +692,12 @@ export const useChat = create<ChatState>((set, get) => {
       if (!approved) {
         const decision = await new Promise<ToolDecision>((resolve) => set({ toolApproval: { call, remote, resolve } }))
         set({ toolApproval: null })
-        if (!inToolPhase(requestId)) return
+        if (!inToolPhase(requestId)) return endTurnIfIdle()
         if (decision === 'always' && remote) allowedInChat.add(chatKey)
         else if (decision === 'always' && s) {
           await useApp.getState().updateSettings({ allowedTools: [...new Set([...s.allowedTools, call.name])] })
           // Stop may have been pressed while that saved; the tool must not run after it.
-          if (!inToolPhase(requestId)) return
+          if (!inToolPhase(requestId)) return endTurnIfIdle()
         }
         approved = decision !== 'deny'
       }
@@ -632,28 +712,32 @@ export const useChat = create<ChatState>((set, get) => {
         .catch((e) => ({ text: errorMessage(e), isError: true }))
         .finally(() => runningToolCalls.delete(callKey))
       if (target.server === 'rea' && target.name.startsWith('open_')) reaOpener = target.name === 'open_binary' && !r.isError ? (gen?.id ?? null) : null
-      if (!inToolPhase(requestId)) return
+      if (!inToolPhase(requestId)) return endTurnIfIdle()
       updateCall(call.id, { status: r.isError ? 'error' : 'done', result: r.text })
     }
 
-    const conv = get().genConversation
-    set({ generation: null, genConversation: null })
-    if (!conv) return
+    // From here to the next request is one step of the turn (turnStep): the safety net keeps the gate meanwhile.
+    await turnStep(async () => {
+      const conv = get().genConversation
+      set({ generation: null, genConversation: null })
+      if (!conv) return endTurn()
 
-    let rounds = 0
-    for (let i = conv.messages.length - 1; i >= 0 && conv.messages[i].role === 'assistant'; i--) {
-      if (conv.messages[i].toolCalls?.length) rounds++
-    }
-    const reSettings = useApp.getState().settings?.re
-    const maxRounds = conv.re ? ((conv.re.clone ? reSettings?.cloneMaxToolRounds : reSettings?.maxToolRounds) ?? 80) : MAX_TOOL_ROUNDS
-    if (rounds >= maxRounds) {
-      void persistNow(conv)
-      toast.warning(`Stopped after ${maxRounds} rounds of tool calls without a final answer.`)
-      return
-    }
-    // startGeneration saves the chat with these results (on every path), so it is not saved here
-    // too: a long RE chat is several MB, written in full each time.
-    await startGeneration(conv, 'new')
+      let rounds = 0
+      for (let i = conv.messages.length - 1; i >= 0 && conv.messages[i].role === 'assistant'; i--) {
+        if (conv.messages[i].toolCalls?.length) rounds++
+      }
+      const reSettings = useApp.getState().settings?.re
+      const maxRounds = conv.re ? ((conv.re.clone ? reSettings?.cloneMaxToolRounds : reSettings?.maxToolRounds) ?? 80) : MAX_TOOL_ROUNDS
+      if (rounds >= maxRounds) {
+        endTurn()
+        void persistNow(conv)
+        toast.warning(`Stopped after ${maxRounds} rounds of tool calls without a final answer.`)
+        return
+      }
+      // startGeneration saves the chat with these results (on every path), so it is not saved here
+      // too: a long RE chat is several MB, written in full each time.
+      await startGeneration(conv, 'new')
+    })
   }
 
   /** Shows `conv` if it is the chat on screen. A chat replying in the background stays there. */
@@ -665,6 +749,7 @@ export const useChat = create<ChatState>((set, get) => {
     const modelId = useModels.getState().activeModelId ?? conv.modelId
     set(showIfCurrent(conv))
     if (!modelId) {
+      endTurn()
       void persistNow(conv)
       toast('Load a model to start chatting')
       useApp.getState().openPicker()
@@ -674,10 +759,32 @@ export const useChat = create<ChatState>((set, get) => {
       try {
         JSON.parse(conv.sampling.jsonSchema)
       } catch {
+        endTurn()
         void persistNow(conv)
         toast.error('The structured output schema is not valid JSON.')
         return
       }
+    }
+
+    // A new turn holds the model gate until it is done, fails or is stopped; its tool rounds and an interjected note
+    // run inside it. A reply from an OpenRouter model uses nothing here, so it takes no gate.
+    if (!turnHold) {
+      set({ autoLoadingModelId: modelId })
+      const wait = new AbortController()
+      turnWait = wait
+      try {
+        turnHold = await acquireModelLock('chat', { local: !isCloudModel(modelId), signal: wait.signal })
+      } catch (e) {
+        set({ autoLoadingModelId: null })
+        // Refused, or stopped while it waited: no request was sent, and the message stays.
+        void persistNow(conv)
+        if (!(e instanceof ModelLockCancelled)) toast(errorMessage(e))
+        return
+      } finally {
+        if (turnWait === wait) turnWait = null
+      }
+      set({ autoLoadingModelId: null })
+      if (deletedIds.has(conv.id)) return endTurn()
     }
 
     let inst = readyInstance(modelId)
@@ -685,9 +792,9 @@ export const useChat = create<ChatState>((set, get) => {
       void persistNow(conv)
       set({ autoLoadingModelId: modelId })
       // A load still running (from the picker, with its own settings) is waited for, not replaced.
-      inst = (await useModels.getState().ensure(modelId, conv.re ? 're' : 'chat')) ?? undefined
+      inst = (await useModels.getState().ensure(modelId, conv.re ? 're' : 'chat', turnHold?.token)) ?? undefined
       set({ autoLoadingModelId: null })
-      if (!inst || deletedIds.has(conv.id)) return
+      if (!inst || deletedIds.has(conv.id)) return endTurn()
       const latest = get().current
       if (latest?.id === conv.id) conv = latest
     }
@@ -734,11 +841,18 @@ export const useChat = create<ChatState>((set, get) => {
         adapters: conv.adapters ?? null,
         overflow: settings?.contextOverflow ?? 'truncateMiddle',
         tools: toolRequestFor(conv.activeTools, toolOpts(conv)),
-        record: conv.re?.collect ? { conversationId: conv.id } : undefined
+        record: conv.re?.collect ? { conversationId: conv.id } : undefined,
+        gateToken: turnHold?.token
       })
     } catch (e) {
+      // A refused request (the gate) ends the turn like any failed one.
       handleEvent({ type: 'error', requestId, error: errorMessage(e) })
     }
+  }
+
+  /** Ends the turn's hold when no reply or model load of it is under way (a path that may or may not have gone on). */
+  const endTurnIfIdle = (): void => {
+    if (turnSteps === 0 && !get().generation && !get().autoLoadingModelId) endTurn()
   }
 
   /** Adds the user's message to `cur` and streams a reply to it. */
@@ -775,7 +889,11 @@ export const useChat = create<ChatState>((set, get) => {
   const stopTurn = (): void => {
     interject = null
     const gen = get().generation
-    if (!gen) return
+    if (!gen) {
+      // Still waiting for the model gate (a load holds it): stop waiting; nothing is taken or sent.
+      turnWait?.abort()
+      return
+    }
     if (gen.phase !== 'tools') return void invoke('chat:abort', gen.requestId)
     // Stopping during the tool phase: cancel the running call, skip the rest and end the turn here.
     for (const key of runningToolCalls) void invoke('mcp:cancelTool', key)
@@ -788,6 +906,7 @@ export const useChat = create<ChatState>((set, get) => {
     }))
     const conv = get().genConversation
     set({ generation: null, genConversation: null, toolApproval: null })
+    endTurn()
     if (conv) void persistNow(conv)
   }
 
@@ -1277,10 +1396,26 @@ export const useChat = create<ChatState>((set, get) => {
       const requestId = uid()
       set({ handoff: { requestId, source: conv, modelId, text: '', status: 'loading', promptProgress: null } })
 
+      // The summary holds the model gate (as a chat job) until it ends; the new chat's first turn shares it.
+      let hold: ModelLockHold
+      try {
+        hold = await acquireModelLock('chat', { local: !isCloudModel(modelId) })
+      } catch (e) {
+        if (get().handoff?.requestId === requestId) set({ handoff: null })
+        return void toast(errorMessage(e))
+      }
+      if (get().handoff?.requestId !== requestId) return hold.release() // cancelled meanwhile
+      endHandoffHold()
+      handoffHold = hold
+
       let inst = readyInstance(modelId)
-      if (!inst) inst = (await useModels.getState().ensure(modelId, conv.re ? 're' : 'chat')) ?? undefined
-      if (get().handoff?.requestId !== requestId) return // cancelled while loading
-      if (!inst) return set({ handoff: null })
+      if (!inst) inst = (await useModels.getState().ensure(modelId, conv.re ? 're' : 'chat', hold.token)) ?? undefined
+      // Cancelled while the model loaded: the hold was kept until the load had ended, which is now.
+      if (get().handoff?.requestId !== requestId) return dropHandoffHold(hold)
+      if (!inst) {
+        dropHandoffHold(hold)
+        return set({ handoff: null })
+      }
 
       set((s) => ({ handoff: s.handoff && { ...s.handoff, status: 'writing' } }))
       try {
@@ -1293,18 +1428,33 @@ export const useChat = create<ChatState>((set, get) => {
           // The chat is near the limit by definition, so always make room rather than refuse.
           overflow: 'truncateMiddle',
           // Little context is left at this point; spend it on the handoff, not on reasoning.
-          disableThinking: true
+          disableThinking: true,
+          gateToken: hold.token
         })
       } catch (e) {
-        set((s) => ({ handoff: s.handoff && { ...s.handoff, status: 'error', error: errorMessage(e) } }))
+        // Refused or failed to start: no request runs, so no event will end it.
+        abortedHandoffs.delete(requestId)
+        dropHandoffHold(hold)
+        if (get().handoff?.requestId === requestId) set((s) => ({ handoff: s.handoff && { ...s.handoff, status: 'error', error: errorMessage(e) } }))
       }
     },
 
     cancelHandoff: () => {
       const ho = get().handoff
       if (!ho) return
-      if (ho.status === 'writing') void invoke('chat:abort', ho.requestId)
       set({ handoff: null })
+      // The hold leaves handoffHold, so a new handoff (which ends the current handoffHold) cannot let it go.
+      const hold = handoffHold
+      handoffHold = null
+      if (ho.status === 'writing') {
+        // The hold goes when main reports the request ended (handleEvent), not before: the model is busy until then.
+        if (hold) abortedHandoffs.set(ho.requestId, hold)
+        void invoke('chat:abort', ho.requestId)
+        return
+      }
+      // Still loading: startHandoff lets go of its own hold once the gate answer or the model load has come back.
+      // Nothing runs after an error, so its hold can go now.
+      if (ho.status !== 'loading') hold?.release()
     },
 
     startRe: async (input) => {
@@ -1403,3 +1553,16 @@ export const useChat = create<ChatState>((set, get) => {
     }
   }
 })
+
+// A safety net for the turn's hold on the model gate: every way a turn ends lets it go above, but a turn with no reply,
+// no tool round and no model load left after the current task (every step of a live turn is started synchronously)
+// is over, so the hold goes then too rather than keeping the model from every other job.
+function checkTurnIdle(): void {
+  const s = useChat.getState()
+  if (!turnHold || turnSteps > 0 || s.generation || s.autoLoadingModelId) return
+  setTimeout(() => {
+    const now = useChat.getState()
+    if (turnHold && turnSteps === 0 && !now.generation && !now.autoLoadingModelId) endTurn()
+  }, 0)
+}
+useChat.subscribe(checkTurnIdle)

@@ -21,12 +21,14 @@ import {
   type WbenchDeps,
   type WbenchStop
 } from '../src/renderer/src/lib/wbenchRunner'
+import { gateFake } from './helpers/gateFake'
 
 const invokeMock = vi.fn(async (_channel: string, ..._args: unknown[]) => undefined as unknown)
+const apiListeners = new Map<string, (p: unknown) => void>()
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), message: vi.fn(), success: vi.fn(), warning: vi.fn() }) }))
 vi.mock('../src/renderer/src/lib/api', () => ({
   invoke: (channel: string, ...args: unknown[]) => invokeMock(channel, ...args),
-  on: () => () => undefined,
+  on: (ch: string, fn: (p: unknown) => void) => (apiListeners.set(ch, fn), () => undefined),
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e))
 }))
 
@@ -358,6 +360,8 @@ describe('stores', () => {
     useWbench.setState({ running: true })
     expect(aiBusyReason()).toBe('A writing benchmark is running.')
     expect(aiBusyReason('writing')).toBe('A writing benchmark is running.')
+    // A job on an OpenRouter model skips only the model gate: this window's own jobs still block it.
+    expect(aiBusyReason('writing', { cloud: true })).toBe('A writing benchmark is running.')
     expect(aiBusyReason('wbench')).toBeNull()
     useWbench.setState({ running: false })
     expect(aiBusyReason()).toBeNull()
@@ -415,6 +419,51 @@ describe('stores', () => {
     } finally {
       vi.useRealTimers()
       invokeMock.mockImplementation(async () => undefined)
+    }
+  })
+
+  it('a run holds the model gate from its start to its end, takes it again on resume, and is refused while it is held', async () => {
+    const { toast } = await import('sonner')
+    const { useWbench } = await import('../src/renderer/src/stores/wbench')
+    // Main's gate:changed broadcasts reach the store as in the app (the window's own take included).
+    const lock = gateFake(1, (s) => apiListeners.get('gate:changed')?.(s))
+    const heldAtStart: (string | null)[] = []
+    invokeMock.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      const g = lock.handle(channel, args)
+      if (g) return g.value
+      if (channel === 'instances:load') heldAtStart.push(lock.gate.heldBy())
+      return undefined
+    })
+    try {
+      useWbench.setState({ entries: [], running: false, activeId: null, starting: false, loaded: true })
+      const { useModels } = await import('../src/renderer/src/stores/models')
+      useModels.setState({ models: [{ id: 'c1.gguf' }, { id: 'c2.gguf' }] as never, instances: [] })
+      const input = { label: 'x', prompts: BUILTIN_PROMPTS.slice(0, 1), candidates: [cand('c1'), cand('c2')], seeds: [1], maxTokens: 50 }
+      // Another job holds the model: nothing starts, and the user is told why.
+      const release = lock.gate.take('guided:1') as () => void
+      await useWbench.getState().create(input)
+      expect(useWbench.getState().entries).toHaveLength(0)
+      expect(vi.mocked(toast.error)).toHaveBeenCalledWith('LLM Suite is already writing a guided writing step on the computer. Wait for it to finish first.')
+      release()
+      // Free: the run takes the gate as the writing benchmark, loads under it, and lets go when its loop ends.
+      await useWbench.getState().create(input)
+      expect(lock.taken).toEqual([expect.stringMatching(/^wbench:/)])
+      for (let i = 0; i < 100 && useWbench.getState().running; i++) await new Promise((r) => setTimeout(r, 0))
+      expect(useWbench.getState().running).toBe(false)
+      expect(heldAtStart.length).toBeGreaterThan(0)
+      expect(heldAtStart.every((h) => !!h && h.startsWith('wbench:'))).toBe(true)
+      // Its own hold never reads as another job: the loop did not pause itself.
+      expect(vi.mocked(toast).mock.calls.some((c) => String(c[0]).includes('paused'))).toBe(false)
+      expect(lock.gate.heldBy()).toBeNull()
+      // A resume takes the gate again (the loop ended above with outputs left, as a pause does).
+      const id = useWbench.getState().entries.map((e) => (e.ok ? e.run.id : ''))[0]
+      await useWbench.getState().resume(id)
+      for (let i = 0; i < 100 && useWbench.getState().running; i++) await new Promise((r) => setTimeout(r, 0))
+      expect(lock.taken).toHaveLength(2)
+      expect(lock.gate.heldBy()).toBeNull()
+    } finally {
+      invokeMock.mockImplementation(async () => undefined)
+      useWbench.setState({ entries: [], running: false, activeId: null, starting: false })
     }
   })
 

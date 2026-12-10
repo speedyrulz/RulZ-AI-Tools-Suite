@@ -128,6 +128,16 @@ export interface ApiServerDeps {
   onRequest: (entry: ApiRequestLog) => void
   /** Clock for leases; tests. */
   now?: () => number
+  /**
+   * The model gate for loads, reloads and unloads this server starts (src/main/gateIpc.ts, guardServerLoad): the same
+   * rule as a load from the window outside any job. `guard` runs one, refused (throws the holder's sentence) while a job
+   * holds the gate, and otherwise holding 'load:' until it has settled. `busy` is that sentence now, or null. Requests
+   * to a model that is already loaded never ask. Without it (tests of other parts) nothing is gated.
+   */
+  loadGate?: {
+    guard: <T>(run: () => Promise<T>) => Promise<T>
+    busy: () => string | null
+  }
   /** Whether other apps may use an OpenRouter model now (ticked for other apps, and a key is saved); asked on every request. Without it none may. */
   cloudAllowed?: (modelId: string) => boolean
   /**
@@ -438,6 +448,9 @@ export class ApiServer {
           // dry_run only estimates memory for the changed settings, so a form can show it while editing.
           if (json.dry_run === true) preview = merged
           else {
+            // The reload would change the model under a job: refused before anything is saved.
+            const busy = json.reload !== false && this.isLoaded(model.id) ? (this.deps.loadGate?.busy() ?? null) : null
+            if (busy) return fail(503, `${busy} The load settings were not changed; try again when it has finished.`, 'server_error')
             await this.deps.setLoadDefaults(model.id, merged)
             if (json.reload !== false) this.reload(model.id)
           }
@@ -450,7 +463,13 @@ export class ApiServer {
         if (!model) return fail(404, 'Model not found.', 'not_found_error')
         if (model.remote) return fail(409, remoteRefusal(model, 'unload it'), 'invalid_request_error')
         if (model.cloud) return fail(409, cloudRefusal(model, 'unload it'), 'invalid_request_error')
-        const unloaded = await this.unloadModel(model.id)
+        let unloaded: number
+        try {
+          unloaded = await this.unloadModel(model.id)
+        } catch (err) {
+          // A job holds the model gate (its sentence).
+          return fail(503, (err as Error).message, 'server_error')
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ...(this.modelEntry(model) as object), unloaded }))
         return finish(200)
       }
@@ -660,7 +679,7 @@ export class ApiServer {
         entry.phase = 'loading'
         this.record(entry)
         try {
-          inst = await this.ensureLoaded(model.id, requestMode && MODE_LOAD_PATHS.has(path) && !model.cloud ? requestMode : undefined)
+          inst = await this.ensureLoaded(model.id, requestMode && MODE_LOAD_PATHS.has(path) && !model.cloud ? requestMode : undefined, !!model.cloud)
         } catch (err) {
           if (clientGone) return
           return fail(503, model.cloud ? (err as Error).message : `Could not load ${model.name}: ${(err as Error).message}`, 'server_error')
@@ -903,11 +922,12 @@ export class ApiServer {
    * used as it is, whatever its settings, and stays the user's: only a load started here is
    * unloaded again when idle.
    */
-  private ensureLoaded(modelId: string, mode?: AppMode): Promise<LoadedInstance> {
+  private ensureLoaded(modelId: string, mode?: AppMode, cloud = false): Promise<LoadedInstance> {
     let p = this.loading.get(modelId)
     if (!p) {
-      p = this.deps.instances
-        .ensure(modelId, mode)
+      // A load from here goes through the model gate (an OpenRouter model loads nothing on this PC).
+      const ensure = () => this.deps.instances.ensure(modelId, mode)
+      p = (cloud || !this.deps.loadGate ? ensure() : this.deps.loadGate.guard(ensure))
         .then(({ instance, started }) => {
           // An OpenRouter model has nothing to unload when idle, so it is never tracked as server-loaded.
           if (started && !instance.cloud) {
@@ -929,8 +949,9 @@ export class ApiServer {
     if (!prev || prev.host || prev.cloud) return
     // Keep auto-unloading a model only if the server loaded it in the first place.
     const wasJit = this.jit.delete(prev.instanceId)
-    const p = this.deps.instances
-      .load(modelId, null)
+    // Through the model gate: a job that took it after the request was answered keeps its model (the reload is dropped).
+    const load = () => this.deps.instances.load(modelId, null)
+    const p = (this.deps.loadGate ? this.deps.loadGate.guard(load) : load())
       .then((inst) => {
         if (wasJit) this.jit.set(inst.instanceId, Date.now())
         this.emit()
@@ -1014,10 +1035,17 @@ export class ApiServer {
   private async unloadModel(modelId: string): Promise<number> {
     // Never a rental's instance: only the window unloads those.
     const targets = this.deps.instances.list().filter((i) => i.modelId === modelId && i.status !== 'stopping' && isLocalInstance(i))
+    // Through the model gate: refused (throws the holder's sentence) while a job holds it.
+    const unload = () => Promise.all(targets.map((i) => this.deps.instances.unload(i.instanceId)))
+    if (targets.length && this.deps.loadGate) await this.deps.loadGate.guard(unload)
+    else await unload()
     for (const i of targets) this.jit.delete(i.instanceId)
-    await Promise.all(targets.map((i) => this.deps.instances.unload(i.instanceId)))
     if (targets.length) this.emit()
     return targets.length
+  }
+
+  private isLoaded(modelId: string): boolean {
+    return this.deps.instances.list().some((i) => i.modelId === modelId && i.status !== 'stopping' && isLocalInstance(i))
   }
 
   private async unloadIdle(): Promise<void> {
@@ -1043,9 +1071,17 @@ export class ApiServer {
       // instance in use right now is never idle.
       const since = this.deps.instances.idleSince(instanceId)
       if (since === null || since >= cutoff) continue
+      // Through the model gate: while a job holds it, the model stays (it may be the job's next request), and the next
+      // check tries again.
+      const unload = () => this.deps.instances.unload(instanceId)
+      try {
+        if (this.deps.loadGate) await this.deps.loadGate.guard(unload)
+        else await unload()
+      } catch {
+        continue
+      }
       this.jit.delete(instanceId)
       changed = true
-      await this.deps.instances.unload(instanceId)
     }
     if (changed) this.emit()
   }

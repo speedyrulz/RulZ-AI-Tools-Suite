@@ -19,6 +19,7 @@ import { errorMessage, invoke, on } from '../lib/api'
 import { uid } from '../lib/format'
 import { once } from '../lib/once'
 import { setWbenchRunning } from '../lib/wbenchFlag'
+import { acquireModelLock, heldToken, isCloudModel, type ModelLockHold } from '../lib/modelLock'
 import {
   adaptersLoaded,
   applyVote,
@@ -138,7 +139,9 @@ function startBenchReply(input: BenchReplyInput): BenchReply {
     adapters: input.adapters,
     overflow: 'stop',
     disableThinking: true,
-    prefitted: true
+    prefitted: true,
+    // The run holds the model gate from its start to its end or pause (runLoop below).
+    gateToken: heldToken('wbench')
   }).catch((e) => end({ text, error: errorMessage(e), stopped: false, finish: null }))
   return {
     done,
@@ -231,7 +234,7 @@ export const useWbench = create<WbenchState>((set, get) => {
     const wanted = c.load ?? (await savedLoadConfig(c.modelId))
     const wrongLoad = !!inst && !sameLoadConfig(inst.config, wanted)
     if (!inst || wrongLoad || !adaptersLoaded(inst.adapters, c.adapters)) {
-      inst = (await models.load(c.modelId, { ...wanted, adapters: c.adapters })) ?? undefined
+      inst = (await models.load(c.modelId, { ...wanted, adapters: c.adapters }, heldToken('wbench'))) ?? undefined
     }
     if (!inst) return null
     if (!adaptersLoaded(inst.adapters, c.adapters)) {
@@ -241,13 +244,38 @@ export const useWbench = create<WbenchState>((set, get) => {
     return { adapters: requestAdapters(inst.adapters, c.adapters) }
   }
 
-  const runLoop = async (id: string): Promise<void> => {
+  /**
+   * The model gate for a run (lib/modelLock.ts): taken before the run is marked running, held until it ends or pauses
+   * (a resume takes it again). Null, after a toast, when another job holds the model. A run whose candidates are all at
+   * OpenRouter uses nothing here and takes no gate.
+   */
+  const lockRun = async (candidates: { modelId: string }[]): Promise<ModelLockHold | null> => {
+    try {
+      return await acquireModelLock('wbench', { local: !cloudRun(candidates) })
+    } catch (e) {
+      toast.error(`${errorMessage(e)} Wait for it to finish first.`)
+      return null
+    }
+  }
+
+  /** True when every candidate is at OpenRouter: the run uses no model on this PC or a rental, so the gate is not its concern. */
+  const cloudRun = (candidates: { modelId: string }[]): boolean => candidates.every((c) => isCloudModel(c.modelId))
+
+  const runLoop = async (id: string, hold: ModelLockHold): Promise<void> => {
+    try {
+      await loop(id)
+    } finally {
+      hold.release()
+    }
+  }
+
+  const loop = async (id: string): Promise<void> => {
     const result = await runWbenchLoop({
       now: () => Date.now(),
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       rand: Math.random,
       stopping: () => get().stopping,
-      busyReason: () => aiBusyReason('wbench'),
+      busyReason: () => aiBusyReason('wbench', { cloud: cloudRun(runOf(id)?.candidates ?? []) }),
       getRun: () => runOf(id),
       patchRun: (fn) => patchRun(id, fn),
       save,
@@ -294,25 +322,31 @@ export const useWbench = create<WbenchState>((set, get) => {
 
     create: async (input) => {
       if (get().running || !get().loaded) return
-      const busy = aiBusyReason('wbench')
+      const busy = aiBusyReason('wbench', { cloud: cloudRun(input.candidates) })
       if (busy) return void toast.error(`${busy} Wait for it to finish first.`)
       if (input.candidates.length < 2 || !input.prompts.length || !input.seeds.length) return
+      const hold = await lockRun(input.candidates)
+      if (!hold) return
+      // Another start won the race while the gate was asked for.
+      if (get().running) return hold.release()
       const run = newRun({ ...input, label: input.label.trim().slice(0, 80) }, new Date().toISOString(), uid())
       const first = { ...run, status: 'running' as const }
       set((s) => ({ entries: sortEntries([{ ok: true as const, run: first }, ...s.entries]), ...flags(run.id, false), stopping: null, openId: run.id, shownPairId: null }))
       void save(first)
-      void runLoop(run.id)
+      void runLoop(run.id, hold)
     },
 
     resume: async (id) => {
       if (get().running) return
       const run = runOf(id)
       if (!run || !nextOutput(run)) return
-      const busy = aiBusyReason('wbench')
+      const busy = aiBusyReason('wbench', { cloud: cloudRun(run.candidates) })
       if (busy) return void toast.error(`${busy} Wait for it to finish first.`)
-      if (!patchRun(id, (r) => ({ ...r, status: 'running' }))) return
+      const hold = await lockRun(run.candidates)
+      if (!hold) return
+      if (get().running || !patchRun(id, (r) => ({ ...r, status: 'running' }))) return hold.release()
       set({ ...flags(id, false), stopping: null, openId: id })
-      void runLoop(id)
+      void runLoop(id, hold)
     },
 
     stop: (mode) => {
