@@ -1006,19 +1006,40 @@ start" dialog showed them only on the click).
 
 ### From an old run
 
-- `GET /api/v1/runs/{id}` and each `Row` add `"actions": {"again": bool, "continue": bool, "queue_again": bool}`.
-- `POST /api/v1/runs/{id}/to-draft` `{"mode": "again" | "continue"}`: replaces the draft (Undo keeps the one before)
-  and answers `{"draft": ..., "message", "warnings": [...]}`; the page opens Train.
-  - `again` (Run again; the classic Open in Train): the run's recorded settings under a free job name, with the
-    classic notes (settings the run did not record, cleared network paths of an instance run). 409 `state` "This run
-    has no settings on record."
-  - `continue`: for a run with a saved training state on this PC (the newest state folder of a local run, or the
-    downloaded state of a vast.ai run): the same settings with `resume_state` set and the job name kept. Continue on
-    an instance is phase 6.
+- `GET /api/v1/runs/{id}` and each `Row` add `"actions": {"again": bool, "continue": bool, "queue_again": bool}`
+  (not part of a run's `summary`). What each kind offers:
+
+  | Kind | `again` | `continue` | `queue_again` |
+  | --- | --- | --- | --- |
+  | `history:`, and `local:` with a record | the record has settings (its full settings, the job folder's `config.yaml` while the folder holds the run, or the recorded subset) | a vast.ai run whose downloaded training state is complete, not on an instance | all its settings are recorded |
+  | `fleet:` | false | the downloaded training state is complete, not on an instance | false |
+  | `local:` without a record, `queue:` | false | false | false |
+
+  The list sees a state folder that gains or loses a file at its next refresh (30 s at most in any case). The
+  classic Continue buttons keep their own rule (the folder exists) and refuse an incomplete state on the click.
+- `POST /api/v1/runs/{id}/to-draft` `{"id", "rev", "mode": "again" | "continue"}`: replaces the draft (Undo keeps the
+  one before; its base is `{"source": "run", "name": <the run's name>}`) and answers `{"draft": ..., "message",
+  "warnings": [{"level": "warning", "message"}]}`; the page opens Train. Errors: 404 `run` (no such run), 400
+  `bad_request` (another mode), 409 `rev`, 409 `state` (nothing to take: "This run has no settings on record.", "This
+  run has no training state downloaded here.", or the classic "The downloaded training state is gone or incomplete:
+  ..."), 409 `refused` (the classic refusals, such as a network path an instance run's settings name), 400 `config`
+  "Could not open the settings: ..." when the draft cannot take them (the draft as it was).
+  - `again` (Run again; the classic Open in Train): the run's recorded settings under a free job name. `message` is
+    the classic "Opened <run> in the Train tab as '<job>'."; `warnings` are the classic notes (settings the run did
+    not record, settings this version no longer has, cleared network paths of an instance run).
+  - `continue`: the downloaded training state of a vast.ai run (the classic Continue on this PC): the same settings
+    with `resume_state` set to the newest downloaded state and the job name kept. Continuing a run trained on this
+    PC from its newest state folder is planned as its own later release (the owner's choice, 2026-12-10); the classic
+    page has no button for it either (only the Train tab's resume box). Continue on an instance is phase 6.
 - `POST /api/v1/runs/queue-again` `{"ids": [...], "seeds": "1-4", "experiment": ""}`: the classic Queue again for
   this PC's queue: per run its recorded settings, one queue entry per seed (`<job>_s<seed>`; no seeds = the same
-  seed and name), tagged with the experiment name. Answer `{"queued": n, "refused": [{"id", "message"}],
-  "message"}`. The Fleet queue is phase 6.
+  seed and name), tagged with the experiment name; each add goes through the classic Add to queue (two requests at
+  once for one name: one entry, one refusal). Answer `{"queued": n, "refused": [{"id", "message"}], "message"}`:
+  `message` is the classic notice; an id that names no run is refused as "<id>: No such run.", a run without settings
+  as "<id>: This run has no settings on record." (both listed first), the classic refusals as "<run> (<job>): ...". One
+  run sent twice is queued once. 400 `bad_request` only for the body, an empty list ("Tick the runs to queue again.")
+  or a Seeds text the classic refuses (its words); any other failure is a server error, since runs may already have
+  been queued. The Fleet queue is phase 6.
 
 All three use the classic tab's logic moved into module-level functions that the classic buttons call too.
 
