@@ -689,9 +689,10 @@ Where the server differs from or adds to the text above:
 Release 2 of phase 3 makes the draft the whole Train form and adds the Train page's routes. Everything of phases 1
 and 2 holds: GETs need no token, every other method needs `X-RulZ-Token`, the Host check applies, handlers that read
 files are plain `def`, nothing under `rulztrainer/app/` imports `webui` (its functions come as `Hooks`). **No route of
-this release is local-only** except the native file dialog (`POST /settings/pick-folder`, phase 2): the classic Start,
-Add to queue, Load and Save buttons work from a phone today, and the set of local-only actions stays exactly the
-classic one.
+this release is local-only** except the native file dialog (`POST /settings/pick-folder`, phase 2) and saving or
+removing the Civitai token (`PUT` / `DELETE /train/civitai-token`: the classic page refuses both from a page opened on
+another machine): the classic Start, Add to queue, Load and Save buttons work from a phone today, and the set of
+local-only actions stays exactly the classic one.
 
 This section replaces, where they differ, the "Release 2" text above: the draft answer is version 2, PATCH needs the
 draft id, takes every control and skips hidden ones, and the "Still to come (phase 3)" list is closed except for what
@@ -1014,15 +1015,16 @@ functions (`webui.check_link_config`, `webui.link_clash_message`, `webui.save_ci
 
 | Route | Does |
 | --- | --- |
-| `POST /api/v1/draft/check-link` `{"id", "rev"}` | Checks the draft's `transformer_link` over the network (the classic Check; plain `def`, never on the event loop, never inside the draft's lock; the network calls have their own time limits; at most one check at a time, a second gets 409 `busy` "A link check is already running.", and the flag is released however the check ends). The config is read with `id` and `rev` in one draft-lock hold (409 `rev`); no link: 400 `bad_request` "There is no link to check.". Answer `{"ok", "text", "link", "applied", "draft"}`: `text` is the classic sentence (what the link names, or why it cannot be used); on success `link` is the pinned link (a Civitai link to its version, a Hugging Face link to its commit). When the pinned link differs from the checked one and, after the check, the draft has the same `id` and its `transformer_link` still holds the link that was checked (other settings may have changed meanwhile), the pinned link is written into the draft at its current rev as an ordinary change (rev + 1, like a PATCH: no Undo of its own) and `applied` is true; when the draft was replaced or its link changed meanwhile, nothing is written and `applied` is false (the classic page drops the answer when the box changed), and the page shows `text` only. `draft` is the draft after the call (as GET answers it). A refusal is `ok: false` with its text and a 200, not an error: the check ran. |
-| `GET /api/v1/train/civitai-token` | `{"set": bool, "from": "env" \| "saved" \| null, "local": bool}`: whether a token is there and where it comes from (the environment's `CIVITAI_TOKEN` or the file saved on this PC); never the value. `local` says whether this browser may change it. |
-| `PUT /api/v1/train/civitai-token` `{"token"}` | Local only. Saves the token on this PC (the classic save). Answer `{"message": "Civitai token saved on this PC.", "set", "from"}`; 400 `civitai_token` with the classic text for one that does not look like a key (not `token`: that code is the page's own session token, 401); 409 `save` "The token could not be saved on this PC.". |
-| `DELETE /api/v1/train/civitai-token` | Local only. Forgets the saved token (the environment's is not touched): `{"message", "set", "from"}` with the classic "Saved Civitai token removed." or "No saved Civitai token to remove.". |
+| `POST /api/v1/draft/check-link` `{"id", "rev"}` | Checks the draft's `transformer_link` over the network (the classic Check; plain `def`, never on the event loop, never inside the draft's lock; each network call has a 30 s limit per connection and read, with at most 4 calls for a Hugging Face link and 3 for a Civitai one, and no overall deadline; at most one check at a time, a second gets 409 `busy` "A link check is already running.", and the flag is released however the check ends). The config is read with `id` and `rev` in one draft-lock hold (409 `rev`; 400 `invalid` "A setting is invalid: ..." when the form cannot be read). No link: 400 `bad_request` "There is no link to check."; that is also the answer while the model source is not "files", since the config then holds no link, whatever the box says. Answer `{"ok", "text", "link", "applied", "draft"}`: `text` is the classic sentence (what the link names, or why it cannot be used); on success `link` is the pinned link (a Civitai link to its version, a Hugging Face link to its commit). When the pinned link differs from the checked one (the link as the draft's box holds it, without spaces at the ends; a pin equal to it writes nothing and `applied` is false) and, after the check, the draft has the same `id` and its `transformer_link` still holds the link that was checked (other settings may have changed meanwhile), the pinned link is written into the draft at its current rev as an ordinary change (rev + 1, like a PATCH: no Undo of its own) and `applied` is true; when the draft was replaced or its link changed meanwhile, nothing is written and `applied` is false (the classic page drops the answer when the box changed), and the page shows `text` only. `draft` is the draft after the call (as GET answers it). A refusal is `ok: false` with its text and a 200, not an error: the check ran. |
+| `GET /api/v1/train/civitai-token` | `{"set": bool, "from": "env" \| "saved" \| null, "line", "local": bool}`: whether a token is there and where it comes from (the environment's `CIVITAI_TOKEN` or the file saved on this PC); never the value. `line` is the classic status line ("Civitai token: saved on this PC", "Civitai token: from CIVITAI_TOKEN", "Civitai token: not set"). `local` says whether this browser may change it. |
+| `PUT /api/v1/train/civitai-token` `{"token"}` | Local only (a proxied request gets 403 `local_only` before its body is read). Saves the token on this PC (the classic save). Answer `{"message": "Civitai token saved on this PC.", "set", "from", "line"}`; 400 `civitai_token` with the classic text for one that does not look like a key (not `token`: that code is the page's own session token, 401); 400 `bad_request` for a body that is not `{"token": text}` (its text names neither the keys nor the values sent); 409 `save` "The token could not be saved on this PC." for a save that failed in any way. |
+| `DELETE /api/v1/train/civitai-token` | Local only. Forgets the saved token (the environment's is not touched): `{"message", "set", "from", "line"}` with the classic "Saved Civitai token removed." or "No saved Civitai token to remove."; 409 `save` "The saved Civitai token could not be removed." when the file could not be deleted. |
 
 - **The token's value never leaves the request that saves it**: it is in no answer, no error text, no log line, no
   draft, config, schema or summary, and a request body that holds it is never echoed (a 400 names the field, not
   its value). A malformed body is answered without its content.
-- The either-or rule (a link and a file both set) is the draft's `fields.transformer_link.note` while both are set,
+- The either-or rule (a link and a file both set) is the draft's `fields.transformer_link.note` whenever both are set
+  (also while the link box is hidden),
   with `webui.link_clash_message`'s words, added by the draft layer (not the shared engine, so the classic page and
   the recorded model rules do not change); `blocking` already refuses Start and Add to queue for it
   (`link_problem`).
@@ -1030,8 +1032,9 @@ functions (`webui.check_link_config`, `webui.link_clash_message`, `webui.save_ci
   `CIVITAI_REMOTE_PAGE_NOTE`). `check-link` is not local-only: it changes only the draft, as a PATCH does.
 - The page shows the link box with its Check button where the schema puts `transformer_link`, the check's `text`
   under it (red when `ok` is false), and the token box beside it: a password box that is cleared when sent (whatever
-  the answer), Save and Remove, the status line ("A Civitai token is saved on this PC." / "set in the environment" /
-  "No Civitai token"), and, when `local` is false, the box disabled with the classic note.
+  the answer), Save and Remove, the status line (the answer's `line`), and, when `local` is false, the box and its buttons
+  disabled with the classic note ("This page runs on another machine: a token saved here would sit on that
+  machine's disk, so saving is off. Save it on the Trainer page of your own PC.", `webui.CIVITAI_REMOTE_PAGE_NOTE`).
 
 ### From an old run
 
