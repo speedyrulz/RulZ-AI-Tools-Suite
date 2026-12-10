@@ -78,6 +78,9 @@ DOWNLOAD_KINDS = {"logs": "Logs and settings", "probes": "Probe images", "sample
                   "maps": "Training maps", "best": "Best LoRA", "loras": "Every LoRA / checkpoint",
                   "states": "Training state (newest)"}
 DOWNLOAD_MODES = {"off": "Never", "end": "When the run ends", "during": "While it runs"}
+# Training state only: no stored rule, so states_mode picks by rental (while it runs on interruptible, else at the end)
+STATES_AUTO = "auto"
+STATES_MODES = {STATES_AUTO: "Automatic (by rental type)", **DOWNLOAD_MODES}
 DEFAULT_SETTINGS = {"poll_every": 20, "download_every": 300, "states_every": 1800, "discover_every": 120, "auto_discover": True,
                     "download": {"logs": "during", "probes": "during", "samples": "end", "maps": "end",
                                  "best": "end", "loras": "off"}}
@@ -3036,17 +3039,27 @@ class Fleet:
 
     def set_download(self, modes: dict, every: int | None = None, run: str | None = None) -> dict:
         """Each kind of file's rule (off, end, during), for every run or for one; every: seconds between the
-        downloads while a run goes."""
-        bad = [f"{k}={v}" for k, v in modes.items() if k not in DOWNLOAD_KINDS or v not in DOWNLOAD_MODES]
+        downloads while a run goes. states=auto removes the stored states rule, so states_mode's rental default
+        applies again."""
+        bad = [f"{k}={v}" for k, v in modes.items() if k not in DOWNLOAD_KINDS or
+               (v not in DOWNLOAD_MODES and not (k == "states" and v == STATES_AUTO))]
         if bad:
             raise Refused(f"Not a download rule: {', '.join(bad)}. Kinds: {', '.join(DOWNLOAD_KINDS)}; "
-                          f"rules: {', '.join(DOWNLOAD_MODES)}")
+                          f"rules: {', '.join(DOWNLOAD_MODES)} (states also {STATES_AUTO})")
+        drop = [k for k, v in modes.items() if v == STATES_AUTO]
+        modes = {k: v for k, v in modes.items() if v != STATES_AUTO}
+
+        def apply(rules: dict) -> dict:
+            rules = {**rules, **modes}
+            for k in drop:
+                rules.pop(k, None)
+            return rules
         if run:
             rec = self.find_run(run)
-            rec = self.update_run(rec["key"], lambda r: r.update(download={**(r.get("download") or {}), **modes}))
+            rec = self.update_run(rec["key"], lambda r: r.update(download=apply(r.get("download") or {})))
             return {"run": rec["key"], "download": rec["download"]}
         with self.edit() as st:
-            st["settings"]["download"].update(modes)
+            st["settings"]["download"] = apply(st["settings"]["download"])
             if every:
                 st["settings"]["download_every"] = max(30, int(every))
             return {"download": st["settings"]["download"], "every": st["settings"]["download_every"]}
