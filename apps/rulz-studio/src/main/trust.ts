@@ -39,6 +39,7 @@ export function mediaCorsOrigin(requestOrigin: string | null | undefined, page: 
     const dev = parse(page.devUrl)
     return dev && (dev.protocol === 'http:' || dev.protocol === 'https:') && requestOrigin === dev.origin ? requestOrigin : undefined
   }
+  // the built app's page is a file: page and sends Origin null; the app loads no other file: or sandboxed pages
   return requestOrigin === 'null' ? 'null' : undefined
 }
 

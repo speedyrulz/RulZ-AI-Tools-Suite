@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { LoraInfo, TestSpec, TestStatus } from '@shared/types'
@@ -335,8 +335,10 @@ describe('store files', () => {
     const { svc } = setup()
     expect(svc.list()).toEqual([])
     expect(svc.promptSets()).toEqual([])
-    expect(existsSync(join(h.appData, 'tests.json.bad'))).toBe(true)
-    expect(existsSync(join(h.appData, 'prompt-sets.json.bad'))).toBe(true)
+    // the unreadable files are moved (their bytes kept) to <name>.<time>.bad
+    const moved = (name: string): string[] => readdirSync((h as Harness).appData).filter((f) => f.startsWith(`${name}.`) && f.endsWith('.bad'))
+    expect(moved('tests.json').map((f) => readFileSync(join((h as Harness).appData, f), 'utf8'))).toEqual(['{ not json'])
+    expect(moved('prompt-sets.json').map((f) => readFileSync(join((h as Harness).appData, f), 'utf8'))).toEqual(['[1,2'])
     await svc.run(spec()) // works, writes a fresh file
     expect(JSON.parse(readFileSync(join(h.appData, 'tests.json'), 'utf8')).tests.length).toBe(1)
   })

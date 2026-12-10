@@ -14,6 +14,7 @@ function TestRow({ status, focused }: { status: TestStatus; focused: boolean }) 
   const remove = useTests((s) => s.remove)
   const redraw = useTests((s) => s.redrawGrid)
   const gridError = useTests((s) => s.gridErrors[status.run.id])
+  const drawing = useTests((s) => !!s.gridDrawing[status.run.id])
   const showPictures = useGallery((s) => s.showTest)
   const [confirm, setConfirm] = useState(false)
   const ref = useRef<HTMLLIElement>(null)
@@ -67,7 +68,7 @@ function TestRow({ status, focused }: { status: TestStatus; focused: boolean }) 
         )}
         <div className="flex flex-wrap gap-2">
           {status.needsGrid && gridError && (
-            <Button size="sm" onClick={() => void redraw(run.id)}>
+            <Button size="sm" disabled={drawing} onClick={() => void redraw(run.id)}>
               <RefreshCw size={14} />
               Draw grid again
             </Button>

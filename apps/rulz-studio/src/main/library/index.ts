@@ -151,8 +151,12 @@ export function createLibrary(opts: LibraryOptions): Library {
     // pending, so the next start tries again instead of keeping an empty index.
     try {
       if (folderReadable()) {
-        index.replaceAll(scan().items)
-        index.markScanned()
+        const found = scan().items
+        // the folder may have gone while it was being read (a drive pulled out): an empty result is then not a scan
+        if (folderReadable()) {
+          index.replaceAll(found)
+          index.markScanned()
+        } else console.warn(`RulZ Studio: the library folder ${libDir()} went away during the scan; the index will be rebuilt at the next start`)
       } else if (existsSync(libDir())) {
         console.warn(`RulZ Studio: the library folder ${libDir()} cannot be read; the index will be rebuilt at the next start`)
       }
@@ -506,8 +510,13 @@ export function createLibrary(opts: LibraryOptions): Library {
         throw new Error(`The library folder ${dir} cannot be read; the index was kept as it was`)
       }
       const r = scan()
+      // the folder may have gone while it was being read: the empty result must neither empty the index nor count as a scan
+      const stillReadable = folderReadable()
+      if (!stillReadable && index.count() > 0) {
+        throw new Error(`The library folder ${dir} cannot be read; the index was kept as it was`)
+      }
       index.replaceAll(r.items)
-      if (readable) index.markScanned()
+      if (readable && stillReadable) index.markScanned()
       return { items: r.items.length, skipped: r.skipped }
     },
     close: () => {

@@ -49,6 +49,8 @@ interface TestsState {
   focusTestId: string | null
   /** Why a test's grid picture could not be drawn or saved, by test id; cleared when it works (Draw grid again). */
   gridErrors: Record<string, string>
+  /** Tests whose grid is being drawn right now (the Draw grid again button waits for it). */
+  gridDrawing: Record<string, true>
 
   load: () => Promise<void>
   setTests: (tests: TestStatus[]) => void
@@ -91,6 +93,23 @@ let gridRenderer: GridRenderer = renderGridPng
 /** Tests whose grid is being drawn, was saved, or failed this session. A failed one is not retried until Studio
  *  restarts or Draw grid again is pressed (redrawGrid clears the flag). */
 const gridHandled = new Set<string>()
+/** The grid picture saved this session, by test id: when the test later needs a grid again (the picture was trashed),
+ *  it is drawn once more. */
+const gridSaved = new Map<string, string>()
+/** Tests with a drawing in flight: a second one never starts beside it. */
+const gridDrawing = new Set<string>()
+
+function setDrawing(id: string, on: boolean): void {
+  if (on) gridDrawing.add(id)
+  else gridDrawing.delete(id)
+  useTests.setState((s) => {
+    if (on === (id in s.gridDrawing)) return s
+    const next = { ...s.gridDrawing }
+    if (on) next[id] = true
+    else delete next[id]
+    return { gridDrawing: next }
+  })
+}
 
 function setGridError(id: string, error: string | null): void {
   useTests.setState((s) => {
@@ -104,8 +123,9 @@ function setGridError(id: string, error: string | null): void {
 
 async function ensureGrid(status: TestStatus): Promise<void> {
   const id = status.run.id
-  if (gridHandled.has(id)) return
+  if (gridHandled.has(id) || gridDrawing.has(id)) return
   gridHandled.add(id)
+  setDrawing(id, true)
   setGridError(id, null)
   try {
     const recipe = useCatalog.getState().recipes.find((r) => r.id === status.run.spec.base.recipeId)
@@ -113,11 +133,13 @@ async function ensureGrid(status: TestStatus): Promise<void> {
       recipeLabel: recipe?.label ?? status.run.spec.base.recipeId,
       mediaUrl: (itemId) => api().library.mediaUrl(itemId)
     })
-    await api().tests.saveGrid(id, png)
+    gridSaved.set(id, (await api().tests.saveGrid(id, png)) || `${id}-1`)
   } catch (e) {
     // nothing is saved: the test stays without a grid and offers Draw grid again
     setGridError(id, errorMessage(e))
     notifyError(new Error(`The grid picture of "${status.run.spec.name}" could not be saved: ${errorMessage(e)}`))
+  } finally {
+    setDrawing(id, false)
   }
 }
 
@@ -127,6 +149,9 @@ export function setGridRenderer(fn: GridRenderer | null): void {
 }
 export function resetTestsModule(): void {
   gridHandled.clear()
+  gridSaved.clear()
+  gridDrawing.clear()
+  useTests.setState({ gridDrawing: {} })
   gridRenderer = renderGridPng
 }
 
@@ -154,6 +179,7 @@ export const useTests = create<TestsState>()((set, get) => ({
   running: false,
   focusTestId: null,
   gridErrors: {},
+  gridDrawing: {},
 
   load: async () => {
     const [tests, promptSets] = await Promise.all([guard(() => api().tests.list()), guard(() => api().promptSets.list())])
@@ -168,7 +194,15 @@ export const useTests = create<TestsState>()((set, get) => ({
       const kept = Object.entries(s.gridErrors).filter(([id]) => waiting.has(id))
       return { tests, gridErrors: kept.length === Object.keys(s.gridErrors).length ? s.gridErrors : Object.fromEntries(kept) }
     })
-    for (const t of tests) if (t.needsGrid) void ensureGrid(t)
+    for (const t of tests) {
+      if (!t.needsGrid) continue
+      // a grid saved earlier is gone from the test (its picture was trashed): it gets drawn again, once
+      if (!t.run.gridItemId && gridSaved.has(t.run.id) && !gridDrawing.has(t.run.id)) {
+        gridSaved.delete(t.run.id)
+        gridHandled.delete(t.run.id)
+      }
+      void ensureGrid(t)
+    }
   },
 
   takeFromCreate: (silent = false) => {
@@ -283,7 +317,7 @@ export const useTests = create<TestsState>()((set, get) => ({
 
   redrawGrid: async (testId) => {
     const status = get().tests.find((t) => t.run.id === testId)
-    if (!status?.needsGrid) return
+    if (!status?.needsGrid || gridDrawing.has(testId)) return
     gridHandled.delete(testId)
     await ensureGrid(status)
   },

@@ -180,15 +180,18 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
     }
   }
 
-  /** The ids of the test's jobs that are still unfinished. */
+  /** The ids of the test's jobs that are still unfinished: those its cells name, and any job that carries its id
+   *  (a test kept after a failed run has no cells, but its queued pictures can still be cancelled). */
   function unfinishedJobs(run: TestRun): string[] {
-    const jobs = new Map(deps.scheduler.list().map((j) => [j.id, j]))
-    const out: string[] = []
+    const all = deps.scheduler.list()
+    const jobs = new Map(all.map((j) => [j.id, j]))
+    const out = new Set<string>()
     for (const c of run.cells) {
       const j = jobs.get(c.jobId)
-      if (j && !TERMINAL.has(j.state as JobState)) out.push(j.id)
+      if (j && !TERMINAL.has(j.state as JobState)) out.add(j.id)
     }
-    return out
+    for (const j of all) if (j.testId === run.id && !TERMINAL.has(j.state as JobState)) out.add(j.id)
+    return [...out]
   }
 
   async function cancelJobs(ids: string[]): Promise<void> {
@@ -263,6 +266,30 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
           // the empty record stays; it has no pictures and can be removed from the list
         }
       }
+      /** A run that failed after pictures may have been queued: they are cancelled and the stub removed. When they
+       *  cannot be cancelled the record stays (with the cells known, if they can be written), so the Test page can
+       *  still cancel or remove the test. */
+      const abort = async (why: string, cancel: () => Promise<void>, known: TestRun['cells']): Promise<never> => {
+        try {
+          await cancel()
+        } catch (ce) {
+          if (known.length > 0) {
+            try {
+              store.update({ ...stub, cells: known })
+            } catch {
+              // the empty record stays; its jobs are found by the test id
+            }
+          }
+          try {
+            emit(true)
+          } catch {
+            // the page may be closing
+          }
+          throw new Error(`${why} Its pictures could not be cancelled (${msg(ce)}), so the test was kept: cancel or remove it from the Test page.`)
+        }
+        forgetStub()
+        throw new Error(why)
+      }
       let submitted: { batchId: string; jobIds: string[] }
       try {
         submitted = deps.scheduler.submitJobs({
@@ -272,16 +299,19 @@ export function createTestService(deps: TestServiceOptions): TestServiceImpl {
           tags: ['test', `test: ${name}`]
         })
       } catch (e) {
-        forgetStub()
-        throw e
+        // submitJobs may have queued some or all pictures before it failed: find them by the test id
+        const queued = deps.scheduler.list().filter((j) => j.testId === id)
+        const known = queued
+          .filter((j) => expanded.cells[j.index])
+          .sort((a, b) => a.index - b.index)
+          .map((j) => ({ col: expanded.cells[j.index].col, row: expanded.cells[j.index].row, jobId: j.id }))
+        return abort(`The pictures could not be queued (${msg(e)}).`, () => cancelJobs(unfinishedJobs(stub)), known)
       }
       const run: TestRun = { ...stub, cells: expanded.cells.map((c, i) => ({ col: c.col, row: c.row, jobId: submitted.jobIds[i] })) }
       try {
         store.update(run)
       } catch (e) {
-        await deps.scheduler.cancelBatch(submitted.batchId).catch(() => undefined)
-        forgetStub()
-        throw new Error(`The test could not be saved, so its pictures were cancelled (${msg(e)}).`)
+        return abort(`The test could not be saved, so its pictures were cancelled (${msg(e)}).`, () => deps.scheduler.cancelBatch(submitted.batchId), run.cells)
       }
       const all = emit(true)
       return all.find((s) => s.run.id === id) as TestStatus

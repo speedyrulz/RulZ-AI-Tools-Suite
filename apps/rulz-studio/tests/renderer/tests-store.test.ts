@@ -297,6 +297,56 @@ describe('a grid that could not be drawn or saved', () => {
     expect(tests().gridErrors[id]).toBeUndefined()
   })
 
+  it('draws a new grid once when the saved one was trashed later in the same session', async () => {
+    const render = vi.fn(async (_status: TestStatus) => PNG)
+    setGridRenderer(render)
+    await tests().run(await strengthSpec([1]))
+    await finishAll()
+    const id = tests().tests[0].run.id
+    await vi.waitFor(() => expect(tests().tests[0].run.gridItemId).toBe(`${id}-1`))
+    expect(render).toHaveBeenCalledTimes(1)
+    // the grid picture is trashed: the status says the test needs a grid again
+    const t = h.fake.fake.state.tests[0]
+    delete t.run.gridItemId
+    t.needsGrid = true
+    delete h.fake.fake.state.savedGrids[id]
+    h.fake.fake.emitTests()
+    await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(h.fake.fake.state.savedGrids[id]).toEqual(PNG))
+    expect(tests().tests[0].run.gridItemId).toBe(`${id}-1`)
+    // and only once: the lists that follow do not start another drawing
+    h.fake.fake.emitTests()
+    tests().setTests(structuredClone(h.fake.fake.state.tests))
+    expect(render).toHaveBeenCalledTimes(2)
+    expect(h.errors).toEqual([])
+  })
+
+  it('starts only one drawing for two quick Draw grid again presses, and shows it is drawing', async () => {
+    let fail = true
+    let release: (png: Uint8Array) => void = () => undefined
+    const render = vi.fn((_status: TestStatus) =>
+      fail ? Promise.reject(new Error('no canvas')) : new Promise<Uint8Array>((resolve) => (release = resolve))
+    )
+    setGridRenderer(render)
+    await tests().run(await strengthSpec([1]))
+    await finishAll()
+    const id = tests().tests[0].run.id
+    expect(render).toHaveBeenCalledTimes(1)
+    expect(tests().gridDrawing[id]).toBeUndefined()
+    fail = false
+    const first = tests().redrawGrid(id)
+    const second = tests().redrawGrid(id)
+    await Promise.resolve()
+    expect(tests().gridDrawing[id]).toBe(true)
+    await second
+    expect(render).toHaveBeenCalledTimes(2)
+    release(PNG)
+    await first
+    expect(render).toHaveBeenCalledTimes(2)
+    expect(tests().gridDrawing[id]).toBeUndefined()
+    expect(Object.keys(h.fake.fake.state.savedGrids)).toEqual([id])
+  })
+
   it('does nothing for a test that needs no grid', async () => {
     const render = vi.fn(async (_status: TestStatus) => PNG)
     setGridRenderer(render)

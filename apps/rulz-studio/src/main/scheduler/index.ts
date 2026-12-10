@@ -1396,8 +1396,14 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       })
       jobIds.push(id)
     })
-    saveNow()
-    syncServers()
+    // The jobs are queued from here on: nothing below may make the call fail (a caller that sees a throw takes the
+    // pictures as not queued), so a failure to save, announce or look at the servers is left to the next pass.
+    try {
+      saveNow()
+      syncServers()
+    } catch (e) {
+      console.warn(`RulZ Studio: after queueing a test: ${errMsg(e)}`)
+    }
     void dispatch().catch(() => undefined)
     return { batchId, jobIds }
   }

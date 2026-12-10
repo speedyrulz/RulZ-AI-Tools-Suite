@@ -1,6 +1,6 @@
 // M2 fix round 1: the order of saving and queueing, grids that were saved but not recorded, trashed pictures, the
 // stricter PNG check, the announced grid, a lighter refresh, and the store's care for its file.
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LibraryItem, LoraInfo, TestSpec, TestStatus } from '@shared/types'
@@ -380,11 +380,12 @@ describe('the test file is read with care', () => {
     const text = readFileSync(join(h.appData, 'tests.json.bad'), 'utf8')
     expect(text.startsWith('earlier\n')).toBe(true)
     expect(text).toContain('"b1"')
-    // an unreadable file next to an earlier .bad is also kept
-    appendFileSync(join(h.appData, 'tests.json.bad'), '')
+    // an unreadable file next to an earlier .bad is moved whole to its own timestamped copy; the earlier .bad is untouched
     writeFileSync(join(h.appData, 'tests.json'), '{ broken')
     setup()
-    expect(readFileSync(join(h.appData, 'tests.json.bad'), 'utf8')).toContain('broken')
+    expect(readFileSync(join(h.appData, 'tests.json.bad'), 'utf8')).toBe(text)
+    const copies = readdirSync(h.appData).filter((f) => /^tests.json..+.bad$/.test(f))
+    expect(copies.map((f) => readFileSync(join((h as Harness).appData, f), 'utf8'))).toEqual(['{ broken'])
     expect(existsSync(join(h.appData, 'tests.json'))).toBe(false)
   })
 
