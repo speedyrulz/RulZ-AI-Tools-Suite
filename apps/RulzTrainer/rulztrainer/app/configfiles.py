@@ -1,0 +1,183 @@
+"""Config files and the classic page's saved state, shared by the classic Train tab (webui.py) and the new UI's routes
+(trainroutes.py; docs/new-ui-contract.md, "Config files"): one copy of each rule, plain functions (no page, no dialog).
+
+- path_gate: the one place that decides what a typed path may be used for, on both pages (the owner's rule of
+  2026-12-09: a Load appends the newer options only to a .yaml / .yml file, a Save writes only a .yaml / .yml file).
+- loaded_message: the sentence a Load or a config upload ends with, and the newer options a Load appends to its file.
+- save_config: write a config file, never over one that is there unless asked to.
+- classic_to_draft / draft_to_classic / classic_text: the classic page's saved state (.webui_form.json, the engine's
+  fields at its top level) and the draft's whole state (draft.Draft.whole_state: the engine's fields under "engine"),
+  each way."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Callable
+
+from rulztrainer.config import TrainConfig
+
+APP_ROOT = Path(__file__).resolve().parents[2]  # apps/RulzTrainer (webui.ROOT)
+# the engine's page state (rules.RulesEngine.page_state) without the Advanced state: at the classic file's top level,
+# under "engine" in the draft's
+ENGINE_KEYS = ("preset_snapshot", "prodigyplus_held", "save_path_typed", "last_save_path", "hf_source_by_family",
+               "turbo_none_by_family", "explicit_arch")
+# what the classic file keeps of the page around the form, which the draft has none of: kept from the file there
+CLASSIC_PAGE_KEYS = ("advanced", "wizard_set_up", "wizard_goal")
+EXAMPLE_REFUSAL = "configs/example.yaml ships with RulZ AI Trainer; save under another name."
+SAVE_EXTENSION_REFUSAL = "Save a config as a .yaml or .yml file."
+APPEND_EXTENSION_REFUSAL = "Only a .yaml or .yml file gets the newer options added."
+CONFIG_SUFFIXES = (".yaml", ".yml")
+UPLOAD_MAX = 2_000_000  # bytes: the classic upload's max_file_size
+APPENDED_NOTE = "The newer options added to the file stay in it."
+PATH_KINDS = ("load", "append", "save", "dataset")
+
+
+def is_config_name(path: str) -> bool:
+    """Whether the path's file name ends in .yaml or .yml (any case)."""
+    return re.split(r"[\\/]", str(path))[-1].lower().endswith(CONFIG_SUFFIXES)
+
+
+def path_gate(kind: str, path: str) -> tuple[bool, str | None, str]:
+    """The one place that decides what a path typed on either page (or sent to the new UI's routes) may be used for:
+    (ok, error code, text).
+
+    - "load": a config file to read (the Config file box's Load, draft/load): any path, as before.
+    - "append": a file a Load that worked may add the newer options to: only a .yaml / .yml file (any case); for any
+      other name the options take their defaults without being added (a JSON settings file stays JSON).
+    - "save": a file the Train tab's Save, the Wizard's Save config or draft/save writes: only a .yaml / .yml file,
+      else "extension" with SAVE_EXTENSION_REFUSAL.
+    - "dataset": a folder the "add a folder" buttons or train/datasets add to the list: any path, as before.
+
+    The owner's rule of 2026-12-09 (both pages); configs/example.yaml is refused by its own check. UNC paths are
+    taken as before."""
+    if kind not in PATH_KINDS:
+        raise ValueError(f"unknown path kind {kind!r}")
+    if kind == "save" and not is_config_name(path):
+        return False, "extension", SAVE_EXTENSION_REFUSAL
+    if kind == "append" and not is_config_name(path):
+        return False, "extension", APPEND_EXTENSION_REFUSAL
+    return True, None, ""
+
+
+def is_repo_example(path: str, root: Path | None = None) -> bool:
+    """configs/example.yaml ships with the repo; never modify it (a local change would block `git pull`). A relative
+    path is the app folder's (webui._is_repo_example)."""
+    root = APP_ROOT if root is None else Path(root)
+    p = Path(path)
+    p = p if p.is_absolute() else root / p
+    try:
+        return p.resolve() == (root / "configs" / "example.yaml").resolve()
+    except OSError:
+        return False
+
+
+def config_file_name(job_name: str) -> str:
+    """A job name as a file name that is safe on every system (the classic Download's)."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", job_name).strip(" .")
+    return f"{name or 'config'}.yaml"
+
+
+def _names(missing: list[str]) -> str:
+    return ", ".join(missing[:12]) + (f" and {len(missing) - 12} more" if len(missing) > 12 else "")
+
+
+def loaded_message(kind: str, where: str, cfg: TrainConfig, missing: list[str], unknown: list[str], *,
+                   is_example: bool = False, append: Callable | None = None) -> dict:
+    """What a Load that worked says, and does to its file: kind "path" (the Config file box's Load: the options the
+    file lacks are appended to it with their defaults, TrainConfig.append_missing, unless it is the repo's
+    configs/example.yaml, path_gate("append") refuses its name (not .yaml / .yml) or the append fails) or "upload" (a
+    config picked in the browser: never appended). Call it only after the form took the config (a load that fails
+    appends nothing).
+
+    {"message": the classic status text, "appended": [keys added to the file], "defaults": [keys that took their
+    defaults without being added], "ignored": [keys this version no longer has], "notify": the classic page's extra
+    notice or None, "note": APPENDED_NOTE when lines were appended (an Undo of the load leaves them), else ""}."""
+    out = {"appended": [], "defaults": [], "ignored": list(unknown), "notify": None, "note": ""}
+    if kind == "upload":
+        msg = f"Loaded {where}"
+        if missing:
+            msg += f". {len(missing)} newer options use their defaults"
+            out["defaults"] = list(missing)
+        if unknown:
+            msg += f". Ignored options this version no longer has: {', '.join(unknown)}"
+        out["message"] = msg
+        return out
+    if kind != "path":
+        raise ValueError(f"unknown load kind {kind!r}")
+    msg = f"Loaded {where}"
+    if missing:
+        names = _names(missing)
+        if is_example or not path_gate("append", where)[0]:
+            msg += f". {len(missing)} newer options use their defaults: {names}"
+            out["defaults"] = list(missing)
+        else:
+            try:
+                (append or TrainConfig.append_missing)(where, cfg, missing)
+                msg += f". Added {len(missing)} newer options to the file with their defaults: {names}"
+                out["appended"], out["note"] = list(missing), APPENDED_NOTE
+            except OSError as e:
+                msg += f". {len(missing)} newer options use their defaults ({names}); could not add them to the " \
+                       f"file: {e}"
+                out["defaults"] = list(missing)
+        out["notify"] = (f"{len(missing)} options are new since this config was saved; they are now in the form with "
+                         "their defaults")
+    if unknown:
+        msg += f". Ignored options this version no longer has: {', '.join(unknown)}"
+    out["message"] = msg
+    return out
+
+
+def save_config(cfg: TrainConfig, path: str, replace: bool = False) -> dict:
+    """Write cfg to path (relative to the working folder, as cfg.save opens it; missing folders are made), as the
+    classic Save and the wizard's Save config do once the person said yes: a file that is already there is written
+    over only with `replace`. {"ok": True, "path"} when written; {"ok": False, "code": "exists", "path"} when a file
+    is there and replace is false; {"ok": False, "code": "extension", "path", "message"} for a name path_gate("save")
+    refuses (nothing written; the callers check it first, with their own way of saying it). An OSError of the write
+    is raised (the classic page does not catch it)."""
+    ok, code, text = path_gate("save", path)
+    if not ok:
+        return {"ok": False, "code": code, "path": path, "message": text}
+    if not replace and Path(path).is_file():
+        return {"ok": False, "code": "exists", "path": path}
+    cfg.save(path)
+    return {"ok": True, "code": None, "path": path}
+
+
+def classic_to_draft(classic: dict) -> dict:
+    """The classic page's saved state as a state draft.Draft.replace takes: its form and loaded config as they are,
+    the engine's fields (only those the file has: an older file stays restore's own) under "engine", the Identity
+    preset's note in "kept". Whose each value is, the Advanced switch and the Wizard's flags are not carried (the
+    file has no record of whose a value is: Draft.from_classic_checked decides it; the draft has no Advanced switch
+    nor Wizard)."""
+    if not isinstance(classic, dict) or not isinstance(classic.get("form"), dict):
+        raise ValueError("the classic page's saved settings have no form")
+    engine = {k: classic[k] for k in ENGINE_KEYS if k in classic}
+    note = classic.get("preset_note")
+    kept = {"preset_note": note} if isinstance(note, str) and note else {}
+    return {"form": dict(classic["form"]), "base": classic.get("base"), "engine": engine, "kept": kept}
+
+
+def draft_to_classic(state: dict, existing: dict | None) -> dict:
+    """The draft's whole state (Draft.whole_state) as the classic page's saved state: the form, the loaded config and
+    the engine's fields at the top level, the Identity preset's note; from the classic file as it is (`existing`,
+    None when there is none): the Advanced switch, the Wizard's set-up flag and goal (none: false, false, absent).
+    Never the Wizard's record of its family values (wizard_model_auto): the values are the draft's, so the classic
+    page's Wizard notes the family on its reload and applies nothing."""
+    existing = existing if isinstance(existing, dict) else {}
+    engine = state.get("engine") or {}
+    out = {"form": state["form"], "base": state.get("base"),
+           "advanced": bool(existing.get("advanced", False)),
+           "wizard_set_up": bool(existing.get("wizard_set_up", False))}
+    if "wizard_goal" in existing:
+        out["wizard_goal"] = existing["wizard_goal"]
+    out["preset_note"] = str((state.get("kept") or {}).get("preset_note") or "")
+    for k in ENGINE_KEYS:
+        if k in engine:
+            out[k] = engine[k]
+    return out
+
+
+def classic_text(state: dict, existing: dict | None) -> str:
+    """The text draft/to-classic writes to .webui_form.json (draft_to_classic, as the page's own JSON)."""
+    return json.dumps(draft_to_classic(state, existing), indent=1, default=str)

@@ -6,9 +6,14 @@ formats, made with plain Python and Pillow (no torch, no GPU, nothing from the u
     python scripts/demo_runs.py env DIR              print the environment variables that isolate the demo
 
 What DIR holds (all of it lives under DIR; nothing is written anywhere else):
-    home/       RULZ_TRAINER_HOME (storage.json points the Previous Runs folder at history/)
+    home/       RULZ_TRAINER_HOME (storage.json points the Previous Runs folder at history/); the Civitai token
+                (civitai_token.json) while serving
     history/    the Previous Runs records (history:<id>) and their kept pictures and maps
-    output/     the job folders (record-less ones are local:<token>), _queue.json with two waiting runs
+    output/     the job folders (record-less ones are local:<token>), _queue.json with two waiting runs; the folders
+                the Train page's Start makes (no trainer runs: see make_hooks)
+    configs/    the config files the Train page lists, loads and saves (example.yaml and demo.yaml, seeded)
+    datasets/   the dataset list's folder (its .rulz_datasets.json)
+    draft.json, classic_form.json, job.json   the new UI's draft, the classic page's saved settings, the live job
     demo.json   the ids and folders of what was made (read by the tests)
 
 The runs: a live run (--live: a stand-in process advances status.json, train.log, samples and probes), a finished run
@@ -18,8 +23,14 @@ only), a training-maps run, a run with loss watch and region watch, a run with s
 record, a 3,000-step run, and two waiting queue entries.
 
 Isolating a real server: the server reads its job and queue files from the app folder (ROOT), so a real WebUI cannot
-be pointed at DIR; `serve` builds the API with hooks that read DIR instead. The variables `env` prints
-(RULZ_TRAINER_HOME, RULZ_VAST_HOME) keep any other trainer code (history, storage) inside DIR as well."""
+be pointed at DIR; `serve` builds the API with hooks that read DIR instead, and points webui's own globals (the queue,
+the job file, the classic page's settings file, the datasets folder), the Civitai token file and the working folder
+at DIR (make_hooks lists them). So every changing route stays inside DIR: the draft, Load / upload / Save / Reset /
+Undo, Send to and Bring from the classic page, Start (a fake that starts no trainer), Add to queue, Run again, Queue
+again, the model link's Check (no network), the Civitai token, adding a dataset folder, Stop and Kill (the demo's
+live stand-in only, adopted only at its recorded create time), the notifications' test message (sent nowhere). A Load
+or Save of a file outside DIR (an absolute path elsewhere, a `..` out of it) is refused. The variables `env` prints (RULZ_TRAINER_HOME, RULZ_VAST_HOME) keep any other trainer code
+(history, storage) inside DIR as well."""
 from __future__ import annotations
 
 import argparse
@@ -50,8 +61,12 @@ def env_for(root: Path) -> dict:
             "CUDA_VISIBLE_DEVICES": "-1"}
 
 
-def use_env(root: Path) -> None:
-    os.environ.update(env_for(root))
+def use_env(root: Path, patch=None) -> None:
+    """The demo's environment variables, set through `patch` (see Patcher; a test passes its monkeypatch so they are
+    put back after it)."""
+    patch = patch if patch is not None else Patcher()
+    for name, value in env_for(root).items():
+        patch.setenv(name, value)
 
 
 def write_json(path: Path, data) -> None:
@@ -473,30 +488,208 @@ def live_loop(root: Path, seconds_per_step: float = 0.5) -> None:
 # ---------------------------------------------------------------- hooks for serving (and the tests)
 
 
-def make_hooks(root: Path, info: dict | None = None):
-    """Hooks that read the demo folder only: its queue, its job file and its output folder."""
-    use_env(root)
-    root = Path(root).resolve()
-    import webui  # the pure helpers (probe_steps, sample_steps ...) live there
+class Patcher:
+    """What make_hooks changes outside its hooks (module globals, the environment, the working folder), done through
+    an object with pytest's monkeypatch methods: a test passes its `monkeypatch`, so everything is put back after it;
+    `serve` uses this one, which never puts anything back (the demo's own process)."""
 
-    from rulztrainer import machine, power
+    @staticmethod
+    def setattr(target, name: str, value) -> None:
+        setattr(target, name, value)
+
+    @staticmethod
+    def setenv(name: str, value: str) -> None:
+        os.environ[name] = value
+
+    @staticmethod
+    def delenv(name: str, raising: bool = True) -> None:
+        if raising:
+            del os.environ[name]
+        else:
+            os.environ.pop(name, None)
+
+    @staticmethod
+    def chdir(path) -> None:
+        os.chdir(path)
+
+
+DEMO_NO_TRAINER = "The demo starts no trainer: Start made this folder and its config.yaml, and nothing more."
+DEMO_OUTSIDE = "The demo only reads and writes files inside its own folder."
+
+
+def demo_path_guard(root: Path):
+    """Hooks.config_path_guard for the demo: a Load or Save of a file that is not under DIR (an absolute path
+    elsewhere, a `..` out of it) is refused with DEMO_OUTSIDE."""
+    root = Path(root).resolve()
+
+    def guard(kind: str, where) -> str | None:
+        try:
+            Path(where).resolve().relative_to(root)
+        except (OSError, ValueError):
+            return DEMO_OUTSIDE
+        return None
+
+    return guard
+
+
+class DemoNotifier:
+    """The demo's notifier: sends nothing. A test message is recorded in `sent` and answered as one that went."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    def send_test(self, channel: dict) -> tuple[bool, str]:
+        self.sent.append(dict(channel))
+        return True, ""
+
+    def last_errors(self) -> dict[str, str]:
+        return {}
+
+
+def adopt_saved_job(job, saved: dict | None) -> None:
+    """The stand-in run DIR/job.json names, adopted as webui._reattach_job adopts a saved job: only when its folder
+    is there and the process with that pid was started at the recorded create time (within 1 s). A pid without a
+    create time, or whose process started at another time (the pid of another process by now), is not adopted, so
+    Stop and Kill never reach it."""
+    if not saved or not saved.get("job_dir") or not Path(saved["job_dir"]).is_dir():
+        return
+    try:
+        import psutil
+
+        proc = psutil.Process(int(saved["pid"]))
+        created = saved.get("create_time")
+        if created is None or abs(proc.create_time() - float(created)) > 1.0:
+            return
+    except Exception:  # noqa: BLE001  (gone, access denied, psutil missing)
+        return
+    job.adopted = proc
+    job.job_dir = Path(saved["job_dir"])
+
+
+def seed_configs(root: Path) -> None:
+    """DIR/configs: the repo's example config (the one Save refuses to write over) and demo.yaml, which lacks the two
+    newest options, so a Load of it appends them (to the file in DIR)."""
+    import yaml
+
+    from rulztrainer.config import TrainConfig
+
+    folder = root / "configs"
+    folder.mkdir(parents=True, exist_ok=True)
+    example = folder / "example.yaml"
+    if not example.is_file():
+        example.write_bytes((APP / "configs" / "example.yaml").read_bytes())
+    demo = folder / "demo.yaml"
+    if not demo.is_file():
+        data = TrainConfig(job_name="demo_config", lora_rank=24).to_dict()
+        for k in list(data)[-2:]:
+            data.pop(k)
+        demo.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def demo_check_link(cfg) -> tuple[bool, str, str]:
+    """The model link's Check without the network, answering as webui.check_link_config does: the offline rules
+    (modellink.link_problem) and the link's parse first, then a made-up source: a Hugging Face link pinned to a fixed
+    commit, a Civitai link to a version (version 1 when it names none) and file 1."""
+    import webui
+
+    from rulztrainer import modellink
+
+    try:
+        problem = modellink.link_problem(cfg)
+        if problem:
+            return False, problem, ""
+        info = modellink.parse_link(str(cfg.transformer_link or ""))
+    except ValueError as e:
+        return False, str(e), ""
+    if info["kind"] == "hf":
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        pinned = modellink.link_of(dict(info, revision=commit))
+        source = {"kind": "hf", "name": info["path"].rsplit("/", 1)[-1], "size": 6_500_000_000,
+                  "repo_id": info["repo_id"], "commit": commit}
+    else:
+        version = str(info.get("version") or "1")
+        pinned = modellink.link_of({"kind": "civitai", "model": None, "version": version, "file": "1", "select": {}})
+        source = {"kind": "civitai", "name": "demo_model.safetensors", "size": 6_500_000_000,
+                  "model": info.get("model") or "1", "version": version, "base_model": ""}
+    return True, f"(demo, no network) {webui.link_source_text(source)}", pinned
+
+
+def make_hooks(root: Path, info: dict | None = None, patch=None):
+    """Hooks that read and write the demo folder only. Besides the hooks, the release 2 routes reach webui's own
+    globals and the working folder, so these are pointed at DIR as well (through `patch`, see Patcher; a test passes
+    its monkeypatch):
+    - the working folder: DIR (a relative config path, configs/<job>.yaml, output/ land in DIR);
+    - webui.QUEUE (Add to queue, Queue again, the job names in use): DIR/output/_queue.json, the queue the pages show;
+    - the job (jobs.JOB, which webui's Start lock, Stop and Kill read): its job file is DIR/job.json, so Stop and Kill
+      act on the demo's live stand-in and never on a real run of this PC; h.job is that same JOB;
+    - webui.FORM_FILE (Send to / Bring from the classic page): DIR/classic_form.json;
+    - webui.DATASETS_ROOT (the dataset list and "add a folder"): DIR/datasets;
+    - webui.AUTOSTOP and webui.AFTER_QUEUE: the demo's;
+    - modellink.TOKEN_FILE (the Civitai token): DIR/home/civitai_token.json, CIVITAI_TOKEN removed;
+    and the hooks: Start (a fake that makes the job folder under DIR/output with the config.yaml the real Start writes,
+    and starts no process), Add to queue (the classic add, its run's output_dir DIR/output), the config files (DIR as
+    the app folder: DIR/configs, seeded), the model link's Check (demo_check_link, no network), the notifier
+    (DemoNotifier: sends nothing), and the config path guard (demo_path_guard: a Load or Save of a file outside DIR,
+    an absolute path or a `..` out of it, is refused). The environment variables (env_for) go through `patch` too.
+    A stand-in run DIR/job.json names is adopted only as webui adopts a saved job (adopt_saved_job: same create
+    time)."""
+    root = Path(root).resolve()
+    patch = patch if patch is not None else Patcher()
+    use_env(root, patch)
+    import webui  # the pure helpers (probe_steps, sample_steps ...) live there (its import moves to the app folder)
+
+    from rulztrainer import machine, modellink, power
     from rulztrainer.app import jobs
-    from rulztrainer.app.state import Hooks
     from rulztrainer.train_queue import TrainQueue
 
+    for d in (root / "output", root / "home", root / "datasets"):
+        d.mkdir(parents=True, exist_ok=True)
+    seed_configs(root)
+    patch.chdir(root)
     queue = TrainQueue(root / "output" / "_queue.json")
     after = power.AfterQueue(save=lambda *a, **k: None)
     autostop = machine.AutoStop(root / "output" / "_autostop.json")
-    job = jobs.JobState(root / "job.json")
-    saved = jobs.read_job_file(root / "job.json")
-    if saved and saved.get("job_dir"):
-        try:
-            import psutil
+    job = jobs.JOB
+    for name, value in (("job_file", root / "job.json"), ("proc", None), ("adopted", None), ("job_dir", None),
+                        ("watched", {}), ("killed_pids", set())):
+        patch.setattr(job, name, value)
+    for name, value in (("QUEUE", queue), ("FORM_FILE", root / "classic_form.json"),
+                        ("DATASETS_ROOT", root / "datasets"), ("AUTOSTOP", autostop), ("AFTER_QUEUE", after)):
+        patch.setattr(webui, name, value)
+    patch.setattr(modellink, "TOKEN_FILE", root / "home" / "civitai_token.json")
+    patch.delenv("CIVITAI_TOKEN", raising=False)
+    adopt_saved_job(job, jobs.read_job_file(root / "job.json"))
 
-            job.adopted = psutil.Process(saved["pid"])
-            job.job_dir = Path(saved["job_dir"])
-        except Exception:  # noqa: BLE001
-            pass
+    def in_demo(cfg):
+        """A copy of the config whose runs go to DIR/output."""
+        import copy
+
+        cfg = copy.deepcopy(cfg)
+        cfg.output_dir = str(root / "output")
+        return cfg
+
+    def fake_start(cfg) -> dict:
+        """Start as the classic start_training_result answers it, without a process: the job folder under DIR/output
+        with config.yaml (cfg.save, as the real start writes it), a status.json and a train.log saying so."""
+        cfg = in_demo(cfg)
+        with job.start_lock:
+            if jobs.running(job):
+                return {"ok": False, "message": "A training job is already running.", "job_dir": None}
+            taken = webui.job_name_refusal(cfg, webui.busy_job_names())
+            if taken:
+                return {"ok": False, "message": f"Not started: {taken}", "job_dir": None}
+            job_dir = cfg.job_dir()
+            job_dir.mkdir(parents=True, exist_ok=True)
+            cfg_path = job_dir / "config.yaml"
+            cfg.save(cfg_path)
+            write_json(job_dir / "status.json", {"stage": "error", "step": 0, "total": int(getattr(cfg, "steps", 0)
+                                                                                           or 0),
+                                                 "done": False, "error": DEMO_NO_TRAINER, "samples": [], "saved": [],
+                                                 "losses": [], "probes": [], "face_scores": [], "run_id": ""})
+            (job_dir / "train.log").write_text(f"[demo] {DEMO_NO_TRAINER}\n", encoding="utf-8")
+        return {"ok": True, "message": f"Started job '{cfg.job_name}' (demo: no process). Config saved to {cfg_path}",
+                "job_dir": job_dir}
+
     h = webui.new_ui_hooks()
     h.job = job
     h.queue = lambda: queue
@@ -515,6 +708,18 @@ def make_hooks(root: Path, info: dict | None = None):
     h.draft_file = root / "draft.json"
     h.native_dialogs = False
     h.comfy_detect = lambda: []  # (no launcher in the demo)
+    # ---- phase 3 release 2 (Train): every changing route inside DIR
+    h.app_root = root
+    h.train_options = lambda gpus: webui.train_options(gpus, root=root)
+    h.classic_file = lambda: webui.FORM_FILE  # (DIR/classic_form.json, above; save_form_state writes the same)
+    h.dataset_list = lambda extra, cdirs: webui.dataset_list(extra, root=root / "datasets", control_dirs=cdirs)
+    h.add_dataset_folder = lambda path: webui.add_picked_dataset_folder(path, root=root / "datasets")
+    h.start_run = lambda cfg: webui.when_valid(fake_start, cfg)
+    h.queue_add = lambda cfg: webui.when_valid(webui.queue_add_result, in_demo(cfg))
+    h.check_link = demo_check_link
+    h.config_path_guard = demo_path_guard(root)
+    notifier = DemoNotifier()  # (sends nothing: the settings' test message is recorded in notifier.sent)
+    h.notifier = lambda: notifier
     return h
 
 

@@ -10,6 +10,7 @@ import { RunsPage } from './RunsPage'
 import { RunPage } from './RunPage'
 import { Toasts } from './Toasts'
 import { SettingsPage } from './SettingsPage'
+import { TrainPage } from './TrainPage'
 import { parseRoute } from './route'
 import * as I from './icons'
 
@@ -24,6 +25,7 @@ export function App() {
   const helpBtn = useRef<HTMLButtonElement>(null)
 
   const onSettings = route.page === 'settings'
+  const onTrain = route.page === 'place' && place === 'train'
   // The Settings page belongs to no place: the top bar highlights none of them.
   const shownPlace = onSettings ? null : place
   useEffect(() => {
@@ -62,7 +64,7 @@ export function App() {
           <SettingsMenu />
         </div>
       </header>
-      <main id="rz-main" className={route.page === 'runs' || route.page === 'run' ? 'rz-main--work' : undefined}>
+      <main id="rz-main" className={route.page === 'runs' || route.page === 'run' || onTrain ? 'rz-main--work' : undefined}>
         {snap.fatal && (
           <div className="rz-lost" role="alert">
             <span>Lost the connection. Reload the page.</span>
@@ -72,7 +74,8 @@ export function App() {
         {route.page === 'runs' && <RunsPage />}
         {route.page === 'run' && <RunPage key={route.id} id={route.id} view={route.view} />}
         {route.page === 'settings' && <SettingsPage />}
-        {route.page === 'place' && <PlacePage place={place} pill={pill} showRun={false} stale={stale} loading={loading} />}
+        {onTrain && <TrainPage />}
+        {route.page === 'place' && !onTrain && <PlacePage place={place} pill={pill} showRun={false} stale={stale} loading={loading} />}
       </main>
       {help && <HelpPanel onClose={closeHelp} returnFocus={helpBtn} />}
       <BottomBar place={shownPlace} />

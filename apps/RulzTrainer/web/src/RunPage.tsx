@@ -7,7 +7,8 @@ import { MapsView } from './MapsView'
 import { LogView } from './LogView'
 import { FilesView, NO_FILES_REASON } from './FilesView'
 import { RunSettingsView } from './RunSettingsView'
-import { RemoveDialog, RenameDialog } from './RunDialogs'
+import { QueueAgainDialog, RemoveDialog, RenameDialog } from './RunDialogs'
+import { openRunInTrain } from './trainActions'
 import type { MapsAnswer } from './mapsModel'
 import { Dialog, MenuItem, PopMenu, StateBadge } from './ui'
 import * as I from './icons'
@@ -87,7 +88,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   useEffect(() => {
     if (answer?.files) reloadSaved()
   }, [state, answer?.files, reloadSaved])
-  const [dialog, setDialog] = useState<'rename' | 'remove' | null>(null)
+  const [dialog, setDialog] = useState<'rename' | 'remove' | 'again' | null>(null)
   const gpus = useGpus(isLive && view === 'overview')
   const [kill, setKill] = useState(false)
   const [busy, setBusy] = useState<'stop' | 'kill' | null>(null)
@@ -150,6 +151,14 @@ export function RunPage({ id, view }: { id: string; view: View }) {
         { label: 'Remove from the queue', icon: 'Trash', danger: true, onClick: () => queueCall(() => sendJson('DELETE', `/api/v1/queue/${encodeURIComponent(entry)}`), 'Removed from the queue.', true) }
       )
       return items
+    }
+    const act = row?.actions
+    if (act && (act.again || act.continue || act.queue_again)) {
+      const open = (mode: 'again' | 'continue') => { openRunInTrain(answer.canonical, mode).then((why) => { if (why) toast(why, 'error') }) }
+      if (act.again) items.push({ label: 'Run again', icon: 'Play', onClick: () => open('again') })
+      if (act.continue) items.push({ label: 'Continue', icon: 'RotateCcw', onClick: () => open('continue') })
+      if (act.queue_again) items.push({ label: 'Queue again', icon: 'ListPlus', onClick: () => setDialog('again') })
+      items.push({ sep: true, label: '' })
     }
     if (answer.kind === 'history' && row) items.push({ label: 'Rename', icon: 'Pencil', onClick: () => setDialog('rename') })
     items.push({ label: 'Download newest LoRA', icon: 'Download', href: newest?.url, download: true, disabled: !newest, note: noFiles ? why : !newest ? 'No LoRA saved yet' : newest.name })
@@ -238,6 +247,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
         {answer && view === 'settings' && state && <RunSettingsView id={answer.canonical} state={state} />}
       </div>
       {dialog === 'rename' && answer && <RenameDialog id={answer.canonical} current={row?.label ?? ''} onClose={() => setDialog(null)} onDone={list.reload} />}
+      {dialog === 'again' && answer && <QueueAgainDialog ids={[answer.canonical]} names={{ [answer.canonical]: row?.name ?? name }} onClose={() => setDialog(null)} onDone={list.reload} />}
       {dialog === 'remove' && answer && <RemoveDialog ids={[answer.canonical]} hasVast={/vast/i.test(row?.where.place ?? '')} onClose={() => setDialog(null)} onDone={() => navigate(RUNS_HREF)} />}
       {kill && (
         <Dialog

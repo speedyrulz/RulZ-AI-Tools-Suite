@@ -1986,16 +1986,11 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         if cfg.transformer_link:  # a Civitai / Hugging Face link: the file first, before anything reads the model
             self._materialize_link(cfg)
-        from .runplan import check_edit_settings, edit_run_settings
+        from . import runplan
 
-        for note in edit_run_settings(cfg):  # an edit run: probes, remote render and side-GPU jobs off (said once)
-            log.info("%s", note)
-        check_edit_settings(cfg)
-        from .runplan import expert_pair_settings
-
-        for note in expert_pair_settings(cfg):  # Wan 2.2 A14B: the weight average and the render helper off
-            log.info("%s", note)
-        cfg.validate()
+        # an edit run's and Wan 2.2 A14B's settings and refusals, then validate() (the new UI's blocking runs the same
+        # on a copy before a start)
+        runplan.first_checks(cfg, say=lambda note: log.info("%s", note))
         for i, row in enumerate(lora_merge.rows(cfg), 1):  # (a malformed row raises): before any download
             if not Path(row["path"]).expanduser().is_file():
                 raise FileNotFoundError(f"merge_loras row {i}: file not found: {row['path']}")
@@ -2036,7 +2031,7 @@ class Trainer(RaceParallelMixin):
         self.model_dir = self.arch.resolve_for_config(cfg)
         self.arch = detect_arch(cfg, self.model_dir)
         cfg.model_arch = self.arch.name
-        for note in expert_pair_settings(cfg, self.arch):  # (again: a single file names its own family only now)
+        for note in runplan.expert_pair_settings(cfg, self.arch):  # (again: a single file names its family only now)
             log.info("%s", note)
         if self.arch.name == "sdxl":  # found by its folder or file only now: validate() may have guessed another family
             cfg.validate_sdxl()

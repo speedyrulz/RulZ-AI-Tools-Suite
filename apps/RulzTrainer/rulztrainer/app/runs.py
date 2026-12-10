@@ -319,6 +319,10 @@ class FleetRun(Run):
         super().__init__(run_id)
         self._rec = record
 
+    def fleet_record(self) -> dict:
+        """The fleet's record of this run (scripts/vast/rulz_fleet.py: its config, states_pulled, ...)."""
+        return self._rec
+
     def summary(self) -> dict:
         rec = self._rec
         inst = rec.get("instance")
