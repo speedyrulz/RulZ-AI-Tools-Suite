@@ -17,6 +17,7 @@ page and a headless form (the new UI's settings draft) run the same code:
 Nothing here imports NiceGUI or webui (webui runs as __main__: importing it would load a second copy)."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import inspect
 import math
@@ -28,6 +29,7 @@ from typing import Any, Callable, NamedTuple
 
 from rulztrainer import capabilities
 from rulztrainer import combined as _combined
+from rulztrainer import modellink
 from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO_DEFAULT_OFF,
                                 AUTOMAGIC, KEEL, KEEL_FB, MEGAPIXEL_CHOICES, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
                                 VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
@@ -1261,6 +1263,30 @@ ROLES = {  # what wire(role, *keys) hangs on the keys' controls (Form.w, else Fo
                     "settings (new_training, on the picker's user_listeners: the browser's event, never a value set "
                     "by the program)",
 }
+def identity_recipe(values: dict) -> dict:
+    """The form values the Identity preset sets over `values` (a form snapshot): the recipe's settings (PRESETS
+    ["identity"], each one a control of the same name) and the probe prompts apply_preset fills in while they are
+    empty. Nothing else: the preset never touches a value it does not set."""
+    prompts = {k: str(values.get(k) or "").strip() for k in ("trigger_word", "probe_face_prompt", "probe_body_prompt")}
+    out = apply_preset(prompts, "identity")
+    for key in ("trigger_word", "preset"):
+        out.pop(key, None)
+    return {k: v for k, v in out.items() if k in PRESETS["identity"] or v != prompts.get(k)}
+
+
+# in a preset snapshot, beside the controls' values (no control has these keys): the values prodigyplus held, the loaded
+# config (form.base_state()) and its model_arch (explicit_arch)
+PRESET_HELD_KEY, PRESET_BASE_KEY, PRESET_ARCH_KEY = "_prodigyplus_held", "_base", "_explicit_arch"
+PRESET_PRIVATE_KEYS = (PRESET_HELD_KEY, PRESET_BASE_KEY, PRESET_ARCH_KEY)
+QUANT_KEYS = ("model_file_quant", "text_encoder_file_quant")  # the download formats (set_quant_options)
+
+
+def legacy_preset_snapshot(snapshot) -> bool:
+    """A preset snapshot kept before 4.87.0: a TrainConfig (its dict in a saved state), not the form's raw values. A
+    form snapshot always holds model_preset, which TrainConfig has no field for."""
+    return isinstance(snapshot, TrainConfig) or (isinstance(snapshot, dict) and "model_preset" not in snapshot)
+
+
 IDENTITY_NOTE = ("Identity preset applied ({n} settings: region loss, LoRA+ 4, adamw8bit, crops without upscaling, "
                  "SAM 3 masks, probes every 25, best/early-stop, curriculum 0.5, loss watch + per-image lr). Set "
                  "face/body references and check the probe prompts.")
@@ -1271,9 +1297,10 @@ class RulesEngine:
     """The classic form's Model rules and the value-changing reactions they set off, over the form's controls.
 
     `form` is a webui.Form (or anything with w, extras, quant_copies, family_mirrors, family_notes, family_callbacks,
-    family_note(key), notify(message, **kw), to_config() and from_config(cfg)); the engine reads those when it runs,
-    so a test that swaps form.w sees the new controls. Its state is the form's: Form exposes each attribute under its
-    old name. `advanced` (the Advanced switch) and `preset_snapshot` (the settings from before the Identity preset)
+    family_note(key), notify(message, **kw), to_config(), from_config(cfg), snapshot() and restore(values,
+    explicit_arch=...), and optionally base_state() / restore_base(data) and load_scope()); the engine reads those when
+    it runs, so a test that swaps form.w sees the new controls. Its state is the form's: Form exposes each attribute
+    under its old name. `advanced` (the Advanced switch) and `preset_snapshot` (the settings from before the Identity preset)
     are page state: the owner sets the first and keeps both over a reload (page_state, restore_page_state)."""
 
     def __init__(self, form):
@@ -1303,7 +1330,9 @@ class RulesEngine:
         # whether a Rank change moves Alpha now, set by the form's owner: the classic page's "Advanced is off"
         # (advanced_off, the default); the draft's "lora_alpha is not the owner's"
         self.alpha_follows_rank: Callable[[], bool] = self.advanced_off
-        self.preset_snapshot: TrainConfig | None = None  # the settings from before the Identity preset was switched on
+        # the form's raw values from before the Identity preset was switched on (form.snapshot(); a TrainConfig when
+        # restored from a state saved before 4.87.0)
+        self.preset_snapshot: dict | TrainConfig | None = None
         self.preset_applying = False  # on_preset_toggle is loading the preset's values (or the ones before it)
         self.review: Callable[[], Any] | None = None  # the owner's job after a change its review follows
         self.wired: list[tuple[str, tuple]] = []  # (role, keys) in the order wire() was called
@@ -1364,6 +1393,11 @@ class RulesEngine:
 
     def control(self, key: str):
         return self.w[key] if key in self.w else self.extras[key]
+
+    def load_scope(self):
+        """The form's load scope (Form.load_scope), or none for a form without one."""
+        scope = getattr(self.form, "load_scope", None)
+        return scope() if scope is not None else contextlib.nullcontext()
 
     def label(self, role: str):
         return self.labels.setdefault(role, Sink())
@@ -1841,7 +1875,8 @@ class RulesEngine:
         restored turbo mode (on_turbo_mode sets it on every change, loading or not)."""
         snapshot = self.preset_snapshot
         return {"advanced": bool(self.advanced),
-                "preset_snapshot": snapshot.to_dict() if snapshot is not None else None,
+                "preset_snapshot": (snapshot.to_dict() if isinstance(snapshot, TrainConfig)
+                                    else dict(snapshot) if snapshot is not None else None),
                 "prodigyplus_held": dict(self.prodigyplus_held),
                 "save_path_typed": bool(self.save_path_typed), "last_save_path": str(self.last_save_path),
                 "hf_source_by_family": bool(self.hf_source_by_family),
@@ -1859,7 +1894,12 @@ class RulesEngine:
         self.set_advanced(bool(state.get("advanced")))
         try:
             snapshot = state.get("preset_snapshot")
-            self.preset_snapshot = TrainConfig.from_dict(snapshot) if snapshot else None
+            if not snapshot or not isinstance(snapshot, dict):
+                self.preset_snapshot = None
+            elif legacy_preset_snapshot(snapshot):  # saved before 4.87.0: switching off loads it as before
+                self.preset_snapshot = TrainConfig.from_dict(snapshot)
+            else:
+                self.preset_snapshot = dict(snapshot)
         except (TypeError, ValueError):
             self.preset_snapshot = None
         held = state.get("prodigyplus_held")
@@ -1918,8 +1958,12 @@ class RulesEngine:
         return not self.advanced
 
     def on_preset_toggle(self, e) -> None:
-        """The Identity preset switch: on keeps the settings as they are (the snapshot) and loads the identity recipe
-        over them, like Load; off loads the snapshot back. A sync of the switch (from_config, restore) does neither."""
+        """The Identity preset switch: on keeps every control's raw value (form.snapshot(), as Undo and a reload do)
+        and puts the identity recipe's values over them (identity_recipe), changing nothing else; off puts the snapshot
+        back (form.restore). Not through to_config()/from_config(): to_config() builds what Start uses, so it drops or
+        rewrites values the page hides (a soup or noise file list while that run is off, its Steps, sample pictures of
+        another family, the model link while Hugging Face is picked, the FP4 backward cache without FP4), and they
+        would be lost from the form both ways. A sync of the switch (from_config, restore) does neither."""
         note = self.label("identity_preset")
         if self.preset_sync and not e.value:
             note.text = ""  # a loaded config without the preset
@@ -1928,18 +1972,47 @@ class RulesEngine:
         self.preset_applying = True
         try:
             if e.value:
-                snapshot = self.to_config()
-                # to_config() gives Start 0 steps while a noise or soup run is on: keep the Steps box's own value, or
-                # the preset would load 0 into it and switching the preset off would not bring the old value back
-                raw = self.w["steps"].value
-                if not snapshot.steps and raw not in (None, ""):
-                    snapshot.steps = int(raw)
-                snapshot.preset = ""  # the switch already reads on; the snapshot is pre-preset
+                snapshot = copy.deepcopy(self.form.snapshot())  # (rows and lists: never the controls' own objects)
+                snapshot["preset_toggle"] = False  # the switch already reads on; the snapshot is pre-preset
+                # the values prodigyplus holds while it locks their boxes (the snapshot has the locked ones): put back
+                # with it, so leaving prodigyplus after switching the preset off still gives the user's values
+                snapshot[PRESET_HELD_KEY] = dict(self.prodigyplus_held)
+                # and the loaded config (the settings without a control) and its model_arch: a Load while the preset
+                # is on replaces both, and switching off gives back the settings from before it, all of them
+                base_state = getattr(self.form, "base_state", None)
+                snapshot[PRESET_BASE_KEY] = base_state() if base_state is not None else None
+                snapshot[PRESET_ARCH_KEY] = list(self.explicit_arch) if self.explicit_arch else None
                 self.preset_snapshot = snapshot
-                self.form.from_config(TrainConfig.from_dict(apply_preset(snapshot.to_dict(), "identity")))
+                # only the recipe's values (setting a control the recipe does not change can still change it: the
+                # race rows re-read their text, the datasets picker starts a new run of picks), and the download
+                # formats as they are: restore() picks them for the model again first, which fills an empty one
+                quants = {k: snapshot[k] for k in QUANT_KEYS if k in snapshot}
+                with self.load_scope():
+                    self.form.restore({**quants, **identity_recipe(snapshot), "preset_toggle": True})
                 note.text = IDENTITY_NOTE.format(n=len(PRESETS["identity"]))
-            elif self.preset_snapshot is not None:
+            elif legacy_preset_snapshot(self.preset_snapshot):  # (a state saved before 4.87.0)
                 self.form.from_config(self.preset_snapshot)
+                note.text = "Previous settings restored."
+            elif self.preset_snapshot is not None:
+                values = {**copy.deepcopy(self.preset_snapshot), "preset_toggle": False}
+                now = self.form.snapshot()  # only the controls that differ (the download formats always, as on)
+                values = {k: v for k, v in values.items()
+                          if k in PRESET_PRIVATE_KEYS or k in QUANT_KEYS or k not in now or now[k] != v}
+                held = values.pop(PRESET_HELD_KEY, None)
+                has_base, base = PRESET_BASE_KEY in values, values.pop(PRESET_BASE_KEY, None)
+                arch = {"explicit_arch": values.pop(PRESET_ARCH_KEY)} if PRESET_ARCH_KEY in values else {}
+                restore_base = getattr(self.form, "restore_base", None)
+                link = self.w.get("transformer_link")
+                if link is not None and modellink.strip_token(link.value) == values.get("transformer_link"):
+                    values.pop("transformer_link")  # the snapshot keeps no Civitai token: a typed one stays
+                with self.load_scope():  # (as Undo's roll_back: nothing that follows the form puts its own values in)
+                    if has_base and restore_base is not None and base != self.form.base_state():
+                        restore_base(base)  # (a Load while the preset was on: the loaded config from before it)
+                    self.form.restore(values, **arch)
+                if isinstance(held, dict) and self.prodigyplus_held:  # (as restore_page_state)
+                    for key in PRODIGYPLUS_LOCKS:
+                        if key in held and held_value(held[key]):
+                            self.prodigyplus_held[key] = held[key]
                 note.text = "Previous settings restored."
         finally:
             self.preset_applying = False

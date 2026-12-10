@@ -246,3 +246,213 @@ def test_the_identity_preset_keeps_steps_with_a_noise_or_soup_run_on(webui_modul
     f.rules.settle()
     assert f.w["steps"].value == 1500
     assert f.to_config().steps == 0  # Start still gets 0 steps for the noise or soup run
+
+
+# ---- the Identity preset changes only what its recipe sets (4.87.0): values the page hides survive both ways
+def _hidden_case(webui_module, f, case):
+    """Put a value the page hides into the form; returns {key: value} to check and a check that to_config() indeed
+    drops or rewrites it (so the case is a hidden one)."""
+    w = f.w
+    if case in ("soup", "noise"):
+        w[f"{case}_files"].value = "a.safetensors\nb.safetensors"
+        w[f"{case}_run"].value = False
+        return {f"{case}_files": "a.safetensors\nb.safetensors"}, lambda cfg: getattr(cfg, f"{case}_files") == []
+    if case == "sample_pictures":
+        vals = {"sample_start_images": "start.png", "sample_end_images": "end.png",
+                "sample_reference_images": "ref.png"}
+        for k, v in vals.items():
+            w[k].value = v
+        return vals, lambda cfg: not (cfg.sample_start_images or cfg.sample_end_images or cfg.sample_reference_images)
+    if case == "model_link":
+        w["transformer_link"].value = "https://civitai.com/models/12345?modelVersionId=678"
+        w["model_source"].value = webui_module.HF_SOURCE  # (the link is typed with Single files picked)
+        return ({"transformer_link": w["transformer_link"].value},
+                lambda cfg: cfg.transformer_link == "")
+    if case == "fp4_cache":
+        w["nvfp4_backward_cache"].value = True
+        assert w["nvfp4_backward"].value != "fp4"
+        return {"nvfp4_backward_cache": True}, lambda cfg: cfg.nvfp4_backward_cache is False
+    raise AssertionError(case)
+
+
+@pytest.mark.parametrize("case", ["soup", "noise", "sample_pictures", "model_link", "fp4_cache"])
+def test_the_identity_preset_keeps_values_the_page_hides(webui_module, case):
+    """Before 4.87.0 the switch went through to_config(), which builds what Start uses: a soup or noise file list typed
+    while that run is off, sample pictures of another family, the model link while Hugging Face is picked and the FP4
+    backward cache without FP4 were gone from the form after switching it on, and switching it off did not bring them
+    back. Now every control the recipe does not set keeps its value, and off gives back every control's value."""
+    f = webui_module.headless_form()
+    f.rules.settle()
+    f.w["optimizer"].value = "adamw"
+    kept, hidden = _hidden_case(webui_module, f, case)
+    f.rules.settle()
+    assert hidden(f.to_config()), "the case is not one the page hides"
+    before = f.snapshot()
+    f.w["preset_toggle"].value = True
+    f.rules.settle()
+    on = f.snapshot()
+    assert {k: on[k] for k in kept} == kept
+    recipe = rules.identity_recipe(before)
+    assert f.w["optimizer"].value == "adamw8bit" and f.w["lora_plus_ratio"].value == 4.0
+    assert f.to_config().preset == "identity"
+    changed = {k for k in before if on.get(k) != before[k]}
+    assert changed <= set(recipe) | {"preset_toggle"}, sorted(changed - set(recipe))
+    f.w["preset_toggle"].value = False
+    f.rules.settle()
+    assert f.snapshot() == before
+
+
+def test_the_identity_preset_recipe_fills_only_empty_probe_prompts():
+    filled = rules.identity_recipe({"trigger_word": " ohwx ", "probe_face_prompt": "", "probe_body_prompt": "mine"})
+    assert "ohwx" in filled["probe_face_prompt"] and "probe_body_prompt" not in filled
+    assert set(filled) - {"probe_face_prompt"} == set(rules.PRESETS["identity"])
+
+
+def test_the_identity_preset_off_keeps_a_typed_civitai_token(webui_module):
+    """The snapshot keeps no Civitai token (form.snapshot strips it): switching off leaves a link whose only
+    difference is the token as it is."""
+    f = webui_module.headless_form()
+    f.rules.settle()
+    link = "https://civitai.com/models/12345?modelVersionId=678&token=secret"
+    f.w["transformer_link"].value = link
+    f.w["preset_toggle"].value = True
+    f.rules.settle()
+    assert "secret" not in json.dumps(f.rules.page_state()["preset_snapshot"])
+    f.w["preset_toggle"].value = False
+    f.rules.settle()
+    assert f.w["transformer_link"].value == link
+
+
+def test_the_identity_preset_snapshot_survives_a_reload(webui_module):
+    """page_state keeps the raw snapshot (JSON) and restore_page_state takes it back: off after a reload still gives
+    back the hidden values."""
+    f = webui_module.headless_form()
+    f.rules.settle()
+    f.w["soup_files"].value = "a.safetensors"
+    f.w["learning_rate"].value = 0.0002
+    before = f.snapshot()
+    f.w["preset_toggle"].value = True
+    f.rules.settle()
+    state = json.loads(json.dumps(f.rules.page_state()))
+    form = json.loads(json.dumps(f.snapshot()))
+    g = webui_module.headless_form()
+    g.restore(form)
+    g.rules.restore_page_state(state)
+    g.rules.settle()
+    g.w["preset_toggle"].value = False
+    g.rules.settle()
+    assert g.w["soup_files"].value == "a.safetensors" and g.w["learning_rate"].value == 0.0002
+    assert json.loads(json.dumps(g.snapshot())) == json.loads(json.dumps(before))
+
+
+def test_the_identity_preset_snapshot_saved_before_4_83_still_switches_off(webui_module):
+    """A state saved before 4.87.0 holds a TrainConfig's dict: switching off loads it as those versions did."""
+    f = webui_module.headless_form()
+    f.rules.settle()
+    old = f.to_config()
+    old.learning_rate = 0.0003
+    f.w["preset_toggle"].value = True
+    f.rules.settle()
+    state = {**f.rules.page_state(), "preset_snapshot": old.to_dict()}
+    f.rules.restore_page_state(state)
+    assert isinstance(f.rules.preset_snapshot, rules.TrainConfig)
+    f.w["preset_toggle"].value = False
+    f.rules.settle()
+    assert f.w["learning_rate"].value == 0.0003 and f.w["optimizer"].value == old.optimizer
+
+
+def test_the_identity_preset_off_keeps_what_prodigyplus_holds(webui_module):
+    """prodigyplus locks Learning rate, Weight average and Max grad norm and holds the user's values; switching the
+    preset on and off must not make the locked values the held ones (leaving prodigyplus then gave Learning rate
+    1.0)."""
+    f = webui_module.headless_form()
+    f.rules.settle()
+    f.w["learning_rate"].value = 0.0003
+    f.w["max_grad_norm"].value = 2.0
+    f.w["optimizer"].value = "prodigyplus"
+    f.rules.settle()
+    held = dict(f.rules.prodigyplus_held)
+    f.w["preset_toggle"].value = True
+    f.rules.settle()
+    assert f.w["optimizer"].value == "adamw8bit" and f.w["learning_rate"].value == 0.0001
+    f.w["preset_toggle"].value = False
+    f.rules.settle()
+    assert f.w["optimizer"].value == "prodigyplus" and f.rules.prodigyplus_held == held
+    f.w["optimizer"].value = "adamw"
+    f.rules.settle()
+    assert (f.w["learning_rate"].value, f.w["max_grad_norm"].value) == (0.0003, 2.0)
+
+
+def test_the_identity_preset_off_gives_back_the_loaded_config_from_before_it(webui_module):
+    """A Load while the preset is on (a config with the preset) replaces the loaded config (the settings without a
+    control) and its model_arch; switching off gives back the ones from before the preset with the controls."""
+    f = webui_module.headless_form()
+    f.rules.settle()
+    a = f.to_config()
+    a.model_arch, a.lora_dropout = "krea2", 0.1  # (lora_dropout: no control)
+    f.from_config(a)
+    f.rules.settle()
+    base, arch = f.base_state(), f.rules.explicit_arch
+    assert arch is not None
+    f.w["preset_toggle"].value = True
+    f.rules.settle()
+    b = f.to_config()
+    b.model_arch, b.lora_dropout = "auto", 0.2
+    f.from_config(b)
+    f.rules.settle()
+    assert f.w["preset_toggle"].value is True and f.rules.explicit_arch is None
+    f.w["preset_toggle"].value = False
+    f.rules.settle()
+    assert f.base_state() == base and f.rules.explicit_arch == arch and f.to_config().lora_dropout == 0.1
+
+
+def test_the_identity_preset_snapshot_is_a_copy_of_the_rows(webui_module):
+    """The snapshot holds copies: a dataset row edited while the preset is on is not in what switching off gives
+    back."""
+    f = webui_module.headless_form()
+    f.rules.settle()
+    f.w["datasets"].value = [{"path": "datasets/a", "resolutions": [], "repeats": 2}]
+    before = f.snapshot()
+    f.w["preset_toggle"].value = True
+    f.rules.settle()
+    rows = f.w["datasets"].value
+    rows[0]["repeats"] = 7
+    f.w["datasets"].value = rows
+    assert f.w["datasets"].value[0]["repeats"] == 7
+    f.w["preset_toggle"].value = False
+    f.rules.settle()
+    assert f.w["datasets"].value == before["datasets"]
+
+
+def test_the_identity_preset_runs_in_the_form_load_scope(webui_module):
+    """As Undo's roll_back: the restores run in the form's load scope, so nothing that follows the form (the setup
+    Wizard's family values) puts its own values over them; its end listeners run once per switch."""
+    f = webui_module.headless_form()
+    f.rules.settle()
+    seen = []
+    f.load_end_listeners = [lambda: seen.append(f.in_load())]
+    f.w["preset_toggle"].value = True
+    f.rules.settle()
+    f.w["preset_toggle"].value = False
+    f.rules.settle()
+    assert seen == [False, False]
+
+
+def test_the_identity_preset_sets_no_control_its_recipe_leaves_alone(webui_module, monkeypatch):
+    """Switching on sets only the recipe's controls (and the download formats, as they are): setting any other one
+    can change it even with its own value (the race rows re-read their text, the datasets picker starts a new run of
+    picks). Switching off sets only the controls that differ from the snapshot."""
+    f = webui_module.headless_form()
+    f.rules.settle()
+    f.w["optimizer"].value = "adamw"
+    set_keys = []
+    real = f.restore
+    monkeypatch.setattr(f, "restore", lambda values, **kw: (set_keys.append(set(values)), real(values, **kw))[1])
+    f.w["preset_toggle"].value = True
+    f.rules.settle()
+    allowed = set(rules.PRESETS["identity"]) | {"probe_face_prompt", "probe_body_prompt", "preset_toggle"}
+    assert set_keys[0] <= allowed | set(rules.QUANT_KEYS)
+    f.w["preset_toggle"].value = False
+    f.rules.settle()
+    assert "datasets" not in set_keys[1] and "race_configs" not in set_keys[1]
+    assert "optimizer" in set_keys[1] and f.w["optimizer"].value == "adamw"
