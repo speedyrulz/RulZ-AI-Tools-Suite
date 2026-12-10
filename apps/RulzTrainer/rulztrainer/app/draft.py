@@ -734,14 +734,17 @@ class Draft:
 
     @classmethod
     def _issues(cls, pending) -> list[dict]:
-        """After the lock is released: the run's own check (TrainConfig.validate, which includes a race's and resolves
-        the dataset paths) on the copy _read_config made. Never raises: whatever goes wrong while checking is an
-        issue, so an answer always comes."""
+        """After the lock is released: the trainer's own first checks (runplan.first_checks: an edit run's and Wan 2.2
+        A14B's settings and refusals, then TrainConfig.validate, which includes a race's and resolves the dataset
+        paths) on the copy _read_config made. Never raises: whatever goes wrong while checking is an issue, so an
+        answer always comes."""
         if isinstance(pending, list):
             return pending
+        from rulztrainer import runplan
+
         _QUIET.threads.add(threading.get_ident())
         try:
-            pending.validate()
+            runplan.first_checks(pending)
         except (TypeError, ValueError) as e:
             return [cls._issue(pending, str(e))]
         except Exception as e:  # noqa: BLE001 - a check that broke is still a reason the run would not start
@@ -1306,6 +1309,49 @@ class Draft:
         """The draft's settings as a TrainConfig (Form.to_config; raises what it raises) when (ident, rev) is the
         draft's: (200, the config) or (409, the rev answer)."""
         return self._checked(ident, rev, lambda: self.form.to_config(), answer=False)
+
+    def run_config_checked(self, ident, rev) -> tuple[int, Any]:
+        """For Start and Add to queue: (200, (the config, the number boxes to_config read empty)) when (ident, rev) is
+        the draft's, else (409, the rev answer). Raises what to_config raises."""
+        def inner():
+            cfg = self.form.to_config()
+            return cfg, list(getattr(self.form, "emptied", None) or [])
+
+        return self._checked(ident, rev, inner, answer=False)
+
+    def summary_state(self) -> dict:
+        """What the summary is worked out from, taken in one go under the draft's lock: {"id", "rev", "config": a
+        TrainConfig or None, "invalid": to_config's refusal text or "", "changes": the owner's keys whose value differs
+        from the app's (app_values), in the page's order, without keys hidden or greyed out now: [{"key", "label",
+        "value", "app"}]}."""
+        with self._request():
+            out: dict = {"id": self.id, "rev": self.rev, "config": None, "invalid": ""}
+            try:
+                out["config"] = self.form.to_config()
+            except Exception as e:  # noqa: BLE001 - what the classic page refuses on Start: the summary says it
+                text = str(e) if isinstance(e, (TypeError, ValueError)) else f"{type(e).__name__}: {e}"
+                out["invalid"] = f"A setting is invalid: {text}"
+            values = self.form.snapshot(self._values)
+            self._values = values
+            if self.hidden == self._table_hidden:
+                effective = self.form.rules.effective_family()
+                family = rules.visibility_family(values, effective)
+
+                def shown(k):
+                    return rules.visible(k, values, effective, family)
+            else:
+                def shown(k):
+                    return not self.hidden(k)
+            order = {k: i for i, k in enumerate(spec_order())}
+            owned = sorted((k for k in self.keys() if k in self._origins and shown(k)
+                            and getattr(self.control(k), "enabled", True)),
+                           key=lambda k: (order.get(k, len(order)), k))
+            app = self.app_values(owned)
+            labels = spec_labels()
+            out["changes"] = [{"key": k, "label": labels.get(k) or k, "value": json_safe(values.get(k)),
+                               "app": json_safe(app.get(k))}
+                              for k in owned if not same(json_safe(values.get(k)), json_safe(app.get(k)))]
+            return out
 
     def state_checked(self, ident, rev) -> tuple[int, dict]:
         """A whole copy of the draft as its file keeps it (_state(): form, origins, base, base_source, engine, kept)

@@ -693,50 +693,125 @@ def start_training(cfg: TrainConfig) -> str:
         return _start_training(cfg)
 
 
+def start_training_result(cfg: TrainConfig) -> dict:
+    """start_training for a caller that needs more than the message (the new UI's POST /draft/start): {"ok": started,
+    "message": start_training's text, "job_dir": the started run's folder or None}. The same checks and the same
+    start, under the same lock. An exception after the process was started (recording the job) does not hide that it
+    started: {"ok": True, ..., "notice": what failed}; one before it passes to the caller."""
+    with JOB.start_lock:
+        before = JOB.proc
+        try:
+            return _start_run(cfg)
+        except Exception as e:
+            proc = JOB.proc
+            if proc is None or proc is before:
+                raise
+            return {"ok": True, "message": f"Started job '{cfg.job_name}' (pid {proc.pid}).",
+                    "job_dir": JOB.job_dir, "notice": f"The run started, but recording it failed: "
+                                                      f"{type(e).__name__}: {e}"}
+
+
+def start_checks(cfg: TrainConfig, recovery_note: str | None = None, *, reattach: bool = True, merge_issues=None,
+                 guard: bool = False):
+    """Start's refusals in the order Start checks them, each a text as Start shows it; a caller takes the first
+    (start_refusal) or all of them (the new UI's blocking). Writes nothing. reattach=False: the job state as this
+    process knows it (jobs.current), without picking up a job another WebUI started (the new UI's summary; the click
+    checks again with reattach). merge_issues: merge_loras_issues(cfg) when the caller already has them. guard: a
+    check that raises is itself a refusal ("<Type>: <text>") and the checks after it still run (blocking); without it
+    the exception passes, as classic Start has it."""
+    from rulztrainer.runplan import check_state_paths
+
+    def state_paths():
+        try:
+            check_state_paths(cfg)
+        except ValueError as e:
+            return str(e)
+        return None
+
+    def running():
+        if reattach:
+            reattach_job()
+        return "A training job is already running." if _running() else None
+
+    def live_test():
+        live = lt_live_test()  # a LoRA test owns its GPUs until it ends (Test LoRAs tab)
+        return (f"Not started: LoRA test {live} is running and uses the GPUs. Wait for it or stop it first."
+                if live else None)
+
+    def datasets():
+        missing = [sp.path or "(none picked)" for sp in cfg.dataset_specs()
+                   if not sp.path or not Path(sp.path).is_dir()]
+        return f"Dataset folder not found: {', '.join(missing)}" if missing else None
+
+    def reg():
+        return f"Regularisation folder not found: {cfg.reg_dir}" \
+            if cfg.reg_dir and not Path(cfg.reg_dir).is_dir() else None
+
+    def foreign():
+        found = cfg.foreign_sampling_files()  # TrainConfig.validate refuses it in the job too: said here instead
+        return (f"Not started: this run trains {cfg.arch_name()}, but these settings name another model's files: "
+                f"{'; '.join(found)}. Clear them (or set auto).") if found else None
+
+    def link():
+        problem = modellink.link_problem(cfg)  # a model link: the offline rules (downloaded at the run's start)
+        return f"Not started: {problem}" if problem else None
+
+    def files():
+        if cfg.model_source == "files":
+            for n in ("transformer_file", "text_encoder_file", "vae_file"):
+                if getattr(cfg, n) and not Path(getattr(cfg, n)).is_file():
+                    return f"{n} not found: {getattr(cfg, n)!r}"
+        return None
+
+    def turbo():
+        lost = cfg.missing_turbo_lora_files()  # before the model loads: attaching it would fail after the whole load
+        return (f"Not started: {'; '.join(lost)} not found. Pick the file again, or set Turbo LoRA to auto or "
+                "none.") if lost else None
+
+    def name():
+        if recovery_note is not None:  # out-of-memory recovery carries the same run on in its own folder
+            return None
+        taken = job_name_refusal(cfg, _waiting_job_names())
+        return f"Not started: {taken}" if taken else None
+
+    yield from _checked_in_turn((state_paths, running, live_test, lambda: hf_run_block(cfg),
+                                 lambda: merge_loras_block(cfg, issues=merge_issues), datasets, reg, foreign, link,
+                                 files, turbo, name), guard)
+
+
+def _checked_in_turn(checks, guard: bool):
+    """Each check's refusal text in turn (a check gives a text or None); guard: one that raises gives "<Type>: <text>"
+    and the next still runs."""
+    for check in checks:
+        if guard:
+            try:
+                text = check()
+            except Exception as e:  # noqa: BLE001 - a check that broke is itself a reason not to go
+                text = f"{type(e).__name__}: {e}"
+        else:
+            text = check()
+        if text:
+            yield text
+
+
+def start_refusal(cfg: TrainConfig, recovery_note: str | None = None, **kw) -> str | None:
+    """Why Start does not start this run (its first refusal, start_checks), or None."""
+    return next(start_checks(cfg, recovery_note, **kw), None)
+
+
 def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
     """Start a run. recovery_note: the start is out-of-memory recovery's (oom_recovery), and the new train.log opens
     with this note; any other start begins with no recovery tries."""
-    from rulztrainer.runplan import carries_on, check_state_paths
+    return _start_run(cfg, recovery_note)["message"]
 
-    try:
-        check_state_paths(cfg)
-    except ValueError as e:
-        return str(e)
-    reattach_job()
-    if _running():
-        return "A training job is already running."
-    live_test = lt_live_test()
-    if live_test:  # a LoRA test owns its GPUs until it ends (Test LoRAs tab)
-        return f"Not started: LoRA test {live_test} is running and uses the GPUs. Wait for it or stop it first."
-    hf_block = hf_run_block(cfg)
-    if hf_block:
-        return hf_block
-    merge_block = merge_loras_block(cfg)
-    if merge_block:
-        return merge_block
-    missing = [sp.path or "(none picked)" for sp in cfg.dataset_specs() if not sp.path or not Path(sp.path).is_dir()]
-    if missing:
-        return f"Dataset folder not found: {', '.join(missing)}"
-    if cfg.reg_dir and not Path(cfg.reg_dir).is_dir():
-        return f"Regularisation folder not found: {cfg.reg_dir}"
-    foreign = cfg.foreign_sampling_files()
-    if foreign:  # TrainConfig.validate refuses it in the job too: say so here instead of in its log
-        return (f"Not started: this run trains {cfg.arch_name()}, but these settings name another model's files: "
-                f"{'; '.join(foreign)}. Clear them (or set auto).")
-    link_block = modellink.link_problem(cfg)  # a model link: the offline rules (the file is downloaded at the run's start)
-    if link_block:
-        return f"Not started: {link_block}"
-    if cfg.model_source == "files":
-        for n in ("transformer_file", "text_encoder_file", "vae_file"):
-            if getattr(cfg, n) and not Path(getattr(cfg, n)).is_file():
-                return f"{n} not found: {getattr(cfg, n)!r}"
-    lost = cfg.missing_turbo_lora_files()  # before the model loads: attaching it would fail after the whole load
-    if lost:
-        return f"Not started: {'; '.join(lost)} not found. Pick the file again, or set Turbo LoRA to auto or none."
-    if recovery_note is None:  # out-of-memory recovery carries the same run on in its own folder
-        taken = job_name_refusal(cfg, _waiting_job_names())
-        if taken:
-            return f"Not started: {taken}"
+
+def _start_run(cfg: TrainConfig, recovery_note: str | None = None) -> dict:
+    """_start_training with the started run's folder: {"ok", "message", "job_dir"} (start_training_result)."""
+    from rulztrainer.runplan import carries_on
+
+    refusal = start_refusal(cfg, recovery_note)
+    if refusal is not None:
+        return {"ok": False, "message": refusal, "job_dir": None}
     # the global _job_dir is set only once the process runs: a failed save or start leaves it on the earlier job
     job_dir = cfg.job_dir()
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -747,7 +822,7 @@ def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
     if recovery_note is None and carries_on(job_dir, cfg.resume_state):
         kept = keep_earlier_logs(job_dir)  # the first segment's log, console and status stay next to the new ones
         if kept is not None:
-            return f"Not started: {kept}"
+            return {"ok": False, "message": f"Not started: {kept}", "job_dir": None}
     for stale in ("status.json", "STOP", "RACE_DROP", "RACE_PICK"):  # (a drop or pick asked of an earlier run)
         p = job_dir / stale
         if p.exists():
@@ -764,9 +839,10 @@ def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
         proc = subprocess.Popen([sys.executable, "-m", "rulztrainer.train", "--config", str(cfg_path)],
                                 cwd=str(ROOT), env=env, stdout=console, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, **detach)
-    JOB.proc, JOB.adopted, JOB.job_dir = proc, None, job_dir
+        JOB.proc, JOB.adopted, JOB.job_dir = proc, None, job_dir  # known at once (closing the file could raise)
     _record_job(JOB.proc.pid, JOB.job_dir)
-    return f"Started job '{cfg.job_name}' (pid {JOB.proc.pid}). Config saved to {cfg_path}"
+    return {"ok": True, "message": f"Started job '{cfg.job_name}' (pid {JOB.proc.pid}). Config saved to {cfg_path}",
+            "job_dir": job_dir}
 
 
 def request_race_drop(job_dir: Path, name: str) -> None:
@@ -838,6 +914,17 @@ def validated_config(cfg: TrainConfig) -> TrainConfig:
     return cfg
 
 
+def when_valid(do, cfg: TrainConfig) -> dict:
+    """do(cfg) (start_training_result, queue_add_result) after validated_config; a config it refuses: {"ok": False,
+    "message": "A setting is invalid: ..."} (the classic text). An exception from do itself passes to the caller (the
+    new UI's routes: "Not started: ..." / "Not queued: ...")."""
+    try:
+        validated_config(cfg)
+    except (TypeError, ValueError) as e:
+        return {"ok": False, "message": f"A setting is invalid: {e}", "job_dir": None, "entry": None}
+    return do(cfg)
+
+
 def _start_queued(config: dict) -> tuple[bool, str]:
     try:
         msg = start_training(validated_config(TrainConfig.from_dict(config)))
@@ -870,35 +957,294 @@ def queue_run(cfg: TrainConfig) -> tuple[bool, str]:
     """Add a run to the queue (it starts once nothing runs). Refuses a job name the running job or a waiting run
     already uses, or whose folder holds an earlier run's output: the later run would write over the earlier one's
     files."""
-    reattach_job()
+    done = queue_add_result(cfg)
+    return done["ok"], done["message"]
+
+
+def queue_checks(cfg: TrainConfig, *, merge_issues=None, guard: bool = False):
+    """Add to queue's refusals that do not depend on the job names in use, in its order (the training state, Hugging
+    Face zips, Merge LoRAs), each a text as Add to queue shows it. The dataset and model files are not checked: they may
+    come before the run starts. merge_issues: merge_loras_issues(cfg) when the caller already has them. guard: as
+    start_checks."""
+    from rulztrainer import runplan
+
+    def state_paths():
+        try:
+            runplan.check_state_paths(cfg)
+        except ValueError as e:
+            return str(e)
+        return None
+
+    yield from _checked_in_turn((state_paths, lambda: hf_run_block(cfg, "Not queued"),
+                                 lambda: merge_loras_block(cfg, "Not queued", issues=merge_issues)), guard)
+
+
+def queue_name_checks(cfg: TrainConfig, taken: set[str], guard: bool = False):
+    """Add to queue's job-name refusals: a name the running job or a waiting run uses (taken), then a folder that holds
+    an earlier run's output. guard: as start_checks."""
+    from rulztrainer import runplan
+
+    def running_or_queued():
+        if runplan.name_in(cfg.job_name, taken):  # (on Windows `Portrait` and `portrait` are one folder)
+            free = runplan.next_free_name(cfg.job_name, taken, cfg.output_dir)
+            return (f"Job name '{cfg.job_name}' is already running or queued; give this run another job name so it "
+                    f"doesn't overwrite that one's folder ('{free}' is free).")
+        return None
+
+    yield from _checked_in_turn((running_or_queued, lambda: job_name_refusal(cfg, taken)), guard)
+
+
+def taken_job_names() -> set[str]:
+    """The job names a run added to the queue may not use: the waiting runs' and the running job's (as this process
+    knows it)."""
     taken = _waiting_job_names()
     if _running() and JOB.job_dir is not None:
         taken.add(JOB.job_dir.name)
+    return taken
+
+
+def queue_add_result(cfg: TrainConfig) -> dict:
+    """queue_run for a caller that needs the entry (the new UI's POST /draft/queue): {"ok", "message", "entry": the
+    added queue entry or None}. The checks hold the start lock; the names in use are read and the run added under the
+    queue's lock inside it, the order every other holder of both takes (queue_tick, kill_training): two adds of one
+    job name at once, or an add beside a start, cannot both pass the name check."""
+    with JOB.start_lock:
+        reattach_job()
+        refusal = next(queue_checks(cfg), None)
+        if refusal is not None:
+            return {"ok": False, "message": refusal, "entry": None}
+        with QUEUE.lock:
+            refusal = next(queue_name_checks(cfg, taken_job_names()), None)
+            if refusal is not None:
+                return {"ok": False, "message": refusal, "entry": None}
+            entry = QUEUE.add(cfg.to_dict(), label=cfg.arch_name())
+            try:  # (the entry is written: whatever fails from here on is a notice, never "Not queued")
+                n = len(QUEUE.snapshot()["waiting"])
+                running = _running()
+            except Exception as e:  # noqa: BLE001
+                return {"ok": True, "message": f"Queued '{cfg.job_name}'.", "entry": entry,
+                        "notice": f"The run was queued, but reading the queue afterwards failed: "
+                                  f"{type(e).__name__}: {e}"}
+        if not running:
+            message = f"Queued '{cfg.job_name}': nothing is running, so it starts in a moment."
+        else:
+            message = f"Queued '{cfg.job_name}' (#{n}): it starts when the runs before it are done."
+    return {"ok": True, "message": message, "entry": entry}
+
+
+# ---------------------------------------------------------------- the new UI's Train page: what blocks, the summary
+
+LINK_LATER = "The settings are checked again when the linked file is downloaded."
+CLICK_CHECKS = "Some checks run when you press Start: whether a run started elsewhere is still going"
+
+
+def config_has_link(cfg: TrainConfig) -> bool:
+    """Does the run download its model from a link at its start: transformer_link, or a race row's own while the race
+    is on (with the race off the rows are not trained)?"""
+    rows = cfg.race_configs if cfg.race and isinstance(cfg.race_configs, list) else []
+    return bool(str(cfg.transformer_link or "").strip()) or any(
+        isinstance(r, dict) and str(r.get("transformer_link") or "").strip() for r in rows)
+
+
+_LINK_FAMILIES: tuple | None = None
+
+
+def link_families() -> tuple:
+    """The families a linked file could be: every family of rulztrainer.archs.ARCH_NAMES whose model is read from a
+    single file (Arch.supports_single_files), without Wan 2.2 A14B (two expert files: modellink.link_problem refuses a
+    link for it)."""
+    global _LINK_FAMILIES
+    if _LINK_FAMILIES is None:
+        from rulztrainer.archs import ARCH_NAMES, arch_by_name
+        from rulztrainer.config import WAN22_14B_FAMILIES
+
+        _LINK_FAMILIES = tuple(n for n in ARCH_NAMES if n not in WAN22_14B_FAMILIES
+                               and getattr(arch_by_name(n), "supports_single_files", False))
+    return _LINK_FAMILIES
+
+
+def some_family_passes(cfg: TrainConfig) -> bool:
+    """Would the trainer's first checks (runplan.first_checks) pass for this config with the model type set to one of
+    the families a linked file could be (link_families)? Each on a copy."""
+    import copy
+
     from rulztrainer import runplan
 
-    try:
-        runplan.check_state_paths(cfg)
-    except ValueError as e:
-        return False, str(e)
-    hf_block = hf_run_block(cfg, "Not queued")
-    if hf_block:
-        return False, hf_block
-    merge_block = merge_loras_block(cfg, "Not queued")
-    if merge_block:
-        return False, merge_block
+    for family in link_families():
+        trial = copy.deepcopy(cfg)
+        trial.model_arch = family
+        try:
+            runplan.first_checks(trial)
+        except Exception:  # noqa: BLE001 - this family refuses it: try the next
+            continue
+        return True
+    return False
 
-    if runplan.name_in(cfg.job_name, taken):  # (on Windows `Portrait` and `portrait` are one folder)
-        free = runplan.next_free_name(cfg.job_name, taken, cfg.output_dir)
-        return False, (f"Job name '{cfg.job_name}' is already running or queued; give this run another job name so "
-                       f"it doesn't overwrite that one's folder ('{free}' is free).")
-    refusal = job_name_refusal(cfg, taken)
-    if refusal:
-        return False, refusal
-    QUEUE.add(cfg.to_dict(), label=cfg.arch_name())
-    n = len(QUEUE.snapshot()["waiting"])
-    if not _running():
-        return True, f"Queued '{cfg.job_name}': nothing is running, so it starts in a moment."
-    return True, f"Queued '{cfg.job_name}' (#{n}): it starts when the runs before it are done."
+
+def emptied_notice(cfg: TrainConfig, emptied) -> str:
+    """The classic Start's and Add to queue's warning on number boxes read empty (each took its default), or ""."""
+    named = [f"{k} = {getattr(cfg, k)}" for k in emptied or [] if hasattr(cfg, k)]
+    return ("Empty boxes use their defaults: " + ", ".join(named)) if emptied else ""
+
+
+def _broke(e: BaseException) -> str:
+    return f"{type(e).__name__}: {e}"
+
+
+def blocking(cfg: TrainConfig, *, merge_issues=None) -> dict:
+    """What stops the new UI's Start and Add to queue for this config: {"start": [text], "queue": [text], "warnings":
+    [text]}, each list in its order with the classic texts. Both: a race's checks (validated_config, "A setting is
+    invalid: ..."), first; then classic Start's own checks (start_checks) and Add to queue's (queue_checks, the job
+    names in use as this process knows them); a model link's offline rules (modellink.link_problem) block the queue
+    too; last the trainer's own first checks (runplan.first_checks: an edit run's and Wan 2.2 A14B's refusals, then
+    TrainConfig.validate) on a copy, so a file that is missing reads "... not found" first. Every check runs, and one
+    that raises is itself a refusal ("<Type>: <text>"). The link carve-out: when the run downloads its model from a
+    link (config_has_link) with the model type on auto, the trainer reads the downloaded file before its first checks;
+    their refusal is then a warning (LINK_LATER) when some family the file could be passes them (some_family_passes),
+    and blocks when none does. Changes nothing: no job is picked up from another WebUI (the click routes check again
+    under the start lock, through start_training_result and queue_add_result). merge_issues: merge_loras_issues(cfg)
+    when the caller already has them. (some_family_passes takes ~2 to 6 ms on 19 families, measured 2026-12-10: not
+    cached.)"""
+    import copy
+
+    from rulztrainer import runplan
+
+    start: list[str] = []
+    queue: list[str] = []
+    warnings: list[str] = []
+    said: set[str] = set()
+    try:
+        validated_config(copy.deepcopy(cfg))
+    except (TypeError, ValueError) as e:
+        start.append(f"A setting is invalid: {e}")
+        queue.append(f"A setting is invalid: {e}")
+        said.add(str(e))
+    except Exception as e:  # noqa: BLE001 - a check that broke stops the run as well
+        start.append(_broke(e))
+        queue.append(_broke(e))
+    if merge_issues is None:
+        try:
+            merge_issues = merge_loras_issues(cfg)
+        except Exception as e:  # noqa: BLE001
+            merge_issues = [("error", _broke(e))]
+    start += list(start_checks(cfg, reattach=False, merge_issues=merge_issues, guard=True))
+    queue += list(queue_checks(cfg, merge_issues=merge_issues, guard=True))
+    try:
+        taken = taken_job_names()
+    except Exception as e:  # noqa: BLE001
+        queue.append(_broke(e))
+        taken = set()
+    queue += list(queue_name_checks(cfg, taken, guard=True))
+    try:
+        link = modellink.link_problem(cfg)
+    except Exception as e:  # noqa: BLE001
+        link = _broke(e)
+    if link:
+        queue.append(f"Not queued: {link}")
+        said.add(link)
+    try:
+        runplan.first_checks(copy.deepcopy(cfg))
+    except Exception as e:  # noqa: BLE001 - whatever stops the trainer's first checks stops the run
+        text = str(e) if isinstance(e, (TypeError, ValueError)) else _broke(e)
+        if text not in said:
+            later = False
+            if config_has_link(cfg) and (cfg.model_arch or "auto") == "auto":
+                try:
+                    later = some_family_passes(cfg)
+                except Exception:  # noqa: BLE001 - not worked out: the refusal blocks
+                    later = False
+            if later:
+                warnings.append(f"{text.rstrip('.')}. {LINK_LATER}")
+            else:
+                start.append(text)
+                queue.append(text)
+    return {"start": list(dict.fromkeys(start)), "queue": list(dict.fromkeys(queue)), "warnings": warnings}
+
+
+def _memo(memo, name: str, key, paths, compute):
+    return compute() if memo is None else memo(name, key, paths, compute)
+
+
+def train_summary(cfg: TrainConfig, n_gpus: int, memo=None) -> dict:
+    """The new UI's summary of a config (GET /draft/summary, without what the draft itself knows): {"rows":
+    [{"label", "text"}], "notes": {"steps", "race", "noise"}, "issues": [{"level", "message", "blocks"}], "start":
+    {"can", "why"}, "queue": {"can", "why"}, "later": the line on what only the click checks}. memo(name, key, paths,
+    compute): the caller's cache (compute() again only when key, or a path's size and change time, differ); None:
+    everything read now. What reads the dataset folders is keyed by _folder_stamp of each dataset folder, its control
+    folder and the regularisation folder (every file's size and change time: a picture added in a subfolder or a
+    caption edited in place reads again). The job and queue state are read on every call (blocking). A part that
+    raises is an issue, never an exception. Works on copies: cfg is not changed."""
+    import copy
+
+    cfg = copy.deepcopy(cfg)
+    problems: list[tuple[str, str]] = []
+
+    def safe(what, compute, fallback):
+        try:
+            return compute()
+        except Exception as e:  # noqa: BLE001 - whatever goes wrong while checking is itself an issue
+            problems.append(("error", f"{what} could not be worked out: {_broke(e)}"))
+            return fallback
+
+    specs = safe("The datasets", lambda: [sp for sp in cfg.dataset_specs() if sp.path], [])
+    folders = [sp.path for sp in specs]
+    cdirs = {sp.path: sp.control_dir for sp in specs if sp.control_dir}  # (as the classic picker.control_dirs())
+    watched = list(dict.fromkeys(folders + [str(Path(p) / c) for p, c in cdirs.items()]
+                                 + ([cfg.reg_dir] if cfg.reg_dir else [])))
+    stamps = safe("The dataset folders", lambda: tuple((p, _folder_stamp(p) if Path(p).is_dir() else None)
+                                                       for p in watched), ())
+    ds_key = json.dumps([folders, cdirs], sort_keys=True, default=str), stamps
+    data = safe("The datasets", lambda: _memo(memo, "datasets", ds_key, watched,
+                                              lambda: datasets_summary(folders, cdirs)), None)
+    yaml_key = cfg.to_yaml()
+    merge_paths = [str(r.get("path") or "") for r in cfg.merge_loras or [] if isinstance(r, dict)]
+    model_paths = [p for p in (cfg.transformer_file, cfg.transformer_file_2) if p]
+    try:
+        merge = _memo(memo, "merge", yaml_key, merge_paths + model_paths, lambda: merge_loras_issues(cfg))
+    except Exception as e:  # noqa: BLE001 - a Merge LoRAs check that broke is an error: it blocks both (as blocking)
+        merge = [("error", _broke(e))]
+    found = safe("What blocks", lambda: blocking(cfg, merge_issues=merge),
+                 {"start": [], "queue": [], "warnings": []})
+    warned = safe("The start warnings", lambda: _memo(memo, "warnings", (yaml_key, stamps), watched + model_paths,
+                                                      lambda: start_warnings(copy.deepcopy(cfg))), [])
+    checked = copy.deepcopy(cfg)  # (review_issues validates it in place; the classic rows read it after that)
+    review = safe("The review", lambda: review_issues(checked, None, data, n_gpus, warnings=warned,
+                                                      merge_issues=merge), [])
+    issues: dict[str, dict] = {}
+    for where in ("start", "queue"):
+        for text in found[where]:
+            issues.setdefault(text, {"level": "error", "message": text, "blocks": []})["blocks"].append(where)
+    for text in found["warnings"]:
+        issues.setdefault(text, {"level": "warning", "message": text, "blocks": []})
+    for level, text in review:
+        issues.setdefault(text, {"level": level, "message": text, "blocks": []})
+    counts = safe("The dataset counts", lambda: _memo(memo, "counts", ds_key, watched,
+                                                      lambda: dataset_counts(folders, cdirs)), {})
+
+    def steps_note():
+        if not specs or not all(sp.path in counts for sp in specs):  # (a folder not counted: none, as the classic)
+            return ""
+        entries = [(counts[sp.path][0], sp.repeats or 1, sp.samples or 0) for sp in specs]
+        gpus_in_use = (len([x for x in str(cfg.devices or "").split(",") if x.strip()])
+                       if cfg.multi_gpu == "data_parallel" else 1)
+        return steps_readout(cfg.steps, cfg.batch_size, cfg.gradient_accumulation, gpus_in_use, entries,
+                             crops=(cfg.crop_augment or "none") != "none")
+
+    steps = safe("The epochs note", steps_note, "")
+    race_rows = cfg.race_configs if isinstance(cfg.race_configs, list) else []
+    race_note = safe("The race line", lambda: race_summary_text(
+        len(race_rows), **{k: getattr(cfg, k) for k in RACE_SUMMARY_KEYS}) if cfg.race else "", "")
+    later = CLICK_CHECKS + (", and the linked model's download." if config_has_link(cfg) else ".")
+    rows = safe("The review rows", lambda: review_rows(checked, data), [])
+    for level, text in problems:
+        issues.setdefault(text, {"level": level, "message": text, "blocks": []})
+    order = ("error", "warning", "info")
+    return {"rows": [{"label": k, "text": v} for k, v in rows],
+            "notes": {"steps": steps, "race": race_note, "noise": ""},
+            "issues": sorted(issues.values(), key=lambda x: order.index(x["level"]) if x["level"] in order else 3),
+            "start": {"can": not found["start"], "why": found["start"][0] if found["start"] else ""},
+            "queue": {"can": not found["queue"], "why": found["queue"][0] if found["queue"] else ""},
+            "later": later}
 
 
 def _job_pid() -> int | None:
@@ -7131,9 +7477,10 @@ def merge_loras_issues(cfg) -> list[tuple[str, str]]:
         return [("error", str(e))]
 
 
-def merge_loras_block(cfg, verb: str = "Not started") -> str | None:
-    """Why a run may not start (or be queued) because of the LoRAs it merges into the model, or None."""
-    for level, text in merge_loras_issues(cfg):
+def merge_loras_block(cfg, verb: str = "Not started", issues=None) -> str | None:
+    """Why a run may not start (or be queued) because of the LoRAs it merges into the model, or None. issues:
+    merge_loras_issues(cfg) when the caller already has them."""
+    for level, text in (merge_loras_issues(cfg) if issues is None else issues):
         if level == "error":
             return f"{verb}: {text}"
     return None
@@ -11255,9 +11602,11 @@ NO_LIKENESS_GOALS = ("style", "object")  # the wizard goals with no likeness pro
 
 
 def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus: int,
-                  remote: bool = False) -> list[tuple[str, str]]:
+                  remote: bool = False, warnings=None, merge_issues=None) -> list[tuple[str, str]]:
     """What the wizard's last step points out before starting: (error | warning | info, text). `remote`: the run goes
-    to vast.ai, so what only matters on this PC (a run going here, a job name taken here) is left out."""
+    to vast.ai, so what only matters on this PC (a run going here, a job name taken here) is left out. warnings,
+    merge_issues: start_warnings(cfg) and merge_loras_issues(cfg) when the caller already has them (the new UI's
+    summary keeps them while the files they read are unchanged)."""
     out: list[tuple[str, str]] = []
     if _running() and not remote:
         out.append(("error", "A training job is already running. Stop it (Monitor tab) before starting another."))
@@ -11284,7 +11633,7 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
         if empty:
             out.append(("error", "The datasets have no images (png, jpg, webp or bmp)."))
         else:
-            out += [("warning", w) for w in start_warnings(cfg)]
+            out += [("warning", w) for w in (start_warnings(cfg) if warnings is None else warnings)]
     if cfg.reg_dir and not Path(cfg.reg_dir).is_dir() and cfg.reg_dir not in hf_all:
         out.append(("error", f"Regularisation folder not found: {cfg.reg_dir}"))
     taken = None if remote else job_name_refusal(cfg, _waiting_job_names())  # Start and Add to queue refuse it
@@ -11315,7 +11664,8 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                            ("text_encoder_file", "Text encoder"), ("vae_file", "VAE")):
             if getattr(cfg, key) and not Path(getattr(cfg, key)).is_file():
                 out.append(("error", f"{label} file not found: {getattr(cfg, key)}"))
-    out += [("error" if level == "error" else "warning", text) for level, text in merge_loras_issues(cfg)]
+    out += [("error" if level == "error" else "warning", text)
+            for level, text in (merge_loras_issues(cfg) if merge_issues is None else merge_issues)]
     for lost in cfg.missing_turbo_lora_files():  # (a Send to vast.ai uploads these from this PC too)
         out.append(("error", f"Turbo LoRA file not found ({lost}). Pick the file again, or set Turbo LoRA to auto or "
                              "none."))
@@ -11960,6 +12310,83 @@ def likeness_review_text(cfg: TrainConfig, focus: str) -> str:
     refs = " and ".join(([f"face"] if focus != "body_only" else []) + ([f"body"] if focus != "face_only" else []))
     return (f"{CHARACTER_FOCUS[focus][1].lower()}: references from your photos ({refs}), likeness check every "
             f"{cfg.probe_every} steps")
+
+
+def review_rows(cfg: TrainConfig, data: dict | None, experiment_on=None) -> list[tuple[str, str]]:
+    """The Wizard review's rows, (label, text): the classic review and the new UI's summary. data: datasets_summary of
+    the run's dataset folders (None: not counted). experiment_on(ex): is that extra of EXPERIMENTS on (the Wizard's own
+    test, which knows the values it set itself); None: its value differs from its off value."""
+    if experiment_on is None:
+        def experiment_on(ex):
+            return not _same(getattr(cfg, ex["key"], ex["off"]), ex["off"])
+    data = data or {}
+    ds_paths = [sp.path for sp in cfg.dataset_specs() if sp.path]
+    multi = {"off": f"single GPU ({cfg.device})", "data_parallel": f"data parallel on {cfg.devices}",
+             "model_split": f"model split over {cfg.devices}"}.get(cfg.multi_gpu, cfg.multi_gpu)
+    rows = [
+        ("Job", f"{cfg.job_name}  ->  {_relative(str(cfg.job_dir()))}/"),
+        ("Datasets" if len(ds_paths) > 1 else "Dataset", datasets_line(cfg, data)),  # photos and steps first
+        ("Trigger word", cfg.trigger_word or "(none)"),
+        ("Resolution", ", ".join(f"{mp:g} MP" for mp in cfg.resolutions)
+         + (" (datasets with their own: those)" if any(sp.resolutions for sp in cfg.dataset_specs()) else "")),
+        ("Training", f"{cfg.steps} steps, batch {cfg.batch_size}, lr {cfg.learning_rate:g}, {cfg.optimizer}"
+                     + (f", {ADAPTER_NAMES[cfg.network_type]} rank {cfg.lora_rank} / alpha {cfg.lora_alpha:g}"
+                        if cfg.network_type in ADAPTER_NAMES and not cfg.finetune else
+                        f", DeLoRA rank {cfg.lora_rank} / lambda {cfg.delora_lambda:g}"
+                        if cfg.network_type == "delora" and not cfg.finetune else
+                        f", {RANK_NAMES[cfg.network_type]} rank {cfg.lora_rank}"  # (PSOFT: a rank, no alpha)
+                        if cfg.network_type in RANK_NAMES and not cfg.finetune else "")
+                     + ((f" (scaled to alpha = rank: trains at {trained_optimizer(cfg)[1]:.1e})"
+                         if trained_optimizer(cfg)[1] != effective_optimizer(cfg)[1] else
+                         f" (acts like lr {lr_at_alpha_rank(cfg):.1e} at alpha = rank)")
+                        if alpha_differs(cfg) and lr_at_alpha_rank(cfg) is not None else "")),
+        # the model and the GPU, then the rest
+        ("Model", model_review_text(cfg)),
+        ("GPUs", f"{multi}; model quant {cfg.transformer_quant}, text encoder quant {cfg.text_encoder_quant}"),
+        *extra_review_rows(cfg),
+        ("Experimental", ", ".join(ex["title"] for ex in EXPERIMENTS if experiment_on(ex)) or "none"),
+        ("Saving", f"every {cfg.save_every} steps; samples every {cfg.sample_every} steps "
+                   f"({len(cfg.sample_prompts)} prompts)"),
+    ]
+    if cfg.preset == "identity":
+        rows.append(("Likeness", likeness_review_text(cfg, character_focus(cfg))))
+    return rows
+
+
+# the Train tab's race settings its summary line reads (race_summary_text)
+RACE_SUMMARY_KEYS = ("steps", "probe_every", "race_warmup_probes", "race_drop_lowest", "race_follow", "race_pick",
+                     "race_patience_drop", "race_patience", "race_patience_rising")
+
+
+def race_summary_text(n_rows: int, *, steps, probe_every, race_warmup_probes, race_drop_lowest, race_follow,
+                      race_pick, race_patience_drop, race_patience, race_patience_rising) -> str:
+    """The Train tab's race summary line for a race of n_rows configurations (the classic page and the new UI's
+    summary)."""
+    from rulztrainer import race
+
+    steps, every = int(steps or 0), int(probe_every or 0)
+    warmup = int(race_warmup_probes or 0)
+    if n_rows < 2 or every <= 0:
+        return ("Add at least two configurations." if n_rows < 2 else
+                "Set 'Probe every N steps' above: the race runs on the probes.")
+    lowest = bool(race_drop_lowest) and not race_follow
+    est = race.estimate_steps(n_rows, warmup, every, steps, lowest)
+    if race_follow:
+        return (f"Relay of {n_rows} configurations: {est['rounds']} rounds, after each one everyone continues from "
+                f"{'the racer you pick' if race_pick else 'its winner'}; "
+                f"{est['total']} training steps in all ({est['ratio']:.0f}x the run)."
+                + (f" Steps must be a multiple of {every}." if steps % every else ""))
+    patience = (f" A configuration leaves after {int(race_patience or 0)} probes without improvement"
+                + (", unless its likeness is rising again" if race_patience_rising else "")
+                + "; the winner is the best score anyone reached." if race_patience_drop else "")
+    if not lowest:
+        return (f"{n_rows} configurations, nobody dropped for being behind: each trains up to {steps} steps, at most "
+                f"{est['total']} training steps in all ({est['ratio']:.0f}x the run)." + patience
+                + (f" Steps must be a multiple of {every}." if steps % every else ""))
+    return (f"{n_rows} configurations: {est['rounds']} rounds and {est['probes']} probes, about {est['total']} "
+            f"training steps in all ({est['ratio']:.1f}x the {steps}-step run)"
+            + (f". Steps must be at least {est['race_own_steps']} for the race to finish."
+               if steps < est["race_own_steps"] else ".") + patience)
 
 
 def keep_note_text(keep: int, ema: float) -> str:
@@ -13803,36 +14230,7 @@ class Wizard:
         self.f.rules.follow_save_path(cfg.job_name)
         issues = review_issues(cfg, self.goal, self.data, len(self.gpus), remote=self.is_remote())
         self.start_btn.set_enabled(not any(level == "error" for level, _ in issues))  # Add to queue stays
-        data = self.data or {}
-        multi = {"off": f"single GPU ({cfg.device})", "data_parallel": f"data parallel on {cfg.devices}",
-                 "model_split": f"model split over {cfg.devices}"}.get(cfg.multi_gpu, cfg.multi_gpu)
-        rows = [
-            ("Job", f"{cfg.job_name}  ->  {_relative(str(cfg.job_dir()))}/"),
-            ("Datasets" if len(ds_paths) > 1 else "Dataset", datasets_line(cfg, data)),  # photos and steps first
-            ("Trigger word", cfg.trigger_word or "(none)"),
-            ("Resolution", ", ".join(f"{mp:g} MP" for mp in cfg.resolutions)
-             + (" (datasets with their own: those)" if any(sp.resolutions for sp in cfg.dataset_specs()) else "")),
-            ("Training", f"{cfg.steps} steps, batch {cfg.batch_size}, lr {cfg.learning_rate:g}, {cfg.optimizer}"
-                         + (f", {ADAPTER_NAMES[cfg.network_type]} rank {cfg.lora_rank} / alpha {cfg.lora_alpha:g}"
-                            if cfg.network_type in ADAPTER_NAMES and not cfg.finetune else
-                            f", DeLoRA rank {cfg.lora_rank} / lambda {cfg.delora_lambda:g}"
-                            if cfg.network_type == "delora" and not cfg.finetune else
-                            f", {RANK_NAMES[cfg.network_type]} rank {cfg.lora_rank}"  # (PSOFT: a rank, no alpha)
-                            if cfg.network_type in RANK_NAMES and not cfg.finetune else "")
-                         + ((f" (scaled to alpha = rank: trains at {trained_optimizer(cfg)[1]:.1e})"
-                             if trained_optimizer(cfg)[1] != effective_optimizer(cfg)[1] else
-                             f" (acts like lr {lr_at_alpha_rank(cfg):.1e} at alpha = rank)")
-                            if alpha_differs(cfg) and lr_at_alpha_rank(cfg) is not None else "")),
-            # the model and the GPU, then the rest
-            ("Model", model_review_text(cfg)),
-            ("GPUs", f"{multi}; model quant {cfg.transformer_quant}, text encoder quant {cfg.text_encoder_quant}"),
-            *extra_review_rows(cfg),
-            ("Experimental", ", ".join(ex["title"] for ex in EXPERIMENTS if self.experiment_on(ex)) or "none"),
-            ("Saving", f"every {cfg.save_every} steps; samples every {cfg.sample_every} steps "
-                       f"({len(cfg.sample_prompts)} prompts)"),
-        ]
-        if cfg.preset == "identity":
-            rows.append(("Likeness", likeness_review_text(cfg, character_focus(cfg))))
+        rows = review_rows(cfg, self.data, self.experiment_on)
         self.review_box.clear()
         with self.review_box:
             if not issues:
@@ -21051,8 +21449,7 @@ def build_page(local: bool = True):
             ui.notify(status_msg.text, type="negative")
             return None
         if f.emptied:  # empty number boxes: each took the trainer's default
-            ui.notify("Empty boxes use their defaults: " + ", ".join(
-                f"{k} = {getattr(cfg, k)}" for k in f.emptied if hasattr(cfg, k)), type="warning", multi_line=True)
+            ui.notify(emptied_notice(cfg, f.emptied), type="warning", multi_line=True)
         return cfg
 
     def queue_job() -> bool:
@@ -24403,46 +24800,13 @@ def build_page(local: bool = True):
                         race_rules_visible()
 
                         def race_summary_update():
-                            from rulztrainer import race
-
                             try:
                                 rows = w["race_configs"].value
                             except ValueError as e:
                                 race_summary.text = f"Check the rows: {e}"
                                 return
-                            steps, every = int(w["steps"].value or 0), int(w["probe_every"].value or 0)
-                            warmup = int(w["race_warmup_probes"].value or 0)
-                            if len(rows) < 2 or every <= 0:
-                                race_summary.text = ("Add at least two configurations." if len(rows) < 2 else
-                                                     "Set 'Probe every N steps' above: the race runs on the probes.")
-                                return
-                            lowest = bool(w["race_drop_lowest"].value) and not w["race_follow"].value
-                            est = race.estimate_steps(len(rows), warmup, every, steps, lowest)
-                            if w["race_follow"].value:
-                                race_summary.text = (
-                                    f"Relay of {len(rows)} configurations: {est['rounds']} rounds, after each one "
-                                    f"everyone continues from "
-                                    f"{'the racer you pick' if w['race_pick'].value else 'its winner'}; "
-                                    f"{est['total']} training steps in all ({est['ratio']:.0f}x the run)."
-                                    + (f" Steps must be a multiple of {every}." if steps % every else ""))
-                                return
-                            patience = (f" A configuration leaves after {int(w['race_patience'].value or 0)} probes "
-                                        "without improvement" + (", unless its likeness is rising again"
-                                                                 if w["race_patience_rising"].value else "")
-                                        + "; the winner is the best score anyone reached."
-                                        if w["race_patience_drop"].value else "")
-                            if not lowest:
-                                race_summary.text = (
-                                    f"{len(rows)} configurations, nobody dropped for being behind: each trains up to "
-                                    f"{steps} steps, at most {est['total']} training steps in all "
-                                    f"({est['ratio']:.0f}x the run)." + patience
-                                    + (f" Steps must be a multiple of {every}." if steps % every else ""))
-                                return
-                            race_summary.text = (
-                                f"{len(rows)} configurations: {est['rounds']} rounds and {est['probes']} probes, about "
-                                f"{est['total']} training steps in all ({est['ratio']:.1f}x the {steps}-step run)"
-                                + (f". Steps must be at least {est['race_own_steps']} for the race to finish."
-                                   if steps < est["race_own_steps"] else ".") + patience)
+                            race_summary.text = race_summary_text(
+                                len(rows), **{k: w[k].value for k in RACE_SUMMARY_KEYS})
 
                         w["race_configs"] = RaceRows(on_change=race_summary_update)
                         w["race_configs"].value = d.race_configs
@@ -27361,7 +27725,13 @@ def new_ui_hooks():
                  classic_file=lambda: FORM_FILE, classic_write=lambda text: save_form_state(text), app_root=ROOT,
                  train_options=lambda gpus: train_options(gpus),
                  dataset_list=lambda extra, cdirs: dataset_list(extra, control_dirs=cdirs),
-                 add_dataset_folder=lambda path: add_picked_dataset_folder(path))
+                 add_dataset_folder=lambda path: add_picked_dataset_folder(path),
+                 # ---- phase 3 release 2, stage 3b (Train: what blocks, the summary, Start, Add to queue)
+                 blocking=lambda cfg: blocking(cfg),
+                 train_summary=lambda cfg, n_gpus, memo=None: train_summary(cfg, n_gpus, memo),
+                 start_run=lambda cfg: when_valid(start_training_result, cfg),
+                 queue_add=lambda cfg: when_valid(queue_add_result, cfg),
+                 emptied_notice=lambda cfg, emptied: emptied_notice(cfg, emptied))
 
 
 if __name__ in {"__main__", "__mp_main__"}:

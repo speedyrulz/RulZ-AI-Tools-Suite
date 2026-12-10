@@ -11,7 +11,11 @@ appends to its file are written after the draft took the config (a load that fai
 nothing). Every path from the browser goes through configfiles.path_gate, the classic page's buttons too."""
 from __future__ import annotations
 
+import copy
 import json
+import os
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import quote
 
@@ -79,6 +83,43 @@ def attachment(name: str) -> str:
     if name.isascii():
         return f'attachment; filename="{name}"'
     return f"attachment; filename*=utf-8''{quote(name)}"
+
+
+class DiskMemo:
+    """The summary's cache of what it reads from the disk (GET /draft/summary only: Start, Add to queue and the classic
+    page read afresh): an answer is kept per (name, key) and given again while the key and each path's size and change
+    time are the same (a folder: only its own entry, so the caller puts what it reads inside a folder in the key:
+    webui.train_summary keys the dataset reads by every file's size and change time). The newest `limit` answers are
+    kept."""
+
+    def __init__(self, limit: int = 64):
+        self.limit = limit
+        self._items: OrderedDict = OrderedDict()
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def stamp(path: str) -> tuple:
+        try:
+            st = os.stat(path)
+        except (OSError, ValueError):
+            return (path, None, None)
+        return (path, st.st_size, st.st_mtime_ns)
+
+    def __call__(self, name: str, key, paths, compute):
+        slot = (name, key)
+        stamps = tuple(self.stamp(str(p)) for p in paths)
+        with self._lock:
+            kept = self._items.get(slot)
+            if kept is not None and kept[0] == stamps:
+                self._items.move_to_end(slot)
+                return copy.deepcopy(kept[1])
+        value = compute()
+        with self._lock:
+            self._items[slot] = (stamps, copy.deepcopy(value))
+            self._items.move_to_end(slot)
+            while len(self._items) > self.limit:
+                self._items.popitem(last=False)
+        return value
 
 
 def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
@@ -292,3 +333,120 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
         if not ok:
             raise ApiError(400, "dataset", why)
         return reply({"added": rel, "datasets": listing(*draft_rows())})
+
+    # ---- stage 3b: the summary, Start and Add to queue
+    memo = DiskMemo()
+
+    def gpu_count() -> int:
+        return max(1, len(list(hooks.gpus()))) if hooks.gpus is not None else 1
+
+    @api.get("/draft/summary")
+    def api_draft_summary() -> Response:
+        """What the right-hand panel shows: the classic review's rows, the notes, the issues (what blocks first), the
+        owner's changes, whether Start and Add to queue can go, and the line on what only the click checks. Worked out
+        on a copy of the config, outside the draft's lock; the disk reads cached (DiskMemo), the job and queue state
+        read every time. Never a 500: what goes wrong while working it out is itself the blocking issue."""
+        summarize = need(hooks.train_summary, "The summary")
+        draft = ui.draft()
+        try:
+            st = draft.summary_state()
+        except Exception as e:  # noqa: BLE001 - the draft's state not read (the form, what is shown): it blocks
+            st = {"id": draft.id, "rev": draft.rev, "changes": [], "config": None,
+                  "invalid": f"The summary could not be worked out: {type(e).__name__}: {e}"}
+        base = {"id": st["id"], "rev": st["rev"], "changes": st["changes"]}
+
+        def blocked(text: str) -> Response:
+            return reply({**base, "rows": [], "notes": {"steps": "", "race": "", "noise": ""},
+                          "issues": [{"level": "error", "message": text, "blocks": ["start", "queue"]}],
+                          "start": {"can": False, "why": text}, "queue": {"can": False, "why": text}, "later": ""})
+
+        if st["config"] is None:  # what the classic Start refuses first: "A setting is invalid: ..."
+            return blocked(st["invalid"])
+        try:
+            found = summarize(st["config"], gpu_count(), memo)
+        except Exception as e:  # noqa: BLE001 - whatever goes wrong while checking is itself the issue
+            return blocked(f"The summary could not be worked out: {type(e).__name__}: {e}")
+        return reply({**base, **found})
+
+    def run_config(body) -> tuple[int, object]:
+        """The body's {"id", "rev"} checked under the draft's lock with the config read in the same request: (200,
+        (config, the emptied boxes' notice list)) or (409, the rev answer); 400 `invalid` when the form cannot be
+        read."""
+        i, rev = ident(body, set())
+        try:
+            status, out = ui.draft().run_config_checked(i, rev)
+        except Exception as e:  # noqa: BLE001 - what the classic page refuses on Start: "A setting is invalid"
+            text = str(e) if isinstance(e, (TypeError, ValueError)) else f"{type(e).__name__}: {e}"
+            raise ApiError(400, "invalid", f"A setting is invalid: {text}") from e
+        if status != 200:
+            return status, out
+        cfg, emptied = out
+        notice = hooks.emptied_notice(cfg, emptied) if hooks.emptied_notice is not None and emptied else ""
+        return 200, (cfg, [{"level": "warning", "message": notice}] if notice else [])
+
+    def refused(message: str) -> ApiError:
+        return ApiError(409, "refused", message)
+
+    def broke(e: Exception) -> str:
+        return str(e) if isinstance(e, (OSError, TypeError, ValueError)) else f"{type(e).__name__}: {e}"
+
+    @api.post("/draft/start")
+    def api_draft_start(body=Depends(json_body)) -> Response:
+        """{"id", "rev"}: blocking's Start list, then the classic Start (start_training's checks once more under the
+        start lock, then the run). {"started": true, "run": <run id>, "message", "notices"}; 409 `refused` with the
+        classic text, or "Not started: <what failed>" when the start itself raised (a folder or file that cannot be
+        written, the process not started). Once the process runs the answer is "started", whatever fails after it
+        (recording the job, working out the run id: "run" null and a notice)."""
+        check = need(hooks.blocking, "Starting a run")
+        start = need(hooks.start_run, "Starting a run")
+        status, out = run_config(body)
+        if status != 200:
+            return reply(out, status)
+        cfg, notices = out
+        found = check(cfg)
+        if found["start"]:
+            raise refused(found["start"][0])
+        try:
+            done = start(cfg)
+        except Exception as e:  # noqa: BLE001 - the start broke before the run went: say why, as a refusal
+            raise refused(f"Not started: {broke(e)}") from e
+        if not done["ok"]:
+            raise refused(done["message"])
+        notices = list(notices)
+        if done.get("notice"):
+            notices.append({"level": "warning", "message": done["notice"]})
+        run, why = None, ""
+        try:
+            run = ui.resolver.local_id(done["job_dir"]) if done.get("job_dir") is not None else None
+        except Exception as e:  # noqa: BLE001 - the run is going: no id is a notice, not an error
+            why = f": {type(e).__name__}: {e}"
+        if run is None and not done.get("notice"):
+            notices.append({"level": "warning", "message": f"The run started, but its id could not be worked out"
+                                                           f"{why or '.'}"})
+        return reply({"started": True, "run": run, "message": done["message"], "notices": notices})
+
+    @api.post("/draft/queue")
+    def api_draft_queue(body=Depends(json_body)) -> Response:
+        """{"id", "rev"}: blocking's Add to queue list, then the classic Add to queue (its checks and the add under the
+        start lock and the queue's lock). {"queued": true, "entry": "queue:<id>", "message", "notices"}; 409 `refused`
+        with the classic text, or "Not queued: <what failed>" when the add itself raised (the queue file not
+        written)."""
+        check = need(hooks.blocking, "Adding to the queue")
+        add = need(hooks.queue_add, "Adding to the queue")
+        status, out = run_config(body)
+        if status != 200:
+            return reply(out, status)
+        cfg, notices = out
+        found = check(cfg)
+        if found["queue"]:
+            raise refused(found["queue"][0])
+        try:
+            done = add(cfg)
+        except Exception as e:  # noqa: BLE001 - the add broke: say why, as a refusal
+            raise refused(f"Not queued: {broke(e)}") from e
+        if not done["ok"]:
+            raise refused(done["message"])
+        if done.get("notice"):  # (the entry is written: what failed after it is a notice)
+            notices = [*notices, {"level": "warning", "message": done["notice"]}]
+        return reply({"queued": True, "entry": f"queue:{done['entry']['id']}", "message": done["message"],
+                      "notices": notices})

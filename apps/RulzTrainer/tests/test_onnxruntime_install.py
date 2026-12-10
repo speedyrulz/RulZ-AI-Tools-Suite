@@ -267,8 +267,11 @@ def test_the_check_runs_before_the_model_is_read():
     any download."""
     import inspect
 
+    from rulztrainer import runplan
     from rulztrainer import trainer as T
 
-    src = inspect.getsource(T.Trainer._run)
-    assert src.index("edit_run_settings(cfg)") < src.index("cfg.validate()") < src.index("self._check_face_scoring()") \
+    src = inspect.getsource(T.Trainer._run)  # (edit_run_settings and validate: runplan.first_checks since stage 3b)
+    first = inspect.getsource(runplan.first_checks)
+    assert first.index("edit_run_settings(cfg)") < first.index("cfg.validate()")
+    assert src.index("runplan.first_checks(cfg") < src.index("self._check_face_scoring()") \
         < src.index("self._preflight_resume(cfg)") < src.index("resolve_downloads(cfg")
