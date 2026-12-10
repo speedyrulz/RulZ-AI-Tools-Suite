@@ -190,6 +190,40 @@ def group_pairs(pairs) -> list[dict]:
     return sorted(out, key=lambda g: (-len(g["files"]), -g["pairs"][0][2], g["files"][0]))
 
 
+def settle_duplicates(names: list[str], mat) -> tuple[float, float | None, list[dict]]:
+    """(limit, baseline, groups) for SSCD descriptors `mat` (one row per name), in one pass.
+
+    The limit is raised to the photos' own typical best match (copycheck.copy_limit), and in a set full of copies that
+    typical match is itself a copy score: the copies raised the bar that should catch them, and each round of moving
+    the others out and checking again found the next batch (13 rounds on a real 1,115-picture set). So those rounds
+    are played here, each on the photos the earlier rounds left (every file but the first of each group is set aside,
+    what Move the others out does by default), until a round finds nothing; the groups are all rounds' pairs joined.
+    Regrouping every photo at the last limit instead chained groups through the set-aside photos and walked the limit
+    down to 0.50 (763 set aside on that set where the rounds by hand stopped at 526). The returned limit and baseline
+    are the last round's, so a Check after the default move finds nothing more."""
+    from .copycheck import copy_limit
+    from .likeness import reference_ceiling
+
+    mat = np.asarray(mat, dtype=np.float32)
+    sims = mat @ mat.T
+    left = list(range(len(names)))
+    pairs: list = []
+    limit, baseline = COPY_MAX, None
+    while len(left) >= 2:  # each round that finds pairs sets at least one photo aside: this ends
+        baseline = reference_ceiling(mat[left])
+        limit = copy_limit(COPY_MAX, baseline)
+        ii, jj = np.triu_indices(len(left), k=1)
+        scores = sims[np.ix_(left, left)][ii, jj]
+        hit = np.flatnonzero(scores > limit)
+        if not len(hit):
+            break
+        found = [(names[left[ii[h]]], names[left[jj[h]]], float(scores[h])) for h in hit]
+        pairs += found
+        aside = {n for g in group_pairs(found) for n in g["files"][1:]}
+        left = [k for k in left if names[k] not in aside]
+    return float(limit), baseline, group_pairs(sorted(pairs, key=lambda p: -p[2]))
+
+
 def yaw_degrees(kps) -> float | None:
     """Rough head yaw in degrees from the five InsightFace keypoints (left eye, right eye, nose, left mouth corner,
     right mouth corner, as seen in the picture): 0 is frontal, the sign says which way the nose points (positive:
@@ -427,21 +461,10 @@ def run_check(folder, *, resolutions=None, progress=None, device: str = "cpu", m
         if todo and checker is not None:
             save_descriptors(folder, descs)
     use = [nm for nm in names if nm in descs]
-    pairs: list = []
+    groups: list = []
     limit, baseline = COPY_MAX, None
     if len(use) >= 2:
-        from .copycheck import copy_limit
-        from .likeness import reference_ceiling
-
-        mat = np.stack([descs[nm][1] for nm in use])
-        baseline = reference_ceiling(mat)
-        limit = copy_limit(COPY_MAX, baseline)
-        sims = mat @ mat.T
-        ii, jj = np.triu_indices(len(use), k=1)
-        for i, j in zip(ii, jj):
-            if sims[i, j] > limit:
-                pairs.append((use[i], use[j], float(sims[i, j])))
-    groups = group_pairs(sorted(pairs, key=lambda p: -p[2]))
+        limit, baseline, groups = settle_duplicates(use, np.stack([descs[nm][1] for nm in use]))
 
     # --- 2. faces, pose, sizes
     items = load_items(folder)
