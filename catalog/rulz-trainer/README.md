@@ -135,7 +135,7 @@ this PC and in Previous Runs, grouped by state, with the queue; and a page per r
 charts, newest pictures, every picture by step, the training maps, the log and the saved files, plus Stop, Kill, Drop
 and Continue from for a race, rename, remove and Keep newest N. A Settings page (gear menu) holds notifications, what
 happens when the queue ends, the Previous Runs save folder and the ComfyUI LoRA folder. It works on a phone too.
-Since 4.82.0 **Train** works too, with every setting (All settings): eight sections with their sub-groups, the
+Since 4.84.0 **Train** works too, with every setting (All settings): eight sections with their sub-groups, the
 same show/hide and greyed-out rules as the classic Train tab, a summary of what will run with its problems, Start and
 Add to queue, the config menu (load, upload, save, download, Undo, reset, and moving the settings to and from the classic
 page), the dataset rows, the configuration race editor, and the model link with its Check button and the Civitai token
@@ -5220,9 +5220,14 @@ Editing (before / after pair) training is not in this release, nor are slider Lo
   256, AdamW at 1e-5, batch 48 on 8 GPUs), `reference` timesteps, 512 + 768 px buckets for a character, batch size 1.
 - **Samples** are 12 steps at CFG 1 (Ideogram's V4_6_TURBO_12 sampling): one pass per step, no unconditional model, so
   the negative prompt is not used. There is no turbo LoRA.
-- **Training adapter.** Off by default (`training_adapter: auto` is none for 4.6). To try ostris' adapter, download
-  `ideogram46_training_adapter_v1.safetensors` from [ostris/ideogram_4_training_adapter](https://huggingface.co/ostris/ideogram_4_training_adapter)
-  and set *Training adapter* to that file. Not compared here yet.
+- **Training adapter.** On by default since 4.83.0: `training_adapter: auto` downloads Fizgig's
+  `fizgig_ideogram_4.6_training_adapter.safetensors` (85 MB) from [ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter](https://huggingface.co/ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter),
+  on at strength 1 while the LoRA trains, off for samples and probes, never saved. Fizgig's test (24 photos of one
+  person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture; the two met by
+  epoch 70. Not compared here yet. A full fine-tune keeps it on too, as Fizgig trains it (never in the fine-tune's saved changes or the
+  LoRA extracted from them); *Training adapter: none* turns it off. To try
+  ostris' adapter instead, download `ideogram46_training_adapter_v1.safetensors` from [ostris/ideogram_4_training_adapter](https://huggingface.co/ostris/ideogram_4_training_adapter)
+  and set *Training adapter* to that file.
 - **LoRAs** are saved in Ideogram 4's layout; ComfyUI needs Ideogram 4.6 support to load them.
 - **Licence**: [Ideogram 4.6 Non-Commercial](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL).
   Read it before sharing a LoRA or using images commercially.

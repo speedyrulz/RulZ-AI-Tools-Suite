@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 
 import torch
@@ -322,14 +323,22 @@ def load_transformer_file(path: str | Path, device, quant: str = "auto", dtype=t
 
 
 _QKV = {"to_q": 0, "to_k": 1, "to_v": 2}
+# kohya's names (lora_unet_layers_0_attention_qkv, as Fizgig saves its Ideogram 4.6 training adapter and LoRAs) reach
+# lora_module_name as layers.0.attention_qkv (lora._module_name turns only the first two "_" into "."): the rest of
+# the path is the port's own module with "_" for "."
+_KOHYA_TAIL = re.compile(r"^(layers\.\d+)\.(attention|feed_forward)_(qkv|o|w1|w2|w3)$")
 
 
 def lora_module_name(name: str) -> str:
     """Another trainer's Ideogram 4 module name -> the port's: diffusers' attention.to_q / to_k / to_v (one third
-    each of the fused qkv, see lora_to_fused_rows) and to_out.0 -> attention.qkv / attention.o; the
+    each of the fused qkv, see lora_to_fused_rows) and to_out.0 -> attention.qkv / attention.o; kohya's
+    layers.N.attention_qkv / attention_o / feed_forward_w1-w3 -> layers.N.attention.qkv and so on; the
     conditional_transformer. prefix some trainers write is dropped."""
     if name.startswith("conditional_transformer."):
         name = name[len("conditional_transformer."):]
+    kohya = _KOHYA_TAIL.match(name)
+    if kohya:
+        return ".".join(kohya.groups())
     stem, _, last = name.rpartition(".")
     if last in _QKV and stem.endswith(".attention"):
         return f"{stem}.qkv"
