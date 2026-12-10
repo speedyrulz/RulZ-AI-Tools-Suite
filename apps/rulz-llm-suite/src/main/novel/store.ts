@@ -125,6 +125,14 @@ const projectKey = (folder: string): string => (process.platform === 'win32' ? l
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
+/** projectPatch's compare-and-set found another value than expected (changed elsewhere meanwhile). */
+export class ProjectConflictError extends Error {
+  constructor(readonly key: 'title' | 'povTense') {
+    super(`The project's ${key === 'title' ? 'title' : 'point of view and tense'} was changed elsewhere meanwhile.`)
+    this.name = 'ProjectConflictError'
+  }
+}
+
 /** Folder name for a project title: Windows-safe, not empty, not a device name. */
 export function folderNameFor(title: string): string {
   let name = title
@@ -611,9 +619,16 @@ export class NovelStore {
     })
   }
 
-  async projectPatch(folder: string, patch: ProjectPatch): Promise<NovelProject> {
+  /**
+   * `expect` (optional) is compare-and-set: each key must still hold that value inside the same exclusive section as
+   * the write, else ProjectConflictError is thrown and nothing is written.
+   */
+  async projectPatch(folder: string, patch: ProjectPatch, expect?: Partial<Record<'title' | 'povTense', string>>): Promise<NovelProject> {
     const p = this.get(folder)
     const saved = await this.mutate(p, async () => {
+      for (const [k, v] of Object.entries(expect ?? {}) as ['title' | 'povTense', string | undefined][]) {
+        if (v !== undefined && p.project[k] !== v) throw new ProjectConflictError(k)
+      }
       const next: NovelProject = { ...p.project }
       if (patch.title !== undefined) {
         if (typeof patch.title !== 'string' || !patch.title.trim()) throw new Error('The project title cannot be empty.')

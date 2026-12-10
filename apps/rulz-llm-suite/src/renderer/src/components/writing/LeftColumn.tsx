@@ -7,6 +7,8 @@ import { useNovel } from '../../stores/novel'
 import { Button, DropdownMenu, IconButton, Select } from '../ui'
 import { ConfirmDialog, KIND_LABELS, KindIcon, NameDialog } from './common'
 import { TrashDialog } from './HistoryDialog'
+import { useLeaveGuard } from './guided/LeaveGuard'
+import { NewProjectDialog } from './guided/NewProjectDialog'
 import { OutlineTree } from './OutlineTree'
 
 export async function pickProjectFolder(): Promise<void> {
@@ -23,6 +25,7 @@ function ProjectBar() {
   const [trashOpen, setTrashOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const store = useNovel.getState()
+  const { guard, dialog: leaveDialog } = useLeaveGuard()
   return (
     <div className="flex items-center gap-1.5 border-b border-border p-3">
       <DropdownMenu
@@ -38,19 +41,20 @@ function ProjectBar() {
           </button>
         }
         items={[
-          ...projects.slice(0, 8).map((p) => ({ label: p.folder === folder ? `${p.title} (open)` : p.title, disabled: p.folder === folder, onSelect: () => void store.openProject(p.folder) })),
+          ...projects.slice(0, 8).map((p) => ({ label: p.folder === folder ? `${p.title} (open)` : p.title, disabled: p.folder === folder, onSelect: guard(() => void store.openProject(p.folder)) })),
           ...(projects.length ? (['sep'] as const) : []),
-          { label: 'New project…', icon: <Plus size={13} />, onSelect: () => setCreating(true) },
-          { label: 'Open folder…', icon: <FolderSearch size={13} />, onSelect: () => void pickProjectFolder() },
+          { label: 'New project…', icon: <Plus size={13} />, onSelect: guard(() => setCreating(true)) },
+          { label: 'Open folder…', icon: <FolderSearch size={13} />, onSelect: guard(() => void pickProjectFolder()) },
           'sep',
           { label: 'Trash…', icon: <Trash2 size={13} />, onSelect: () => setTrashOpen(true) },
           { label: 'Show in folder', icon: <FolderOpen size={13} />, onSelect: () => folder && void invoke('shell:showItem', folder) },
-          { label: 'Close project', onSelect: () => void store.closeProject() },
+          { label: 'Close project', onSelect: guard(() => void store.closeProject()) },
           'sep',
-          { label: 'Delete project…', icon: <Trash2 size={13} />, danger: true, onSelect: () => setDeleting(true) }
+          { label: 'Delete project…', icon: <Trash2 size={13} />, danger: true, onSelect: guard(() => setDeleting(true)) }
         ]}
       />
-      <NameDialog open={creating} onOpenChange={setCreating} title="New project" label="Title of the novel" confirm="Create" onSubmit={(t) => void store.createProject(t)} />
+      {leaveDialog}
+      <NewProjectDialog open={creating} onOpenChange={setCreating} />
       <TrashDialog open={trashOpen} onOpenChange={setTrashOpen} />
       <ConfirmDialog
         open={deleting}
@@ -246,7 +250,7 @@ export function Welcome() {
           )}
         </section>
       </div>
-      <NameDialog open={creating} onOpenChange={setCreating} title="New project" label="Title of the novel" confirm="Create" onSubmit={(t) => void store.createProject(t)} />
+      <NewProjectDialog open={creating} onOpenChange={setCreating} />
     </div>
   )
 }

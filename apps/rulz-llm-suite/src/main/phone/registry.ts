@@ -29,10 +29,13 @@ export interface PhoneGuards {
 const FOLDER_ARG = new Set([
   'novel:readFile', 'novel:outlinePatch', 'novel:projectPatch', 'novel:createEntry', 'novel:deleteScene', 'novel:deleteChapter',
   'novel:deleteEntry', 'novel:history', 'novel:readSnapshot', 'novel:trash', 'novel:restoreTrash', 'novel:statePatch',
-  'novel:dismissFinding', 'writing:jobs'
+  'novel:dismissFinding', 'writing:jobs',
+  // Guided writing (docs/guided-writing-design.md, section 7). guided:abort and guided:dismiss name a job, not a
+  // folder: the guided handlers check that the phone holds the job's folder.
+  'guided:get', 'guided:start', 'guided:setSetup', 'guided:jobs'
 ])
 /** Channels whose first argument is a request object with a `folder`. */
-const FOLDER_IN_REQUEST = new Set(['novel:saveFile', 'writing:run'])
+const FOLDER_IN_REQUEST = new Set(['novel:saveFile', 'writing:run', 'guided:saveDoc', 'guided:assist'])
 
 export const REFUSED = 'That is not available from the phone.'
 

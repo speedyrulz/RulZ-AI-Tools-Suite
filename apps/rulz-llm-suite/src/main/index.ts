@@ -61,6 +61,10 @@ import { adventureDesktopHandlers, adventureHandlers } from './adventure/ipc'
 import { AdventureRuns } from './adventure/runs'
 import { AdventureStore } from './adventure/store'
 import { ModelGate } from './modelGate'
+import { PHONE_GUIDED_CHANNELS } from '@shared/guided'
+import { guidedHandlers } from './guided/ipc'
+import { GuidedRuns } from './guided/runs'
+import { GuidedStore } from './guided/store'
 import { GateIpc, isCloudTarget, watchGateOwner, type GateOwnerEvents } from './gateIpc'
 import { writeTextAtomic } from './util/jsonFile'
 
@@ -1120,6 +1124,36 @@ async function main(): Promise<void> {
   // checked in the phone dispatcher (phone/registry.ts).
   for (const channel of PHONE_ADVENTURE_CHANNELS) {
     phone.handlers.register(channel, ((owner: string, ...args: unknown[]) => asPhone(() => adventureTable[channel](owner, ...args))) as never)
+  }
+
+  // ---- Guided writing (docs/guided-writing-design.md, sections 4 to 7): guided.json, saving forms, AI help jobs ----
+  const guidedStore = new GuidedStore({
+    emit: (change) => {
+      broadcast('guided:changed', change)
+      phone.emit('guided:changed', change)
+    }
+  })
+  const guidedRuns = new GuidedRuns({
+    store: storeAdapter(novel),
+    chat: chatAdapter(chat, chatTap),
+    // The window's own jobs run as the window; a phone's calls are wrapped in asPhone below (cloud-model rule).
+    models: modelsAdapter(catalog, instances, { cloudAllowed: (id) => cloud.allowedForApps(id) }),
+    gate: modelGate,
+    busyReason,
+    holds: (owner, folder) => novel.ownersOf(folder).includes(owner),
+    emit: (job) => {
+      broadcast('guided:job', job)
+      phone.emit('guided:job', job)
+    }
+  })
+  const guidedTable = guidedHandlers({ novel, store: guidedStore, runs: guidedRuns })
+  for (const channel of Object.keys(guidedTable) as (keyof typeof guidedTable)[]) {
+    handle(channel, ((...args: unknown[]) => guidedTable[channel](WINDOW_OWNER, ...args)) as never)
+  }
+  // Every guided channel's folder is checked in the phone dispatcher (phone/registry.ts); abort and dismiss check the
+  // job's folder in GuidedRuns.
+  for (const channel of PHONE_GUIDED_CHANNELS) {
+    phone.handlers.register(channel, ((owner: string, ...args: unknown[]) => asPhone(() => runAs(owner, () => guidedTable[channel](owner, ...args)))) as never)
   }
   void phone.access.start()
 

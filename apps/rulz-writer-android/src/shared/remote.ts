@@ -27,12 +27,22 @@ export type RemoteModelSource =
   /** `repo` is "owner/name" of a model repo, or of a bucket when `bucket` is set. `file` may be the first part of a split GGUF. */
   | { kind: 'hf'; repo: string; bucket: boolean; revision: string; file: string; mmproj: string }
 
+/** What was read from the start of a Hugging Face model's GGUF: enough to offer matching LoRA adapters. */
+export interface RemoteModelArch {
+  /** general.architecture */
+  architecture: string
+  /** general.name, when the file has it near the start. */
+  name?: string
+}
+
 export interface RemoteModelDef {
   /** REMOTE_MODEL_PREFIX + slug. */
   id: string
   name: string
   source: RemoteModelSource
   createdAt: number
+  /** Hugging Face sources only; read over HTTP from the first bytes of the file, absent until known (or when it cannot be read). */
+  arch?: RemoteModelArch
 }
 
 // ---------- Offers ----------
@@ -90,6 +100,48 @@ export interface RemoteOffer {
   geolocation: string
   /** Longest the host rents it out, in days; null = not reported. */
   maxDays: number | null
+  /** The machine is on the favorites list (set by the search). */
+  favorite?: boolean
+}
+
+/** Result of an offer search: the offers to show, and the ones hidden because their machine is on the ignored list. */
+export interface OfferSearch {
+  offers: RemoteOffer[]
+  hidden: RemoteOffer[]
+  /** Set when the machine list could not be read (it then hides and pins nothing); shown once. */
+  ignoreError: string | null
+}
+
+/** One entry of the ignored-machines list shared by all RulZ apps (docs/vast-ignore-contract.md). */
+export interface IgnoredMachine {
+  machineId: number
+  /** ISO 8601 UTC. */
+  added: string
+  note: string
+  /** Catalog id of the app that added it; '' = unknown. */
+  app: string
+  gpu: string
+  hostId: number | null
+}
+
+/** A favorite; `dph` is the total $/hour seen when it was starred, null = not recorded. */
+export interface FavoriteMachine extends IgnoredMachine {
+  dph: number | null
+}
+
+export interface MachineLists {
+  ignored: IgnoredMachine[]
+  favorites: FavoriteMachine[]
+  error: string | null
+}
+
+export interface MarkMachineRequest {
+  machineId: number
+  note: string
+  gpu: string
+  hostId: number | null
+  /** Favorites only; null = not known. */
+  dph: number | null
 }
 
 // ---------- Rentals ----------
@@ -109,6 +161,8 @@ export const ATTACHED_AUTO_STOP: AutoStop = { enabled: false, idleMinutes: 30, c
 /** An instance of the account, as vast.ai lists it. */
 export interface VastInstance {
   id: number
+  /** vast.ai's machine_id (the physical computer); absent or 0 = not reported. */
+  machineId?: number
   label: string
   /** vast's actual_status: running, loading, exited, offline, ... */
   status: string
@@ -225,7 +279,8 @@ export interface RentRequest {
 
 // ---------- Batch targets ----------
 
-export type BatchHost = { kind: 'local' } | { kind: 'vast'; rentalId: number }
+/** 'cloud' = OpenRouter (a cloud model has no other host). */
+export type BatchHost = { kind: 'local' } | { kind: 'vast'; rentalId: number } | { kind: 'cloud' }
 
 /** Where a batch run runs. */
 export interface BatchTarget {
@@ -249,6 +304,7 @@ export function cleanBatchTarget(raw: unknown): BatchTarget {
   for (const h of Array.isArray(r.hosts) ? r.hosts : []) {
     const x = h as { kind?: unknown; rentalId?: unknown } | null
     if (x?.kind === 'local' && !hosts.some((y) => y.kind === 'local')) hosts.push({ kind: 'local' })
+    else if (x?.kind === 'cloud' && !hosts.some((y) => y.kind === 'cloud')) hosts.push({ kind: 'cloud' })
     else if (x?.kind === 'vast' && Number.isSafeInteger(x.rentalId) && !hosts.some((y) => y.kind === 'vast' && y.rentalId === x.rentalId)) {
       hosts.push({ kind: 'vast', rentalId: x.rentalId as number })
     }
@@ -278,7 +334,13 @@ export interface RemoteIpcInvoke {
   /** Adds this PC's public ssh key to the vast.ai account. */
   'remote:addSshKey': () => RemoteState
 
-  'remote:searchOffers': (filter: OfferFilter) => RemoteOffer[]
+  'remote:searchOffers': (filter: OfferFilter) => OfferSearch
+  /** The ignored and favorite machines shared by all RulZ apps. None of these stops or destroys anything. */
+  'remote:machineLists': () => MachineLists
+  'remote:ignoreMachine': (req: MarkMachineRequest) => MachineLists
+  'remote:unignoreMachine': (machineId: number) => MachineLists
+  'remote:favoriteMachine': (req: MarkMachineRequest) => MachineLists
+  'remote:unfavoriteMachine': (machineId: number) => MachineLists
   /** Every instance of the account. */
   'remote:instances': () => VastInstance[]
 
@@ -314,8 +376,11 @@ export interface RemoteIpcInvoke {
 
   'remote:saveModel': (def: Omit<RemoteModelDef, 'id' | 'createdAt'> & { id?: string }) => RemoteState
   'remote:deleteModel': (modelId: string) => RemoteState
-  /** Loads a set-up model on a running rental. */
-  'remote:load': (rentalId: number, modelId: string, config: LoadConfig | null) => LoadedInstance
+  /**
+   * Loads a set-up model on a running rental. Refused while a job holds the model gate, unless `gateToken` is that job's
+   * token (src/main/gateIpc.ts), like instances:load.
+   */
+  'remote:load': (rentalId: number, modelId: string, config: LoadConfig | null, gateToken?: string) => LoadedInstance
   'remote:estimate': (rentalId: number, modelId: string, config: LoadConfig) => MemoryEstimate | null
 }
 
