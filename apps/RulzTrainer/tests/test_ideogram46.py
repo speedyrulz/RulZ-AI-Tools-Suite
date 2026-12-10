@@ -534,7 +534,7 @@ def test_family_names_and_tables():
     assert runplan.FAMILY_MODEL["ideogram46"][2] == {"ref_in_channels": 512}
     assert remoterender.FAMILY_DIRS["ideogram46"] == "ideogram4"
     # left out on purpose: no test of token_keep with 4.6 in the suite yet (tests/test_background_kept.py _FORWARDS)
-    assert "ideogram46" not in capabilities.BACKGROUND_KEPT and "ideogram4" in capabilities.BACKGROUND_KEPT
+    assert capabilities.BACKGROUND_KEPT["ideogram46"] == 1 == capabilities.BACKGROUND_KEPT["ideogram4"]
     assert get_arch_name(TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev")) == "ideogram46"
     assert get_arch_name(TrainConfig(model_path="ideogram-ai/ideogram-4-fp8")) == "ideogram4"
 

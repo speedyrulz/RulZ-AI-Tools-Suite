@@ -373,10 +373,7 @@
      "model_path": "ideogram-ai/Ideogram-4.6-dev",
      "text_encoder_file_quant": "bf16"
     },
-    "family_limited": ["background_kept", "probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
-    "options": {
-     "background_kept": ["all"]
-    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "snapshot": {
      "model_preset": "Ideogram-4.6"
     },
@@ -1651,10 +1648,7 @@
     "cfg": {
      "model_path": "ideogram-ai/Ideogram-4.6-dev"
     },
-    "family_limited": ["background_kept", "probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
-    "options": {
-     "background_kept": ["all"]
-    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "snapshot": {
      "model_preset": "Ideogram-4.6"
     },
@@ -1683,10 +1677,7 @@
     "cfg": {
      "model_path": "ideogram-ai/Ideogram-4.6-dev"
     },
-    "family_limited": ["background_kept", "probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
-    "options": {
-     "background_kept": ["all"]
-    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "snapshot": {
      "model_preset": "Ideogram-4.6"
     },
@@ -1714,10 +1705,7 @@
     "cfg": {
      "model_path": "ideogram-ai/Ideogram-4.6-dev"
     },
-    "family_limited": ["background_kept", "probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
-    "options": {
-     "background_kept": ["all"]
-    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "snapshot": {
      "model_preset": "Ideogram-4.6"
     },
@@ -1727,10 +1715,7 @@
     "cfg": {
      "model_path": "ideogram-ai/Ideogram-4.6-dev"
     },
-    "family_limited": ["background_kept", "probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
-    "options": {
-     "background_kept": ["all"]
-    },
+    "family_limited": ["probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "snapshot": {
      "model_preset": "Ideogram-4.6"
     },

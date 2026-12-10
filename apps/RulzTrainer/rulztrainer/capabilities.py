@@ -25,7 +25,7 @@ EDIT_FAMILIES = ("fibo2",)
 # reads their cells (Trainer._draw_keep, thinning.token_subject / token_cells). The key is the family's arch name.
 # Only Krea 2 is measured on a GPU (README).
 BACKGROUND_KEPT = {"krea2": 1, "moss_image": 1, "fibo2": 1, "qwen_image21": 1, "flux3_klein": 1, "flux2_klein": 1,
-                   "flux2_klein4b": 1, "ideogram4": 1, "zimage": 1, "anima": 1, "minimax_h3_image": 2, "p_h3_image": 2}
+                   "flux2_klein4b": 1, "ideogram4": 1, "ideogram46": 1, "zimage": 1, "anima": 1, "minimax_h3_image": 2, "p_h3_image": 2}
 FRAME_KEYS = ("sample_frames", "probe_frames", "train_frames")
 
 
