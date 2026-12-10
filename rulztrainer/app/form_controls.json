@@ -111,7 +111,7 @@
   {"key": "finetune_anchor", "in": "w", "kind": "number", "value": 0.01},
   {"key": "finetune_step_in_backward", "in": "w", "kind": "switch", "value": false},
   {"key": "finetune_resume", "in": "w", "kind": "input", "value": ""},
-  {"key": "adapter_mode", "in": "w", "kind": "select", "value": "auto", "option_pairs": [["auto", "The model's training adapter (downloaded; Qwen-Image 2.1, MiniMax H3, P-H3-Image, MiniMax-H3-Image, Z-Image Turbo)"], ["none", "None"], ["file", "A LoRA file"]]},
+  {"key": "adapter_mode", "in": "w", "kind": "select", "value": "auto", "option_pairs": [["auto", "The model's training adapter (downloaded; Qwen-Image 2.1, MiniMax H3, P-H3-Image, MiniMax-H3-Image, Z-Image Turbo, Ideogram 4.6)"], ["none", "None"], ["file", "A LoRA file"]]},
   {"key": "training_adapter", "in": "w", "kind": "input", "value": ""},
   {"key": "training_adapter_strength", "in": "w", "kind": "number", "value": 1.0},
   {"key": "merge_loras", "in": "w", "kind": "other", "class": "MergeLoraRows", "value": []},
