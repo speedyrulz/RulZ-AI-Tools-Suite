@@ -76,6 +76,42 @@ def test_state_default_rental_modes(tmp_path):
     assert fleet.states_mode(dict(rec, download={"states": "off"}), {"download": {"states": "during"}}) == "off"
 
 
+def test_states_never_is_stored_and_auto_restores_the_rental_default(tmp_path):
+    """The Automatic downloads card used to show Never for a missing states rule, so picking Never stored nothing
+    and the state still came down at the end. Never must be stored, and auto must drop it again."""
+    import rulz_fleet
+    world, key = state_world(tmp_path)
+    fleet = world.fleet
+    (tmp_path / "rentals.json").write_text(json.dumps({"rentals": [{"id": 1, "type": "ask"}]}), encoding="utf-8")
+    assert "states" not in fleet.read()["settings"]["download"]
+    assert fleet.states_mode(fleet.load_run(key), fleet.read()["settings"]) == "end"
+    assert fleet.set_download({"states": "off"})["download"]["states"] == "off"
+    assert fleet.states_mode(fleet.load_run(key), fleet.read()["settings"]) == "off"
+    assert "states" not in fleet.set_download({"states": rulz_fleet.STATES_AUTO})["download"]
+    assert fleet.states_mode(fleet.load_run(key), fleet.read()["settings"]) == "end"
+    fleet.set_download({"states": "off"}, run=key)
+    assert fleet.load_run(key)["download"]["states"] == "off"
+    assert "states" not in fleet.set_download({"states": rulz_fleet.STATES_AUTO}, run=key)["download"]
+    with pytest.raises(rulz_fleet.Refused):
+        fleet.set_download({"logs": rulz_fleet.STATES_AUTO})
+
+
+@pytest.mark.parametrize("rule, pulled", [(None, True), ("off", False)])
+def test_state_never_skips_the_final_state_pull(tmp_path, rule, pulled):
+    world, key = state_world(tmp_path)
+    fleet = world.fleet
+    (tmp_path / "rentals.json").write_text(json.dumps({"rentals": [{"id": 1, "type": "ask"}]}), encoding="utf-8")
+    if rule:
+        fleet.set_download({"states": rule})
+    pulls = []
+    fleet.pull_states = lambda inst, key, final=False: pulls.append((key, final)) or {}
+    world.machines["1"].finish()
+    for _ in range(3):
+        world.tick()
+    fleet.drain()
+    assert bool(pulls) is pulled and all(final for _, final in pulls)
+
+
 def test_empty_states_soft_retry_then_final_success(tmp_path):
     world, key = state_world(tmp_path)
     fleet = world.fleet
