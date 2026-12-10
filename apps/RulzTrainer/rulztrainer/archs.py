@@ -32,6 +32,7 @@ ARCH_NAMES = ("moss_image", "fibo2", "krea2", "qwen_image21", "flux3_klein")
 ARCH_NAMES += ("flux2_klein",)
 ARCH_NAMES += ("flux2_klein4b",)
 ARCH_NAMES += ("ideogram4",)
+ARCH_NAMES += ("ideogram46",)
 ARCH_NAMES += ("minimax_h3",)
 ARCH_NAMES += ("p_h3_image",)
 ARCH_NAMES += ("minimax_h3_image",)
@@ -1205,6 +1206,24 @@ class Ideogram4Arch(Arch):
                 names.append(name)
         return names
 
+    def check_lora_file(self, path, model=None, cfg=None):
+        """Ideogram 4 and 4.6 LoRAs use the same module names, so one of the other family attaches without an error and
+        gives a wrong picture: a LoRA whose modelspec says the other family is warned about (not refused: the metadata
+        can be missing or wrong, and the family of the weights is what counts)."""
+        from safetensors import safe_open
+
+        try:
+            with safe_open(str(path), "pt") as f:
+                spec = (f.metadata() or {}).get("modelspec.architecture", "")
+        except Exception:  # noqa: BLE001 - not a readable safetensors file: the loader says so
+            return
+        theirs = str(spec or "").split("/")[0].strip().lower()
+        ours = {"ideogram-4": "Ideogram 4", "ideogram-4.6": "Ideogram 4.6"}
+        if theirs in ours and theirs != self.modelspec:
+            log.warning("%s was made for %s (modelspec.architecture %r) but this run is %s: the two share their layer "
+                        "names, so it loads without an error and is likely to give wrong pictures", Path(str(path)).name,
+                        ours[theirs], spec, self.label)
+
     def compile_blocks(self, model):
         return list(model.layers)
 
@@ -1228,6 +1247,67 @@ class Ideogram4Arch(Arch):
 
 
 _ARCHS["ideogram4"] = Ideogram4Arch
+
+
+class Ideogram46Arch(Ideogram4Arch):
+    """Ideogram 4.6 dev (ideogram-ai/Ideogram-4.6-dev; weights under the Ideogram 4.6 Non-Commercial licence, Ideogram's
+    reference code Apache-2.0): the Ideogram 4 backbone plus a reference-picture path,
+    sampled CFG-free in 12 steps (ideogram4/sampler46.py), trained with diffusers' official logit-normal noise levels
+    and plain captions as written. Text-to-image only here: the reference path exists in the model (ideogram4/model.py)
+    but nothing trains with it yet. Same layer names, text encoder, latents and LoRA layout as Ideogram 4."""
+
+    name = "ideogram46"
+    label = "Ideogram 4.6"
+    modelspec = "ideogram-4.6"
+    # the base class's trainable groups; "embed" also takes the reference-picture projection
+    EMBED = ("input_proj", "t_embedding", "adaln_proj", "final_layer", "ref_latent_proj")
+    default_targets = ARCH_DEFAULT_TARGETS["ideogram46"]
+    default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["ideogram46"]
+    # latent_tag stays "_ideo4": ideogram4/latent_norm's table equals the trainer's (tests/test_ideogram46.py proves all
+    # 128 values), so a latent cache of one is the other's. The text cache is tagged by the arch name (separate).
+
+    def __init__(self):
+        from .ideogram4 import loading, prompts
+
+        self._loading, self._prompts = loading.for_family("ideogram46"), prompts
+        # caption dropout and the negative are the empty prompt put through the chat template, like any prompt (the
+        # pipeline has no text-free branch: it has tokens, unlike Ideogram 4's zero-token sequence)
+        self.empty_prompt = ""
+        self.default_negative = ""
+
+    def sample(self, model, pos_e, pos_m, neg_e, neg_m, **kw):
+        from .ideogram4.sampler46 import sample
+
+        return sample(model, pos_e, pos_m, neg_e, neg_m, **kw)
+
+    def sample_sigmas(self, model, steps, height, width, shift):
+        from .ideogram4.sampler46 import sample_sigmas
+
+        return sample_sigmas(model, steps, height, width)
+
+    def clean_prompt(self, prompt):
+        return self._prompts.clean_prompt46(prompt)
+
+    def add_trigger(self, caption, trigger):
+        return self._prompts.add_trigger46(caption, trigger)
+
+    def resolution_mu(self, tokens):
+        # diffusers' official trainer: logit mean 1.0 + 0.5 ln(pixels / 512^2) (tokens are 16 x 16 px cells)
+        from .ideogram4.sampler46 import train_mean
+
+        return train_mean(16, 16 * int(tokens))
+
+    def reference_sigmas(self, n, gen, tokens):
+        # sigma = sigmoid(N(mean, 1)), mean as resolution_mu; clamped to the schedule's logSNR range as Ideogram 4's
+        from .ideogram4.sampler import LOGSNR_MAX, LOGSNR_MIN
+        from .ideogram4.sampler46 import TRAIN_STD, train_mean
+
+        s = torch.sigmoid(torch.randn(n, generator=gen) * TRAIN_STD + train_mean(16, 16 * int(tokens)))
+        t_min, t_max = 1.0 / (1.0 + math.exp(0.5 * LOGSNR_MAX)), 1.0 / (1.0 + math.exp(0.5 * LOGSNR_MIN))
+        return s.clamp(1.0 - t_max, 1.0 - t_min)
+
+
+_ARCHS["ideogram46"] = Ideogram46Arch
 
 
 class MiniMaxH3Arch(Arch):
@@ -2855,7 +2935,7 @@ def arch_from_transformer_file(path: str) -> str | None:
                     "double_stream_modulation_img.linear.weight" in names:
                 found = klein2
             elif "embed_image_indicator.weight" in names and "llm_cond_proj.weight" in names:
-                found = "ideogram4"
+                found = "ideogram46" if "ref_latent_proj.weight" in names else "ideogram4"
             elif "patchify_proj.weight" in names and "audio_patchify_proj.weight" in names:
                 found = "ltx2"  # LTX-2 (2.3; ltx2.loading refuses 2.0 and 2.5 by name and keys: ltx_family_problem)
             elif "video_patch_proj.weight" in names and "audio_patch_proj.weight" in names:
@@ -2976,13 +3056,18 @@ def detect_arch(cfg: TrainConfig, model_dir: Path | None) -> Arch:
                  "MOSImageTransformer": "moss_image", "MOSSImageTransformer": "moss_image",
                  "QwenImage21Transformer2DModel": "qwen_image21",
                  "Flux3Transformer2DModel": "flux3_klein", "Flux2Transformer2DModel": "flux2_klein",
-                 "Ideogram4Transformer2DModel": "ideogram4",
+                 "Ideogram4Transformer2DModel": "ideogram4", "Ideogram46Transformer2DModel": "ideogram46",
+                 "Ideogram4_6Transformer2DModel": "ideogram46", "Ideogram46Transformer": "ideogram46",
                  "MiniMaxH3Transformer3DModel": "minimax_h3", "MiniMaxH3DiTModel": "minimax_h3",
                  "MiniMaxH3ImageTransformer2DModel": "minimax_h3_image",
                  "PAN2Transformer3DModel": "pan2", "UNet2DConditionModel": "sdxl",
                  "ZImageTransformer2DModel": "zimage"}.get(cls)
         if is_ltx25_dir(Path(model_dir)):
             found = "ltx25"  # transformer/ is the distilled DiT (LTX-2.3's class too): the trainable one is transformer_full/
+        if found == "ideogram4":  # (Ideogram 4's class name with 4.6's reference weights in the shard index: 4.6)
+            from .ideogram4.loading import dir_family
+
+            found = dir_family(Path(model_dir)) or found
         if found == "flux2_klein" and tconf.get("joint_attention_dim") == 7680:
             found = "flux2_klein4b"  # Klein 4B reads Qwen3-4B's 3 x 2560 features; the 9B's are 12288
         if found in (None, "minimax_h3"):

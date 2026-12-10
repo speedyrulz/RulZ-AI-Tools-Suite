@@ -158,7 +158,10 @@ Walks a config (a race's per-configuration settings included) and returns, witho
 - `changes`: settings rewritten for the instance, with the reason: `output_dir` -> `output`, `models_dir` -> `models`,
   `cache_dir` -> "" when absolute, device names beyond the instance's GPU count -> `cuda:0`, `multi_gpu` off on a
   one-GPU instance.
-- `blockers`: missing dataset folder, unreadable file, empty path.
+- `blockers`: missing dataset folder, unreadable file, empty path, a model link that is not checked or cannot be used
+  (section 12).
+- A model link (`transformer_link`, section 12) is a `files` entry of kind `link`; it is registered in
+  `rulz_plan.LINK_KEYS`, in neither `PATH_KEYS` nor `NOT_PATHS` (it is no path of this PC).
 `apply(plan, choices) -> config` gives the config to send: dataset paths `datasets/<name>/...`, uploaded files
 `models/sent/<digest12>/<name>`, standard ones cleared, changes made. Windows paths compare case-insensitively.
 
@@ -167,6 +170,8 @@ Walks a config (a race's per-configuration settings included) and returns, witho
 `digest(path)`: sha256, cached in `filehash.json` by (path, size, mtime_ns). Target on the instance:
 `models/sent/<sha256[:12]>/<name>`; a folder: `models/sent/<tree digest12>/<name>/`. A file already there with the
 right size and a `.ok` record is skipped.
+- Model link (section 12): `fetch_from_link(remote, source, dest)` = `fetch_signed` with each address from
+  `rulztrainer.modellink.signed_address(source)` on this PC.
 - Straight upload: `file-state` says how many bytes of `<name>.part` are there; the rest is appended over ssh stdin in
   64 MB pieces through `file-put --at OFFSET` (refused when the part is not exactly that long); a dropped connection
   asks again and goes on; `file-done` checks size and sha256, then renames. Progress callback (bytes done, total).
@@ -176,7 +181,9 @@ right size and a `.ok` record is skipped.
   `https://huggingface.co/buckets/<id>/resolve/<path>` without following the redirect (token on the PC only) and sends
   only the short-lived signed address to the instance on ssh stdin; `file-fetch` downloads it there detached, in
   ranges over 16 connections, resumable, then checks size and sha256. A 401 / 403 asks the PC for a fresh address. A
-  host other than `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `*.xethub.hf.co` is refused.
+  host other than `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `*.xethub.hf.co` or Civitai's download bucket
+  (`civitai-delivery-worker-*.<hex>.r2.cloudflarestorage.com`, https only, section 12) is refused, at every redirect hop
+  (`rulz_files.host_allowed` and the agent's `FETCH_PROGRAM.host_allowed` alike).
 - Token: `HF_TOKEN` > `huggingface_hub.get_token()`. The WebUI can sign in (`huggingface_hub.login`), a password field
   that is cleared at once. Never sent to the instance.
 All names on the instance are built from digests and a cleaned basename; every path is checked to stay below
@@ -411,3 +418,43 @@ Passwords never go into a run config, Fleet queue entry, send, note, event, log 
 - **Speed** (2026-12-03, this PC, 300 MB of random data, stored): AES-256 through pyzipper 34 MB/s, plain zip 79 MB/s,
   ZipCrypto in Python (pyzipper or the standard library) under 1 MB/s; 7-Zip on ZipCrypto about 100 MB/s (200 MB of
   random data). The UI recommends AES.
+
+## 12. Model links (kind `link`)
+
+The diffusion model (`transformer_file`; SDXL's all-in-one checkpoint) can be a Civitai or Hugging Face link instead
+of a file: `transformer_link` (`rulztrainer/modellink.py`). Only that slot: not the text encoder, VAE or
+`transformer_file_2`. A config with both a link and `transformer_file` is refused, and a link needs `model_source:
+files`, a known family (`model_arch`, or `model_path` naming one; never the moss_image fallback), a family read from
+single files, and not Wan 2.2 A14B (two experts). A race row cannot set it (races share the model).
+
+- **Check** (`modellink.check`, on this PC, with the tokens): Hugging Face is pinned to the commit (HEAD, X-Repo-Commit,
+  X-Linked-ETag = sha256, X-Linked-Size); Civitai to the version and file id (`/api/v1/model-versions/<v>`: the model
+  must be a `Checkpoint`, the file a `.safetensors` with a SHA256; size = `round(sizeKB * 1024)`, exact against the
+  bucket's Content-Range on 2026-12-09) and its download must answer a redirect to the bucket (a signed-out, early
+  access or paid file is refused here, with a plain message). `baseModel` is held against the run's family with a small
+  table (SDXL / Pony / Illustrious / NoobAI = SDXL; SD 1.x, SD 2.x, SD 3.x, Flux.1, Stable Cascade, SVD are not
+  trained); other values pass. The pinned source: `{kind, link, name, size, sha256}` plus `repo_id, path, commit`
+  (hf) or `version, file, model, base_model` (civitai). No token, no address.
+- **Plan** (`plan_send(..., links=)`): `SendManager.preview` asks `rulz_plan.check_links(config)` once (network);
+  `plan_send` itself stays offline and turns each checked link into one `files` entry `{"keys": ["transformer_link"],
+  "path": <pinned link>, "name", "bytes": <size>, "kind": "link", "standard": None, "source", "dest":
+  "models/sent/<sha256[:12]>/<name>"}`, or a blocker (not checked, its check's message, the offline rules, a race
+  row). `total_bytes` counts it 0 (nothing uploads); the instance disk check counts its size. `create` drops a
+  pasted `token=` from the link, keeps the checked sources in the send (`links`) and every later plan of that send
+  reuses them (a "latest version" or `main` link cannot move under a send).
+- **Apply**: `transformer_file` = the entry's `dest`, `transformer_link` = "".
+- **Send** (`_w_files`): `rulz_files.fetch_from_link` = `fetch_signed`; each signed address comes from
+  `modellink.signed_address` on this PC: Hugging Face HEAD at the commit, Civitai `GET
+  https://civitai.com/api/download/models/<v>?fileId=<f>`, both with the token and WITHOUT following the redirect;
+  only the Location goes on, after its host is checked (Hugging Face's CDN; for Civitai only
+  `civitai-delivery-worker-*.<hex>.r2.cloudflarestorage.com`, https). Civitai's signature is for GET only (a HEAD
+  answers 403): `file-fetch` reads ranges with GET (`bytes=0-0` first) and never HEADs it. An expired address (401 /
+  403 there) gets a fresh one. A file already there with its record: `file-fetch` answers done at once.
+- **Tokens**: Hugging Face `HF_TOKEN` > huggingface_hub's login; Civitai `CIVITAI_TOKEN` > `~/.rulztrainer/
+  civitai_token.json` (owner-only; `save_civitai_token`, `clear_civitai_token`, `civitai_token_status`). A token goes
+  only to exactly `huggingface.co` / `civitai.com` over https, never across a redirect, never into an address
+  (`?token=`), config, send, plan, log or error text (`modellink.scrub` also takes 32-hex Civitai keys and X-Amz-*
+  signatures out).
+- **Fleet without Send**: the link stays in the config; the instance's trainer runs the start's pre-pass itself
+  (`modellink.materialize_links` in `Trainer._run`, no tokens there): a public file works, a private one fails with a
+  message saying to use Send to vast.ai.

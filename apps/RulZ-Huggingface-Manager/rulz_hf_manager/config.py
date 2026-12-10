@@ -55,9 +55,16 @@ class Settings:
         save()
 
 
-_lock = threading.Lock()
+# Reentrant: a caller may hold it around a check, a change and save() as one step (vast.save_attached_if). It guards
+# this process only: two app processes writing the same file are not coordinated.
+_lock = threading.RLock()
 _settings: Settings | None = None
 _unread = False  # the settings file existed but could not be read at start
+
+
+def lock() -> threading.RLock:
+    """The lock save() holds while it writes: hold it around a read, a change and save() to make them one step."""
+    return _lock
 
 
 def settings_path() -> Path:

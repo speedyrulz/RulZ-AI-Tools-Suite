@@ -57,6 +57,29 @@ def transfer_shape(st: dict) -> tuple:
             vast.token_was_sent(st))
 
 
+LIVE_FIELDS = ('bytes_done', 'partial', 'files_done', 'speed', 'skipped', 'skipped_by_size', 'replaced')
+
+
+def _done_bytes(st: dict) -> int:
+    return (st.get('bytes_done') or 0) + (st.get('partial') or 0)
+
+
+def with_live(jobs: list[dict], conn: vast.Conn | None) -> list[dict]:
+    """The transfer list with the progress a running Follow received since (``vast.watched_status``: every 2 s over
+    one ssh connection, while the list itself is read every 5 s with a new ssh call each time). Only the progress
+    numbers, only for the same run (``spawned``: set anew by start and by each Retry, kept by the runner; missing on
+    either side means no overlay), only while both say the same state, and never backwards."""
+    out = []
+    for st in jobs:
+        live = vast.watched_status(conn, st.get('id') or '')
+        if live and live.get('spawned') and live.get('spawned') == st.get('spawned') \
+                and live.get('state') == st.get('state') and _done_bytes(live) >= _done_bytes(st) \
+                and (live.get('files_done') or 0) >= (st.get('files_done') or 0):
+            st = {**st, **{k: live[k] for k in LIVE_FIELDS if k in live}}
+        out.append(st)
+    return out
+
+
 def transfer_progress(st: dict) -> float:
     total = st.get('bytes_total') or 0
     done = (st.get('bytes_done') or 0) + (st.get('partial') or 0)
@@ -322,7 +345,7 @@ async def pick_vast_folder(start: str = '/workspace', title: str = 'Choose a fol
                 listing.clear()
                 path_input.value = state['path']  # Choose still means the last folder that did open
                 choose.enable()
-                notify_error(e)
+                notify_vast_error(e)
             return
         if ticket != state['ticket']:
             return
@@ -494,7 +517,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             r = await run.io_bound(lambda: vast.Remote(conn).call('df', timeout=30, path=path))
         except Exception as e:  # noqa: BLE001
             if ticket == state['space_ticket'] and path == (dest.value or '').strip():
-                free_label.text = f'Could not check the space there: {e}'
+                free_label.text = f'Could not check the space there: {error_text(e, vast.attached())}'
             return
         if ticket != state['space_ticket'] or path != (dest.value or '').strip():
             return
@@ -576,7 +599,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             # To the instance this dialog shows (conn), never to whatever is attached by the time Send is pressed.
             st = await run.io_bound(lambda: vast.start_transfer(plan, path, mode, title, conn, send_token))
         except Exception as e:  # noqa: BLE001
-            notify_error(e, prefix='Could not start: ')
+            notify_vast_error(e, prefix='Could not start: ')
             state['starting'] = False
             update_warning()
             return
@@ -588,10 +611,13 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
 
     async def load() -> None:
         async def info() -> None:
+            # Read afresh: the cache (up to a minute old, filled by Attach and Test) would show old free space and
+            # running transfers. The rest of the dialog does not wait for it.
+            inst_note.text = 'Checking the instance...'
             try:
-                state['info'] = await instance_info(conn=conn)
+                state['info'] = await instance_info(force=True, conn=conn)
             except Exception as e:  # noqa: BLE001
-                inst_note.text = f'(not reachable: {e})'
+                inst_note.text = f'(not reachable: {error_text(e, vast.attached())})'
                 return
             i = state['info'] or {}
             ws = i.get('workspace') or i.get('home_disk') or {}
@@ -637,6 +663,52 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
     await dialog
 
 
+def host_key_text(e: vast.HostKeyChanged, card: vast.Conn | None) -> str:
+    """The text to show for a changed host key. ``card``: the address the attached card shows (it has the "Forget this
+    host's key" button when the key changed there), or None. At the card's address the error's own text is right; at
+    any other address that button is not there (or would act on the card's address), so name the way that works:
+    Attach connects on a route that works or offers "Forget key and connect" for the one whose key changed; Connect
+    (a manual address: one route) offers it."""
+    if card is not None and (e.conn is None or vast.same_address(e.conn, card)):
+        return str(e)
+    if e.conn is None or not e.conn.instance_id:
+        hint = 'To fix it: Connect with its ssh command again below; that offers "Forget key and connect".'
+    elif vast.same_instance(e.conn, card):
+        # Attach stops at the first route that answers: when another route works, it connects there and never asks.
+        hint = ('To fix it: Detach, then Attach this instance again in the list below: it connects on a route that '
+                'works, or offers "Forget key and connect" for the one whose key changed.')
+    else:
+        hint = ('To fix it: Attach this instance in the list below: it connects on a route that works, or offers '
+                '"Forget key and connect" for the one whose key changed.')
+    return f'{e.why} {hint}'
+
+
+def error_text(e: BaseException, card: vast.Conn | None = None) -> str:
+    """``str(e)``, except for a changed host key: ``host_key_text``."""
+    return host_key_text(e, card) if isinstance(e, vast.HostKeyChanged) else str(e)
+
+
+def notify_vast_error(e: BaseException, prefix: str = '', card: vast.Conn | None = None) -> None:
+    """notify_error, with ``host_key_text`` for a changed host key. ``card``: the attached card's address, default the
+    attached instance."""
+    if isinstance(e, vast.HostKeyChanged):
+        notify_error(host_key_text(e, card if card is not None else vast.attached()), prefix)
+    else:
+        notify_error(e, prefix)
+
+
+def follow_outcome(job_id: str, job: Job | None, conn: vast.Conn | None) -> str:
+    """Follow the transfer to its end and describe it. A changed host key anywhere but the attached address gets the
+    text that works there: the page shows no "Forget this host's key" for it."""
+    try:
+        return vast.describe_outcome(vast.follow(job_id, job, conn))
+    except vast.HostKeyChanged as e:
+        text = host_key_text(e, vast.attached())
+        if text == str(e):
+            raise
+        raise vast.VastError(text) from e
+
+
 _following: dict[tuple[str, str], Job] = {}  # (instance, transfer id) -> the Activity job mirroring it
 
 
@@ -651,7 +723,7 @@ def follow_job(job_id: str, title: str, conn: vast.Conn | None = None) -> Job:
 
     def work(job: Job) -> str:
         job.set(message='Starting on the instance...')
-        return vast.describe_outcome(vast.follow(job_id, job, conn))
+        return follow_outcome(job_id, job, conn)
 
     job = run_job(title, work, icon='cloud_upload', success=lambda job: f'Sent: {job.result}', limited=False)
     for k in [k for k, j in _following.items() if not j.active]:
@@ -839,8 +911,18 @@ async def vast_page() -> None:
                 ui.button('Detach', icon='link_off', on_click=lambda: detach()).props('flat no-caps')
 
     def show_attached_error(e: BaseException, conn: vast.Conn) -> None:
-        render_attached(conn, error=hub.friendly_error(e) if not isinstance(e, vast.VastError) else str(e),
-                        host_key_changed=isinstance(e, vast.HostKeyChanged))
+        # Forget only for the card's own address: a changed key at another route (the proxy while the direct one only
+        # refused) is shown, but Forget and the Test after it would act on the card's address, not on that route; its
+        # text then names the way that works (host_key_text), not the button.
+        render_attached(conn, error=hub.friendly_error(e) if not isinstance(e, vast.VastError) else error_text(e, conn),
+                        host_key_changed=isinstance(e, vast.HostKeyChanged)
+                        and (e.conn is None or vast.same_address(e.conn, conn)))
+
+    def key_changed_at(e: BaseException, now: vast.Conn | None) -> bool:
+        """A changed host key at the address attached now: the call found the instance moved and saved its new address,
+        which answered with a changed key. Not stale, though the address changed during the call: drawn on the card
+        for ``now``, so its Forget acts on the new address (never the old one, maybe another rental by now)."""
+        return isinstance(e, vast.HostKeyChanged) and vast.same_address(e.conn, now)
 
     async def confirm_forget_key(conn: vast.Conn, why: str = '', ok_label: str = 'Forget key') -> bool:
         """Ask, then delete ``conn``'s saved host key. True when it was forgotten."""
@@ -880,7 +962,7 @@ async def vast_page() -> None:
                     render_attached(now)
                     ui.notify(f'Another tab attached {now.title} meanwhile: showing it now.' if now
                               else 'The instance was detached in another tab meanwhile.', type='warning')
-            elif error is not None and not vast.same_address(conn, now):
+            elif error is not None and not vast.same_address(conn, now) and not key_changed_at(error, now):
                 render_attached(now)  # the error came from the address it left meanwhile: stale, not drawn
             elif error is not None:
                 show_attached_error(error, now)
@@ -1113,7 +1195,7 @@ async def vast_page() -> None:
     # ======================================================================== remote jobs
     def render_jobs(error: str = '', note: str = '') -> None:
         if state['shown'] and not error and not note and state['jobs']:
-            cards.show(state['jobs'])
+            cards.show(with_live(state['jobs'], state.get('jobs_conn')))
             return
         cards.reset()
         jobs_box.clear()
@@ -1165,12 +1247,16 @@ async def vast_page() -> None:
                 render_jobs()
         except Exception as e:  # noqa: BLE001
             # Not when another tab reconnected the instance at a new address meanwhile: the error came from the old
-            # one (maybe another rental by now) and is stale; the next refresh uses the new address.
+            # one (maybe another rental by now) and is stale; the next refresh uses the new address. Except a changed
+            # host key at the new address itself (this call moved the instance there): drawn for the new address.
+            now = vast.attached()
             if ticket == state['jobs_ticket'] and not attached_elsewhere_shown() \
-                    and vast.same_address(conn, vast.attached()):
-                render_jobs(str(e))
-                if isinstance(e, vast.HostKeyChanged):
-                    show_attached_error(e, conn)
+                    and (vast.same_address(conn, now) or key_changed_at(e, now)):
+                render_jobs(error_text(e, now))
+                # On the card too: a changed key (its Forget button), or a move whose new address is silent (no
+                # button: a card that showed Forget for the old address must lose it).
+                if isinstance(e, (vast.HostKeyChanged, vast.InstanceMoved)):
+                    show_attached_error(e, now)
         finally:
             if state.get('jobs_inflight') == ticket:
                 state['jobs_inflight'] = None
@@ -1185,7 +1271,7 @@ async def vast_page() -> None:
         try:
             await run.io_bound(vast.cancel_transfer, st['id'], conn)
         except Exception as e:  # noqa: BLE001
-            notify_error(e)
+            notify_vast_error(e, card=state['shown'])
         await load_jobs()
 
     async def retry(st: dict, with_token: bool | None = None) -> None:
@@ -1200,7 +1286,7 @@ async def vast_page() -> None:
         try:
             await run.io_bound(vast.retry_transfer, st['id'], conn, token)
         except Exception as e:  # noqa: BLE001
-            notify_error(e)
+            notify_vast_error(e, card=state['shown'])
             return
         follow_job(st['id'], f'To vast.ai: {st.get("title") or st["id"]}', conn)
         await load_jobs()
@@ -1212,7 +1298,7 @@ async def vast_page() -> None:
         try:
             await run.io_bound(vast.forget_transfer, st['id'], conn)
         except Exception as e:  # noqa: BLE001
-            notify_error(e)
+            notify_vast_error(e, card=state['shown'])
         await load_jobs()
 
     # ======================================================================== command prompt
@@ -1370,6 +1456,15 @@ async def vast_page() -> None:
         except Exception as e:  # noqa: BLE001
             notify_error(e)
 
+    def show_live() -> None:
+        """Between the list's refreshes: move the cards on with what a running Follow received (no ssh call here)."""
+        conn = state.get('jobs_conn')
+        if cards.shape is None or not state['shown'] or not state['jobs'] or conn is None:
+            return
+        if any(j.get('state') in ACTIVE_STATES and vast.watched_status(conn, j.get('id') or '')
+               for j in state['jobs']):
+            cards.show(with_live(state['jobs'], conn))
+
     async def auto_refresh() -> None:
         if state.get('jobs_inflight') is not None and state['jobs_inflight'] == state['jobs_ticket']:
             return  # a slow instance: do not stack a new ssh call every 5 s behind the one still running
@@ -1395,4 +1490,5 @@ async def vast_page() -> None:
     ui.context.client.on_delete(page_closed)
     ui.timer(0.01, init, once=True)
     ui.timer(5.0, auto_refresh)
+    ui.timer(1.0, show_live)
     ui.timer(0.15, drain_shell)

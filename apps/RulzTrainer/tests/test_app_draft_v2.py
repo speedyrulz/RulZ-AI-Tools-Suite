@@ -299,11 +299,30 @@ def test_a_real_version_1_file_from_the_old_draft(tmp_path):
     assert {"seed", "job_name", "optimizer", "preset_toggle", "lora_rank", "model_preset"} <= owner_keys(body)
     saved = json.loads(srv.file.read_text(encoding="utf-8"))
     assert saved["version"] == 2 and saved["engine"]["prodigyplus_held"] == old["prodigyplus_held"]
-    assert saved["engine"]["preset_snapshot"] == old["preset_snapshot"]
+    # (the snapshot is a TrainConfig's to_dict: every value the file held comes back as it was, and a setting added
+    # since the fixture was written, such as 4.79.0's transformer_link, comes with its default)
+    snap, old_snap = saved["engine"]["preset_snapshot"], old["preset_snapshot"]
+    assert {k: snap[k] for k in old_snap} == old_snap
+    assert {k: snap[k] for k in set(snap) - set(old_snap)} == {
+        k: v for k, v in TrainConfig().to_dict().items() if k not in old_snap}
     assert all(saved["engine"][k] == old[k] for k in draft.FAMILY_FLAGS)
     # the engine's state came with it: prodigyplus gives back what it held
     back = srv.change({"optimizer": "adamw"})
     assert back["values"]["learning_rate"] == old["prodigyplus_held"]["learning_rate"]
+
+
+def test_a_civitai_token_in_a_model_link_never_reaches_the_draft(tmp_path):
+    """4.79.0's model link: a Civitai token= pasted into transformer_link is cut off (modellink.strip_token, in
+    Form.snapshot and TrainConfig) before the PATCH answer, a GET, the draft file or the config the draft makes."""
+    secret = "abcdef0123456789abcdef0123456789"
+    srv = Server(tmp_path)
+    srv.change({"model_source": rules.FILE_SOURCE})
+    r = srv.patch(srv.get()["rev"], {"transformer_link": f"https://civitai.com/api/download/models/128078?token={secret}"})
+    assert r.status_code == 200 and secret not in r.text
+    body = srv.get()
+    assert body["values"]["transformer_link"] == "https://civitai.com/api/download/models/128078"
+    assert secret not in json.dumps(body) and secret not in srv.file.read_text(encoding="utf-8")
+    assert srv.ui.draft().config().transformer_link == "https://civitai.com/api/download/models/128078"
 
 
 def test_a_version_1_file_never_brings_the_neutral_devices(tmp_path):

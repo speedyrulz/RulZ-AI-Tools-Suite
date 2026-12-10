@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -11,6 +13,7 @@ from nicegui import run, ui
 from .actions import BUSY_TEXT, ActionDialogs, action_block_reason
 from .common import (
     copy_path,
+    copy_text,
     flag_label,
     flag_tone,
     fmt_date,
@@ -21,9 +24,14 @@ from .common import (
     notify_error,
     notify_ok,
     open_in_explorer,
+    pickle_icon,
+    preview_url,
 )
 
+log = logging.getLogger(__name__)
+
 TABLE_COLUMNS: list[dict[str, Any]] = [
+    {'name': 'fav', 'label': 'Fav', 'field': 'fav_sort', 'align': 'center', 'sortable': True},
     {'name': 'name', 'label': 'Name', 'field': 'name', 'align': 'left', 'sortable': True},
     {'name': 'kind_display', 'label': 'Kind', 'field': 'kind_display', 'align': 'left', 'sortable': True},
     {'name': 'base_model', 'label': 'Base model', 'field': 'base_model', 'align': 'left', 'sortable': True},
@@ -40,8 +48,13 @@ def _to_row(rec: dict[str, Any]) -> dict[str, Any]:
     run_info = rec.get('run')
     run_job = run_info.get('job', '') if isinstance(run_info, dict) else ''
     hash_state = rec.get('hash_state') or 'none'
+    pickle_tone, pickle_tip = pickle_icon(rec.get('pickle'))
     return {
         'key': rec['key'],
+        'fav': bool(rec.get('favourite')),
+        'fav_sort': 1 if rec.get('favourite') else 0,
+        'pickle_tone': pickle_tone,
+        'pickle_tip': pickle_tip,
         'name': rec.get('name', ''),
         'kind_display': kind_label(rec.get('kind', '')),
         'base_model': rec.get('base_model', ''),
@@ -70,13 +83,27 @@ class LibraryTab:
         self.base_model: str = ''
         self.flag: str = ''
         self.linked_only: bool = False
+        self.favourites_only: bool = False
+        self.tag: str = ''
         self.selected_key: str | None = None
 
         self._chips_box: Any = None
         self._source_box: Any = None  # source and kind chips
         self._base_box: Any = None  # the base-model select
+        self._tag_box: Any = None  # the tag select
+        self._tag_sig: Any = None
+        self._tag_select: Any = None
+        self._revealed: set[str] = set()  # file keys whose mature Civitai picture the user chose to show
+        self._note_drafts: dict[str, str] = {}  # text typed in a note box and not saved yet, per file key
+        self._tag_drafts: dict[str, str] = {}  # text typed in the "Add a tag" box and not added yet, per file key
+        self._tag_locks: dict[str, asyncio.Lock] = {}  # one tag change at a time per file
+        self._detail_gen = 0  # counts the panel's rebuilds: a blur from a box that was already replaced is ignored
+        self._big_dialog: Any = None
+        self._big_parent: Any = None
+        self._big_box: Any = None
         self._flags_box: Any = None  # flag chips, "From a RulZ run", "Clear filters"
         self._totals_label: Any = None
+        self._export_btn: Any = None
         self._table: Any = None
         self._detail_box: Any = None
         # what is drawn now: a part is only rebuilt (or sent to the browser) when its own data differs from this
@@ -96,8 +123,13 @@ class LibraryTab:
                 self._source_box = ui.row().classes('w-full items-center flex-wrap gap-2')
                 with ui.row().classes('w-full items-center flex-wrap gap-2'):
                     self._base_box = ui.row().classes('items-center gap-2')
+                    self._tag_box = ui.row().classes('items-center gap-2')
                     self._flags_box = ui.row().classes('items-center flex-wrap gap-2')
-            self._totals_label = ui.label('').classes('text-xs rulz-muted')
+            with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
+                self._totals_label = ui.label('').classes('text-xs rulz-muted')
+                self._export_btn = ui.button('Export CSV', icon='download', on_click=self._export_csv, color=None) \
+                    .props('outline dense no-caps size=sm')
+                self._export_btn.tooltip('Download the list as it is filtered now, as a spreadsheet file (CSV)')
 
             with ui.element('div').classes('w-full grid grid-cols-1 lg:grid-cols-12 gap-4 items-start'):
                 with ui.column().classes('lg:col-span-8 w-full min-w-0'):
@@ -107,6 +139,12 @@ class LibraryTab:
                         row_key='key',
                         pagination={'rowsPerPage': 50, 'sortBy': 'name', 'descending': False},
                     ).classes('w-full rulz-table').props('flat bordered dense')
+                    self._table.add_slot(
+                        'body-cell-fav',
+                        '<q-td :props="props" auto-width>'
+                        '<q-icon v-if="props.row.fav" name="star" size="xs" class="rz-warn" />'
+                        '</q-td>',
+                    )
                     self._table.add_slot(
                         'body-cell-size',
                         '<q-td :props="props" class="rulz-mono text-xs">{{ props.row.size_display }}</q-td>',
@@ -123,6 +161,8 @@ class LibraryTab:
                         '<div class="row items-center gap-1 no-wrap">'
                         '<span v-for="fl in props.row.flags" :key="fl.label" '
                         ':class="\'rz-badge \' + fl.tone">{{ fl.label }}</span>'
+                        '<q-icon v-if="props.row.pickle_tone" name="warning" size="xs" '
+                        ':class="props.row.pickle_tone"><q-tooltip>{{ props.row.pickle_tip }}</q-tooltip></q-icon>'
                         '</div>'
                         '</q-td>',
                     )
@@ -130,6 +170,8 @@ class LibraryTab:
 
                 with ui.card().classes('lg:col-span-4 w-full rulz-card p-4 gap-3') as detail_card:
                     self._detail_box = detail_card
+
+            self._big_parent = ui.context.slot.parent  # the large-picture dialog is made here when first needed
 
         self.refresh()
 
@@ -152,7 +194,8 @@ class LibraryTab:
         self.refresh_detail()
 
     def _has_filters(self) -> bool:
-        return bool(self.search or self.root_id or self.kind or self.base_model or self.flag or self.linked_only)
+        return bool(self.search or self.root_id or self.kind or self.base_model or self.flag or self.linked_only
+                    or self.favourites_only or self.tag)
 
     def _clear_filters(self) -> None:
         self.search = ''
@@ -161,6 +204,8 @@ class LibraryTab:
         self.base_model = ''
         self.flag = ''
         self.linked_only = False
+        self.favourites_only = False
+        self.tag = ''
         if self.clear_search_box is not None:
             self.clear_search_box()  # the top bar box shows what is searched: it goes empty too
         self.refresh()
@@ -173,6 +218,26 @@ class LibraryTab:
     def _toggle_linked(self) -> None:
         self.linked_only = not self.linked_only
         self.refresh()
+
+    def _toggle_favourites(self) -> None:
+        self.favourites_only = not self.favourites_only
+        self.refresh()
+
+    def _filter_args(self) -> dict[str, Any]:
+        """The notes filters, only when set (a Library without notes is never asked for them)."""
+        extra: dict[str, Any] = {}
+        if self.favourites_only:
+            extra['favourites_only'] = True
+        if self.tag:
+            extra['tag'] = self.tag
+        return extra
+
+    def _set_tag(self, value: str | None) -> None:
+        new_val = value or ''
+        if new_val != self.tag:
+            self.tag = new_val
+            self._render_chips()  # "Clear filters" shows now
+            self.refresh_table()
 
     def refresh(self, force: bool = True) -> None:
         """Redraw all three parts. `force=False` (the status poll): only the parts whose data changed."""
@@ -252,7 +317,38 @@ class LibraryTab:
             if (self._base_select.value or '') != want:
                 self._base_select.set_value(want)
 
-        flags_sig = (tuple(sorted(flag_counts.items())), self.flag, self.linked_only, self._has_filters())
+        # tags: a select of its own, replaced only when its options change
+        tag_counts: dict[str, int] = facets.get('tags') or {}
+        tag_options: dict[str, str] = {}
+        if tag_counts or self.tag:
+            tag_options = {'': 'All tags'}
+            for t, count in sorted(tag_counts.items(), key=lambda x: x[0].casefold()):
+                tag_options[t] = f'{t} ({count})'
+            if self.tag and self.tag not in tag_options:
+                tag_options[self.tag] = self.tag
+        tag_sig = tuple(tag_options.items())
+        if self._tag_box is not None:
+            if force or tag_sig != self._tag_sig:
+                self._tag_sig = tag_sig
+                self._tag_select = None
+                self._tag_box.clear()
+                if tag_options:
+                    with self._tag_box:
+                        sel = ui.select(
+                            options=tag_options,
+                            value=self.tag if self.tag in tag_options else '',
+                            on_change=lambda e: self._set_tag(e.value),
+                        ).props('dense outlined options-dense').classes('min-w-[160px]')
+                        sel.tooltip('Filter by tag')
+                        self._tag_select = sel
+            elif self._tag_select is not None:
+                want = self.tag if self.tag in tag_options else ''
+                if (self._tag_select.value or '') != want:
+                    self._tag_select.set_value(want)
+
+        fav_count = facets.get('favourites')
+        flags_sig = (tuple(sorted(flag_counts.items())), self.flag, self.linked_only, self._has_filters(),
+                     self.favourites_only, fav_count)
         if force or flags_sig != self._flags_sig:
             self._flags_sig = flags_sig
             self._flags_box.clear()
@@ -278,6 +374,16 @@ class LibraryTab:
                 if self.linked_only:
                     run_btn.classes('rz-on')
 
+                if fav_count is not None or self.favourites_only:
+                    fav_btn = ui.button(
+                        f'Favourites ({int(fav_count or 0)})',
+                        icon='star',
+                        on_click=self._toggle_favourites,
+                        color=None,
+                    ).props('flat dense no-caps').classes('rz-chip')
+                    if self.favourites_only:
+                        fav_btn.classes('rz-on')
+
                 if self._has_filters():
                     ui.button('Clear filters', icon='close', on_click=self._clear_filters, color=None) \
                         .props('flat dense no-caps').classes('rz-icon-btn text-xs')
@@ -299,6 +405,7 @@ class LibraryTab:
             base_model=self.base_model,
             flag=self.flag,
             linked_only=self.linked_only,
+            **self._filter_args(),
         )
         rows = [_to_row(r) for r in records]
         if force or rows != self._drawn_rows:
@@ -324,6 +431,19 @@ class LibraryTab:
         if self._totals_label is not None:
             self._totals_label.set_text(' · '.join(parts))
 
+    def _export_csv(self) -> None:
+        """Download the list as it is filtered now (same search and filters as the table). Nothing is written to disk
+        here: the browser receives the bytes."""
+        try:
+            data = self.library.export_csv(
+                search=self.search, root_id=self.root_id, kind=self.kind, base_model=self.base_model,
+                flag=self.flag, linked_only=self.linked_only, **self._filter_args(),
+            )
+        except Exception as exc:
+            notify_error(f'Could not export the list: {exc}')
+            return
+        ui.download(data, 'model-library.csv', 'text/csv')
+
     def _on_row_click(self, e: Any) -> None:
         args = getattr(e, 'args', None)
         row = args[1] if isinstance(args, list) and len(args) > 1 and isinstance(args[1], dict) else None
@@ -331,15 +451,58 @@ class LibraryTab:
             self.selected_key = row['key']
             self.refresh_detail()
 
+    # ---- the detail panel
+
+    def _lib(self, name: str, *args: Any, default: Any = None) -> Any:
+        """Call an optional Library method; a Library without it, or a failing call, gives `default` (a failure in
+        the notes, previews or pickle parts never stops the panel)."""
+        fn = getattr(self.library, name, None)
+        if not callable(fn):
+            return default
+        try:
+            return fn(*args)
+        except Exception:
+            log.exception('%s failed', name)
+            return default
+
+    def _detail_state(self, key: str | None) -> tuple:
+        rec = self.library.file(key) if key else None
+        reason = (action_block_reason(self.library, rec) or (BUSY_TEXT if self.busy else '')) if rec else ''
+        pics = (self._lib('preview_list', key, default=[]) or []) if rec else []
+        hint = (self._lib('preview_hint', key, default={}) or {}) if rec else {}
+        notes = (self._lib('notes_status', default={}) or {}) if rec else {}
+        return rec, reason, pics, hint, notes
+
+    @staticmethod
+    def _same_but_note(new: Any, old: Any) -> bool:
+        """Is the panel state `new` the drawn state `old` with only the file's note different?"""
+        if not isinstance(old, tuple) or not isinstance(new, tuple) or len(old) != len(new):
+            return False
+        a, b = new[1], old[1]
+        if not isinstance(a, dict) or not isinstance(b, dict):
+            return False
+        strip = lambda r: {k: v for k, v in r.items() if k != 'note'}  # noqa: E731
+        return strip(a) == strip(b) and new[2:] == old[2:] and new[0] == old[0]
+
+    def _has_unsaved_text(self, key: str | None, rec: dict[str, Any] | None) -> bool:
+        if not key:
+            return False
+        if self._tag_drafts.get(key, '').strip():
+            return True
+        draft = self._note_drafts.get(key)
+        return draft is not None and draft.strip() != ((rec or {}).get('note') or '').strip()
+
     def refresh_detail(self, force: bool = True) -> None:
         if self._detail_box is None:
             return
-        rec = self.library.file(self.selected_key) if self.selected_key else None
-        reason = (action_block_reason(self.library, rec) or (BUSY_TEXT if self.busy else '')) if rec else ''
-        sig = (self.selected_key, rec, reason)
+        rec, reason, pics, hint, notes_st = self._detail_state(self.selected_key)
+        sig = (self.selected_key, rec, reason, pics, hint, notes_st, self.selected_key in self._revealed)
         if not force and sig == self._detail_sig:
             return
-        self._detail_sig = (self.selected_key, copy.deepcopy(rec), reason)  # a copy: the Library may edit its own
+        if not force and self._has_unsaved_text(self.selected_key, rec):
+            return  # the user is typing in a note or tag box: the poll draws the panel after the text is saved
+        self._detail_sig = copy.deepcopy(sig)  # a copy: the Library may edit its own
+        self._detail_gen += 1
         self._detail_box.clear()
         with self._detail_box:
             if not self.selected_key:
@@ -382,6 +545,9 @@ class LibraryTab:
                     ui.icon('warning')
                     ui.label(f'Damaged header: {err_text}').classes('text-xs rz-err')
 
+            self._pickle_banner(rec)
+            self._pictures(rec, pics)
+
             # Actions
             with ui.row().classes('w-full items-center flex-wrap gap-2'):
                 ui.button('Open folder', icon='folder_open', on_click=lambda k=key: open_in_explorer(self.library, k)) \
@@ -406,6 +572,10 @@ class LibraryTab:
                         btn.disable()
                         btn.tooltip(reason)
 
+            if callable(getattr(self.library, 'set_notes', None)):
+                ui.separator()
+                self._notes_section(rec, notes_st)
+
             ui.separator()
 
             # Path
@@ -429,8 +599,20 @@ class LibraryTab:
             if isinstance(civitai, dict) and civitai.get('model'):
                 ui.label(f"{civitai['model']}" + (f" ({civitai.get('version')})" if civitai.get('version') else '')) \
                     .classes('text-sm font-medium')
+                if civitai.get('type'):
+                    ui.label(f"Type: {civitai['type']}").classes('text-xs rulz-muted')
                 if civitai.get('base_model'):
                     ui.label(f"Base model: {civitai['base_model']}").classes('text-xs rulz-muted')
+                words = [str(w) for w in (civitai.get('trained_words') or []) if str(w).strip()]
+                if words:
+                    ui.label('Trigger words').classes('text-xs font-semibold rulz-muted mt-1')
+                    with ui.row().classes('w-full items-center flex-wrap gap-1'):
+                        for w in words:
+                            ui.button(w, icon='content_copy', on_click=lambda _=None, t=w: copy_text(t, 'Copied.'),
+                                      color=None).props('flat dense no-caps size=sm').classes('rz-chip')
+                        ui.button('Copy all', icon='content_copy',
+                                  on_click=lambda _=None, t=', '.join(words): copy_text(t, 'Copied all trigger words.'),
+                                  color=None).props('outline dense no-caps size=sm')
                 if civitai.get('url'):
                     ui.link('Open on civitai.com', civitai['url'], new_tab=True).classes('text-xs rz-link')
                 if civitai.get('checked_at'):
@@ -442,8 +624,9 @@ class LibraryTab:
             else:
                 ui.label('Not checked yet.').classes('text-xs rulz-muted')
 
+            lookup_text = 'Look up again to get a preview' if hint.get('lookup_again') else 'Look up on Civitai'
             lookup_btn = ui.button(
-                'Look up on Civitai',
+                lookup_text,
                 icon='travel_explore',
                 on_click=lambda k=key: self._lookup_civitai(k),
             ).props('flat dense no-caps')
@@ -451,6 +634,13 @@ class LibraryTab:
                 lookup_btn.disable()
                 lookup_btn.tooltip('Hash this file first to look it up on Civitai.')
             ui.label("Only the file's SHA-256 is sent to civitai.com.").classes('text-xs rulz-faint')
+            if hint.get('can_download'):
+                ui.button('Download the Civitai picture', icon='image', color=None,
+                          on_click=lambda _=None, k=key: self._download_preview(k)).props('flat dense no-caps')
+            if hint.get('queued'):
+                ui.label('Downloading the Civitai picture...').classes('text-xs rulz-muted')
+            if hint.get('error'):
+                ui.label(f"The Civitai picture could not be downloaded: {hint['error']}").classes('text-xs rz-warn')
 
             # Hugging Face cache
             hf = rec.get('hf')
@@ -477,7 +667,11 @@ class LibraryTab:
                 if run_info.get('started'):
                     ui.label(f"Started: {fmt_date(run_info['started'])}").classes('text-xs rulz-muted')
                 if run_info.get('trigger_word'):
-                    ui.label(f"Trigger word: {run_info['trigger_word']}").classes('text-xs rulz-mono')
+                    with ui.row().classes('items-center gap-1 no-wrap'):
+                        ui.label(f"Trigger word: {run_info['trigger_word']}").classes('text-xs rulz-mono')
+                        ui.button(icon='content_copy', color=None,
+                                  on_click=lambda _=None, t=str(run_info['trigger_word']): copy_text(t, 'Copied.')) \
+                            .props('flat round dense size=xs').classes('rz-icon-btn').tooltip('Copy the trigger word')
                 if run_info.get('arch'):
                     ui.label(f"Architecture: {run_info['arch']}").classes('text-xs rulz-muted')
                 if run_info.get('how'):
@@ -496,6 +690,264 @@ class LibraryTab:
                                 ui.label(str(meta[mk])).classes('rz-meta-val rulz-mono')
             else:
                 ui.label('No metadata keys in header.').classes('text-xs rulz-muted')
+
+    # ---- pickle check (F8)
+
+    MAX_REFS_SHOWN = 20
+
+    def _pickle_banner(self, rec: dict[str, Any]) -> None:
+        """What the pickle check found, in words: a banner for a file that is unsafe or could not be fully checked, a
+        quiet line for the rest. Nothing for a file whose name is not a pickle type."""
+        pk = rec.get('pickle')
+        if not isinstance(pk, dict):
+            return
+        state, verdict = pk.get('state'), pk.get('verdict')
+        if state == 'pending':
+            ui.label('Pickle check: not done yet.').classes('text-xs rulz-muted')
+            return
+        if state == 'not-checked':
+            ui.label(f"Pickle check: not checked. {pk.get('error') or ''} It is tried again at the next scan."
+                     .replace('  ', ' ')).classes('text-xs rz-warn')
+            return
+        if pk.get('format') == 'not-pickle':
+            ui.label('Pickle check: this file holds no pickle.').classes('text-xs rulz-muted')
+            return
+        sentence = 'This file can run code when it is loaded. Prefer a .safetensors version.'
+        if verdict == 'ok':
+            ui.label(f'Pickle check: only the usual tensor code was found. {sentence}').classes('text-xs rulz-muted')
+            return
+        refs = [(r, 'rz-err') for r in pk.get('dangerous') or []] + [(r, 'rz-warn') for r in pk.get('unknown') or []]
+        if verdict == 'danger':
+            tone, icon = 'err', 'gpp_bad'
+            head = 'Unsafe pickle file: it refers to code that can run commands or reach the network.'
+            detail = f'Do not load it unless you trust where it came from. {sentence}'
+        elif verdict == 'warn':
+            tone, icon = 'warn', 'warning'
+            head = 'Pickle file with unusual code references.'
+            detail = ('That is often normal for a training checkpoint: check where the file came from. '
+                      + sentence)
+        else:
+            tone, icon = 'warn', 'warning'
+            head = 'Pickle file that could not be fully checked.'
+            detail = f"{pk.get('error') or ''} {sentence}".strip()
+        with ui.column().classes(f'w-full gap-1 rz-banner {tone}'):
+            with ui.row().classes('w-full items-start gap-2 no-wrap'):
+                ui.icon(icon)
+                with ui.column().classes('gap-1 min-w-0 flex-1'):
+                    ui.label(head).classes('text-sm font-semibold')
+                    ui.label(detail).classes('text-xs')
+            for ref, cls in refs[:self.MAX_REFS_SHOWN]:
+                ui.label(ref).classes(f'text-xs rulz-mono break-all {cls}')
+            if len(refs) > self.MAX_REFS_SHOWN:
+                ui.label(f'... and {len(refs) - self.MAX_REFS_SHOWN} more').classes('text-xs')
+            if pk.get('unresolved'):
+                ui.label(f"{pk['unresolved']} reference(s) could not be worked out.").classes('text-xs')
+
+    # ---- pictures (F5)
+
+    _SOURCES = {'local': 'Picture next to the file', 'run': 'Sample picture of the RulZ Trainer run',
+                'civitai': 'Picture from Civitai'}
+
+    def _pictures(self, rec: dict[str, Any], pics: list[dict[str, Any]]) -> None:
+        if not pics:
+            return
+        key = rec['key']
+        main = pics[0]
+        blurred = bool(main.get('mature')) and key not in self._revealed
+        with ui.column().classes('w-full gap-1'):
+            img = ui.image(preview_url(key, 0, main.get('rev'))).classes('w-full rounded cursor-pointer')
+            if blurred:
+                # no existing class blurs a picture: this inline style is the one exception to "classes only"
+                img.style('filter: blur(28px)')
+                img.on('click', lambda _=None, k=key: self._set_revealed(k, True))
+            else:
+                img.on('click', lambda _=None, k=key, p=main: self._open_big(k, 0, p.get('rev')))
+            with ui.row().classes('w-full items-center justify-between gap-2'):
+                ui.label(self._SOURCES.get(main.get('source'), '')).classes('text-xs rulz-faint')
+                if main.get('mature'):
+                    ui.button('Show' if blurred else 'Hide', icon='visibility' if blurred else 'visibility_off',
+                              color=None, on_click=lambda _=None, k=key, b=blurred: self._set_revealed(k, b)) \
+                        .props('flat dense no-caps size=sm')
+            others = pics[1:]
+            if others:
+                with ui.row().classes('w-full items-center flex-wrap gap-1'):
+                    for p in others:
+                        t = ui.image(preview_url(key, p['n'], p.get('rev'))).classes('w-16 h-16 rounded cursor-pointer')
+                        t.props('fit=cover')
+                        t.on('click', lambda _=None, k=key, pp=p: self._open_big(k, pp['n'], pp.get('rev')))
+
+    def _set_revealed(self, key: str, show: bool) -> None:
+        (self._revealed.add if show else self._revealed.discard)(key)
+        self.refresh_detail()
+
+    def _open_big(self, key: str, n: int, rev: Any) -> None:
+        if self._big_dialog is None:
+            if self._big_parent is None:
+                return
+            with self._big_parent:  # one dialog for the large picture, its content replaced each time it opens
+                with ui.dialog() as self._big_dialog, ui.card().classes('rulz-card p-3 gap-2 max-w-[92vw]'):
+                    self._big_box = ui.column().classes('w-full gap-2')
+        self._big_box.clear()
+        with self._big_box:
+            ui.image(preview_url(key, n, rev)).classes('w-full').style('max-height: 80vh; min-width: 320px')
+            with ui.row().classes('w-full justify-end'):
+                ui.button('Close', color=None, on_click=self._big_dialog.close).props('flat dense no-caps')
+        self._big_dialog.open()
+
+    async def _download_preview(self, key: str) -> None:
+        try:
+            await run.io_bound(self.library.request_preview, key)
+            notify_ok('Downloading the picture in the background.')
+        except Exception as exc:
+            notify_error(str(exc))
+        self.refresh_detail()
+
+    # ---- notes, tags, favourites (F6)
+
+    def _notes_section(self, rec: dict[str, Any], status: dict[str, Any]) -> None:
+        key = rec['key']
+        ui.label('Notes and tags').classes('text-xs font-semibold rulz-muted uppercase')
+        if not rec.get('notes_ok'):
+            ui.label('Hash this file to add notes').classes('text-xs rulz-muted')
+            ui.label('Notes, tags and the favourite star belong to the content of a file, so they follow it when it '
+                     'is renamed or moved.').classes('text-xs rulz-faint')
+            return
+        read_only = bool(status.get('read_only'))
+        if read_only:
+            ui.label('Your notes could not be read, so they are read-only until this is fixed.') \
+                .classes('text-xs rz-warn')
+        fav = bool(rec.get('favourite'))
+        with ui.row().classes('w-full items-center gap-2'):
+            star = ui.button(icon='star' if fav else 'star_border', color=None,
+                             on_click=lambda _=None, k=key, f=fav: self._set_notes(k, favourite=not f)) \
+                .props('flat round dense').classes('rz-warn' if fav else 'rz-icon-btn')
+            star.tooltip('Remove from favourites' if fav else 'Add to favourites')
+            ui.label('Favourite' if fav else 'Not a favourite').classes('text-xs rulz-muted')
+            if read_only:
+                star.disable()
+        tags = list(rec.get('tags') or [])
+        with ui.row().classes('w-full items-center flex-wrap gap-1'):
+            for t in tags:
+                chip = ui.button(t, color=None, on_click=lambda _=None, k=key, tt=t: self._remove_tag(k, tt)) \
+                    .props('flat dense no-caps size=sm icon-right=close').classes('rz-chip')
+                chip.tooltip('Remove this tag')
+                if read_only:
+                    chip.disable()
+        suggestions = [t for t in (self._lib('all_tags', default=[]) or []) if t not in tags]
+        tag_input = ui.input(placeholder='Add a tag and press Enter', value=self._tag_drafts.get(key, ''),
+                             autocomplete=suggestions).props('dense outlined').classes('w-full')
+        tag_input.on_value_change(lambda e, k=key: self._tag_drafts.__setitem__(k, e.value or ''))
+        tag_input.on('keydown.enter', lambda _=None, k=key, box=tag_input: self._add_tag(k, box))
+        note = ui.textarea(label='Note', value=self._note_drafts.get(key, rec.get('note') or '')) \
+            .props('dense outlined autogrow').classes('w-full')
+        note.on_value_change(lambda e, k=key: self._note_drafts.__setitem__(k, e.value or ''))
+        gen = self._detail_gen  # a blur that comes after the panel was drawn again is not the user leaving the box
+        note.on('blur', lambda _=None, k=key, box=note, g=gen: self._save_note(k, box, loud=False, gen=g))
+        save = ui.button('Save note', icon='save', color=None,
+                         on_click=lambda _=None, k=key, box=note: self._save_note(k, box, loud=True)) \
+            .props('outline dense no-caps size=sm')
+        if read_only:
+            tag_input.disable()
+            note.disable()
+            save.disable()
+
+    async def _set_notes(self, key: str, on_ok: Callable[[], None] | None = None, **fields: Any) -> bool:
+        """Store a change (off the page's thread). On success `on_ok` runs and the panel and the table are drawn
+        again."""
+        try:
+            await run.io_bound(lambda: self.library.set_notes(key, **fields))
+        except ValueError as exc:
+            notify_error(str(exc))
+            self._redraw_detail()
+            return False
+        except Exception as exc:
+            log.exception('set_notes failed')
+            notify_error(f'Could not save: {exc}')
+            return False
+        if on_ok is not None:
+            on_ok()
+        self._redraw_detail()
+        self.refresh_table()
+        self._render_chips()
+        return True
+
+    def _redraw_detail(self) -> None:
+        """Draw the panel after a tag or favourite change, unless the user has unsaved text in a note or tag box: the
+        box must stay under the cursor, and the poll draws the panel once the text is saved."""
+        key = self.selected_key
+        unsaved = self._has_unsaved_text(key, self.library.file(key) if key else None)
+        self.refresh_detail(force=not unsaved)
+
+    async def _change_tags(self, key: str, change: Callable[[list[str]], list[str] | None],
+                           on_ok: Callable[[], None] | None = None) -> bool:
+        """Change a file's tags one change at a time: each is applied to the list read right before it is written, so
+        two quick changes cannot overwrite each other. `change` returns the new list, or None for "nothing to do"."""
+        lock = self._tag_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            tags = change(list((self.library.file(key) or {}).get('tags') or []))
+            if tags is None:
+                if on_ok is not None:
+                    on_ok()
+                    self.refresh_detail(force=False)
+                return True
+            return await self._set_notes(key, on_ok=on_ok, tags=tags)
+
+    def _clear_tag_draft(self, key: str, box: Any = None) -> None:
+        self._tag_drafts.pop(key, None)
+        if box is not None:
+            try:
+                box.set_value('')
+            except Exception:
+                log.debug('tag box already gone', exc_info=True)
+
+    async def _add_tag(self, key: str, box: Any) -> None:
+        text = ' '.join(str(box.value or '').split())
+        if not text:
+            return
+
+        def add(tags: list[str]) -> list[str] | None:
+            if any(t.casefold() == text.casefold() for t in tags):
+                return None
+            return tags + [text]
+
+        await self._change_tags(key, add, on_ok=lambda: self._clear_tag_draft(key, box))
+
+    async def _remove_tag(self, key: str, tag: str) -> None:
+        await self._change_tags(key, lambda tags: [t for t in tags if t != tag])
+
+    async def _save_note(self, key: str, box: Any, loud: bool, gen: int | None = None) -> None:
+        """Save the note box (when it left the field, or Save was pressed). Nothing is written when the text is what is
+        stored. The panel is not redrawn for a note: the box the user is in must stay. `gen` is the panel's draw count
+        when the box was made: a blur from a box that has been replaced since is not the user leaving it."""
+        if gen is not None and gen != self._detail_gen:
+            return
+        text = str(box.value or '').strip()
+        rec = self.library.file(key) or {}
+        if text == (rec.get('note') or '').strip():
+            self._note_drafts.pop(key, None)
+            if loud:
+                notify_ok('Note saved.')
+            return
+        try:
+            await run.io_bound(lambda: self.library.set_notes(key, note=text))
+        except ValueError as exc:
+            notify_error(str(exc))
+            return
+        except Exception as exc:
+            log.exception('set_notes failed')
+            notify_error(f'Could not save: {exc}')
+            return
+        if (self._note_drafts.get(key) or '').strip() == text:  # typing went on during the write: keep the newer text
+            self._note_drafts.pop(key, None)
+        if key == self.selected_key:
+            # The panel already shows the saved note, so a poll must not rebuild it for the note alone. Anything else
+            # that changed meanwhile (a hash, a picture, a pickle check) is left for the poll to draw.
+            new = (self.selected_key, *self._detail_state(self.selected_key), self.selected_key in self._revealed)
+            if self._same_but_note(new, self._detail_sig):
+                self._detail_sig = copy.deepcopy(new)
+        self.refresh_table()
+        if loud:
+            notify_ok('Note saved.')
 
     def _hash_one(self, key: str) -> None:
         try:

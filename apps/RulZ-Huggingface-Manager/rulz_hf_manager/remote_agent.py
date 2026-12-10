@@ -20,6 +20,7 @@ import base64
 import errno
 import hashlib
 import json
+import math
 import os
 import shutil
 import signal
@@ -456,7 +457,15 @@ class Runner:
         self.files_done = 0
         self.skipped = 0
         self.skipped_by_size = 0
-        self.replaced = 0
+        # Over the whole transfer, like files_done and bytes_done (which come out whole because a retry finds the files
+        # done before as already there): a file replaced by an earlier run is already there now, so its replacing is
+        # only in the earlier run's status (kept by cmd_retry). A status from an older helper without it: 0.
+        # JSON allows Infinity and NaN: int() of those raises (OverflowError, ValueError), which would stop the Retry.
+        try:
+            replaced = float(old.get('replaced') or 0)
+            self.replaced = int(replaced) if math.isfinite(replaced) and replaced > 0 else 0
+        except (TypeError, ValueError, OverflowError):
+            self.replaced = 0
         self.disk_full = False
         self.finished = False
         self.failed: list = []
@@ -466,7 +475,8 @@ class Runner:
                    'created': self.job.get('created'), 'pid': os.getpid(), 'spawned': old.get('spawned'),
                    'started': time.time(), 'state': 'starting', 'files_total': len(self.items), 'files_done': 0,
                    'bytes_total': sum(int(i.get('size') or 0) for i in self.items), 'bytes_done': 0,
-                   'message': '', 'error': '', 'failed': [], 'speed': 0}
+                   'message': '', 'error': '', 'failed': [], 'speed': 0,
+                   'replaced': self.replaced}  # in the first status too: a runner killed before its next write keeps it
         self.job['staging'] = self.staging
         write_json(os.path.join(folder, 'job.json'), self.job)
         write_json(self.status_path, self.st)  # "starting", with this process's pid: the status is ours now

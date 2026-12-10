@@ -79,6 +79,12 @@ class HostKeyChanged(VastError):
         self.why = why or message
 
 
+class InstanceMoved(VastError):
+    """The attached address answered with a changed host key, vast.ai lists the instance at a new address, and that
+    one does not answer yet. Not a ``HostKeyChanged``: the old address is probably another rental's now, so no page
+    may offer to forget its key; nothing is saved, and the next call looks the instance up again."""
+
+
 # --------------------------------------------------------------------------------------------------
 # API key
 # --------------------------------------------------------------------------------------------------
@@ -275,6 +281,14 @@ class Conn:
     def title(self) -> str:
         return self.label or f'{self.user}@{self.host}:{self.port}'
 
+    @property
+    def where(self) -> str:
+        """The title with the address, for messages: an instance has two routes (direct, proxy), and its title alone
+        does not say which one. A manual connection's title is the address already: not twice."""
+        if self.title == f'{self.user}@{self.host}:{self.port}':
+            return self.title
+        return f'{self.title} ({self.host}:{self.port})'
+
 
 def same_instance(a: Conn | None, b: Conn | None) -> bool:
     """Whether two connections reach the same instance: by vast.ai's instance id when both have one (a restart moves
@@ -378,10 +392,12 @@ def ssh_failure(stderr: bytes | str, conn: Conn) -> VastError:
     low = text.lower()
     # Before "permission denied": the host key is checked first, and a refusal after it means the key matched.
     if 'host key verification failed' in low or 'remote host identification has changed' in low:
-        why = (f'{conn.title} answered with a different host key than last time, so ssh stopped (nothing was sent). '
+        why = (f'{conn.where} answered with a different host key than last time, so ssh stopped (nothing was sent). '
                'That happens when vast.ai gives the address to a new rental, or the instance was rebuilt.')
-        return HostKeyChanged(why + ' If this is your instance, press "Forget this host\'s key" on the vast.ai page, '
-                              'then try again.', conn, why)
+        # Test first: the card shows "Forget this host's key" only once it was drawn with this error, and a background
+        # call (Follow, the folder picker, the Send dialog) can meet the changed key while the card still looks healthy.
+        return HostKeyChanged(why + ' If this is your instance, press Test on the attached instance on the vast.ai '
+                              'page, then "Forget this host\'s key", and try again.', conn, why)
     if 'permission denied' in low:
         return KeyRefused(
             f'{conn.title} refused your ssh key. Add your public key (e.g. ~/.ssh/id_ed25519.pub) under '
@@ -422,29 +438,41 @@ def _last_json(text: str) -> dict:
 
 
 class Remote:
-    """One attached instance over ssh."""
+    """One attached instance over ssh. ``reconnect=False``: a failed call does not look the instance up on vast.ai for
+    another address (``attach_instance`` tries every route itself)."""
 
-    def __init__(self, conn: Conn) -> None:
+    def __init__(self, conn: Conn, reconnect: bool = True) -> None:
         self.conn = conn
+        self.may_reconnect = reconnect
 
     def _run(self, payload: dict, timeout: float = 90) -> subprocess.CompletedProcess:
         return subprocess.run(ssh_command(self.conn) + [REMOTE_PYTHON], input=agent_program(payload),
                               capture_output=True, timeout=timeout, creationflags=_NO_WINDOW)
 
+    def _run_in_time(self, payload: dict, timeout: float) -> subprocess.CompletedProcess:
+        """``_run``, with a time-out turned into a plain error that names the connection (after a reconnect: the new
+        one)."""
+        try:
+            return self._run(payload, timeout)
+        except subprocess.TimeoutExpired as e:
+            raise VastError(f'{self.conn.where} did not answer within {int(timeout)} s.') from e
+
     def call(self, cmd: str, timeout: float = 90, **args: Any) -> dict:
         payload = {'cmd': cmd, **args}
-        try:
-            done = self._run(payload, timeout)
-        except subprocess.TimeoutExpired as e:
-            raise VastError(f'{self.conn.title} did not answer within {int(timeout)} s.') from e
-        if done.returncode == SSH_FAILED and self.conn.instance_id \
-                and not isinstance(ssh_failure(done.stderr, self.conn), KeyRefused):
+        done = self._run_in_time(payload, timeout)
+        if done.returncode == SSH_FAILED:
+            failure = ssh_failure(done.stderr, self.conn)
             # The instance may have moved (new port after a restart): ask vast for its current address once.
-            # Not when it refused the key: the address was right, and a new one would only be refused again.
-            fresh = reconnect(self.conn)
-            if fresh:
-                self.conn = fresh
-                done = self._run(payload, timeout)
+            # Not when it refused the key: the address was right, and a new one would only be refused again. On a
+            # changed host key only when the instance has left this address (reconnect checks): an address it still
+            # uses stops here, and the page offers "Forget this host's key" instead of going round it.
+            fresh = None
+            if self.may_reconnect and self.conn.instance_id and not isinstance(failure, KeyRefused):
+                fresh = reconnect(self.conn, key_changed=isinstance(failure, HostKeyChanged))
+            if not fresh:
+                raise failure
+            self.conn = fresh
+            done = self._run_in_time(payload, timeout)
         if done.returncode == SSH_FAILED:
             raise ssh_failure(done.stderr, self.conn)
         stdout = done.stdout.decode('utf-8', 'replace')
@@ -508,62 +536,110 @@ class Remote:
         return self.call('info', timeout=60)
 
 
-def reconnect(conn: Conn) -> Conn | None:
+def reconnect(conn: Conn, key_changed: bool = False) -> Conn | None:
     """Look the instance up on vast.ai again and return the first route that answers. The new address is saved as the
     attached one only when this instance is the attached one: following a transfer on another instance (attached
-    earlier, or in another tab) must not attach that instance."""
+    earlier, or in another tab) must not attach that instance.
+
+    ``key_changed``: ``conn``'s address answered with a changed host key. Unless the instance has moved, None at once
+    (nothing probed): the user decides (Forget this host's key), the app does not go round it through the other route.
+    Moved needs positive evidence from a lookup that worked: vast.ai lists a route of the same kind as ``conn``
+    ('direct' or 'proxy') and none of its routes is ``conn``'s address. A row that merely leaves a route out (no public
+    IP or port in it), a failed lookup, a missing or a stopped instance are not a move. Moved, but no route answers:
+    ``InstanceMoved`` (a plain error, nothing saved), not the changed key of the old address.
+
+    A route that answers with a changed host key raises ``HostKeyChanged`` for it (from ``reachable``): it is never
+    passed over for a later route. When the instance has left ``conn``'s address, that route is its address now: it is
+    saved as the attached one first (attached instance only), so Forget and the next call go there, never back to the
+    old address, which may belong to another rental by now."""
     if not conn.instance_id:
         return None
     try:
         inst = next((i for i in list_instances() if i.id == conn.instance_id), None)
-    except VastError:
+    except Exception:  # noqa: BLE001  (any failed lookup, e.g. a read time-out _api_get does not wrap: nothing moved)
         return None
     if not inst or not inst.running:
         return None
+    left = (conn.host.lower(), int(conn.port)) not in {(str(r['host']).lower(), int(r['port'])) for r in inst.routes}
+    if key_changed and not (left and conn.route in ('direct', 'proxy')
+                            and any(r['route'] == conn.route for r in inst.routes)):
+        return None
+    def save(cand: Conn) -> None:
+        # Only while the attached record is still the address this reconnect started from (one compare-and-save step):
+        # another tab may have reconnected the same instance or detached meanwhile, and that must not be overwritten by
+        # this late answer.
+        save_attached_if(conn, cand)
+
     for r in inst.routes:
         cand = Conn(host=r['host'], port=r['port'], route=r['route'], instance_id=inst.id, label=inst.title)
-        if reachable(cand):
-            if same_instance(attached(), cand):
-                save_attached(cand)
+        try:
+            ok = reachable(cand)
+        except HostKeyChanged:
+            # Moved: cand is the instance's address now, and the user decides about its key there.
+            if left:
+                save(cand)
+            raise
+        if ok:
+            save(cand)
             return cand
+    if key_changed:
+        # Moved (checked above), and no new route answers yet. The changed key at conn's address is not this
+        # instance's: never offer to forget it, never save the silent new address.
+        new = next(r for r in inst.routes if r['route'] == conn.route)
+        raise InstanceMoved(
+            f'{inst.title} moved to {new["host"]}:{new["port"]} ({new["route"]} route), which does not answer yet. '
+            f'Its old address {conn.host}:{conn.port} now shows another host key (probably another rental). '
+            'Try Test again in a minute.')
     return None
 
 
 def reachable(conn: Conn) -> bool:
+    """Whether ``conn`` answers ssh and runs a command. False when it does not answer in time, refuses the connection
+    or the ssh key; raises ``HostKeyChanged`` when it answers with a changed host key."""
     try:
         done = subprocess.run(ssh_command(conn) + ['echo rulz-ok'], capture_output=True, timeout=30,
                               stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
     except (subprocess.TimeoutExpired, VastError):
         return False
+    if done.returncode == SSH_FAILED and isinstance(failure := ssh_failure(done.stderr, conn), HostKeyChanged):
+        raise failure  # outside the try above: HostKeyChanged is a VastError, and must not read as "not reachable"
     return done.returncode == 0 and b'rulz-ok' in done.stdout
 
 
 def attach_instance(inst: Instance) -> tuple[Conn, dict]:
-    """Try the instance's routes, remember the first that works, and return it with the instance's info."""
+    """Try the instance's routes, remember the first that works, and return it with the instance's info.
+
+    ``inst`` comes from the page's list, which may be old: the instance may have moved since (restart), and its old
+    address gone to another rental. So it is looked up on vast.ai once more first, and its state and routes from that
+    answer are used. When the lookup fails or does not find it, ``inst`` as given."""
+    try:
+        fresh = next((i for i in list_instances() if i.id == inst.id), None)
+    except Exception:  # noqa: BLE001  (offline, no key, a read time-out: try the routes the page had)
+        fresh = None
+    inst = fresh or inst
     if not inst.running:
         raise VastError(f'Instance {inst.id} is {inst.status or "not running"}: start it on vast.ai first.')
     if not inst.routes:
         raise VastError(f'Instance {inst.id} has no ssh address yet: it may still be starting. Try again in a minute.')
     errors = []
-    changed: HostKeyChanged | None = None
     for r in inst.routes:
         conn = Conn(host=r['host'], port=r['port'], route=r['route'], instance_id=inst.id, label=inst.title)
         try:
-            info = Remote(conn).test()
+            # Each route on its own: this loop tries every route, so a failed one must not reconnect to another.
+            info = Remote(conn, reconnect=False).test()
         except HostKeyChanged as e:
-            changed = changed or e
+            # The instance answers here with a changed host key: stop and ask, do not go round it through a later
+            # route. Kept as a changed host key, so the page can offer to forget it (no card with that button exists
+            # yet, hence ``why``: the text without "press ...").
             errors.append(f'{r["route"]}: {e.why}')
-            continue
+            text = 'Could not reach the instance.\n' + '\n'.join(errors)
+            raise HostKeyChanged(text, e.conn or conn, text) from e
         except VastError as e:
             errors.append(f'{r["route"]}: {e}')
             continue
         save_attached(conn)
         return conn, info
-    text = 'Could not reach the instance.\n' + '\n'.join(errors)
-    if changed:
-        # Kept as a changed host key, so the page can offer to forget it (no card with that button exists yet).
-        raise HostKeyChanged(text, changed.conn, text)
-    raise VastError(text)
+    raise VastError('Could not reach the instance.\n' + '\n'.join(errors))
 
 
 def attach_manual(conn: Conn) -> tuple[Conn, dict]:
@@ -581,8 +657,22 @@ def attached() -> Conn | None:
 
 
 def save_attached(conn: Conn | None) -> None:
-    config.get().vast_conn = asdict(conn) if conn else {}
-    config.save()
+    with config.lock():  # waits for a save_attached_if in progress: a Detach is never lost between its check and write
+        config.get().vast_conn = asdict(conn) if conn else {}
+        config.save()
+
+
+def save_attached_if(expected: Conn, new: Conn) -> bool:
+    """Save ``new`` as the attached instance only while the attached record is still ``expected``'s address and the
+    same instance as ``new``; True when saved. The check and the write are one step under the settings lock, so another
+    tab's newer address or a Detach in between always wins over a late answer. The lock is this process's only: two
+    app processes on one settings file are not coordinated."""
+    with config.lock():
+        now = attached()
+        if not (same_instance(now, new) and same_address(now, expected)):
+            return False
+        save_attached(new)
+        return True
 
 
 def remote() -> Remote:
@@ -1125,10 +1215,42 @@ def offers_token_retry(st: dict) -> bool:
     return st.get('state') == 'error' and st.get('token_sent') is False
 
 
+# (host, port, user, transfer id) -> the newest status a follow received over its open stream. By the full address,
+# not Conn.key: a manual connection's key is its host only, and two of them on one host may share a transfer id.
+_watched: dict[tuple[str, int, str, str], dict] = {}
+
+
+def _watch_key(conn: Conn, job_id: str) -> tuple[str, int, str, str]:
+    return conn.host.lower(), int(conn.port), conn.user, job_id
+
+
+def watched_status(conn: Conn | None, job_id: str) -> dict | None:
+    """The newest status a running follow of this transfer received (its ``watch`` stream sends one every 2 s over one
+    ssh connection), or None when nobody follows it at ``conn``'s address right now. The page's cards use it between
+    their own, slower refreshes."""
+    return _watched.get(_watch_key(conn, job_id)) if conn else None
+
+
+def _drop_watched(keys: set) -> None:
+    for k in keys:
+        _watched.pop(k, None)
+    keys.clear()
+
+
 def follow(job_id: str, job: Job | None = None, conn: Conn | None = None) -> dict:
     """Follow a transfer on the instance until it ends, reporting into ``job``. Reconnects when the connection drops;
-    the transfer itself never depends on this."""
+    the transfer itself never depends on this. Each status is also kept for ``watched_status`` while its stream is
+    open: it is dropped as soon as the stream ends or fails (never kept while this waits to reconnect, when the
+    transfer may fail and be retried meanwhile)."""
     rem = Remote(conn) if conn else remote()
+    keys: set = set()
+    try:
+        return _follow(rem, job_id, job, keys)
+    finally:
+        _drop_watched(keys)
+
+
+def _follow(rem: Remote, job_id: str, job: Job | None, keys: set) -> dict:
     failures = 0
     while True:
         last: dict = {}
@@ -1136,30 +1258,41 @@ def follow(job_id: str, job: Job | None = None, conn: Conn | None = None) -> dic
             for st in rem.stream('watch', id=job_id, interval=2, timeout=900):
                 last = st
                 failures = 0
+                if st.get('state'):
+                    key = _watch_key(rem.conn, job_id)  # the address it came from (a reconnect may have moved it)
+                    keys.add(key)
+                    _watched[key] = st
                 if job:
                     report(job, st)
                 if st.get('state') in {'done', 'error', 'cancelled', 'stopped'}:
                     return st
+            _drop_watched(keys)  # the stream ended without a final state: what it said last may be old soon
             if not last:
                 raise VastError('The instance sent no status.')
         except KeyRefused:
+            _drop_watched(keys)
             raise  # waiting and reconnecting will not make it accept the key: say so now (the transfer itself goes on)
         except HostKeyChanged:
+            _drop_watched(keys)
             # A restart may have moved the instance and its old address gone to another rental: look it up by id,
-            # once, at once. When that finds nothing, waiting will not change the key either.
+            # once, at once. When it still uses this address, or the lookup finds nothing, stop (the page offers to
+            # forget the key): waiting will not change the key, and the other route would only go round it.
             failures += 1
-            fresh = reconnect(rem.conn) if rem.conn.instance_id and failures <= 8 else None
+            fresh = reconnect(rem.conn, key_changed=True) if rem.conn.instance_id and failures <= 8 else None
             if not fresh:
                 raise
             rem = Remote(fresh)
             continue
         except VastError:
+            _drop_watched(keys)  # before the wait below
             failures += 1
             if failures > 8:
                 raise
             if job:
                 job.set(detail=f'Connection lost, reconnecting ({failures})... the transfer keeps going')
             time.sleep(min(60, 5 * failures))
+            # A route that answers with a changed host key raises HostKeyChanged out of reconnect, and so out of
+            # follow at once: waiting never changes a key.
             if rem.conn.instance_id and (fresh := reconnect(rem.conn)):
                 rem = Remote(fresh)
             continue

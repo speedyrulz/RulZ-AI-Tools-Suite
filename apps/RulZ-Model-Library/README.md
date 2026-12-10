@@ -85,13 +85,38 @@ files under 1 MB are skipped).
 - **Library:** sortable table of all indexed model files with filter chips (source, kind, base model, flags, and *From a
   RulZ run*), totals (files, total size, hashed count), and a detail panel showing the full path, SHA-256, every header
   metadata key, Civitai match, Hugging Face cache info, and linked RulZ AI Trainer run (job, date, trigger word).
+  **Export CSV** downloads the rows the filters show (name, kind, base model, size, modified date, source, side, path,
+  SHA-256, hash state, Civitai model and version, linked run, favourite, tags and note).
+- **Trigger words:** for a file found on Civitai the detail panel shows its type and its trigger words, each with a
+  copy button, plus **Copy all**. The trigger word of a linked RulZ run has a copy button too.
+- **Preview pictures:** the detail panel shows a picture of the model: a picture next to it with the same name
+  (`x.preview.png`, `x.png`, ...), otherwise the sample pictures of the linked RulZ AI Trainer run. Click a picture for
+  a large view. Civitai pictures are only fetched when you turn on **Download Civitai preview pictures** in
+  **Settings** (off by default): then one picture per model is downloaded (at most 10 MB, only from `civitai.com`)
+  into the `previews` folder of the data folder, never next to your models. Pictures Civitai marks as mature are
+  blurred until you click **Show**. **Remove downloaded previews** in **Settings** deletes them all after a confirm.
+  Links (shortcuts) next to a model are not followed.
+- **Notes, tags and favourites:** the detail panel has a star, tags and a note for each file. They belong to the
+  file's content (its SHA-256), so they follow it through renames, moves and copies; a file needs a hash before it
+  can have notes. The Library has a **Favourites** filter and a tag filter, and the search also finds words in notes
+  and tags. They are stored in `notes.json` in the data folder, not in the index, so **Rebuild index** keeps them.
+- **Pickle warning:** `.ckpt`, `.pt`, `.pth` and `.bin` files can run code when a program loads them. The app reads
+  what such a file refers to, without ever loading it, after hashing has finished. A file that refers to something
+  that can run commands gets the flag **Unsafe pickle**, a red icon in the table and an entry in **Problems**; a file
+  with unusual references (common for some training checkpoints) or one that could not be checked completely gets an
+  amber icon. The detail panel lists what was found. Prefer a `.safetensors` version of the model where one exists.
+  A warning is no proof either way: only use files from sources you trust.
 - **Duplicates:** identical files grouped by SHA-256, biggest wasted space first, with each copy's source and path.
 - **Problems:** damaged headers (`Damaged?`), same-name files with different contents (`Copies differ`), and Hugging
   Face cache hash mismatches (`Hash mismatch`).
 - **Holding:** files you deleted, and the originals of files moved to another drive, with their original path, size,
   and the date they will be removed for good. **Restore** puts them back; **Empty** and **Empty all** remove them for
-  good.
-- **Settings:** manage scanned folders, choose the WSL distro, configure automatic hashing and Civitai lookups, set how
+  good. A line says how much space **Empty all** would free, and a search box filters the list by name or original
+  path. **History** lists the last 500 file actions from `actions.log` (rename, move, delete, restore, empty,
+  auto-empty), newest first, with their result.
+- **Settings:** each folder has its own **Rescan** button. **Rescan automatically every N minutes** (0 = never, the
+  default; otherwise 5 to 1440) rescans all folders in the background; it waits while a scan, a file action or
+  hashing is running, and never runs in the first minute after start. Also: manage scanned folders, choose the WSL distro, configure automatic hashing and Civitai lookups, set how
   many days deleted files are kept, and switch between dark and light themes. While files are looked up on Civitai, a
   line under the button shows how far it is; if the run stops (for example because Civitai asks to slow down), the line
   says why. If `settings.json` lists the same folder id twice, the second entry is ignored and the Settings tab says
@@ -170,7 +195,8 @@ The app shows a message at the top of the page in these cases.
 - **Your files:** the app changes model files only through the actions above, after you confirm a plan. It never
   deletes anything because of a hash mismatch or a damaged header: those are only reported.
 - **Civitai lookups:** only the file's SHA-256 hash is sent to `civitai.com`, and only when you click **Look up on
-  Civitai** or turn on automatic lookup in **Settings**. No file names, paths, or contents are ever uploaded.
+  Civitai** or turn on automatic lookup in **Settings**. No file names, paths, or contents are ever uploaded. With
+  **Download Civitai preview pictures** on, the app also fetches the picture address Civitai gave for a match.
 - **Localhost only:** the server binds to `127.0.0.1` by default and checks the HTTP `Host` header to block DNS
   rebinding, and refuses requests whose `Origin` names another site. To allow another hostname, set
   `RULZ_ML_ALLOWED_HOSTS=name1,name2` (`*` disables the check).
@@ -191,6 +217,11 @@ What you can find there:
 - `index.sqlite`: the index of your model files and their hashes.
 - `app.log` and `actions.log`: what the app did, and every rename, move, delete, restore and empty. When
   `actions.log` passes 5 MB it becomes `actions.log.1` (one older file is kept) and a new one starts.
+- `notes.json` and `notes.json.bak`: your notes, tags and favourites, and a copy of them before the last change. If
+  `notes.json` cannot be read, the app changes nothing in it, notes become read-only, and a message at the top of the
+  page says so; when the backup is good, **Use the backup** puts it back and keeps the unreadable file as
+  `notes.json.broken-<date>`.
+- `previews/`: Civitai pictures downloaded when **Download Civitai preview pictures** is on.
 - `app.lock`: lets the app tell that it is already running. It is empty; do not delete it while the app runs.
 - `settings.json.broken-<date>`, `settings.json.bak.broken-<date>` and `index.sqlite.broken-<date>`: a file the app
   set aside after a problem (the index may also have `-wal` and `-shm` files with it). `index.sqlite.before-rebuild-<date>`

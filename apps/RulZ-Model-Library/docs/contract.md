@@ -1393,3 +1393,62 @@ for it; a pull request shows it as a check.
 - In the settings swap, the byte-copy branch (used where hard links fail) removes its copy again only on an `OSError`;
   an interrupt in that moment can leave `settings.json.broken-<time>` (around the final replace any exception cleans
   up, as long as the swap has not happened). The ways out run in a worker thread, where Python delivers no Ctrl+C.
+
+# 0.3.0: trigger words, previews, notes, pickle check, small conveniences
+
+Owner's decisions (2026-12-09): Civitai pictures only behind a setting that is off by default, stored in the data
+folder; notes keyed by file content (SHA-256), stored outside the index; all four F10 conveniences; the app's existing
+styles (the design guide could not be read).
+
+## Notes, tags, favourites (`notes.py`, `service.py`, `ui/library_tab.py`)
+
+- `notes.json` in the data folder: `{"version": 1, "items": {<sha256>: {note, tags, favourite, updated_at}}}`.
+  Every entry must have exactly those keys with the right types; anything else makes the whole file `damaged`.
+- Writes are atomic under one lock; `notes.json.bak` gets the previous content first, and a save whose backup
+  cannot be written is refused with nothing changed.
+- A damaged file, or one still unreadable after 3 tries, makes the store read-only and the file is never touched.
+  The page shows the `notes-problem` notice; **Use the backup** (only for `damaged` with a clean backup) keeps the
+  old file as `notes.json.broken-<time>`.
+- Nothing is stored by path: a file without a hash cannot have notes. Notes overlay the records by SHA-256, so they
+  follow renames, moves and copies, and survive **Rebuild index**. Search, the Favourites filter, the tag filter and
+  the CSV columns read them.
+- The page does not rebuild the detail panel while a note or tag has unsaved text; tag changes for one file run one
+  at a time on the latest list.
+
+## Pickle check (`picklescan.py`, `index.py`, `service.py`)
+
+- Only `.ckpt`, `.pt`, `.pth`, `.bin`. Opcodes are walked with `pickletools.genops`; nothing is ever unpickled or
+  imported. Zip layouts (every `.pkl` entry) and raw layouts (any protocol, several streams in a row) are read.
+- One byte budget of 64 MiB per file. A file is a pickle when a walk reaches `STOP`, starts with `PROTO`, or met a
+  reference or a call before it broke; a failed probe is read again with the full budget before a file is called
+  `not-pickle`. Bytes behind the last clean stream are raw storage only when the broken walk recorded nothing at all.
+- Verdicts: `danger` (a reference that can run commands: `os`, `subprocess`, `builtins.eval/exec`, `torch.load`, ...;
+  wins even when the scan was cut off), `warn` (unknown references), `unknown` (cut off, too large, unreadable),
+  `ok`. `danger` adds the flag `unsafe pickle`, which puts the file in **Problems**.
+- A background thread checks files after scans, hashing and file actions are idle; results are cached in the
+  `pickle_scans` table by path, size and mtime. An unreadable file is retried once at the next scan. A file action
+  waits up to 60 s for the check to let go of its file. In the settings-problem state the table is not created.
+
+## Preview pictures (`previews.py`, `service.py`, `ui/app_page.py`)
+
+- Order: a picture next to the model with its name, then the linked run's `samples/` and `probes/` pictures (newest
+  first, at most 12), then the cached Civitai picture. Links (symlinks, junctions) and anything resolving outside its
+  folder are skipped.
+- `GET /preview/{n}?key=<file key>` serves the n-th picture the Library lists for that key: the browser never sends a
+  path. The file is opened once, checked (picture by magic bytes, at most 20 MiB) and sent from those bytes;
+  anything else is a 404.
+- Civitai pictures: only with `civitai_previews` on (default off). https on `civitai.com` or a subdomain, every
+  redirect checked (at most 3), at most 10 MiB, 20 s, saved atomically as `<data>/previews/<sha256>.<ext>`. Downloads
+  are paced in a background worker; a download that finishes after close or after **Remove downloaded previews** is
+  thrown away. Removal refuses when `previews` is a link or outside the data folder.
+
+## Conveniences (F10: `config.py`, `service.py`, `ui/*`)
+
+- **Rescan** per folder; `auto_rescan_minutes` (0 = off, else 5-1440; a bad value is an invalid field, never a
+  settings problem). The timer thread never starts a scan in the first 60 s, while inert or closing, or while a scan,
+  file action, hashing or an index-rebuild request is pending.
+- Holding tab: the free-space line counts exactly what **Empty all** removes; search over names and original paths.
+- `action_history()` reads `actions.log.1` and `actions.log` (last 500, bad lines skipped, never writes). Empty's start
+  line now carries `entries`.
+- `export_csv()`: UTF-8 with BOM, every field quoted, CRLF; a value starting with `=`, `+`, `-`, `@`, tab or CR gets a
+  leading `'`.
