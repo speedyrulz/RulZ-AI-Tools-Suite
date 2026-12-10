@@ -145,6 +145,12 @@ APPS = {
     # Lucide library: three white books standing, the red one leaning.
     "model-library": ("RulZ Model Library", "library", [
         p("M4 4v16", W), p("M8 8v12", W), p("M12 6v14", W), p("m16 6 4 14", R)], (0, 0)),
+    # Lucide palette: white board, red paint spots (drawn a little larger than Lucide's so they read).
+    "rulz-studio": ("RulZ Studio", "palette", [
+        p("M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4"
+          "a1.75 1.75 0 0 1-1.4 2.8z", W),
+        circ(13.5, 6.5, 1, R, True), circ(17.5, 10.5, 1, R, True), circ(6.5, 12.5, 1, R, True),
+        circ(8.5, 7.5, 1, R, True)], (0, 0)),
 }
 
 
@@ -297,6 +303,8 @@ INSTALL = [
     ("model-library", "RulZ-Model-Library/assets/icon.png", "png", 256),
     ("model-library", "RulZ-Model-Library/assets/icon.ico", "ico", ICO_SIZES),
     ("model-library", "RulZ-Model-Library/rulz_model_library/static/icon.png", "favicon", 64),
+    ("rulz-studio", "rulz-studio/build/icon.png", "png", 1024),
+    ("rulz-studio", "rulz-studio/build/icon.ico", "ico", ICO_SIZES),
 ] + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher.png", "png", px) for d, px in DENSITY.items()] \
   + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher_round.png", "round", px) for d, px in DENSITY.items()] \
   + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher_foreground.png", "fg", round(px * 2.25))

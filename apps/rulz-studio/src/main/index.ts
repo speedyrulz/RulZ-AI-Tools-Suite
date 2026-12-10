@@ -1,0 +1,293 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { spawn } from 'node:child_process'
+import { app, BrowserWindow, dialog, ipcMain, net, nativeTheme, protocol, screen, shell } from 'electron'
+import type { Scheduler, Library } from './contracts'
+import { createLibrary } from './library'
+import { createRecipes } from './recipes'
+import { createScheduler } from './scheduler'
+import { createFileSize } from './integrations/wslFiles'
+import { createHandoff } from './integrations/handoff'
+import { createLoraCatalog } from './integrations/loras'
+import { modelLibraryIndexPath } from './integrations/modelLibrary'
+import { createHandlers, registerIpc } from './ipc'
+import { createModelService } from './models'
+import { createServerRegistry, detectWsl } from './servers'
+import { loadSettings } from './settings'
+import { makeThumbnail } from './thumbnails'
+import { indexHtmlPath, isAllowedExternal, isTrustedSender, isTrustedUrl, type SenderEventLike, type TrustedPage } from './trust'
+
+const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
+
+// Must be registered before the app is ready.
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'studio-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
+])
+
+const primary = app.requestSingleInstanceLock()
+if (!primary) app.quit()
+
+let mainWindow: BrowserWindow | null = null
+let scheduler: Scheduler | undefined
+let library: Library | undefined
+let quitting = false
+let serverUrls: () => string[] = () => []
+
+const trustedPage = (): TrustedPage => ({
+  devUrl: isDev ? process.env.ELECTRON_RENDERER_URL : undefined,
+  indexHtml: indexHtmlPath(__dirname)
+})
+
+/** Opens a web address in the browser if it is a configured server page or a RulZ GitHub page. */
+function openAllowed(url: string): void {
+  if (isAllowedExternal(url, serverUrls())) void shell.openExternal(url)
+}
+
+/** Sends an event to the main window if there is one. */
+function send(name: string, payload: unknown): void {
+  const wc = mainWindow?.webContents
+  if (!wc || wc.isDestroyed()) return
+  try {
+    wc.send(`studio:event.${name}`, payload)
+  } catch {
+    /* the page is closing */
+  }
+}
+
+// ---- window bounds -------------------------------------------------------------------------------------------------------
+interface Bounds { x?: number; y?: number; width: number; height: number; maximized?: boolean }
+
+function readBounds(file: string): Bounds {
+  const fallback: Bounds = { width: 1360, height: 880 }
+  try {
+    const b = JSON.parse(readFileSync(file, 'utf8')) as Bounds
+    if (!Number.isFinite(b.width) || !Number.isFinite(b.height) || b.width < 400 || b.height < 300) return fallback
+    if (Number.isFinite(b.x) && Number.isFinite(b.y)) {
+      const visible = screen.getAllDisplays().some((d) => {
+        const a = d.workArea
+        return b.x! < a.x + a.width - 50 && b.x! + b.width > a.x + 50 && b.y! >= a.y - 10 && b.y! < a.y + a.height - 50
+      })
+      if (!visible) return { width: b.width, height: b.height, maximized: b.maximized }
+    }
+    return b
+  } catch {
+    return fallback
+  }
+}
+
+function createWindow(theme: 'dark' | 'light'): void {
+  const boundsFile = join(app.getPath('userData'), 'window.json')
+  const b = readBounds(boundsFile)
+  const win = new BrowserWindow({
+    x: b.x,
+    y: b.y,
+    width: b.width,
+    height: b.height,
+    minWidth: 960,
+    minHeight: 620,
+    show: false,
+    title: 'RulZ Studio',
+    backgroundColor: theme === 'dark' ? '#050505' : '#ffffff',
+    autoHideMenuBar: true,
+    icon: app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(app.getAppPath(), 'build', 'icon.png'),
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  })
+  mainWindow = win
+  if (b.maximized) win.maximize()
+  win.setMenuBarVisibility(false)
+  win.once('ready-to-show', () => win.show())
+  const saveBounds = (): void => {
+    if (win.isDestroyed() || win.isMinimized()) return
+    const n = win.getNormalBounds()
+    try {
+      writeFileSync(boundsFile, JSON.stringify({ ...n, maximized: win.isMaximized() }), 'utf8')
+    } catch {
+      /* not worth a message */
+    }
+  }
+  win.on('close', saveBounds)
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null
+  })
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    openAllowed(url)
+    return { action: 'deny' }
+  })
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!isTrustedUrl(url, trustedPage())) e.preventDefault()
+  })
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown') return
+    if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
+      win.webContents.toggleDevTools()
+      e.preventDefault()
+    } else if (isDev && input.control && input.key.toLowerCase() === 'r') {
+      win.webContents.reload()
+      e.preventDefault()
+    }
+  })
+  if (isDev) void win.loadURL(process.env.ELECTRON_RENDERER_URL!)
+  else void win.loadFile(join(__dirname, '../renderer/index.html'))
+}
+
+// ---- studio-media:// -----------------------------------------------------------------------------------------------------
+/** Only 'studio-media://item/<id>' with an optional '?thumb=1'; everything else is a 404. */
+function registerMediaScheme(lib: Library): void {
+  protocol.handle('studio-media', async (request) => {
+    const notFound = (): Response => new Response('Not found', { status: 404 })
+    try {
+      const u = new URL(request.url)
+      if (u.hostname !== 'item' || u.username || u.password || u.port || u.hash) return notFound()
+      const rest = u.pathname.replace(/^\//, '')
+      const itemId = decodeURIComponent(rest)
+      if (!/^[A-Za-z0-9._-]{1,120}$/.test(itemId)) return notFound()
+      const params = [...u.searchParams.entries()]
+      const thumb = params.length === 1 && params[0][0] === 'thumb' && params[0][1] === '1'
+      if (params.length > 0 && !thumb) return notFound()
+      const path = thumb ? await lib.thumbnailPath(itemId) : lib.filePath(itemId)
+      if (!path || !existsSync(path)) return notFound()
+      return await net.fetch(pathToFileURL(path).toString())
+    } catch {
+      return notFound()
+    }
+  })
+}
+
+// ---- start ---------------------------------------------------------------------------------------------------------------
+async function main(): Promise<void> {
+  await app.whenReady()
+  const userData = app.getPath('userData')
+  const appData = app.getPath('appData')
+  const settings = loadSettings(join(userData, 'settings.json'), { defaultLibraryDir: join(app.getPath('pictures'), 'RulZ Studio') })
+  nativeTheme.themeSource = settings.get().theme
+
+  const noServers = process.env.STUDIO_NO_SERVERS === '1'
+  const servers = createServerRegistry({ appData, settings, noServers })
+  serverUrls = () => servers.list().map((c) => c.url)
+  if (settings.firstStart) servers.seedDefaults()
+
+  const recipesDir = app.isPackaged ? join(process.resourcesPath, 'recipes') : join(app.getAppPath(), 'recipes')
+  const recipes = createRecipes(recipesDir)
+  library = createLibrary({
+    appDataDir: userData,
+    getSettings: settings.get,
+    trash: (p) => shell.trashItem(p),
+    makeThumbnail
+  })
+  const lib = library
+  const loras = createLoraCatalog({ appDataDir: userData, modelLibraryIndexPath: modelLibraryIndexPath(appData) })
+  const handoff = createHandoff({
+    library: lib,
+    openExternal: async (url) => {
+      if (isAllowedExternal(url, serverUrls())) await shell.openExternal(url)
+    },
+    showItemInFolder: (p) => shell.showItemInFolder(p),
+    spawn: (cmd, args, opts) => spawn(cmd, args, opts),
+    appData,
+    localAppData: process.env.LOCALAPPDATA
+  })
+
+  const sched = createScheduler({
+    appDataDir: userData,
+    servers: () => servers.handles(),
+    recipes,
+    library: lib,
+    loraInfo: (file) => loras.get(file),
+    getSettings: settings.get,
+    fileSize: createFileSize(),
+    onJobs: (jobs) => send('jobs', jobs),
+    onPreview: (frame) => send('preview', frame),
+    onServers: (status) => send('servers', status),
+    onLibraryAdded: (items) => send('libraryAdded', items)
+  })
+  scheduler = sched
+
+  const models = createModelService({
+    handles: () => servers.handles(),
+    recipes,
+    loras,
+    isOnline: (id) => sched.status().some((s) => s.id === id && s.online)
+  })
+
+  const handlers = createHandlers({
+    servers,
+    scheduler: sched,
+    recipes,
+    models,
+    loras,
+    library: lib,
+    handoff,
+    settings,
+    version: app.getVersion(),
+    chooseDirectory: async () => {
+      const opts = { title: 'Choose the picture library folder', properties: ['openDirectory' as const, 'createDirectory' as const] }
+      const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
+      return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]
+    },
+    openExternal: async (url) => {
+      if (isAllowedExternal(url, serverUrls())) await shell.openExternal(url)
+    },
+    serverUrls,
+    revealFile: (p) => shell.showItemInFolder(p),
+    // The scheduler reads servers() on every poll; this just makes it look now.
+    serversChanged: () => void sched.refresh().catch(() => undefined)
+  })
+  registerIpc(ipcMain, handlers, (e) =>
+    !!mainWindow && isTrustedSender(e as SenderEventLike, mainWindow.webContents.mainFrame, trustedPage())
+  )
+  registerMediaScheme(lib)
+
+  createWindow(settings.get().theme)
+  await sched.start()
+  // WSL detection takes a few seconds at worst: it runs after the window is up, and the servers pick it up when done.
+  if (!noServers) {
+    void detectWsl().then((info) => {
+      servers.setWsl(info)
+      models.forgetLoras()
+      void sched.refresh().catch(() => undefined)
+    })
+  }
+}
+
+app.on('second-instance', () => {
+  if (!mainWindow) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.focus()
+})
+
+// Quit waits for the scheduler: it writes jobs.json once and lets a picture that is being filed finish (at most
+// ~5 s), so the library is closed only when nothing uses it any more.
+let quitReady = false
+app.on('before-quit', (event) => {
+  if (quitReady) return
+  event.preventDefault()
+  if (quitting) return
+  quitting = true
+  const stopped = scheduler ? scheduler.stop() : Promise.resolve()
+  void stopped
+    .catch((e) => console.error('RulZ Studio: scheduler stop failed:', e))
+    .finally(() => {
+      try {
+        library?.close()
+      } finally {
+        quitReady = true
+        app.quit()
+      }
+    })
+})
+
+app.on('window-all-closed', () => app.quit())
+
+if (primary) {
+  main().catch((e) => {
+    console.error('RulZ Studio could not start:', e)
+    dialog.showErrorBox('RulZ Studio could not start', e instanceof Error ? e.message : String(e))
+    app.quit()
+  })
+}

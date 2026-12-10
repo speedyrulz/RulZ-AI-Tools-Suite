@@ -1,0 +1,67 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { StudioApi } from '@shared/ipc'
+
+const call =
+  <T>(channel: string) =>
+  (...args: unknown[]): Promise<T> =>
+    ipcRenderer.invoke(`studio:${channel}`, ...args) as Promise<T>
+
+function subscribe<T>(name: string, cb: (payload: T) => void): () => void {
+  const channel = `studio:event.${name}`
+  const wrapped = (_e: Electron.IpcRendererEvent, payload: unknown): void => cb(payload as T)
+  ipcRenderer.on(channel, wrapped)
+  return () => {
+    ipcRenderer.removeListener(channel, wrapped)
+  }
+}
+
+const api: StudioApi = {
+  servers: {
+    list: call('servers.list'),
+    status: call('servers.status'),
+    refresh: call('servers.refresh'),
+    addManual: call('servers.addManual'),
+    removeManual: call('servers.removeManual'),
+    setEnabled: call('servers.setEnabled'),
+    openPage: call('servers.openPage')
+  },
+  recipes: { list: call('recipes.list'), check: call('recipes.check') },
+  models: { list: call('models.list'), loras: call('models.loras'), setTriggers: call('models.setTriggers') },
+  queue: {
+    submit: call('queue.submit'),
+    list: call('queue.list'),
+    others: call('queue.others'),
+    cancel: call('queue.cancel'),
+    cancelBatch: call('queue.cancelBatch'),
+    cancelAll: call('queue.cancelAll'),
+    clearFinished: call('queue.clearFinished')
+  },
+  library: {
+    query: call('library.query'),
+    get: call('library.get'),
+    setRating: call('library.setRating'),
+    setTags: call('library.setTags'),
+    trash: call('library.trash'),
+    reveal: call('library.reveal'),
+    // No IPC: the main process serves studio-media://item/<id> (see index.ts).
+    mediaUrl: (id, thumb) => `studio-media://item/${encodeURIComponent(id)}${thumb ? '?thumb=1' : ''}`,
+    tags: call('library.tags'),
+    rebuildIndex: call('library.rebuildIndex')
+  },
+  handoff: {
+    targets: call('handoff.targets'),
+    imageTournament: call('handoff.imageTournament'),
+    imageGrid: call('handoff.imageGrid'),
+    openInComfy: call('handoff.openInComfy')
+  },
+  settings: { get: call('settings.get'), set: call('settings.set'), chooseLibraryDir: call('settings.chooseLibraryDir') },
+  app: { version: call('app.version'), openExternal: call('app.openExternal') },
+  on: {
+    jobs: (cb) => subscribe('jobs', cb),
+    preview: (cb) => subscribe('preview', cb),
+    servers: (cb) => subscribe('servers', cb),
+    libraryAdded: (cb) => subscribe('libraryAdded', cb)
+  }
+}
+
+contextBridge.exposeInMainWorld('studio', api)

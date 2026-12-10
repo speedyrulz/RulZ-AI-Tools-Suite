@@ -1,0 +1,28 @@
+appId: com.rulz.studio
+productName: RulZ Studio
+directories:
+  buildResources: build
+  output: dist
+files:
+  - out/**
+  - package.json
+  - '!**/*.map'
+extraResources:
+  - from: build/icon.ico
+    to: icon.ico
+  - from: recipes
+    to: recipes
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch: [x64]
+  artifactName: RulZ-Studio-Setup-${version}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: RulZ Studio
+  uninstallDisplayName: RulZ Studio
+npmRebuild: false
