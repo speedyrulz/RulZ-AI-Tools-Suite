@@ -402,6 +402,53 @@ def test_official_split_qkv_lora_with_per_part_alphas_fuses_exactly(tmp_path, ho
             assert (flat(x, 600.0, enc, None) - got).abs().mean() > 1e-5
 
 
+def test_kohya_names_map_onto_the_port():
+    """Fizgig's training adapter (and Fizgig's LoRAs) write lora_unet_layers_N_<module with _>: every module it names,
+    one- and two-digit layers alike, is the port's own."""
+    for tail, want in (("attention_qkv", "attention.qkv"), ("attention_o", "attention.o"),
+                       ("feed_forward_w1", "feed_forward.w1"), ("feed_forward_w2", "feed_forward.w2"),
+                       ("feed_forward_w3", "feed_forward.w3")):
+        for layer in (0, 7, 33):
+            stem = L._module_name(f"lora_unet_layers_{layer}_{tail}")
+            assert stem == f"layers.{layer}.{tail}"  # what attach_training_adapter hands the rename
+            assert IDEO46.lora_module_name(stem) == f"layers.{layer}.{want}"
+    # the names that were already right stay as they are
+    for name in ("layers.3.attention.qkv", "layers.12.feed_forward.w2", "layers.3.attention_norm1"):
+        assert IDEO46.lora_module_name(name) == name
+
+
+def test_fizgig_kohya_training_adapter_attaches_to_every_layer_exactly(tmp_path):
+    """A training adapter in Fizgig's layout (kohya names, alpha = rank) attaches to all five modules of every layer,
+    and the model with it on equals the model with each change written into the weights."""
+    ours, _ = pair(11)
+    rank, state, deltas = 2, {}, {}
+    gen = torch.Generator().manual_seed(3)
+    for i in range(len(ours.layers)):
+        for tail, module in (("attention_qkv", "attention.qkv"), ("attention_o", "attention.o"),
+                             ("feed_forward_w1", "feed_forward.w1"), ("feed_forward_w2", "feed_forward.w2"),
+                             ("feed_forward_w3", "feed_forward.w3")):
+            lin = ours.get_submodule(f"layers.{i}.{module}")
+            down = torch.randn(rank, lin.in_features, generator=gen) * 0.05
+            up = torch.randn(lin.out_features, rank, generator=gen) * 0.05
+            key = f"lora_unet_layers_{i}_{tail}"
+            state[f"{key}.lora_down.weight"], state[f"{key}.lora_up.weight"] = down, up
+            state[f"{key}.alpha"] = torch.tensor(float(rank))
+            deltas[f"layers.{i}.{module}"] = up @ down
+    path = tmp_path / "fizgig_ideogram_4.6_training_adapter.safetensors"
+    save_file(state, str(path))
+    want = copy.deepcopy(ours)
+    with torch.no_grad():
+        for name, delta in deltas.items():
+            want.get_submodule(name).weight += delta
+    n = L.attach_training_adapter(ours, str(path), 1.0, rename=IDEO46.lora_module_name,
+                                  convert=IDEO46.extra_lora_converter)
+    assert n == len(deltas) == 5 * len(ours.layers)
+    L.set_extras_enabled(ours, False)  # training: the adapter is on
+    x, enc = torch.randn(1, 16, 3, 3), torch.randn(1, 5, 40)
+    with torch.no_grad():
+        assert torch.allclose(ours(x, 600.0, enc, None), want(x, 600.0, enc, None), atol=1e-5, rtol=1e-4)
+
+
 def test_lora_of_the_other_family_is_warned_about(tmp_path, caplog):
     path = tmp_path / "id4.safetensors"
     save_file({"diffusion_model.layers.0.attention.qkv.lora_A.weight": torch.zeros(2, 128),
@@ -521,10 +568,15 @@ def test_family_names_and_tables():
         assert config.family_named_in(text) == "ideogram4", text
     assert config.ARCH_FULL_SAMPLE["ideogram46"] == (12, 1.0) == config.ARCH_SAMPLE_DEFAULTS["ideogram46"]
     assert "ideogram46" not in config.ARCH_TURBO and "ideogram46" not in config.ARCH_TURBO_DEFAULT_OFF
-    assert "ideogram46" not in config.ARCH_TRAINING_ADAPTER  # (no adapter by default: "auto" gives none)
+    # Fizgig's training adapter by default (4.83.0); ostris' stays a file to pick; Ideogram 4 has none
+    assert config.ARCH_TRAINING_ADAPTER["ideogram46"] == {
+        "repo": "ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
+        "file": "fizgig_ideogram_4.6_training_adapter.safetensors", "finetune": True}
     assert config.IDEOGRAM46_OSTRIS_ADAPTER == {"repo": "ostris/ideogram_4_training_adapter",
                                                 "file": "ideogram46_training_adapter_v1.safetensors"}
-    assert config.training_adapter_for("ideogram46") is None
+    assert config.training_adapter_for("ideogram46") == ("ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
+                                                         "fizgig_ideogram_4.6_training_adapter.safetensors")
+    assert "ideogram4" not in config.ARCH_TRAINING_ADAPTER and config.training_adapter_for("ideogram4") is None
     assert config.ARCH_DEFAULT_TARGETS["ideogram46"] == config.ARCH_DEFAULT_TARGETS["ideogram4"]
     assert "adaln" not in config.ARCH_DEFAULT_TARGETS["ideogram46"]
     assert config.COMFY_REPOS["ideogram46"] == "ideogram-ai/Ideogram-4.6-dev-Comfy"
@@ -549,7 +601,9 @@ def test_downloads_for_ideogram46_and_ideogram4_unchanged():
                                         "diffusion_models/ideogram_4.6_int8_convrot.safetensors")
     assert plan["text_encoder_file"] == ("Comfy-Org/Qwen-Image-2.1", "text_encoders/qwen3vl_8b_int8_convrot.safetensors")
     assert plan["vae_file"] == ("Comfy-Org/Ideogram-4", "vae/flux2-vae.safetensors")  # the ungated repo
-    assert set(plan) == {"transformer_file", "text_encoder_file", "vae_file"}  # no turbo LoRA, no adapter
+    assert plan["training_adapter"] == ("ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
+                                        "fizgig_ideogram_4.6_training_adapter.safetensors")
+    assert set(plan) == {"transformer_file", "text_encoder_file", "vae_file", "training_adapter"}  # no turbo LoRA
     bf16 = {f: p for f, _, p in comfy_files.planned_downloads(
         TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", model_file_quant="bf16"))}
     assert bf16["transformer_file"] == "diffusion_models/ideogram_4.6_bf16.safetensors"
@@ -557,7 +611,18 @@ def test_downloads_for_ideogram46_and_ideogram4_unchanged():
         comfy_files.planned_downloads(TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", model_file_quant="fp8_scaled"))
     auto = {f for f, _, _ in comfy_files.planned_downloads(
         TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", training_adapter="auto", turbo_lora="auto"))}
-    assert "training_adapter" not in auto and "turbo_lora" not in auto
+    assert "training_adapter" in auto and "turbo_lora" not in auto
+    # a fine-tune keeps it too, as Fizgig trains it (the only family where it does)
+    ft = {f: (r, p) for f, r, p in comfy_files.planned_downloads(
+        TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", finetune=True))}
+    assert ft["training_adapter"] == plan["training_adapter"] and config.training_adapter_in_finetune("ideogram46")
+    zft = {f for f, _, _ in comfy_files.planned_downloads(
+        TrainConfig(model_path="Tongyi-MAI/Z-Image-Turbo", finetune=True))}
+    assert "training_adapter" not in zft and not config.training_adapter_in_finetune("zimage")
+    # a file or none you set stays yours
+    for cfg in (TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", training_adapter="C:/x/ostris.safetensors"),
+                TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", training_adapter="")):
+        assert "training_adapter" not in {f for f, _, _ in comfy_files.planned_downloads(cfg)}
     old = {f: (r, p) for f, r, p in comfy_files.planned_downloads(TrainConfig(model_path="ideogram-ai/ideogram-4-fp8"))}
     assert old["vae_file"] == ("Comfy-Org/Ideogram-4", "vae/flux2-vae.safetensors")
     assert old["transformer_file"][1] == "diffusion_models/ideogram4_int8_convrot.safetensors"
