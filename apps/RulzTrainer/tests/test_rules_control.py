@@ -381,3 +381,26 @@ def test_the_identity_preset_off_keeps_what_prodigyplus_holds(webui_module):
     f.w["optimizer"].value = "adamw"
     f.rules.settle()
     assert (f.w["learning_rate"].value, f.w["max_grad_norm"].value) == (0.0003, 2.0)
+
+
+def test_the_identity_preset_off_gives_back_the_loaded_config_from_before_it(webui_module):
+    """A Load while the preset is on (a config with the preset) replaces the loaded config (the settings without a
+    control) and its model_arch; switching off gives back the ones from before the preset with the controls."""
+    f = webui_module.headless_form()
+    f.rules.settle()
+    a = f.to_config()
+    a.model_arch, a.lora_dropout = "krea2", 0.1  # (lora_dropout: no control)
+    f.from_config(a)
+    f.rules.settle()
+    base, arch = f.base_state(), f.rules.explicit_arch
+    assert arch is not None
+    f.w["preset_toggle"].value = True
+    f.rules.settle()
+    b = f.to_config()
+    b.model_arch, b.lora_dropout = "auto", 0.2
+    f.from_config(b)
+    f.rules.settle()
+    assert f.w["preset_toggle"].value is True and f.rules.explicit_arch is None
+    f.w["preset_toggle"].value = False
+    f.rules.settle()
+    assert f.base_state() == base and f.rules.explicit_arch == arch and f.to_config().lora_dropout == 0.1
