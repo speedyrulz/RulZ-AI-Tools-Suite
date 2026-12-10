@@ -1,0 +1,37 @@
+import { api } from '../lib/api'
+import { useApp } from './app'
+import { useCatalog } from './catalog'
+import { useCreate } from './create'
+import { useGallery } from './gallery'
+import { useJobs } from './jobs'
+import { useServers } from './servers'
+
+/** Loads everything the pages start from. Create comes last: it reads the settings and the recipes. */
+export async function bootStores(): Promise<void> {
+  await Promise.all([useApp.getState().init(), useServers.getState().load(), useCatalog.getState().load(), useJobs.getState().load()])
+  await useCreate.getState().init()
+}
+
+/** Subscribes to the main process's events once; returns the unsubscribe function. */
+export function startEvents(): () => void {
+  const on = api().on
+  const offs = [
+    on.jobs((jobs) => useJobs.getState().setJobs(jobs)),
+    on.preview((frame) => useJobs.getState().setPreview(frame)),
+    on.servers((statuses) => {
+      useServers.getState().setStatuses(statuses)
+      useCreate.getState().scheduleCheck()
+    }),
+    on.libraryAdded((items) => {
+      useCreate.getState().onLibraryAdded(items)
+      useGallery.getState().onLibraryAdded(items)
+    })
+  ]
+  return () => offs.forEach((off) => off())
+}
+
+/** Opens a picture's detail view in the Gallery. */
+export function openPicture(id: string): void {
+  useApp.getState().setPage('gallery')
+  void useGallery.getState().openDetail(id)
+}

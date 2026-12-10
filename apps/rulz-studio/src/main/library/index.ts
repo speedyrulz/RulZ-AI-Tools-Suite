@@ -1,0 +1,387 @@
+// The picture library: pictures + settings files on disk are the truth, the sqlite index is a cache of them.
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { mkdir, readFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { LibraryItem, LibraryPage, LibraryQuery, StudioSettings } from '@shared/types'
+import type { Library, NewResult } from '../contracts'
+import { LibraryIndex } from './db'
+import {
+  createExclusive,
+  dateFolder,
+  extOf,
+  imageSize,
+  insideDir,
+  isItemId,
+  PICTURE_EXTS,
+  pictureForSidecar,
+  safeName,
+  timePrefix,
+  uniqueStem,
+  writeAtomic
+} from './files'
+
+export interface LibraryOptions {
+  appDataDir: string
+  getSettings: () => StudioSettings
+  trash: (path: string) => Promise<void>
+  makeThumbnail: (src: string, dest: string, maxPx: number) => Promise<void>
+  now?: () => number
+}
+
+type Skipped = { file: string; reason: string }
+
+const THUMB_PX = 384
+
+function msg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
+/** Every .json file under dir. A folder that cannot be read throws (with its name): a scan that silently skipped it
+ *  would drop its pictures from the index. Only a missing library folder itself counts as empty. */
+function listJson(dir: string, out: string[], root = true): void {
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch (e) {
+    if (root && (e as { code?: string }).code === 'ENOENT') return
+    throw new Error(`The library folder ${dir} cannot be read (${msg(e)}); the index was kept as it was`)
+  }
+  for (const e of entries) {
+    const p = join(dir, e.name)
+    if (e.isDirectory()) listJson(p, out, false)
+    else if (e.isFile() && /\.json$/i.test(e.name)) out.push(p)
+  }
+}
+
+/** Thrown by add() when the picture and its settings file are written but the index would not take them. */
+export class IndexWriteError extends Error {
+  readonly code = 'STUDIO_INDEX_WRITE'
+}
+
+/** Reads one settings file; the picture path is re-derived from where the file is, so a moved library still works. */
+function readSidecar(file: string): { item: LibraryItem } | { reason: string } {
+  let raw: unknown
+  try {
+    raw = JSON.parse(readFileSync(file, 'utf8'))
+  } catch (e) {
+    return { reason: `Not readable JSON: ${msg(e)}` }
+  }
+  const it = raw as Partial<LibraryItem> | null
+  const ok =
+    it !== null &&
+    typeof it === 'object' &&
+    typeof it.id === 'string' &&
+    typeof it.jobId === 'string' &&
+    typeof it.createdAt === 'number' &&
+    typeof it.settings === 'object' &&
+    it.settings !== null &&
+    typeof it.settings.recipeId === 'string' &&
+    typeof it.settings.values === 'object'
+  if (!ok) return { reason: 'Not a RulZ Studio settings file' }
+  // ids name thumbnail files, so only the form the scheduler makes is accepted
+  if (!isItemId(it.id, it.jobId)) return { reason: `Not a valid picture id: ${String(it.id).slice(0, 80)}` }
+  const item = it as LibraryItem
+  const picture = pictureForSidecar(file, extOf(String(item.file ?? '')))
+  if (!picture) return { reason: 'The picture next to this settings file is missing' }
+  item.file = picture
+  item.sidecar = file
+  item.tags = Array.isArray(item.tags) ? item.tags.filter((t) => typeof t === 'string') : []
+  item.rating = typeof item.rating === 'number' ? item.rating : 0
+  item.settings.loras = Array.isArray(item.settings.loras) ? item.settings.loras : []
+  item.settings.models = item.settings.models ?? {}
+  item.sentPrompt = typeof item.sentPrompt === 'string' ? item.sentPrompt : ''
+  item.family = item.family ?? ''
+  item.batchId = item.batchId ?? ''
+  return { item }
+}
+
+function cleanTags(tags: string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const t of tags) {
+    const s = String(t).trim()
+    if (!s || seen.has(s.toLowerCase())) continue
+    seen.add(s.toLowerCase())
+    out.push(s)
+  }
+  return out
+}
+
+export function createLibrary(opts: LibraryOptions): Library {
+  const now = opts.now ?? Date.now
+  const libDir = (): string => join(opts.getSettings().libraryDir, 'Library')
+  const thumbsDir = join(opts.appDataDir, 'thumbs')
+
+  function scan(): { items: LibraryItem[]; skipped: Skipped[] } {
+    const files: string[] = []
+    listJson(libDir(), files)
+    files.sort()
+    const items: LibraryItem[] = []
+    const skipped: Skipped[] = []
+    const ids = new Set<string>()
+    for (const f of files) {
+      const r = readSidecar(f)
+      if ('reason' in r) skipped.push({ file: f, reason: r.reason })
+      else if (ids.has(r.item.id)) skipped.push({ file: f, reason: `Duplicate id ${r.item.id}` })
+      else {
+        ids.add(r.item.id)
+        items.push(r.item)
+      }
+    }
+    return { items, skipped }
+  }
+
+  const index = LibraryIndex.open(join(opts.appDataDir, 'library.sqlite'))
+  if (index.fresh) {
+    try {
+      index.replaceAll(scan().items)
+    } catch (e) {
+      console.warn(`RulZ Studio: library scan failed: ${msg(e)}`)
+    }
+  }
+  /** Set by close(): add() refuses from then on, before writing anything. */
+  let closed = false
+
+  /** The settings file of item id written by an earlier add() whose index write failed: found by the deterministic
+   *  name (base, base_2, ...) in the date folder. */
+  function findOnDisk(dir: string, base: string, id: string): LibraryItem | undefined {
+    for (let n = 1; n < 1000; n++) {
+      const stem = n === 1 ? base : `${base}_${n}`
+      const sidecar = join(dir, `${stem}.json`)
+      if (!existsSync(sidecar)) {
+        if (!PICTURE_EXTS.some((e) => existsSync(join(dir, `${stem}.${e}`)))) return undefined // past the taken names
+        continue
+      }
+      const r = readSidecar(sidecar)
+      if ('item' in r && r.item.id === id && existsSync(r.item.file)) return r.item
+    }
+    return undefined
+  }
+
+  function upsertNew(item: LibraryItem): void {
+    try {
+      index.upsert(item)
+    } catch {
+      // one retry (a busy database)
+      try {
+        index.upsert(item)
+      } catch (e) {
+        // the files stay: the next add() of this id or a rebuild finds them by name
+        throw new IndexWriteError(`The picture was saved but the library index would not take it (${msg(e)})`)
+      }
+    }
+  }
+
+  // add() calls run one after another so two pictures never pick the same file name
+  let addChain: Promise<unknown> = Promise.resolve()
+  const inFlightThumbs = new Map<string, Promise<string | null>>()
+
+  /** Pending settings-file updates per item: rating, tags and trash of one item run one after another. */
+  const itemChains = new Map<string, Promise<unknown>>()
+
+  function withItem<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const run = (itemChains.get(id) ?? Promise.resolve()).then(fn)
+    const tail = run.catch(() => undefined)
+    itemChains.set(id, tail)
+    void tail.then(() => {
+      if (itemChains.get(id) === tail) itemChains.delete(id)
+    })
+    return run
+  }
+
+  const thumbFor = (id: string): string | null => insideDir(thumbsDir, `${id}.jpg`)
+
+  async function addNow(r: NewResult): Promise<LibraryItem> {
+    if (closed) throw new Error('The library is closed')
+    const id = `${r.job.id}-${r.outputIndex}`
+    const existing = index.get(id)
+    if (existing) return existing
+    const s = r.job.settings
+    const created = r.job.finishedAt ?? now()
+    const dir = join(libDir(), dateFolder(created))
+    const base =
+      `${timePrefix(created)}_${safeName(s.recipeId)}_${s.values.seed ?? 0}` +
+      (r.outputIndex > 1 ? `_${r.outputIndex}` : '')
+    const { width, height } = imageSize(r.bytes)
+    const { queuedAt, startedAt, finishedAt } = r.job
+    await mkdir(dir, { recursive: true })
+    // written before, but the index did not take it: index that copy instead of writing a second one
+    const before = findOnDisk(dir, base, id)
+    if (before) {
+      upsertNew(before)
+      return before
+    }
+    if (closed) throw new Error('The library is closed')
+    // Another program may create files in the folder at any time: the name is only ours once the exclusive create
+    // of both files succeeded; on a clash the next free name is tried.
+    for (let attempt = 0; attempt < 1000; attempt++) {
+      const stem = uniqueStem(dir, base)
+      const file = join(dir, `${stem}.${r.ext}`)
+      const sidecar = join(dir, `${stem}.json`)
+      const item: LibraryItem = {
+        id,
+        file,
+        sidecar,
+        kind: 'image',
+        width,
+        height,
+        createdAt: created,
+        jobId: r.job.id,
+        batchId: r.job.batchId,
+        promptId: r.job.promptId ?? '',
+        settings: structuredClone(s),
+        sentPrompt: r.job.sentPrompt,
+        family: r.family,
+        recipeLabel: r.recipeLabel,
+        server: { ...r.server },
+        timings: {
+          queuedAt,
+          startedAt,
+          finishedAt,
+          execS:
+            startedAt !== undefined && finishedAt !== undefined ? Math.round((finishedAt - startedAt) / 100) / 10 : undefined
+        },
+        rating: 0,
+        tags: [],
+        apiPrompt: r.apiPrompt
+      }
+      if (!(await createExclusive(file, r.bytes))) continue
+      let sideOk: boolean
+      try {
+        sideOk = await createExclusive(sidecar, JSON.stringify(item, null, 2))
+      } catch (e) {
+        await rm(file, { force: true }).catch(() => undefined) // the picture Studio just created
+        throw e
+      }
+      if (!sideOk) {
+        await rm(file, { force: true }).catch(() => undefined)
+        continue
+      }
+      upsertNew(item)
+      return item
+    }
+    throw new Error(`No free file name for ${base} in ${dir}`)
+  }
+
+  async function readTruth(id: string): Promise<LibraryItem> {
+    const cur = index.get(id)
+    if (!cur) throw new Error(`No picture with id ${id}`)
+    // the settings file is the truth; fall back to the index copy when it cannot be read
+    try {
+      const raw = JSON.parse(await readFile(cur.sidecar, 'utf8')) as LibraryItem
+      return { ...raw, file: cur.file, sidecar: cur.sidecar }
+    } catch {
+      return cur
+    }
+  }
+
+  async function save(item: LibraryItem): Promise<LibraryItem> {
+    await writeAtomic(item.sidecar, JSON.stringify(item, null, 2))
+    index.upsert(item)
+    return item
+  }
+
+  /** Settings file first: if the picture then fails, the settings file is written back and the item stays listed. */
+  async function trashOne(id: string): Promise<string | undefined> {
+    const item = index.get(id)
+    if (!item) return 'Not found in the library'
+    try {
+      if (existsSync(item.sidecar)) await opts.trash(item.sidecar)
+    } catch (e) {
+      return msg(e)
+    }
+    try {
+      if (existsSync(item.file)) await opts.trash(item.file)
+    } catch (e) {
+      // never leave a picture without its settings: write them back from the item in hand
+      const back = await writeAtomic(item.sidecar, JSON.stringify(item, null, 2)).then(
+        () => 'its settings file was put back',
+        (e2: unknown) => `its settings file could not be put back either (${msg(e2)})`
+      )
+      return `The picture could not go to the Recycle Bin (${msg(e)}); ${back}. Nothing else was moved.`
+    }
+    const thumb = thumbFor(id)
+    if (thumb) await rm(thumb, { force: true }).catch(() => undefined)
+    index.remove(id)
+    return undefined
+  }
+
+  return {
+    add(r) {
+      const run = addChain.then(() => addNow(r))
+      addChain = run.catch(() => undefined)
+      return run
+    },
+    has: (jobId: string, outputIndex?: number) =>
+      outputIndex === undefined ? index.hasJob(jobId) : index.get(`${jobId}-${outputIndex}`) !== null,
+    query: (q: LibraryQuery): LibraryPage => index.query(q),
+    get: (id) => index.get(id),
+    setRating(id, rating) {
+      if (!Number.isInteger(rating) || rating < 0 || rating > 5) {
+        return Promise.reject(new Error('Rating must be a whole number from 0 to 5'))
+      }
+      return withItem(id, async () => save({ ...(await readTruth(id)), rating }))
+    },
+    setTags(id, tags) {
+      return withItem(id, async () => save({ ...(await readTruth(id)), tags: cleanTags(tags) }))
+    },
+    async trash(ids) {
+      const trashed: string[] = []
+      const failed: { id: string; error: string }[] = []
+      for (const id of ids) {
+        const error = await withItem(id, () => trashOne(id)).catch((e: unknown) => msg(e))
+        if (error === undefined) trashed.push(id)
+        else failed.push({ id, error })
+      }
+      return { trashed, failed }
+    },
+    tags: () => index.tags(),
+    filePath: (id) => index.get(id)?.file ?? null,
+    thumbnailPath(id) {
+      const item = index.get(id)
+      const dest = thumbFor(id)
+      if (!item || !dest) return Promise.resolve(null)
+      if (existsSync(dest)) return Promise.resolve(dest)
+      let p = inFlightThumbs.get(id)
+      if (!p) {
+        p = (async () => {
+          try {
+            await mkdir(thumbsDir, { recursive: true })
+            await opts.makeThumbnail(item.file, dest, THUMB_PX)
+            return existsSync(dest) ? dest : null
+          } catch {
+            return null
+          } finally {
+            inFlightThumbs.delete(id)
+          }
+        })()
+        inFlightThumbs.set(id, p)
+      }
+      return p
+    },
+    async rebuild() {
+      // let pending adds and settings-file updates land first, so the scan sees them
+      await addChain
+      await Promise.all([...itemChains.values()])
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      // a missing or unreadable library folder (unplugged drive, network share down) must not empty the index
+      const dir = libDir()
+      let readable = true
+      try {
+        readdirSync(dir)
+      } catch {
+        readable = false
+      }
+      if (!readable && index.count() > 0) {
+        throw new Error(`The library folder ${dir} cannot be read; the index was kept as it was`)
+      }
+      const r = scan()
+      index.replaceAll(r.items)
+      return { items: r.items.length, skipped: r.skipped }
+    },
+    close: () => {
+      closed = true
+      index.close()
+    }
+  }
+}
