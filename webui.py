@@ -6262,6 +6262,26 @@ def dataset_check_is_stale(report: dict, folder, control_dir: str = "") -> bool:
     return datacheck.is_stale(report, folder, exclude_dirs=ex or None)
 
 
+def drop_moved_from_groups(report: dict, root: Path, moved) -> None:
+    """Take pictures moved out of the dataset off the report's near-identical groups (and their pairs), dropping a
+    group left with one picture: the panel shows what is still in the folder, not broken thumbnails of the moved."""
+    gone = set()
+    for p in moved:
+        try:
+            gone.add(Path(p).resolve().relative_to(root.resolve()).as_posix())
+        except ValueError:
+            continue
+    dup = report.get("duplicates") or {}
+    kept = []
+    for g in dup.get("groups") or []:
+        files = [n for n in g["files"] if Path(n).as_posix() not in gone]
+        if len(files) >= 2:
+            kept.append({**g, "files": files, "pairs": [p for p in g["pairs"]
+                                                        if p[0] in files and p[1] in files]})
+    if dup:
+        dup["groups"] = kept
+
+
 def edit_training_note(datasets: list[dict], family: str) -> tuple[str, bool]:
     """(note text, is_warning) for the Train tab when any ticked dataset has a control folder. ("", False) otherwise."""
     if not any(str((d or {}).get("control_dir") or "").strip() for d in (datasets or [])):
@@ -8554,6 +8574,7 @@ def build_dataset_tab(f: Form):
                 toggle_ref(key, Path(p), False)
         look["excluded"] = len(await run.io_bound(lookfilter.excluded_images, folder))
         rep["stale"] = True  # the pictures changed: the report no longer matches the folder
+        drop_moved_from_groups(rep, root, moved)  # else the panel draws the moved pictures as broken thumbnails
         chk["keep"] = {}
         await refresh()
         await refresh_cards()
@@ -8611,7 +8632,8 @@ def build_dataset_tab(f: Form):
                 ui.label("Near-identical photos").classes("rz-setting-title")
                 if groups:
                     hint(f"Photos that match each other above {rep['duplicates']['limit']:.2f} (SSCD copy score; "
-                         "0.50 is the usual partial-copy limit, raised when the whole set already looks alike). "
+                         "0.50 is the usual partial-copy limit, raised when the whole set already looks alike, "
+                         "judged with the copies set aside). "
                          "Pick the one to keep in each group, then move the others out.")
                     for i, g in enumerate(groups):
                         keep = chk["keep"].setdefault(i, g["files"][0])
