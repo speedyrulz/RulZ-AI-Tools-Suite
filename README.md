@@ -4,10 +4,28 @@ A standalone Windows desktop app that compares one input image with a set of ref
 and ranks the references by how closely the person's body pose and facing direction match the
 person in the input image.
 
-Status: phases 1 to 3 of the build plan are done, and phase 4 adds the portable build and the
-one-time model setup. NLF on the RTX 4060 Ti is the default engine (the owner's decision of
-2026-12-07); RTMW3D-x on the CPU can be chosen in Settings. The bake-off on the owner's own
-test set has not been done yet. See [PLAN.md](PLAN.md).
+Status: version 0.1.0. Phases 1 to 3 of the build plan are done, and phase 4 adds the portable
+build and the one-time model setup. NLF on an NVIDIA card is the default engine; RTMW3D-x on the
+CPU can be chosen in Settings. The bake-off on a real test set has not been done yet. See
+[PLAN.md](PLAN.md).
+
+## Installing from source (RulZ AI Tools Suite launcher)
+
+The RulZ AI Tools Suite launcher installs and starts this app from source on Windows. It needs
+Python 3.12 or newer, and for the default engine (NLF) an NVIDIA card. The same three files work
+by hand: double-click them in the app folder, in this order.
+
+1. **`install.bat`** creates a private `.venv` in the app folder and installs the packages: the
+   CUDA build of PyTorch (a download of about 3 GB), then PySide6, OpenCV, ONNX Runtime and the
+   rest. It stops with a clear message if anything fails; running it again repairs or updates
+   the install and keeps a PyTorch that is already there.
+2. **`Setup models.bat`** downloads the model files once into `models\` (about 1.01 GB in all).
+   It lists each file with its source and size, shows the license notes, and asks before it
+   downloads anything. Run it again later to fetch only what is missing.
+3. **`start-windows.bat`** opens the window (no console window stays open).
+
+The first analysis loads the model, which takes a while. Without an NVIDIA card, open Settings
+(the gear button) and choose the engine **RTMW3D-x (CPU only)**.
 
 ## Getting the app folder
 
@@ -69,7 +87,7 @@ with them, for example:
 be typed as `& ".\Setup models.cmd" --check`.) The options:
 
 - `--from "<folder>"` -- copy from an existing models folder with the same layout instead of
-  downloading (on this PC, the repo's `models\` folder).
+  downloading.
 - `--check` -- only verify what is in `models\` (no network, no writes).
 - `--engine nlf-l` or `--engine rtmw3d-x` -- set up only one engine's files.
 - `--yes` -- skip the confirmation question.
@@ -125,8 +143,8 @@ pose model.*
 Open Settings from the gear button in the top bar:
 
 - **Engine and graphics card:** choose between **NLF (GPU)** and **RTMW3D-x (CPU only)**. NLF needs
-  an NVIDIA card and uses only the card chosen; the default is the RTX 4060 Ti. RTMW3D-x runs
-  on the CPU.
+  an NVIDIA card and uses only the card chosen; until you choose one, it uses the RTX 4060 Ti if
+  the PC has it and otherwise the first NVIDIA card. RTMW3D-x runs on the CPU.
 - **Unload time:** the model is loaded on the first search or analysis, not when the window
   opens, and is unloaded after the idle time set here (5 minutes by default). The power button
   in the top bar unloads it immediately.
@@ -152,7 +170,8 @@ real pose model run.*
 
 ## If something goes wrong
 
-- If a required model file is missing, the window names `Setup models.cmd`.
+- If a required model file is missing, the window names `Setup models.cmd` (`Setup models.bat`
+  in a source install).
 - To check that the app folder's bundled libraries load and that the engine worker starts
   (without using a GPU), run this in a PowerShell window in the app folder:
 
@@ -164,15 +183,18 @@ real pose model run.*
 
 ## Licenses
 
-The NLF model file is released for noncommercial research use only, and the person detector's
-terms are not confirmed. Both must be settled before the app is given to anyone else.
+The app's own code is under the MIT License (see [LICENSE](LICENSE); the RulZ name and logo are
+excluded, see [LOGO-NOTICE.md](LOGO-NOTICE.md)). The model files are not part of it. The NLF
+model file is released for noncommercial research use only, and the terms of the person detector
+are not confirmed. Setup models shows these notes and asks before it downloads anything. You are
+responsible for following the licenses of the model files you download.
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the full list of model files,
 bundled libraries, and their licenses.
 
 ## For developers
 
-- Start the window from source:
+- Install from source with `install.bat`, then start the window with `start-windows.bat` or:
 
   ```powershell
   .\.venv\Scripts\python.exe -m posematch.ui
@@ -189,8 +211,8 @@ bundled libraries, and their licenses.
 - The scoring rules: [docs/scoring.md](docs/scoring.md).
 - Facts for writing the engine adapters: [docs/engine-notes.md](docs/engine-notes.md).
 - Run the tests from this folder with `.\.venv\Scripts\python.exe -m pytest -q` (or
-  `python -m pytest -q`). They need Python 3.12 with numpy, OpenCV, Pillow and pytest, and no
-  GPU or model file. Every test run hides all GPUs first (`tests/conftest.py`). The NLF
+  `python -m pytest -q`; `pip install -r requirements-dev.txt` adds pytest). They need Python 3.12
+  with numpy, OpenCV, Pillow and pytest, and no GPU or model file. Every test run hides all GPUs first (`tests/conftest.py`). The NLF
   adapter's tests also need PyTorch and are skipped without it.
 - Run the bake-off harness with `python -m tools.bakeoff --help`.
 - The library and ranking commands: `python -m posematch --help` (`library add`, `library

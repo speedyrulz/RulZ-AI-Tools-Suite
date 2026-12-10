@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rulz-pose-and-body-match"
+version = "0.1.0"
+description = "RulZ Pose and Body Match: a desktop app that ranks reference images by how closely their body pose and facing direction match an input image."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "PySide6>=6.12",
+    "numpy>=2.4",
+    "opencv-python-headless>=4.13",
+    "Pillow>=12.2",
+    "pillow-heif>=1.8",
+    "onnxruntime-gpu>=1.31",
+    "tqdm>=4.66",
+]
+
+[tool.setuptools.packages.find]
+include = ["posematch*"]

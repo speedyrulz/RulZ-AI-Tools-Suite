@@ -82,8 +82,10 @@ def test_no_colour_literal_in_ui_python_files():
 
 
 def test_tokens_copy_matches_the_guide_if_present():
-    guide = Path(r"C:\coding\RulZ AI Tools\RulZ AI Tools Suite\_research\trainer-ui-mocks\guide\tokens.json")
-    if not guide.exists():
+    # <suite repo>/apps/<this app>/tests/ui/test_ui_theme.py -> <suite repo>/_research/...
+    parents = Path(__file__).resolve().parents
+    guide = parents[4] / "_research" / "trainer-ui-mocks" / "guide" / "tokens.json" if len(parents) > 4 else None
+    if guide is None or not guide.exists():
         pytest.skip("guide copy not on this PC")
     # Line endings aside: git on Windows (core.autocrlf) checks the copy out with CRLF.
     def unify(data: bytes) -> bytes:

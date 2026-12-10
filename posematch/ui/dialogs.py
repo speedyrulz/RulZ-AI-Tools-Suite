@@ -34,7 +34,7 @@ ENGINES = (
     ("nlf-l", "NLF (GPU)", True),
     ("rtmw3d-x", "RTMW3D-x (CPU only)", False),
 )
-PREFERRED_CARD = "RTX 4060 Ti"
+PREFERRED_CARD = gpu.PREFERRED_CARD
 
 
 # The device need of every built-in engine. A name that is not here (fake, an engine added by
@@ -263,7 +263,7 @@ def pick_card(cards, saved: str | None):
     'RTX 4060 Ti', else the first."""
     if not cards:
         return None
-    if saved and saved.lower() != "cpu":
+    if saved and saved.lower() not in ("cpu", gpu.AUTO_DEVICE):
         low = saved.lower()
         for card in cards:
             if card.name.lower() == low or low in card.name.lower():
@@ -374,7 +374,7 @@ class SettingsDialog(BaseDialog):
             chosen = pick_card(self.cards, saved)
             self.card_combo.setCurrentIndex(self.card_combo.findData(chosen.name))
         else:
-            keep = saved if saved.lower() != "cpu" else PREFERRED_CARD
+            keep = saved if saved.lower() != "cpu" else gpu.AUTO_DEVICE
             self.card_combo.addItem(keep, keep)
         if self.card_error:
             self.card_note.setText(f"The cards could not be listed: {self.card_error}. The saved card name is kept.")
@@ -392,7 +392,7 @@ class SettingsDialog(BaseDialog):
 
     def values(self) -> dict:
         engine = self.selected_engine()
-        device = (self.card_combo.currentData() or PREFERRED_CARD) if self._needs_card() else "cpu"
+        device = (self.card_combo.currentData() or gpu.AUTO_DEVICE) if self._needs_card() else "cpu"
         return {
             "engine": engine,
             "device": device,

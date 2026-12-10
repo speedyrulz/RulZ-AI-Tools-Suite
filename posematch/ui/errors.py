@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from posematch.engine.errors import (
     EngineAnalyseError,
@@ -20,6 +21,8 @@ from posematch.imageio import ImageReadError
 from posematch.library.lock import LockHeldError
 from posematch.library.store import LibraryError
 
+_APP_FOLDER = Path(__file__).resolve().parents[2]  # the folder that holds the posematch package
+
 KINDS = (
     "not_enough_vram", "load_failed", "engine_error", "unreadable", "lock_held",
     "library_error", "stopped", "other",
@@ -30,6 +33,8 @@ def _setup_step() -> str:
     """The name of the model setup step, for the person who has to run it."""
     if getattr(sys, "frozen", False):
         return "run Setup models.cmd in the app folder"
+    if (_APP_FOLDER / "Setup models.bat").is_file():  # a source install from the launcher
+        return "run Setup models.bat in the app folder"
     return "run python -m posematch.modelfiles"
 
 

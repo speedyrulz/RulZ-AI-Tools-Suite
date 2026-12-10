@@ -12,7 +12,7 @@ def test_defaults_when_the_file_is_missing(tmp_path):
     loaded, warnings = s.load(tmp_path)
     assert warnings == []
     assert loaded == s.Settings()
-    assert (loaded.theme, loaded.engine, loaded.device, loaded.idle_minutes) == ("dark", "nlf-l", "RTX 4060 Ti", 5)
+    assert (loaded.theme, loaded.engine, loaded.device, loaded.idle_minutes) == ("dark", "nlf-l", "auto", 5)
     assert (loaded.last_library, loaded.pose_weight, loaded.facing_weight) == (None, 50, 50)
     assert (loaded.allow_mirror, loaded.min_score, loaded.top_n, loaded.save_to_dir) == (True, 0, 200, None)
     assert not (tmp_path / "settings.json").exists()  # loading writes nothing
@@ -122,3 +122,16 @@ def test_saved_file_is_valid_json_text(tmp_path):
         "theme", "engine", "device", "idle_minutes", "last_library", "pose_weight", "facing_weight",
         "allow_mirror", "min_score", "top_n", "save_to_dir",
     }
+
+
+def test_the_default_device_picks_the_preferred_card_else_the_first():
+    from posematch.gpu import Card
+    from posematch.ui.dialogs import pick_card
+    from posematch.ui.names import device_label
+
+    a = Card(0, "NVIDIA GeForce RTX 3090", "GPU-a", 1, 2)
+    b = Card(1, "NVIDIA GeForce RTX 4060 Ti", "GPU-b", 1, 2)
+    assert pick_card([a, b], s.Settings().device) is b
+    assert pick_card([a], s.Settings().device) is a
+    assert pick_card([a, b], "RTX 3090") is a  # a card the user chose is kept
+    assert device_label("auto") == "Automatic card" and device_label("RTX 3090") == "RTX 3090"

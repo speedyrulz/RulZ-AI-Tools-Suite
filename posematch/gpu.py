@@ -19,6 +19,11 @@ from typing import Sequence
 _ENV_VISIBLE = "CUDA_VISIBLE_DEVICES"
 _ENV_ORDER = "CUDA_DEVICE_ORDER"
 
+# The device value of a settings file nobody changed: "the preferred card if this PC has it,
+# otherwise the first NVIDIA card". A card name the user chose is never replaced by another card.
+AUTO_DEVICE = "auto"
+PREFERRED_CARD = "RTX 4060 Ti"
+
 
 class GpuError(RuntimeError):
     """A card cannot be listed, found, or made the only card of this process."""
@@ -95,13 +100,37 @@ def _names(cards: Sequence[Card]) -> str:
     return ", ".join(repr(c.name) for c in cards) if cards else "(no NVIDIA cards found)"
 
 
+def default_card(cards: Sequence[Card]) -> Card:
+    """The card for the untouched default device: the one whose name contains PREFERRED_CARD,
+    else the first NVIDIA card. Raises GpuError when there is no NVIDIA card."""
+    if not cards:
+        raise GpuError(
+            "no NVIDIA card was found, and NLF needs one. Open Settings (the gear button) and "
+            "choose the engine 'RTMW3D-x (CPU only)' to run without a card"
+        )
+    for card in cards:
+        if PREFERRED_CARD.lower() in card.name.lower():
+            return card
+    return cards[0]
+
+
 def find_card(device: str, cards: Sequence[Card] | None = None) -> Card:
     """The one card that `device` names: a full name, part of a name, or a `GPU-...` UUID."""
     value = device.strip()
     if value.lower() == "cpu" or value in ("", "-1"):
         raise GpuError(f"device {device!r} is not an NVIDIA card")
     if cards is None:
-        cards = list_cards()
+        try:
+            cards = list_cards()
+        except GpuError as exc:
+            if value.lower() == AUTO_DEVICE:
+                raise GpuError(
+                    f"{exc}. NLF needs an NVIDIA card: open Settings (the gear button) and "
+                    "choose the engine 'RTMW3D-x (CPU only)' to run without one"
+                ) from exc
+            raise
+    if value.lower() == AUTO_DEVICE:
+        return default_card(cards)
     if value.upper().startswith("GPU-"):
         found = [c for c in cards if c.uuid.lower() == value.lower()]
         if len(found) != 1:

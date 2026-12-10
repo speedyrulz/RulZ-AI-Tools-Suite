@@ -1,0 +1,13 @@
+# Runtime packages of RulZ Pose and Body Match, except the ones install.bat installs separately:
+#   torch and torchvision  CUDA build from the PyTorch index (install.bat)
+#   rtmlib                 pip install --no-deps rtmlib==0.0.16 (install.bat; see requirements-rtmw3d.txt)
+PySide6>=6.12
+numpy>=2.4
+# Headless OpenCV: the window is PySide6, so no OpenCV GUI is needed. rtmlib's own opencv
+# requirements are left out on purpose (--no-deps) so no second OpenCV or CPU onnxruntime is pulled in.
+opencv-python-headless>=4.13
+Pillow>=12.2
+pillow-heif>=1.8
+onnxruntime-gpu>=1.31
+# rtmlib imports tqdm when it loads
+tqdm>=4.66

@@ -112,6 +112,30 @@ def test_find_card_refuses_non_cards(value):
         gpu.find_card(value, CARDS)
 
 
+def test_auto_picks_the_preferred_card_else_the_first():
+    assert gpu.find_card("auto", CARDS) == CARD_B  # the RTX 4060 Ti is there
+    other = [CARD_A, Card(1, "NVIDIA GeForce RTX 3090", UUID_B, 1, 2)]
+    assert gpu.find_card("auto", other) == CARD_A  # no 4060 Ti: the first NVIDIA card
+    assert gpu.find_card("AUTO", other) == CARD_A
+    assert gpu.default_card([CARD_B]) == CARD_B
+
+
+def test_auto_without_a_card_says_what_to_do(monkeypatch):
+    with pytest.raises(GpuError, match="RTMW3D-x"):
+        gpu.find_card("auto", [])
+    monkeypatch.setattr(gpu, "_nvidia_smi_csv", lambda: (_ for _ in ()).throw(GpuError("nvidia-smi was not found")))
+    with pytest.raises(GpuError, match="nvidia-smi was not found.*RTMW3D-x"):
+        gpu.find_card("auto")
+    with pytest.raises(GpuError) as e:  # an explicit name keeps the plain error
+        gpu.find_card("RTX 4060 Ti")
+    assert "RTMW3D-x" not in str(e.value)
+
+
+def test_a_named_card_is_never_replaced_by_another():
+    with pytest.raises(GpuError, match="no card matches"):
+        gpu.find_card("RTX 3090", CARDS)
+
+
 def test_full_name_beats_substring():
     cards = [Card(0, "A Ti", UUID_A, 1, 2), Card(1, "A", UUID_B, 1, 2)]
     assert gpu.find_card("A", cards).index == 1
