@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import threading
 import time
 from datetime import datetime
@@ -17,6 +18,7 @@ from .runview import history_state
 from .state import Hooks
 
 HOLD_SECONDS = 5.0  # which folders hold which records: looked at again after this long
+STATE_SECONDS = 30.0  # a vast.ai run's downloaded training state (Continue): checked again after this long at most
 STOP_GRACE_NOTE = "minutes after the last run ends with nothing left in the queue, the instance stops itself"
 
 
@@ -68,7 +70,10 @@ class RunLister:
         self.res, self.hooks = res, hooks
         self._lock = threading.Lock()
         self._adapters: tuple = (None, {})  # (key, id -> adapter text)
-        self._held: tuple = (0.0, None, set())  # (when, key, ids of the records whose folder holds them)
+        self._held: tuple = (0.0, None, {})  # (when, key, {id: folder} of the records whose folder holds them)
+        # fleet key -> (when looked at, its downloaded training state is complete, its record file's stamp, when the
+        # state was checked, the newest state folder, that folder's stamp): _can_continue
+        self._pulled: dict = {}
         self._errors: dict = {}  # (id, updated) -> the error line
         self._cfg: dict = {}  # (file, mtime) -> config.yaml's keys
         self._queue_rows: dict = {}  # entry id -> (model, adapter)
@@ -99,22 +104,23 @@ class RunLister:
             self._adapters = (key, out)
         return out
 
-    def _held_ids(self, records: list[dict]) -> set:
-        """The ids of the records whose job folder still holds their run (webui.history_job_dir)."""
+    def _held_ids(self, records: list[dict]) -> dict:
+        """{id: job folder} of the records whose job folder still holds their run (webui.history_job_dir)."""
         key = tuple((r.get("id"), r.get("updated")) for r in records)
         now = time.monotonic()
         with self._lock:
             when, k, ids = self._held
         if k == key and now - when < HOLD_SECONDS:
             return ids
-        ids = set()
+        ids = {}
         if self.res.history_job_dir is not None:
             for r in records:
                 try:
-                    if self.res.history_job_dir(r, records):
-                        ids.add(r.get("id"))
+                    found = self.res.history_job_dir(r, records)
                 except Exception:  # noqa: BLE001
                     continue
+                if found:
+                    ids[r.get("id")] = Path(found)
         with self._lock:
             self._held = (now, key, ids)
         return ids
@@ -180,9 +186,115 @@ class RunLister:
             self._cfg[key] = data
         return data
 
+    # -- what can be done from a run (stage 3c: Run again, Continue, Queue again)
+
+    def on_instance(self) -> bool:
+        try:
+            return (self.hooks.instance() if self.hooks.instance else None) is not None
+        except Exception:  # noqa: BLE001
+            return False
+
+    def fleet_record(self, key: str) -> dict | None:
+        """The fleet's record of a vast.ai run (None on an instance, without a fleet, or when it cannot be read)."""
+        if not key or self.hooks.fleet is None or self.on_instance():
+            return None
+        try:
+            rec = self.hooks.fleet().load_run(key)
+        except Exception:  # noqa: BLE001  (no fleet module, an unreadable record)
+            return None
+        return rec if isinstance(rec, dict) else None
+
+    def state_complete(self, fleet_rec: dict | None) -> bool:
+        """Is this fleet record's newest downloaded training state complete (webui._pulled_state_complete)?"""
+        if not isinstance(fleet_rec, dict) or self.hooks.pulled_state_complete is None or self.on_instance():
+            return False
+        try:
+            return bool(self.hooks.pulled_state_complete(fleet_rec))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _record_stamp(self, key: str):
+        """(size, change time) of the fleet's record file of `key` (rulz_fleet.Fleet.run_path), None when unknown: a
+        stat, never an open (opening 50 records every few seconds is what the list must not do)."""
+        try:
+            path = self.hooks.fleet().run_path(key)
+            st = os.stat(path)
+        except Exception:  # noqa: BLE001  (no run_path, no file)
+            return None
+        return (st.st_size, st.st_mtime_ns)
+
+    @staticmethod
+    def _state_folder(fleet_rec: dict | None) -> str | None:
+        """The newest downloaded training state's folder of a fleet record (webui._newest_pulled), None without one."""
+        pulled = fleet_rec.get("states_pulled") if isinstance(fleet_rec, dict) else None
+        pulled = [p for p in pulled if isinstance(p, dict) and p.get("path")] if isinstance(pulled, list) else []
+        return str(pulled[-1]["path"]) if pulled else None
+
+    @staticmethod
+    def _folder_stamp(folder: str | None):
+        """A state folder's change time (deleting or adding a file in it changes it), None when there is none."""
+        if not folder:
+            return None
+        try:
+            return os.stat(folder).st_mtime_ns
+        except Exception:  # noqa: BLE001  (gone, unreadable)
+            return None
+
+    def _can_continue(self, key: str) -> bool:
+        """state_complete of the fleet record `key` for the list (which asks every 2 s): its record file and its newest
+        state folder are looked at (a stat each) after HOLD_SECONDS, and the record read and the folder checked again
+        when either changed (a download adds to states_pulled; a file deleted from or added to the folder) or after
+        STATE_SECONDS (the backstop). Continue itself checks again (webui.continue_here_config)."""
+        now = time.monotonic()
+        with self._lock:
+            kept = self._pulled.get(key)
+        if kept is not None and now - kept[0] < HOLD_SECONDS:
+            return kept[1]
+        stamp = self._record_stamp(key) if not self.on_instance() and self.hooks.fleet is not None else None
+        folder = kept[4] if kept is not None else None
+        folder_stamp = self._folder_stamp(folder)
+        if (kept is not None and stamp is not None and kept[2] == stamp and kept[5] == folder_stamp
+                and now - kept[3] < STATE_SECONDS):
+            ok, checked = kept[1], kept[3]
+        else:
+            rec = self.fleet_record(key)
+            folder = self._state_folder(rec)
+            folder_stamp = self._folder_stamp(folder)  # (before the check: a change during it is seen next time)
+            ok, checked = self.state_complete(rec), now
+        with self._lock:
+            if len(self._pulled) > 1000:
+                self._pulled.clear()
+            self._pulled[key] = (now, ok, stamp, checked, folder, folder_stamp)
+        return ok
+
+    def actions(self, rec: dict | None, folder=None) -> dict:
+        """{"again", "continue", "queue_again"} of a Previous Runs record (folder: its job folder while it still holds
+        the run, else None): Run again when it has settings (webui.record_config: config_all, the folder's
+        config.yaml, else the kept subset), Queue again when they are all recorded (config_all or the folder's
+        config.yaml), Continue for a vast.ai run whose downloaded training state on this PC is complete (not on an
+        instance). No record: nothing (a job folder Previous Runs does not list, a queue entry)."""
+        if not isinstance(rec, dict):
+            return {"again": False, "continue": False, "queue_again": False}
+        full = rec.get("config_all")
+        whole = (isinstance(full, dict) and bool(full)) or (folder is not None and bool(self._config_yaml(folder)))
+        subset = rec.get("config")
+        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+        key = str(src.get("key") or "") if src.get("kind") == "vast" else ""
+        return {"again": whole or (isinstance(subset, dict) and bool(subset)),
+                "continue": bool(key) and self._can_continue(key), "queue_again": whole}
+
+    def run_actions(self, run) -> dict:
+        """actions() of any run (GET /runs/{id}): a record's (a `local:` run with one too), a fleet run's Continue,
+        nothing for a queue entry or a job folder without a record."""
+        if run.kind == "fleet":
+            return {"again": False, "continue": self.state_complete(run.fleet_record()), "queue_again": False}
+        if run.kind in ("history", "local") and run.record is not None:
+            return self.actions(run.record, run.disk_folder())
+        return self.actions(None)
+
     # -- rows
 
-    def record_row(self, rec: dict, live_id: str | None, adapters: dict, costs: dict, held: set) -> dict:
+    def record_row(self, rec: dict, live_id: str | None, adapters: dict, costs: dict, held: dict) -> dict:
         cfg = rec.get("config") if isinstance(rec.get("config"), dict) else {}
         probes = rec.get("probes") if isinstance(rec.get("probes"), dict) else {}
         comb = probes.get("combined") or []
@@ -206,7 +318,7 @@ class RunLister:
                 "started": _num(rec.get("started")), "updated": _num(rec.get("updated")),
                 "error": self._failed_line(rec) if state == "failed" else None,
                 "experiment": {"name": exp, "arm": arm} if exp or arm else None,
-                "files": rec.get("id") in held}
+                "files": rec.get("id") in held, "actions": self.actions(rec, held.get(rec.get("id")))}
 
     def local_row(self, folder: Path, live_folder, alive: bool) -> dict | None:
         status = jobs.read_status(folder)
@@ -243,7 +355,7 @@ class RunLister:
                 "error": str(status.get("error") or "") or None,
                 "experiment": ({"name": str(cfg.get("experiment") or ""), "arm": str(cfg.get("experiment_arm") or "")}
                                if cfg.get("experiment") or cfg.get("experiment_arm") else None),
-                "files": True}
+                "files": True, "actions": self.actions(None)}
 
     # -- the list
 

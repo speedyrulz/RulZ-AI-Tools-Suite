@@ -42,14 +42,17 @@ class Timing:
     run_log_every: float = 1.0
     run_images_every: float = 3.0
     gpus_every: float = 2.0
+    draft_every: float = 1.0
 
     def every(self, topic: str) -> float:
         return {"current": self.current_every, "machine": self.machine_every, "runs": self.runs_every,
                 "queue": self.queue_every, "run.status": self.run_status_every, "run.log": self.run_log_every,
-                "run.images": self.run_images_every, "gpus": self.gpus_every}.get(topic, self.machine_every)
+                "run.images": self.run_images_every, "gpus": self.gpus_every,
+                "draft": self.draft_every}.get(topic, self.machine_every)
 
 
-GLOBAL_TOPICS = ("current", "machine", "runs", "queue", "gpus")
+# (draft: the settings draft's {"id", "rev"}, from the draft's own numbers, never the disk)
+GLOBAL_TOPICS = ("current", "machine", "runs", "queue", "gpus", "draft")
 RUN_TOPICS = ("run.status", "run.log", "run.images")  # per run id (the subscribe message's "run")
 TOPICS = GLOBAL_TOPICS + RUN_TOPICS
 RUN_CACHE_KEEP = 8  # runs whose values are kept at once: the cache stays bounded however many runs are visited

@@ -32,6 +32,9 @@ class Hooks:
     # webui.headless_form(notify=None): the classic Train form and its Model rules without a page (the settings draft)
     form_factory: Callable[..., Any] | None = None
     draft_file: Any = None  # webui.DRAFT_FILE (.webui_draft.json): where the draft is kept (None: in memory only)
+    # webui._gpus(): this machine's GPUs ("cuda:0", ...; ["cpu"] without one), which the draft's device, devices and
+    # text_encoder_device hold as a fresh classic page does (rules.device_entries); None: the control spec's neutral
+    gpus: Callable[[], list[str]] | None = None
     job: JobState = field(default_factory=lambda: JOB)
     # ---- phase 2 (Runs): what the run list, the run page, the queue and Settings read and do (webui.new_ui_hooks)
     runs_folders: Callable[[], list] | None = None  # the folders whose sub-folders are job folders (output, output_dir)
@@ -68,6 +71,35 @@ class Hooks:
     replace_pair: Callable[[list], tuple] | None = None
     gpu_stats: Callable[[], list] | None = None  # webui.gpu_stats_cached
     comfy_detect: Callable[[], list] | None = None  # comfycopy.detect(launcher config, wsl user): ComfyUI folders
+    # ---- phase 3 release 2, stage 3 (Train: config files, the classic page's settings, what this machine offers)
+    classic_file: Callable[[], Any] | None = None  # webui.FORM_FILE (.webui_form.json), looked up at each call
+    classic_write: Callable[[str], bool] | None = None  # webui.save_form_state(text): whole or not at all
+    app_root: Any = None  # webui.ROOT: where configs/example.yaml is (None: configfiles.APP_ROOT)
+    train_options: Callable[[list], dict] | None = None  # webui.train_options(gpus: Hooks.gpus's list)
+    dataset_list: Callable[[list, dict], list] | None = None  # webui.dataset_list(extra, control_dirs=)
+    add_dataset_folder: Callable[[str], tuple] | None = None  # webui.add_picked_dataset_folder(path): (ok, text, rel)
+    # ---- phase 3 release 2, stage 3b (Train: what blocks, the summary, Start, Add to queue)
+    blocking: Callable[[Any], dict] | None = None  # webui.blocking(cfg): {"start", "queue", "warnings"}
+    train_summary: Callable[..., dict] | None = None  # webui.train_summary(cfg, n_gpus, memo)
+    start_run: Callable[[Any], dict] | None = None  # webui.start_training_result: {"ok", "message", "job_dir"}
+    queue_add: Callable[[Any], dict] | None = None  # webui.queue_add_result: {"ok", "message", "entry"}
+    emptied_notice: Callable[[Any, list], str] | None = None  # webui.emptied_notice(cfg, emptied)
+    # ---- phase 3 release 2, stage 3c (Run again, Continue and Queue again from a run)
+    run_again: Callable[[dict, list], dict] | None = None  # webui.run_again_config(record, records)
+    continue_config: Callable[[dict], dict] | None = None  # webui.continue_here_config(fleet record)
+    queue_again: Callable[..., dict] | None = None  # webui.queue_again_here(records, all, seeds, experiment, before=)
+    pulled_state_complete: Callable[[dict], bool] | None = None  # webui._pulled_state_complete(fleet record)
+    # ---- phase 3 release 2, stage 3d (the model link and the Civitai token)
+    check_link: Callable[[Any], tuple] | None = None  # webui.check_link_config(cfg): (ok, text, pinned link); network
+    link_clash: Callable[[str, str], str] | None = None  # webui.link_clash_message(link, file): the either-or words
+    civitai_token_status: Callable[[], dict] | None = None  # modellink.civitai_token_status: {"set", "from"}
+    civitai_token_line: Callable[[], str] | None = None  # webui.civitai_token_line(): the classic status line
+    civitai_token_save: Callable[[str, bool], tuple] | None = None  # webui.save_civitai_token_action(value, remote)
+    civitai_token_clear: Callable[[bool], tuple] | None = None  # webui.clear_civitai_token_action(remote)
+    # (kind "load" | "save", the file's resolved path) -> a refusal text or None; draft/load and draft/save ask it
+    # before they read or write a typed path. None (production: the classic page and the real new UI): no such check.
+    # scripts/demo_runs.py sets one that keeps every file inside its own folder.
+    config_path_guard: Callable[[str, Any], str | None] | None = None
 
 
 IDLE_RUN = {"id": None, "job": "", "state": "idle", "stage": None, "step": None, "total": None, "frac": None,
