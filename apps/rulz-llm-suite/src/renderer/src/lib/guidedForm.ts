@@ -3,6 +3,8 @@
 // sections 5 and 8.
 import { parseEntry } from '@shared/frontMatter'
 import {
+  GUIDED_SIZE_KEYS,
+  guidedSizeProblem,
   type GuidedAssistRequest,
   type GuidedChecklistItem,
   type GuidedExtraBlock,
@@ -11,6 +13,7 @@ import {
   type GuidedSaveDocRequest,
   type GuidedSaveTarget,
   type GuidedSetup,
+  type GuidedSizeKey,
   type GuidedTemplateId,
   type GuidedValues
 } from '@shared/guided'
@@ -25,6 +28,10 @@ import {
   templateOf,
   type GuidedEndingChoice
 } from '@shared/guidedTemplates'
+import { lengthDefaults } from '@shared/guidedPlan'
+
+/** The three story-size numbers as typed: null follows the story length, text is a number the author set (or is typing). */
+export type GuidedSizeText = Record<GuidedSizeKey, string | null>
 
 /** What a wizard shows: the template's fields plus the values that live outside the Markdown sections. */
 export interface GuidedForm {
@@ -40,6 +47,8 @@ export interface GuidedForm {
   /** Overview: guided.json. */
   length: GuidedLength
   planning: GuidedPlanning
+  /** Overview: guided.json chapters, scenesPerChapter, wordsPerScene (S2). */
+  size: GuidedSizeText
 }
 
 export interface ProjectBits {
@@ -111,13 +120,90 @@ export function formFromFile(args: {
   const parsed = fileText === null ? { values: emptyValues(template), extra: [] as GuidedExtraBlock[] } : bodyToForm(body, template)
   const { values, endingChoice } = intoForm(template, parsed.values)
   return {
-    form: { name, values, endingChoice, title: project.title, povTense: project.povTense, length: setup.length, planning: setup.planning },
+    form: { name, values, endingChoice, title: project.title, povTense: project.povTense, length: setup.length, planning: setup.planning, size: sizeTextOf(setup) },
     extra: parsed.extra
   }
 }
 
 export function cloneForm(f: GuidedForm): GuidedForm {
-  return { ...f, values: { ...f.values } }
+  return { ...f, values: { ...f.values }, size: { ...f.size } }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Story size (10.3)
+// ---------------------------------------------------------------------------------------------
+
+/** The form's size fields from the saved setup: a number the author set is its text, null follows the length. */
+export function sizeTextOf(setup: Partial<Pick<GuidedSetup, GuidedSizeKey>>): GuidedSizeText {
+  const one = (key: GuidedSizeKey): string | null => {
+    const v = setup[key]
+    return typeof v === 'number' && guidedSizeProblem(key, v) === null ? String(v) : null
+  }
+  return { chapters: one('chapters'), scenesPerChapter: one('scenesPerChapter'), wordsPerScene: one('wordsPerScene') }
+}
+
+/** What a size field shows: the typed text, or the length's default while it follows the length. */
+export function shownSize(form: Pick<GuidedForm, 'length' | 'size'>, key: GuidedSizeKey): string {
+  return form.size[key] ?? String(lengthDefaults(form.length)[key])
+}
+
+/** The number a size field's text means (a whole number, thousands commas allowed), or NaN when it is not one. */
+function parseSizeText(text: string): number {
+  const t = text.trim().replace(/,/g, '')
+  return /^\d+$/.test(t) ? Number(t) : Number.NaN
+}
+
+/** The value guided.json would get: null follows the length; NaN when the text is not a whole number. */
+export function sizeValue(text: string | null): number | null {
+  return text === null ? null : parseSizeText(text)
+}
+
+/** A sentence when the field's text cannot be saved ("Chapters must be a whole number from 1 to 40."), else null. */
+export function sizeProblem(form: Pick<GuidedForm, 'size'>, key: GuidedSizeKey): string | null {
+  return guidedSizeProblem(key, sizeValue(form.size[key]))
+}
+
+const sizeSig = (text: string | null): string => {
+  if (text === null) return 'null'
+  const n = parseSizeText(text)
+  return Number.isNaN(n) ? `?${text.trim()}` : String(n)
+}
+
+function sizeChanged(now: Pick<GuidedForm, 'size'>, saved: Pick<GuidedForm, 'size'>, key: GuidedSizeKey): boolean {
+  return sizeSig(now.size[key]) !== sizeSig(saved.size[key])
+}
+
+/** The first size sentence among the fields that changed from saved, or null. Fields left as they were are not judged. */
+export function sizeRefusal(now: GuidedForm, saved: GuidedForm): string | null {
+  for (const key of GUIDED_SIZE_KEYS) {
+    if (!sizeChanged(now, saved, key)) continue
+    const p = sizeProblem(now, key)
+    if (p) return p
+  }
+  return null
+}
+
+/** Picking a length fills the three numbers with its defaults and follows it again (saved as null). */
+export function withLength(form: GuidedForm, length: GuidedLength): GuidedForm {
+  return { ...form, length, size: { chapters: null, scenesPerChapter: null, wordsPerScene: null } }
+}
+
+/** Editing one number: it is the author's own from now on. */
+export function withSizeText(form: GuidedForm, key: GuidedSizeKey, text: string): GuidedForm {
+  return { ...form, size: { ...form.size, [key]: text } }
+}
+
+/** Use default: the field follows the story length again. */
+export function useSizeDefault(form: GuidedForm, key: GuidedSizeKey): GuidedForm {
+  return { ...form, size: { ...form.size, [key]: null } }
+}
+
+/** The quiet note under the size fields when scenes are long. */
+export const LONG_SCENE_WORDS = 6000
+export const LONG_SCENE_NOTE = 'Long scenes need a model with a large context for continuity.'
+export function longSceneNote(form: Pick<GuidedForm, 'length' | 'size'>): string | null {
+  const n = parseSizeText(shownSize(form, 'wordsPerScene'))
+  return !Number.isNaN(n) && n > LONG_SCENE_WORDS ? LONG_SCENE_NOTE : null
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -142,13 +228,14 @@ export function changedFields(template: GuidedTemplateId, now: GuidedForm, saved
 }
 
 /** The parts of a form that are not Markdown sections and differ from what was saved. */
-export function changedExtras(template: GuidedTemplateId, now: GuidedForm, saved: GuidedForm): ('title' | 'povTense' | 'length' | 'planning')[] {
-  const out: ('title' | 'povTense' | 'length' | 'planning')[] = []
+export function changedExtras(template: GuidedTemplateId, now: GuidedForm, saved: GuidedForm): ('title' | 'povTense' | 'length' | 'planning' | GuidedSizeKey)[] {
+  const out: ('title' | 'povTense' | 'length' | 'planning' | GuidedSizeKey)[] = []
   if (template === 'overview') {
     if (now.title.trim() !== saved.title.trim()) out.push('title')
     if (now.povTense.trim() !== saved.povTense.trim()) out.push('povTense')
     if (now.length !== saved.length) out.push('length')
     if (now.planning !== saved.planning) out.push('planning')
+    for (const key of GUIDED_SIZE_KEYS) if (sizeChanged(now, saved, key)) out.push(key)
   }
   return out
 }
@@ -167,6 +254,10 @@ function styleProjectPov(now: GuidedForm, saved: GuidedForm): string | null {
 
 /** A sentence when a field has a line starting with "## " (it would split the section on the next read), else null. */
 export function refusedValue(template: GuidedTemplateId, now: GuidedForm, saved: GuidedForm): string | null {
+  if (template === 'overview') {
+    const size = sizeRefusal(now, saved)
+    if (size) return size
+  }
   const a = composeValues(template, now)
   for (const id of changedFields(template, now, saved)) {
     if (/^## /m.test(cleanValue(a[id] ?? ''))) {
@@ -224,9 +315,10 @@ export function buildSaveRequest(args: {
     if (projectPatch.title !== undefined) req.before.title = saved.title
     if (projectPatch.povTense !== undefined) req.before.povTense = saved.povTense
   }
-  const setupPatch: { length?: GuidedLength; planning?: GuidedPlanning } = {}
+  const setupPatch: Partial<Record<GuidedSizeKey, number | null>> & { length?: GuidedLength; planning?: GuidedPlanning } = {}
   if (extras.includes('length')) setupPatch.length = form.length
   if (extras.includes('planning')) setupPatch.planning = form.planning
+  for (const key of GUIDED_SIZE_KEYS) if (extras.includes(key)) setupPatch[key] = sizeValue(form.size[key])
   if (Object.keys(setupPatch).length > 0) {
     req.setupPatch = setupPatch
     if (rev !== null) req.rev = rev
@@ -249,6 +341,7 @@ export function afterSave(template: GuidedTemplateId, sent: GuidedForm, previous
   if (notSaved.includes('setup')) {
     out.length = previous.length
     out.planning = previous.planning
+    out.size = { ...previous.size }
   }
   return out
 }
@@ -313,13 +406,15 @@ export const CHECK_STATUS_WORD: Record<GuidedChecklistItem['status'], string> = 
   done: 'Done',
   missing: 'To do',
   optional: 'Optional',
-  later: 'Next stage'
+  later: 'Next stage',
+  ready: 'Ready'
 }
 
 /** The caption under a checklist item: how many entries it has. */
 export function itemCaption(item: GuidedChecklistItem): string {
-  if (item.status === 'later') return 'Comes in a later stage'
   if (item.id === 'overview' || item.id === 'style') return item.count > 0 ? 'Has text' : 'Empty'
+  if (item.id === 'chapterGuide') return item.count === 0 ? 'No chapters yet' : item.count === 1 ? '1 chapter' : `${item.count} chapters`
+  if (item.id === 'write') return item.status === 'ready' ? 'Ready to start writing' : 'Finish the items first'
   if (item.count === 0) return 'None yet'
   return item.count === 1 ? '1 entry' : `${item.count} entries`
 }

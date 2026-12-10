@@ -2,7 +2,8 @@ import { ArrowDown, ArrowUp, ChevronRight, Ellipsis, ListPlus, Plus, Sparkles, T
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import type { NovelChapter, NovelScene, SceneStatus } from '@shared/novel'
-import { scenePath, SCENE_STATUSES, addChapterOps, addSceneOps, moveChapterOps, moveSceneOps, renameChapterOps, renameSceneOps, setBeatsOps, setStatusOps, statusLabel } from '../lib/outlineOps'
+import { findChapter, findScene } from '@shared/novelOutline'
+import { scenePath, SCENE_STATUSES, addChapterOps, addSceneOps, chapterEdit, moveChapterOps, moveSceneOps, renameChapterEdit, renameSceneEdit, sceneEdit, setBeatsEdit, setStatusOps, statusLabel, type OutlineEdit } from '../lib/outlineOps'
 import { cn, formatNumber } from '../lib/format'
 import { startPlanChapters, startPlanScenes, startSummarizeChapter, startSummarizeScene } from '../stores/actions'
 import { useProject } from '../stores/project'
@@ -10,14 +11,16 @@ import { useUi } from '../stores/ui'
 import { Badge, Button, Field, IconButton, Input, Select, Sheet, Textarea } from './ui'
 
 type Menu = { kind: 'scene'; id: string } | { kind: 'chapter'; id: string } | { kind: 'project' } | null
+// `before` is the value shown when editing began: it goes with the edit as the compare-and-set `expect`, and
+// `conflict` is set when the computer says the field changed on another screen (Use mine / Discard mine).
 type Ask =
-  | { kind: 'rename-scene'; id: string; value: string }
-  | { kind: 'rename-chapter'; id: string; value: string }
+  | { kind: 'rename-scene'; id: string; value: string; before: string; conflict?: boolean }
+  | { kind: 'rename-chapter'; id: string; value: string; before: string; conflict?: boolean }
   | { kind: 'new-chapter'; value: string }
   | { kind: 'new-scene'; chapterId: string; value: string }
   | { kind: 'plan-chapters'; count: number; note: string }
   | { kind: 'plan-scenes'; chapterId: string; count: number; note: string }
-  | { kind: 'beats'; id: string; value: string }
+  | { kind: 'beats'; id: string; value: string; before: string; conflict?: boolean }
   | { kind: 'delete-scene'; id: string }
   | { kind: 'delete-chapter'; id: string }
   | null
@@ -32,6 +35,7 @@ export function OutlineSheet() {
   const setScene = useUi((s) => s.setScene)
   const state = useProject((s) => s.state)
   const patch = useProject((s) => s.patchOutline)
+  const patchChecked = useProject((s) => s.patchOutlineChecked)
   const [menu, setMenu] = useState<Menu>(null)
   const [ask, setAsk] = useState<Ask>(null)
   const [trashOpen, setTrashOpen] = useState(false)
@@ -42,24 +46,55 @@ export function OutlineSheet() {
     setScene(id)
     setOpen(false)
   }
-  const run = async (ops: ReturnType<typeof renameSceneOps> | null): Promise<boolean> => (ops ? patch(ops) : false)
+  const run = async (ops: OutlineEdit['ops'] | null): Promise<boolean> => (ops ? patch(ops) : false)
   const sceneOf = (id: string): NovelScene | undefined => outline.chapters.flatMap((c) => c.scenes).find((s) => s.id === id)
   const chapterOf = (id: string): NovelChapter | undefined => outline.chapters.find((c) => c.id === id)
+
+  /** Sends a field edit with its expectation. A conflict keeps the sheet open with the author's text. */
+  const sendEdit = async (a: Ask, edit: OutlineEdit): Promise<void> => {
+    if (edit.ops.length === 0) return setAsk(null)
+    const result = await patchChecked(edit.ops, edit.expect)
+    if (result === 'ok') setAsk(null)
+    else if (result === 'conflict' && a) setAsk({ ...a, conflict: true } as Ask)
+  }
+
+  const editOf = (a: Ask): OutlineEdit | null =>
+    a?.kind === 'rename-scene' ? renameSceneEdit(a.id, a.value, a.before) : a?.kind === 'rename-chapter' ? renameChapterEdit(a.id, a.value, a.before) : a?.kind === 'beats' ? setBeatsEdit(a.id, a.value, a.before) : null
+
+  /** Use mine: the same change, expected to start from what is on the computer now. */
+  const useMine = async (): Promise<void> => {
+    const a = ask
+    if (!a || (a.kind !== 'rename-scene' && a.kind !== 'rename-chapter' && a.kind !== 'beats')) return
+    const latest = useProject.getState().state!.outline
+    let edit: OutlineEdit | null = null
+    if (a.kind === 'rename-chapter') {
+      const now = findChapter(latest, a.id)
+      edit = now ? chapterEdit(a.id, { title: a.before }, { title: a.value }, { title: now.chapter.title }) : null
+    } else {
+      const now = findScene(latest, a.id)
+      const field = a.kind === 'beats' ? 'beats' : 'title'
+      edit = now ? sceneEdit(a.id, { [field]: a.before }, { [field]: a.value }, { [field]: now.scene[field] }) : null
+    }
+    if (!edit) {
+      toast.error('This is no longer in the outline.')
+      return setAsk(null)
+    }
+    await sendEdit(a, edit)
+  }
 
   const submit = async (): Promise<void> => {
     if (!ask) return
     const a = ask
+    const edit = editOf(a)
+    if (edit) return sendEdit(a, edit)
     setAsk(null)
-    if (a.kind === 'rename-scene') await run(renameSceneOps(a.id, a.value))
-    else if (a.kind === 'rename-chapter') await run(renameChapterOps(a.id, a.value))
-    else if (a.kind === 'new-chapter') {
+    if (a.kind === 'new-chapter') {
       const made = addChapterOps(a.value)
       if (await patch(made.ops)) pick(made.sceneId)
     } else if (a.kind === 'new-scene') {
       const made = addSceneOps(a.chapterId, a.value)
       if (await patch(made.ops)) pick(made.sceneId)
-    } else if (a.kind === 'beats') await run(setBeatsOps(a.id, a.value))
-    else if (a.kind === 'plan-chapters') await startPlanChapters(a.count, a.note)
+    } else if (a.kind === 'plan-chapters') await startPlanChapters(a.count, a.note)
     else if (a.kind === 'plan-scenes') await startPlanScenes(a.chapterId, a.count, a.note)
     else if (a.kind === 'delete-scene') {
       if (await useProject.getState().deleteScene(a.id)) toast.success('Moved to the trash.')
@@ -146,8 +181,8 @@ export function OutlineSheet() {
             </Field>
             {menuScene.summary && <p className="text-[13.5px] text-muted">{menuScene.summary}</p>}
             <div className="grid grid-cols-2 gap-2">
-              <Button onClick={() => (setMenu(null), setAsk({ kind: 'rename-scene', id: menuScene.id, value: menuScene.title }))}>Rename</Button>
-              <Button onClick={() => (setMenu(null), setAsk({ kind: 'beats', id: menuScene.id, value: menuScene.beats }))}>Edit beats</Button>
+              <Button onClick={() => (setMenu(null), setAsk({ kind: 'rename-scene', id: menuScene.id, value: menuScene.title, before: menuScene.title }))}>Rename</Button>
+              <Button onClick={() => (setMenu(null), setAsk({ kind: 'beats', id: menuScene.id, value: menuScene.beats, before: menuScene.beats }))}>Edit beats</Button>
               <Button disabled={!moveSceneOps(outline, menuScene.id, -1)} onClick={() => void run(moveSceneOps(outline, menuScene.id, -1))}>
                 <ArrowUp size={16} /> Move up
               </Button>
@@ -170,7 +205,7 @@ export function OutlineSheet() {
           <div className="space-y-4 px-4 pb-5">
             {menuChapter.summary && <p className="text-[13.5px] text-muted">{menuChapter.summary}</p>}
             <div className="grid grid-cols-2 gap-2">
-              <Button onClick={() => (setMenu(null), setAsk({ kind: 'rename-chapter', id: menuChapter.id, value: menuChapter.title }))}>Rename</Button>
+              <Button onClick={() => (setMenu(null), setAsk({ kind: 'rename-chapter', id: menuChapter.id, value: menuChapter.title, before: menuChapter.title }))}>Rename</Button>
               <Button onClick={() => (setMenu(null), setAsk({ kind: 'new-scene', chapterId: menuChapter.id, value: '' }))}>
                 <Plus size={16} /> Add a scene
               </Button>
@@ -194,7 +229,7 @@ export function OutlineSheet() {
         )}
       </Sheet>
 
-      <AskSheet ask={ask} setAsk={setAsk} onSubmit={() => void submit()} sceneTitle={(id) => sceneOf(id)?.title ?? 'this scene'} chapterTitle={(id) => chapterOf(id)?.title ?? 'this chapter'} sceneCount={(id) => chapterOf(id)?.scenes.length ?? 0} />
+      <AskSheet ask={ask} setAsk={setAsk} onSubmit={() => void submit()} onUseMine={() => void useMine()} sceneTitle={(id) => sceneOf(id)?.title ?? 'this scene'} chapterTitle={(id) => chapterOf(id)?.title ?? 'this chapter'} sceneCount={(id) => chapterOf(id)?.scenes.length ?? 0} />
       <TrashSheet open={trashOpen} onOpenChange={setTrashOpen} />
     </>
   )
@@ -204,6 +239,7 @@ function AskSheet({
   ask,
   setAsk,
   onSubmit,
+  onUseMine,
   sceneTitle,
   chapterTitle,
   sceneCount
@@ -211,6 +247,7 @@ function AskSheet({
   ask: Ask
   setAsk: (a: Ask) => void
   onSubmit: () => void
+  onUseMine: () => void
   sceneTitle: (id: string) => string
   chapterTitle: (id: string) => string
   sceneCount: (id: string) => number
@@ -236,18 +273,29 @@ function AskSheet({
                       ? `Delete “${chapterTitle(ask.id)}”?`
                       : ''
   const destructive = ask?.kind === 'delete-scene' || ask?.kind === 'delete-chapter'
+  const conflict = (ask?.kind === 'rename-scene' || ask?.kind === 'rename-chapter' || ask?.kind === 'beats') && ask.conflict === true
   return (
     <Sheet
       open={!!ask}
       onOpenChange={(o) => !o && setAsk(null)}
       title={title}
+      description={conflict ? 'This changed on another screen. Your text is still here. Use it to replace what is there now, or discard it.' : undefined}
       footer={
-        <>
-          <Button onClick={() => setAsk(null)}>Cancel</Button>
-          <Button variant={destructive ? 'danger' : 'primary'} onClick={onSubmit}>
-            {destructive ? 'Move to trash' : ask?.kind === 'plan-chapters' || ask?.kind === 'plan-scenes' ? 'Ask the AI' : 'Done'}
-          </Button>
-        </>
+        conflict ? (
+          <>
+            <Button onClick={() => setAsk(null)}>Discard mine</Button>
+            <Button variant="primary" onClick={onUseMine}>
+              Use mine
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button onClick={() => setAsk(null)}>Cancel</Button>
+            <Button variant={destructive ? 'danger' : 'primary'} onClick={onSubmit}>
+              {destructive ? 'Move to trash' : ask?.kind === 'plan-chapters' || ask?.kind === 'plan-scenes' ? 'Ask the AI' : 'Done'}
+            </Button>
+          </>
+        )
       }
     >
       <div className="space-y-4 px-4 pb-4">

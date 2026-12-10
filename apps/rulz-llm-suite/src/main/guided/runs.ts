@@ -12,6 +12,7 @@ import {
   type GuidedExtraBlock,
   type GuidedJob,
   type GuidedJobStatus,
+  type GuidedPlanJob,
   type GuidedTemplateId,
   type GuidedValues
 } from '@shared/guided'
@@ -19,18 +20,26 @@ import { buildAssistPrompt, emptyFieldsOf, packStoryContext, parseAssistReply, s
 import { fieldOf } from '@shared/guidedTemplates'
 import { seedsFor, startGeneration, type GenBackend, type GenInput, type GenResult } from '@shared/novelRun'
 import type { WireMessage } from '@shared/types'
+import type { NovelProject } from '@shared/novel'
 import type { ModelGateLike } from '../modelGate'
 import type { WritingChat, WritingModels, WritingStore } from '../writing/runs'
+import { JobStopped, preparePlanJob, runPlanJob, type PlanCounters, type PlanCtx, type PlanGuidedStore, type PlanStart } from './planRuns'
 
 export interface GuidedRunsDeps {
   /** The Writing store: the job holds the project open as `job:<id>` and reads the project from it. */
-  store: Pick<WritingStore, 'hold' | 'release' | 'projectState'>
+  store: Pick<WritingStore, 'hold' | 'release' | 'projectState'> & Partial<Pick<WritingStore, 'readFile'>>
   chat: WritingChat
   models: WritingModels
   /** One model job at a time on the whole computer (src/main/modelGate.ts); taken for a job from start to end. */
   gate: ModelGateLike
-  /** Called with a copy of the job on every status change and, throttled, while text streams. */
+  /** Called with a copy of the job on every status change and, throttled, while text streams. Assist jobs only. */
   emit: (job: GuidedJob) => void
+  /**
+   * S2 planning jobs: the guided store (plan.json) and the event for plan jobs (guided:planJob). A plan job is never
+   * sent to `emit`, so an S1 listener never receives one. Without `guided`, planning is refused.
+   */
+  guided?: PlanGuidedStore
+  emitPlan?: (job: GuidedPlanJob) => void
   /** Why something else holds the model right now, or null (asked before the gate, as Adventure does). */
   busyReason?: () => string | null
   /** Whether an owner ('phone:<clientId>') holds a project open; a phone may only stop or forget jobs of its projects. */
@@ -63,7 +72,7 @@ const errorMessage = (e: unknown): string => {
 const keyOf = (folder: string): string => (process.platform === 'win32' ? resolve(folder).toLowerCase() : resolve(folder))
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-class Stopped extends Error {}
+const Stopped = JobStopped
 
 function cleanValues(raw: unknown, what: string): GuidedValues {
   if (raw === undefined || raw === null) return {}
@@ -151,7 +160,9 @@ export function checkAssistRequest(raw: unknown): GuidedAssistRequest {
 }
 
 interface JobRec {
-  job: GuidedJob
+  job: GuidedJob | GuidedPlanJob
+  /** A planning job (S2): its events go to emitPlan, never to emit. */
+  plan: boolean
   stopRequested: boolean
   abort: (() => void) | null
   lastEmit: number
@@ -208,6 +219,7 @@ export class GuidedRuns {
           startedAt: this.now(),
           endedAt: null
         },
+        plan: false,
         stopRequested: false,
         abort: null,
         lastEmit: 0,
@@ -220,17 +232,67 @@ export class GuidedRuns {
       started = true
       this.send(rec)
       void this.execute(rec, req).catch((e) => this.fail(rec, errorMessage(e)))
-      return this.snapshot(rec)
+      return this.snapshot(rec) as GuidedJob
     } finally {
       if (!started) got()
     }
   }
 
-  /** The jobs of a project, oldest first. */
+  /** The AI help jobs of a project, oldest first (planning jobs are in planList). */
   list(folder: unknown): GuidedJob[] {
     if (typeof folder !== 'string' || !folder) throw new Error('The project folder is missing.')
     const key = keyOf(folder)
-    return [...this.jobs.values()].filter((r) => keyOf(r.job.folder) === key).map((r) => this.snapshot(r))
+    return [...this.jobs.values()].filter((r) => !r.plan && keyOf(r.job.folder) === key).map((r) => this.snapshot(r) as GuidedJob)
+  }
+
+  /** The planning jobs of a project, oldest first. */
+  planList(folder: unknown): GuidedPlanJob[] {
+    if (typeof folder !== 'string' || !folder) throw new Error('The project folder is missing.')
+    const key = keyOf(folder)
+    return [...this.jobs.values()].filter((r) => r.plan && keyOf(r.job.folder) === key).map((r) => this.snapshot(r) as GuidedPlanJob)
+  }
+
+  /**
+   * Starts a planning job (S2) and returns it at once (status 'queued'). The request and the project are checked first
+   * (a guided story, a readable plan.json, the chapter), then busyReason, then the gate.
+   */
+  async planJob(raw: unknown): Promise<GuidedPlanJob> {
+    const guided = this.deps.guided
+    if (!guided) throw new Error('Planning is not available.')
+    const start = await preparePlanJob(this.deps.store, guided, raw)
+    const why = this.deps.busyReason?.() ?? null
+    if (why) throw new Error(`${why} Try again when it has finished.`)
+    const jobId = this.newId()
+    const got = this.deps.gate.take(`guided:${jobId}`)
+    if (typeof got === 'string') throw new Error(`${got} Try again when it has finished.`)
+    let started = false
+    try {
+      const job: GuidedPlanJob = {
+        id: jobId,
+        folder: resolve(start.req.folder),
+        kind: start.req.kind,
+        chapterId: start.chapterId,
+        status: 'queued',
+        text: '',
+        progress: start.req.kind === 'planAll' ? { done: 0, of: start.targets.length, chapterId: start.targets[0] ?? null } : null,
+        proposalIds: [],
+        failed: [],
+        error: null,
+        warnings: [],
+        startedAt: this.now(),
+        endedAt: null
+      }
+      const rec: JobRec = { job, plan: true, stopRequested: false, abort: null, lastEmit: 0, timer: null, release: got }
+      this.trim(job.folder)
+      this.jobs.set(jobId, rec)
+      this.running.add(rec)
+      started = true
+      this.send(rec)
+      void this.executePlan(rec, start, guided).catch((e) => this.fail(rec, errorMessage(e)))
+      return this.snapshot(rec) as GuidedPlanJob
+    } finally {
+      if (!started) got()
+    }
   }
 
   /** `owner`: a phone ('phone:<id>') may stop only jobs of projects it holds open; undefined = the window. */
@@ -271,8 +333,13 @@ export class GuidedRuns {
   // Bookkeeping and events (as AdventureRuns)
   // -------------------------------------------------------------------------------------------
 
-  private snapshot(rec: JobRec): GuidedJob {
-    return { ...rec.job, warnings: [...rec.job.warnings], result: rec.job.result ? structuredClone(rec.job.result) : null }
+  private snapshot(rec: JobRec): GuidedJob | GuidedPlanJob {
+    if (rec.plan) {
+      const j = rec.job as GuidedPlanJob
+      return { ...j, warnings: [...j.warnings], proposalIds: [...j.proposalIds], failed: j.failed.map((f) => ({ ...f })), progress: j.progress ? { ...j.progress } : null }
+    }
+    const j = rec.job as GuidedJob
+    return { ...j, warnings: [...j.warnings], result: j.result ? structuredClone(j.result) : null }
   }
 
   private trim(folder: string): void {
@@ -290,7 +357,8 @@ export class GuidedRuns {
     rec.timer = null
     rec.lastEmit = this.now()
     try {
-      this.deps.emit(this.snapshot(rec))
+      if (rec.plan) this.deps.emitPlan?.(this.snapshot(rec) as GuidedPlanJob)
+      else this.deps.emit(this.snapshot(rec) as GuidedJob)
     } catch (e) {
       console.warn('Guided: a job event listener failed:', e)
     }
@@ -308,13 +376,13 @@ export class GuidedRuns {
     rec.timer.unref?.()
   }
 
-  private setStatus(rec: JobRec, status: GuidedJobStatus, over: Partial<GuidedJob> = {}): void {
+  private setStatus(rec: JobRec, status: GuidedJobStatus, over: Partial<GuidedJob> & Partial<GuidedPlanJob> = {}): void {
     Object.assign(rec.job, over, { status })
     this.touch(rec, true)
   }
 
   /** Ends the job. The reply text is kept (after a reply that did not parse it is the raw reply the screen shows). */
-  private finish(rec: JobRec, status: 'done' | 'stopped' | 'error', over: Partial<GuidedJob> = {}): void {
+  private finish(rec: JobRec, status: 'done' | 'stopped' | 'error', over: Partial<GuidedJob> & Partial<GuidedPlanJob> = {}): void {
     if (!RUNNING.includes(rec.job.status)) return
     rec.abort = null
     // Back before the last event goes out, so a client that starts the next job on seeing it is not refused.
@@ -322,7 +390,7 @@ export class GuidedRuns {
     this.setStatus(rec, status, { endedAt: this.now(), ...over })
   }
 
-  private fail(rec: JobRec, error: string, over: Partial<GuidedJob> = {}): void {
+  private fail(rec: JobRec, error: string, over: Partial<GuidedJob> & Partial<GuidedPlanJob> = {}): void {
     if (!RUNNING.includes(rec.job.status)) return
     if (rec.stopRequested) return this.finish(rec, 'stopped')
     this.finish(rec, 'error', { error, ...over })
@@ -362,6 +430,88 @@ export class GuidedRuns {
     }
   }
 
+  private async executePlan(rec: JobRec, start: PlanStart, guided: PlanGuidedStore): Promise<void> {
+    const holder = `job:${rec.job.id}`
+    const folder = start.req.folder
+    let held = false
+    try {
+      try {
+        await this.deps.store.hold(folder, holder)
+        held = true
+      } catch (e) {
+        throw new Error(`The project could not be opened: ${errorMessage(e)}`)
+      }
+      const ctx: PlanCtx = {
+        job: rec.job as GuidedPlanJob,
+        store: this.deps.store,
+        guided,
+        now: this.now,
+        stopped: () => rec.stopRequested || !this.jobs.has(rec.job.id),
+        checkStop: () => {
+          if (rec.stopRequested || !this.jobs.has(rec.job.id)) throw new Stopped()
+        },
+        warn: (text) => this.warn(rec, text),
+        touch: () => this.touch(rec, true),
+        model: (project) => this.loadModel(rec, project),
+        counters: (modelId) => this.counters(modelId).counters,
+        generate: (input) => this.generate(rec, input)
+      }
+      const out = await runPlanJob(ctx, start)
+      if (out.status === 'error') return this.fail(rec, out.error, { text: out.text })
+      this.finish(rec, 'done')
+    } catch (e) {
+      if (e instanceof Stopped || rec.stopRequested) this.finish(rec, 'stopped')
+      else this.fail(rec, errorMessage(e))
+    } finally {
+      if (held) await this.deps.store.release(folder, holder).catch(() => undefined)
+      rec.release()
+      this.running.delete(rec)
+    }
+  }
+
+  /** The project's model: the ready instance, or loaded as phone Writing jobs do. */
+  private async loadModel(rec: JobRec, project: NovelProject): Promise<{ modelId: string; contextLength: number }> {
+    const { models } = this.deps
+    let inst = models.ready(project.modelId)
+    if (!inst) {
+      if (project.modelId === null) throw new Error("No model is loaded. Load one in LLM Suite, or choose the project's model.")
+      try {
+        inst = await models.ensure(project.modelId, 'writing')
+      } catch (e) {
+        throw new Error(`The project's model could not be loaded: ${errorMessage(e)} Load it in LLM Suite first.`)
+      }
+    }
+    this.checkStop(rec)
+    return { modelId: inst.modelId, contextLength: inst.contextLength ?? 8192 }
+  }
+
+  /** Token counters for a model; when the model cannot count, a rough estimate (and `estimated()` turns true). */
+  private counters(modelId: string): { counters: PlanCounters; estimated: () => boolean } {
+    const { chat } = this.deps
+    let estimated = false
+    const estimate = (text: string): number => {
+      estimated = true
+      return Math.ceil(text.length / 3)
+    }
+    return {
+      estimated: () => estimated,
+      counters: {
+        countText: async (text) => {
+          const n = await chat.countText(modelId, text).catch(() => null)
+          return typeof n === 'number' ? n : estimate(text)
+        },
+        countPrompt: async (system, user) => {
+          const messages: WireMessage[] = [
+            { role: 'system', content: system },
+            { role: 'user', content: user }
+          ] as WireMessage[]
+          const n = await chat.countTokens(modelId, messages).catch(() => null)
+          return typeof n === 'number' ? n : estimate(system + user) + 16
+        }
+      }
+    }
+  }
+
   private backend(): GenBackend {
     const { chat } = this.deps
     return {
@@ -397,44 +547,18 @@ export class GuidedRuns {
   }
 
   private async run(rec: JobRec, req: GuidedAssistRequest): Promise<void> {
-    const { store, chat, models } = this.deps
+    const { store } = this.deps
     const st = await store.projectState(req.folder)
     this.checkStop(rec)
     if (st.blocked) throw new Error(`The project is read-only: ${st.blocked}`)
 
     // ---- the model: the project's, loaded if needed (as phone Writing jobs)
     const project = st.project
-    let inst = models.ready(project.modelId)
-    if (!inst) {
-      if (project.modelId === null) throw new Error("No model is loaded. Load one in LLM Suite, or choose the project's model.")
-      try {
-        inst = await models.ensure(project.modelId, 'writing')
-      } catch (e) {
-        throw new Error(`The project's model could not be loaded: ${errorMessage(e)} Load it in LLM Suite first.`)
-      }
-    }
-    this.checkStop(rec)
-    const modelId = inst.modelId
-    const contextLength = inst.contextLength ?? 8192
+    const { modelId, contextLength } = await this.loadModel(rec, project)
 
     // ---- the prompt without story notes, to see how much room the notes have
-    let estimated = false
-    const estimate = (text: string): number => {
-      estimated = true
-      return Math.ceil(text.length / 3)
-    }
-    const countText = async (text: string): Promise<number> => {
-      const n = await chat.countText(modelId, text).catch(() => null)
-      return typeof n === 'number' ? n : estimate(text)
-    }
-    const countPrompt = async (system: string, user: string): Promise<number> => {
-      const messages: WireMessage[] = [
-        { role: 'system', content: system },
-        { role: 'user', content: user }
-      ] as WireMessage[]
-      const n = await chat.countTokens(modelId, messages).catch(() => null)
-      return typeof n === 'number' ? n : estimate(system + user) + 16
-    }
+    const counting = this.counters(modelId)
+    const { countText, countPrompt } = counting.counters
     const taken = takenNames(st.bible.filter((e) => e.id !== req.entryId))
     const bare = buildAssistPrompt({ req, context: '', taken })
     const margin = Math.max(256, Math.ceil(contextLength * 0.03))
@@ -461,7 +585,7 @@ export class GuidedRuns {
       else if (packed.shortened.length > 0) this.warn(rec, 'Some story entries were shortened to fit the context.')
       context = packed.text
     }
-    if (estimated) this.warn(rec, 'The model could not count tokens, so sizes are estimates.')
+    if (counting.estimated()) this.warn(rec, 'The model could not count tokens, so sizes are estimates.')
     const prompt = buildAssistPrompt({ req, context, taken })
 
     // ---- the request: thinking off; a schema for every kind but the sample, so nothing may bend or cut the JSON

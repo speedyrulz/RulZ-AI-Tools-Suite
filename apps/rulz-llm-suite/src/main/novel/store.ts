@@ -21,6 +21,7 @@ import {
   type NovelStatePatchResult,
   type NovelTextFile,
   type NovelTrashItem,
+  type OutlineExpect,
   type OutlineOp,
   type ProjectPatch,
   type RecordLine,
@@ -30,7 +31,7 @@ import {
 } from '@shared/novel'
 import { scenePositions } from '@shared/novelState'
 import { defaultProject } from '@shared/novelPrompts'
-import { applyOutlineOps, emptyOutline, validSceneFile, findChapter, findScene, newId, removeChapter, removeScene, reinsert, sceneFileName, slugify } from '@shared/novelOutline'
+import { applyOutlineOps, checkOutlineExpect, emptyOutline, validSceneFile, findChapter, findScene, newId, removeChapter, removeScene, reinsert, sceneFileName, slugify } from '@shared/novelOutline'
 import { wordCount } from '@shared/novelText'
 import type { SamplingParams } from '@shared/types'
 import { USER_PATH, assertAppPath, assertNoLinks, cleanRelPath, decodeBytes, drainFolder, encodeText, isInside, NEW_FILE_META, readBytes, realInside, serialized, sha256, writeBytesAtomic } from './files'
@@ -130,6 +131,14 @@ export class ProjectConflictError extends Error {
   constructor(readonly key: 'title' | 'povTense') {
     super(`The project's ${key === 'title' ? 'title' : 'point of view and tense'} was changed elsewhere meanwhile.`)
     this.name = 'ProjectConflictError'
+  }
+}
+
+/** deleteScene with `ifUnwritten`: the scene's file has words or an unsaved-edit journal; nothing was changed. */
+export class SceneNotBlankError extends Error {
+  constructor(readonly title: string) {
+    super(`The scene "${title}" has text now, so it was kept.`)
+    this.name = 'SceneNotBlankError'
   }
 }
 
@@ -657,12 +666,27 @@ export class NovelStore {
     return saved
   }
 
-  async outlinePatch(folder: string, ops: OutlineOp[]): Promise<NovelProjectState> {
+  /**
+   * `expect` (optional) is compare-and-set (docs/guided-writing-design.md, 10.2): it is checked inside `mutate`, on
+   * fresh data and again after a retry, before any op; a failed check throws OutlineConflictError and writes nothing.
+   * removeBlankScene / removeBlankChapter targets whose file has words or an unsaved-edit journal are not blank (the
+   * whole patch is refused). Files of removed scenes are deleted afterwards only while they are still 0 bytes.
+   */
+  async outlinePatch(folder: string, ops: OutlineOp[], expect?: OutlineExpect[]): Promise<NovelProjectState> {
     const p = this.get(folder)
     if (!Array.isArray(ops)) throw new Error('The outline changes must be a list.')
+    if (expect !== undefined && expect !== null) {
+      if (!Array.isArray(expect)) throw new Error('The outline expectations must be a list.')
+      if (expect.length > 1000) throw new Error('Too many outline expectations in one request.')
+    }
+    let removed: string[] = []
     await this.mutate(p, async () => {
+      if (expect) checkOutlineExpect(p.outline, expect)
       const existing = await this.manuscriptFiles(p)
-      const { outline, createdFiles } = applyOutlineOps(p.outline, ops, existing)
+      const nonEmptyFiles = await this.nonEmptySceneFiles(p, ops, existing)
+      const { outline, createdFiles, removedFiles } = applyOutlineOps(p.outline, ops, existing, { nonEmptyFiles })
+      // The last attempt's list counts (a retry runs the ops again on fresh data).
+      removed = removedFiles
       // Empty scene files first (never over an existing file), so the outline never points at nothing.
       const tmp = join(p.folder, '.rulz', 'tmp')
       for (const file of createdFiles) {
@@ -675,7 +699,68 @@ export class NovelStore {
       p.outline = outline
       return { result: undefined, outline: true }
     })
+    if (removed.length > 0) await this.exclusive(p, () => this.deleteEmptySceneFiles(p, removed))
     return this.publish(p)
+  }
+
+  /**
+   * The scene files named by removeBlank* ops that are not blank to the store: words in the file (the same count as
+   * `words`) or an unsaved-edit journal. Names as the outline has them.
+   */
+  private async nonEmptySceneFiles(p: OpenProject, ops: OutlineOp[], existing: string[]): Promise<Set<string>> {
+    const files = new Set<string>()
+    for (const op of ops) {
+      if (!op || typeof op !== 'object') continue
+      if (op.op === 'removeBlankScene') {
+        const f = findScene(p.outline, op.sceneId)
+        if (f) files.add(f.scene.file)
+      } else if (op.op === 'removeBlankChapter') {
+        const f = findChapter(p.outline, op.chapterId)
+        if (f) for (const s of f.chapter.scenes) files.add(s.file)
+      }
+    }
+    const out = new Set<string>()
+    if (files.size === 0) return out
+    const actual = new Map(existing.map((f) => [lc(f), f]))
+    for (const file of files) {
+      const rel = `manuscript/${file}`
+      const real = actual.get(lc(file))
+      if (real && (await this.wordsOf(p, `manuscript/${real}`)) > 0) out.add(file)
+      else if (await readJournal(p.folder, rel)) out.add(file)
+      else if (real && real !== file && (await readJournal(p.folder, `manuscript/${real}`))) out.add(file)
+    }
+    return out
+  }
+
+  /**
+   * After a patch removed blank scenes: deletes each file that no scene of the outline uses, that is still 0 bytes and
+   * has no journal. Anything else (a whitespace-only file, a file that changed, one that cannot be deleted) is left
+   * as an orphan and logged; text is never deleted. The caller holds the project's exclusive lock.
+   */
+  private async deleteEmptySceneFiles(p: OpenProject, files: string[]): Promise<void> {
+    const used = new Set(p.outline.chapters.flatMap((c) => c.scenes.map((s) => lc(s.file))))
+    for (const file of files) {
+      if (used.has(lc(file)) || !validSceneFile(file)) continue
+      const rel = `manuscript/${file}`
+      const target = join(p.folder, 'manuscript', file)
+      try {
+        await serialized(target, async () => {
+          await this.guard(p, target)
+          const st = await fs.lstat(target).catch(() => null)
+          if (!st) return
+          if (!st.isFile() || st.size !== 0 || (await readJournal(p.folder, rel))) {
+            console.warn(`Writing: ${rel} was left in place (it is not an empty file any more).`)
+            return
+          }
+          await fs.unlink(target)
+          p.hashes.delete(lc(rel))
+          p.wordCache.delete(lc(rel))
+          this.announce({ kind: 'deleted', folder: p.folder, path: rel })
+        })
+      } catch (e) {
+        console.warn(`Writing: ${rel} could not be deleted and was left in place:`, errText(e))
+      }
+    }
   }
 
   private async manuscriptFiles(p: OpenProject): Promise<string[]> {
@@ -1137,14 +1222,25 @@ export class NovelStore {
     }
   }
 
-  async deleteScene(folder: string, sceneId: string): Promise<NovelProjectState> {
+  /**
+   * `guard` (guided Replace, docs/guided-writing-design.md 10.2 step 5): `expect` is checked on fresh data inside
+   * `mutate` (OutlineConflictError), and with `ifUnwritten` a scene whose file has words or an unsaved-edit journal is
+   * refused (SceneNotBlankError); both checks and the trash are one step under the project's and the file's locks.
+   */
+  async deleteScene(folder: string, sceneId: string, guard?: { expect?: OutlineExpect[]; ifUnwritten?: boolean }): Promise<NovelProjectState> {
     const p = this.get(folder)
     await this.mutate(p, async () => {
+      if (guard?.expect) checkOutlineExpect(p.outline, guard.expect)
       const found = findScene(p.outline, sceneId)
       if (!found) throw new Error('That scene no longer exists.')
       const removed = removeScene(p.outline, sceneId) // throws for the last scene of a chapter
       const rels = [`manuscript/${found.scene.file}`]
-      await this.withFileLocks(p, rels, () => this.trashThenWrite(p, rels, `Scene "${found.scene.title}"`, { kind: 'scene', chapterId: removed.chapterId, index: removed.index, scene: removed.scene }, () => removed.outline))
+      await this.withFileLocks(p, rels, async () => {
+        if (guard?.ifUnwritten && ((await this.wordsOf(p, rels[0])) > 0 || (await readJournal(p.folder, rels[0])))) {
+          throw new SceneNotBlankError(found.scene.title)
+        }
+        await this.trashThenWrite(p, rels, `Scene "${found.scene.title}"`, { kind: 'scene', chapterId: removed.chapterId, index: removed.index, scene: removed.scene }, () => removed.outline)
+      })
       for (const rel of rels) this.announce({ kind: 'deleted', folder: p.folder, path: rel })
       return { result: undefined }
     })

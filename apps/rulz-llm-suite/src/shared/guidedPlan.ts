@@ -1,0 +1,551 @@
+// Guided writing S2: the pure logic of the chapter guide and Ready to write (story size, chapter state, plan.json,
+// Accept ops, pruning, readiness). Design: docs/guided-writing-design.md, section 10.
+// Shared with Writer for Android (sync-shared), so it imports only novel.ts (types), novelOutline.ts, guided.ts and
+// guidedTemplates.ts. guided.ts imports this file too (its checklist needs readiness()): values of guided.ts are used
+// here only inside functions, never at module top level.
+import type { NovelChapter, NovelOutline, NovelProjectState, NovelScene, OutlineExpect, OutlineOp, SceneField } from './novel'
+import { findChapter, findScene, isBlankChapter, isBlankScene, OutlineConflictError } from './novelOutline'
+import {
+  GUIDED_OVERVIEW_ID,
+  GUIDED_PLAN_FORMAT,
+  GUIDED_PLAN_LIMITS,
+  GUIDED_SIZE_LIMITS,
+  guidedEntryLists,
+  hasFirstChapter,
+  type GuidedApplyRequest,
+  type GuidedChaptersProposal,
+  type GuidedChapterText,
+  type GuidedDocRef,
+  type GuidedLength,
+  type GuidedOpenTarget,
+  type GuidedPlanFile,
+  type GuidedProposal,
+  type GuidedRedoProposal,
+  type GuidedReplaceBasis,
+  type GuidedScenesProposal,
+  type GuidedSetup,
+  type GuidedSizeKey,
+  type GuidedStoryCheck,
+  type GuidedStory
+} from './guided'
+import { bodyToForm, cleanValue } from './guidedTemplates'
+
+// ---------------------------------------------------------------------------------------------
+// Story size (10.3)
+// ---------------------------------------------------------------------------------------------
+
+export interface GuidedStorySize {
+  chapters: number
+  scenesPerChapter: number
+  wordsPerScene: number
+}
+
+const LENGTH_DEFAULTS: Record<GuidedLength, GuidedStorySize> = {
+  short: { chapters: 3, scenesPerChapter: 2, wordsPerScene: 1800 },
+  novella: { chapters: 8, scenesPerChapter: 3, wordsPerScene: 2250 },
+  novel: { chapters: 20, scenesPerChapter: 2, wordsPerScene: 3750 }
+}
+
+/** The three numbers per story length. An unknown length reads as 'novel' (DEFAULT_GUIDED_SETUP's). */
+export function lengthDefaults(length: GuidedLength): GuidedStorySize {
+  return { ...(LENGTH_DEFAULTS[length] ?? LENGTH_DEFAULTS.novel) }
+}
+
+/** Each number from the setup, or the length's default when it is null, missing or not a whole number in range. */
+export function storySize(setup: Pick<GuidedSetup, 'length'> & Partial<Pick<GuidedSetup, GuidedSizeKey>>): GuidedStorySize {
+  const d = lengthDefaults(setup.length)
+  const pick = (key: GuidedSizeKey): number => {
+    const v = setup[key]
+    const [min, max] = GUIDED_SIZE_LIMITS[key]
+    return typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : d[key]
+  }
+  return { chapters: pick('chapters'), scenesPerChapter: pick('scenesPerChapter'), wordsPerScene: pick('wordsPerScene') }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Chapter state (10.4)
+// ---------------------------------------------------------------------------------------------
+
+export type GuidedChapterState = 'written' | 'blank' | 'planned' | 'unplanned'
+
+function sceneWords(scene: Pick<NovelScene, 'file'>, words: Record<string, number>): number {
+  return words[`manuscript/${scene.file}`] ?? 0
+}
+
+/**
+ * The chapter's title, act and synopsis as one string, stored in plan.json (GuidedScenesProposal.basis.chapterKey):
+ * JSON.stringify([title, act, summary]). Deterministic; compare keys only with each other.
+ */
+export function chapterKey(chapter: Pick<NovelChapter, 'title' | 'act' | 'summary'>): string {
+  return JSON.stringify([chapter.title, chapter.act, chapter.summary])
+}
+
+/**
+ * The first matching row wins: written (a scene has words), blank (a placeholder, novelOutline.ts isBlankChapter),
+ * planned (every scene has beats and none is blank), unplanned. `words` is NovelProjectState.words.
+ */
+export function chapterPlanState(chapter: NovelChapter, words: Record<string, number>): GuidedChapterState {
+  if (chapter.scenes.some((s) => sceneWords(s, words) > 0)) return 'written'
+  if (isBlankChapter(chapter, words)) return 'blank'
+  if (chapter.scenes.length > 0 && chapter.scenes.every((s) => s.beats.trim() !== '' && !isBlankScene(s, sceneWords(s, words)))) {
+    return 'planned'
+  }
+  return 'unplanned'
+}
+
+/** A scene list waits for approval for this chapter ("List waiting"); it never changes the chapter's state. */
+export function hasPendingScenes(plan: GuidedPlanFile | null | undefined, chapterId: string): boolean {
+  return !!plan && plan.scenes.some((p) => p.chapterId === chapterId)
+}
+
+// ---------------------------------------------------------------------------------------------
+// plan.json: ids, read, write (10.1)
+// ---------------------------------------------------------------------------------------------
+
+const ID_ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz'
+const PROPOSAL_ID = /^g-[0-9a-z]{12}$/
+
+/** A random proposal (or Story check) id such as "g-k3f9x2a8b1c0". */
+export function newProposalId(): string {
+  const bytes = new Uint8Array(12)
+  globalThis.crypto.getRandomValues(bytes)
+  let out = ''
+  for (const b of bytes) out += ID_ALPHABET[b % ID_ALPHABET.length]
+  return `g-${out}`
+}
+
+export function isProposalId(value: unknown): value is string {
+  return typeof value === 'string' && PROPOSAL_ID.test(value)
+}
+
+export function emptyPlan(): GuidedPlanFile {
+  return { format: GUIDED_PLAN_FORMAT, rev: 0, chapters: null, redo: [], scenes: [], check: null }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+}
+
+function looksLike(value: unknown, kind: string): value is Record<string, unknown> {
+  return isRecord(value) && value.kind === kind && typeof value.id === 'string'
+}
+
+/**
+ * Reads plan.json. A file that does not parse, is not an object, or has a missing, bad or newer format or a bad rev
+ * is `damaged` (never reset or written). Proposals that do not look like one (wrong kind, no id, no chapter id) are
+ * left out; unknown top-level keys are kept. A missing file is the caller's: use emptyPlan().
+ */
+export function parsePlanFile(text: string): { plan: GuidedPlanFile } | { damaged: string } {
+  let json: unknown
+  try {
+    json = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
+  } catch {
+    return { damaged: 'The plan file is not valid JSON.' }
+  }
+  if (!isRecord(json)) return { damaged: 'The plan file is not a JSON object.' }
+  const format = json.format
+  if (typeof format !== 'number' || !Number.isInteger(format) || format < 1) {
+    return { damaged: 'The plan file has no valid "format".' }
+  }
+  if (format > GUIDED_PLAN_FORMAT) return { damaged: 'The plan file was made by a newer version of RulZ LLM Suite.' }
+  const rev = json.rev
+  if (typeof rev !== 'number' || !Number.isInteger(rev) || rev < 0) return { damaged: 'The plan file has no valid "rev".' }
+  const chapters =
+    looksLike(json.chapters, 'chapters') && Array.isArray(json.chapters.chapters)
+      ? (json.chapters as unknown as GuidedChaptersProposal)
+      : null
+  const redo = (Array.isArray(json.redo) ? json.redo : []).filter(
+    (p): p is GuidedRedoProposal => looksLike(p, 'redo') && typeof p.chapterId === 'string' && isRecord(p.chapter)
+  )
+  const scenes = (Array.isArray(json.scenes) ? json.scenes : [])
+    .filter((p): p is Record<string, unknown> => looksLike(p, 'scenes') && typeof p.chapterId === 'string' && Array.isArray(p.scenes))
+    .map(
+      (p) =>
+        ({
+          ...p,
+          replace: strings(p.replace),
+          ...(Array.isArray(p.replaceBasis)
+            ? {
+                replaceBasis: p.replaceBasis.filter(
+                  (r): r is GuidedReplaceBasis =>
+                    isRecord(r) && typeof r.id === 'string' && typeof r.title === 'string' && typeof r.beats === 'string'
+                )
+              }
+            : {}),
+          usedPending: strings(p.usedPending),
+          staleBasis: typeof p.staleBasis === 'string' ? p.staleBasis : null
+        }) as unknown as GuidedScenesProposal
+    )
+  const check = isRecord(json.check) && typeof json.check.id === 'string' && Array.isArray(json.check.findings) ? (json.check as unknown as GuidedStoryCheck) : null
+  return { plan: { ...json, format, rev, chapters, redo, scenes, check } }
+}
+
+/** The file text: format, rev, chapters, redo, scenes, check first, then the other keys in their order. LF, trailing newline. */
+export function serializePlanFile(plan: GuidedPlanFile): string {
+  const { format, rev, chapters, redo, scenes, check, ...rest } = plan
+  return JSON.stringify({ format, rev, chapters, redo, scenes, check, ...rest }, null, 2) + '\n'
+}
+
+// ---------------------------------------------------------------------------------------------
+// Applied, removed, pruned (10.1, 10.2 step 6)
+// ---------------------------------------------------------------------------------------------
+
+function sameChapterText(chapter: NovelChapter, text: GuidedChapterText): boolean {
+  return chapter.title.trim() === text.title.trim() && chapter.act === text.act && chapter.summary === text.summary
+}
+
+/**
+ * Whether the outline already holds this proposal (or, with `request`, that edited Accept): chapters and scene
+ * lists when any of their keys is in the outline (one Accept's adds land in one write); a redo when the chapter's
+ * title, act and synopsis equal its text. A redo for a chapter that is gone is not applied.
+ */
+export function isApplied(proposal: GuidedProposal, outline: NovelOutline, request?: GuidedApplyRequest): boolean {
+  if (proposal.kind === 'chapters') {
+    const items = request?.kind === 'chapters' ? request.chapters : proposal.chapters
+    return items.some((c) => findChapter(outline, c.key) !== null)
+  }
+  if (proposal.kind === 'scenes') {
+    const items = request?.kind === 'scenes' ? request.scenes : proposal.scenes
+    return items.some((s) => findScene(outline, s.key) !== null)
+  }
+  const found = findChapter(outline, proposal.chapterId)
+  if (!found) return false
+  return sameChapterText(found.chapter, request?.kind === 'redo' ? request.chapter : proposal.chapter)
+}
+
+/**
+ * A scene list whose outline write landed but whose replaced scenes are not all gone yet (a crash between step 4 and
+ * the end of step 5): still pending, so Accept can finish it.
+ */
+export function replaceUnfinished(proposal: GuidedScenesProposal, outline: NovelOutline): boolean {
+  return proposal.replace.some((id) => findScene(outline, id) !== null)
+}
+
+/** Every outline field of a scene, as stored in replaceBasis (all but the file name). */
+export const REPLACE_BASIS_FIELDS: readonly SceneField[] = ['title', 'beats', 'summary', 'summaryOf', 'status', 'pov', 'present', 'sticky', 'targetWords']
+
+/** A replaced scene's planning-time basis (a deep copy of its outline fields). */
+export function replaceBasisOf(scene: NovelScene): GuidedReplaceBasis {
+  const out: Record<string, unknown> = { id: scene.id }
+  for (const f of REPLACE_BASIS_FIELDS) out[f] = structuredClone(scene[f])
+  return out as GuidedReplaceBasis
+}
+
+/** The expectations that a scene still has its basis: every field the entry holds. */
+export function replaceBasisExpect(basis: GuidedReplaceBasis): OutlineExpect[] {
+  const b = basis as unknown as Record<string, unknown>
+  return REPLACE_BASIS_FIELDS.filter((f) => f in b).map((f) => ({ scene: basis.id, field: f, value: b[f] }))
+}
+
+/** The staleBasis sentence for a list planned on a scene list that was not kept. */
+function staleSentence(outline: NovelOutline, chapterId: string): string {
+  const index = outline.chapters.findIndex((c) => c.id === chapterId)
+  return index >= 0 ? `Chapter ${index + 1}'s scene list it was planned on was not kept.` : 'A scene list it was planned on was not kept.'
+}
+
+/**
+ * Removes proposals from a copy of the plan, as main does after Accept (how 'accepted') or on Reject or a new plan
+ * that replaces a pending one (how 'rejected'): every later scene list loses the removed ids from `usedPending`, and
+ * on 'rejected' also gets `staleBasis`. Redo proposals for chapters no longer in the outline are removed too. The
+ * rev is not changed (the writer raises it). Unknown ids are ignored.
+ */
+export function removeProposals(
+  plan: GuidedPlanFile,
+  removals: { id: string; how: 'accepted' | 'rejected' }[],
+  outline: NovelOutline
+): GuidedPlanFile {
+  const how = new Map(removals.map((r) => [r.id, r.how]))
+  const removedScenes = plan.scenes.filter((p) => how.has(p.id))
+  const out: GuidedPlanFile = {
+    ...plan,
+    chapters: plan.chapters && how.has(plan.chapters.id) ? null : plan.chapters,
+    redo: plan.redo.filter((p) => !how.has(p.id) && findChapter(outline, p.chapterId) !== null),
+    scenes: plan.scenes
+      .filter((p) => !how.has(p.id))
+      .map((p) => {
+        const used = p.usedPending.filter((id) => how.has(id))
+        if (used.length === 0) return p
+        const rejected = used.filter((id) => how.get(id) === 'rejected')
+        const first = rejected.length > 0 ? removedScenes.find((r) => r.id === rejected[0]) : undefined
+        return {
+          ...p,
+          usedPending: p.usedPending.filter((id) => !how.has(id)),
+          staleBasis: first ? staleSentence(outline, first.chapterId) : p.staleBasis
+        }
+      })
+  }
+  return out
+}
+
+/**
+ * Leaves out proposals that are already applied (as if accepted) and proposals for chapters that no longer exist (as
+ * if rejected: the lists planned on them get `staleBasis`). A scene list counts as applied only once its `replace`
+ * scenes are gone too (replaceUnfinished). Returns the same object when nothing is left out.
+ */
+export function prunePlan(plan: GuidedPlanFile, outline: NovelOutline): GuidedPlanFile {
+  const removals: { id: string; how: 'accepted' | 'rejected' }[] = []
+  if (plan.chapters && isApplied(plan.chapters, outline)) removals.push({ id: plan.chapters.id, how: 'accepted' })
+  for (const p of plan.redo) {
+    if (!findChapter(outline, p.chapterId)) removals.push({ id: p.id, how: 'rejected' })
+    else if (isApplied(p, outline)) removals.push({ id: p.id, how: 'accepted' })
+  }
+  for (const p of plan.scenes) {
+    if (!findChapter(outline, p.chapterId)) removals.push({ id: p.id, how: 'rejected' })
+    // Applied but with replaced scenes still in the outline: kept, so Accept can finish moving them to the trash.
+    else if (isApplied(p, outline) && !replaceUnfinished(p, outline)) removals.push({ id: p.id, how: 'accepted' })
+  }
+  return removals.length === 0 ? plan : removeProposals(plan, removals, outline)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Accept: the outline ops (10.2, "What each Accept sends")
+// ---------------------------------------------------------------------------------------------
+
+export interface PlanApplyInput {
+  /** The outline and word counts as main read them just before the patch. */
+  outline: NovelOutline
+  words: Record<string, number>
+  /** The stored proposal the request names (same id and kind). */
+  proposal: GuidedProposal
+  /** The edited Accept. Scene pov/present must already be resolved against the bible (main, step 2). */
+  request: GuidedApplyRequest
+  /** storySize(setup).wordsPerScene, read at Accept time; every new scene's targetWords. */
+  wordsPerScene: number
+}
+
+export interface PlanApplyOps {
+  ops: OutlineOp[]
+  /** Send with the ops to novel:outlinePatch. */
+  expect: OutlineExpect[]
+  /** Scene lists: the scenes main moves to the project trash after the patch (step 5); [] otherwise. */
+  replace: string[]
+}
+
+function tooLong(text: string, max: number, what: string): void {
+  if (text.length > max) throw new Error(`${what} is longer than ${max.toLocaleString('en-US')} characters.`)
+}
+
+function checkKeys(given: string[], allowed: string[], what: string): void {
+  const ok = new Set(allowed)
+  const seen = new Set<string>()
+  for (const k of given) {
+    if (!ok.has(k)) throw new Error(`The ${what} "${k}" is not part of this plan.`)
+    if (seen.has(k)) throw new Error(`The ${what} "${k}" is listed twice.`)
+    seen.add(k)
+  }
+}
+
+/**
+ * The ops and expectations of one Accept. Throws a plain Error for a request that does not fit its proposal (kind,
+ * keys not its own or repeated, empty list, over GUIDED_PLAN_LIMITS, a scene list for a chapter with written scenes)
+ * and OutlineConflictError when the scene list's chapter is gone.
+ *
+ * - chapters: per kept card addChapter(key, sceneKey, title, at the end) + setChapter act + summary; then
+ *   removeBlankChapter for every chapter blank now. No expect.
+ * - redo: setChapter title, act, summary of that chapter only; expect the three fields equal `basis`.
+ * - scenes: per scene addScene(key, title, at the end, beats) + setScene pov, present, targetWords, status 'beats';
+ *   then removeBlankScene for the chapter's blank scenes. Expect the chapter's scene ids = basis.sceneIds and each
+ *   replaced scene's outline fields as planned (replaceBasis; as they are in `outline` now when it is missing). With `force`: the scene ids as they are now, and
+ *   every unwritten non-blank scene that is not one of the request's own keys is replaced.
+ */
+export function planApplyOps(input: PlanApplyInput): PlanApplyOps {
+  const { outline, words, proposal, request } = input
+  if (request.proposalId !== proposal.id || request.kind !== proposal.kind) throw new Error('The request does not match this proposal.')
+  const L = GUIDED_PLAN_LIMITS
+
+  if (proposal.kind === 'chapters' && request.kind === 'chapters') {
+    if (request.chapters.length === 0) throw new Error('Keep at least one chapter, or reject the plan.')
+    if (request.chapters.length > L.chapters) throw new Error(`A plan can add at most ${L.chapters} chapters.`)
+    checkKeys(request.chapters.map((c) => c.key), proposal.chapters.map((c) => c.key), 'chapter')
+    const sceneKeyOf = new Map(proposal.chapters.map((c) => [c.key, c.sceneKey]))
+    const ops: OutlineOp[] = []
+    for (const c of request.chapters) {
+      tooLong(c.title, L.title, 'A chapter title')
+      tooLong(c.act, L.title, 'An act label')
+      tooLong(c.summary, L.synopsis, 'A chapter synopsis')
+      const sceneKey = sceneKeyOf.get(c.key) as string
+      ops.push({ op: 'addChapter', chapterId: c.key, sceneId: sceneKey, title: c.title, index: null })
+      ops.push({ op: 'setChapter', chapterId: c.key, field: 'act', value: c.act })
+      ops.push({ op: 'setChapter', chapterId: c.key, field: 'summary', value: c.summary })
+    }
+    for (const c of outline.chapters) if (isBlankChapter(c, words)) ops.push({ op: 'removeBlankChapter', chapterId: c.id })
+    return { ops, expect: [], replace: [] }
+  }
+
+  if (proposal.kind === 'redo' && request.kind === 'redo') {
+    const t = request.chapter
+    tooLong(t.title, L.title, 'The chapter title')
+    tooLong(t.act, L.title, 'The act label')
+    tooLong(t.summary, L.synopsis, 'The chapter synopsis')
+    const id = proposal.chapterId
+    return {
+      ops: [
+        { op: 'setChapter', chapterId: id, field: 'title', value: t.title },
+        { op: 'setChapter', chapterId: id, field: 'act', value: t.act },
+        { op: 'setChapter', chapterId: id, field: 'summary', value: t.summary }
+      ],
+      expect: [
+        { chapter: id, field: 'title', value: proposal.basis.title },
+        { chapter: id, field: 'act', value: proposal.basis.act },
+        { chapter: id, field: 'summary', value: proposal.basis.summary }
+      ],
+      replace: []
+    }
+  }
+
+  if (proposal.kind === 'scenes' && request.kind === 'scenes') {
+    if (request.scenes.length === 0) throw new Error('Keep at least one scene, or reject the list.')
+    if (request.scenes.length > L.scenes) throw new Error(`A chapter's list can have at most ${L.scenes} scenes.`)
+    checkKeys(request.scenes.map((s) => s.key), proposal.scenes.map((s) => s.key), 'scene')
+    const found = findChapter(outline, proposal.chapterId)
+    if (!found) throw new OutlineConflictError('The chapter of this scene list is no longer in the outline.')
+    const chapter = found.chapter
+    if (chapterPlanState(chapter, words) === 'written') {
+      throw new Error(`Chapter ${found.chapterIndex + 1} already has written scenes; plan the rest in the Editor.`)
+    }
+    const blank = chapter.scenes.filter((s) => isBlankScene(s, sceneWords(s, words)))
+    const blankIds = new Set(blank.map((s) => s.id))
+    // With force, the request's own keys never go to the trash: after a retry whose outline write already landed,
+    // the scenes this Accept added are in the chapter too.
+    const ownKeys = new Set(request.scenes.map((s) => s.key))
+    const replace = request.force
+      ? chapter.scenes.filter((s) => !blankIds.has(s.id) && !ownKeys.has(s.id) && sceneWords(s, words) === 0).map((s) => s.id)
+      : proposal.replace
+    const expect: OutlineExpect[] = [
+      { chapterScenes: chapter.id, sceneIds: request.force ? chapter.scenes.map((s) => s.id) : [...proposal.basis.sceneIds] }
+    ]
+    // Without force, each replaced scene must still have the outline fields it had when the list was planned
+    // (replaceBasis); a proposal stored without it, and force, expect the values the scenes have now.
+    const planned = request.force ? undefined : proposal.replaceBasis
+    for (const id of replace) {
+      const s = chapter.scenes.find((x) => x.id === id)
+      if (!s) continue // gone: the chapterScenes expectation refuses the patch
+      expect.push(...replaceBasisExpect(planned?.find((r) => r.id === id) ?? replaceBasisOf(s)))
+    }
+    const ops: OutlineOp[] = []
+    for (const s of request.scenes) {
+      tooLong(s.title, L.title, 'A scene title')
+      tooLong(s.beats, L.beats, 'The beats of a scene')
+      ops.push({ op: 'addScene', chapterId: chapter.id, sceneId: s.key, title: s.title, index: null, beats: s.beats })
+      ops.push({ op: 'setScene', sceneId: s.key, field: 'pov', value: s.pov })
+      ops.push({ op: 'setScene', sceneId: s.key, field: 'present', value: [...s.present] })
+      ops.push({ op: 'setScene', sceneId: s.key, field: 'targetWords', value: input.wordsPerScene })
+      ops.push({ op: 'setScene', sceneId: s.key, field: 'status', value: 'beats' })
+    }
+    for (const s of blank) ops.push({ op: 'removeBlankScene', sceneId: s.id })
+    return { ops, expect, replace: [...replace] }
+  }
+
+  throw new Error('The request does not match this proposal.')
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ready to write (10.5)
+// ---------------------------------------------------------------------------------------------
+
+export type GuidedReadyItemId = 'premise' | 'style' | 'character' | 'povTense' | 'chapter' | 'firstScenes'
+
+export interface GuidedReadyItem {
+  id: GuidedReadyItemId
+  label: string
+  done: boolean
+  /** Why it is not done, in plain words; null when done. */
+  why: string | null
+  fix: GuidedOpenTarget
+}
+
+export interface GuidedReadiness {
+  /** firstScenes only with planning 'full'. */
+  items: GuidedReadyItem[]
+  /** Every item done. */
+  ready: boolean
+  /** Where Start writing goes: the first scene of the first chapter. */
+  start: { chapterId: string; sceneId: string } | null
+  /** Shown, never blocking: pending proposals of every kind in `plan`. */
+  pendingProposals: number
+}
+
+/** The Ready to write checklist. No AI; `plan` (pruned) only gives pendingProposals. */
+export function readiness(input: {
+  state: Pick<NovelProjectState, 'bible' | 'style' | 'outline' | 'words' | 'project'>
+  docs: GuidedDocRef[]
+  story: GuidedStory
+  plan: GuidedPlanFile | null
+}): GuidedReadiness {
+  const { state, docs, story, plan } = input
+  const { overview, lists } = guidedEntryLists(state, docs)
+  const chapters = state.outline.chapters
+  const first = chapters[0] ?? null
+  const item = (id: GuidedReadyItemId, label: string, done: boolean, why: string, fix: GuidedOpenTarget): GuidedReadyItem => ({
+    id,
+    label,
+    done,
+    why: done ? null : why,
+    fix
+  })
+
+  const premise = overview ? cleanValue(bodyToForm(overview.body, 'overview').values.premise ?? '') : ''
+  const anyChapter = chapters.some((c) => !isBlankChapter(c, state.words))
+  const firstOk = hasFirstChapter(state)
+  const items: GuidedReadyItem[] = [
+    item(
+      'premise',
+      'Premise written',
+      premise !== '',
+      overview ? 'The story overview has no premise yet.' : 'The story overview has not been written yet.',
+      { kind: 'wizard', template: 'overview', entryId: overview ? GUIDED_OVERVIEW_ID : null, fieldId: 'premise' }
+    ),
+    item('style', 'Style done', state.style.text.trim() !== '', 'The writing style is empty.', {
+      kind: 'wizard',
+      template: 'style',
+      entryId: null,
+      fieldId: null
+    }),
+    item('character', 'At least one character', lists.character.length > 0, 'There are no characters yet.', {
+      kind: 'list',
+      template: 'character'
+    }),
+    item('povTense', 'Point of view and tense set', state.project.povTense.trim() !== '', 'The point of view and tense are not set.', {
+      kind: 'wizard',
+      template: 'style',
+      entryId: null,
+      fieldId: 'pov'
+    }),
+    item(
+      'chapter',
+      'At least one chapter',
+      firstOk,
+      anyChapter ? 'Chapter 1 is empty: plan it or remove it.' : 'There are no chapters yet.',
+      anyChapter && first
+        ? { kind: 'chapter', chapterId: first.id, action: null }
+        : { kind: 'chapter', chapterId: null, action: 'planChapters' }
+    )
+  ]
+  if (story.setup.planning === 'full') {
+    const scenesOk =
+      first !== null &&
+      first.scenes.length > 0 &&
+      first.scenes.every((s) => s.beats.trim() !== '' && !isBlankScene(s, sceneWords(s, state.words)))
+    items.push(
+      item(
+        'firstScenes',
+        "First chapter's scenes",
+        scenesOk,
+        first ? 'Chapter 1 has no planned scenes yet.' : 'There are no chapters yet.',
+        { kind: 'chapter', chapterId: first?.id ?? null, action: 'planScenes' }
+      )
+    )
+  }
+  const firstScene = first?.scenes[0] ?? null
+  const pendingProposals = plan ? (plan.chapters ? 1 : 0) + plan.redo.length + plan.scenes.length : 0
+  return {
+    items,
+    ready: items.every((i) => i.done),
+    start: first && firstScene ? { chapterId: first.id, sceneId: firstScene.id } : null,
+    pendingProposals
+  }
+}

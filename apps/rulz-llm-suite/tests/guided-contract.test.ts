@@ -13,28 +13,35 @@ import {
   type GuidedDocRef,
   type GuidedStory
 } from '@shared/guided'
-import type { BibleEntry, BibleKind, NovelTextFile } from '@shared/novel'
+import type { BibleEntry, BibleKind, NovelProjectState } from '@shared/novel'
+import { defaultProject } from '@shared/novelPrompts'
 
 function entry(id: string, kind: BibleKind, body = 'text'): BibleEntry {
   return { id, name: id, kind, aliases: [], triggers: [], priority: 50, always: false, body, problems: [] }
 }
 
-function state(bible: BibleEntry[], style = ''): { bible: BibleEntry[]; style: NovelTextFile } {
-  return { bible, style: { path: 'style.md', text: style, hash: '', meta: { bom: false, eol: 'lf' }, readOnly: false, journal: null } }
+function state(bible: BibleEntry[], style = ''): Pick<NovelProjectState, 'bible' | 'style' | 'outline' | 'words' | 'project'> {
+  return {
+    bible,
+    style: { path: 'style.md', text: style, hash: '', meta: { bom: false, eol: 'lf' }, readOnly: false, journal: null },
+    outline: { format: 1, chapters: [] },
+    words: {},
+    project: defaultProject('Lantern')
+  }
 }
 
 const STORY: GuidedStory = {
   format: 1,
   rev: 3,
   createdAt: '2026-12-11T10:00:00.000Z',
-  setup: { planning: 'chapters', length: 'novel', continuityModelId: null }
+  setup: { planning: 'chapters', length: 'novel', continuityModelId: null, chapters: null, scenesPerChapter: null, wordsPerScene: null }
 }
 
 describe('guided.json', () => {
   it('round trips the example of the design', () => {
     const text = serializeGuidedStory(STORY)
     expect(text).toBe(
-      '{\n  "format": 1,\n  "rev": 3,\n  "createdAt": "2026-12-11T10:00:00.000Z",\n  "setup": {\n    "planning": "chapters",\n    "length": "novel",\n    "continuityModelId": null\n  }\n}\n'
+      '{\n  "format": 1,\n  "rev": 3,\n  "createdAt": "2026-12-11T10:00:00.000Z",\n  "setup": {\n    "planning": "chapters",\n    "length": "novel",\n    "continuityModelId": null,\n    "chapters": null,\n    "scenesPerChapter": null,\n    "wordsPerScene": null\n  }\n}\n'
     )
     expect(parseGuidedStory(text)).toEqual({ story: STORY })
   })
@@ -56,7 +63,7 @@ describe('guided.json', () => {
     const none = parseGuidedStory(JSON.stringify({ format: 1, rev: 2 }))
     expect('story' in none && none.story.setup).toEqual(DEFAULT_GUIDED_SETUP)
     const ok = parseGuidedStory(JSON.stringify({ format: 1, rev: 2, setup: { planning: 'full', length: 'short', continuityModelId: 'm-1' } }))
-    expect('story' in ok && ok.story.setup).toEqual({ planning: 'full', length: 'short', continuityModelId: 'm-1' })
+    expect('story' in ok && ok.story.setup).toEqual({ planning: 'full', length: 'short', continuityModelId: 'm-1', chapters: null, scenesPerChapter: null, wordsPerScene: null })
   })
 
   it('serializes a story with a bad setup with the defaults filled in', () => {
@@ -89,7 +96,12 @@ describe('channels and messages', () => {
         'guided:jobs',
         'guided:saveDoc',
         'guided:setSetup',
-        'guided:start'
+        'guided:start',
+        'guided:planJob',
+        'guided:planJobs',
+        'guided:applyProposal',
+        'guided:dropProposal',
+        'guided:clearCheck'
       ].sort()
     )
   })
@@ -104,7 +116,7 @@ describe('channels and messages', () => {
   })
 
   it('shares only phone-safe imports (guided.ts and guidedTemplates.ts)', () => {
-    const allowed = new Set(['./novel', './adventure', './novelText', './novelOutline', './novelState', './guided'])
+    const allowed = new Set(['./novel', './adventure', './novelText', './novelOutline', './novelState', './guided', './guidedPlan'])
     for (const file of ['guided.ts', 'guidedTemplates.ts']) {
       const src = readFileSync(resolve(__dirname, '../src/shared', file), 'utf8')
       const specs = [...src.matchAll(/^\s*(?:import|export)\b[^'"\n]*?from\s+['"]([^'"]+)['"]/gm)].map((m) => m[1])
@@ -125,7 +137,8 @@ describe('guidedChecklist', () => {
   it('lists the items in order', () => {
     const c = guidedChecklist(state([]), [], STORY)
     expect(c.items.map((i) => i.id)).toEqual(['overview', 'style', 'characters', 'places', 'world', 'groups', 'items', 'chapterGuide', 'write'])
-    expect(c.items.map((i) => i.status)).toEqual(['missing', 'missing', 'missing', 'missing', 'optional', 'optional', 'optional', 'later', 'later'])
+    // S2: the chapter guide is missing until a first chapter exists; Write is missing until Ready to write is.
+    expect(c.items.map((i) => i.status)).toEqual(['missing', 'missing', 'missing', 'missing', 'optional', 'optional', 'optional', 'missing', 'missing'])
     expect(c.otherEntries).toEqual([])
     expect(find(c, 'chapterGuide').template).toBeNull()
   })

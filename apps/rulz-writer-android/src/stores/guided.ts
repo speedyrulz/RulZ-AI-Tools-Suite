@@ -10,6 +10,10 @@ import {
   type GuidedChange,
   type GuidedDocRef,
   type GuidedJob,
+  type GuidedLength,
+  type GuidedOpenTarget,
+  type GuidedPlanJob,
+  type GuidedSizeKey,
   type GuidedStory,
   type GuidedTemplateId,
   type GuidedValues
@@ -22,13 +26,18 @@ import {
   newRequestId,
   openForm,
   isFormDirty,
+  pickLength,
   saveRefusal,
+  setSizeText,
   setupOf,
   styleProjectPov,
   suggestedValues,
+  useDefaultSize,
   type GuidedForm
 } from '../lib/guidedForm'
+import { routeFor } from '../lib/guidedPlan'
 import { link } from '../lib/remote'
+import { listenForGuidedPlanChanges, useGuidedPlan } from './guidedPlan'
 import { useProject } from './project'
 
 /** What the phone shows for a refusal: an older computer does not know the guided channels. */
@@ -39,7 +48,8 @@ export function guidedError(e: unknown): string {
 
 export const isJobRunning = (job: GuidedJob): boolean => ['queued', 'waiting', 'writing'].includes(job.status)
 
-export type GuidedScreen = 'checklist' | 'list' | 'form'
+/** guide = the chapter guide, ready = Ready to write (guided writing S2). */
+export type GuidedScreen = 'checklist' | 'list' | 'form' | 'guide' | 'ready'
 
 const sameFolder = (a: string, b: string): boolean => a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase()
 
@@ -56,6 +66,10 @@ interface GuidedStore {
   screen: GuidedScreen
   /** The wizard whose entries are listed (screen 'list'). */
   listTemplate: GuidedTemplateId | null
+  /** Where Back goes when a form or list was opened from the chapter guide or Ready to write (Fix it, Add character). */
+  returnScreen: 'guide' | 'ready' | null
+  /** A field of the open form to scroll to (Fix it on "Premise written"). */
+  focusField: string | null
   form: GuidedForm | null
   formLoading: boolean
   formError: string
@@ -83,6 +97,15 @@ interface GuidedStore {
   makeGuided: () => Promise<boolean>
   showChecklist: () => void
   showList: (template: GuidedTemplateId) => void
+  /** Leaves a wizard's list: back to where it was opened from. */
+  closeList: () => void
+  showGuide: () => void
+  showReady: () => void
+  /** Fix it and Open: goes where the target says; Back returns to `from`. */
+  openTarget: (target: GuidedOpenTarget, from: 'guide' | 'ready') => Promise<boolean>
+  /** A scene list names someone who is not in the bible: opens a new character with that name; Back returns to the guide. */
+  addCharacter: (name: string) => void
+  clearFocus: () => void
   openOverview: () => Promise<boolean>
   openStyle: () => Promise<boolean>
   openEntry: (id: string, template: GuidedTemplateId) => Promise<boolean>
@@ -92,6 +115,10 @@ interface GuidedStore {
   setValue: (fieldId: string, text: string) => void
   setProject: (patch: Partial<GuidedForm['project']>) => void
   setSetup: (patch: Partial<NonNullable<GuidedForm['setup']>>) => void
+  /** Story length: fills the three size numbers with the length's defaults (saved as null). */
+  setLength: (length: GuidedLength) => void
+  setSize: (key: GuidedSizeKey, text: string) => void
+  useDefaultSize: (key: GuidedSizeKey) => void
   save: () => Promise<boolean>
   keepMine: () => void
   useDisk: () => void
@@ -122,6 +149,8 @@ const FRESH = {
   docs: [],
   screen: 'checklist' as GuidedScreen,
   listTemplate: null,
+  returnScreen: null as 'guide' | 'ready' | null,
+  focusField: null as string | null,
   form: null,
   formLoading: false,
   formError: '',
@@ -197,6 +226,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
     set({ starting: true, lastRequest: req })
     try {
       const job = await link.invoke('guided:assist', req)
+      if (get().folder !== req.folder) return null
       set((s) => ({ ownJobs: [...s.ownJobs, job.id], jobForms: { ...s.jobForms, [job.id]: formKey }, shownJobId: job.id, assistOpen: true }))
       get().job(get().jobs[job.id] ?? job)
       return job
@@ -217,9 +247,16 @@ export const useGuided = create<GuidedStore>((set, get) => {
       const mine = ++seq
       set({ folder, loading: true })
       try {
-        const [got, jobs] = await Promise.all([link.invoke('guided:get', folder), link.invoke('guided:jobs', folder).catch(() => [] as GuidedJob[])])
+        const [got, jobs, planJobs] = await Promise.all([
+          link.invoke('guided:get', folder),
+          link.invoke('guided:jobs', folder).catch(() => [] as GuidedJob[]),
+          // An S1 computer refuses the channel: the chapter guide then says to update it.
+          link.invoke('guided:planJobs', folder).catch(() => [] as GuidedPlanJob[])
+        ])
         if (mine !== seq) return
         set({ story: got.story, damaged: got.damaged, docs: got.docs, loaded: true, unsupported: false, error: '' })
+        useGuidedPlan.getState().applyGet(folder, got)
+        useGuidedPlan.getState().loadJobs(planJobs)
         for (const j of jobs) get().job(j)
       } catch (e) {
         if (mine !== seq) return
@@ -241,6 +278,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
       formSeq++
       dismissed.clear()
       set({ ...FRESH, folder: null })
+      useGuidedPlan.getState().reset()
     },
 
     makeGuided: async () => {
@@ -248,6 +286,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
       if (!folder) return false
       try {
         const story = await link.invoke('guided:start', folder, { ...DEFAULT_GUIDED_SETUP })
+        if (folderOf() !== folder) return false
         set({ story, damaged: null })
         await get().refresh()
         return true
@@ -257,8 +296,36 @@ export const useGuided = create<GuidedStore>((set, get) => {
       }
     },
 
-    showChecklist: () => set({ screen: 'checklist', listTemplate: null }),
+    showChecklist: () => set({ screen: 'checklist', listTemplate: null, returnScreen: null }),
     showList: (template) => set({ screen: 'list', listTemplate: template }),
+    closeList: () => set((s) => ({ screen: s.returnScreen ?? 'checklist', listTemplate: null, returnScreen: null })),
+    showGuide: () => set({ screen: 'guide', listTemplate: null, returnScreen: null }),
+    showReady: () => set({ screen: 'ready', listTemplate: null, returnScreen: null }),
+
+    openTarget: async (target, from) => {
+      const route = routeFor(target)
+      set({ returnScreen: from, listTemplate: null })
+      let ok = true
+      if (route.screen === 'overview') ok = await get().openOverview()
+      else if (route.screen === 'style') ok = await get().openStyle()
+      else if (route.screen === 'entry') ok = await get().openEntry(route.entryId, route.template)
+      else if (route.screen === 'list') get().showList(route.template)
+      else {
+        useGuidedPlan.getState().setIntent({ chapterId: route.chapterId, sceneId: route.sceneId, action: route.action })
+        set({ screen: 'guide', returnScreen: null })
+        return true
+      }
+      if (!ok) set({ returnScreen: null })
+      else if ('fieldId' in route && route.fieldId) set({ focusField: route.fieldId })
+      return ok
+    },
+
+    addCharacter: (name) => {
+      set({ returnScreen: 'guide', listTemplate: null })
+      get().openNew('character', name)
+    },
+
+    clearFocus: () => set({ focusField: null }),
 
     openOverview: async () => {
       const exists = useProject.getState().state?.bible.some((e) => e.id === GUIDED_OVERVIEW_ID)
@@ -280,7 +347,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
         return true
       } catch (e) {
         if (mine === formSeq) {
-          set({ screen: 'checklist' })
+          set({ screen: get().returnScreen ?? 'checklist' })
           failed(e)
         }
         return false
@@ -307,7 +374,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
         return true
       } catch (e) {
         if (mine === formSeq) {
-          set({ screen: keepList ? 'list' : 'checklist' })
+          set({ screen: keepList ? 'list' : (get().returnScreen ?? 'checklist') })
           failed(e)
         }
         return false
@@ -327,13 +394,17 @@ export const useGuided = create<GuidedStore>((set, get) => {
     closeForm: () => {
       formSeq++
       const list = get().listTemplate
-      set({ form: null, formError: '', conflict: null, screen: list ? 'list' : 'checklist' })
+      const back = get().returnScreen
+      set({ form: null, formError: '', conflict: null, focusField: null, screen: list ? 'list' : (back ?? 'checklist'), returnScreen: list ? back : null })
     },
 
     setName: (name) => patchForm((f) => ({ ...f, name })),
     setValue: (fieldId, text) => patchForm((f) => ({ ...f, values: { ...f.values, [fieldId]: text } })),
     setProject: (patch) => patchForm((f) => ({ ...f, project: { ...f.project, ...patch } })),
     setSetup: (patch) => patchForm((f) => (f.setup ? { ...f, setup: { ...f.setup, ...patch } } : f)),
+    setLength: (length) => patchForm((f) => pickLength(f, length)),
+    setSize: (key, text) => patchForm((f) => setSizeText(f, key, text)),
+    useDefaultSize: (key) => patchForm((f) => useDefaultSize(f, key)),
 
     save: async () => {
       const form = get().form
@@ -431,7 +502,8 @@ export const useGuided = create<GuidedStore>((set, get) => {
 
     askLeave: () => {
       const f = get().form
-      if (!f || !isFormDirty(f)) return Promise.resolve(true)
+      // Edited proposal cards are unsaved text too (they only live on the phone until Accept).
+      if ((!f || !isFormDirty(f)) && !useGuidedPlan.getState().hasEdits()) return Promise.resolve(true)
       return new Promise<boolean>((resolve) => set({ leaveAsk: resolve }))
     },
 
@@ -534,9 +606,13 @@ export const useGuided = create<GuidedStore>((set, get) => {
       if (!story) return
       patchForm((f) => {
         if (f.rev === null || !f.setup || !f.setupBefore) return f
-        const dirty = f.setup.length !== f.setupBefore.length || f.setup.planning !== f.setupBefore.planning
         const fresh = setupOf(story)!
-        return { ...f, rev: story.rev, setupBefore: fresh, setup: dirty ? f.setup : { ...fresh } }
+        // Every key the author has not changed follows the other screen; the keys they changed stay theirs.
+        const merged = { ...fresh } as Record<string, unknown>
+        for (const key of Object.keys(fresh) as (keyof typeof fresh)[]) {
+          if (!Object.is(f.setup[key], f.setupBefore[key])) merged[key as string] = f.setup[key]
+        }
+        return { ...f, rev: story.rev, setupBefore: fresh, setup: merged as unknown as typeof f.setup }
       })
     }
   }
@@ -546,4 +622,6 @@ export const useGuided = create<GuidedStore>((set, get) => {
 export function listenForGuidedChanges(): void {
   link.on('guided:job', (job) => useGuided.getState().job(job))
   link.on('guided:changed', (change) => useGuided.getState().change(change))
+  // S2: a computer without the chapter guide never sends these.
+  listenForGuidedPlanChanges()
 }

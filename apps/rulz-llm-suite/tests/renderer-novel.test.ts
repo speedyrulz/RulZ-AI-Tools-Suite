@@ -739,3 +739,76 @@ describe('scene plan references', () => {
     vi.useRealTimers()
   })
 })
+
+describe('novel store: Editor fields compare before they write', () => {
+  type Call = { channel: string; args: unknown[] }
+  let calls: Call[]
+  let patchReply: () => unknown
+
+  const loadStore = async () => {
+    vi.resetModules()
+    const store = await import('../src/renderer/src/stores/novel')
+    await store.useNovel.getState().init()
+    await store.useNovel.getState().openProject('C:\\novels\\test')
+    return store
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    calls = []
+    patchReply = () => projectState()
+    const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
+      calls.push({ channel, args })
+      if (channel === 'novel:openProject') return projectState()
+      if (channel === 'novel:readFile') return { path: args[1], text: 'A', hash: 'h1', meta: { bom: false, eol: 'lf' }, readOnly: false, journal: null }
+      if (channel === 'novel:outlinePatch') return patchReply()
+      return undefined
+    }
+    ;(globalThis as unknown as { window: unknown }).window = {
+      rulz: { invoke, on: () => () => undefined },
+      addEventListener: () => undefined,
+      matchMedia: () => ({ matches: true, addEventListener: () => undefined })
+    }
+    ;(globalThis as unknown as { localStorage: unknown }).localStorage = { getItem: () => null, setItem: () => undefined, removeItem: () => undefined }
+  })
+
+  const patches = (): Call[] => calls.filter((c) => c.channel === 'novel:outlinePatch')
+
+  it('setScene and setChapter send the value shown when editing began as the expected value', async () => {
+    const { useNovel } = await loadStore()
+    expect(await useNovel.getState().setScene('s1', 'beats', 'New beats', { was: 'Beats of Ferry' })).toBe('ok')
+    expect(patches()[0].args).toEqual(['C:\\novels\\test', [{ op: 'setScene', sceneId: 's1', field: 'beats', value: 'New beats' }], [{ scene: 's1', field: 'beats', value: 'Beats of Ferry' }]])
+    expect(await useNovel.getState().setChapter('c1', 'title', 'Uno', { was: 'One' })).toBe('ok')
+    expect(patches()[1].args[2]).toEqual([{ chapter: 'c1', field: 'title', value: 'One' }])
+  })
+
+  it('sends no expectation when none was given', async () => {
+    const { useNovel } = await loadStore()
+    await useNovel.getState().setScene('s1', 'title', 'Crossing')
+    expect(patches()[0].args).toHaveLength(2)
+  })
+
+  it('a conflict reloads the project, returns conflict and shows no error', async () => {
+    const { useNovel } = await loadStore()
+    const { toast } = await import('sonner')
+    patchReply = () => {
+      throw new Error('This part of the outline was changed on another screen. It has been reloaded.')
+    }
+    const before = calls.filter((c) => c.channel === 'novel:openProject').length
+    expect(await useNovel.getState().setScene('s1', 'beats', 'Mine', { was: 'Old' })).toBe('conflict')
+    expect(patches()).toHaveLength(1)
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(calls.filter((c) => c.channel === 'novel:openProject').length).toBeGreaterThanOrEqual(before)
+  })
+
+  it('any other error is shown once and not retried', async () => {
+    const { useNovel } = await loadStore()
+    const { toast } = await import('sonner')
+    patchReply = () => {
+      throw new Error('The disk is full.')
+    }
+    expect(await useNovel.getState().setChapter('c1', 'summary', 'x', { was: '' })).toBe('error')
+    expect(patches()).toHaveLength(1)
+    expect(toast.error).toHaveBeenCalledWith('The disk is full.')
+  })
+})

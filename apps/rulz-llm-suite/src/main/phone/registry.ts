@@ -32,10 +32,12 @@ const FOLDER_ARG = new Set([
   'novel:dismissFinding', 'writing:jobs',
   // Guided writing (docs/guided-writing-design.md, section 7). guided:abort and guided:dismiss name a job, not a
   // folder: the guided handlers check that the phone holds the job's folder.
-  'guided:get', 'guided:start', 'guided:setSetup', 'guided:jobs'
+  'guided:get', 'guided:start', 'guided:setSetup', 'guided:jobs',
+  // S2 (10.2): the planning jobs' list, Reject and Clear.
+  'guided:planJobs', 'guided:dropProposal', 'guided:clearCheck'
 ])
 /** Channels whose first argument is a request object with a `folder`. */
-const FOLDER_IN_REQUEST = new Set(['novel:saveFile', 'writing:run', 'guided:saveDoc', 'guided:assist'])
+const FOLDER_IN_REQUEST = new Set(['novel:saveFile', 'writing:run', 'guided:saveDoc', 'guided:assist', 'guided:planJob', 'guided:applyProposal'])
 
 export const REFUSED = 'That is not available from the phone.'
 

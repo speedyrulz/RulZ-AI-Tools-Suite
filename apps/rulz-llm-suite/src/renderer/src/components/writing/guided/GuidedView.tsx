@@ -4,8 +4,10 @@ import { invoke } from '../../../lib/api'
 import { useGuided } from '../../../stores/guided'
 import { useNovel } from '../../../stores/novel'
 import { Button } from '../../ui'
+import { ChapterGuide } from './ChapterGuide'
 import { Checklist } from './Checklist'
 import { EntryList } from './EntryList'
+import { ReadyToWrite, WritePane } from './ReadyToWrite'
 import { WizardForm } from './WizardForm'
 
 /** Path of guided.json with the separator the folder uses, for Show in folder. */
@@ -84,6 +86,9 @@ export function GuidedView() {
           </div>
         )}
         {pane?.kind === 'wizard' && <WizardForm key={pane.key} draftKey={pane.key} />}
+        {pane?.kind === 'chapters' && <ChapterGuide />}
+        {pane?.kind === 'ready' && <ReadyToWrite />}
+        {pane?.kind === 'write' && <WritePane />}
       </div>
     </div>
   )

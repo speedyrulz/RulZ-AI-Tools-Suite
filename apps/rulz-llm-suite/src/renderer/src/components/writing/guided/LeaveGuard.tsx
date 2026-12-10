@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { dirtyDrafts, useGuided } from '../../../stores/guided'
+import { editedCardLabels } from '../../../stores/guidedPlan'
 import { ConfirmDialog } from '../common'
 
 /**
@@ -9,10 +10,15 @@ import { ConfirmDialog } from '../common'
 export function useLeaveGuard(): { guard: (action: () => void) => () => void; dialog: ReactNode } {
   const [pending, setPending] = useState<(() => void) | null>(null)
   const guard = (action: () => void) => (): void => {
-    if (dirtyDrafts(useGuided.getState().drafts).length > 0) setPending(() => action)
+    if (dirtyDrafts(useGuided.getState().drafts).length > 0 || editedCardLabels().length > 0) setPending(() => action)
     else action()
   }
   const unsaved = dirtyDrafts(useGuided.getState().drafts)
+  const cards = editedCardLabels()
+  const names = [
+    ...unsaved.map((d) => d.form.name.trim() || d.saved.name.trim() || (d.template === 'overview' ? 'Story overview' : d.template === 'style' ? 'Writing style' : 'New entry')),
+    ...cards
+  ]
   const dialog = (
     <ConfirmDialog
       open={pending !== null}
@@ -20,10 +26,10 @@ export function useLeaveGuard(): { guard: (action: () => void) => () => void; di
       title="Leave this project?"
       body={
         <>
-          <p>{unsaved.length === 1 ? 'One guided form has' : `${unsaved.length} guided forms have`} changes that are not saved:</p>
+          <p>{names.length === 1 ? 'One guided form or plan has' : `${names.length} guided forms and plans have`} changes that are not saved:</p>
           <ul className="list-disc pl-5">
-            {unsaved.map((d) => (
-              <li key={d.key}>{d.form.name.trim() || d.saved.name.trim() || (d.template === 'overview' ? 'Story overview' : d.template === 'style' ? 'Writing style' : 'New entry')}</li>
+            {names.map((n, i) => (
+              <li key={i}>{n}</li>
             ))}
           </ul>
           <p>If you leave now, those changes are lost.</p>
