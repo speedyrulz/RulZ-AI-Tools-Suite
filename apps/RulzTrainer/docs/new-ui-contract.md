@@ -68,7 +68,8 @@ page, the queue and the first Settings page: their routes and live topics are at
   `{"error": "local_only", "message": "Only from a browser on this PC."}`.
 - The set is exactly today's, no wider: vast.ai rent, start, destroy and add-ssh-key; renting from the send dialog; the
   "destroy after the run" choice (falls back to stop); notification setup; the when-the-queue-ends action; native folder
-  dialogs. Release 1 adds none of these routes; each later route that does registers in `security.LOCAL_ONLY_ROUTES`,
+  dialogs; saving and removing the Civitai token (phase 3, release 2: the classic page refuses both from a page opened
+  on another machine). Release 1 adds none of these routes; each later route that does registers in `security.LOCAL_ONLY_ROUTES`,
   and a test checks every registered route refuses a proxied request.
 
 ## JSON API
@@ -1003,6 +1004,34 @@ blocks has changed: the run's id, whether a run is going, the queue's entries (n
 
 Warnings never ask a second time: they are in the summary beside the button all the time (the classic "Before you
 start" dialog showed them only on the click).
+
+### The model link and the Civitai token
+
+The classic Train page (since 4.79.0) takes the diffusion model as a link (`transformer_link`: Civitai or Hugging
+Face) instead of a file, with a Check button and a Civitai token box. The new UI gets the same, from the same
+functions (`webui.check_link_config`, `webui.link_clash_message`, `webui.save_civitai_token_action`,
+`webui.clear_civitai_token_action`, `modellink.civitai_token_status`).
+
+| Route | Does |
+| --- | --- |
+| `POST /api/v1/draft/check-link` `{"id", "rev"}` | Checks the draft's `transformer_link` over the network (the classic Check; plain `def`, never on the event loop, never inside the draft's lock; the network calls have their own time limits; at most one check at a time, a second gets 409 `busy` "A link check is already running.", and the flag is released however the check ends). The config is read with `id` and `rev` in one draft-lock hold (409 `rev`); no link: 400 `bad_request` "There is no link to check.". Answer `{"ok", "text", "link", "applied", "draft"}`: `text` is the classic sentence (what the link names, or why it cannot be used); on success `link` is the pinned link (a Civitai link to its version, a Hugging Face link to its commit). When the pinned link differs from the checked one and, after the check, the draft has the same `id` and its `transformer_link` still holds the link that was checked (other settings may have changed meanwhile), the pinned link is written into the draft at its current rev as an ordinary change (rev + 1, like a PATCH: no Undo of its own) and `applied` is true; when the draft was replaced or its link changed meanwhile, nothing is written and `applied` is false (the classic page drops the answer when the box changed), and the page shows `text` only. `draft` is the draft after the call (as GET answers it). A refusal is `ok: false` with its text and a 200, not an error: the check ran. |
+| `GET /api/v1/train/civitai-token` | `{"set": bool, "from": "env" \| "saved" \| null, "local": bool}`: whether a token is there and where it comes from (the environment's `CIVITAI_TOKEN` or the file saved on this PC); never the value. `local` says whether this browser may change it. |
+| `PUT /api/v1/train/civitai-token` `{"token"}` | Local only. Saves the token on this PC (the classic save). Answer `{"message": "Civitai token saved on this PC.", "set", "from"}`; 400 `civitai_token` with the classic text for one that does not look like a key (not `token`: that code is the page's own session token, 401); 409 `save` "The token could not be saved on this PC.". |
+| `DELETE /api/v1/train/civitai-token` | Local only. Forgets the saved token (the environment's is not touched): `{"message", "set", "from"}` with the classic "Saved Civitai token removed." or "No saved Civitai token to remove.". |
+
+- **The token's value never leaves the request that saves it**: it is in no answer, no error text, no log line, no
+  draft, config, schema or summary, and a request body that holds it is never echoed (a 400 names the field, not
+  its value). A malformed body is answered without its content.
+- The either-or rule (a link and a file both set) is the draft's `fields.transformer_link.note` while both are set,
+  with `webui.link_clash_message`'s words, added by the draft layer (not the shared engine, so the classic page and
+  the recorded model rules do not change); `blocking` already refuses Start and Add to queue for it
+  (`link_problem`).
+- The token routes join the local-only set (the classic page saves nothing from a page opened on another machine:
+  `CIVITAI_REMOTE_PAGE_NOTE`). `check-link` is not local-only: it changes only the draft, as a PATCH does.
+- The page shows the link box with its Check button where the schema puts `transformer_link`, the check's `text`
+  under it (red when `ok` is false), and the token box beside it: a password box that is cleared when sent (whatever
+  the answer), Save and Remove, the status line ("A Civitai token is saved on this PC." / "set in the environment" /
+  "No Civitai token"), and, when `local` is false, the box disabled with the classic note.
 
 ### From an old run
 
