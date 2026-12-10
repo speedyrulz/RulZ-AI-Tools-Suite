@@ -109,6 +109,24 @@ def test_recommended_setup_is_a_valid_config():
     cfg.validate()
 
 
+@pytest.mark.parametrize("goal", ["character", "style", "object"])
+def test_the_wizard_setup_keeps_fizgigs_training_adapter(goal):
+    """The wizard leaves the training adapter on auto, so its setup trains with Fizgig's (4.83.0): no recommendation
+    turns it off, and a config with every recommended value applied still downloads it."""
+    from dataclasses import fields
+
+    from rulztrainer.comfy_files import planned_downloads
+
+    r = _rec(goal=goal, data={"images": 30})
+    assert "training_adapter" not in r and "adapter_mode" not in r
+    names = {f.name for f in fields(TrainConfig)}
+    cfg = TrainConfig(model_path=IDEO46, **{k: v[0] for k, v in r.items() if k in names})
+    assert cfg.training_adapter == "auto" and not cfg.finetune
+    plan = {f: (repo, file) for f, repo, file in planned_downloads(cfg)}
+    assert plan["training_adapter"] == ("ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
+                                        "fizgig_ideogram_4.6_training_adapter.safetensors")
+
+
 def test_ideogram4_recommendations_are_unchanged():
     r = _rec(model=IDEO4, data={"images": 30}, steps=6000)
     assert r["network_type"][0] == "lokr" and r["lokr_factor"][0] == 4
