@@ -34,6 +34,9 @@ Interface (all functions are safe to call from a worker thread; none imports tor
                                                                   fetch / queue add: "check + announce start" inside.
                                                                   Re-entrant in one thread. Lock order everywhere:
                                                                   this lock, then JOB.start_lock, then the queue's.
+    on_rental() -> bool                                           machine.vast_instance() is not None (once per
+                                                                  process). Off a rental start_guard and activity
+                                                                  hold nothing (no deletion can run there).
     cleanup_running(lock_file=None) -> bool                       a deletion runs now (its state file; never
                                                                   touches the lock)
     activity(what, *, wait=..., lock_file=None, root=None)        context manager for work in this process that
@@ -71,6 +74,10 @@ FETCH_NAME = Path("output") / "_fetch"
 
 MIN_BYTES = 1_000_000_000  # smaller things are not worth a line in the list (tokenizers, configs, LoRAs)
 FRESH_SECONDS = 600.0  # a partial file written to within this time is a download still going
+# An upload from the PC into models/sent (<name>.part, or a folder's .rulz_incoming stage) counts as going on for a
+# day, not 10 minutes: a Send pauses for hours (the PC asleep, the network gone) and resumes from the .part, and the
+# file cannot be downloaded again, so deleting a paused upload costs the whole transfer. A day-old part is abandoned.
+SENT_UPLOAD_SECONDS = 24 * 3600.0
 QUEUED_TEST_GAP = 120.0  # loratest.QUEUED_START_GAP: a test folder with no pid yet counts as starting this long
 SIZE_TTL = 30.0  # seconds a measured folder size is reused (sizing tens of GB of folders takes a while)
 INTERACTIVE_WAIT = 5.0  # a Start click waits this long for a deletion to end, then says to try again
@@ -163,7 +170,7 @@ def _measure(path: Path, fresh: bool = False) -> tuple[int, list[tuple[str, floa
     def visit(p: str, st) -> None:
         nonlocal total
         total += st.st_size
-        if p.endswith(PARTIAL_SUFFIXES):
+        if p.endswith(PARTIAL_SUFFIXES) or f"{os.sep}.rulz_incoming{os.sep}" in p:
             partials.append((p, st.st_mtime))
 
     try:
@@ -382,8 +389,11 @@ def _mark_busy(entries: list[Entry], models: Path, root: Path, fresh: bool) -> N
     for e in entries:
         e.busy = ""
         partials = [x for p in _entry_parts(e) for x in _measure(p, fresh)[1]]
+        uploads = [m for f, m in partials if e.kind == "sent" and (f.endswith(".part") or ".rulz_incoming" in f)]
         if any(now - mtime < FRESH_SECONDS for _, mtime in partials):
             e.busy = "downloading"
+        elif any(now - mtime < SENT_UPLOAD_SECONDS for mtime in uploads):
+            e.busy = "uploading from your PC (unfinished)"
         elif e.kind == "sent" and any(_inside(f, Path(e.path)) for f in fetching):
             e.busy = "downloading"
         elif e.kind == "bucket":
@@ -827,10 +837,52 @@ def cleanup_lock(models_dir=None, *, wait: float = 0.0, lock_file=None):
                 state.unlink()
 
 
+_RENTAL: dict = {"value": None}  # this process runs on a vast.ai rental (machine.vast_instance), worked out once
+
+
+def on_rental() -> bool:
+    """machine.vast_instance() is not None, asked once per process (tests set _RENTAL["value"])."""
+    if _RENTAL["value"] is None:
+        try:
+            from . import machine
+
+            _RENTAL["value"] = machine.vast_instance() is not None
+        except Exception:  # noqa: BLE001  (cannot tell: hold the lock, as on a rental)
+            _RENTAL["value"] = True
+    return bool(_RENTAL["value"])
+
+
+@contextlib.contextmanager
+def _start_hold(lock_file, wait: float):
+    """The start's hold: while the lock is held by another start (or the WebUI's queue tick, which holds it for the
+    whole tick) and no deletion runs, the start goes on waiting (up to AUTO_WAIT): CleanupBusy, whose text says models
+    are being deleted, is raised only when a deletion really runs (cleanup_running), or after AUTO_WAIT."""
+    begun = time.monotonic()
+    while True:
+        try:
+            ctx = _hold(lock_file, min(float(wait), 1.0) if wait > 0 else 0.0)
+            ctx.__enter__()
+            break
+        except CleanupBusy:
+            waited = time.monotonic() - begun
+            if (cleanup_running(lock_file) and waited >= wait) or waited >= max(float(wait), AUTO_WAIT):
+                raise
+            if wait <= 0:
+                time.sleep(0.1)  # (a try that does not wait: do not spin)
+    try:
+        yield
+    finally:
+        ctx.__exit__(None, None, None)
+
+
 def start_guard(*, wait: float = INTERACTIVE_WAIT, lock_file=None):
     """Hold around a start's "check + announce" (the job / state file written, the process started): a cleanup then
-    sees the start, or the start waits for the cleanup to end. CleanupBusy after `wait` seconds."""
-    return _hold(lock_file, wait)
+    sees the start, or the start waits for the cleanup to end. CleanupBusy after `wait` seconds of a deletion running
+    (a start or the queue's tick holding the lock is waited for longer: _start_hold). Off a rental (on_rental) no
+    deletion can ever run: nothing is held at all."""
+    if not on_rental():
+        return contextlib.nullcontext()
+    return _start_hold(lock_file, wait)
 
 
 def cleanup_running(lock_file=None) -> bool:
@@ -865,12 +917,15 @@ def activity(what: str, *, wait: float = INTERACTIVE_WAIT, lock_file=None, root=
     """Mark work in this process that holds or writes models (a download the WebUI runs itself): it starts under the
     lock (CleanupBusy while a deletion runs, after `wait`), and while it lasts a file in output/_model_activity says
     so; global_busy then refuses every deletion. A file left by a crash names a dead pid and is ignored."""
+    if not on_rental():  # no deletion ever runs off a rental: no lock, no file
+        yield
+        return
     folder = (Path(root) if root is not None else ROOT) / ACTIVITY_NAME
     with _activity_lock:
         _activity_count[0] += 1
         n = _activity_count[0]
     path = folder / f"{os.getpid()}-{threading.get_ident()}-{n}.json"
-    with _hold(lock_file, wait):
+    with _start_hold(lock_file, wait):
         _write_json(path, {"pid": os.getpid(), "create_time": _create_time(os.getpid()), "what": str(what),
                            "started": time.time()})
     try:
@@ -956,61 +1011,69 @@ def delete(ids, models_dir=None, hf_cache=None, needed_configs=(), *, root=None,
                 result.refused = [(i, result.error) for i in ids]
                 return result
             for i in ids:
-                e = entries.get(i)
-                if e is None:
-                    result.refused.append((i, "not in the list of downloaded models (gone, or never offered)"))
-                    continue
-                if i in needed:
-                    result.refused.append((i, f"needed by {needed[i]}"))
-                    continue
-                place = _safe_place(e, places.get(e.kind))
-                if place:
-                    result.refused.append((i, place))
-                    continue
-                busy = global_busy(root)  # again before each: a process may have started (not through a start)
-                if busy:
-                    result.refused.append((i, "; ".join(busy)))
-                    continue
-                _mark_busy([e], models, root, fresh=True)
-                if e.busy:
-                    result.refused.append((i, e.busy))
-                    continue
-                parts = _entry_parts(e)
-                before = sum(_measure(p, True)[0] for p in parts)
-                error = ""
-                try:
-                    if e.kind == "hf":
-                        _delete_hf(e, cache)
-                    else:
-                        for p in parts:
-                            _remove(p)
-                        record = _sent_record(e, models)
-                        if record is not None:
-                            with contextlib.suppress(OSError):
-                                record.unlink()
-                        if e.kind in ("linked", "sent"):
-                            with contextlib.suppress(OSError):
-                                Path(e.path).parent.rmdir()  # only when nothing else is left in it
-                except Exception as err:  # noqa: BLE001  (never lose the result of the entries already deleted)
-                    error = f"{type(err).__name__}: {err}"
-                finally:
-                    for p in parts:
-                        _forget_size(p)
-                try:
-                    left = sum(_measure(p, True)[0] for p in parts)
-                    result.freed_bytes += max(0, before - left)
-                    if not error and any(p.exists() or p.is_symlink() for p in parts):
-                        error = "some files could not be removed"
+                try:  # every check and step of one entry inside this: a failure never loses the others' results
+                    _delete_one(i, entries.get(i), needed, places, models, cache, root, result)
                 except Exception as err:  # noqa: BLE001
-                    error = error or f"{type(err).__name__}: {err}"
-                if error:
-                    result.failed.append((i, error))
-                else:
-                    result.deleted.append(i)
+                    result.failed.append((i, f"{type(err).__name__}: {err}"))
     except CleanupBusy:
-        result.error = "Another deletion or a start is under way; try again in a moment."
+        result.error = ("The trainer is busy starting a run (or another deletion runs); try again in a moment."
+                        if not cleanup_running(lock_file) else "Another deletion runs now; try again in a moment.")
         result.refused = [(i, result.error) for i in ids]
     return result
+
+
+def _delete_one(i: str, e: Entry | None, needed: dict, places: dict, models: Path, cache, root: Path,
+                result: Result) -> None:
+    if e is None:
+        result.refused.append((i, "not in the list of downloaded models (gone, or never offered)"))
+        return
+    if i in needed:
+        result.refused.append((i, f"needed by {needed[i]}"))
+        return
+    place = _safe_place(e, places.get(e.kind))
+    if place:
+        result.refused.append((i, place))
+        return
+    busy = global_busy(root)  # again before each: a process may have started (not through a start)
+    if busy:
+        result.refused.append((i, "; ".join(busy)))
+        return
+    _mark_busy([e], models, root, fresh=True)
+    if e.busy:
+        result.refused.append((i, e.busy))
+        return
+    parts = _entry_parts(e)
+    before = sum(_measure(p, True)[0] for p in parts)
+    error = ""
+    try:
+        if e.kind == "hf":
+            _delete_hf(e, cache)
+        else:
+            for p in parts:
+                _remove(p)
+            record = _sent_record(e, models)
+            if record is not None:
+                with contextlib.suppress(OSError):
+                    record.unlink()
+            if e.kind in ("linked", "sent"):
+                with contextlib.suppress(OSError):
+                    Path(e.path).parent.rmdir()  # only when nothing else is left in it
+    except Exception as err:  # noqa: BLE001
+        error = f"{type(err).__name__}: {err}"
+    finally:
+        for p in parts:
+            _forget_size(p)
+    try:
+        left = sum(_measure(p, True)[0] for p in parts)
+        result.freed_bytes += max(0, before - left)
+        if not error and any(p.exists() or p.is_symlink() for p in parts):
+            error = "some files could not be removed"
+    except Exception as err:  # noqa: BLE001
+        error = error or f"{type(err).__name__}: {err}"
+    if error:
+        result.failed.append((i, error))
+    else:
+        result.deleted.append(i)
 
 
 # ---------------------------------------------------------------- settings

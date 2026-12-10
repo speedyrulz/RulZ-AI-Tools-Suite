@@ -43,6 +43,7 @@ def store(tmp_path, monkeypatch):
     cache.mkdir()
     monkeypatch.setattr(ms, "MIN_BYTES", 1000)
     monkeypatch.setattr(ms, "_cmdlines", lambda: [])  # no other process on this "machine"
+    monkeypatch.setitem(ms._RENTAL, "value", True)  # a rental: starts hold the lock
     ms._size_cache.clear()
     return {"root": root, "models": models, "cache": cache, "lock": tmp_path / "cleanup.lock"}
 
@@ -291,6 +292,17 @@ def test_a_fresh_partial_is_downloading_and_a_stale_one_goes_with_the_entry(stor
     assert (m / "linked" / "abcdef123456" / "a.safetensors.part").is_file()
 
 
+def test_an_unfinished_upload_is_busy_for_a_day(store):
+    m = store["models"]
+    _file(m / "sent" / "0123456789ab" / "up.safetensors.part", age=5 * 3600)  # paused for hours: still going
+    _file(m / "sent" / "fedcba987654" / "old.safetensors.part", age=30 * 3600)  # a day old: abandoned
+    _file(m / "sent" / "aaaaaaaaaaaa" / "tree" / ".rulz_incoming" / "x.safetensors", age=3600)  # a folder's stage
+    by = {e.id: e.busy for e in _list(store)}
+    assert by == {"sent:0123456789ab/up.safetensors": "uploading from your PC (unfinished)",
+                  "sent:fedcba987654/old.safetensors": "",
+                  "sent:aaaaaaaaaaaa/tree": "uploading from your PC (unfinished)"}
+
+
 def test_a_live_file_fetch_keeps_its_sent_file(store):
     m, root = store["models"], store["root"]
     _file(m / "sent" / "0123456789ab" / "f.safetensors.fpart", age=3600)  # quiet, but its fetcher still runs
@@ -424,6 +436,18 @@ def test_one_entry_that_breaks_does_not_lose_the_others(store, monkeypatch):
     result = _delete(store, ["models:aaa__one", "models:bbb__two"])
     assert result.deleted == ["models:bbb__two"] and result.failed == [("models:aaa__one", "RuntimeError: odd failure")]
     assert result.freed_bytes == BIG
+    _file(m / "ccc__three" / "t.safetensors")
+    _file(m / "ddd__four" / "t.safetensors")
+    real_place = ms._safe_place
+
+    def place(e, where):  # a check before the deletion itself breaks
+        if "ccc__three" in e.path:
+            raise ValueError("odd path")
+        return real_place(e, where)
+
+    monkeypatch.setattr(ms, "_safe_place", place)
+    result = _delete(store, ["models:ccc__three", "models:ddd__four"])
+    assert result.deleted == ["models:ddd__four"] and result.failed == [("models:ccc__three", "ValueError: odd path")]
 
 
 def test_deletes_a_hub_repo_a_models_folder_a_sent_file_with_its_record_and_a_bucket_file(store):
@@ -563,10 +587,41 @@ def test_the_lock_is_re_entrant_in_one_thread(store):
 
 def _try(lock):
     try:
-        with ms.start_guard(wait=0, lock_file=lock):
+        with ms._hold(lock, 0):  # (the bare lock: a start would wait for another start)
             return "free"
     except ms.CleanupBusy:
         return "busy"
+
+
+def test_off_a_rental_starts_and_activities_hold_nothing(store, monkeypatch):
+    monkeypatch.setitem(ms._RENTAL, "value", False)
+    with ms.cleanup_lock(lock_file=store["lock"]):  # (cannot happen off a rental: proves nothing waits on it)
+        t0 = time.monotonic()
+        with ms.start_guard(wait=5, lock_file=store["lock"]):
+            pass
+        with ms.activity("x", wait=5, lock_file=store["lock"], root=store["root"]):
+            assert not (store["root"] / ms.ACTIVITY_NAME).exists()
+        assert time.monotonic() - t0 < 1
+
+
+def test_a_start_waits_for_another_start_without_calling_it_a_deletion(store):
+    lock = store["lock"]
+    held, release = threading.Event(), threading.Event()
+
+    def tick():  # the WebUI's queue tick holds the lock for its whole length
+        with ms.start_guard(wait=0, lock_file=lock):
+            held.set()
+            release.wait(10)
+
+    t = threading.Thread(target=tick)
+    t.start()
+    assert held.wait(5)
+    threading.Timer(1.5, release.set).start()
+    t0 = time.monotonic()
+    with ms.start_guard(wait=0.3, lock_file=lock):  # past its 0.3 s: no deletion runs, so it goes on waiting
+        waited = time.monotonic() - t0
+    t.join(5)
+    assert waited >= 1.0
 
 
 def test_an_activity_refuses_deletions_while_it_lasts_and_waits_for_one(store):

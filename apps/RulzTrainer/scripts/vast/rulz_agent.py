@@ -1037,11 +1037,19 @@ class CleanupGuard:
     """Hold the model cleanup lock (rulztrainer.modelstore) around a start's check + announce, so a deletion of
     downloaded models on this rental never runs beside it. A deletion under way is waited for (up to
     modelstore.AUTO_WAIT seconds, said on stderr), then the start is refused. An install from before modelstore has no
-    deletion to wait for: nothing is held."""
+    deletion to wait for: nothing is held. activity=True: the work itself holds models (an upload's file-done hashing
+    and renaming a sent file): it is registered as modelstore.activity for as long as it lasts, so a deletion is
+    refused until it ends (the lock itself is held only while it registers)."""
 
-    def __init__(self, what: str):
+    def __init__(self, what: str, activity: bool = False):
         self.what = what
+        self.activity = activity
         self.guard = None
+
+    def _make(self, modelstore, wait: float):
+        if self.activity and hasattr(modelstore, "activity"):
+            return modelstore.activity(f"{self.what} (rulz_agent)", wait=wait)
+        return modelstore.start_guard(wait=wait)
 
     def __enter__(self):
         try:
@@ -1049,14 +1057,14 @@ class CleanupGuard:
         except ImportError:
             return self
         try:
-            self.guard = modelstore.start_guard(wait=2.0)  # a start or the WebUI's queue tick holds it briefly
+            self.guard = self._make(modelstore, 2.0)  # a start or the WebUI's queue tick holds it briefly
             self.guard.__enter__()
         except modelstore.CleanupBusy:
             if modelstore.cleanup_running():
                 print(f"[{self.what}] downloaded models are being deleted on this machine: waiting for that to end "
                       f"(up to {modelstore.AUTO_WAIT / 60:.0f} min)", file=sys.stderr, flush=True)
             try:
-                self.guard = modelstore.start_guard(wait=modelstore.AUTO_WAIT)
+                self.guard = self._make(modelstore, modelstore.AUTO_WAIT)
                 self.guard.__enter__()
             except modelstore.CleanupBusy:
                 self.guard = None
@@ -1338,6 +1346,11 @@ def cmd_file_state(args) -> int:
     """How much of a file is on this machine: {"path", "done", "have", "size"}. have = bytes of <path>.part (cut back
     to nothing when it is longer than --size). --tree: a folder, its file list in the sent config; done says whether it
     was finished and recorded, missing lists the files absent or of another size."""
+    with CleanupGuard("file-state", activity=True):  # (it may cut back a .part: no deletion beside it)
+        return file_state(args)
+
+
+def file_state(args) -> int:
     rel = args.path
     path = sent_path(rel)
     if args.tree:
@@ -1365,7 +1378,13 @@ def cmd_file_done(args) -> int:
     """Close a file: check <path>.part has --size bytes and --sha256, rename it to <path>, record it. --tree: a folder;
     every file of its list (sent config) is checked (size, and sha256 where given and not recorded by its own file-done),
     the stage folder is removed, the folder is recorded. A wrong checksum removes the part (answer state "mismatch",
-    exit 1); a part of the wrong length is refused and kept."""
+    exit 1); a part of the wrong length is refused and kept. Registered as model work for its whole length (hashing a
+    large file leaves the part's time alone): no deletion of downloaded models runs beside it."""
+    with CleanupGuard("file-done", activity=True):
+        return file_done(args)
+
+
+def file_done(args) -> int:
     rel = args.path
     path = sent_path(rel)
     if args.tree:
