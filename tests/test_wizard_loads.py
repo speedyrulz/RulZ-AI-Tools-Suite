@@ -507,7 +507,7 @@ def test_a_failed_load_button_rolls_back_everything(run, name, model_path, hull_
     file's settings without a field and its model stayed): the Load button with a file that names another family
     (Ideogram 4's path; a Custom path with model type ideogram4 after an earlier load), lora_rank abc and hull_clip
     7.0. from_config fails after the model changed; the roll-back puts back the values, to_config(), the loaded
-    settings without a field (none loaded: hull_clip TrainConfig's 5.0, since 4.85.0 the Wizard's Identity preset is no
+    settings without a field (none loaded: hull_clip TrainConfig's 5.0, since 4.87.0 the Wizard's Identity preset is no
     Load either; the earlier load's 3.0) and the model type; the classic message; the file is not written (append_missing runs only after a
     load that worked)."""
     s = steps(run, name)["a failed Load"]

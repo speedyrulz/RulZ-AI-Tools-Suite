@@ -612,13 +612,13 @@ def test_downloads_for_ideogram46_and_ideogram4_unchanged():
     auto = {f for f, _, _ in comfy_files.planned_downloads(
         TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", training_adapter="auto", turbo_lora="auto"))}
     assert "training_adapter" in auto and "turbo_lora" not in auto
-    # a fine-tune keeps it too, as Fizgig trains it (the only family where it does)
+    # a fine-tune keeps it too, as Fizgig trains it (as Z-Image Turbo's does)
     ft = {f: (r, p) for f, r, p in comfy_files.planned_downloads(
         TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", finetune=True))}
     assert ft["training_adapter"] == plan["training_adapter"] and config.training_adapter_in_finetune("ideogram46")
-    zft = {f for f, _, _ in comfy_files.planned_downloads(
-        TrainConfig(model_path="Tongyi-MAI/Z-Image-Turbo", finetune=True))}
-    assert "training_adapter" not in zft and not config.training_adapter_in_finetune("zimage")
+    qft = {f for f, _, _ in comfy_files.planned_downloads(
+        TrainConfig(model_path="Qwen/Qwen-Image-2.1", model_arch="qwen_image21", finetune=True))}
+    assert "training_adapter" not in qft and not config.training_adapter_in_finetune("qwen_image21")
     # a file or none you set stays yours
     for cfg in (TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", training_adapter="C:/x/ostris.safetensors"),
                 TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", training_adapter="")):
