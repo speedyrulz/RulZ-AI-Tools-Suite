@@ -9,6 +9,7 @@ import { LANE_STAGGER_MS, PracticePool, type PoolDeps, type PoolHost, type PoolS
 import { cleanRun } from '../src/main/re/batches'
 import { poolHandlers } from '../src/main/re/poolIpc'
 import type { SessionDeps, SessionResult, SessionSpec } from '../src/main/re/session'
+import { ModelGate } from '../src/main/modelGate'
 
 const task = (id: string, family = 'xor'): RePracticeTask => ({ id, family, tier: 'easy', binary: `${id}.exe`, prompt: `Solve {exe}`, set: 'original' })
 const tasks = (n: number): RePracticeTask[] => Array.from({ length: n }, (_, i) => task(`t${String(i + 1).padStart(2, '0')}`))
@@ -594,6 +595,71 @@ describe('PracticePool', () => {
       await expect(t.pool.start(request(2))).rejects.toThrow('Rental 5 is not running.')
       const mixed = make({ hosts: [host(1, { adapters: [{ name: 'a', scale: 1 }] }), host(2)] })
       await expect(mixed.pool.start(request(2, target([1, 2], 1)))).rejects.toThrow(/different adapters/)
+    })
+  })
+
+  describe('the model gate', () => {
+    it('refuses a run with a host on this PC while another job holds the gate, before loading anything', async () => {
+      const t = make()
+      const gate = new ModelGate()
+      t.deps.gate = gate
+      gate.take('guided:1')
+      await expect(t.pool.start(request(2))).rejects.toThrow('LLM Suite is already writing a guided writing step on the computer.')
+      expect(t.log.prepared).toHaveLength(0)
+      expect(t.pool.busy).toBe(false)
+    })
+
+    it('holds the gate as batch: from the start to the end of a run on this PC', async () => {
+      const t = make({ behave: () => 'hang' })
+      const gate = new ModelGate()
+      t.deps.gate = gate
+      await t.pool.start(request(2))
+      expect(gate.heldBy()).toBe('batch:run')
+      // Nothing else may start meanwhile, e.g. a window chat request or an adventure job.
+      expect(gate.take('adventure:1')).toBe('LLM Suite is already writing a practice or batch run on the computer.')
+      t.pool.stop('now')
+      await t.pool.whenIdle()
+      expect(gate.heldBy()).toBeNull()
+    })
+
+    it('lets the gate go when the run fails before it begins, and when a resume is refused', async () => {
+      const t = make({ prepareHosts: async () => Promise.reject(new Error('Out of memory.')) })
+      const gate = new ModelGate()
+      t.deps.gate = gate
+      await expect(t.pool.start(request(2))).rejects.toThrow('Out of memory.')
+      expect(gate.heldBy()).toBeNull()
+      await expect(t.pool.resume('nope', DEFAULT_BATCH_TARGET)).rejects.toThrow('That batch run is gone.')
+      expect(gate.heldBy()).toBeNull()
+      const held = gate.take('chat:1') as () => void
+      await expect(t.pool.resume('nope', DEFAULT_BATCH_TARGET)).rejects.toThrow('LLM Suite is already writing a chat reply on the computer.')
+      held()
+    })
+
+    it('takes the gate for a run on rentals alone: a rental counts as local', async () => {
+      const t = make({ hosts: [host(1)], behave: () => 'hang' })
+      const gate = new ModelGate()
+      t.deps.gate = gate
+      const held = gate.take('guided:1') as () => void
+      await expect(t.pool.start(request(2, target([1], 1)))).rejects.toThrow('LLM Suite is already writing a guided writing step on the computer.')
+      expect(t.log.runs).toHaveLength(0)
+      held()
+      await t.pool.start(request(2, target([1], 1)))
+      expect(gate.heldBy()).toBe('batch:run')
+      t.pool.stop('now')
+      await t.pool.whenIdle()
+      expect(gate.heldBy()).toBeNull()
+    })
+
+    it('does not take the gate for a run on OpenRouter alone', async () => {
+      const t = make({ hosts: [cloudHost()], behave: () => 'hang' })
+      const gate = new ModelGate()
+      t.deps.gate = gate
+      const held = gate.take('chat:1') as () => void
+      await t.pool.start(request(2, cloudTarget(1)))
+      expect(gate.heldBy()).toBe('chat:1')
+      t.pool.stop('now')
+      await t.pool.whenIdle()
+      held()
     })
   })
 

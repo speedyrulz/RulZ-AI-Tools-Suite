@@ -37,6 +37,7 @@ APPS = {
     "comfyui-launcher": ("RulZ-ComfyUI-Launcher", "rulz_comfy_launcher/assets/icon.png", "rulz_comfy_launcher/assets/icon.ico"),
     "model-merger": ("rulz-model-merger", "build/icon.png", "build/icon.ico"),
     "model-library": ("RulZ-Model-Library", "assets/icon.png", "assets/icon.ico"),
+    "pose-match": ("RulZ-Pose-and-Body-Match", "assets/icon.png", "assets/icon.ico"),
 }
 
 IMAGE_REFS = [

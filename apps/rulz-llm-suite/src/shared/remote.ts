@@ -376,8 +376,11 @@ export interface RemoteIpcInvoke {
 
   'remote:saveModel': (def: Omit<RemoteModelDef, 'id' | 'createdAt'> & { id?: string }) => RemoteState
   'remote:deleteModel': (modelId: string) => RemoteState
-  /** Loads a set-up model on a running rental. */
-  'remote:load': (rentalId: number, modelId: string, config: LoadConfig | null) => LoadedInstance
+  /**
+   * Loads a set-up model on a running rental. Refused while a job holds the model gate, unless `gateToken` is that job's
+   * token (src/main/gateIpc.ts), like instances:load.
+   */
+  'remote:load': (rentalId: number, modelId: string, config: LoadConfig | null, gateToken?: string) => LoadedInstance
   'remote:estimate': (rentalId: number, modelId: string, config: LoadConfig) => MemoryEstimate | null
 }
 

@@ -1,0 +1,68 @@
+@echo off
+rem RulZ Pose and Body Match - install from source into .venv (run by the RulZ AI Tools Suite launcher, or double-click).
+rem Downloads about 3 GB (CUDA PyTorch) plus the other packages. The model files come later, from "Setup models.bat".
+setlocal
+cd /d "%~dp0"
+set "PY_BASE="
+where py >nul 2>nul && py -3.12 -c "import sys" >nul 2>nul && set "PY_BASE=py -3.12"
+if not defined PY_BASE (
+    where py >nul 2>nul && py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" >nul 2>nul && set "PY_BASE=py -3"
+)
+if not defined PY_BASE (
+    where python >nul 2>nul && python -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" >nul 2>nul && set "PY_BASE=python"
+)
+if not defined PY_BASE (
+    echo [ERROR] Python 3.12 or newer was not found. Install it from https://www.python.org/downloads/ ^(tick "Add python.exe to PATH"^), then run install.bat again.
+    goto :fail
+)
+if exist ".venv\Scripts\python.exe" goto :have_venv
+echo Creating the virtual environment in .venv ...
+%PY_BASE% -m venv .venv
+if errorlevel 1 (
+    echo [ERROR] The virtual environment could not be created.
+    goto :fail
+)
+:have_venv
+set "PY=.venv\Scripts\python.exe"
+if not exist "%PY%" (
+    echo [ERROR] %PY% is missing. Delete the .venv folder and run install.bat again.
+    goto :fail
+)
+"%PY%" -m pip install --upgrade pip
+if errorlevel 1 goto :pipfail
+rem CUDA PyTorch (about 3 GB). A CUDA build of 2.9+ that is already in .venv is kept, so a repair does not download it again.
+rem Pass an index URL to force a reinstall, e.g. install.bat https://download.pytorch.org/whl/cu130
+if not "%~1"=="" goto :install_torch
+"%PY%" -c "import sys, torch, torchvision; v = tuple(int(x) for x in torch.__version__.split('+')[0].split('.')[:2]); sys.exit(0 if torch.version.cuda and v >= (2, 9) else 1)" >nul 2>nul
+if errorlevel 1 goto :install_torch
+echo A CUDA build of PyTorch 2.9+ is already installed; skipping the PyTorch download.
+goto :requirements
+:install_torch
+set "TORCH_INDEX=%~1"
+if "%TORCH_INDEX%"=="" set "TORCH_INDEX=https://download.pytorch.org/whl/cu130"
+echo Installing CUDA PyTorch from %TORCH_INDEX% ^(about 3 GB, this takes a while^) ...
+"%PY%" -m pip install --upgrade "torch>=2.9" "torchvision>=0.24" --index-url %TORCH_INDEX%
+if errorlevel 1 goto :pipfail
+:requirements
+"%PY%" -m pip install -r requirements.txt
+if errorlevel 1 goto :pipfail
+rem rtmlib without its own requirements: they would pull a CPU-only onnxruntime and a second OpenCV.
+"%PY%" -m pip install --no-deps -r requirements-rtmw3d.txt
+if errorlevel 1 goto :pipfail
+"%PY%" -c "import torch, torchvision, cv2, onnxruntime, rtmlib, PySide6, PIL, pillow_heif, posematch; print('posematch', posematch.__version__, '| torch', torch.__version__, '| CUDA available:', torch.cuda.is_available())"
+if errorlevel 1 (
+    echo [ERROR] The installed packages do not import. See the messages above.
+    goto :fail
+)
+echo.
+echo Install complete.
+echo Next: run "Setup models.bat" once ^(about 1.01 GB, it shows the licence notes and asks first^), then "start-windows.bat".
+if not "%POSEMATCH_NO_PAUSE%"=="1" pause
+exit /b 0
+:pipfail
+echo [ERROR] A package could not be installed. Check the internet connection and the messages above, then run install.bat again.
+:fail
+echo.
+echo [ERROR] Installation failed.
+if not "%POSEMATCH_NO_PAUSE%"=="1" pause
+exit /b 1

@@ -16,7 +16,7 @@ from pathlib import Path
 from .config import (ARCH_SAMPLE_LORA, ARCH_TRAINING_ADAPTER, ARCH_TURBO, COMFY_DIFFUSION_FILES, COMFY_DIFFUSION_QUANTS, COMFY_REPOS,
                      COMFY_TEXT_ENCODER_FILES, COMFY_TEXT_ENCODER_QUANTS, COMFY_VAE_FILES, SDXL_SINGLE_FILE, TrainConfig)
 from .config import (COMFY_DEFAULT_QUANT, COMFY_TEXT_ENCODER_REPOS, COMFY_VAE_REPOS, WAN22_14B_FAMILIES,
-                     training_adapter_for)
+                     training_adapter_for, training_adapter_in_finetune)
 
 log = logging.getLogger("rulztrainer")
 
@@ -168,7 +168,8 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
         out.append(("turbo_lora_2", ARCH_TURBO[fam]["repo"], ARCH_TURBO[fam]["file_2"]))
     if cfg.sample_lora == "auto" and fam in ARCH_SAMPLE_LORA and cfg.samples_on_base_model():
         out.append(("sample_lora", ARCH_SAMPLE_LORA[fam]["repo"], ARCH_SAMPLE_LORA[fam]["file"]))
-    if cfg.training_adapter == "auto" and fam in ARCH_TRAINING_ADAPTER and not cfg.finetune:
+    if (cfg.training_adapter == "auto" and fam in ARCH_TRAINING_ADAPTER
+            and (not cfg.finetune or training_adapter_in_finetune(fam, cfg))):  # (Ideogram 4.6, Z-Image Turbo)
         adapter = training_adapter_for(fam, cfg.model_path, cfg)
         if adapter is not None:  # (Z-Image Base has none: the field resolves to "" below)
             out.append(("training_adapter", *adapter))
@@ -206,5 +207,5 @@ def resolve_downloads(cfg: TrainConfig, progress=None) -> TrainConfig:
     if cfg.sample_lora == "auto" and "sample_lora" not in changes:
         changes["sample_lora"] = ""  # samples render another model than the family's base checkpoint (SFT, Turbo)
     if cfg.training_adapter == "auto" and "training_adapter" not in changes:
-        changes["training_adapter"] = ""  # a family without a training adapter (or a fine-tune)
+        changes["training_adapter"] = ""  # a family without a training adapter (or a fine-tune of one that drops it)
     return dataclasses.replace(cfg, **changes) if changes else cfg

@@ -213,6 +213,21 @@ def row_overrides(row: dict) -> dict:
     return {k: v for k, v in row.items() if k != "name"}
 
 
+def row_check(text: str) -> tuple[str, bool]:
+    """The race editor's check of one row's settings text, as the classic page shows it under the row (and the new
+    UI's draft serves it per row): (the text, whether the row can be read). Unreadable text: "Cannot read this: ...";
+    settings a race shares (not in ALLOWED): "A race shares these, so a configuration cannot change them: ..."; else
+    what the row changes, or "The page's own settings". Only unreadable text makes a row that cannot be read: a shared
+    setting is reported, and the run-start check (validate) refuses it."""
+    try:
+        over = parse_overrides(text or "")
+    except ValueError as e:
+        return f"Cannot read this: {e}", False
+    bad = [k for k in over if k not in ALLOWED]
+    return (f"A race shares these, so a configuration cannot change them: {', '.join(bad)}" if bad else
+            f"Changes {', '.join(over)}" if over else "The page's own settings"), True
+
+
 def variant_configs(cfg) -> list[tuple[str, object, dict]]:
     """(name, TrainConfig, overrides) for every race row: the run's settings with the row's changes, race off."""
     base = dataclasses.replace(cfg, race=False, race_configs=[])

@@ -5,6 +5,7 @@ import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING } from '@shared/defaults'
 import type { AllModeDefaults, ModeDefaults } from '@shared/modes'
 import { RE_SYSTEM_PROMPT, reSampling } from '@shared/re'
 import type { AppSettings, Conversation, LoadConfig, ModelEntry } from '@shared/types'
+import { gateFake } from './helpers/gateFake'
 import {
   chatDefaultsFor,
   cloudPickerMode,
@@ -25,6 +26,8 @@ import {
 } from '../src/renderer/src/lib/modes'
 
 const calls: { channel: string; args: unknown[] }[] = []
+// The model gate as main runs it: a chat turn takes it, and its model load carries the token.
+const lock = gateFake()
 const listeners = new Map<string, ((p: unknown) => void)[]>()
 
 vi.stubGlobal('window', {
@@ -32,6 +35,12 @@ vi.stubGlobal('window', {
   rulz: {
     invoke: (channel: string, ...args: unknown[]) => {
       calls.push({ channel, args })
+      try {
+        const g = lock.handle(channel, args)
+        if (g) return Promise.resolve(g.value)
+      } catch (e) {
+        return Promise.reject(e)
+      }
       if (channel === 'conversations:save') {
         const c = args[0] as Conversation
         return Promise.resolve({ id: c.id, title: c.title, folder: null, pinned: false, createdAt: c.createdAt, updatedAt: c.updatedAt, messageCount: 0 })
@@ -412,7 +421,8 @@ describe('the chat store', () => {
     expect(cur.systemPrompt).toBe(`${RE_SYSTEM_PROMPT}\n\nRE note for A.`)
     expect(cur.sampling.temperature).toBe(0.22)
     const ensure = calls.find((c) => c.channel === 'instances:ensure')
-    expect(ensure?.args).toEqual(['A', 're'])
+    // The turn's model load carries the token of the chat turn holding the model gate.
+    expect(ensure?.args).toEqual(['A', 're', expect.stringMatching(/^gate-token-/)])
   })
 
   it('startRe without own settings keeps the built-in prompt and sampling', async () => {

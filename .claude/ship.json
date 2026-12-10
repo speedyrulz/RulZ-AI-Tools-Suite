@@ -304,6 +304,20 @@
       "wiki": { "pages": ["Model-Library*.md"] }
     },
     {
+      "id": "pose-match",
+      "name": "RulZ Pose and Body Match",
+      "paths": ["apps/RulZ-Pose-and-Body-Match/**"],
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/RulZ-Pose-and-Body-Match/posematch/__init__.py", "regex": "^__version__\\s*=\\s*\"([^\"]+)\"" },
+          { "path": "apps/RulZ-Pose-and-Body-Match/pyproject.toml", "regex": "^version\\s*=\\s*\"([^\"]+)\"" }
+        ]
+      },
+      "release": { "expectAssets": [] },
+      "wiki": { "pages": ["Pose-Match*.md"] }
+    },
+    {
       "id": "trainer-optimizer",
       "name": "RulZ AI Trainer Optimizer",
       "paths": ["apps/RulZ-AI-Trainer-Optimizer/**"],

@@ -24,9 +24,10 @@ interface ModelsState {
   activeModelId: string | null
   init: () => Promise<void>
   rescan: () => Promise<void>
-  load: (modelId: string, config: LoadConfig | null) => Promise<LoadedInstance | null>
+  /** `gateToken`: a job holding the model gate loads its own model (lib/modelLock.ts); without it, refused while the gate is held. */
+  load: (modelId: string, config: LoadConfig | null, gateToken?: string) => Promise<LoadedInstance | null>
   /** The model's loaded or loading instance whatever its settings, or a new one with its defaults. */
-  ensure: (modelId: string, mode?: AppMode) => Promise<LoadedInstance | null>
+  ensure: (modelId: string, mode?: AppMode, gateToken?: string) => Promise<LoadedInstance | null>
   /** Reads the mode settings again (after a save); an event that arrives meanwhile is newer and wins. */
   refreshModeDefaults: () => Promise<void>
   /** Saves one model's label; null forgets it. False (after a toast) when it could not be saved. */
@@ -132,9 +133,9 @@ export const useModels = create<ModelsState>((set, get) => {
       }
     },
 
-    load: (modelId, config) => loadWith(modelId, () => invoke('instances:load', modelId, config)),
+    load: (modelId, config, gateToken) => loadWith(modelId, () => invoke('instances:load', modelId, config, gateToken)),
 
-    ensure: (modelId, mode) => loadWith(modelId, () => invoke('instances:ensure', modelId, mode)),
+    ensure: (modelId, mode, gateToken) => loadWith(modelId, () => invoke('instances:ensure', modelId, mode, gateToken)),
 
     refreshModeDefaults: async () => {
       const seq = modeSeq

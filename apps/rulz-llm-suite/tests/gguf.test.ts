@@ -269,7 +269,8 @@ describe.runIf(existsSync(LIB))('real GGUF files', () => {
         const p = join(d, n)
         const st = statSync(p)
         if (st.isDirectory()) walk(p)
-        else if (/\.gguf$/i.test(n)) files.push(p)
+        // Later shards of a split model (-00002-of-00002.gguf) carry tensors only, no general.* keys.
+        else if (/\.gguf$/i.test(n) && Number(/-(\d+)-of-\d+\.gguf$/i.exec(n)?.[1] ?? '1') <= 1) files.push(p)
       }
     }
     walk(LIB)

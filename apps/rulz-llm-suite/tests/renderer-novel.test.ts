@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BibleEntry, NovelOutline, NovelProjectState, NovelTextFile } from '@shared/novel'
 import { defaultProject } from '@shared/novelPrompts'
 import { sceneHashKey } from '@shared/novelText'
+import { gateFake, type GateFake } from './helpers/gateFake'
 import {
   applyResult,
   buildRequest,
@@ -432,6 +433,7 @@ describe('novel store: data safety fixes', () => {
   let gate: { save: Promise<unknown> | null; journal: Promise<unknown> | null; read: Promise<unknown> | null }
   let texts: Record<string, { text: string; hash: string }>
   let saveHashes: number
+  let lock: GateFake
 
   const loadStore = async () => {
     vi.resetModules()
@@ -448,8 +450,11 @@ describe('novel store: data safety fixes', () => {
     gate = { save: null, journal: null, read: null }
     texts = { [PATH]: { text: 'A', hash: 'h1' }, 'style.md': { text: 'Style.', hash: 'hs' } }
     saveHashes = 1
+    lock = gateFake()
     const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
       calls.push({ channel, args })
+      const g = lock.handle(channel, args)
+      if (g) return g.value
       if (channel === 'novel:openProject') return projectState()
       if (channel === 'novel:readFile') {
         const path = args[1] as string

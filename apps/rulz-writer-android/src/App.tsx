@@ -16,6 +16,7 @@ import { leaveProject, Workspace } from './pages/Workspace'
 import { useAlerts } from './stores/alerts'
 import { isDarkTheme, useApp } from './stores/app'
 import { listenForFileChanges, resyncEditors, useEntry, useScene } from './stores/editor'
+import { listenForGuidedChanges, useGuided } from './stores/guided'
 import { useInterview } from './stores/interview'
 import { anyJobRunning, useJobs } from './stores/jobs'
 import { useLink } from './stores/link'
@@ -36,6 +37,7 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   listenForProjectChanges()
   listenForFileChanges()
   listenForAdventureChanges()
+  listenForGuidedChanges()
 
   // After every (re)connection: the computer let go of the project with the old connection, so open it again,
   // then send what was typed while away and pick up what happened on the computer.
@@ -48,6 +50,7 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
       void useAdventure.getState().refresh()
       if (project) {
         await useProject.getState().reopen()
+        if (useUi.getState().tab === 'guided') void useGuided.getState().refresh()
         await useJobs.getState().refresh(project.folder)
         resyncEditors()
       }
@@ -114,6 +117,7 @@ export function App() {
     useProject.setState({ state: null, projects: [], trash: [] })
     useJobs.getState().clear()
     useAdventure.getState().close()
+    useGuided.getState().reset()
     useUi.setState({ view: 'projects', sceneId: null })
   }, [currentId])
 

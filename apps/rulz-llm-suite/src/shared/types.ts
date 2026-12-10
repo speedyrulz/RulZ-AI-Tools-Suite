@@ -948,6 +948,11 @@ export interface ChatRequest {
   adapters?: LoadAdapter[] | null
   /** The caller already fitted the messages to the context (Writing mode): do not trim; fail if too large. */
   prefitted?: boolean
+  /**
+   * The window's model-gate token (gate:take). A window request to a model on this PC or a rental is refused without the
+   * current holder's token. Main strips it before the request runs.
+   */
+  gateToken?: string
 }
 
 export type StreamEvent =

@@ -1,0 +1,243 @@
+{
+ "review_default": [
+  {
+   "step": "review (default)",
+   "labels": [
+    "No dataset picked: pick one or more (Photos page), or create one on the Dataset tab.",
+    "No dataset: pick at least one (datasets), or set dataset_dir",
+    "No face or body references: likeness scores, the best checkpoint and early stop need them (Photos page, Advanced).",
+    "Downloads on start (cached after the first run): moss_image_base_int8_convrot.safetensors, qwen3.5_9b_int8_convrot.safetensors, flux2-vae_small.safetensors, 8-steps-dmd-lora.safetensors, moss_image_sft_lora_blocks_21_to_49_rank_512_bf16.safetensors",
+    "No sample prompts (or sampling is off): there will be no preview images while training.",
+    "Job",
+    "my_lora  ->  output\\my_lora/",
+    "Dataset",
+    "(none picked): ? images, ? captioned",
+    "Trigger word",
+    "(none)",
+    "Resolution",
+    "1 MP",
+    "Training",
+    "2000 steps, batch 1, lr 0.0001, adamw8bit, LoRA rank 16 / alpha 16",
+    "Model",
+    "MOSS-Image-Base (single files, downloaded on start)",
+    "GPUs",
+    "single GPU (cpu); model quant auto, text encoder quant auto",
+    "Adapter",
+    "LoRA, rank 16, alpha 16",
+    "Memory",
+    "gradient checkpointing on; no block swap",
+    "Previews",
+    "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)",
+    "Options",
+    "weight average 0.98",
+    "Experimental",
+    "none",
+    "Saving",
+    "every 250 steps; samples every 250 steps (0 prompts)"
+   ],
+   "start_enabled": false
+  }
+ ],
+ "review_identity": [
+  {
+   "step": "review (identity)",
+   "labels": [
+    "No dataset picked: pick one or more (Photos page), or create one on the Dataset tab.",
+    "No dataset: pick at least one (datasets), or set dataset_dir",
+    "No face or body references: likeness scores, the best checkpoint and early stop need them (Photos page, Advanced).",
+    "Downloads on start (cached after the first run): moss_image_base_int8_convrot.safetensors, qwen3.5_9b_int8_convrot.safetensors, flux2-vae_small.safetensors, 8-steps-dmd-lora.safetensors, moss_image_sft_lora_blocks_21_to_49_rank_512_bf16.safetensors",
+    "No sample prompts (or sampling is off): there will be no preview images while training.",
+    "Job",
+    "my_lora  ->  output\\my_lora/",
+    "Dataset",
+    "(none picked): ? images, ? captioned",
+    "Trigger word",
+    "(none)",
+    "Resolution",
+    "1 MP",
+    "Training",
+    "2000 steps, batch 1, lr 0.0001, adamw8bit, LoRA rank 16 / alpha 16",
+    "Model",
+    "MOSS-Image-Base (single files, downloaded on start)",
+    "GPUs",
+    "single GPU (cpu); model quant auto, text encoder quant auto",
+    "Adapter",
+    "LoRA, rank 16, alpha 16",
+    "Memory",
+    "gradient checkpointing on; no block swap",
+    "Previews",
+    "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)",
+    "Options",
+    "weight average 0.98",
+    "Experimental",
+    "none",
+    "Saving",
+    "every 250 steps; samples every 250 steps (0 prompts)",
+    "Likeness",
+    "face focus: references from your photos (face and body), likeness check every 25 steps"
+   ],
+   "start_enabled": false
+  }
+ ],
+ "review_race": [
+  {
+   "step": "review (race)",
+   "labels": [
+    "No dataset picked: pick one or more (Photos page), or create one on the Dataset tab.",
+    "No dataset: pick at least one (datasets), or set dataset_dir",
+    "No face or body references: likeness scores, the best checkpoint and early stop need them (Photos page, Advanced).",
+    "Downloads on start (cached after the first run): moss_image_base_int8_convrot.safetensors, qwen3.5_9b_int8_convrot.safetensors, flux2-vae_small.safetensors, 8-steps-dmd-lora.safetensors, moss_image_sft_lora_blocks_21_to_49_rank_512_bf16.safetensors",
+    "No sample prompts (or sampling is off): there will be no preview images while training.",
+    "Job",
+    "my_lora  ->  output\\my_lora/",
+    "Dataset",
+    "(none picked): ? images, ? captioned",
+    "Trigger word",
+    "(none)",
+    "Resolution",
+    "1 MP",
+    "Training",
+    "2000 steps, batch 1, lr 0.0001, adamw8bit, LoRA rank 16 / alpha 16",
+    "Model",
+    "MOSS-Image-Base (single files, downloaded on start)",
+    "GPUs",
+    "single GPU (cpu); model quant auto, text encoder quant auto",
+    "Adapter",
+    "LoRA, rank 16, alpha 16",
+    "Memory",
+    "gradient checkpointing on; no block swap",
+    "Previews",
+    "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)",
+    "Options",
+    "weight average 0.98",
+    "Race",
+    "3 racers (a: learning_rate=0.0001; b: learning_rate=0.0002; c: lora_rank=32); the lowest leaves after each round when it is at least 7.5 points behind the leader (else after 3 rounds too close to call)",
+    "Experimental",
+    "Configuration race",
+    "Saving",
+    "every 250 steps; samples every 250 steps (0 prompts)"
+   ],
+   "start_enabled": false
+  }
+ ],
+ "review_lora_alpha": [
+  {
+   "step": "review (lora_alpha)",
+   "labels": [
+    "No dataset picked: pick one or more (Photos page), or create one on the Dataset tab.",
+    "No dataset: pick at least one (datasets), or set dataset_dir",
+    "No face or body references: likeness scores, the best checkpoint and early stop need them (Photos page, Advanced).",
+    "Downloads on start (cached after the first run): moss_image_base_int8_convrot.safetensors, qwen3.5_9b_int8_convrot.safetensors, flux2-vae_small.safetensors, 8-steps-dmd-lora.safetensors, moss_image_sft_lora_blocks_21_to_49_rank_512_bf16.safetensors",
+    "No sample prompts (or sampling is off): there will be no preview images while training.",
+    "Job",
+    "my_lora  ->  output\\my_lora/",
+    "Dataset",
+    "(none picked): ? images, ? captioned",
+    "Trigger word",
+    "(none)",
+    "Resolution",
+    "1 MP",
+    "Training",
+    "2000 steps, batch 1, lr 0.0003, adamw8bit, LoRA rank 32 / alpha 8 (acts like lr 7.5e-05 at alpha = rank)",
+    "Model",
+    "MOSS-Image-Base (single files, downloaded on start)",
+    "GPUs",
+    "single GPU (cpu); model quant auto, text encoder quant auto",
+    "Adapter",
+    "LoRA, rank 32, alpha 8 (lr 3.0e-04 acts like 7.5e-05 at alpha = rank)",
+    "Memory",
+    "gradient checkpointing on; no block swap",
+    "Previews",
+    "12 steps, CFG 1, with the model's turbo LoRA + the SFT LoRA (Base previews with SFT's look)",
+    "Options",
+    "weight average 0.98",
+    "Experimental",
+    "none",
+    "Saving",
+    "every 250 steps; samples every 250 steps (0 prompts)"
+   ],
+   "start_enabled": false
+  }
+ ],
+ "review_finetune": [
+  {
+   "step": "review (finetune)",
+   "labels": [
+    "No dataset picked: pick one or more (Photos page), or create one on the Dataset tab.",
+    "No dataset: pick at least one (datasets), or set dataset_dir",
+    "No face or body references: likeness scores, the best checkpoint and early stop need them (Photos page, Advanced).",
+    "Downloads on start (cached after the first run): moss_image_base_int8_convrot.safetensors, qwen3.5_9b_int8_convrot.safetensors, flux2-vae_small.safetensors, 8-steps-dmd-lora.safetensors",
+    "No sample prompts (or sampling is off): there will be no preview images while training.",
+    "Job",
+    "my_lora  ->  output\\my_lora/",
+    "Dataset",
+    "(none picked): ? images, ? captioned",
+    "Trigger word",
+    "(none)",
+    "Resolution",
+    "1 MP",
+    "Training",
+    "2000 steps, batch 1, lr 1e-05, adafactor",
+    "Model",
+    "MOSS-Image-Base (single files, downloaded on start)",
+    "GPUs",
+    "single GPU (cpu); model quant auto, text encoder quant auto",
+    "Adapter",
+    "full fine-tune, extracting a LoRA of rank 64",
+    "Memory",
+    "gradient checkpointing on; no block swap",
+    "Previews",
+    "12 steps, CFG 1, with the model's turbo LoRA",
+    "Options",
+    "weight average 0.98",
+    "Experimental",
+    "Optimizer",
+    "Saving",
+    "every 250 steps; samples every 250 steps (0 prompts)"
+   ],
+   "start_enabled": false
+  }
+ ],
+ "race_one_row": [
+  {
+   "step": "race summary (one_row)",
+   "text": "Add at least two configurations."
+  }
+ ],
+ "race_probes_off": [
+  {
+   "step": "race summary (probes_off)",
+   "text": "Set 'Probe every N steps' above: the race runs on the probes."
+  }
+ ],
+ "race_drop_lowest": [
+  {
+   "step": "race summary (drop_lowest)",
+   "text": "3 configurations: 2 rounds and 5 probes, about 2150 training steps in all (1.1x the 2000-step run)."
+  }
+ ],
+ "race_relay": [
+  {
+   "step": "race summary (relay)",
+   "text": "Relay of 3 configurations: 20 rounds, after each one everyone continues from its winner; 3000 training steps in all (3x the run)."
+  }
+ ],
+ "race_relay_pick": [
+  {
+   "step": "race summary (relay_pick)",
+   "text": "Relay of 3 configurations: 21 rounds, after each one everyone continues from the racer you pick; 3030 training steps in all (3x the run). Steps must be a multiple of 50."
+  }
+ ],
+ "race_nobody_dropped": [
+  {
+   "step": "race summary (nobody_dropped)",
+   "text": "3 configurations, nobody dropped for being behind: each trains up to 1000 steps, at most 3000 training steps in all (3x the run). A configuration leaves after 3 probes without improvement, unless its likeness is rising again; the winner is the best score anyone reached."
+  }
+ ],
+ "race_too_few_steps": [
+  {
+   "step": "race summary (too_few_steps)",
+   "text": "3 configurations: 2 rounds and 5 probes, about 600 training steps in all (2.0x the 300-step run)."
+  }
+ ]
+}

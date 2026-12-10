@@ -186,8 +186,9 @@ def _filled_form(cfg: TrainConfig) -> webui.Form:
 
 def test_loaded_settings_without_a_field_survive_to_config():
     """weight_decay, lora_dropout, the hull_* tuning, cache_dir...: no field on the Train page, so a loaded config's
-    values are kept (Load then Start or Save), not replaced by the defaults; model_arch goes back to auto, the family
-    following the model picked on the page. Each dataset keeps its own trigger, class and kind."""
+    values are kept (Load then Start or Save), not replaced by the defaults; model_arch is the loaded type while it is
+    in force (stage 2b B2: the default MOSS path does not say krea2, so it is written), never the base's. Each dataset
+    keeps its own trigger, class and kind."""
     loaded = TrainConfig(weight_decay=0.0, lora_dropout=0.1, hull_clip=3.0, cache_dir="mycache", model_arch="krea2",
                          datasets=[{"path": "a", "trigger": "ohwx", "class": "man", "kind": "person"}])
     f = _filled_form(loaded)
@@ -196,7 +197,9 @@ def test_loaded_settings_without_a_field_survive_to_config():
     f.w["datasets"].value = loaded.datasets  # (the picker's own getter rebuilds these from its rows)
     out = f.to_config()
     assert (out.weight_decay, out.lora_dropout, out.hull_clip, out.cache_dir) == (0.0, 0.1, 3.0, "mycache")
-    assert out.model_arch == "auto" and out.datasets[0]["trigger"] == "ohwx"
+    assert out.model_arch == "krea2" and out.datasets[0]["trigger"] == "ohwx"
+    f.explicit_arch = None  # (no type in force: auto, never the loaded config's own model_arch through the base)
+    assert f.to_config().model_arch == "auto"
     assert webui.Form().w == {}  # (a fresh page without a loaded config: the defaults, as before)
 
 
@@ -485,3 +488,106 @@ def test_ema_on_cpu_goes_to_the_page_and_back():
     assert f.to_config().ema_on_cpu == "off"
     f.w["ema_on_cpu"].value = None  # an emptied box is the default
     assert f.to_config().ema_on_cpu == "auto"
+
+
+# ---- the Wizard's bookkeeping in the page's saved state ("wizard_model_auto", stage 2b B3)
+
+@pytest.mark.parametrize("family", sorted(webui.MODEL_WIZARD_AUTO))
+@pytest.mark.parametrize("goal", sorted(webui.WIZARD_GOALS))
+def test_the_wizards_family_values_survive_the_saved_files_json(family, goal):
+    """Every value the Wizard can record as applied (its recommendation per family and goal) or as displaced (the
+    plain value or the form's default) reads back _same after persist's json.dumps(default=str) and a load."""
+    recs = webui.wizard_recommendations(TrainConfig(model_arch=family), goal, [], None)
+    applied = {k: recs[k][0] for k in webui.MODEL_WIZARD_AUTO[family] if k in recs}
+    form = webui.headless_form()
+    prev = {k: (webui.MODEL_AUTO_OFF[k], form.w[k].value) for k in applied}
+    back = json.loads(json.dumps({"applied": applied, "prev": prev}, indent=1, default=str))
+    assert applied and set(back["applied"]) == set(applied)
+    for k, v in applied.items():
+        assert webui._same(back["applied"][k], v) and webui._same(v, back["applied"][k]), (k, v, back["applied"][k])
+        for i, p in enumerate(prev[k]):
+            assert webui._same(back["prev"][k][i], p), (k, p, back["prev"][k][i])
+
+
+def _bare_wizard(set_up=True) -> "webui.Wizard":
+    """The Wizard's bookkeeping alone (no page): its own methods on a headless form (MOSS-Image, nothing loaded)."""
+    w = object.__new__(webui.Wizard)
+    w.f, w.set_up = webui.headless_form(), set_up
+    w.model_auto_family, w.model_auto_applied, w.model_auto_prev, w.model_auto_loads = "", {}, {}, 0
+    return w
+
+
+MOSS_MEMBER = {"family": "moss_image", "applied": {"timestep_sampling": "reference", "weight_decay": 1e-4},
+               "prev": {"weight_decay": 0.01}}
+
+
+def test_a_valid_saved_member_is_put_back_and_is_current():
+    w = _bare_wizard()
+    w.restore_model_auto(json.loads(json.dumps(MOSS_MEMBER)))
+    assert (w.model_auto_family, w.model_auto_applied, w.model_auto_prev) == \
+        ("moss_image", MOSS_MEMBER["applied"], MOSS_MEMBER["prev"])
+    assert not w.model_auto_stale() and w.model_auto_state() == MOSS_MEMBER
+
+
+@pytest.mark.parametrize("member", [
+    None,  # a file of 4.75.1 or older, or one saved while the Wizard was not set up or stale
+    {**MOSS_MEMBER, "family": "ideogram4", "applied": {"network_type": "lokr"}, "prev": {}},  # another family
+    {**MOSS_MEMBER, "family": "no_such_family"},
+    {**MOSS_MEMBER, "applied": {"optimizer": "adamw"}, "prev": {}},  # a key the family does not apply
+    {**MOSS_MEMBER, "prev": {"timestep_shift": 1.0}},  # displaced but never applied
+    {**MOSS_MEMBER, "applied": ["weight_decay"]},
+    {**MOSS_MEMBER, "applied": {"weight_decay": [1e-4]}},
+    {"family": "moss_image"}, "moss_image", [1, 2]])
+def test_a_saved_member_that_does_not_fit_notes_the_forms_family_with_nothing_applied(member):
+    """Set up: the family noted at restore time, nothing applied, current (not the stale mark: the page's saved state
+    must not change at the first refresh)."""
+    w = _bare_wizard()
+    w.model_auto_family, w.model_auto_applied = "ideogram4", {"network_type": "lokr"}  # (what was there is no evidence)
+    w.model_auto_prev = {"network_type": "lora"}
+    w.restore_model_auto(member)
+    assert (w.model_auto_family, w.model_auto_applied, w.model_auto_prev) == ("moss_image", {}, {})
+    assert not w.model_auto_stale()
+    assert w.model_auto_state() == {"family": "moss_image", "applied": {}, "prev": {}}
+
+
+@pytest.mark.parametrize("member", [None, MOSS_MEMBER])
+def test_a_wizard_not_set_up_gets_a_fresh_wizards_bookkeeping(member):
+    """Not set up (a page that never used it, the Train tab's Reset): empty and current, whatever was there or saved;
+    so experiment_off answers as on a fresh page (a style goal's timestep setting: logsnr)."""
+    w = _bare_wizard(set_up=False)
+    w.model_auto_family, w.model_auto_applied = "moss_image", {"timestep_sampling": "reference"}
+    w.model_auto_prev, w.model_auto_loads = {"timestep_sampling": "logit_normal"}, -1
+    w.restore_model_auto(member)
+    assert (w.model_auto_family, w.model_auto_applied, w.model_auto_prev) == ("", {}, {})
+    assert not w.model_auto_stale() and w.model_auto_state() is None
+    w.goal = "style"
+    ts = next(ex for ex in webui.EXPERIMENTS if ex["key"] == "timestep_sampling")
+    assert w.experiment_off(ts) == "logsnr"
+
+
+def test_a_form_that_gives_no_config_gets_the_stale_mark():
+    w = _bare_wizard()
+
+    def broken():
+        raise ValueError("a field mid-edit")
+
+    w.f.to_config = broken
+    w.restore_model_auto(MOSS_MEMBER)
+    assert w.model_auto_loads == -1 and w.model_auto_stale() and w.model_auto_state() is None
+
+
+def test_refresh_and_the_restore_read_the_family_from_one_method():
+    """A1: Wizard.family_of is the one expression; refresh and restore_model_auto call it (no second copy)."""
+    import inspect
+
+    assert webui.Wizard.family_of(TrainConfig(model_arch="ideogram4")) == "ideogram4"
+    for name in ("refresh", "restore_model_auto"):
+        src = inspect.getsource(getattr(webui.Wizard, name))
+        assert "self.family_of(" in src and "arch_name()" not in src, name
+
+
+def test_the_member_is_null_while_the_wizard_is_stale():
+    w = _bare_wizard()
+    w.restore_model_auto(MOSS_MEMBER)
+    w.model_auto_loads = -1
+    assert w.model_auto_state() is None

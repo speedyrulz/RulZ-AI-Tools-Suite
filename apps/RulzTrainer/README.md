@@ -134,8 +134,14 @@ Datasets, GPUs), the live run pill and the light/dark switch. Since 4.75.0 **Run
 this PC and in Previous Runs, grouped by state, with the queue; and a page per run with its numbers, loss and likeness
 charts, newest pictures, every picture by step, the training maps, the log and the saved files, plus Stop, Kill, Drop
 and Continue from for a race, rename, remove and Keep newest N. A Settings page (gear menu) holds notifications, what
-happens when the queue ends, the Previous Runs save folder and the ComfyUI LoRA folder. It works on a phone too. Train,
-Compare, Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
+happens when the queue ends, the Previous Runs save folder and the ComfyUI LoRA folder. It works on a phone too.
+Since 4.84.0 **Train** works too, with every setting (All settings): eight sections with their sub-groups, the
+same show/hide and greyed-out rules as the classic Train tab, a summary of what will run with its problems, Start and
+Add to queue, the config menu (load, upload, save, download, Undo, reset, and moving the settings to and from the classic
+page), the dataset rows, the configuration race editor, and the model link with its Check button and the Civitai token
+box. On the Runs page, Run again opens a run's settings on Train under a new name. The settings you edit are kept on
+the Trainer itself, so a second tab or your phone sees the same ones. The Guided view, recipes and the setup Wizard's
+steps come later. Compare, Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
 exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
 (comma-separated). Its rules for developers are in [docs/new-ui-contract.md](docs/new-ui-contract.md).
@@ -1339,6 +1345,44 @@ the CPU tests check the maths and the schedule with a stand-in model only. One k
 after the grow starts between two of the model's distilled heads (about 0.94 at 6 steps), and the heads are picked as
 for any step off the grid, from the nearest grid point (as ComfyUI does), not by the exact share of the step each head
 covers.
+
+### Big renders, saved smaller (`sample_downscale`)
+
+With `sample_downscale: 2` (Train tab, Samples: "Save samples at 1/n size"; 1 = off, the default; 1 to 4) every sample
+and every likeness probe is rendered at the size you set and saved at 1/n of its width and height, each saved pixel the
+plain average of an n x n block (PIL's box filter; a side n does not divide rounds up and its last block averages the
+pixels that are there). The probes are scored on the saved picture. It covers training samples, probes, prompt checks and
+the pictures a remote render hands back (they run the same code); video clips, self-training pictures and LoRA tests are
+saved as rendered.
+
+MiniMax-H3-Image is the reason. Community reports (banodoco Discord) say the model is tuned for 16 MP (about 4096 x 4096)
+and renders badly at 1 MP and below, and that the usual practice is to render big and scale down 2x a side. So picking
+the MiniMax-H3-Image model on the Train tab moves the sample resolution to 16 MP (4096 x 4096 at 1:1; the list now goes
+up to 16 MP), the probe size to 2048 and the downscale to 2 (samples saved at 2048, probes at 1024), and the Wizard
+recommends the same three values. This only happens while the three are still the previous model's starting values
+(1 MP, 512, 1): a value you changed stays, and picking another model moves them back the same way. These defaults are
+community reports and have not been measured here: a 16 MP render is also about 16 times the tokens of a 1 MP one, so
+check the time and memory of a sample on your card.
+
+### Step count of a distilled model
+
+MiniMax-H3-Image is distilled for 6 steps (the checkpoint's own 6 noise levels, one output head each). At any other step
+count the trainer reads that schedule at in-between points and Euler overcooks the picture, yet the generic defaults are
+12 sample steps and 8 probe steps. Samples or probes set to another count now log a warning when the run starts
+("Samples render 8 steps, but MiniMax-H3-Image is distilled for 6: ... set 6"); nothing is changed for you. The
+Wizard sets 6 for both. (P-H3-Image is not covered: off its 8-step grid it switches to H3's own shift-12 schedule rather
+than reading the grid at in-between points.)
+
+### LCM-style sampler in MiniMax-H3-Image (`sample_sampler`, `sample_lcm_noise`, `sample_lcm_noise_end`)
+
+`sample_sampler: lcm` (Train tab, Attention kernel: "Sampler (H3 Image)"; `euler`, the model's own, is the default and
+renders exactly as before) swaps the update of every sample and probe render of a MiniMax-H3-Image run: each step takes
+the model's clean estimate x0 = x - sigma * v and, except on the last step, puts it back at the next noise level with
+fresh Gaussian noise, x_next = (1 - sigma_next) * x0 + sigma_next * s * eps. The noise strength s goes in a straight line
+from `sample_lcm_noise` (0.95) on the first noisy step to `sample_lcm_noise_end` (0.90) on the last one. The noise comes
+from its own seeded generator, so a render repeats exactly. It works with the speed boost and with CFG as Euler does;
+other models ignore the setting. The community finds this "less crusty" than Euler; that is a report, not something
+measured here, and the CPU tests check only the maths with a stand-in model.
 
 ## Settings a model cannot use
 
@@ -4981,8 +5025,8 @@ VAE (16 channels; the FLUX.2 VAE, also called `ae.safetensors`, is refused). LoR
   blocks (`q`, `k`, `v`, `o`, `ffn_up_gate`, `ffn_down`); `modulation` and `embed` are extras and off. The wizard suggests
   rank 16 with alpha 16, learning rate 1e-4 and 0.5 to 1 MP for a LoRA (Fizgig: rank 16, 1e-4 to 2e-4 at 0.5 MP;
   ai-toolkit: rank 32, 1e-4; OneTrainer: 3e-4 with alpha 1), and for a full fine-tune 5e-5 with Adafactor (Fizgig: 1e-5
-  changed nothing, 1e-4 was strong). A fine-tune of Turbo loses its few-step behaviour and RulZ AI Trainer leaves the
-  adapter off for it (Fizgig keeps it on): fine-tune Base.
+  changed nothing, 1e-4 was strong). A fine-tune of Turbo loses its few-step behaviour: fine-tune Base. Since 4.86.0 a Turbo
+  fine-tune keeps the training adapter on, as Fizgig does (never in the saved changes or the extracted LoRA).
 - **Samples.** Turbo 8 steps at CFG 1; Base 25 steps at CFG 4 with a negative prompt (ComfyUI's template; Tongyi's own
   pipeline uses shift 6 and 28 to 50 steps).
 - **Memory.** Fizgig's peaks for a rank-16 LoRA at 1 MP with gradient checkpointing and a preview included, on its own
@@ -5176,9 +5220,14 @@ Editing (before / after pair) training is not in this release, nor are slider Lo
   256, AdamW at 1e-5, batch 48 on 8 GPUs), `reference` timesteps, 512 + 768 px buckets for a character, batch size 1.
 - **Samples** are 12 steps at CFG 1 (Ideogram's V4_6_TURBO_12 sampling): one pass per step, no unconditional model, so
   the negative prompt is not used. There is no turbo LoRA.
-- **Training adapter.** Off by default (`training_adapter: auto` is none for 4.6). To try ostris' adapter, download
-  `ideogram46_training_adapter_v1.safetensors` from [ostris/ideogram_4_training_adapter](https://huggingface.co/ostris/ideogram_4_training_adapter)
-  and set *Training adapter* to that file. Not compared here yet.
+- **Training adapter.** On by default since 4.83.0: `training_adapter: auto` downloads Fizgig's
+  `fizgig_ideogram_4.6_training_adapter.safetensors` (85 MB) from [ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter](https://huggingface.co/ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter),
+  on at strength 1 while the LoRA trains, off for samples and probes, never saved. Fizgig's test (24 photos of one
+  person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture; the two met by
+  epoch 70. Not compared here yet. A full fine-tune keeps it on too, as Fizgig trains it (never in the fine-tune's saved changes or the
+  LoRA extracted from them); *Training adapter: none* turns it off. To try
+  ostris' adapter instead, download `ideogram46_training_adapter_v1.safetensors` from [ostris/ideogram_4_training_adapter](https://huggingface.co/ostris/ideogram_4_training_adapter)
+  and set *Training adapter* to that file.
 - **LoRAs** are saved in Ideogram 4's layout; ComfyUI needs Ideogram 4.6 support to load them.
 - **Licence**: [Ideogram 4.6 Non-Commercial](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL).
   Read it before sharing a LoRA or using images commercially.

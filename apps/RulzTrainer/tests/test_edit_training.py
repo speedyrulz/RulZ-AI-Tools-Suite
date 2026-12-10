@@ -383,5 +383,8 @@ def test_checkrun_evaluates_the_edit_check(tmp_path):
 
 
 def test_the_blanket_edit_guard_is_gone():
-    source = inspect.getsource(Trainer._run)
-    assert "not yet available" not in source and "edit_run_settings" in source
+    from rulztrainer import runplan
+
+    source = inspect.getsource(Trainer._run)  # (its first checks are runplan.first_checks since release 2, stage 3b)
+    assert "not yet available" not in source and "runplan.first_checks(cfg" in source
+    assert "edit_run_settings(cfg)" in inspect.getsource(runplan.first_checks)

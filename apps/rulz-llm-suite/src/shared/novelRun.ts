@@ -695,24 +695,23 @@ export interface GenInput {
   maxTokens: number
   /** JSON schema for structured actions. */
   schema?: object
-  /** Free text, no thinking (the interview): defaults to whether the action is a prose action. */
+  /** Free text (the interview). Kept for callers; thinking is now off for every Writing request either way. */
   prose?: boolean
   onDelta?: (text: string) => void
   onProgress?: (fraction: number | null) => void
 }
 
-const wantsProse = (input: Pick<GenInput, 'action' | 'prose'>): boolean => input.prose ?? isProseAction(input.action)
-
 /** The sampling a request goes out with: project settings, a given seed and reply size, and the schema for structured actions. */
 export function samplingFor(base: SamplingParams, input: Pick<GenInput, 'seed' | 'maxTokens' | 'schema' | 'action' | 'prose'>): SamplingParams {
-  const structured = !wantsProse(input)
   return {
     ...base,
     seed: input.seed,
     maxTokens: input.maxTokens,
     jsonSchema: input.schema ? JSON.stringify(input.schema) : '',
-    // Structured actions may think; prose never does (it would eat the reply budget).
-    thinking: structured ? (base.thinking === 'off' ? 'auto' : base.thinking) : 'off'
+    // No Writing action thinks, the structured ones included: a thinking model can spend the whole reply budget
+    // reasoning and send no text (seen 2026-12-10 on Literotica-Writer-26B-A4B: Summarize chapter and Plan chapters
+    // came back empty at 1024 tokens). The schema still shapes the reply. Same fix as Adventure's choices (0.28.1).
+    thinking: 'off'
   }
 }
 
@@ -748,7 +747,8 @@ export function startGeneration(input: GenInput, backend: GenBackend): GenHandle
     sampling: samplingFor(input.sampling, input),
     adapters: input.adapters,
     overflow: 'stop',
-    disableThinking: wantsProse(input),
+    // Every Writing request goes out with thinking off (see samplingFor).
+    disableThinking: true,
     prefitted: true
   }
   backend.start(req).catch((e) => end({ text, error: errorMessage(e), stopped: false }))

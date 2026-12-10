@@ -30,9 +30,10 @@ from types import SimpleNamespace
 
 from fastapi import Request
 from nicegui import app, background_tasks, run, ui
+from nicegui.binding import BindableProperty
 
 from rulztrainer.archs import get_arch
-from rulztrainer.config import (ANIMA_TURBO_SAMPLE, AUTOMAGIC, KEEL, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES,
+from rulztrainer.config import (ANIMA_TURBO_SAMPLE, AUTOMAGIC, KEEL, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, VIDEO_DATA_PRESETS,
                                 ARCH_FULL_SAMPLE, ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, WAN_EXPERTS,
@@ -52,17 +53,18 @@ from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
 from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_small_mp as element_boost_too_small_mp
 # the new UI's server side (rulztrainer/app): the job state both UIs share, the Fleet, the is-this-PC check
-from rulztrainer.app import fleet as app_fleet, jobs as job_state
+from rulztrainer.app import configfiles, fleet as app_fleet, jobs as job_state
 from rulztrainer.app.jobs import JOB
 from rulztrainer.app.security import PROXY_HEADERS, is_local_viewer
 # the classic form's Model rules and the tables they read, shared with the headless form (the new UI's settings draft)
 from rulztrainer.app import rules as form_rules
 from rulztrainer.app.rules import (CUSTOM, EXTRA_TARGETS, FAMILY_FORM_KEYS, FAMILY_MODE_VALUES, FILE_QUANT_LABELS,
                                    FILE_SOURCE, FORM_FAMILY_KEYS, HF_ONLY_ARCHS, HF_SOURCE, LTX_ARCHS, MERGE_EXPERTS,
-                                   N_BLOCKS, N_BLOCKS_MAX, PRODIGYPLUS_LOCKS, TARGETS, _LORA_MODE_VALUES, anima_29b,
-                                   default_save_path, family_blocks, file_quant_options, is_wan22_14b_arch,
-                                   merge_loras_clean, preset_arch, schedule_reason, single_file_source_allowed,
-                                   sync_alpha_scale, sync_schedule, sync_weight_noise)
+                                   N_BLOCKS, N_BLOCKS_MAX, PRODIGYPLUS_LOCKS, SUBJECT_ISOLATION_KEYS, SUBJECT_REG_KEYS,
+                                   TARGETS, _LORA_MODE_VALUES, anima_29b, default_save_path,
+                                   family_blocks, file_quant_options, is_wan22_14b_arch, merge_loras_clean,
+                                   model_state, new_training_note, preset_arch, reset_subject_settings, schedule_reason,
+                                   single_file_source_allowed, sync_alpha_scale, sync_schedule, sync_weight_noise)
 try:  # renting a vast.ai GPU and sending a run there: a missing or broken module only leaves it out
     from rulztrainer import vastui
 except Exception as _vast_error:  # noqa: BLE001
@@ -99,9 +101,7 @@ def is_ltx_arch(family: str) -> bool:
 WAN22_14B_TOOLS_REASON = "Not available for Wan 2.2 A14B yet (two-expert LoRA pairs)."
 
 
-def transformer_file_label(family: str) -> str:
-    """Label for the primary diffusion-model file field (relabelled for Wan 2.2 A14B's high-noise expert)."""
-    return "High-noise expert file (optional)" if is_wan22_14b_arch(family) else "Diffusion model file (optional)"
+transformer_file_label = form_rules.transformer_file_label  # (the draft serves the same label: rules.py)
 
 
 def wan22_14b_field_visible(field: str, family: str, *, turbo_mode: str = "auto", wan_experts: str = "both") -> bool:
@@ -129,21 +129,22 @@ def _keyframe_config(preset: str, model_path: str = "", sample_model_path: str =
                        finetune=bool(finetune))
 
 
-def h3_keyframes_visible(preset: str, model_path: str = "", **kw) -> bool:
+def h3_keyframes_visible(preset: str, model_path: str = "", family: str | None = None, **kw) -> bool:
     """True when the form's run is MiniMax H3 and its samples render the FL2VA base: its sample clips can start / end
     on a picture (sample_start_images / sample_end_images). The rule is config.TrainConfig.h3_fl2va_base's: the
     sampling model when one is set (not on a fine-tune), else the training model's file (files) or path. kw:
-    sample_model_path, transformer_file, files, finetune (form_keyframe_args)."""
+    sample_model_path, transformer_file, files, finetune (form_keyframe_args). family: the family the page's show and
+    hide read (its ModelShowHide); None: the preset's or the path's."""
     # (the family as the form shows it, preset_arch: never from a kept single file's name)
-    return (preset_arch(preset, model_path) == "minimax_h3"
-            and _keyframe_config(preset, model_path, **kw).h3_fl2va_base())
+    family = preset_arch(preset, model_path) if family is None else family
+    return family == "minimax_h3" and _keyframe_config(preset, model_path, **kw).h3_fl2va_base()
 
 
-def h3_references_visible(preset: str, model_path: str = "", **kw) -> bool:
+def h3_references_visible(preset: str, model_path: str = "", family: str | None = None, **kw) -> bool:
     """The sample reference pictures field (and whether to_config keeps its value): the form's run is MiniMax H3 and
-    its samples render the Ref2VA base, h3_keyframes_visible's rule for the other base (kw: as there)."""
-    return (preset_arch(preset, model_path) == "minimax_h3"
-            and not _keyframe_config(preset, model_path, **kw).h3_fl2va_base())
+    its samples render the Ref2VA base, h3_keyframes_visible's rule for the other base (family, kw: as there)."""
+    family = preset_arch(preset, model_path) if family is None else family
+    return family == "minimax_h3" and not _keyframe_config(preset, model_path, **kw).h3_fl2va_base()
 
 
 def reference_lines(text: str) -> list[str]:
@@ -155,11 +156,12 @@ def reference_lines(text: str) -> list[str]:
     return lines
 
 
-def sample_start_images_visible(preset: str, model_path: str = "", **kw) -> bool:
+def sample_start_images_visible(preset: str, model_path: str = "", family: str | None = None, **kw) -> bool:
     """The sample start pictures field (and whether to_config keeps its value): Wan 2.2 I2V-A14B's start pictures,
-    or MiniMax H3 FL2VA's first frames (kw: as h3_keyframes_visible)."""
-    family = preset_arch(preset, model_path)
-    return wan22_14b_field_visible("sample_start_images", family) or h3_keyframes_visible(preset, model_path, **kw)
+    or MiniMax H3 FL2VA's first frames (family, kw: as h3_keyframes_visible)."""
+    family = preset_arch(preset, model_path) if family is None else family
+    return (wan22_14b_field_visible("sample_start_images", family)
+            or h3_keyframes_visible(preset, model_path, family=family, **kw))
 
 
 def form_keyframe_args(w: dict) -> dict:
@@ -178,6 +180,8 @@ def model_files_allowed(preset: str, model_path: str = "") -> bool:
     return single_file_source_allowed(preset_arch(preset, model_path))
 QUANTS = ["auto", "none", "int8", "int8_convrot", "nvfp4"]
 MP_OPTIONS = {mp: f"{mp:g} MP ({mp_to_side(mp)}^2)" for mp in MEGAPIXEL_CHOICES}
+SAMPLE_MP_OPTIONS = {mp: f"{mp:g} MP ({mp_to_side(mp)}^2)" for mp in SAMPLE_MP_CHOICES}  # (+ 6 / 8 / 12 / 16 MP)
+SAMPLER_OPTIONS = {"euler": "Euler (the model's own)", "lcm": "LCM-style (community report, not measured here)"}
 TURBO_MODES = {"auto": "The model's turbo LoRA (downloaded)", "none": "None: full-quality sampling",
                "file": "A LoRA file"}
 SAMPLE_LORA_MODES = {"auto": "The model's sampling LoRA (downloaded; MOSS-Image Base: the SFT LoRA)", "none": "None",
@@ -185,7 +189,7 @@ SAMPLE_LORA_MODES = {"auto": "The model's sampling LoRA (downloaded; MOSS-Image 
 ADAPTER_MODES = {"auto":"The model's training adapter (downloaded; Qwen-Image 2.1)", "none": "None",
                  "file": "A LoRA file"}
 ADAPTER_MODES["auto"] = ("The model's training adapter (downloaded; Qwen-Image 2.1, MiniMax H3, P-H3-Image, "
-                         "MiniMax-H3-Image, Z-Image Turbo)")
+                         "MiniMax-H3-Image, Z-Image Turbo, Ideogram 4.6)")
 SAMPLE_ASPECTS = {"1:1": "1:1 square", "4:5": "4:5 portrait", "3:4": "3:4 portrait", "2:3": "2:3 portrait",
                   "9:16": "9:16 portrait", "5:4": "5:4 landscape", "4:3": "4:3 landscape", "3:2": "3:2 landscape",
                   "16:9": "16:9 landscape", "21:9": "21:9 wide"}
@@ -207,7 +211,7 @@ def size_aspect(width: int, height: int) -> tuple[str, float]:
 
     ratio = width / max(1, height)
     aspect = min(SAMPLE_ASPECTS, key=lambda k: abs(math.log(ratio * float(k.split(":")[1]) / float(k.split(":")[0]))))
-    mp = min(MEGAPIXEL_CHOICES, key=lambda m: abs(m - width * height / 2 ** 20))
+    mp = min(SAMPLE_MP_CHOICES, key=lambda m: abs(m - width * height / 2 ** 20))
     return aspect, mp
 
 
@@ -418,8 +422,9 @@ def load_form_state() -> dict | None:
 
 def save_form_state(text: str) -> bool:
     """Write the file whole or not at all (a reload can read it at any moment). False: not written this time, which
-    also covers Windows briefly locking the file while another page reads it."""
-    tmp = FORM_FILE.with_name(f"{FORM_FILE.name}.{os.getpid()}.tmp")
+    also covers Windows briefly locking the file while another page reads it. The temporary file is the writing
+    thread's own (the page's event loop and the new UI's draft/to-classic, in a worker thread, write this file)."""
+    tmp = FORM_FILE.with_name(f"{FORM_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, FORM_FILE)
@@ -470,19 +475,14 @@ def probe_preset_options(kind: str) -> dict:
 
 
 def config_file_name(job_name: str) -> str:
-    """A job name as a file name that is safe on every system."""
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", job_name).strip(" .")
-    return f"{name or 'config'}.yaml"
+    """A job name as a file name that is safe on every system (rulztrainer/app/configfiles.py's, which the new UI's
+    config.yaml download names its file with too)."""
+    return configfiles.config_file_name(job_name)
 
 
 def _is_repo_example(path: str) -> bool:
     """configs/example.yaml ships with the repo; never modify it (a local change would block `git pull`)."""
-    p = Path(path)
-    p = p if p.is_absolute() else ROOT / p
-    try:
-        return p.resolve() == (ROOT / "configs" / "example.yaml").resolve()
-    except OSError:
-        return False
+    return configfiles.is_repo_example(path, ROOT)
 
 
 def dialog_start_dir(initial: str = "") -> str:
@@ -695,50 +695,125 @@ def start_training(cfg: TrainConfig) -> str:
         return _start_training(cfg)
 
 
+def start_training_result(cfg: TrainConfig) -> dict:
+    """start_training for a caller that needs more than the message (the new UI's POST /draft/start): {"ok": started,
+    "message": start_training's text, "job_dir": the started run's folder or None}. The same checks and the same
+    start, under the same lock. An exception after the process was started (recording the job) does not hide that it
+    started: {"ok": True, ..., "notice": what failed}; one before it passes to the caller."""
+    with JOB.start_lock:
+        before = JOB.proc
+        try:
+            return _start_run(cfg)
+        except Exception as e:
+            proc = JOB.proc
+            if proc is None or proc is before:
+                raise
+            return {"ok": True, "message": f"Started job '{cfg.job_name}' (pid {proc.pid}).",
+                    "job_dir": JOB.job_dir, "notice": f"The run started, but recording it failed: "
+                                                      f"{type(e).__name__}: {e}"}
+
+
+def start_checks(cfg: TrainConfig, recovery_note: str | None = None, *, reattach: bool = True, merge_issues=None,
+                 guard: bool = False):
+    """Start's refusals in the order Start checks them, each a text as Start shows it; a caller takes the first
+    (start_refusal) or all of them (the new UI's blocking). Writes nothing. reattach=False: the job state as this
+    process knows it (jobs.current), without picking up a job another WebUI started (the new UI's summary; the click
+    checks again with reattach). merge_issues: merge_loras_issues(cfg) when the caller already has them. guard: a
+    check that raises is itself a refusal ("<Type>: <text>") and the checks after it still run (blocking); without it
+    the exception passes, as classic Start has it."""
+    from rulztrainer.runplan import check_state_paths
+
+    def state_paths():
+        try:
+            check_state_paths(cfg)
+        except ValueError as e:
+            return str(e)
+        return None
+
+    def running():
+        if reattach:
+            reattach_job()
+        return "A training job is already running." if _running() else None
+
+    def live_test():
+        live = lt_live_test()  # a LoRA test owns its GPUs until it ends (Test LoRAs tab)
+        return (f"Not started: LoRA test {live} is running and uses the GPUs. Wait for it or stop it first."
+                if live else None)
+
+    def datasets():
+        missing = [sp.path or "(none picked)" for sp in cfg.dataset_specs()
+                   if not sp.path or not Path(sp.path).is_dir()]
+        return f"Dataset folder not found: {', '.join(missing)}" if missing else None
+
+    def reg():
+        return f"Regularisation folder not found: {cfg.reg_dir}" \
+            if cfg.reg_dir and not Path(cfg.reg_dir).is_dir() else None
+
+    def foreign():
+        found = cfg.foreign_sampling_files()  # TrainConfig.validate refuses it in the job too: said here instead
+        return (f"Not started: this run trains {cfg.arch_name()}, but these settings name another model's files: "
+                f"{'; '.join(found)}. Clear them (or set auto).") if found else None
+
+    def link():
+        problem = modellink.link_problem(cfg)  # a model link: the offline rules (downloaded at the run's start)
+        return f"Not started: {problem}" if problem else None
+
+    def files():
+        if cfg.model_source == "files":
+            for n in ("transformer_file", "text_encoder_file", "vae_file"):
+                if getattr(cfg, n) and not Path(getattr(cfg, n)).is_file():
+                    return f"{n} not found: {getattr(cfg, n)!r}"
+        return None
+
+    def turbo():
+        lost = cfg.missing_turbo_lora_files()  # before the model loads: attaching it would fail after the whole load
+        return (f"Not started: {'; '.join(lost)} not found. Pick the file again, or set Turbo LoRA to auto or "
+                "none.") if lost else None
+
+    def name():
+        if recovery_note is not None:  # out-of-memory recovery carries the same run on in its own folder
+            return None
+        taken = job_name_refusal(cfg, _waiting_job_names())
+        return f"Not started: {taken}" if taken else None
+
+    yield from _checked_in_turn((state_paths, running, live_test, lambda: hf_run_block(cfg),
+                                 lambda: merge_loras_block(cfg, issues=merge_issues), datasets, reg, foreign, link,
+                                 files, turbo, name), guard)
+
+
+def _checked_in_turn(checks, guard: bool):
+    """Each check's refusal text in turn (a check gives a text or None); guard: one that raises gives "<Type>: <text>"
+    and the next still runs."""
+    for check in checks:
+        if guard:
+            try:
+                text = check()
+            except Exception as e:  # noqa: BLE001 - a check that broke is itself a reason not to go
+                text = f"{type(e).__name__}: {e}"
+        else:
+            text = check()
+        if text:
+            yield text
+
+
+def start_refusal(cfg: TrainConfig, recovery_note: str | None = None, **kw) -> str | None:
+    """Why Start does not start this run (its first refusal, start_checks), or None."""
+    return next(start_checks(cfg, recovery_note, **kw), None)
+
+
 def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
     """Start a run. recovery_note: the start is out-of-memory recovery's (oom_recovery), and the new train.log opens
     with this note; any other start begins with no recovery tries."""
-    from rulztrainer.runplan import carries_on, check_state_paths
+    return _start_run(cfg, recovery_note)["message"]
 
-    try:
-        check_state_paths(cfg)
-    except ValueError as e:
-        return str(e)
-    reattach_job()
-    if _running():
-        return "A training job is already running."
-    live_test = lt_live_test()
-    if live_test:  # a LoRA test owns its GPUs until it ends (Test LoRAs tab)
-        return f"Not started: LoRA test {live_test} is running and uses the GPUs. Wait for it or stop it first."
-    hf_block = hf_run_block(cfg)
-    if hf_block:
-        return hf_block
-    merge_block = merge_loras_block(cfg)
-    if merge_block:
-        return merge_block
-    missing = [sp.path or "(none picked)" for sp in cfg.dataset_specs() if not sp.path or not Path(sp.path).is_dir()]
-    if missing:
-        return f"Dataset folder not found: {', '.join(missing)}"
-    if cfg.reg_dir and not Path(cfg.reg_dir).is_dir():
-        return f"Regularisation folder not found: {cfg.reg_dir}"
-    foreign = cfg.foreign_sampling_files()
-    if foreign:  # TrainConfig.validate refuses it in the job too: say so here instead of in its log
-        return (f"Not started: this run trains {cfg.arch_name()}, but these settings name another model's files: "
-                f"{'; '.join(foreign)}. Clear them (or set auto).")
-    link_block = modellink.link_problem(cfg)  # a model link: the offline rules (the file is downloaded at the run's start)
-    if link_block:
-        return f"Not started: {link_block}"
-    if cfg.model_source == "files":
-        for n in ("transformer_file", "text_encoder_file", "vae_file"):
-            if getattr(cfg, n) and not Path(getattr(cfg, n)).is_file():
-                return f"{n} not found: {getattr(cfg, n)!r}"
-    lost = cfg.missing_turbo_lora_files()  # before the model loads: attaching it would fail after the whole load
-    if lost:
-        return f"Not started: {'; '.join(lost)} not found. Pick the file again, or set Turbo LoRA to auto or none."
-    if recovery_note is None:  # out-of-memory recovery carries the same run on in its own folder
-        taken = job_name_refusal(cfg, _waiting_job_names())
-        if taken:
-            return f"Not started: {taken}"
+
+def _start_run(cfg: TrainConfig, recovery_note: str | None = None) -> dict:
+    """_start_training with the started run's folder: {"ok", "message", "job_dir"} (start_training_result)."""
+    from rulztrainer.runplan import carries_on
+
+    refusal = start_refusal(cfg, recovery_note)
+    if refusal is not None:
+        return {"ok": False, "message": refusal, "job_dir": None}
     # the global _job_dir is set only once the process runs: a failed save or start leaves it on the earlier job
     job_dir = cfg.job_dir()
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -749,7 +824,7 @@ def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
     if recovery_note is None and carries_on(job_dir, cfg.resume_state):
         kept = keep_earlier_logs(job_dir)  # the first segment's log, console and status stay next to the new ones
         if kept is not None:
-            return f"Not started: {kept}"
+            return {"ok": False, "message": f"Not started: {kept}", "job_dir": None}
     for stale in ("status.json", "STOP", "RACE_DROP", "RACE_PICK"):  # (a drop or pick asked of an earlier run)
         p = job_dir / stale
         if p.exists():
@@ -766,9 +841,10 @@ def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
         proc = subprocess.Popen([sys.executable, "-m", "rulztrainer.train", "--config", str(cfg_path)],
                                 cwd=str(ROOT), env=env, stdout=console, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, **detach)
-    JOB.proc, JOB.adopted, JOB.job_dir = proc, None, job_dir
+        JOB.proc, JOB.adopted, JOB.job_dir = proc, None, job_dir  # known at once (closing the file could raise)
     _record_job(JOB.proc.pid, JOB.job_dir)
-    return f"Started job '{cfg.job_name}' (pid {JOB.proc.pid}). Config saved to {cfg_path}"
+    return {"ok": True, "message": f"Started job '{cfg.job_name}' (pid {JOB.proc.pid}). Config saved to {cfg_path}",
+            "job_dir": job_dir}
 
 
 def request_race_drop(job_dir: Path, name: str) -> None:
@@ -840,6 +916,17 @@ def validated_config(cfg: TrainConfig) -> TrainConfig:
     return cfg
 
 
+def when_valid(do, cfg: TrainConfig) -> dict:
+    """do(cfg) (start_training_result, queue_add_result) after validated_config; a config it refuses: {"ok": False,
+    "message": "A setting is invalid: ..."} (the classic text). An exception from do itself passes to the caller (the
+    new UI's routes: "Not started: ..." / "Not queued: ...")."""
+    try:
+        validated_config(cfg)
+    except (TypeError, ValueError) as e:
+        return {"ok": False, "message": f"A setting is invalid: {e}", "job_dir": None, "entry": None}
+    return do(cfg)
+
+
 def _start_queued(config: dict) -> tuple[bool, str]:
     try:
         msg = start_training(validated_config(TrainConfig.from_dict(config)))
@@ -872,35 +959,294 @@ def queue_run(cfg: TrainConfig) -> tuple[bool, str]:
     """Add a run to the queue (it starts once nothing runs). Refuses a job name the running job or a waiting run
     already uses, or whose folder holds an earlier run's output: the later run would write over the earlier one's
     files."""
-    reattach_job()
+    done = queue_add_result(cfg)
+    return done["ok"], done["message"]
+
+
+def queue_checks(cfg: TrainConfig, *, merge_issues=None, guard: bool = False):
+    """Add to queue's refusals that do not depend on the job names in use, in its order (the training state, Hugging
+    Face zips, Merge LoRAs), each a text as Add to queue shows it. The dataset and model files are not checked: they may
+    come before the run starts. merge_issues: merge_loras_issues(cfg) when the caller already has them. guard: as
+    start_checks."""
+    from rulztrainer import runplan
+
+    def state_paths():
+        try:
+            runplan.check_state_paths(cfg)
+        except ValueError as e:
+            return str(e)
+        return None
+
+    yield from _checked_in_turn((state_paths, lambda: hf_run_block(cfg, "Not queued"),
+                                 lambda: merge_loras_block(cfg, "Not queued", issues=merge_issues)), guard)
+
+
+def queue_name_checks(cfg: TrainConfig, taken: set[str], guard: bool = False):
+    """Add to queue's job-name refusals: a name the running job or a waiting run uses (taken), then a folder that holds
+    an earlier run's output. guard: as start_checks."""
+    from rulztrainer import runplan
+
+    def running_or_queued():
+        if runplan.name_in(cfg.job_name, taken):  # (on Windows `Portrait` and `portrait` are one folder)
+            free = runplan.next_free_name(cfg.job_name, taken, cfg.output_dir)
+            return (f"Job name '{cfg.job_name}' is already running or queued; give this run another job name so it "
+                    f"doesn't overwrite that one's folder ('{free}' is free).")
+        return None
+
+    yield from _checked_in_turn((running_or_queued, lambda: job_name_refusal(cfg, taken)), guard)
+
+
+def taken_job_names() -> set[str]:
+    """The job names a run added to the queue may not use: the waiting runs' and the running job's (as this process
+    knows it)."""
     taken = _waiting_job_names()
     if _running() and JOB.job_dir is not None:
         taken.add(JOB.job_dir.name)
+    return taken
+
+
+def queue_add_result(cfg: TrainConfig) -> dict:
+    """queue_run for a caller that needs the entry (the new UI's POST /draft/queue): {"ok", "message", "entry": the
+    added queue entry or None}. The checks hold the start lock; the names in use are read and the run added under the
+    queue's lock inside it, the order every other holder of both takes (queue_tick, kill_training): two adds of one
+    job name at once, or an add beside a start, cannot both pass the name check."""
+    with JOB.start_lock:
+        reattach_job()
+        refusal = next(queue_checks(cfg), None)
+        if refusal is not None:
+            return {"ok": False, "message": refusal, "entry": None}
+        with QUEUE.lock:
+            refusal = next(queue_name_checks(cfg, taken_job_names()), None)
+            if refusal is not None:
+                return {"ok": False, "message": refusal, "entry": None}
+            entry = QUEUE.add(cfg.to_dict(), label=cfg.arch_name())
+            try:  # (the entry is written: whatever fails from here on is a notice, never "Not queued")
+                n = len(QUEUE.snapshot()["waiting"])
+                running = _running()
+            except Exception as e:  # noqa: BLE001
+                return {"ok": True, "message": f"Queued '{cfg.job_name}'.", "entry": entry,
+                        "notice": f"The run was queued, but reading the queue afterwards failed: "
+                                  f"{type(e).__name__}: {e}"}
+        if not running:
+            message = f"Queued '{cfg.job_name}': nothing is running, so it starts in a moment."
+        else:
+            message = f"Queued '{cfg.job_name}' (#{n}): it starts when the runs before it are done."
+    return {"ok": True, "message": message, "entry": entry}
+
+
+# ---------------------------------------------------------------- the new UI's Train page: what blocks, the summary
+
+LINK_LATER = "The settings are checked again when the linked file is downloaded."
+CLICK_CHECKS = "Some checks run when you press Start: whether a run started elsewhere is still going"
+
+
+def config_has_link(cfg: TrainConfig) -> bool:
+    """Does the run download its model from a link at its start: transformer_link, or a race row's own while the race
+    is on (with the race off the rows are not trained)?"""
+    rows = cfg.race_configs if cfg.race and isinstance(cfg.race_configs, list) else []
+    return bool(str(cfg.transformer_link or "").strip()) or any(
+        isinstance(r, dict) and str(r.get("transformer_link") or "").strip() for r in rows)
+
+
+_LINK_FAMILIES: tuple | None = None
+
+
+def link_families() -> tuple:
+    """The families a linked file could be: every family of rulztrainer.archs.ARCH_NAMES whose model is read from a
+    single file (Arch.supports_single_files), without Wan 2.2 A14B (two expert files: modellink.link_problem refuses a
+    link for it)."""
+    global _LINK_FAMILIES
+    if _LINK_FAMILIES is None:
+        from rulztrainer.archs import ARCH_NAMES, arch_by_name
+        from rulztrainer.config import WAN22_14B_FAMILIES
+
+        _LINK_FAMILIES = tuple(n for n in ARCH_NAMES if n not in WAN22_14B_FAMILIES
+                               and getattr(arch_by_name(n), "supports_single_files", False))
+    return _LINK_FAMILIES
+
+
+def some_family_passes(cfg: TrainConfig) -> bool:
+    """Would the trainer's first checks (runplan.first_checks) pass for this config with the model type set to one of
+    the families a linked file could be (link_families)? Each on a copy."""
+    import copy
+
     from rulztrainer import runplan
 
-    try:
-        runplan.check_state_paths(cfg)
-    except ValueError as e:
-        return False, str(e)
-    hf_block = hf_run_block(cfg, "Not queued")
-    if hf_block:
-        return False, hf_block
-    merge_block = merge_loras_block(cfg, "Not queued")
-    if merge_block:
-        return False, merge_block
+    for family in link_families():
+        trial = copy.deepcopy(cfg)
+        trial.model_arch = family
+        try:
+            runplan.first_checks(trial)
+        except Exception:  # noqa: BLE001 - this family refuses it: try the next
+            continue
+        return True
+    return False
 
-    if runplan.name_in(cfg.job_name, taken):  # (on Windows `Portrait` and `portrait` are one folder)
-        free = runplan.next_free_name(cfg.job_name, taken, cfg.output_dir)
-        return False, (f"Job name '{cfg.job_name}' is already running or queued; give this run another job name so "
-                       f"it doesn't overwrite that one's folder ('{free}' is free).")
-    refusal = job_name_refusal(cfg, taken)
-    if refusal:
-        return False, refusal
-    QUEUE.add(cfg.to_dict(), label=cfg.arch_name())
-    n = len(QUEUE.snapshot()["waiting"])
-    if not _running():
-        return True, f"Queued '{cfg.job_name}': nothing is running, so it starts in a moment."
-    return True, f"Queued '{cfg.job_name}' (#{n}): it starts when the runs before it are done."
+
+def emptied_notice(cfg: TrainConfig, emptied) -> str:
+    """The classic Start's and Add to queue's warning on number boxes read empty (each took its default), or ""."""
+    named = [f"{k} = {getattr(cfg, k)}" for k in emptied or [] if hasattr(cfg, k)]
+    return ("Empty boxes use their defaults: " + ", ".join(named)) if emptied else ""
+
+
+def _broke(e: BaseException) -> str:
+    return f"{type(e).__name__}: {e}"
+
+
+def blocking(cfg: TrainConfig, *, merge_issues=None) -> dict:
+    """What stops the new UI's Start and Add to queue for this config: {"start": [text], "queue": [text], "warnings":
+    [text]}, each list in its order with the classic texts. Both: a race's checks (validated_config, "A setting is
+    invalid: ..."), first; then classic Start's own checks (start_checks) and Add to queue's (queue_checks, the job
+    names in use as this process knows them); a model link's offline rules (modellink.link_problem) block the queue
+    too; last the trainer's own first checks (runplan.first_checks: an edit run's and Wan 2.2 A14B's refusals, then
+    TrainConfig.validate) on a copy, so a file that is missing reads "... not found" first. Every check runs, and one
+    that raises is itself a refusal ("<Type>: <text>"). The link carve-out: when the run downloads its model from a
+    link (config_has_link) with the model type on auto, the trainer reads the downloaded file before its first checks;
+    their refusal is then a warning (LINK_LATER) when some family the file could be passes them (some_family_passes),
+    and blocks when none does. Changes nothing: no job is picked up from another WebUI (the click routes check again
+    under the start lock, through start_training_result and queue_add_result). merge_issues: merge_loras_issues(cfg)
+    when the caller already has them. (some_family_passes takes ~2 to 6 ms on 19 families, measured 2026-12-10: not
+    cached.)"""
+    import copy
+
+    from rulztrainer import runplan
+
+    start: list[str] = []
+    queue: list[str] = []
+    warnings: list[str] = []
+    said: set[str] = set()
+    try:
+        validated_config(copy.deepcopy(cfg))
+    except (TypeError, ValueError) as e:
+        start.append(f"A setting is invalid: {e}")
+        queue.append(f"A setting is invalid: {e}")
+        said.add(str(e))
+    except Exception as e:  # noqa: BLE001 - a check that broke stops the run as well
+        start.append(_broke(e))
+        queue.append(_broke(e))
+    if merge_issues is None:
+        try:
+            merge_issues = merge_loras_issues(cfg)
+        except Exception as e:  # noqa: BLE001
+            merge_issues = [("error", _broke(e))]
+    start += list(start_checks(cfg, reattach=False, merge_issues=merge_issues, guard=True))
+    queue += list(queue_checks(cfg, merge_issues=merge_issues, guard=True))
+    try:
+        taken = taken_job_names()
+    except Exception as e:  # noqa: BLE001
+        queue.append(_broke(e))
+        taken = set()
+    queue += list(queue_name_checks(cfg, taken, guard=True))
+    try:
+        link = modellink.link_problem(cfg)
+    except Exception as e:  # noqa: BLE001
+        link = _broke(e)
+    if link:
+        queue.append(f"Not queued: {link}")
+        said.add(link)
+    try:
+        runplan.first_checks(copy.deepcopy(cfg))
+    except Exception as e:  # noqa: BLE001 - whatever stops the trainer's first checks stops the run
+        text = str(e) if isinstance(e, (TypeError, ValueError)) else _broke(e)
+        if text not in said:
+            later = False
+            if config_has_link(cfg) and (cfg.model_arch or "auto") == "auto":
+                try:
+                    later = some_family_passes(cfg)
+                except Exception:  # noqa: BLE001 - not worked out: the refusal blocks
+                    later = False
+            if later:
+                warnings.append(f"{text.rstrip('.')}. {LINK_LATER}")
+            else:
+                start.append(text)
+                queue.append(text)
+    return {"start": list(dict.fromkeys(start)), "queue": list(dict.fromkeys(queue)), "warnings": warnings}
+
+
+def _memo(memo, name: str, key, paths, compute):
+    return compute() if memo is None else memo(name, key, paths, compute)
+
+
+def train_summary(cfg: TrainConfig, n_gpus: int, memo=None) -> dict:
+    """The new UI's summary of a config (GET /draft/summary, without what the draft itself knows): {"rows":
+    [{"label", "text"}], "notes": {"steps", "race", "noise"}, "issues": [{"level", "message", "blocks"}], "start":
+    {"can", "why"}, "queue": {"can", "why"}, "later": the line on what only the click checks}. memo(name, key, paths,
+    compute): the caller's cache (compute() again only when key, or a path's size and change time, differ); None:
+    everything read now. What reads the dataset folders is keyed by _folder_stamp of each dataset folder, its control
+    folder and the regularisation folder (every file's size and change time: a picture added in a subfolder or a
+    caption edited in place reads again). The job and queue state are read on every call (blocking). A part that
+    raises is an issue, never an exception. Works on copies: cfg is not changed."""
+    import copy
+
+    cfg = copy.deepcopy(cfg)
+    problems: list[tuple[str, str]] = []
+
+    def safe(what, compute, fallback):
+        try:
+            return compute()
+        except Exception as e:  # noqa: BLE001 - whatever goes wrong while checking is itself an issue
+            problems.append(("error", f"{what} could not be worked out: {_broke(e)}"))
+            return fallback
+
+    specs = safe("The datasets", lambda: [sp for sp in cfg.dataset_specs() if sp.path], [])
+    folders = [sp.path for sp in specs]
+    cdirs = {sp.path: sp.control_dir for sp in specs if sp.control_dir}  # (as the classic picker.control_dirs())
+    watched = list(dict.fromkeys(folders + [str(Path(p) / c) for p, c in cdirs.items()]
+                                 + ([cfg.reg_dir] if cfg.reg_dir else [])))
+    stamps = safe("The dataset folders", lambda: tuple((p, _folder_stamp(p) if Path(p).is_dir() else None)
+                                                       for p in watched), ())
+    ds_key = json.dumps([folders, cdirs], sort_keys=True, default=str), stamps
+    data = safe("The datasets", lambda: _memo(memo, "datasets", ds_key, watched,
+                                              lambda: datasets_summary(folders, cdirs)), None)
+    yaml_key = cfg.to_yaml()
+    merge_paths = [str(r.get("path") or "") for r in cfg.merge_loras or [] if isinstance(r, dict)]
+    model_paths = [p for p in (cfg.transformer_file, cfg.transformer_file_2) if p]
+    try:
+        merge = _memo(memo, "merge", yaml_key, merge_paths + model_paths, lambda: merge_loras_issues(cfg))
+    except Exception as e:  # noqa: BLE001 - a Merge LoRAs check that broke is an error: it blocks both (as blocking)
+        merge = [("error", _broke(e))]
+    found = safe("What blocks", lambda: blocking(cfg, merge_issues=merge),
+                 {"start": [], "queue": [], "warnings": []})
+    warned = safe("The start warnings", lambda: _memo(memo, "warnings", (yaml_key, stamps), watched + model_paths,
+                                                      lambda: start_warnings(copy.deepcopy(cfg))), [])
+    checked = copy.deepcopy(cfg)  # (review_issues validates it in place; the classic rows read it after that)
+    review = safe("The review", lambda: review_issues(checked, None, data, n_gpus, warnings=warned,
+                                                      merge_issues=merge), [])
+    issues: dict[str, dict] = {}
+    for where in ("start", "queue"):
+        for text in found[where]:
+            issues.setdefault(text, {"level": "error", "message": text, "blocks": []})["blocks"].append(where)
+    for text in found["warnings"]:
+        issues.setdefault(text, {"level": "warning", "message": text, "blocks": []})
+    for level, text in review:
+        issues.setdefault(text, {"level": level, "message": text, "blocks": []})
+    counts = safe("The dataset counts", lambda: _memo(memo, "counts", ds_key, watched,
+                                                      lambda: dataset_counts(folders, cdirs)), {})
+
+    def steps_note():
+        if not specs or not all(sp.path in counts for sp in specs):  # (a folder not counted: none, as the classic)
+            return ""
+        entries = [(counts[sp.path][0], sp.repeats or 1, sp.samples or 0) for sp in specs]
+        gpus_in_use = (len([x for x in str(cfg.devices or "").split(",") if x.strip()])
+                       if cfg.multi_gpu == "data_parallel" else 1)
+        return steps_readout(cfg.steps, cfg.batch_size, cfg.gradient_accumulation, gpus_in_use, entries,
+                             crops=(cfg.crop_augment or "none") != "none")
+
+    steps = safe("The epochs note", steps_note, "")
+    race_rows = cfg.race_configs if isinstance(cfg.race_configs, list) else []
+    race_note = safe("The race line", lambda: race_summary_text(
+        len(race_rows), **{k: getattr(cfg, k) for k in RACE_SUMMARY_KEYS}) if cfg.race else "", "")
+    later = CLICK_CHECKS + (", and the linked model's download." if config_has_link(cfg) else ".")
+    rows = safe("The review rows", lambda: review_rows(checked, data), [])
+    for level, text in problems:
+        issues.setdefault(text, {"level": level, "message": text, "blocks": []})
+    order = ("error", "warning", "info")
+    return {"rows": [{"label": k, "text": v} for k, v in rows],
+            "notes": {"steps": steps, "race": race_note, "noise": ""},
+            "issues": sorted(issues.values(), key=lambda x: order.index(x["level"]) if x["level"] in order else 3),
+            "start": {"can": not found["start"], "why": found["start"][0] if found["start"] else ""},
+            "queue": {"can": not found["queue"], "why": found["queue"][0] if found["queue"] else ""},
+            "later": later}
 
 
 def _job_pid() -> int | None:
@@ -2276,18 +2622,12 @@ class RaceRows:
         self.changed()
 
     def changed(self) -> None:
-        """Check every row as it is typed: unreadable text, settings a race shares, or what the row changes."""
+        """Check every row as it is typed: unreadable text, settings a race shares, or what the row changes (the check
+        the new UI's draft serves too: race.row_check)."""
         from rulztrainer import race
 
         for _, _, text, check in self.rows:
-            try:
-                over = race.parse_overrides(text.value or "")
-            except ValueError as e:
-                check.text = f"Cannot read this: {e}"
-                continue
-            bad = [k for k in over if k not in race.ALLOWED]
-            check.text = (f"A race shares these, so a configuration cannot change them: {', '.join(bad)}" if bad else
-                          f"Changes {', '.join(over)}" if over else "The page's own settings")
+            check.text = race.row_check(text.value or "")[0]
         if self.on_change is not None:
             self.on_change()
 
@@ -2332,7 +2672,7 @@ class MergeLoraRows:
         with self.box:
             with ui.row().classes("w-full items-center gap-2 no-wrap") as row:
                 inp = path_field("LoRA file", "file", path, "w-[30rem]")
-                num = ui.number("Strength", value=strength, step=0.05, min=-10, max=10).classes("w-32")
+                num = ui.number("Strength", value=strength, **form_rules.MERGE_STRENGTH).classes("w-32")
                 sel = ui.select(MERGE_EXPERTS, value=expert, label="Expert").classes("w-44")
                 sel.visible = self.a14b
                 sel.tooltip("Wan 2.2 A14B has two experts: merge this LoRA into the high-noise one, the low-noise "
@@ -2381,17 +2721,12 @@ class _NoBox:
     value = ""
 
 
-class DatasetPicker:
+class DatasetPicker(form_rules.PickHistory):
     """The datasets a run trains on: a row per known dataset with a tick, its own resolutions (none picked: the run's
     training resolutions) and its repeats (how many times each of its images comes up per epoch). .value is the
     config's `datasets` list (the ticked rows) and .selected their paths, so the Form, the wizard and the Dataset tab
-    use it like any other widget."""
-
-    # what _track keeps (instance values replace these; they stand in for a picker made without __init__)
-    _now: frozenset = frozenset()
-    _run: frozenset = frozenset()
-    _gap_anchor: frozenset = frozenset()
-    user_listeners: tuple = ()
+    use it like any other widget. What it remembers of a person's picks (_track, _user_ticked) is the rules engine's
+    PickHistory, which the headless form's DatasetsControl shares."""
 
     def __init__(self, on_change=None):
         self.rows: dict[str, dict] = {}
@@ -2607,33 +2942,8 @@ class DatasetPicker:
         else:
             r["info"].classes(remove="rz-warn")
 
-    def _track(self) -> None:
-        """Keeps what _user_ticked needs: the picks of the current run of non-empty picks, and those of the run
-        before it. Safe to call any number of times for one change."""
-        cur = {k for k, r in self.rows.items() if r["use"].value}
-        if cur and not self._now:  # a run of picks begins: the last run's picks become the ones to compare with
-            self._gap_anchor = self._run
-            self._run = set()
-        if cur:
-            self._run |= cur
-        self._now = cur
-
-    def _user_ticked(self, key: str, new=None) -> None:
-        """A person ticked or unticked a row in the browser. Calls user_listeners when that starts a new training:
-        the row is picked, no other row is, and none of the folders picked last time (before everything was
-        unticked) is picked now. Adding a folder beside a picked one, unticking and re-ticking the same folder
-        are not a new training."""
-        row = self.rows.get(key)
-        if row is None:
-            return
-        if not (new if isinstance(new, bool) else bool(row["use"].value)):
-            return
-        if any(r["use"].value for k, r in self.rows.items() if k != key):
-            return
-        prev = set(self._gap_anchor)
-        if prev and key not in prev:
-            for fn in self.user_listeners:
-                fn(prev, self.selected)
+    def _picked(self) -> set[str]:
+        return {k for k, r in self.rows.items() if r["use"].value}
 
     def changed(self) -> None:
         self._track()
@@ -2643,70 +2953,8 @@ class DatasetPicker:
             self.on_change()
 
 
-SUBJECT_REG_KEYS = ("reg_dir", "reg_caption", "reg_weight", "reg_per_epoch")
-SUBJECT_ISOLATION_KEYS = ("isolation", "isolation_class", "isolation_kind", "dop_weight", "dop_every",
-                          "isolation_pairs", "isolation_pair_weight", "isolation_balance", "isolation_keep_optimizer")
-
-
-def _inside_any(path: str, folders: list[str]) -> bool:
-    """Whether `path` is one of the folders or lies inside one (slash style, case on Windows and a trailing slash
-    do not matter; a relative path is read from the working folder, as the trainer does)."""
-    def norm(p: str) -> str:
-        return os.path.normcase(os.path.abspath(os.path.expanduser(p.strip().strip('"'))))
-
-    me = norm(path)
-    for folder in folders:
-        base = norm(folder)
-        if me == base or me.startswith(base.rstrip("/\\") + os.sep):
-            return True
-    return False
-
-
-def reset_subject_settings(w: dict, picked: list[str]) -> list[str]:
-    """What a new training clears from the last run's subject: the regularisation folder and its settings, LoRA
-    Isolation and its settings (back to TrainConfig's defaults) and the face and body references that name something
-    outside every picked dataset (those inside a picked folder stay). `w` is the form's widgets. Returns what was
-    cleared, in words ([] when there was nothing to clear)."""
-    dflt = TrainConfig()
-    cleared: list[str] = []
-
-    def reset(keys) -> dict[str, bool]:
-        changed = {}
-        for k in keys:
-            el = w.get(k)
-            if el is None:
-                continue
-            cur, want = el.value, getattr(dflt, k)
-            if cur == want or (cur in (None, "") and want in (None, "")):
-                continue
-            el.value = want
-            changed[k] = True
-        return changed
-
-    reg = reset(SUBJECT_REG_KEYS)
-    if reg:
-        cleared.append("the regularisation folder" if "reg_dir" in reg else "the regularisation settings")
-    iso = reset(SUBJECT_ISOLATION_KEYS)
-    if iso:
-        cleared.append("Isolation" if "isolation" in iso else "the Isolation settings")
-    for key, name in (("face_refs", "the face references"), ("body_refs", "the body references")):
-        el = w.get(key)
-        if el is None:
-            continue
-        value = el.value
-        lines = [str(x) for x in value] if isinstance(value, (list, tuple)) else str(value or "").splitlines()
-        lines = [x for x in lines if x.strip()]
-        kept = [x for x in lines if _inside_any(x, picked)]
-        if len(kept) != len(lines):
-            el.value = kept if isinstance(value, (list, tuple)) else "\n".join(kept)
-            cleared.append(name)
-    return cleared
-
-
-def new_training_note(cleared: list[str]) -> str:
-    """The note after a new training cleared `cleared` (reset_subject_settings' answer)."""
-    words = cleared[0] if len(cleared) == 1 else ", ".join(cleared[:-1]) + " and " + cleared[-1]
-    return f"New dataset: cleared {words} from the last run."
+# SUBJECT_REG_KEYS, SUBJECT_ISOLATION_KEYS, reset_subject_settings and new_training_note: rulztrainer/app/rules.py
+# (imported above; a new training is the rules engine's new_training role since phase 3 release 2)
 
 
 def add_ref_path(text: str, path: str) -> str:
@@ -2763,6 +3011,33 @@ def _rules_state(name: str) -> property:
 KEEP = object()  # Form.restore's explicit_arch when not given: the form keeps its own
 
 
+class ModelShowHide:
+    """The one source the Train tab's model show/hide sites follow (one per page): `state` is rules.model_state() of
+    the page's form (preset, path, the family the show/hide rules read, the effective family), a NiceGUI bindable
+    property, so a site bound to it re-runs when the value changes and only then. build_page sets it from one function
+    on each of its three inputs: a change of the model preset's value, of the model path's value (whoever sets them),
+    and an assignment of the engine's explicit_arch (its hook). A site's function reads only that value. NiceGUI drops
+    the links when the page's elements go (the holder is then collected); the state must be set before the first
+    binding, or NiceGUI would poll the holder.
+
+    The setup Wizard's family conditions follow the same value without a binding of their own (each also reads the
+    Advanced switch and other settings): `listeners` are run after the bound sites, by NiceGUI's own change callback
+    of the property, so only when the value changed. A listener that raises is reported as a change handler's error
+    is (rules._report) and the others still run, as the engine's explicit_arch hook does."""
+    state = BindableProperty(on_change=lambda holder, _value: holder.tell_listeners())
+
+    def __init__(self, state: form_rules.ModelState):
+        self.listeners: list = []  # no-argument functions run when the state changes (the Wizard's)
+        self.state = state
+
+    def tell_listeners(self) -> None:
+        for listener in list(self.listeners):
+            try:
+                listener()
+            except Exception as e:  # noqa: BLE001 - reported, as a change handler's (rules.Control._fire)
+                form_rules._report(e)
+
+
 class Form:
     """Holds the NiceGUI widgets and converts to/from TrainConfig. The Model rules are its engine's
     (rulztrainer/app/rules.py); the methods of the same names hand over to it."""
@@ -2775,6 +3050,9 @@ class Form:
         self.family_mirrors: dict[str, list] = {}  # form key -> the wizard's own controls for the setting
         self.family_callbacks: list = []  # called with (family,) when apply_family_support updates the model
         self.emptied: list[str] = []  # the number boxes the last to_config read empty (each took its default)
+        self.load_depth = 0  # load_scope: a load or a roll-back's restore under way
+        self.load_end_listeners: list = []  # run when the outermost load_scope ends (the setup Wizard's after_load)
+        self.undo_keepers: list = []  # (take, put_back) pairs load_with_undo runs around its roll-back (the Wizard's)
         # the Model rules and their state (target_family, loading, preset_sync, family_limited ...: the properties
         # below) are its engine's, rulztrainer/app/rules.py, which the headless form runs too
         self._rules = form_rules.RulesEngine(self)
@@ -2907,13 +3185,17 @@ class Form:
             return cast(TrainConfig.__dataclass_fields__[key].default) if val in (None, "") else cast(val)
 
         # Wan 2.2 A14B hides the soup and noise check (two experts): a switch left on from another model does not act
-        no_tools = is_wan22_14b_arch(self.effective_family())
+        effective = self.effective_family()  # (a loaded model type in force, else the path's)
+        no_tools = is_wan22_14b_arch(effective)
         soup_on = bool(v("soup_run")) and not no_tools
         noise_on = bool(v("noise_run")) and not no_tools
         # sample start / end pictures left in the hidden fields from another model do not act (H3: the FL2VA base only)
-        h3_keyframes = h3_keyframes_visible(preset, v("model_path") or "", **form_keyframe_args(self.w))
-        starts_on = sample_start_images_visible(preset, v("model_path") or "", **form_keyframe_args(self.w))
-        h3_references = h3_references_visible(preset, v("model_path") or "", **form_keyframe_args(self.w))
+        h3_keyframes = h3_keyframes_visible(preset, v("model_path") or "", family=effective,
+                                            **form_keyframe_args(self.w))
+        starts_on = sample_start_images_visible(preset, v("model_path") or "", family=effective,
+                                                **form_keyframe_args(self.w))
+        h3_references = h3_references_visible(preset, v("model_path") or "", family=effective,
+                                              **form_keyframe_args(self.w))
         kw = dict(
             preset="identity" if self.w.get("preset_toggle") is not None and self.w["preset_toggle"].value else "",
             job_name=s("job_name") or "my_lora", output_dir=s("output_dir") or "output", seed=int(v("seed")),
@@ -2941,6 +3223,9 @@ class Form:
             nvfp4_backward_cache=bool(v("nvfp4_backward_cache")) and v("nvfp4_backward") == "fp4",
             attention_backend=v("attention_backend"), sample_int8_attention=bool(v("sample_int8_attention")),
             sample_speed_boost=bool(v("sample_speed_boost")),
+            sample_sampler=v("sample_sampler") or "euler",
+            sample_lcm_noise=float(v("sample_lcm_noise") if v("sample_lcm_noise") is not None else 0.95),
+            sample_lcm_noise_end=float(v("sample_lcm_noise_end") if v("sample_lcm_noise_end") is not None else 0.90),
             sdxl_prediction=v("sdxl_prediction"), sdxl_zero_terminal_snr=bool(v("sdxl_zero_terminal_snr")),
             **({"zimage_variant": v("zimage_variant") or "auto"}
                if "zimage_variant" in TrainConfig.__dataclass_fields__ and "zimage_variant" in self.w else {}),
@@ -3055,6 +3340,7 @@ class Form:
             copy_max=float(v("copy_max") if v("copy_max") is not None else 0.5),
             sample_width=aspect_size(v("sample_aspect"), v("sample_mp"))[0],
             sample_height=aspect_size(v("sample_aspect"), v("sample_mp"))[1],
+            sample_downscale=int(v("sample_downscale") or 1),
             sample_steps=int(v("sample_steps")), sample_cfg=float(v("sample_cfg")),
             sample_shift=float(v("sample_shift")), sample_negative=v("sample_negative") or "",
             turbo_lora={"auto": "auto", "none": ""}.get(v("turbo_mode"), s("turbo_lora")),
@@ -3190,11 +3476,14 @@ class Form:
         )
         # the settings without a field on this page (lora_dropout, the hull_* tuning, cache_dir, ...)
         # stay as the loaded or uploaded config had them, not the defaults: Load then Start (or Save) keeps them
-        # (model_arch: auto, so the family follows the model picked here)
+        # (model_arch: never the base's, see below)
         base = getattr(self, "_base", None)
         if base is not None:
             kw = {**{f.name: copy.deepcopy(getattr(base, f.name)) for f in dataclasses.fields(TrainConfig)
                      if f.name not in kw and f.name != "model_arch"}, **kw}
+        # the loaded model type while it is in force and the path does not already say it, else auto (the family
+        # follows the model picked here): rules.written_arch, the one rule for it
+        kw["model_arch"] = self.rules.written_arch()
         return TrainConfig(**kw)
 
     def base_state(self) -> dict | None:
@@ -3214,7 +3503,89 @@ class Form:
             except Exception:  # noqa: BLE001 - a saved state this version cannot read: nothing loaded
                 self._base = None
 
+    @contextmanager
+    def load_scope(self):
+        """Up for the whole of a load (from_config) and of a roll-back's restore (roll_back): while it is up, nothing
+        that follows the form may put its own values over the ones coming in (the setup Wizard's family values). When
+        the outermost one ends, failed or not, the end listeners run (load_end_listeners: no-argument functions, each
+        reported with rules._report when it raises, the others still run). A page reload (restore_page) and Reset
+        stay outside it."""
+        self.load_depth = getattr(self, "load_depth", 0) + 1
+        try:
+            yield
+        finally:
+            self.load_depth -= 1
+            if not self.load_depth:
+                for listener in list(getattr(self, "load_end_listeners", ())):
+                    try:
+                        listener()
+                    except Exception as e:  # noqa: BLE001 - reported, as a change handler's (rules.Control._fire)
+                        form_rules._report(e)
+
+    def in_load(self) -> bool:
+        """Is a load or a roll-back's restore under way (load_scope)?"""
+        return getattr(self, "load_depth", 0) > 0
+
+    def roll_back(self, values: dict, explicit_arch, base=KEEP) -> None:
+        """Undo a load: the snapshot taken before it, the loaded model type from before it (None: none; the engine's
+        explicit_arch as it was), and, given, the loaded settings without a field (_base) from before it; in a
+        load_scope."""
+        with self.load_scope():
+            if base is not KEEP:  # first: the restore's handlers and the end listeners read to_config()
+                self._base = base
+            self.restore(values, explicit_arch=explicit_arch)
+
+    def load_with_undo(self, cfg: TrainConfig):
+        """Load cfg with a way back, the one load with a roll-back the page's Load, upload, Continue and Open in Train
+        share: the snapshot, the loaded model type and a copy of the loaded settings without a field (_base) are taken
+        first, with what each undo keeper takes (undo_keepers: (take, put_back) pairs, e.g. the setup Wizard's record of
+        its family values); then from_config. When it raises, everything is rolled back (Form.roll_back, then each
+        keeper's put_back, after the roll-back's load scope has ended) and the error is raised again. Returns the
+        roll-back as a no-argument function, for an Undo button."""
+        before, before_arch = self.snapshot(), self.explicit_arch
+        before_base = copy.deepcopy(getattr(self, "_base", None))  # (None: nothing loaded)
+        keepers = list(getattr(self, "undo_keepers", ()))
+        held = [take() for take, _ in keepers]
+
+        def report(e: Exception) -> None:
+            try:
+                form_rules._report(e)
+            except Exception:  # noqa: BLE001 - a failing error sink never replaces the error being handled
+                pass
+
+        def roll_back() -> None:
+            """The form back, then every keeper's put_back, each run even when an earlier step raised; the first
+            error is raised again at the end, every later one reported."""
+            errors = []
+            try:
+                self.roll_back(before, before_arch, base=before_base)
+            except Exception as e:  # noqa: BLE001 - the keepers still run
+                errors.append(e)
+            for (_, put_back), kept in zip(keepers, held):
+                try:
+                    put_back(kept)
+                except Exception as e:  # noqa: BLE001 - the other keepers still run
+                    errors.append(e)
+            for e in errors[1:]:
+                report(e)
+            if errors:
+                raise errors[0]
+
+        try:
+            self.from_config(cfg)
+        except Exception as load_error:
+            try:
+                roll_back()
+            except Exception as e:  # noqa: BLE001 - the load's error is the one shown; this one is reported
+                report(e)
+            raise load_error  # (not the roll-back's: the caller's message names what went wrong with the load)
+        return roll_back
+
     def from_config(self, cfg: TrainConfig) -> None:
+        with self.load_scope():
+            self._load_config(cfg)
+
+    def _load_config(self, cfg: TrainConfig) -> None:
         self._base = copy.deepcopy(cfg)  # what to_config keeps of the settings this page has no field for
         self.loads = getattr(self, "loads", 0) + 1  # the wizard reads it: values it put in the form are now the config's
         preset = next((k for k, v in MODEL_PRESETS.items() if v == cfg.model_path), CUSTOM)
@@ -3274,14 +3645,24 @@ class Form:
         self.loading = True
         self.turbo_none_by_family = False  # a loaded config's turbo mode is its own, never one the family set
         self.hf_source_by_family = False  # a loaded config's model_source is its own, never one the family set
+        put_back = []  # (key, value the file named, value the page holds instead): a choice this page does not list
         try:
             self.apply_family_support(release=True)
             self.set_quant_options(cfg.arch_name())  # the loaded family's download formats, before its values
             for key, widget in self.w.items():
                 if key in values:
-                    widget.value = values[key]
+                    value = values[key]
+                    instead = unlisted_choice(key, widget, value)
+                    if instead is not KEEP:  # (an empty select would break the Wizard and the review)
+                        value = instead[0]
+                        put_back.append((key, values[key], *instead))
+                    widget.value = value
         finally:
             self.loading = False
+        fields = {f.name for f in dataclasses.fields(TrainConfig)}
+        for key, _named, instead, _says, follows in put_back:  # the loaded config follows the form (not for a family's
+            if key in fields and follows:  # fallback of the default download format: comfy_files resolves that one)
+                setattr(self._base, key, instead)
         self.explicit_arch = ((explicit, self.w["model_preset"].value, self.w["model_path"].value)
                               if explicit and self.w.get("model_preset") is not None
                               and self.w.get("model_path") is not None else None)
@@ -3297,6 +3678,9 @@ class Form:
                 toggle.value = cfg.preset == "identity"
             finally:
                 self.preset_sync = False
+        for key, named, instead, says, _follows in put_back:  # once each, naming the setting and the value
+            if says:
+                self.notify(unlisted_choice_notice(key, self.w[key], named, instead), type="warning")
 
 
     def snapshot(self, previous: dict | None = None) -> dict:
@@ -3354,7 +3738,54 @@ def fits_options(widget, value) -> bool:
         return False
 
 
-def headless_form(spec: dict | None = None, notify=None) -> Form:
+MACHINE_CHOICES = ("device", "text_encoder_device")  # filled from this computer's GPUs: a config of another computer
+# names GPUs this one lacks as a matter of course, and a GPU that is gone has its own way (restore leaves it alone)
+_SPEC_CHOICES: dict[str, tuple[object, str]] | None = None
+
+
+def spec_choice(key: str) -> tuple[object, str]:
+    """(the value, the label) the fresh classic page gives a control (rulztrainer/app/form_controls.json)."""
+    global _SPEC_CHOICES
+    if _SPEC_CHOICES is None:
+        _SPEC_CHOICES = {c["key"]: (c.get("value"), c.get("label") or "") for c in form_rules.load_spec()["controls"]}
+    return _SPEC_CHOICES.get(key, (None, ""))
+
+
+QUANT_CHOICES = ("model_file_quant", "text_encoder_file_quant")  # the download formats: a family without the default
+# (int8_convrot) leaves the select empty after a Load, as tests/golden/model_rules.json records; its own way, left alone
+
+
+def unlisted_choice(key: str, widget, value):
+    """What a single-choice control shows instead of `value` when its options lack it (a loaded config naming an
+    optimizer, scheduler or quant this version does not list: NiceGUI would leave the select empty, and the Wizard and
+    the review would raise on the None): KEEP when the value is listed, the control is no single choice or it is one
+    of the GPU choices (MACHINE_CHOICES) or the download formats (QUANT_CHOICES); else (the control's value, whether to
+    tell, whether the loaded config follows):
+    - a text that matches a listed option ignoring case (the config's validate() compares lower-cased: `AdaFactor`)
+      is that option, silently;
+    - else the page's own value (the spec's), else the control's value before the load, else the first option."""
+    options = getattr(widget, "options", None)
+    if (options is None or value is None or isinstance(value, (list, dict)) or getattr(widget, "multiple", False)
+            or key in MACHINE_CHOICES or key in QUANT_CHOICES or fits_options(widget, value)):
+        return KEEP
+    if isinstance(value, str):
+        same = next((o for o in options if isinstance(o, str) and o.lower() == value.lower()), None)
+        if same is not None:
+            return same, False, True
+    candidates = [spec_choice(key)[0], widget.value, *list(options)[:1]]
+    chosen = next((c for c in candidates if c is not None and fits_options(widget, c)), KEEP)
+    return KEEP if chosen is KEEP else (chosen, True, True)
+
+
+def unlisted_choice_notice(key: str, widget, named, instead) -> str:
+    """The one sentence a Load says for a choice it put back: the setting, the value the file named, the one set."""
+    options = widget.options
+    shown = options[instead] if isinstance(options, dict) and isinstance(options[instead], str) else instead
+    label = spec_choice(key)[1] or key
+    return f"{label}: {named} is not one this version has; set to {shown}."
+
+
+def headless_form(spec: dict | None = None, notify=None, gpus: list[str] | None = None) -> Form:
     """The classic Train form without a page: the same Form and Model rules engine over rules.Control stand-ins (and
     the composites' stand-ins) built from the control spec (rulztrainer/app/form_controls.json, generated from the
     real page and checked against it), wired in the order build_page wires the engine. A change set on a control
@@ -3364,10 +3795,13 @@ def headless_form(spec: dict | None = None, notify=None) -> Form:
     (apply_family_support) and runs no other rule on its own (the page's
     restore_page: form.restore(snapshot), then form.rules.restore_page_state(state)). It is the form with the wizard
     untouched; the Advanced switch is form.rules.advanced (off: Alpha follows Rank), which its owner sets. The new UI's
-    settings draft gets it through new_ui_hooks().form_factory."""
+    settings draft gets it through new_ui_hooks().form_factory. `gpus` (_gpus()): the device controls hold what a
+    fresh page on that machine holds (rules.device_entries, as build_page); None: the spec's neutral values."""
     spec = spec if spec is not None else form_rules.load_spec()
+    machine = form_rules.device_entries(gpus, TrainConfig().devices) if gpus is not None else {}
     f = Form()
     for entry in spec["controls"]:
+        entry = {**entry, **machine.get(entry["key"], {})}
         (f.w if entry["in"] == "w" else f.extras)[entry["key"]] = form_rules.spec_control(entry)
     f.notices = []
     f.notify = notify if notify is not None else (lambda message, **kwargs: f.notices.append((str(message), kwargs)))
@@ -4501,14 +4935,7 @@ WEIGHT_NOISE_BOUND_TIP = ("After the noise, scales each weight tensor back to th
                           "over a long run.")
 
 
-PRODIGYPLUS_NOTE = ("prodigyplus (Prodigy + Schedule-Free, vendored from prodigy-plus-schedule-free; never run on a "
-                    "real model here) finds its own learning rate, so the Learning rate box is a multiplier locked to "
-                    "1.0, and it averages its weights instead of following a schedule: saves, samples and probes use "
-                    "that average, so the weight average (EMA) and the gradient clip are off and locked, and the "
-                    "schedule and warm-up do nothing. It cannot be raced, trained on a split model or used for a "
-                    "full fine-tune, and takes neither LoRA+, per-image learning rate, likeness lr control, weight "
-                    "noise nor the reward stage. It keeps a full-precision copy of every weight (about 4.4 bytes a "
-                    "weight of optimizer state).")
+PRODIGYPLUS_NOTE = form_rules.PRODIGYPLUS_NOTE  # (the draft shows it on the boxes prodigyplus locks)
 
 
 def steps_readout(steps, batch_size, accumulation, gpus, datasets, crops: bool = False) -> str:
@@ -5757,42 +6184,32 @@ def _instance_choice_label(inst: dict) -> str:
     return f"{inst.get('id')} · {gpu}" + (f", {label}" if label else "")
 
 
-def continue_on_this_pc(record: dict, train_form, goto) -> None:
-    """Fill the Train tab from this run and its newest pulled state, with Undo. Does not start training.
-    The job name stays the run's. Model and dataset paths are the ones from this PC."""
-    newest = _newest_pulled(record)
-    if not _pulled_state_complete(record):
-        path = str(newest["path"]) if newest else ""
-        ui.notify(f"The downloaded training state is gone or incomplete: {path}", type="warning")
-        return
-    if train_form is None or goto is None:
-        ui.notify("The Train tab is not available from here.", type="warning")
-        return
-    send = send_entry_for_job(str(record.get("job") or ""))
-    data = continue_pc_config(record, send)
-    if not data:
-        ui.notify("This run has no settings on record.", type="warning")
-        return
-    far = continue_pc_network_paths(record, send)
-    if far:  # (the instance wrote these settings: a network path in them is never looked up here, nor put in the form)
-        ui.notify(f"Could not open the settings: they name a network path ({'; '.join(far)}), which this computer "
-                  "never looks up for a vast.ai run's record: pick the files on the Train tab and continue from there",
-                  type="negative", multi_line=True)
-        return
-    before, before_base = train_form.snapshot(), copy.deepcopy(getattr(train_form, "_base", None))
+class RunRefused(ValueError):
+    """A run action refused (Open in Train tab, Continue on this PC, and the new UI's Run again and Continue): the
+    classic notice's text, its notice type (level: "warning" or "negative") and the new UI's error code ("state":
+    nothing to act on, "refused": the classic refusals, "seeds": Queue again's Seeds text, which the new UI answers
+    with a 400)."""
 
-    def put_back():
-        train_form.restore(before)
-        train_form._base = before_base
+    def __init__(self, message: str, level: str = "negative", code: str = "refused"):
+        super().__init__(message)
+        self.message, self.level, self.code = message, level, code
 
-    try:
-        cfg, unknown = config_from_dict(data)
-        train_form.from_config(cfg)
-    except Exception as exc:  # noqa: BLE001 - a config this version cannot take leaves the form as it was
-        put_back()
-        ui.notify(f"Could not open the settings: {exc}", type="negative", multi_line=True)
-        return
 
+NO_SETTINGS = "This run has no settings on record."
+
+
+def notify_refused(e: RunRefused) -> None:
+    """A RunRefused as the classic page shows it."""
+    if e.level == "warning":
+        ui.notify(e.message, type="warning")
+    else:
+        ui.notify(e.message, type="negative", multi_line=True)
+
+
+def undo_card(text: str, warn: bool, put_back, props: str = "flat dense") -> None:
+    """The card at the bottom of the window after Open in Train tab and Continue on this PC filled the Train tab: the
+    text, Undo (put_back(), then "The Train tab is back as it was.") and Dismiss; it closes itself after 30 s. (A
+    notice cannot carry a Python handler.)"""
     def dismiss():
         if not note.is_deleted:
             note.close()
@@ -5803,17 +6220,62 @@ def continue_on_this_pc(record: dict, train_form, goto) -> None:
         dismiss()
         ui.notify("The Train tab is back as it was.", type="info")
 
-    msg = (f"Filled the Train tab with {cfg.job_name} from the downloaded training state. "
-           "Model and dataset paths are this PC's; check them. Training has not started.")
-    if unknown:
-        msg += f" Ignored settings this version no longer has: {', '.join(unknown)}."
     with ui.dialog().props("seamless position=bottom") as note, ui.card().classes("w-[40rem] max-w-full"):
-        hint(msg, warn=True)
+        hint(text, warn=warn)
         with ui.row().classes("w-full justify-end gap-2"):
-            ui.button("Undo", icon="undo", on_click=undo).props("flat dense no-caps")
-            ui.button("Dismiss", on_click=dismiss).props("flat dense no-caps")
+            ui.button("Undo", icon="undo", on_click=undo).props(props)
+            ui.button("Dismiss", on_click=dismiss).props(props)
     note.open()
     ui.timer(30.0, dismiss, once=True)
+
+
+def continue_here_config(record: dict, form_ready: bool = True) -> dict:
+    """Continue on this PC without a page (the classic button and the new UI's Continue): the settings that carry this
+    Fleet run on from its newest downloaded training state, {"config": TrainConfig, "message", "notes": [the
+    sentences after it], "warn": True, "label": the job}. The job name stays the run's (it carries its own run on),
+    resume_state is the newest pulled state; model and dataset paths are this PC's (sends.json's config_in) when this
+    computer sent the run. Raises RunRefused in the classic order: the state gone or incomplete, the Train tab not
+    there (form_ready False), no settings, a network path in the instance's settings, settings that cannot be read.
+    Changes nothing. (Only a vast.ai run's downloaded state: a local source would come in here.)"""
+    newest = _newest_pulled(record)
+    if not _pulled_state_complete(record):
+        path = str(newest["path"]) if newest else ""
+        raise RunRefused(f"The downloaded training state is gone or incomplete: {path}", "warning", "state")
+    if not form_ready:
+        raise RunRefused("The Train tab is not available from here.", "warning", "state")
+    send = send_entry_for_job(str(record.get("job") or ""))
+    data = continue_pc_config(record, send)
+    if not data:
+        raise RunRefused(NO_SETTINGS, "warning", "state")
+    far = continue_pc_network_paths(record, send)
+    if far:  # (the instance wrote these settings: a network path in them is never looked up here, nor put in the form)
+        raise RunRefused(f"Could not open the settings: they name a network path ({'; '.join(far)}), which this "
+                         "computer never looks up for a vast.ai run's record: pick the files on the Train tab and "
+                         "continue from there")
+    try:
+        cfg, unknown = config_from_dict(data)
+    except Exception as exc:  # noqa: BLE001
+        raise RunRefused(f"Could not open the settings: {exc}") from exc
+    notes = [f"Ignored settings this version no longer has: {', '.join(unknown)}."] if unknown else []
+    return {"config": cfg, "notes": notes, "warn": True, "label": str(record.get("job") or cfg.job_name),
+            "message": f"Filled the Train tab with {cfg.job_name} from the downloaded training state. Model and "
+                       "dataset paths are this PC's; check them. Training has not started."}
+
+
+def continue_on_this_pc(record: dict, train_form, goto) -> None:
+    """Fill the Train tab from this run and its newest pulled state, with Undo. Does not start training.
+    The job name stays the run's. Model and dataset paths are the ones from this PC (continue_here_config)."""
+    try:  # (before the form is touched: a refusal here changed nothing, so nothing is rolled back)
+        plan = continue_here_config(record, form_ready=train_form is not None and goto is not None)
+    except RunRefused as e:
+        notify_refused(e)
+        return
+    try:  # a config this version cannot take leaves the form as it was (load_with_undo rolled it back)
+        put_back = train_form.load_with_undo(plan["config"])
+    except Exception as exc:  # noqa: BLE001
+        ui.notify(f"Could not open the settings: {exc}", type="negative", multi_line=True)
+        return
+    undo_card(" ".join([plan["message"], *plan["notes"]]), plan["warn"], put_back, "flat dense no-caps")
     goto("Train")
 
 
@@ -5989,6 +6451,137 @@ def unique_arm(arm: str, config: dict, used: dict) -> str:
         name = f"{arm} ({n})"
     used[name] = key
     return name
+
+
+# ---- Previous Runs: Open in Train tab and Queue again without a page (the classic buttons and the new UI's routes)
+
+def run_again_config(rec: dict, runs: list[dict], busy=None) -> dict:
+    """Open in Train tab without a page (the classic button and the new UI's Run again): the record's settings
+    (record_config) under a job name that is free (free_job_name; busy: the names in use, busy_job_names() when
+    None), {"config": TrainConfig, "message", "notes": [the sentences after it: the settings the run did not record,
+    the options this version no longer has, the network paths left out], "warn": bool, "label": history_label}. A
+    vast.ai run's record was written by the instance: its job name must be a plain name, a network path in its
+    settings is refused, and a network output_dir or resume_state is left out (looked at nowhere). Raises RunRefused:
+    NO_SETTINGS ("state"), else "Could not open the settings: ...". Changes nothing."""
+    data, notrec = record_config(rec, runs)
+    if not data:
+        raise RunRefused(NO_SETTINGS, "warning", "state")
+    cleared = []
+    try:
+        cfg, unknown = config_from_dict(data)
+        if instance_record(rec):  # (the instance wrote it: a name that is a path is refused, and a network
+            checked_job_name(cfg.job_name)  # path in it is never looked up here, nor put in the form)
+            far = [p for p in record_network_paths(data) if not p.startswith(("output_dir ", "resume_state "))]
+            if far:
+                raise ValueError(f"its settings name a network path ({'; '.join(far)}), which this computer never "
+                                 "looks up for a vast.ai run's record: open your own run's settings, or pick the "
+                                 "file on the Train tab")
+            for key, default in (("output_dir", TrainConfig.output_dir), ("resume_state", "")):
+                if network_path_text(getattr(cfg, key)):
+                    cleared.append(f"{key} ({getattr(cfg, key)})")
+                    setattr(cfg, key, default)
+        cfg.job_name = free_job_name(cfg.job_name, busy_job_names() if busy is None else busy, cfg.output_dir,
+                                     cfg.resume_state)
+    except Exception as e:  # noqa: BLE001
+        raise RunRefused(f"Could not open the settings: {e}") from e
+    label = history_label(rec)
+    notes = []
+    if notrec:
+        notes.append(f"This run did not record {len(notrec)} settings (the model and dataset paths among them); they "
+                     "were left at their defaults, so check them before you start.")
+    if unknown:
+        notes.append(f"Ignored settings this version no longer has: {', '.join(unknown)}.")
+    if cleared:
+        notes.append(f"Left out a network path the record names (not looked at on this computer): "
+                     f"{', '.join(cleared)}; pick the folder again if the run needs it.")
+    return {"config": cfg, "message": f"Opened {label} in the Train tab as '{cfg.job_name}'.", "notes": notes,
+            "warn": bool(notrec or cleared), "label": label}
+
+
+PARTIAL_SETTINGS = "only some of its settings were recorded, so it cannot be run again as it was."
+
+
+def again_runs(picked: list[dict], runs: list[dict], seeds_text: str, experiment: str):
+    """Queue again's runs, in order: per ticked record (rec, who, job, config) for each seed asked for (again_variants,
+    tagged with the experiment: experiment_tags, unique_arm per batch), or (rec, who, None, refusal text) for a record
+    whose settings were not all recorded. A generator: each job's free name is worked out by the caller
+    (again_variant) after the runs before it were added."""
+    arms_used: dict = {}  # arm name -> config hash, for this batch
+    for rec in picked:
+        who = history_label(rec)
+        data, notrec = record_config(rec, runs)
+        if not data or notrec:
+            yield rec, who, None, f"{who}: {PARTIAL_SETTINGS}"
+            continue
+        # no name typed: the runs are not an experiment, even when the source run was one (type its name to add
+        # more repeats to it)
+        tags = experiment_tags(rec, experiment) or {"experiment": "", "experiment_arm": ""}
+        if tags.get("experiment_arm"):  # two ticked runs with other settings never share an arm name
+            tags = {**tags, "experiment_arm": unique_arm(tags["experiment_arm"], data, arms_used)}
+        for job, config in again_variants(rec.get("job") or str(data.get("job_name") or ""), data, seeds_text):
+            yield rec, who, job, {**config, **tags}  # (the Fleet path carries the tags inside the config)
+
+
+def again_variant(rec: dict, job: str, config: dict, busy, fleet: bool = False) -> tuple[str, dict, TrainConfig]:
+    """One run Queue again adds: (its free job name, its config, its TrainConfig). busy: the names in use (this
+    batch's added ones too). fleet: the run goes to the Fleet, whose instance reads its paths. Raises the refusal."""
+    # a vast.ai run's record was written by the instance: its job name must be a plain name, and a network path in it
+    # is never looked up here (SMB); a run of this computer's own is the person's
+    cfg, _ = config_from_dict(config)
+    if instance_record(rec):
+        checked_job_name(job)
+        far = record_network_paths(config) if not fleet else []
+        if far:  # this PC would read and write them: refused, with what to do instead
+            raise ValueError(f"its settings name a network path ({'; '.join(far)}), which a vast.ai run queued again "
+                             "here never reads or writes: pick the files on the Train tab and queue from there")
+    # (on the Fleet the instance reads them, so this computer looks up none of them, and fl.plan refuses a network
+    # path it would read)
+    out, resume = (record_lookup_paths(cfg.output_dir, cfg.resume_state, instance=True)
+                   if fleet else (cfg.output_dir, cfg.resume_state))
+    job = free_job_name(job, busy, out, resume)
+    cfg.job_name = job
+    return job, {**config, "job_name": job}, cfg
+
+
+def again_summary(queued: int, refused: list[str], fleet: bool = False) -> str:
+    """Queue again's closing notice."""
+    where_to = "the Fleet queue" if fleet else "the queue"
+    text = f"Queued {queued} run{'s' if queued != 1 else ''} in {where_to}."
+    if refused:
+        text += f" {len(refused)} not queued: " + " ".join(refused)
+    return text
+
+
+def queue_again_here(picked: list[dict], runs: list[dict], seeds_text: str, experiment: str, before=()) -> dict:
+    """Queue again on this PC without a page (the classic button's This PC and the new UI's POST /runs/queue-again):
+    each ticked record's recorded settings, once per seed asked for, added through queue_run (queue_add_result: the
+    name check and the add under the start lock and the queue's lock; the free name worked out before them, so a
+    name taken in between is refused with the queue's own text). {"queued": n, "refused": [(record, text)],
+    "message": the classic notice}; before: (key, text) refusals the caller made already (the new UI's run ids that
+    name no record), first in the list and the notice. Raises ValueError for a Seeds text that is not one
+    (parse_again_seeds; a RunRefused with code "seeds", before anything is queued: the new UI answers only that one
+    with a 400, and anything else raised here, maybe after some runs were queued, is the server's own error)."""
+    try:
+        parse_again_seeds(seeds_text)
+    except ValueError as e:
+        raise RunRefused(str(e), "warning", "seeds") from e
+    queued, refused = 0, list(before)
+    busy = busy_job_names()
+    for rec, who, job, config in again_runs(picked, runs, seeds_text, experiment):
+        if job is None:
+            refused.append((rec, config))
+            continue
+        try:
+            job, config, cfg = again_variant(rec, job, config, busy)
+            ok, msg = queue_run(validated_config(cfg))
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - a refusal, an invalid setting
+            ok, msg = False, str(e) or type(e).__name__
+        if ok:
+            queued += 1
+            busy.add(job)
+        else:
+            refused.append((rec, f"{who} ({job}): {msg}"))
+    return {"queued": queued, "refused": refused, "message": again_summary(queued, [t for _, t in refused])}
 
 
 def _run_seed(rec: dict):
@@ -6508,6 +7101,112 @@ def register_dataset(path: str, root: Path | None = None) -> None:
     _save_registry(paths + [str(path)], root)
 
 
+def add_picked_dataset_folder(path: str, root: Path | None = None) -> tuple[bool, str, str]:
+    """The "add a folder" buttons' work once a folder is picked (the Train tab's and the Dataset tab's; the new UI's
+    POST /train/datasets): (ok, the refusal text or "", the path as the list keeps it). A folder that does not exist is
+    refused with the in-page browser's text (a pick there or in the native dialog never gives one); then
+    register_dataset, whose refusals are given as they are. Nothing checks what the folder holds."""
+    if not Path(path).is_dir():
+        return False, f"Not a folder: {path}", ""
+    rel = _relative(path)
+    try:
+        register_dataset(rel, root)
+    except ValueError as e:
+        return False, str(e), ""
+    return True, "", rel
+
+
+_DATASET_LIST_CACHE: dict = {}
+
+
+def _folder_stamp(folder) -> tuple | None:
+    """Every file under `folder` (its subfolders too, the .rulz_cache report included) with its size and change
+    time, in one os.scandir walk that follows no link to a folder: what dataset_counts and the report's `stale` read
+    from, so a picture added in a subfolder or a caption edited in place gives another stamp. None when the folder
+    cannot be read."""
+    out: list = []
+    todo = [str(folder)]
+    try:
+        while todo:
+            with os.scandir(todo.pop()) as it:
+                for e in it:
+                    if e.is_dir(follow_symlinks=False):
+                        todo.append(e.path)
+                    else:
+                        try:
+                            st = e.stat()
+                        except OSError:
+                            out.append((e.path, None, None))
+                            continue
+                        out.append((e.path, st.st_size, st.st_mtime_ns))
+    except OSError:
+        return None
+    return tuple(sorted(out, key=lambda x: x[0]))
+
+
+def dataset_list(extra=(), root: Path | None = None, control_dirs: dict[str, str] | None = None) -> list[dict]:
+    """The dataset picker's list as the new UI's GET /train/datasets serves it: the folders the classic picker lists
+    (known_datasets, with `extra`: the draft's own rows), each with its image and caption counts (dataset_counts), the
+    Hugging Face zip mark (hf_source_marks) and the saved Check dataset report ({"warnings", "stale"} or None).
+    `control_dirs` ({folder: control folder}, the draft's rows that have one) leaves a dataset's control pictures out
+    of both, as the classic picker does (DatasetPicker.control_dirs). The counts and the report are kept per folder
+    and control folder by every file's size and change time (_folder_stamp: measured 2026-12-09 on 2,000 pictures
+    with captions in two subfolders, a call that reads the kept answer takes ~12 ms, one that counts again ~500 to
+    850 ms)."""
+    paths = known_datasets(extra, root)
+    cdirs = {DatasetPicker.key(k): str(v or "").strip() for k, v in (control_dirs or {}).items()}
+    try:
+        marks = hf_source_marks(root)
+    except Exception:  # noqa: BLE001 - a list that cannot be read: no marks
+        marks = {}
+    out = []
+    for p in paths:
+        key = DatasetPicker.key(p)
+        cdir = cdirs.get(key, "")
+        stamp = _folder_stamp(p) if Path(p).is_dir() else None
+        held = _DATASET_LIST_CACHE.get((key, cdir))
+        if stamp is not None and held is not None and held[0] == stamp:
+            counts, check = held[1], held[2]
+        else:
+            counts = dataset_counts([p], {p: cdir} if cdir else None).get(p)
+            try:
+                rep = load_dataset_check(p, cdir) if Path(p).is_dir() else None
+            except Exception:  # noqa: BLE001 - a report that cannot be read is no report
+                rep = None
+            check = {"warnings": list(rep.get("warnings") or []), "stale": bool(rep.get("stale"))} \
+                if isinstance(rep, dict) else None
+            # (not kept: counts that could not be read, or a report file that is there but read as none: a read
+            # that failed for a moment (load_report swallows OSError) would otherwise show "no report" until a file
+            # changes; a report this version cannot use is read again on each call, which costs only that call)
+            unread = check is None and (Path(p) / datacheck.CACHE_DIR / datacheck.REPORT_FILE).is_file()
+            if stamp is not None and counts is not None and not unread:
+                _DATASET_LIST_CACHE[(key, cdir)] = (stamp, counts, check)
+        out.append({"path": p, "name": Path(p).name or p, "images": counts[0] if counts else None,
+                    "captioned": counts[1] if counts else None, "mark": marks.get(key, ""), "check": check})
+    return out
+
+
+def train_options(gpus: list[str], root: Path | None = None) -> dict:
+    """What this machine offers the Train page (the new UI's GET /train/options): the GPUs as the Train tab's
+    Training GPU picker lists them (`gpus`: Hooks.gpus, _gpus(), the list the draft's device controls hold: torch's
+    "cuda:N", or "cpu"; the picker shows the id itself, so "label" is the id and no name or memory is matched to
+    it), the YAML files under configs/ (relative, forward slashes), the resolution choices, the dataset kinds, what a
+    race configuration may change (race.RACE_KEYS, by group) and the Merge LoRAs expert choices."""
+    from rulztrainer import race
+    from rulztrainer.isolation import KINDS
+
+    root = ROOT if root is None else Path(root)
+    folder = root / "configs"
+    configs = sorted((p.relative_to(root).as_posix() for p in folder.iterdir()
+                      if p.is_file() and p.suffix.lower() in (".yaml", ".yml")), key=str.lower) \
+        if folder.is_dir() else []
+    return {"gpus": [{"id": g, "label": g, "name": None, "vram_gb": None}
+                     for g in form_rules.device_entries(gpus, TrainConfig().devices)["device"]["options"]],
+            "configs": configs, "megapixels": list(MEGAPIXEL_CHOICES), "dataset_kinds": list(KINDS),
+            "race": {"groups": [{"name": name, "keys": list(keys)} for name, keys in race.RACE_KEYS.items()]},
+            "merge_experts": [{"value": k, "label": v} for k, v in form_rules.MERGE_EXPERTS.items()]}
+
+
 def unregister_dataset(path: str, root: Path | None = None) -> None:
     """Take a folder off the dataset list; its files stay where they are."""
     root = DATASETS_ROOT if root is None else Path(root)
@@ -6954,9 +7653,10 @@ def merge_loras_issues(cfg) -> list[tuple[str, str]]:
         return [("error", str(e))]
 
 
-def merge_loras_block(cfg, verb: str = "Not started") -> str | None:
-    """Why a run may not start (or be queued) because of the LoRAs it merges into the model, or None."""
-    for level, text in merge_loras_issues(cfg):
+def merge_loras_block(cfg, verb: str = "Not started", issues=None) -> str | None:
+    """Why a run may not start (or be queued) because of the LoRAs it merges into the model, or None. issues:
+    merge_loras_issues(cfg) when the caller already has them."""
+    for level, text in (merge_loras_issues(cfg) if issues is None else issues):
         if level == "error":
             return f"{verb}: {text}"
     return None
@@ -8284,7 +8984,7 @@ def build_dataset_tab(f: Form):
                        "healthy": "teal"}
         grid.style(f"grid-template-columns: repeat({columns.value}, minmax(0, 1fr))")
         grid.clear()
-        json_wins = preset_arch(f.w["model_preset"].value, f.w["model_path"].value) in JSON_CAPTION_ARCHS
+        json_wins = f.effective_family() in JSON_CAPTION_ARCHS  # (a loaded model type in force counts)
         with grid:
             for img, thumb in zip(page_imgs, thumbs):
                 cap, is_json = caption_target(img, json_wins)
@@ -8836,13 +9536,12 @@ def build_dataset_tab(f: Form):
         picked = await pick_path("dir", "", native=native)
         if not picked:
             return
-        try:
-            register_dataset(_relative(picked))
-        except ValueError as e:
-            ui.notify(str(e), type="warning")
+        ok, why, rel = add_picked_dataset_folder(picked)  # (the new UI's POST /train/datasets's too)
+        if not ok:
+            ui.notify(why, type="warning")
             return
         await refresh_cards()
-        await open_dataset(_relative(picked))
+        await open_dataset(rel)
 
     async def copy_folder():
         if state["open"] is None or state["copying"]:
@@ -9885,7 +10584,7 @@ MODEL_NOTES = {
                           "training adapter (default Fizgig's, downloaded; ostris' v2 by file) that is off for samples "
                           "and never saved, so the LoRA works on Turbo itself. Fizgig's test on a 170-photo character "
                           "set: no adapter 54.8 likeness, ostris v2 72.3, Fizgig's 78.1. A full fine-tune of Turbo "
-                          "loses its few-step behaviour: fine-tune Z-Image (Base). Apache 2.0, not gated. Samples 8 "
+                          "loses its few-step behaviour (the adapter stays on in it, as in Fizgig): fine-tune Z-Image (Base). Apache 2.0, not gated. Samples 8 "
                           "steps at CFG 1. Not yet run on the real model in RulZ AI Trainer."),
     "Ideogram-4": ("", "Ideogram 4 (9.3B), strong at typography and layout, trained on structured JSON captions "
                        "(plain captions work for one character, community reports). "
@@ -10774,9 +11473,15 @@ def h3image_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: l
                                      "model is step- and guidance-distilled, and a LoRA trained on it bare may drift")
     r["sample_steps"] = (6, "MiniMax-H3-Image's own 6-step schedule (one output head per step)")
     r["sample_cfg"] = (1.0, "MiniMax-H3-Image is guidance-distilled: no CFG")
+    # community reports (banodoco Discord), not measured here: the model is tuned for 16 MP and renders badly at 1 MP
+    r["sample_mp"] = (16.0, "the model is tuned for 16 MP (4096 x 4096) and renders badly at 1 MP; saved at half size")
+    r["sample_downscale"] = (2, "samples are saved at half the width and height (4096 -> 2048), each pixel the "
+                                "average of 2 x 2 rendered ones")
     if character:
         r["probe_steps"] = (6, "the probes sample as the previews do")
         r["probe_cfg"] = (1.0, "MiniMax-H3-Image is guidance-distilled: no CFG")
+        r["probe_size"] = (2048, "the model renders badly at 1 MP and below: probes render at 2048 and are saved and "
+                                 "scored at 1024")
 
 
 def ph3_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: list[dict], vram: float | None,
@@ -11080,9 +11785,11 @@ NO_LIKENESS_GOALS = ("style", "object")  # the wizard goals with no likeness pro
 
 
 def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus: int,
-                  remote: bool = False) -> list[tuple[str, str]]:
+                  remote: bool = False, warnings=None, merge_issues=None) -> list[tuple[str, str]]:
     """What the wizard's last step points out before starting: (error | warning | info, text). `remote`: the run goes
-    to vast.ai, so what only matters on this PC (a run going here, a job name taken here) is left out."""
+    to vast.ai, so what only matters on this PC (a run going here, a job name taken here) is left out. warnings,
+    merge_issues: start_warnings(cfg) and merge_loras_issues(cfg) when the caller already has them (the new UI's
+    summary keeps them while the files they read are unchanged)."""
     out: list[tuple[str, str]] = []
     if _running() and not remote:
         out.append(("error", "A training job is already running. Stop it (Monitor tab) before starting another."))
@@ -11109,7 +11816,7 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
         if empty:
             out.append(("error", "The datasets have no images (png, jpg, webp or bmp)."))
         else:
-            out += [("warning", w) for w in start_warnings(cfg)]
+            out += [("warning", w) for w in (start_warnings(cfg) if warnings is None else warnings)]
     if cfg.reg_dir and not Path(cfg.reg_dir).is_dir() and cfg.reg_dir not in hf_all:
         out.append(("error", f"Regularisation folder not found: {cfg.reg_dir}"))
     taken = None if remote else job_name_refusal(cfg, _waiting_job_names())  # Start and Add to queue refuse it
@@ -11140,7 +11847,8 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                            ("text_encoder_file", "Text encoder"), ("vae_file", "VAE")):
             if getattr(cfg, key) and not Path(getattr(cfg, key)).is_file():
                 out.append(("error", f"{label} file not found: {getattr(cfg, key)}"))
-    out += [("error" if level == "error" else "warning", text) for level, text in merge_loras_issues(cfg)]
+    out += [("error" if level == "error" else "warning", text)
+            for level, text in (merge_loras_issues(cfg) if merge_issues is None else merge_issues)]
     for lost in cfg.missing_turbo_lora_files():  # (a Send to vast.ai uploads these from this PC too)
         out.append(("error", f"Turbo LoRA file not found ({lost}). Pick the file again, or set Turbo LoRA to auto or "
                              "none."))
@@ -11189,8 +11897,8 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                             + ". Not yet run on the real model in RulZ AI Trainer: check the first samples."))
         if variant == "turbo" and cfg.finetune:
             out.append(("warning", "A full fine-tune of Z-Image Turbo loses its few-step behaviour (its 8-step samples "
-                                   "degrade), and RulZ AI Trainer leaves the training adapter off for a fine-tune "
-                                   "(Fizgig keeps it on). Fine-tune Z-Image (Base) instead."))
+                                   "degrade); the training adapter stays on in it, as in Fizgig. Fine-tune Z-Image (Base) "
+                                   "instead."))
         if abs(cfg.timestep_shift - 1.0) > 1e-9:
             out.append(("warning", f"Timestep shift {cfg.timestep_shift:g} on Z-Image: its reference timesteps already "
                                    "carry the model's shift of 3, and this is applied on top. Leave it at 1."))
@@ -11430,7 +12138,7 @@ WIZARD_AUTO = ("multi_gpu", "dp_balance", "transformer_quant", "text_encoder_qua
                "checkpoint_keep_blocks", "block_swap", "compile_model", "resolutions", "enable_buckets",
                "flip_augment", "face_refs", "body_refs", "adapter_mode", "target_text_fusion", "target_attn_gate",
                "steps", "save_every", "keep_checkpoints", "lora_ema", "sample_every", "sample_model_path",
-               "sample_steps", "sample_cfg", "probe_steps", "probe_cfg")
+               "sample_steps", "sample_cfg", "probe_steps", "probe_cfg", "sample_mp", "sample_downscale", "probe_size")
 
 # How well tested an experimental setting is: (badge, what the badge means)
 EVIDENCE = {
@@ -11787,6 +12495,83 @@ def likeness_review_text(cfg: TrainConfig, focus: str) -> str:
             f"{cfg.probe_every} steps")
 
 
+def review_rows(cfg: TrainConfig, data: dict | None, experiment_on=None) -> list[tuple[str, str]]:
+    """The Wizard review's rows, (label, text): the classic review and the new UI's summary. data: datasets_summary of
+    the run's dataset folders (None: not counted). experiment_on(ex): is that extra of EXPERIMENTS on (the Wizard's own
+    test, which knows the values it set itself); None: its value differs from its off value."""
+    if experiment_on is None:
+        def experiment_on(ex):
+            return not _same(getattr(cfg, ex["key"], ex["off"]), ex["off"])
+    data = data or {}
+    ds_paths = [sp.path for sp in cfg.dataset_specs() if sp.path]
+    multi = {"off": f"single GPU ({cfg.device})", "data_parallel": f"data parallel on {cfg.devices}",
+             "model_split": f"model split over {cfg.devices}"}.get(cfg.multi_gpu, cfg.multi_gpu)
+    rows = [
+        ("Job", f"{cfg.job_name}  ->  {_relative(str(cfg.job_dir()))}/"),
+        ("Datasets" if len(ds_paths) > 1 else "Dataset", datasets_line(cfg, data)),  # photos and steps first
+        ("Trigger word", cfg.trigger_word or "(none)"),
+        ("Resolution", ", ".join(f"{mp:g} MP" for mp in cfg.resolutions)
+         + (" (datasets with their own: those)" if any(sp.resolutions for sp in cfg.dataset_specs()) else "")),
+        ("Training", f"{cfg.steps} steps, batch {cfg.batch_size}, lr {cfg.learning_rate:g}, {cfg.optimizer}"
+                     + (f", {ADAPTER_NAMES[cfg.network_type]} rank {cfg.lora_rank} / alpha {cfg.lora_alpha:g}"
+                        if cfg.network_type in ADAPTER_NAMES and not cfg.finetune else
+                        f", DeLoRA rank {cfg.lora_rank} / lambda {cfg.delora_lambda:g}"
+                        if cfg.network_type == "delora" and not cfg.finetune else
+                        f", {RANK_NAMES[cfg.network_type]} rank {cfg.lora_rank}"  # (PSOFT: a rank, no alpha)
+                        if cfg.network_type in RANK_NAMES and not cfg.finetune else "")
+                     + ((f" (scaled to alpha = rank: trains at {trained_optimizer(cfg)[1]:.1e})"
+                         if trained_optimizer(cfg)[1] != effective_optimizer(cfg)[1] else
+                         f" (acts like lr {lr_at_alpha_rank(cfg):.1e} at alpha = rank)")
+                        if alpha_differs(cfg) and lr_at_alpha_rank(cfg) is not None else "")),
+        # the model and the GPU, then the rest
+        ("Model", model_review_text(cfg)),
+        ("GPUs", f"{multi}; model quant {cfg.transformer_quant}, text encoder quant {cfg.text_encoder_quant}"),
+        *extra_review_rows(cfg),
+        ("Experimental", ", ".join(ex["title"] for ex in EXPERIMENTS if experiment_on(ex)) or "none"),
+        ("Saving", f"every {cfg.save_every} steps; samples every {cfg.sample_every} steps "
+                   f"({len(cfg.sample_prompts)} prompts)"),
+    ]
+    if cfg.preset == "identity":
+        rows.append(("Likeness", likeness_review_text(cfg, character_focus(cfg))))
+    return rows
+
+
+# the Train tab's race settings its summary line reads (race_summary_text)
+RACE_SUMMARY_KEYS = ("steps", "probe_every", "race_warmup_probes", "race_drop_lowest", "race_follow", "race_pick",
+                     "race_patience_drop", "race_patience", "race_patience_rising")
+
+
+def race_summary_text(n_rows: int, *, steps, probe_every, race_warmup_probes, race_drop_lowest, race_follow,
+                      race_pick, race_patience_drop, race_patience, race_patience_rising) -> str:
+    """The Train tab's race summary line for a race of n_rows configurations (the classic page and the new UI's
+    summary)."""
+    from rulztrainer import race
+
+    steps, every = int(steps or 0), int(probe_every or 0)
+    warmup = int(race_warmup_probes or 0)
+    if n_rows < 2 or every <= 0:
+        return ("Add at least two configurations." if n_rows < 2 else
+                "Set 'Probe every N steps' above: the race runs on the probes.")
+    lowest = bool(race_drop_lowest) and not race_follow
+    est = race.estimate_steps(n_rows, warmup, every, steps, lowest)
+    if race_follow:
+        return (f"Relay of {n_rows} configurations: {est['rounds']} rounds, after each one everyone continues from "
+                f"{'the racer you pick' if race_pick else 'its winner'}; "
+                f"{est['total']} training steps in all ({est['ratio']:.0f}x the run)."
+                + (f" Steps must be a multiple of {every}." if steps % every else ""))
+    patience = (f" A configuration leaves after {int(race_patience or 0)} probes without improvement"
+                + (", unless its likeness is rising again" if race_patience_rising else "")
+                + "; the winner is the best score anyone reached." if race_patience_drop else "")
+    if not lowest:
+        return (f"{n_rows} configurations, nobody dropped for being behind: each trains up to {steps} steps, at most "
+                f"{est['total']} training steps in all ({est['ratio']:.0f}x the run)." + patience
+                + (f" Steps must be a multiple of {every}." if steps % every else ""))
+    return (f"{n_rows} configurations: {est['rounds']} rounds and {est['probes']} probes, about {est['total']} "
+            f"training steps in all ({est['ratio']:.1f}x the {steps}-step run)"
+            + (f". Steps must be at least {est['race_own_steps']} for the race to finish."
+               if steps < est["race_own_steps"] else ".") + patience)
+
+
 def keep_note_text(keep: int, ema: float) -> str:
     """The Samples page's one-line note on what the wizard sets without a control (Advanced changes both)."""
     kept = f"Keeps the newest {keep} checkpoints" if keep > 0 else "Keeps every checkpoint"
@@ -11821,9 +12606,22 @@ class Wizard:
              ("training", "Training", "school"), ("samples", "Samples & probes", "image"),
              ("extras", "Extras", "science"), ("review", "Review & start", "rocket_launch"))
     LAST_STEP = STEPS[-1][0]
+    # show_if=(MODEL_STATE, predicate): the predicate gets the page's model source's value (rules.ModelState: preset,
+    # path, family, effective family) and re-runs when it changes, as the Train tab's model sites do
+    MODEL_STATE = "<the model source>"
 
-    def __init__(self, f: Form, gpus: list[str], start, goto, enqueue=None):
+    def __init__(self, f: Form, gpus: list[str], start, goto, enqueue=None, model_view: ModelShowHide | None = None):
         self.f, self.w = f, f.w
+        # the page's model source (build_page's ModelShowHide): the family conditions read it and follow its changes
+        self.model_view = model_view
+        self.model_conditional: list[tuple] = []  # the (element, predicate) pairs of .conditional that read it
+        if model_view is not None:
+            model_view.listeners.append(self.follow_model_source)
+        # the end of a load or a roll-back (Form.load_scope): the loaded values are the config's own
+        f.__dict__.setdefault("load_end_listeners", []).append(self.after_load)
+        # a roll-back (Form.load_with_undo: a failed load, an Undo) puts back the record of the family values from
+        # before it
+        f.__dict__.setdefault("undo_keepers", []).append((self.take_model_auto, self.put_back_model_auto))
         self.gpus = gpus  # torch device names for the device select
         self.start = start  # start_job(): starts training from the form, True when it started
         self.enqueue = enqueue  # queue_job(): adds the form's run to the training queue
@@ -11913,9 +12711,13 @@ class Wizard:
 
     def show_when(self, element, when, adv: bool = False, show_if=None):
         """Show an element only while `when()` holds, the Advanced switch is on (adv) and show_if=(form key,
-        predicate) holds for that widget's value."""
+        predicate) holds for that widget's value; show_if=(MODEL_STATE, predicate): for the model source's value."""
         conds = [c for c in (when, (lambda: self.adv) if adv else None) if c is not None]
-        if show_if is not None:
+        reads_model = show_if is not None and show_if[0] == self.MODEL_STATE
+        if reads_model:
+            pred = show_if[1]
+            conds.append(lambda: pred(self.model_now()))
+        elif show_if is not None:
             key, pred = show_if
             conds.append(lambda: pred(self.w[key].value))
             if key not in self.watched:
@@ -11924,12 +12726,46 @@ class Wizard:
         if conds:
             pred_all = lambda: all(c() for c in conds)  # noqa: E731
             self.conditional.append((element, pred_all))
+            if reads_model:
+                self.model_conditional.append((element, pred_all))
             element.visible = bool(pred_all())
         return element
+
+    def model_now(self) -> form_rules.ModelState:
+        """The model source's value (the page's ModelShowHide; worked out from the form without a page)."""
+        return self.model_view.state if self.model_view is not None else model_state(self.f.rules)
 
     def update_visibility(self):
         for element, when in self.conditional:
             element.visible = bool(when())
+
+    def update_model_visibility(self):
+        """The model source changed (the model preset, the model path, the loaded model type): the conditions that
+        read it re-run, and only those (the others follow their own inputs; a change of any other setting the Wizard
+        shows still re-runs all of them through refresh)."""
+        for element, when in self.model_conditional:
+            element.visible = bool(when())
+
+    def follow_model_source(self):
+        """The model source's listener: its conditions first (they do not depend on to_config), then the family and
+        the recommendations (refresh), so a change of only the loaded model type moves the Wizard's family too. It
+        never applies a value: it runs before the Train tab's own model rules (follow_family_targets), so the family
+        values wait for the Wizard's own model handler, a bound control's refresh or any later refresh, as before."""
+        self.update_model_visibility()
+        self.following_source = True
+        try:
+            self.refresh()
+        finally:
+            self.following_source = False
+
+    def after_load(self):
+        """The end of a load or of a roll-back's restore (Form.load_scope's end listener): what came in is the
+        config's own. The stale mark (as set_up_identity's for a loaded identity config) makes the next refresh that
+        succeeds note the family as followed and apply nothing; no family is written here (to_config may raise on
+        the form as it is)."""
+        self.model_auto_loads = -1
+        self.update_model_visibility()
+        self.refresh()
 
     @contextmanager
     def setting(self, key: str | None, title: str, text: str, show_if=None, when=None, adv: bool = False,
@@ -12054,16 +12890,26 @@ class Wizard:
         if cfg.preset == "identity":
             self.focus = character_focus(cfg)
         self.mark_focus()
-        self.family = cfg.arch_name()  # first: the visibility rules read it
+        self.family = self.family_of(cfg)  # first: the visibility rules read it
         self.update_visibility()
         self.schedule_review()
         if self.racing():
             self.estimate_race()
             self.check_race()
         self.recs = wizard_recommendations(cfg, self.goal, self.smi, self.data, self.focus)
-        if self.set_up and (self.family != self.model_auto_family or self.model_auto_stale()):
+        # never while a load or a roll-back is under way (Form.load_scope): its values are not the Wizard's to change,
+        # and the stale mark waits for its end; never from the model source's listener (follow_model_source); never
+        # while set_up_identity writes its basics (holding_family: the family's values go in after them)
+        if (self.set_up and not self.f.in_load() and not getattr(self, "following_source", False)
+                and not getattr(self, "holding_family", False)
+                and (self.family != self.model_auto_family or self.model_auto_stale())):
             self.follow_model_auto()  # also a family picked by a custom model path, or after a mid-edit field
-            return  # it refreshed the rows itself
+            # it may have changed values (and refreshed), or only noted the family: the rows for the form as it is now
+            try:
+                cfg = self.f.to_config()
+            except (TypeError, ValueError):
+                return
+            self.recs = wizard_recommendations(cfg, self.goal, self.smi, self.data, self.focus)
         for key, row, icon, label, btn in self.rec_rows:
             rec = self.recs.get(key)
             row.visible = rec is not None
@@ -12128,17 +12974,23 @@ class Wizard:
         self.model_auto_family, self.model_auto_applied, self.model_auto_prev = "", {}, {}
         self.model_auto_loads = getattr(self.f, "loads", 0)
         self.set_up = True
-        for key, value in WIZARD_BASICS.items():
-            self.w[key].value = value
-        self.experiments_off()
-        if character:
-            self.apply_focus()
-        else:
-            self.drop_likeness()
-        self.apply_kind()
-        if not (self.w["sample_prompts"].value or "").strip():
-            self.w["sample_prompts"].value = "\n".join(suggested_prompts(
-                self.goal, (self.w["trigger_word"].value or "").strip(), self.focus))
+        # the family's values wait until the basics are in: a bound control's refresh would otherwise put them in
+        # half-way and the basics loop write over them (Ideogram 4's learning rate: 1e-4 in the box, 1e-5 recorded)
+        self.holding_family = True
+        try:
+            for key, value in WIZARD_BASICS.items():
+                self.w[key].value = value
+            self.experiments_off()
+            if character:
+                self.apply_focus()
+            else:
+                self.drop_likeness()
+            self.apply_kind()
+            if not (self.w["sample_prompts"].value or "").strip():
+                self.w["sample_prompts"].value = "\n".join(suggested_prompts(
+                    self.goal, (self.w["trigger_word"].value or "").strip(), self.focus))
+        finally:
+            self.holding_family = False
         self.refresh()
         self.apply([k for k in WIZARD_AUTO if k in self.recs])
         if not character:  # nothing to score, so the goal's own starting values (WIZARD_BASICS has the person's)
@@ -12232,12 +13084,97 @@ class Wizard:
         """A config was loaded into the form since the wizard put its family values there: they are not its any more."""
         return self.model_auto_loads != getattr(self.f, "loads", 0)
 
+    def model_auto_state(self) -> dict | None:
+        """The bookkeeping of the family values for the page's saved state (page_state's "wizard_model_auto"): which
+        family they were put in for, what they put and what each displaced; None while the wizard is not set up or a
+        loaded config made them stale (a reload then notes the family again and applies nothing)."""
+        if not self.set_up or self.model_auto_stale():
+            return None
+        return {"family": self.model_auto_family, "applied": dict(self.model_auto_applied),
+                "prev": dict(self.model_auto_prev)}
+
+    @staticmethod
+    def family_of(cfg: TrainConfig) -> str:
+        """The wizard's family for a config: refresh's self.family and restore_model_auto's check read it here."""
+        return cfg.arch_name()
+
+    @staticmethod
+    def model_auto_fits(saved, family: str) -> bool:
+        """Is a saved record of the family values (model_auto_state's shape) valid for `family`: a known family equal
+        to it, applied within that family's MODEL_WIZARD_AUTO keys, prev within applied, plain JSON values."""
+        from rulztrainer.config import ARCH_NAMES
+
+        def plain_values(d) -> bool:
+            return isinstance(d, dict) and all(isinstance(k, str) and (v is None or isinstance(v, (str, int, float)))
+                                               for k, v in d.items())
+
+        return (isinstance(saved, dict) and saved.get("family") == family
+                and family in ARCH_NAMES and plain_values(saved.get("applied")) and plain_values(saved.get("prev"))
+                and set(saved["applied"]) <= set(MODEL_WIZARD_AUTO.get(family, ()))
+                and set(saved["prev"]) <= set(saved["applied"]))
+
+    # what decides the family (to_config's model_path, transformer_file and model_arch, which arch_name() reads):
+    # the model choice, the Custom path, the single-file box, and the loaded model type (explicit_arch)
+    MODEL_SELECTING = ("model_preset", "model_path", "transformer_file")
+
+    def model_selecting(self) -> tuple:
+        return (tuple(self.w[k].value if self.w.get(k) is not None else None for k in self.MODEL_SELECTING),
+                copy.deepcopy(self.f.explicit_arch))
+
+    def take_model_auto(self) -> tuple:
+        """Form.load_with_undo's keeper, at its snapshot: the record (None while not set up or stale) and the values
+        that decide the family."""
+        return copy.deepcopy(self.model_auto_state()), self.model_selecting()
+
+    def put_back_model_auto(self, kept: tuple) -> None:
+        """Form.load_with_undo's keeper, after the roll-back's load scope has ended: restore_model_auto decides for the
+        Wizard as it is now (as on a reload). Only for a roll-back, never a reload: when that ended with the stale mark
+        because the form gives no config (the Wizard set up), and the model-selecting values and the type are the
+        kept ones, and the kept record is valid for its own family, the kept record is current again (the roll-back
+        has put back the form it was taken from; its family cannot be read from a form without a config)."""
+        saved, model = kept
+        self.restore_model_auto(saved)
+        if (self.set_up and self.model_auto_loads == -1 and isinstance(saved, dict)
+                and self.model_auto_fits(saved, saved.get("family")) and self.model_selecting() == model):
+            self.model_auto_family = saved["family"]
+            self.model_auto_applied, self.model_auto_prev = dict(saved["applied"]), dict(saved["prev"])
+            self.model_auto_loads = getattr(self.f, "loads", 0)
+
+    def restore_model_auto(self, saved) -> None:
+        """A reload or Reset (restore_page, right after set_up is put back), decided here, never later, so the first
+        refresh applies nothing and changes nothing in the page's saved state (a family that differs is not read as a
+        model switch):
+        - the wizard not set up: a fresh wizard's bookkeeping (no family, nothing applied), current;
+        - set up, the saved bookkeeping valid for the form as restored: it, current. Valid: a known family equal to
+          the wizard's for the form (family_of), applied within that family's MODEL_WIZARD_AUTO keys, prev within
+          applied, plain JSON values;
+        - set up, anything else (none saved, a file of 4.75.1 or older, another family, not well-formed): the form's
+          family noted with nothing applied, current (what the stale mark gives at the first refresh, done now); only
+          a form that gives no config gets the stale mark."""
+        loads = getattr(self.f, "loads", 0)
+        if not self.set_up:
+            self.model_auto_family, self.model_auto_applied, self.model_auto_prev = "", {}, {}
+            self.model_auto_loads = loads
+            return
+        try:
+            family = self.family_of(self.f.to_config())
+        except Exception:  # noqa: BLE001 - a form that cannot give a config: the stale mark, the first refresh decides
+            self.model_auto_loads = -1
+            return
+        ok = self.model_auto_fits(saved, family)
+        self.model_auto_family = family
+        self.model_auto_applied = dict(saved["applied"]) if ok else {}
+        self.model_auto_prev = dict(saved["prev"]) if ok else {}
+        self.model_auto_loads = loads
+
     def follow_model_auto(self):
         """Put the picked family's MODEL_WIZARD_AUTO values over the identity recipe's (MOSS-Image: reference timesteps,
         weight decay 1e-4, no preview skip layer), and give the previous family's back the values they displaced while
         they are still the ones the wizard put there. The identity preset applies once, when it is switched on; nothing
-        re-applies it after. A loaded config is kept as it is (its family counts as followed)."""
-        if not self.set_up:
+        re-applies it after. A loaded config is kept as it is (its family counts as followed). Nothing while a load or
+        a roll-back is under way (Form.load_scope; the stale mark is not used up either: after_load runs at its end),
+        and nothing from the model source's listener (follow_model_source: before the Train tab's model rules)."""
+        if not self.set_up or self.f.in_load() or getattr(self, "following_source", False):
             return
         if self.model_auto_stale():
             self.model_auto_family, self.model_auto_applied, self.model_auto_prev = self.family, {}, {}
@@ -12357,9 +13294,7 @@ class Wizard:
                           "Community reports: a plain 'woman' or 'man' (or the person's real name) works better than "
                           "a made-up token, which Ideogram 4 printed as text in the picture. Not tested in RulZ AI "
                           "Trainer; what you type above is used as it is.",
-                          when=self.is_character,
-                          show_if=("model_preset",
-                                   lambda p: preset_arch(p, self.w["model_path"].value) == "ideogram4")):
+                          when=self.is_character, show_if=(self.MODEL_STATE, lambda m: m.family == "ideogram4")):
             pass
         with ui.column().classes("w-full gap-2") as focus_box:  # a character's only: nothing else is scored
             ui.label("What should the likeness cover?").classes("rz-setting-title pt-2")
@@ -12692,15 +13627,13 @@ class Wizard:
                           "the first object element's description, or adds one; some trainers put it in "
                           "high_level_description instead (community reports). Test with prompts in the caption style. For long JSON "
                           "captions set Max caption tokens to 2048.",
-                          show_if=("model_preset",
-                                   lambda p: preset_arch(p, self.w["model_path"].value) == "ideogram4")):
+                          show_if=(self.MODEL_STATE, lambda m: m.family == "ideogram4")):
             pass
         with self.setting(None, "LTX-2.5 captions",
                           "LTX-2.5 was trained on long single-paragraph audio-visual captions (describing the scene, "
                           "motion, camera and sound together) and does worse on short ones. Write full "
                           "single-paragraph captions for both training clips and sample prompts.",
-                          show_if=("model_preset",
-                                   lambda p: preset_arch(p, self.w["model_path"].value) == "ltx25")):
+                          show_if=(self.MODEL_STATE, lambda m: m.family == "ltx25")):
             pass
         adv_keys = ["resolutions", "enable_buckets", "flip_augment", "crop_augment", "face_refs", "body_refs",
                     "look_warmup"]
@@ -12871,7 +13804,7 @@ class Wizard:
         with self.setting("batch_size", "Batch size",
                           "Photos per step. Larger batches need more memory and, for LoRAs, rarely help.", adv=True):
             self.bind(ui.number("Batch size", min=1, precision=0), "batch_size").classes("w-full")
-        is_krea = ("model_preset", lambda p: preset_arch(p, self.w["model_path"].value) == "krea2")
+        is_krea = (self.MODEL_STATE, lambda m: m.family == "krea2")
         with self.setting("target_text_fusion", "Train Krea's text fusion",
                           "Krea 2 mixes 12 layers of its text encoder in four text-fusion blocks before the main "
                           "model. The usual LoRA leaves them under-trained: boosting them on finished LoRAs lifted "
@@ -12882,10 +13815,8 @@ class Wizard:
                           "Every Krea 2 attention has a sigmoid gate on its output. Krea's own LoRAs train it.",
                           show_if=is_krea, adv=True):
             self.bind(ui.switch("Attention gate"), "target_attn_gate")
-        is_qwen = ("model_preset", lambda p: preset_arch(p, self.w["model_path"].value) in ("qwen_image21", "zimage",
-                                                                                              "minimax_h3",
-                                                                                              "p_h3_image",
-                                                                                              "minimax_h3_image"))
+        is_qwen = (self.MODEL_STATE, lambda m: m.family in ("qwen_image21", "zimage", "minimax_h3", "p_h3_image",
+                                                            "minimax_h3_image"))
         with self.setting("adapter_mode", "Training adapter",
                           "A small LoRA that stays on while your LoRA trains and off for samples and probes, and is "
                           "never saved into it. Fizgig measured on Qwen-Image 2.1: without one, LoRAs collapse into "
@@ -12990,7 +13921,8 @@ class Wizard:
                           when=self.is_character):
             self.bind(ui.number("Probe every", min=0, precision=0, suffix="steps"), "probe_every").classes("w-full")
         adv_keys = ["sample_every", "save_every", "probe_every", "sample_model_path", "keep_checkpoints", "turbo_mode",
-                    "sample_steps", "sample_cfg", "probe_steps", "probe_cfg", "probe_face_prompt", "probe_body_prompt"]
+                    "sample_steps", "sample_cfg", "probe_steps", "probe_cfg", "probe_face_prompt", "probe_body_prompt",
+                    "sample_mp", "sample_downscale", "probe_size"]
         with ui.column().classes("w-full") as bar:
             self.apply_bar(adv_keys)
         self.show_when(bar, None, adv=True)
@@ -13011,13 +13943,13 @@ class Wizard:
                           "A full-body, upright shot, for the body score. Empty = no body probe.",
                           when=self.has_body, adv=True):
             self.bind(ui.textarea("Body probe prompt").props("autogrow"), "probe_body_prompt").classes("w-full")
-        is_krea = ("model_preset", lambda p: preset_arch(p, self.w["model_path"].value) == "krea2")
+        is_krea = (self.MODEL_STATE, lambda m: m.family == "krea2")
         with self.setting("sample_model_path", "Preview with Krea 2 Turbo",
                           "Renders previews and probes with Krea-2-Turbo carrying your LoRA, while training stays on "
                           "Raw: Turbo needs 8 steps without guidance where Raw needs 28 or more with it. Empty = "
                           "preview on Raw.", show_if=is_krea, adv=True):
             self.bind(ui.input("Sampling model (repo id or folder)"), "sample_model_path").classes("w-full")
-        is_anima = ("model_preset", lambda p: preset_arch(p, self.w["model_path"].value) == "anima")
+        is_anima = (self.MODEL_STATE, lambda m: m.family == "anima")
         with self.setting("sample_model_path", "Preview with Anima Turbo",
                           "Renders previews and probes on Anima Turbo (10 steps, no guidance) carrying your LoRA, while "
                           "training stays on Base: the model card says to generate on Turbo. The prompts are cached "
@@ -13038,6 +13970,15 @@ class Wizard:
         with self.setting("sample_steps", "Sampling steps", "Denoising steps per preview picture. More is slower and a "
                                                             "little cleaner.", adv=True):
             self.bind(ui.number("Sample steps", min=1, precision=0), "sample_steps").classes("w-full")
+        with self.setting("sample_mp", "Sample size", "The area a preview picture renders at (the aspect ratio is "
+                                                      "the Train tab's). MiniMax-H3-Image is tuned for 16 MP.",
+                          adv=True):
+            self.bind(ui.select(SAMPLE_MP_OPTIONS, label="Sample resolution"), "sample_mp").classes("w-full")
+        with self.setting("sample_downscale", "Save samples smaller",
+                          "1 = save previews and likeness probes as rendered; 2 = save them at half the width and "
+                          "height (each pixel the average of 2 x 2), so a big render keeps a manageable file.",
+                          adv=True):
+            self.bind(ui.number("Save at 1/n size", min=1, max=4, precision=0), "sample_downscale").classes("w-full")
         with self.setting("sample_cfg", "Guidance (CFG)", "How strictly previews follow the prompt.", adv=True):
             self.bind(ui.number("Sample CFG", min=0, step=0.5), "sample_cfg").classes("w-full")
         with self.setting("probe_steps", "Probe steps", "Denoising steps per likeness probe.", adv=True,
@@ -13046,6 +13987,10 @@ class Wizard:
         with self.setting("probe_cfg", "Probe guidance (CFG)", "Guidance for the likeness probes.", adv=True,
                           when=self.is_character):
             self.bind(ui.number("Probe CFG", min=0, step=0.5), "probe_cfg").classes("w-full")
+        with self.setting("probe_size", "Probe size", "Pixels on a side of the face probe (the body probe is a 2:3 "
+                                                      "portrait of the same area).", adv=True,
+                          when=self.is_character):
+            self.bind(ui.number("Probe size (px)", min=64, step=64, precision=0), "probe_size").classes("w-full")
         self.nav()
 
     def suggest(self):
@@ -13457,6 +14402,10 @@ class Wizard:
         if _is_repo_example(path):
             ui.notify("configs/example.yaml ships with RulZ AI Trainer; save under another name", type="warning")
             return
+        ok, _code, why = configfiles.path_gate("save", path)  # (.yaml / .yml only)
+        if not ok:
+            ui.notify(why, type="warning")
+            return
         if await save_config_file(cfg, path):  # a file already there is replaced only after a yes
             ui.notify(f"Saved {path}", type="positive")
 
@@ -13478,36 +14427,7 @@ class Wizard:
         self.f.rules.follow_save_path(cfg.job_name)
         issues = review_issues(cfg, self.goal, self.data, len(self.gpus), remote=self.is_remote())
         self.start_btn.set_enabled(not any(level == "error" for level, _ in issues))  # Add to queue stays
-        data = self.data or {}
-        multi = {"off": f"single GPU ({cfg.device})", "data_parallel": f"data parallel on {cfg.devices}",
-                 "model_split": f"model split over {cfg.devices}"}.get(cfg.multi_gpu, cfg.multi_gpu)
-        rows = [
-            ("Job", f"{cfg.job_name}  ->  {_relative(str(cfg.job_dir()))}/"),
-            ("Datasets" if len(ds_paths) > 1 else "Dataset", datasets_line(cfg, data)),  # photos and steps first
-            ("Trigger word", cfg.trigger_word or "(none)"),
-            ("Resolution", ", ".join(f"{mp:g} MP" for mp in cfg.resolutions)
-             + (" (datasets with their own: those)" if any(sp.resolutions for sp in cfg.dataset_specs()) else "")),
-            ("Training", f"{cfg.steps} steps, batch {cfg.batch_size}, lr {cfg.learning_rate:g}, {cfg.optimizer}"
-                         + (f", {ADAPTER_NAMES[cfg.network_type]} rank {cfg.lora_rank} / alpha {cfg.lora_alpha:g}"
-                            if cfg.network_type in ADAPTER_NAMES and not cfg.finetune else
-                            f", DeLoRA rank {cfg.lora_rank} / lambda {cfg.delora_lambda:g}"
-                            if cfg.network_type == "delora" and not cfg.finetune else
-                            f", {RANK_NAMES[cfg.network_type]} rank {cfg.lora_rank}"  # (PSOFT: a rank, no alpha)
-                            if cfg.network_type in RANK_NAMES and not cfg.finetune else "")
-                         + ((f" (scaled to alpha = rank: trains at {trained_optimizer(cfg)[1]:.1e})"
-                             if trained_optimizer(cfg)[1] != effective_optimizer(cfg)[1] else
-                             f" (acts like lr {lr_at_alpha_rank(cfg):.1e} at alpha = rank)")
-                            if alpha_differs(cfg) and lr_at_alpha_rank(cfg) is not None else "")),
-            # the model and the GPU, then the rest
-            ("Model", model_review_text(cfg)),
-            ("GPUs", f"{multi}; model quant {cfg.transformer_quant}, text encoder quant {cfg.text_encoder_quant}"),
-            *extra_review_rows(cfg),
-            ("Experimental", ", ".join(ex["title"] for ex in EXPERIMENTS if self.experiment_on(ex)) or "none"),
-            ("Saving", f"every {cfg.save_every} steps; samples every {cfg.sample_every} steps "
-                       f"({len(cfg.sample_prompts)} prompts)"),
-        ]
-        if cfg.preset == "identity":
-            rows.append(("Likeness", likeness_review_text(cfg, character_focus(cfg))))
+        rows = review_rows(cfg, self.data, self.experiment_on)
         self.review_box.clear()
         with self.review_box:
             if not issues:
@@ -13735,7 +14655,8 @@ def metric_chips(metrics, on_change, title: str = "Show lines (all runs):",
 
 
 PROBE_SETTING_KEYS = ("probe_face_prompt", "probe_body_prompt", "probe_seed", "probe_size", "probe_steps", "probe_cfg",
-                      "turbo_lora", "resolutions")
+                      "sample_downscale", "sample_sampler", "sample_lcm_noise", "sample_lcm_noise_end", "turbo_lora",
+                      "resolutions")
 
 
 def probe_image_groups(runs: list[dict]) -> list[tuple[str, dict, list[dict]]]:
@@ -17170,74 +18091,27 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             ui.space()
             compare = hint("")
     def open_in_train():
-        """Fill the Train tab from the one ticked run's settings (with Undo), under a job name that is free."""
+        """Fill the Train tab from the one ticked run's settings (with Undo), under a job name that is free
+        (run_again_config)."""
         picked = selected_runs()
         if len(picked) != 1 or f is None or goto is None:
             ui.notify("Tick one run to open its settings in the Train tab.", type="warning")
             return
-        rec = picked[0]
-        data, notrec = record_config(rec, state["runs"])
-        if not data:
-            ui.notify("This run has no settings on record.", type="warning")
+        try:  # (before the form is touched: a refusal here changed nothing, so nothing is rolled back)
+            plan = run_again_config(picked[0], state["runs"])
+        except RunRefused as e:
+            notify_refused(e)
             return
-        before, before_base = f.snapshot(), copy.deepcopy(getattr(f, "_base", None))  # the form's values and the rest
-
-        def put_back():
-            f.restore(before)
-            f._base = before_base
-
-        cleared = []
-        try:
-            cfg, unknown = config_from_dict(data)
-            if instance_record(rec):  # (the instance wrote it: a name that is a path is refused, and a network
-                checked_job_name(cfg.job_name)  # path in it is never looked up here, nor put in the form)
-                far = [p for p in record_network_paths(data) if not p.startswith(("output_dir ", "resume_state "))]
-                if far:
-                    raise ValueError(f"its settings name a network path ({'; '.join(far)}), which this computer never "
-                                     "looks up for a vast.ai run's record: open your own run's settings, or pick the "
-                                     "file on the Train tab")
-                for key, default in (("output_dir", TrainConfig.output_dir), ("resume_state", "")):
-                    if network_path_text(getattr(cfg, key)):
-                        cleared.append(f"{key} ({getattr(cfg, key)})")
-                        setattr(cfg, key, default)
-            cfg.job_name = free_job_name(cfg.job_name, busy_job_names(), cfg.output_dir, cfg.resume_state)
-            f.from_config(cfg)
-        except Exception as e:  # noqa: BLE001 - a config this version cannot take leaves the form as it was
-            put_back()
+        try:  # a config this version cannot take leaves the form as it was (load_with_undo rolled it back)
+            put_back = f.load_with_undo(plan["config"])
+        except Exception as e:  # noqa: BLE001
             ui.notify(f"Could not open the settings: {e}", type="negative", multi_line=True)
             return
-
-        def dismiss():
-            if not note.is_deleted:
-                note.close()
-                note.delete()
-
-        def undo():
-            put_back()
-            dismiss()
-            ui.notify("The Train tab is back as it was.", type="info")
-
-        msg = f"Opened {history_label(rec)} in the Train tab as '{cfg.job_name}'."
-        if notrec:
-            msg += (f" This run did not record {len(notrec)} settings (the model and dataset paths among them); they "
-                    "were left at their defaults, so check them before you start.")
-        if unknown:
-            msg += f" Ignored settings this version no longer has: {', '.join(unknown)}."
-        if cleared:
-            msg += (f" Left out a network path the record names (not looked at on this computer): "
-                    f"{', '.join(cleared)}; pick the folder again if the run needs it.")
-        # a notice cannot carry a Python handler, so the Undo is a small card at the bottom of the window
-        with ui.dialog().props("seamless position=bottom") as note, ui.card().classes("w-[40rem] max-w-full"):
-            hint(msg, warn=bool(notrec or cleared))
-            with ui.row().classes("w-full justify-end gap-2"):
-                ui.button("Undo", icon="undo", on_click=undo).props("flat dense")
-                ui.button("Dismiss", on_click=dismiss).props("flat dense")
-        note.open()
-        ui.timer(30.0, dismiss, once=True)
+        undo_card(" ".join([plan["message"], *plan["notes"]]), plan["warn"], put_back)
         goto("Train")
 
     async def queue_again():
-        """Queue each ticked run again, for each seed asked for, on this PC or the Fleet."""
+        """Queue each ticked run again, for each seed asked for, on this PC (queue_again_here) or the Fleet."""
         picked = selected_runs()
         if not picked:
             ui.notify("Tick the runs to queue again.", type="warning")
@@ -17283,66 +18157,36 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         except ValueError as e:
             ui.notify(str(e), type="warning")
             return
+        if target != "fleet":
+            done = queue_again_here(picked, state["runs"], seeds_text, experiment)
+            refused = done["refused"]
+            ui.notify(done["message"], type="warning" if refused else "positive", multi_line=True,
+                      timeout=12000 if refused else 5000)
+            return
         queued, refused = 0, []
-        fl = fleet() if target == "fleet" else None
+        fl = fleet()
         busy = busy_job_names()
-        if fl is not None:
-            q = fl.read()["queue"]
-            busy |= {e["job"] for e in q["waiting"] + q["active"]}
-        arms_used: dict = {}  # arm name -> config hash, for this batch
-
-        def arm_for(arm: str, data: dict) -> str:
-            return unique_arm(arm, data, arms_used)
-
-        for rec in picked:
-            who = history_label(rec)
-            data, notrec = record_config(rec, state["runs"])
-            if not data or notrec:
-                refused.append(f"{who}: only some of its settings were recorded, so it cannot be run again as it was.")
+        q = fl.read()["queue"]
+        busy |= {e["job"] for e in q["waiting"] + q["active"]}
+        for rec, who, job, config in again_runs(picked, state["runs"], seeds_text, experiment):
+            if job is None:
+                refused.append(config)
                 continue
-            # no name typed: the runs are not an experiment, even when the source run was one (type its name to add
-            # more repeats to it)
-            tags = experiment_tags(rec, experiment) or {"experiment": "", "experiment_arm": ""}
-            if tags.get("experiment_arm"):  # two ticked runs with other settings never share an arm name
-                tags = {**tags, "experiment_arm": arm_for(tags["experiment_arm"], data)}
-            for job, config in again_variants(rec.get("job") or str(data.get("job_name") or ""), data, seeds_text):
-                config = {**config, **tags}  # the Fleet path carries them inside the config
-                try:
-                    # a vast.ai run's record was written by the instance: its job name must be a plain name, and a
-                    # network path in it is never looked up here (SMB); a run of this computer's own is the person's
-                    cfg, _ = config_from_dict(config)
-                    if instance_record(rec):
-                        checked_job_name(job)
-                        far = record_network_paths(config) if fl is None else []
-                        if far:  # this PC would read and write them: refused, with what to do instead
-                            raise ValueError(f"its settings name a network path ({'; '.join(far)}), which a vast.ai "
-                                             "run queued again here never reads or writes: pick the files on the "
-                                             "Train tab and queue from there")
-                    # (on the Fleet the instance reads them, so this computer looks up none of them, and fl.plan
-                    # refuses a network path it would read)
-                    out, resume = (record_lookup_paths(cfg.output_dir, cfg.resume_state, instance=True)
-                                   if fl is not None else (cfg.output_dir, cfg.resume_state))
-                    job = free_job_name(job, busy, out, resume)
-                    config = {**config, "job_name": job}
-                    cfg.job_name = job
-                    if fl is None:
-                        ok, msg = queue_run(validated_config(cfg))
-                    elif await fleet_again_flow(fl, job, config, confirm_fleet_uploads, run.io_bound):
-                        ok, msg = True, ""
-                    else:  # the person said no to what it would upload from this computer: nothing queued for it
-                        ok, msg = False, "not queued: its uploads from this computer were not confirmed"
-                except (Exception, SystemExit) as e:  # noqa: BLE001 - a refusal, an unreachable instance, an invalid setting
-                    ok, msg = False, str(e) or type(e).__name__
-                if ok:
-                    queued += 1
-                    busy.add(job)
-                else:
-                    refused.append(f"{who} ({job}): {msg}")
-        where_to = "the Fleet queue" if fl is not None else "the queue"
-        text = f"Queued {queued} run{'s' if queued != 1 else ''} in {where_to}."
-        if refused:
-            text += f" {len(refused)} not queued: " + " ".join(refused)
-        ui.notify(text, type="warning" if refused else "positive", multi_line=True, timeout=12000 if refused else 5000)
+            try:
+                job, config, _cfg = again_variant(rec, job, config, busy, fleet=True)
+                if await fleet_again_flow(fl, job, config, confirm_fleet_uploads, run.io_bound):
+                    ok, msg = True, ""
+                else:  # the person said no to what it would upload from this computer: nothing queued for it
+                    ok, msg = False, "not queued: its uploads from this computer were not confirmed"
+            except (Exception, SystemExit) as e:  # noqa: BLE001 - a refusal, an unreachable instance, an invalid setting
+                ok, msg = False, str(e) or type(e).__name__
+            if ok:
+                queued += 1
+                busy.add(job)
+            else:
+                refused.append(f"{who} ({job}): {msg}")
+        ui.notify(again_summary(queued, refused, fleet=True), type="warning" if refused else "positive",
+                  multi_line=True, timeout=12000 if refused else 5000)
 
     async def compare_settings():
         """The settings that differ between 2-4 ticked runs, one column per run."""
@@ -19027,10 +19871,14 @@ async def save_config_file(cfg: TrainConfig, path: str, confirm=None) -> bool:
     """Write cfg to path, as the wizard's Save config and the Config file row's Save do: a file that is already there
     is replaced only after a yes (confirm, by default confirm_replace_config). True when the file was written. The
     path is checked as cfg.save opens it (relative to the working folder); a folder there is not asked about, and
-    cfg.save fails on it as before."""
-    if Path(path).is_file() and not await (confirm or confirm_replace_config)(path):
+    cfg.save fails on it as before. The write is configfiles.save_config's, the new UI's draft/save's too: a name
+    other than .yaml / .yml is not written (False; the callers check configfiles.path_gate first and say why)."""
+    done = configfiles.save_config(cfg, path)
+    if done["ok"]:
+        return True
+    if done["code"] != "exists" or not await (confirm or confirm_replace_config)(path):
         return False
-    cfg.save(path)
+    configfiles.save_config(cfg, path, replace=True)
     return True
 
 
@@ -20725,8 +21573,7 @@ def build_page(local: bool = True):
             ui.notify(status_msg.text, type="negative")
             return None
         if f.emptied:  # empty number boxes: each took the trainer's default
-            ui.notify("Empty boxes use their defaults: " + ", ".join(
-                f"{k} = {getattr(cfg, k)}" for k in f.emptied if hasattr(cfg, k)), type="warning", multi_line=True)
+            ui.notify(emptied_notice(cfg, f.emptied), type="warning", multi_line=True)
         return cfg
 
     def queue_job() -> bool:
@@ -20838,35 +21685,33 @@ def build_page(local: bool = True):
 
                             def on_load():
                                 path = cfg_path.value.strip()
-                                try:
+                                try:  # a file that cannot be read or is not a config: nothing was changed
                                     cfg, missing, unknown = TrainConfig.load_report(path)
-                                    f.from_config(cfg)
                                 except Exception as e:  # noqa: BLE001
                                     status_msg.text = f"Could not load config: {e}"
                                     return
-                                msg = f"Loaded {path}"
-                                if missing:
-                                    names = ", ".join(missing[:12]) + (f" and {len(missing) - 12} more" if len(missing) > 12 else "")
-                                    if _is_repo_example(path):
-                                        msg += f". {len(missing)} newer options use their defaults: {names}"
-                                    else:
-                                        try:
-                                            TrainConfig.append_missing(path, cfg, missing)
-                                            msg += f". Added {len(missing)} newer options to the file with their defaults: {names}"
-                                        except OSError as e:
-                                            msg += f". {len(missing)} newer options use their defaults ({names}); could not " \
-                                                   f"add them to the file: {e}"
-                                    ui.notify(f"{len(missing)} options are new since this config was saved; they are now in the "
-                                              "form with their defaults", type="info")
-                                if unknown:
-                                    msg += f". Ignored options this version no longer has: {', '.join(unknown)}"
-                                status_msg.text = msg
+                                try:  # one the form cannot take: the form as it was (load_with_undo rolled it back)
+                                    f.load_with_undo(cfg)
+                                except Exception as e:  # noqa: BLE001
+                                    status_msg.text = f"Could not load config: {e}"
+                                    return
+                                # the sentence, and the newer options appended to the file (not to the repo's example):
+                                # configfiles.loaded_message, the new UI's draft/load's too
+                                done = configfiles.loaded_message("path", path, cfg, missing, unknown,
+                                                                  is_example=bool(missing) and _is_repo_example(path))
+                                if done["notify"]:
+                                    ui.notify(done["notify"], type="info")
+                                status_msg.text = done["message"]
 
                             async def on_save():
                                 cfg = f.to_config()
                                 path = cfg_path.value.strip() or f"configs/{cfg.job_name}.yaml"
                                 if _is_repo_example(path):
                                     status_msg.text = "configs/example.yaml ships with RulZ AI Trainer; save under another name."
+                                    return
+                                ok, _code, why = configfiles.path_gate("save", path)  # (.yaml / .yml only)
+                                if not ok:
+                                    status_msg.text = why
                                     return
                                 if await save_config_file(cfg, path):  # a file already there: only after a yes
                                     status_msg.text = f"Saved {path}"
@@ -20884,8 +21729,8 @@ def build_page(local: bool = True):
                             ui.button(icon="description", on_click=browse_cfg).props("flat dense round") \
                                 .tooltip(BROWSE_TIP[native_cfg])
                             ui.button("Load", icon="file_open", on_click=on_load).props("flat") \
-                                .tooltip("Fills the form from the file. Options missing from the file are added to "
-                                         "it with their defaults (not to configs/example.yaml).")
+                                .tooltip("Fills the form from the file. Options missing from a .yaml or .yml file "
+                                         "are added to it with their defaults (not to configs/example.yaml).")
                             ui.button("Save", icon="save", on_click=on_save).props("flat")
 
                             def on_download_config():
@@ -20904,21 +21749,22 @@ def build_page(local: bool = True):
                                 computer than the WebUI. A file the form cannot take leaves the form as it was."""
                                 upload_cfg.reset()
                                 name = e.file.name
-                                before = f.snapshot()
-                                try:
+                                try:  # a file that cannot be read or is not a config: nothing was changed
                                     text = (await e.file.read()).decode("utf-8-sig")
                                     cfg, missing, unknown = TrainConfig.parse_report(text, name)
-                                    f.from_config(cfg)
                                 except Exception as err:  # noqa: BLE001
-                                    f.restore(before)
                                     status_msg.text = f"Could not load {name}: {err}"
                                     ui.notify(status_msg.text, type="negative")
                                     return
-                                status_msg.text = f"Loaded {name}"
-                                if missing:
-                                    status_msg.text += f". {len(missing)} newer options use their defaults"
-                                if unknown:
-                                    status_msg.text += f". Ignored options this version no longer has: {', '.join(unknown)}"
+                                try:  # one the form cannot take: the form as it was (load_with_undo rolled it back)
+                                    f.load_with_undo(cfg)
+                                except Exception as err:  # noqa: BLE001
+                                    status_msg.text = f"Could not load {name}: {err}"
+                                    ui.notify(status_msg.text, type="negative")
+                                    return
+                                # (configfiles.loaded_message: an upload is never appended to)
+                                status_msg.text = configfiles.loaded_message("upload", name, cfg, missing,
+                                                                             unknown)["message"]
                                 ui.notify(status_msg.text, type="positive")
 
                             upload_cfg = ui.upload(auto_upload=True, max_files=1, max_file_size=2_000_000,
@@ -20974,17 +21820,25 @@ def build_page(local: bool = True):
                             w["model_path"] = ui.input("Custom path or HF repo id", value=d.model_path) \
                                 .classes("w-96 max-w-full") \
                                 .bind_visibility_from(w["model_preset"], "value", lambda p: p == CUSTOM)
-                            def files_allowed(_=None):  # the effective family: the preset, or a Custom path typed
-                                return single_file_source_allowed(f.effective_family())
+                            # the one source the model show/hide sites follow (ModelShowHide): set from the form's
+                            # controls now on each of its three inputs, the preset's and the path's changes (their
+                            # first handlers, before the Model rules') and an assignment of the loaded model type
+                            model_view = ModelShowHide(model_state(f.rules))
 
-                            for vis_key in ("model_preset", "model_path"):
-                                w["model_source"].bind_visibility_from(w[vis_key], "value", files_allowed)
+                            def follow_model_state():
+                                model_view.state = model_state(f.rules)
+
+                            w["model_preset"].on_value_change(follow_model_state)
+                            w["model_path"].on_value_change(follow_model_state)
+                            f.rules.explicit_arch_hook = follow_model_state
+                            # the effective family: the preset, or a Custom path typed, or a loaded model type
+                            w["model_source"].bind_visibility_from(
+                                model_view, "state", lambda m: single_file_source_allowed(m.effective))
                             # each family has its own default targets (and the rest of the Model rules)
                             f.rules.wire("family_targets", "model_preset", "model_path")
                             data_menu = ui.select({"": "Choose...", **VIDEO_DATA_PRESETS}, value="",
                                                   label="Training data").classes("w-60") \
-                                .bind_visibility_from(w["model_preset"], "value",
-                                                      lambda p: preset_arch(p, w["model_path"].value) in VIDEO_ARCHS) \
+                                .bind_visibility_from(model_view, "state", lambda m: m.family in VIDEO_ARCHS) \
                                 .tooltip("What the dataset holds, for a video model. Video only: clips train every "
                                          "LoRA layer. Photos only: pictures train the feed-forward layers of every "
                                          "block and leave the attention, which carries motion, alone. Photos + "
@@ -21002,8 +21856,8 @@ def build_page(local: bool = True):
                                     .props("outline")
                         dl_status = hint("")
                         files_col = ui.column().classes("w-full gap-0")
-                        for vis_key in ("model_preset", "model_path"):
-                            files_col.bind_visibility_from(w[vis_key], "value", files_allowed)
+                        files_col.bind_visibility_from(model_view, "state",
+                                                       lambda m: single_file_source_allowed(m.effective))
                         with files_col:
                             with ui.column().classes("w-full gap-3").bind_visibility_from(
                                     w["model_source"], "value", lambda x: x == FILE_SOURCE):
@@ -21121,20 +21975,18 @@ def build_page(local: bool = True):
                                 tf2_inp.tooltip("Wan 2.2 A14B only: the low-noise expert file "
                                                 "(wan2.2_{t2v|i2v}_low_noise_14B_{fp16|fp8_scaled}.safetensors). "
                                                 "Empty: downloaded in the format picked above.")
-                                for vis_key in ("model_preset", "model_path"):
-                                    tf2_inp.parent_slot.parent.bind_visibility_from(
-                                        w[vis_key], "value",
-                                        lambda _: wan22_14b_field_visible(
-                                            "transformer_file_2",
-                                            preset_arch(w["model_preset"].value, w["model_path"].value)))
+                                tf2_inp.parent_slot.parent.bind_visibility_from(
+                                    model_view, "state",
+                                    lambda m: wan22_14b_field_visible("transformer_file_2", m.family))
 
                                 def _update_tf_label(_=None):
-                                    fam = preset_arch(w["model_preset"].value, w["model_path"].value)
+                                    # the effective family (a loaded model type in force, else the path's): the
+                                    # model source's, as the single-file fields follow it
+                                    fam = model_view.state.effective
                                     tf_inp.props(f'label="{transformer_file_label(fam)}"')
                                     tf_inp.update()
 
-                                for vis_key in ("model_preset", "model_path"):
-                                    w[vis_key].on_value_change(_update_tf_label)
+                                model_view.listeners.append(_update_tf_label)
                                 _update_tf_label()
                                 path_input(f, "text_encoder_file", "Text encoder file (optional)", "file", "",
                                            "w-[40rem]").tooltip("Empty: downloaded. Qwen3.5-9B: MOSS-Image. Qwen3-VL-4B: "
@@ -21151,8 +22003,7 @@ def build_page(local: bool = True):
                                              "LTX-2.3: the checkpoint's own (nothing is downloaded).")
                                 path_input(f, "tokenizer_path", "Tokenizer folder (optional)", "dir", "", "w-[40rem]") \
                                     .tooltip("Empty: downloaded with the model.")
-                        with fields().bind_visibility_from(
-                                w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "zimage"):
+                        with fields().bind_visibility_from(model_view, "state", lambda m: m.family == "zimage"):
                             w["zimage_variant"] = ui.select(
                                 {"auto": "auto (from the model name)", "base": "Base", "turbo": "Turbo"},
                                 value=getattr(d, "zimage_variant", "auto"), label="Z-Image variant") \
@@ -21176,8 +22027,7 @@ def build_page(local: bool = True):
                                        "model_source"):
                                 w[_k].on_value_change(show_zimage_variant)
                             show_zimage_variant()
-                        with fields().bind_visibility_from(
-                                w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "sdxl"):
+                        with fields().bind_visibility_from(model_view, "state", lambda m: m.family == "sdxl"):
                             w["sdxl_prediction"] = ui.select({"auto": "auto (from the model's own files)",
                                                               "epsilon": "epsilon (noise)",
                                                               "v_prediction": "v-prediction"},
@@ -21199,7 +22049,7 @@ def build_page(local: bool = True):
                              "(not nvfp4). Block swap, model split, fine-tune, LoKr / OFT / BOFT / the combined adapters / DoRA, likeness boosters "
                              "(attention, Keel face gain, hull) and the like are greyed out with the reason, and "
                              "a loaded config that sets one has it reset.").bind_visibility_from(
-                            w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "sdxl")
+                            model_view, "state", lambda m: m.family == "sdxl")
                         hint("LTX-2.5: uses the gated Hugging Face diffusers repo (Lightricks/LTX-2.5-Diffusers; split "
                              "ComfyUI files and single files are not supported yet). Accept the LTX-2.x Community "
                              "License Agreement on Hugging Face and run hf auth login before the first download; "
@@ -21207,7 +22057,7 @@ def build_page(local: bool = True):
                              "connectors, vae, audio_vae, vocoder, text_encoder (Gemma 4, ~24 GB, caching only), "
                              "tokenizer and scheduler are downloaded (never the distilled transformer/, diffusion "
                              "decoder or upsamplers).").bind_visibility_from(
-                            w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "ltx25")
+                            model_view, "state", lambda m: m.family == "ltx25")
                         with fields() as wan14_row:
                             w["wan_experts"] = ui.select(
                                 {"both": "Both experts (high + low, alternating)",
@@ -21223,22 +22073,15 @@ def build_page(local: bool = True):
                                 .tooltip("Optimizer steps on one expert before swapping to the other (default 10; "
                                          "only used when Experts to train is both).") \
                                 .bind_visibility_from(w["wan_experts"], "value", lambda x: x == "both")
-                        for vis_key in ("model_preset", "model_path"):
-                            wan14_row.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: wan22_14b_field_visible(
-                                    "wan_experts", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        wan14_row.bind_visibility_from(model_view, "state",
+                                                       lambda m: wan22_14b_field_visible("wan_experts", m.family))
                         wan14_hint = hint("Wan 2.2 A14B: two 14B experts (high-noise for early steps, low-noise for "
                                           "later steps; switched at 0.875 T2V / 0.9 I2V). Only one expert sits on "
                                           "the GPU at a time while the other waits in system RAM (~15 GB free RAM "
                                           "needed for a pair at int8). Uses the Wan 2.1 VAE (254 MB, not the 5B's) "
                                           "and UMT5-XXL. Apache-2.0, not gated. Not yet tested on the real model or "
                                           "in ComfyUI.")
-                        for vis_key in ("model_preset", "model_path"):
-                            wan14_hint.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: is_wan22_14b_arch(
-                                    preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        wan14_hint.bind_visibility_from(model_view, "state", lambda m: is_wan22_14b_arch(m.family))
                         subhead("GPUs and memory")
                         with fields():
                             w["multi_gpu"] = ui.select({"off": "single GPU",
@@ -21248,10 +22091,11 @@ def build_page(local: bool = True):
                                 .tooltip("data parallel: a model copy per GPU, each trains its own images, LoRA grads "
                                          "are averaged (about 1.7-2x throughput). model split: blocks divided across "
                                          "GPUs, half the memory per GPU, not faster.")
-                            w["device"] = ui.select(gpus, value=gpus[0], label="Training GPU").classes("w-40") \
+                            dev = form_rules.device_entries(gpus, d.devices)  # (the headless form's too)
+                            w["device"] = ui.select(dev["device"]["options"], value=dev["device"]["value"],
+                                                    label="Training GPU").classes("w-40") \
                                 .bind_visibility_from(w["multi_gpu"], "value", lambda x: x == "off")
-                            w["devices"] = ui.input("Devices (first = primary)",
-                                                    value=",".join(gpus[:2]) if len(gpus) > 1 else d.devices) \
+                            w["devices"] = ui.input("Devices (first = primary)", value=dev["devices"]["value"]) \
                                 .classes("w-56").bind_visibility_from(w["multi_gpu"], "value", lambda x: x != "off") \
                                 .tooltip("The GPUs to use, comma separated (cuda:0,cuda:1). The first is the primary.")
                             w["split_plan"] = ui.input("Split plan (empty = auto-balance)", value=d.split_plan) \
@@ -21337,8 +22181,8 @@ def build_page(local: bool = True):
                                          "when most blocks are kept. Experimental.")
                         with advanced():
                             with fields():
-                                w["text_encoder_device"] = ui.select(list(dict.fromkeys(["auto"] + gpus + ["cpu"])),
-                                                                     value="auto",
+                                w["text_encoder_device"] = ui.select(dev["text_encoder_device"]["options"],
+                                                                     value=dev["text_encoder_device"]["value"],
                                                                      label="Text encoder device (caching)") \
                                     .classes("w-56") \
                                     .tooltip("Where the text encoder runs while the captions are cached. auto splits "
@@ -21446,6 +22290,24 @@ def build_page(local: bool = True):
                                              "(Spectral Progressive Diffusion), as in LC Speed Boost. Likeness probes "
                                              "and LoRA tests stay at full size. Not yet timed in RulZ AI Trainer: "
                                              "compare the pictures before relying on it.")
+                                w["sample_sampler"] = ui.select(SAMPLER_OPTIONS, value=d.sample_sampler,
+                                                                label="Sampler (H3 Image)").classes("w-72") \
+                                    .tooltip("MiniMax-H3-Image samples and probes: Euler is the model's own sampler. "
+                                             "LCM-style takes the clean estimate each step and puts fresh noise back "
+                                             "at the next level, which community reports find less crusty. Not "
+                                             "compared here: compare the pictures before relying on it.")
+                                w["sample_lcm_noise"] = ui.number("LCM noise (first step)", value=d.sample_lcm_noise,
+                                                                  min=0, max=1, step=0.05).classes("w-44") \
+                                    .tooltip("LCM-style sampler: how much fresh noise goes back on the first noisy "
+                                             "step (0 to 1). Default 0.95.")
+                                w["sample_lcm_noise_end"] = ui.number("LCM noise (last step)",
+                                                                      value=d.sample_lcm_noise_end, min=0, max=1,
+                                                                      step=0.05).classes("w-44") \
+                                    .tooltip("LCM-style sampler: the same on the last noisy step; the steps between "
+                                             "go in a straight line. Default 0.90.")
+                                for lcm_key in ("sample_lcm_noise", "sample_lcm_noise_end"):
+                                    w[lcm_key].bind_visibility_from(w["sample_sampler"], "value",
+                                                                    lambda x: x == "lcm")
 
                     # ---- Dataset
                     with sections.section("Basics", "Dataset", "Images, captions and resolution", "photo_library"):
@@ -21491,12 +22353,11 @@ def build_page(local: bool = True):
                         async def add_dataset_folder():
                             picked = await pick_path("dir", "", native=ds_native)
                             if picked:
-                                try:
-                                    register_dataset(_relative(picked))
-                                except ValueError as e:
-                                    ui.notify(str(e), type="warning")
+                                ok, why, rel = add_picked_dataset_folder(picked)  # (POST /train/datasets's too)
+                                if not ok:
+                                    ui.notify(why, type="warning")
                                     return
-                                w["datasets"].selected = [*w["datasets"].selected, _relative(picked)]
+                                w["datasets"].selected = [*w["datasets"].selected, rel]
                                 await refresh_datasets()
 
                         async def hf_added(paths):
@@ -21607,15 +22468,12 @@ def build_page(local: bool = True):
                                          "(loss = video + audio_loss_weight x audio, default 1.0; 0 trains video "
                                          "only). Clips without a sound track, clips in Spread over the whole video "
                                          "mode, and pictures train video only and leave the audio layers untouched.") \
-                                .bind_visibility_from(w["model_preset"], "value",
-                                                      lambda p: is_ltx_arch(preset_arch(p, w["model_path"].value)))
-                        video_row.bind_visibility_from(w["model_preset"], "value",
-                                                       lambda p: preset_arch(p, w["model_path"].value) in VIDEO_ARCHS)
+                                .bind_visibility_from(model_view, "state", lambda m: is_ltx_arch(m.family))
+                        video_row.bind_visibility_from(model_view, "state", lambda m: m.family in VIDEO_ARCHS)
                         hint("LTX-2.5: trained on long single-paragraph audio-visual captions (describing the scene, "
                              "motion, camera and sound together) and does worse on short ones. Write full "
                              "single-paragraph captions for both training clips and sample prompts."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: preset_arch(p, w["model_path"].value) == "ltx25")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "ltx25")
                         with advanced("Captions and cache"):
                             with fields():
                                 w["caption_dropout"] = ui.number("Caption dropout", value=d.caption_dropout, min=0,
@@ -21941,10 +22799,11 @@ def build_page(local: bool = True):
                                 .tooltip("A LoRA that stays on while your LoRA trains and is off for samples and "
                                          "probes, never saved into yours, so yours works on the plain model. auto "
                                          "downloads the model's own: Qwen-Image 2.1, MiniMax H3, P-H3-Image, "
-                                         "MiniMax-H3-Image and Z-Image Turbo have one; Z-Image Base, Ideogram 4.6 and the "
-                                         "other models use none. A file works on any model (for Ideogram 4.6, ostris' "
-                                         "ideogram46_training_adapter_v1.safetensors from ostris/ideogram_4_training_adapter: "
-                                         "download it and pick it here, not tested in RulZ AI Trainer yet).")
+                                         "MiniMax-H3-Image, Z-Image Turbo and Ideogram 4.6 (Fizgig's) have one; "
+                                         "Z-Image Base and the other models use none. A file works on any model (for "
+                                         "Ideogram 4.6, ostris' ideogram46_training_adapter_v1.safetensors from "
+                                         "ostris/ideogram_4_training_adapter instead: download it and pick it here, not "
+                                         "tested in RulZ AI Trainer yet).")
                             path_input(f, "training_adapter", "Training adapter file", "file", "", "w-[30rem]")
                             f.w["training_adapter"].parent_slot.parent.bind_visibility_from(w["adapter_mode"], "value",
                                                                                             lambda x: x == "file")
@@ -21965,12 +22824,10 @@ def build_page(local: bool = True):
                                 w[f"target_{t}"] = ui.checkbox(t, value=t in d.resolved_lora_targets())
                             for t, (families, tip) in EXTRA_TARGETS.items():
                                 w[f"target_{t}"] = ui.checkbox(t, value=t in d.resolved_lora_targets()) \
-                                    .bind_visibility_from(w["model_preset"], "value",
-                                                          lambda p, fs=families: preset_arch(p, w["model_path"].value)
-                                                          in fs).tooltip(tip)
+                                    .bind_visibility_from(model_view, "state",
+                                                          lambda m, fs=families: m.family in fs).tooltip(tip)
                             w["train_text_embedder"] = ui.checkbox("DiT text projection blocks", value=False) \
-                                .bind_visibility_from(w["model_preset"], "value",
-                                                      lambda p: preset_arch(p, w["model_path"].value) == "moss_image") \
+                                .bind_visibility_from(model_view, "state", lambda m: m.family == "moss_image") \
                                 .tooltip("Also train the 2-block text projection inside the DiT")
                         with advanced("Blocks to train"):
                             with fields():
@@ -22004,14 +22861,13 @@ def build_page(local: bool = True):
                                         .props("dense size=xs").classes("text-xs")
                                     if i >= min(N_BLOCKS.values()):  # blocks only some families have
                                         cb.bind_visibility_from(
-                                            w["model_preset"], "value",
-                                            lambda p, i=i: i < family_blocks(p, w["model_path"].value))
+                                            model_view, "state",
+                                            lambda m, i=i: i < family_blocks(m.preset, m.path, m.family))
                                     block_boxes.append(cb)
                             # the text and the boxes follow each other (the boxes first, as they were registered)
                             f.rules.wire("lora_blocks", "lora_blocks", boxes=block_boxes)
                         with ui.column().classes("w-full gap-0").bind_visibility_from(
-                                w["model_preset"], "value",
-                                lambda p: preset_arch(p, w["model_path"].value) in VIDEO_ARCHS):
+                                model_view, "state", lambda m: m.family in VIDEO_ARCHS):
                             with advanced("Photos in a video dataset"):
                                 hint("When the dataset holds clips and photos: what a batch of photos trains. The "
                                      "rest of the LoRA still acts on the photos but learns from the clips alone, so "
@@ -22518,9 +23374,7 @@ def build_page(local: bool = True):
                                         "75% after; with it Automagic 4 at 2.5e-4 with its ceiling at 2.5e-4, 0.25 MP "
                                         "and the reference timesteps. Fizgig reports its best likeness with it on "
                                         "three people's sets; not measured here yet") \
-                                    .bind_visibility_from(w["model_preset"], "value",
-                                                          lambda p: preset_arch(p, w["model_path"].value)
-                                                          == "minimax_h3_image")
+                                    .bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3_image")
                                 clean_hint = hint("")
 
                                 def clean_hint_update(_=None):
@@ -22624,37 +23478,59 @@ def build_page(local: bool = True):
                                      "is read by the text encoder's vision tower (loaded at the start for this, then "
                                      "freed) and packed as reference rows, as ComfyUI's MiniMax H3 Reference to Video "
                                      "node does. Probes never use them. Not yet checked against real weights.")
-                        for vis_key in ("model_preset", "model_path", "model_source", "transformer_file", "finetune"):
+                        # (two inputs: the model, and the sampling model, model source, transformer file and fine-tune
+                        # that decide H3's FL2VA / Ref2VA rule: bound to each, the sampling model's further down)
+                        def show_start_images(_=None):
+                            m = model_view.state
+                            return sample_start_images_visible(m.preset, m.path, family=m.family,
+                                                               **form_keyframe_args(w))
+
+                        def show_end_images(_=None):
+                            m = model_view.state
+                            return h3_keyframes_visible(m.preset, m.path, family=m.family, **form_keyframe_args(w))
+
+                        def show_reference_images(_=None):
+                            m = model_view.state
+                            return h3_references_visible(m.preset, m.path, family=m.family, **form_keyframe_args(w))
+
+                        w["sample_start_images"].bind_visibility_from(model_view, "state", show_start_images)
+                        w["sample_end_images"].bind_visibility_from(model_view, "state", show_end_images)
+                        w["sample_reference_images"].bind_visibility_from(model_view, "state", show_reference_images)
+                        for vis_key in ("model_source", "transformer_file", "finetune"):
                             if vis_key not in w:
                                 continue
-                            w["sample_start_images"].bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: sample_start_images_visible(w["model_preset"].value, w["model_path"].value,
-                                                                      **form_keyframe_args(w)))
-                            w["sample_end_images"].bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: h3_keyframes_visible(w["model_preset"].value, w["model_path"].value,
-                                                               **form_keyframe_args(w)))
-                            w["sample_reference_images"].bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: h3_references_visible(w["model_preset"].value, w["model_path"].value,
-                                                                **form_keyframe_args(w)))
+                            w["sample_start_images"].bind_visibility_from(w[vis_key], "value", show_start_images)
+                            w["sample_end_images"].bind_visibility_from(w[vis_key], "value", show_end_images)
+                            w["sample_reference_images"].bind_visibility_from(w[vis_key], "value",
+                                                                              show_reference_images)
                         with fields():
                             aspect0, mp0 = size_aspect(d.sample_width, d.sample_height)
                             w["sample_aspect"] = ui.select(SAMPLE_ASPECTS, value=aspect0, label="Sample aspect ratio") \
                                 .classes("w-52")
-                            w["sample_mp"] = ui.select(MP_OPTIONS, value=mp0, label="Sample resolution") \
-                                .classes("w-52")
+                            w["sample_mp"] = ui.select(SAMPLE_MP_OPTIONS, value=mp0, label="Sample resolution") \
+                                .classes("w-52") \
+                                .tooltip("The area a sample renders at. MiniMax-H3-Image is tuned for 16 MP (4096 x "
+                                         "4096) and renders badly at 1 MP and below (community reports, not "
+                                         "measured here): picking it moves this to 16 MP, with the downscale at 2.")
+                            w["sample_downscale"] = ui.number("Save samples at 1/n size", value=d.sample_downscale,
+                                                              min=1, max=4, step=1, precision=0).classes("w-44") \
+                                .tooltip("1 = save samples and likeness probes as rendered. 2 = save them at half the "
+                                         "width and height (each saved pixel is the average of a 2 x 2 block), "
+                                         "scored as saved: a 4096 sample is kept at 2048, a 2048 probe at 1024. "
+                                         "Not for video clips or self-training pictures.")
                             size_label = ui.label("").classes("rz-hint self-center")
 
                             def show_size(_=None):
                                 try:
                                     sw, sh = aspect_size(w["sample_aspect"].value, w["sample_mp"].value)
                                     size_label.text = f"= {sw} x {sh}"
+                                    n = int(w["sample_downscale"].value or 1)
+                                    if n > 1:
+                                        size_label.text += f", saved at {max(1, -(-sw // n))} x {max(1, -(-sh // n))}"
                                 except (TypeError, ValueError):
                                     size_label.text = ""
 
-                            for key in ("sample_aspect", "sample_mp"):
+                            for key in ("sample_aspect", "sample_mp", "sample_downscale"):
                                 w[key].on_value_change(show_size)
                             show_size()
                         with fields():
@@ -22670,13 +23546,13 @@ def build_page(local: bool = True):
                             path_input(f, "turbo_lora_2", "Low-noise Turbo LoRA file", "file", "", "w-[30rem]") \
                                 .tooltip("Wan 2.2 A14B only: the Lightning / turbo LoRA for the low-noise expert "
                                          "(the field beside it is the high-noise expert's).")
-                            for vis_key in ("turbo_mode", "model_preset", "model_path"):
-                                f.w["turbo_lora_2"].parent_slot.parent.bind_visibility_from(
-                                    w[vis_key], "value",
-                                    lambda _: wan22_14b_field_visible(
-                                        "turbo_lora_2",
-                                        preset_arch(w["model_preset"].value, w["model_path"].value),
-                                        turbo_mode=w["turbo_mode"].value))
+                            def show_turbo_lora_2(_=None):  # (two inputs: the model and the turbo mode, bound to both)
+                                return wan22_14b_field_visible("turbo_lora_2", model_view.state.family,
+                                                               turbo_mode=w["turbo_mode"].value)
+
+                            turbo2_row = f.w["turbo_lora_2"].parent_slot.parent
+                            turbo2_row.bind_visibility_from(w["turbo_mode"], "value", show_turbo_lora_2)
+                            turbo2_row.bind_visibility_from(model_view, "state", show_turbo_lora_2)
                             w["turbo_lora_strength"] = ui.number("Turbo LoRA strength", value=d.turbo_lora_strength,
                                                                  step=0.05).classes("w-44") \
                                 .bind_visibility_from(w["turbo_mode"], "value", lambda x: x != "none")
@@ -22698,16 +23574,14 @@ def build_page(local: bool = True):
                              "CFG 1; without it Bria samples dev at 50 steps / CFG 5 (20-30 is fine for previews). An "
                              "empty negative prompt means the null caption it was trained with. Prompts can be plain "
                              "sentences or VGL JSON captions.").bind_visibility_from(
-                            w["model_preset"], "value", lambda p: is_fibo_preset(p, w["model_path"].value))
+                            model_view, "state", lambda m: m.family == "fibo2")
                         hint("Krea 2: with its turbo LoRA samples render 8 steps at CFG 1. Without it, Raw needs "
                              "many steps with guidance (Krea's pipeline: 28 steps at their guidance 4.5, CFG 5.5 "
-                             "here).").bind_visibility_from(
-                            w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "krea2")
+                             "here).").bind_visibility_from(model_view, "state", lambda m: m.family == "krea2")
                         hint("Qwen-Image 2.1: with its turbo LoRA samples render 8 steps at CFG 1 on the Turbo "
                              "checkpoint's own schedule. Without it, 25 steps at CFG 1 (ComfyUI's template; the model "
                              "is meant to be sampled without guidance).").bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "qwen_image21")
+                            model_view, "state", lambda m: m.family == "qwen_image21")
                         hint("Ideogram 4: a new setup renders full samples, without a turbo LoRA: Ideogram's "
                              "V4_DEFAULT_20, 20 steps at CFG 7, the last 2 at 3. Community reports say ostris' "
                              "TurboTime LoRA (847 MB; Turbo LoRA: the model's own turns it on, 8 steps at CFG 1, no "
@@ -22719,51 +23593,41 @@ def build_page(local: bool = True):
                              "0.2-0.5). None of this is compared in RulZ AI Trainer yet. Prompts can be plain "
                              "sentences (wrapped into its JSON caption) or JSON captions, which it was trained on; "
                              "use the caption style you trained on. An empty negative prompt is the text-free "
-                             "pass.").bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "ideogram4")
+                             "pass.").bind_visibility_from(model_view, "state", lambda m: m.family == "ideogram4")
                         hint("Ideogram 4.6: previews render 12 steps at CFG 1, how Ideogram samples it (its V4_6_TURBO_12 "
                              "preset); there is no turbo LoRA and no unconditional model, and at CFG 1 the negative "
                              "prompt is not used. Prompts can be plain sentences or JSON captions; use the caption "
                              "style you trained on. Not compared with anything in RulZ AI Trainer yet."
-                             ).bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "ideogram46")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "ideogram46")
                         hint("MiniMax H3: samples are single-frame videos on the plain model (the training adapter "
                              "off): with lightx2v's 8-step turbo LoRA 8 steps at CFG 1, without it 30 steps at CFG 1 "
                              "(H3 is guidance-distilled). Its shifts are its own (12 video, 3 audio): Shift is "
                              "ignored. The turbo LoRA was distilled on video, not checked on stills."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: preset_arch(p, w["model_path"].value) == "minimax_h3")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3")
                         hint("PAN 2: samples are single-frame videos at the released settings, 50 steps at CFG 2.5 "
                              "with the model's structured negative prompt; Shift is ignored (its own is 9) and there "
                              "is no turbo LoRA. PAN 2 is a video model that was finished on video alone, so a still "
                              "shows what the LoRA learned rather than the model at its best. Single files are not "
                              "published: make them with scripts/pan2/convert_pan2.py and set all three."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: preset_arch(p, w["model_path"].value) == "pan2")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "pan2")
                         hint("Wan 2.2 TI2V-5B: samples use flow-match Euler with shift 5.0 (40 steps at CFG 5.0; "
                              "Wan's own pipeline uses UniPC, fine for previews). Shift is ignored and there is no "
                              "turbo LoRA. Clips are 4k + 1 frames at 24 fps; sizes are multiples of 32."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: preset_arch(p, w["model_path"].value) == "wan22_5b")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "wan22_5b")
                         hint("Wan 2.2 A14B: with Turbo LoRA on auto, samples use the lightx2v/Wan2.2-Lightning "
                              "LoRA pair (Apache-2.0, 1.23 GB each, samples only): 4 steps, CFG 1, shift 5. Off: "
                              "40 steps; T2V shift 12, CFG 4 (high) / 3 (low); I2V shift 5, CFG 3.5 / 3.5. Clips "
                              "are 4k + 1 frames at 16 fps; sizes are multiples of 16. Suggested starting points "
                              "(not set automatically): rank 32, alpha 32, lr 1e-4, 512 px, samples 832x480 with "
                              "33 frames."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: is_wan22_14b_arch(
-                                                        preset_arch(p, w["model_path"].value)))
+                             ).bind_visibility_from(model_view, "state", lambda m: is_wan22_14b_arch(m.family))
                         hint("LTX-2.3: with Turbo LoRA on auto, samples use Lightricks' distilled LoRA "
                              "(ltx-2.3-22b-distilled-lora-384.safetensors, 7.6 GB, downloaded once) at 8 steps, "
                              "CFG 1 (samples only, not merged into the trained LoRA). Off: 30 steps, CFG 3 (audio 7). "
                              "Clip samples are saved as <name>.mp4 with sound beside the animated WebP. Clips are "
                              "8k + 1 frames at 24 fps; sizes are multiples of 32. Suggested starting points (not set "
                              "automatically): 512 px, samples 768x512 with 49 frames, rank 32, lr 1e-4."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: preset_arch(p, w["model_path"].value) == "ltx2")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "ltx2")
                         hint("LTX-2.5: with Turbo LoRA on auto, samples use Lightricks' distilled LoRA "
                              "(ltx-2.5-22b-distilled-lora-450-bf16.safetensors, 9.7 GB, from "
                              "Lightricks/LTX-2.5-Diffusers) at 8 steps, CFG 1 (samples only, not merged into the "
@@ -22772,66 +23636,52 @@ def build_page(local: bool = True):
                              "multiples of 32. Trained on long single-paragraph audio-visual captions (short prompts "
                              "do worse). Suggested starting points (not set automatically): 512 px, samples 768x512 "
                              "with 49 frames, rank 32, lr 1e-4."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: preset_arch(p, w["model_path"].value) == "ltx25")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "ltx25")
                         hint("SDXL: samples use a DDIM-equivalent sampler, 30 steps at CFG 6, and no sampling LoRA "
                              "or turbo LoRA applies. An empty negative prompt is the encoded empty text, which is "
                              "what the model was trained against. Prompts are cut at 77 tokens; Shift is ignored."
-                             ).bind_visibility_from(w["model_preset"], "value",
-                                                    lambda p: preset_arch(p, w["model_path"].value) == "sdxl")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "sdxl")
                         hint("P-H3-Image: samples render on the plain model (the training adapter off) at its own "
                              "8-step grid, CFG 1; Shift is ignored. It is tuned for 4-8 MP images: 1 MP previews show "
                              "more artifacts in faces, hands and small details than the finished LoRA will at full "
-                             "size.").bind_visibility_from(w["model_preset"], "value",
-                                                           lambda p: preset_arch(p, w["model_path"].value) ==
-                                                           "p_h3_image")
+                             "size.").bind_visibility_from(model_view, "state", lambda m: m.family == "p_h3_image")
                         hint("MiniMax-H3-Image: samples render its own 6 steps at CFG 1, each step through the "
                              "output head made for it; Shift is ignored and no turbo LoRA applies. The model is made "
                              "for 4 to 20 MP: MiniMax's own pipeline renders anything smaller on a 4 MP canvas and "
                              "scales it down. Here a preview renders at the size you set, so set Resolution to 4 MP "
                              "to see the LoRA at the model's real quality (4096 tokens a step, about four times a "
                              "1 MP preview's time).").bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "minimax_h3_image")
+                            model_view, "state", lambda m: m.family == "minimax_h3_image")
                         hint("MOSS-Image: lodestones' turbo LoRA renders 12 steps at CFG 1 on Base. Fizgig found it "
                              "can understate likeness: judge a run's likeness on full-quality samples (Turbo LoRA: "
                              "none, 25 steps, CFG 3.5). Training on Base, the samples also carry Kijai's SFT LoRA "
                              "(Sampling LoRA: auto, under Seeds, negative prompt and sampling models)."
-                             ).bind_visibility_from(
-                            w["model_preset"], "value", lambda p: preset_arch(p, w["model_path"].value) == "moss_image")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "moss_image")
                         hint("FLUX 3 Klein: no turbo LoRA. Base samples 50 steps at CFG 3.5 (BFL's settings, about 2.5 "
                              "min per 1 MP preview on a 16 GB card). Faster previews: set the distilled "
                              "black-forest-labs/flux-3-image-klein (or its -comfy flux3-image-klein-*.safetensors) as "
                              "the sampling model below and sample 16 steps at CFG 1.").bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "flux3_klein")
+                            model_view, "state", lambda m: m.family == "flux3_klein")
                         hint("FLUX.2 Klein 9B: Base samples with vafipas663's turbo LoRA (1.2 GB) at 4 steps, CFG 1. "
                              "Its author reports static noise above strength 0.5, sometimes needing as low as 0.1: "
                              "lower the strength if previews come out noisy. Without it, Base samples 20 steps at "
                              "CFG 3.5; the distilled "
                              "black-forest-labs/FLUX.2-klein-9B as the sampling model takes 4 steps at CFG 1 and "
                              "needs no turbo LoRA.").bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "flux2_klein")
+                            model_view, "state", lambda m: m.family == "flux2_klein")
                         hint("Z-Image: Turbo samples 8 steps at CFG 1, Base 25 steps at CFG 4 with a negative prompt "
                              "(the sampler's shift of 3 is built in). No turbo LoRA applies. Which one it is comes "
                              "from the model name (Z-Image variant, under Model and files); the training adapter is "
                              "on for Turbo only and off in samples."
-                             ).bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "zimage")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "zimage")
                         hint("Anima: Base samples 20 steps at CFG 4.5 with the card's negative prompt; Anima Turbo, set as the "
                              "sampling model below, takes 10 steps at CFG 1 (the sampler's shift of 3 is built in). No "
                              "turbo LoRA applies."
-                             ).bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "anima")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "anima")
                         hint("FLUX.2 Klein 4B: no turbo LoRA exists. Base samples 50 steps at CFG 4.0 (the diffusers "
                              "Klein pipeline's defaults); the distilled "
                              "black-forest-labs/FLUX.2-klein-4B as the sampling model below takes 4 steps at CFG 1."
-                             ).bind_visibility_from(
-                            w["model_preset"], "value",
-                            lambda p: preset_arch(p, w["model_path"].value) == "flux2_klein4b")
+                             ).bind_visibility_from(model_view, "state", lambda m: m.family == "flux2_klein4b")
                         with advanced("Seeds, negative prompt and sampling models"):
                             with fields():
                                 w["sample_seed"] = ui.number("Sample seed", value=d.sample_seed, precision=0) \
@@ -22849,28 +23699,20 @@ def build_page(local: bool = True):
                                              "4k + 1 (49 is 2 seconds), LTX-2.3 and LTX-2.5 down to 8k + 1 (49 is "
                                              "2 seconds), MiniMax H3 up to 17n + 5 (39, 56, ...). A clip takes many "
                                              "times a still's time and memory: use a small size, about 0.35 MP.") \
-                                    .bind_visibility_from(w["model_preset"], "value",
-                                                          lambda p: preset_arch(p, w["model_path"].value)
-                                                          in VIDEO_ARCHS)
+                                    .bind_visibility_from(model_view, "state", lambda m: m.family in VIDEO_ARCHS)
                             w["sample_negative"] = ui.input("Negative prompt (optional)", value=d.sample_negative) \
                                 .classes("w-full")
                             with fields():
                                 path_input(f, "sample_model_path", "Sampling model (optional; .safetensors, diffusers "
                                                                    "folder or repo id)", "file", "", "w-[34rem]")
                                 # (the samples' model decides whether H3 sample clips can start / end on a picture)
-                                w["sample_start_images"].bind_visibility_from(
-                                    w["sample_model_path"], "value",
-                                    lambda _: sample_start_images_visible(w["model_preset"].value,
-                                                                          w["model_path"].value,
-                                                                          **form_keyframe_args(w)))
-                                w["sample_end_images"].bind_visibility_from(
-                                    w["sample_model_path"], "value",
-                                    lambda _: h3_keyframes_visible(w["model_preset"].value, w["model_path"].value,
-                                                                   **form_keyframe_args(w)))
-                                w["sample_reference_images"].bind_visibility_from(
-                                    w["sample_model_path"], "value",
-                                    lambda _: h3_references_visible(w["model_preset"].value, w["model_path"].value,
-                                                                    **form_keyframe_args(w)))
+                                # (the sampling model: the pictures' other input, with the model source)
+                                w["sample_start_images"].bind_visibility_from(w["sample_model_path"], "value",
+                                                                              show_start_images)
+                                w["sample_end_images"].bind_visibility_from(w["sample_model_path"], "value",
+                                                                            show_end_images)
+                                w["sample_reference_images"].bind_visibility_from(w["sample_model_path"], "value",
+                                                                                  show_reference_images)
                                 w["sample_model_quant"] = ui.select(QUANTS, value="auto",
                                                                     label="Sampling model quant").classes("w-48")
                             hint("Use a different checkpoint (e.g. SFT) for sample images only; the trained LoRA is "
@@ -23490,15 +24332,8 @@ def build_page(local: bool = True):
                                          "N = that many. Each epoch takes the next pictures of a shuffled pass, so "
                                          "the whole folder is seen before any picture repeats.")
 
-                        def new_training(_prev, now):
-                            """A person picked a different dataset: the last run's subject settings go (a restore, a
-                            Reset, the wizard or a loaded config set the datasets without this event)."""
-                            cleared = reset_subject_settings(w, now)
-                            if cleared:
-                                ui.notify(new_training_note(cleared), type="info")
-
-                        if isinstance(w.get("datasets"), DatasetPicker):
-                            w["datasets"].user_listeners.append(new_training)
+                        # a person's pick of a different dataset clears the last run's subject settings
+                        f.rules.wire("new_training", "datasets")
 
                     # ---- Likeness probes
                     with sections.section("Likeness", "Likeness probes & controller",
@@ -23543,8 +24378,8 @@ def build_page(local: bool = True):
                                          "training GPU).")
                             w["sweep_split"] = ui.switch("Split the region sweeps with the training GPU",
                                                          value=d.sweep_split) \
-                                .tooltip("Experimental, never run on a real GPU yet. Needs Region sweeps on the second "
-                                         "GPU. Each sweep's pictures are divided between the two GPUs: the second GPU "
+                                .tooltip(f"Experimental, never run on a real GPU yet. {form_rules.SWEEP_SPLIT_NOTE} "
+                                         "Each sweep's pictures are divided between the two GPUs: the second GPU "
                                          "reads as many as it finishes before the next sweep is due (measured from the "
                                          "run's own sweeps and step time; the held-out pictures always go there), and "
                                          "training reads the rest at once between steps with the same weight average, "
@@ -23691,7 +24526,8 @@ def build_page(local: bool = True):
                                                         precision=0).classes("w-36") \
                                 .tooltip("The face probe is size x size; the body probe is a 2:3 portrait with the "
                                          "same pixel count (1024: 832 x 1248), so it fits wherever samples of that "
-                                         "size do")
+                                         "size do. MiniMax-H3-Image renders badly this small: picking it moves "
+                                         "this to 2048 (saved at half size, see Save samples at 1/n size)")
                         subhead("Controller actions")
                         with fields():
                             w["likeness_normalize"] = ui.switch("Normalize face and body scores", value=d.likeness_normalize) \
@@ -23928,9 +24764,7 @@ def build_page(local: bool = True):
                                              "and Wan 2.2 TI2V-5B 4k + 1 frames, LTX-2.3 and LTX-2.5 8k + 1 frames, "
                                              "MiniMax H3 17n + 5) and scores its middle frame, so the score tells how "
                                              "the likeness holds in motion. Much slower.") \
-                                    .bind_visibility_from(w["model_preset"], "value",
-                                                          lambda p: preset_arch(p, w["model_path"].value)
-                                                          in VIDEO_ARCHS)
+                                    .bind_visibility_from(model_view, "state", lambda m: m.family in VIDEO_ARCHS)
                                 w["probe_seeds"] = ui.number("Seeds per probe", value=d.probe_seeds, min=1, max=8,
                                                              precision=0).classes("w-36") \
                                     .tooltip("Use 8 for a race. Even then, gaps of about 3 body points did not hold up "
@@ -24128,46 +24962,13 @@ def build_page(local: bool = True):
                         race_rules_visible()
 
                         def race_summary_update():
-                            from rulztrainer import race
-
                             try:
                                 rows = w["race_configs"].value
                             except ValueError as e:
                                 race_summary.text = f"Check the rows: {e}"
                                 return
-                            steps, every = int(w["steps"].value or 0), int(w["probe_every"].value or 0)
-                            warmup = int(w["race_warmup_probes"].value or 0)
-                            if len(rows) < 2 or every <= 0:
-                                race_summary.text = ("Add at least two configurations." if len(rows) < 2 else
-                                                     "Set 'Probe every N steps' above: the race runs on the probes.")
-                                return
-                            lowest = bool(w["race_drop_lowest"].value) and not w["race_follow"].value
-                            est = race.estimate_steps(len(rows), warmup, every, steps, lowest)
-                            if w["race_follow"].value:
-                                race_summary.text = (
-                                    f"Relay of {len(rows)} configurations: {est['rounds']} rounds, after each one "
-                                    f"everyone continues from "
-                                    f"{'the racer you pick' if w['race_pick'].value else 'its winner'}; "
-                                    f"{est['total']} training steps in all ({est['ratio']:.0f}x the run)."
-                                    + (f" Steps must be a multiple of {every}." if steps % every else ""))
-                                return
-                            patience = (f" A configuration leaves after {int(w['race_patience'].value or 0)} probes "
-                                        "without improvement" + (", unless its likeness is rising again"
-                                                                 if w["race_patience_rising"].value else "")
-                                        + "; the winner is the best score anyone reached."
-                                        if w["race_patience_drop"].value else "")
-                            if not lowest:
-                                race_summary.text = (
-                                    f"{len(rows)} configurations, nobody dropped for being behind: each trains up to "
-                                    f"{steps} steps, at most {est['total']} training steps in all "
-                                    f"({est['ratio']:.0f}x the run)." + patience
-                                    + (f" Steps must be a multiple of {every}." if steps % every else ""))
-                                return
-                            race_summary.text = (
-                                f"{len(rows)} configurations: {est['rounds']} rounds and {est['probes']} probes, about "
-                                f"{est['total']} training steps in all ({est['ratio']:.1f}x the {steps}-step run)"
-                                + (f". Steps must be at least {est['race_own_steps']} for the race to finish."
-                                   if steps < est["race_own_steps"] else ".") + patience)
+                            race_summary.text = race_summary_text(
+                                len(rows), **{k: w[k].value for k in RACE_SUMMARY_KEYS})
 
                         w["race_configs"] = RaceRows(on_change=race_summary_update)
                         w["race_configs"].value = d.race_configs
@@ -24215,11 +25016,8 @@ def build_page(local: bool = True):
                     with sections.section("Tools", "Seed soup", "Average finished LoRAs of one subject into one",
                                           "blender"):
                         soup_a14b_note = hint(WAN22_14B_TOOLS_REASON, warn=True)
-                        for vis_key in ("model_preset", "model_path"):
-                            soup_a14b_note.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: not wan22_14b_field_visible(
-                                    "soup", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        soup_a14b_note.bind_visibility_from(
+                            model_view, "state", lambda m: not wan22_14b_field_visible("soup", m.family))
                         with ui.column().classes("w-full gap-3") as soup_body:
                             hint("Train the same subject two or three times with different seeds (or keep a race's "
                                  "finalists: their _best files), then average what each one changes in the model and "
@@ -24265,22 +25063,16 @@ def build_page(local: bool = True):
                                              "best-first and keeps each only if the soup's probe score does not drop. "
                                              "Saves <job>_soup.safetensors and soup/soup.json. Uses this page's model, "
                                              "references and probe settings.")
-                        for vis_key in ("model_preset", "model_path"):
-                            soup_body.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: wan22_14b_field_visible(
-                                    "soup", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        soup_body.bind_visibility_from(
+                            model_view, "state", lambda m: wan22_14b_field_visible("soup", m.family))
 
                     # ---- Post-hoc EMA
                     with sections.section("Tools", "Post-hoc EMA",
                                           "Average a finished run's checkpoints, choosing the decay afterwards",
                                           "timeline"):
                         ema_a14b_note = hint(WAN22_14B_TOOLS_REASON, warn=True)
-                        for vis_key in ("model_preset", "model_path"):
-                            ema_a14b_note.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: not wan22_14b_field_visible(
-                                    "posthoc_ema", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        ema_a14b_note.bind_visibility_from(
+                            model_view, "state", lambda m: not wan22_14b_field_visible("posthoc_ema", m.family))
                         with ui.column().classes("w-full gap-3") as ema_body:
                             hint("Weight average (lora_ema) smooths the LoRA while it trains, with a decay you choose "
                                  "before the run. This makes the same kind of average after the run from the step "
@@ -24350,21 +25142,15 @@ def build_page(local: bool = True):
                                 ui.button("Use this job's checkpoints", icon="playlist_add", on_click=ema_fill) \
                                     .props("flat no-caps").tooltip("The <job>_<step> files in this job's output folder")
                                 ui.button("Average now", icon="timeline", on_click=ema_now).props("outline")
-                        for vis_key in ("model_preset", "model_path"):
-                            ema_body.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: wan22_14b_field_visible(
-                                    "posthoc_ema", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        ema_body.bind_visibility_from(
+                            model_view, "state", lambda m: wan22_14b_field_visible("posthoc_ema", m.family))
 
                     # ---- Noise check
                     with sections.section("Tools", "Probe noise check",
                                           "How far the likeness probes move with their seeds", "query_stats"):
                         noise_a14b_note = hint(WAN22_14B_TOOLS_REASON, warn=True)
-                        for vis_key in ("model_preset", "model_path"):
-                            noise_a14b_note.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: not wan22_14b_field_visible(
-                                    "noise_check", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        noise_a14b_note.bind_visibility_from(
+                            model_view, "state", lambda m: not wan22_14b_field_visible("noise_check", m.family))
                         with ui.column().classes("w-full gap-3") as noise_body:
                             hint("A probe renders a few seeds and averages their scores, so part of every score is the "
                                  "seeds' luck. This renders finished LoRAs (say a mid-run checkpoint and the best one of "
@@ -24381,11 +25167,8 @@ def build_page(local: bool = True):
                                 w["noise_run"] = ui.switch("Run the noise check when I press Start") \
                                     .tooltip("Start then trains nothing: it probes the base model (the scale's zero) and "
                                              "each file at this many seeds (face and body: two renders per seed).")
-                        for vis_key in ("model_preset", "model_path"):
-                            noise_body.bind_visibility_from(
-                                w[vis_key], "value",
-                                lambda _: wan22_14b_field_visible(
-                                    "noise_check", preset_arch(w["model_preset"].value, w["model_path"].value)))
+                        noise_body.bind_visibility_from(
+                            model_view, "state", lambda m: wan22_14b_field_visible("noise_check", m.family))
 
                 sections.build(nav, picker_row)
                 inline_descriptions(train_page)
@@ -24397,7 +25180,7 @@ def build_page(local: bool = True):
 
         # ------------------------------------------------------------ Wizard (bound to the Train tab's widgets)
         with ui.tab_panel(tab_wizard):
-            wizard = Wizard(f, gpus, lambda: start_job(confirm=False), goto, queue_job)
+            wizard = Wizard(f, gpus, lambda: start_job(confirm=False), goto, queue_job, model_view=model_view)
             if vast_ui is not None:
                 wizard.vast = SimpleNamespace(remote=run_on_remote, control=vast_ui.build_run_on, send=send_job)
             wizard.build()  # its review lists the warnings
@@ -25782,7 +26565,8 @@ def build_page(local: bool = True):
         around it."""
         engine = f.rules.page_state()
         return {"form": f.snapshot(form_state.get("form")), "base": f.base_state(), "advanced": engine["advanced"],
-                "wizard_set_up": wizard.set_up, "wizard_goal": wizard.goal, "preset_note": preset_note.text,
+                "wizard_set_up": wizard.set_up, "wizard_goal": wizard.goal,
+                "wizard_model_auto": wizard.model_auto_state(), "preset_note": preset_note.text,
                 "preset_snapshot": engine["preset_snapshot"], "prodigyplus_held": engine["prodigyplus_held"],
                 "save_path_typed": engine["save_path_typed"], "last_save_path": engine["last_save_path"],
                 **{k: engine[k] for k in ("hf_source_by_family", "turbo_none_by_family", "explicit_arch")}}
@@ -25795,6 +26579,9 @@ def build_page(local: bool = True):
         f.restore(state.get("form") or {}, explicit_arch=state.get("explicit_arch"))
         train_adv_switch.value = bool(state.get("advanced"))  # (its handler sets the engine's Advanced state)
         wizard.set_up = bool(state.get("wizard_set_up"))  # false would put the recipe over the form on its first page
+        # its family values' bookkeeping, decided before any refresh can apply them over the restored values (the
+        # form's model fields and loaded type are back, so the family is final here)
+        wizard.restore_model_auto(state.get("wizard_model_auto"))
         wizard.restore_goal(state.get("wizard_goal"))  # the Start page's choice (a state saved before it: character)
         preset_note.text = str(state.get("preset_note") or "")
         # switching the identity preset off still brings back the settings before it, and leaving prodigyplus the values
@@ -26665,9 +27452,14 @@ exists).
 **Previews** render 12 steps at CFG 1, how Ideogram samples 4.6 (its V4_6_TURBO_12 preset): one pass per step, no
 unconditional model, and the negative prompt is not used at CFG 1.
 
-**Training adapter**: off by default. ostris' adapter (ai-toolkit trains with it) can be tried: download
-`ideogram46_training_adapter_v1.safetensors` from ostris/ideogram_4_training_adapter, set *Training adapter* to *file*
-and pick it. Not compared in RulZ AI Trainer yet.
+**Training adapter**: on by default since 4.83.0. *auto* downloads Fizgig's
+`fizgig_ideogram_4.6_training_adapter.safetensors` (85 MB) from ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter and
+keeps it on at strength 1 while your LoRA trains, off for samples and probes, never in your saved file. Fizgig's test
+(24 photos of one person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture
+instead of going smooth; the two met by epoch 70. Not compared in RulZ AI Trainer yet. A full fine-tune keeps it on too,
+as Fizgig trains it: never in the fine-tune's saved changes or the LoRA extracted from them. To train without one, set *Training adapter* to *none*. ostris' adapter (ai-toolkit trains with it) can be tried
+instead: download `ideogram46_training_adapter_v1.safetensors` from ostris/ideogram_4_training_adapter, set *Training
+adapter* to *file* and pick it.
 
 LoRAs are saved with the same layout as Ideogram 4's; ComfyUI needs Ideogram 4.6 support to load them.
 
@@ -27074,6 +27866,7 @@ def new_ui_hooks():
                  vast_account=vast_account, history_job_dir=lambda rec, runs: history_job_dir(rec, runs),
                  fleet=(lambda: fleet()) if VAST_INSTANCE is None else None,
                  form_factory=lambda **kwargs: headless_form(**kwargs), draft_file=DRAFT_FILE,
+                 gpus=lambda: _gpus(),
                  # ---- phase 2 (Runs)
                  runs_folders=runs_folders, models_dir=lambda: ROOT / "models",
                  history_rows=lambda runs: history_rows(runs), history_label=lambda r: history_label(r),
@@ -27094,7 +27887,30 @@ def new_ui_hooks():
                  comfy_settings_path=ROOT / ".rulz_settings.json",
                  pair_conflicts=lambda p: pair_conflicts(p), keep_both_pair_targets=lambda p: keep_both_pair_targets(p),
                  replace_pair=lambda p: replace_pair(p), gpu_stats=lambda: gpu_stats_cached(),
-                 comfy_detect=comfy_detect)
+                 comfy_detect=comfy_detect,
+                 # ---- phase 3 release 2, stage 3 (Train)
+                 classic_file=lambda: FORM_FILE, classic_write=lambda text: save_form_state(text), app_root=ROOT,
+                 train_options=lambda gpus: train_options(gpus),
+                 dataset_list=lambda extra, cdirs: dataset_list(extra, control_dirs=cdirs),
+                 add_dataset_folder=lambda path: add_picked_dataset_folder(path),
+                 # ---- phase 3 release 2, stage 3b (Train: what blocks, the summary, Start, Add to queue)
+                 blocking=lambda cfg: blocking(cfg),
+                 train_summary=lambda cfg, n_gpus, memo=None: train_summary(cfg, n_gpus, memo),
+                 start_run=lambda cfg: when_valid(start_training_result, cfg),
+                 queue_add=lambda cfg: when_valid(queue_add_result, cfg),
+                 emptied_notice=lambda cfg, emptied: emptied_notice(cfg, emptied),
+                 # ---- phase 3 release 2, stage 3c (Run again, Continue and Queue again from a run)
+                 run_again=lambda rec, runs: run_again_config(rec, runs),
+                 continue_config=lambda rec: continue_here_config(rec),
+                 queue_again=lambda *a, **k: queue_again_here(*a, **k),
+                 pulled_state_complete=lambda rec: _pulled_state_complete(rec),
+                 # ---- phase 3 release 2, stage 3d (the model link and the Civitai token)
+                 check_link=lambda cfg: check_link_config(cfg),
+                 link_clash=lambda link, file: link_clash_message(link, file),
+                 civitai_token_status=lambda: modellink.civitai_token_status(),
+                 civitai_token_line=lambda: civitai_token_line(),
+                 civitai_token_save=lambda value, remote: save_civitai_token_action(value, remote),
+                 civitai_token_clear=lambda remote: clear_civitai_token_action(remote))
 
 
 if __name__ in {"__main__", "__mp_main__"}:

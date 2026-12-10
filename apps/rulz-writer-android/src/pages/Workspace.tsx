@@ -1,25 +1,28 @@
-import { ArrowLeft, BookMarked, ListTree, MessagesSquare, PenLine, ScanSearch, Settings as SettingsIcon, SquareStack } from 'lucide-react'
+import { ArrowLeft, BookMarked, ListChecks, ListTree, MessagesSquare, PenLine, ScanSearch, Settings as SettingsIcon, SquareStack } from 'lucide-react'
 import { useEffect } from 'react'
 import { ModeLine } from '../components/ModeLine'
 import { BibleTab } from '../components/BibleTab'
 import { CheckTab } from '../components/CheckTab'
 import { ConflictSheet, SaveBadge } from '../components/EditorParts'
+import { GuidedTab } from '../components/GuidedTab'
 import { InterviewTab } from '../components/InterviewTab'
 import { JobsSheet } from '../components/JobCards'
 import { OutlineSheet } from '../components/OutlineSheet'
 import { StateTab } from '../components/StateTab'
 import { WriteTab } from '../components/WriteTab'
-import { IconButton, TopBar } from '../components/ui'
+import { Button, IconButton, Sheet, TopBar } from '../components/ui'
 import { cn } from '../lib/format'
 import { loadPref, savePref } from '../lib/native'
 import { flatScenes, scenePath } from '../lib/outlineOps'
 import { useScene } from '../stores/editor'
+import { useGuided } from '../stores/guided'
 import { useJobs } from '../stores/jobs'
 import { useProject } from '../stores/project'
 import { useUi, type Tab } from '../stores/ui'
 
 const TABS: { id: Tab; label: string; icon: typeof PenLine }[] = [
   { id: 'write', label: 'Write', icon: PenLine },
+  { id: 'guided', label: 'Guided', icon: ListChecks },
   { id: 'bible', label: 'Bible', icon: BookMarked },
   { id: 'state', label: 'State', icon: SquareStack },
   { id: 'check', label: 'Check', icon: ScanSearch },
@@ -31,10 +34,34 @@ const TABS: { id: Tab; label: string; icon: typeof PenLine }[] = [
  * (and stays) while a conflict on the open scene waits for an answer.
  */
 export async function leaveProject(): Promise<boolean> {
+  // Unsaved wizard text is asked about first; cancelling keeps everything where it is.
+  if (!(await useGuided.getState().askLeave())) return false
   if (!(await useScene.getState().leave())) return false
   await useProject.getState().close()
+  useGuided.getState().reset()
   useUi.getState().setScene(null)
   return true
+}
+
+function LeaveGuidedSheet() {
+  const ask = useGuided((s) => s.leaveAsk)
+  const answer = useGuided((s) => s.answerLeave)
+  return (
+    <Sheet
+      open={ask !== null}
+      onOpenChange={(o) => !o && answer(false)}
+      title="Leave with unsaved changes?"
+      description="A guided form has changes that are not saved. Leaving the project drops them."
+      footer={
+        <>
+          <Button onClick={() => answer(false)}>Stay</Button>
+          <Button variant="danger" onClick={() => answer(true)}>
+            Discard and leave
+          </Button>
+        </>
+      }
+    />
+  )
 }
 
 export function Workspace() {
@@ -120,9 +147,10 @@ export function Workspace() {
         {tab === 'state' && <StateTab />}
         {tab === 'check' && <CheckTab />}
         {tab === 'interview' && <InterviewTab />}
+        {tab === 'guided' && <GuidedTab />}
       </div>
       <nav className="pb-safe px-safe shrink-0 border-t border-border bg-panel">
-        <div className="grid grid-cols-5">
+        <div className="grid grid-cols-6">
           {TABS.map((t) => (
             <button key={t.id} className={cn('flex h-14 flex-col items-center justify-center gap-0.5 text-[11.5px]', tab === t.id ? 'text-accent-text' : 'text-muted active:bg-hover')} onClick={() => setTab(t.id)}>
               <t.icon size={20} />
@@ -134,6 +162,7 @@ export function Workspace() {
       <OutlineSheet />
       <JobsSheet />
       <ConflictSheet store={useScene} />
+      <LeaveGuidedSheet />
     </div>
   )
 }

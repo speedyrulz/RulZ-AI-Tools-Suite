@@ -363,3 +363,108 @@ def test_replan_on_a_measured_96gb_run():
     assert len(new) == 6
     assert FT.replan_windows(slots, old, 19.6, int(free - leftover - 0.08 * total))[0] is None
 
+
+
+def _adapter_file(tmp_path, model, names, rank=2):
+    """A training adapter over every listed layer (alpha = rank): the file and each layer's change (up @ down)."""
+    from safetensors.torch import save_file
+
+    gen = torch.Generator().manual_seed(5)
+    state, deltas = {}, {}
+    for n in names:
+        lin = FT._inner(model, n)
+        down = torch.randn(rank, lin.in_features, generator=gen) * 0.05
+        up = torch.randn(lin.out_features, rank, generator=gen) * 0.05
+        state[f"diffusion_model.{n}.lora_down.weight"], state[f"diffusion_model.{n}.lora_up.weight"] = down, up
+        state[f"diffusion_model.{n}.alpha"] = torch.tensor(float(rank))
+        deltas[n] = up @ down
+    path = tmp_path / "adapter.safetensors"
+    save_file(state, str(path))
+    return path, deltas
+
+
+def test_a_training_adapter_rides_on_a_finetune_and_never_enters_its_deltas(tmp_path):
+    """Ideogram 4.6 keeps its training adapter in a fine-tune (as Fizgig): attached after the FineTuner, it is on for
+    the training forward through the live fp32 window, off for sampling (extras on), not trainable, and the saved
+    deltas and their extraction hold only the fine-tune's own update."""
+    model = _quantized_tiny().requires_grad_(False)  # as a loaded model: frozen
+    names = _names(model)
+    ft = FT.FineTuner(model, names, "cpu")
+    path, adapter = _adapter_file(tmp_path, model, names)
+    assert L.attach_training_adapter(model, str(path), 1.0) == len(names)
+    # the adapter's wrappers add nothing to train (only the empty slots every frozen wrapper carries)
+    assert not any(p.requires_grad and p.numel() for p in model.parameters())
+    x = torch.randn(2, 32)
+
+    def with_adapter_written_in():  # the same model with each adapter change added to its weights
+        ref = Tiny()
+        with torch.no_grad():
+            for n in names:
+                ref.get_submodule(n).weight.copy_(FT._inner(model, n).weight.float()
+                                                   if isinstance(FT._inner(model, n), (nn.Linear, FT.TunedLinear))
+                                                   else FT._inner(model, n).qw.dequantize(torch.float32))
+                ref.get_submodule(n).weight += adapter[n]
+                if getattr(FT._inner(model, n), "bias", None) is not None:
+                    ref.get_submodule(n).bias.copy_(FT._inner(model, n).bias.float())
+        return ref(x)
+
+    with torch.no_grad():
+        L.set_extras_enabled(model, True)  # sampling: no adapter
+        plain = model(x)
+        L.set_extras_enabled(model, False)  # training: the adapter is on
+        on = model(x)
+        assert not torch.allclose(plain, on, atol=1e-4)
+        assert torch.allclose(on, with_adapter_written_in(), atol=1e-4)
+    ft.plan(10**9, 10)
+    params = ft.activate(0)
+    assert all(isinstance(model.get_submodule(n), L.LoRALinear) for n in names)  # the wrapper stays; its base swaps
+    assert all(isinstance(FT._inner(model, n), FT.TunedLinear) for n in names)
+    assert {id(p) for p in model.parameters() if p.requires_grad and p.numel()} == {id(p) for p in params}
+    out = model(x)
+    with torch.no_grad():
+        assert torch.allclose(out, with_adapter_written_in(), atol=1e-4)  # the live window still sees the adapter
+    out.pow(2).mean().backward()
+    assert all(p.grad is not None for p in params)
+    steps = {}
+    with torch.no_grad():
+        for n, p in zip(ft.windows[0], params):
+            steps[n] = 0.01 * torch.randn_like(p)
+            p.add_(steps[n])
+    ft.deactivate()
+    for n in names:  # the delta is the fine-tune's own step, never the adapter's change
+        assert torch.allclose(ft.slots[n].delta.float(), steps[n], atol=2e-3), n
+    for n, stub in ft.extract(64).items():  # the extracted LoRA (full rank here) is that step too
+        parts = stub.adapter_params()
+        assert torch.allclose(parts["lora_up"].float() @ parts["lora_down"].float(), steps[n], atol=3e-3), n
+    with torch.no_grad():
+        L.set_extras_enabled(model, True)
+        sampled = model(x)
+        L.set_extras_enabled(model, False)
+        trained = model(x)
+    assert not torch.allclose(sampled, trained, atol=1e-4)  # still switched by the extras after the swap back
+
+
+@pytest.mark.parametrize("family, model_path, kept", [
+    ("ideogram46", "ideogram-ai/Ideogram-4.6-dev", True), ("zimage", "Tongyi-MAI/Z-Image-Turbo", True),
+    ("zimage", "Tongyi-MAI/Z-Image", False), ("qwen_image21", "Qwen/Qwen-Image-2.1", False)])
+def test_the_trainer_keeps_the_adapter_in_a_finetune_for_ideogram46_and_zimage_turbo(tmp_path, family, model_path,
+                                                                                     kept):
+    """As Fizgig: Ideogram 4.6 and Z-Image Turbo fine-tunes keep the training adapter; Z-Image Base (even with a file
+    set) and the other families' fine-tunes train without one."""
+    from rulztrainer.comfy_files import planned_downloads
+    from rulztrainer.config import training_adapter_in_finetune
+
+    cfg = TrainConfig(model_path=model_path, model_arch=family, finetune=True)
+    assert training_adapter_in_finetune(family, cfg) is kept
+    assert ("training_adapter" in {f for f, _, _ in planned_downloads(cfg)}) is kept
+    model = _quantized_tiny()
+    names = _names(model)
+    path, _ = _adapter_file(tmp_path, model, names)
+    tr = Trainer.__new__(Trainer)
+    tr.cfg = TrainConfig(model_path=model_path, model_arch=family, finetune=True, training_adapter=str(path),
+                         training_adapter_strength=1.0)
+    tr.arch = SimpleNamespace(name=family, label=family)
+    tr.ft = FT.FineTuner(model, names, "cpu")
+    tr._attach_training_adapter(model, log_it=True)
+    wrapped = [n for n in names if isinstance(model.get_submodule(n), L.LoRALinear)]
+    assert (len(wrapped) == len(names)) if kept else not wrapped

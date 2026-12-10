@@ -1,0 +1,632 @@
+import { ArrowLeft, Check, ChevronRight, Circle, ListPlus, Plus, Sparkles, Square, Wand2 } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import type { GuidedJob, GuidedLength, GuidedPlanning, GuidedTemplateId } from '@shared/guided'
+import { GUIDED_PHONE_UPDATE_MESSAGE, guidedChecklist, type GuidedChecklistItem } from '@shared/guided'
+import { GUIDED_TEMPLATES, type GuidedEndingChoice, type GuidedField } from '@shared/guidedTemplates'
+import { emptyFieldIds, endingParts, endingValue, isFormDirty } from '../lib/guidedForm'
+import { cn } from '../lib/format'
+import { isJobRunning, useGuided } from '../stores/guided'
+import { useProject } from '../stores/project'
+import { Badge, Button, Input, Select, Sheet, Spinner, Textarea } from './ui'
+
+const PLURAL: Record<GuidedTemplateId, string> = {
+  overview: 'Story overview',
+  style: 'Writing style',
+  character: 'Characters',
+  place: 'Places',
+  world: 'World and rules',
+  group: 'Groups',
+  item: 'Important items'
+}
+const SINGULAR: Record<GuidedTemplateId, string> = {
+  overview: 'story overview',
+  style: 'writing style',
+  character: 'character',
+  place: 'place',
+  world: 'world entry',
+  group: 'group',
+  item: 'important item'
+}
+const CAN_SUGGEST: GuidedTemplateId[] = ['character', 'place', 'group', 'item']
+const ENDING_LABELS: Record<GuidedEndingChoice, string> = { known: 'I know the ending', suggest: 'Let the AI suggest one', later: 'Decide later' }
+const LENGTH_LABELS: Record<GuidedLength, string> = { short: 'Short story', novella: 'Novella', novel: 'Novel' }
+const PLANNING_LABELS: Record<GuidedPlanning, string> = { chapters: 'Chapters first, scenes one chapter at a time', full: 'Plan everything up front' }
+
+function statusLine(job: GuidedJob): string {
+  if (job.status === 'queued') return 'Waiting for the computer…'
+  if (job.status === 'waiting') return 'Waiting for the model…'
+  return 'Writing…'
+}
+
+/** The Guided tab: the story setup checklist and the wizards (design: docs/guided-writing-design.md, section 8). */
+export function GuidedTab() {
+  const state = useProject((s) => s.state)
+  const folder = state?.folder
+  const g = useGuided()
+  const bibleKey = state ? state.bible.map((e) => e.id).join('|') : ''
+
+  useEffect(() => {
+    if (folder) void useGuided.getState().load(folder)
+    // The bible ids: a new entry (made here or on the computer) changes which wizard lists it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [folder, bibleKey])
+
+  if (!state) return null
+  const body = (() => {
+    if (g.unsupported) return <Notice>{GUIDED_PHONE_UPDATE_MESSAGE}</Notice>
+    if (!g.loaded) return <div className="flex h-full items-center justify-center text-sm text-faint">Loading…</div>
+    if (g.error) {
+      return (
+        <Notice>
+          <p>{g.error}</p>
+          <Button className="mt-3" onClick={() => void g.refresh()}>
+            Try again
+          </Button>
+        </Notice>
+      )
+    }
+    if (g.damaged) {
+      return (
+        <Notice>
+          <p>{g.damaged}</p>
+          <p className="mt-2 text-faint">Guided writing is off for this project until the file is fixed on the computer. The other tabs keep working.</p>
+        </Notice>
+      )
+    }
+    if (!g.story) {
+      return (
+        <Notice>
+          <p className="text-[15px] text-text">This project is not a guided story yet.</p>
+          <p className="mt-1">Guided writing sets up the story step by step: overview, style, characters and places. Your files stay as they are.</p>
+          <Button variant="primary" className="mt-4 w-full" onClick={() => void g.makeGuided()}>
+            Make this a guided story
+          </Button>
+        </Notice>
+      )
+    }
+    if (g.screen === 'form') return <FormScreen />
+    if (g.screen === 'list' && g.listTemplate) return <ListScreen template={g.listTemplate} />
+    return <ChecklistScreen />
+  })()
+
+  return (
+    <div className="h-full">
+      {body}
+      <AssistSheet />
+    </div>
+  )
+}
+
+function Notice({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-lg px-4 py-6 text-[14px] text-muted">{children}</div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Checklist
+// ---------------------------------------------------------------------------------------------
+
+function ChecklistScreen() {
+  const state = useProject((s) => s.state)!
+  const story = useGuided((s) => s.story)
+  const docs = useGuided((s) => s.docs)
+  const openOverview = useGuided((s) => s.openOverview)
+  const openStyle = useGuided((s) => s.openStyle)
+  const showList = useGuided((s) => s.showList)
+  const openEntry = useGuided((s) => s.openEntry)
+  const [other, setOther] = useState<string | null>(null)
+  const list = useMemo(() => guidedChecklist(state, docs, story), [state, docs, story])
+  const nameOf = (id: string): string => state.bible.find((e) => e.id === id)?.name ?? id
+
+  const open = (item: GuidedChecklistItem): void => {
+    if (item.id === 'overview') void openOverview()
+    else if (item.id === 'style') void openStyle()
+    else if (item.template) showList(item.template)
+  }
+
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-lg space-y-4 px-4 py-4">
+        <p className="text-[14px] text-muted">Set up the story step by step. Each step is a form over a normal file, so you can still edit it in the Bible tab.</p>
+        <section className="rounded-2xl border border-border bg-panel p-1.5">
+          {list.items.map((item) => {
+            const later = item.status === 'later'
+            return (
+              <button key={item.id} disabled={later} className="flex min-h-14 w-full items-center gap-3 rounded-xl px-3 py-2 text-left active:bg-hover disabled:opacity-60" onClick={() => open(item)}>
+                <span className={cn('flex size-6 shrink-0 items-center justify-center rounded-full', item.status === 'done' ? 'bg-ok/15 text-ok' : 'text-faint')}>
+                  {item.status === 'done' ? <Check size={15} /> : <Circle size={15} />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-medium">{item.label}</span>
+                  {item.count > 0 && item.id !== 'overview' && item.id !== 'style' && <span className="block text-[12.5px] text-faint">{item.count} so far</span>}
+                </span>
+                {item.status === 'optional' && <Badge>Optional</Badge>}
+                {later && <Badge>Next stage</Badge>}
+                {!later && <ChevronRight size={18} className="text-faint" />}
+              </button>
+            )
+          })}
+        </section>
+        {list.otherEntries.length > 0 && (
+          <section className="rounded-2xl border border-border bg-panel p-1.5">
+            <h2 className="px-3 pt-2 pb-1 text-[13px] font-medium tracking-wide text-faint uppercase">Other entries</h2>
+            {list.otherEntries.map((id) => (
+              <button key={id} className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-2 text-left active:bg-hover" onClick={() => setOther(id)}>
+                <span className="min-w-0 flex-1 truncate text-[15px]">{nameOf(id)}</span>
+                <ChevronRight size={18} className="text-faint" />
+              </button>
+            ))}
+          </section>
+        )}
+      </div>
+      <Sheet open={other !== null} onOpenChange={(o) => !o && setOther(null)} title={other ? `Open ${nameOf(other)} in` : ''} description="Choose the form for this entry. It is added to the file when you save.">
+        <div className="space-y-2 px-4 pb-4">
+          {(['world', 'group', 'item'] as const).map((t) => (
+            <Button
+              key={t}
+              className="w-full"
+              onClick={() => {
+                const id = other
+                setOther(null)
+                if (id) void openEntry(id, t)
+              }}
+            >
+              {PLURAL[t]}
+            </Button>
+          ))}
+        </div>
+      </Sheet>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------------------------
+// One wizard's entries
+// ---------------------------------------------------------------------------------------------
+
+function ListScreen({ template }: { template: GuidedTemplateId }) {
+  const state = useProject((s) => s.state)!
+  const story = useGuided((s) => s.story)
+  const docs = useGuided((s) => s.docs)
+  const showChecklist = useGuided((s) => s.showChecklist)
+  const openEntry = useGuided((s) => s.openEntry)
+  const openNew = useGuided((s) => s.openNew)
+  const suggestFor = useGuided((s) => s.suggestFor)
+  const running = useGuided((s) => isAnyRunning(s.jobs, s.ownJobs))
+  const list = useMemo(() => guidedChecklist(state, docs, story), [state, docs, story])
+  const item = list.items.find((i) => i.template === template)
+  return (
+    <div className="flex h-full flex-col">
+      <Header title={PLURAL[template]} onBack={showChecklist} />
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-lg space-y-4 px-4 py-4">
+          {(item?.entryIds.length ?? 0) === 0 ? (
+            <p className="py-6 text-center text-[14px] text-faint">Nothing here yet.</p>
+          ) : (
+            <section className="rounded-2xl border border-border bg-panel p-1.5">
+              {item!.entryIds.map((id) => (
+                <button key={id} className="flex min-h-12 w-full items-center gap-2 rounded-xl px-3 py-2 text-left active:bg-hover" onClick={() => void openEntry(id, template)}>
+                  <span className="min-w-0 flex-1 truncate text-[15px] font-medium">{state.bible.find((e) => e.id === id)?.name ?? id}</span>
+                  <ChevronRight size={18} className="text-faint" />
+                </button>
+              ))}
+            </section>
+          )}
+        </div>
+      </div>
+      <div className="space-y-2 border-t border-border px-4 py-3">
+        <Button variant="primary" className="w-full" onClick={() => openNew(template)}>
+          <Plus size={17} /> New {SINGULAR[template]}
+        </Button>
+        {CAN_SUGGEST.includes(template) && (
+          <Button className="w-full" disabled={running} onClick={() => void suggestFor(template)}>
+            <Sparkles size={17} /> Suggest {PLURAL[template].toLowerCase()}
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function isAnyRunning(jobs: Record<string, GuidedJob>, own: string[]): boolean {
+  return own.some((id) => jobs[id] && isJobRunning(jobs[id]))
+}
+
+function Header({ title, onBack }: { title: string; onBack: () => void }) {
+  return (
+    <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border px-1.5">
+      <button className="inline-flex size-11 items-center justify-center rounded-full text-muted active:bg-hover" aria-label="Back" onClick={onBack}>
+        <ArrowLeft size={20} />
+      </button>
+      <div className="min-w-0 flex-1 truncate font-[family-name:var(--font-display)] text-[16px] font-semibold">{title}</div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------------------------
+// The wizard form
+// ---------------------------------------------------------------------------------------------
+
+function FormScreen() {
+  const form = useGuided((s) => s.form)
+  const loading = useGuided((s) => s.formLoading)
+  const saving = useGuided((s) => s.saving)
+  const error = useGuided((s) => s.formError)
+  const running = useGuided((s) => isAnyRunning(s.jobs, s.ownJobs))
+  const closeForm = useGuided((s) => s.closeForm)
+  const save = useGuided((s) => s.save)
+  const setAssistOpen = useGuided((s) => s.setAssistOpen)
+  const setName = useGuided((s) => s.setName)
+  const [leaving, setLeaving] = useState(false)
+  if (loading || !form) return <div className="flex h-full items-center justify-center text-sm text-faint">Loading…</div>
+  const tpl = GUIDED_TEMPLATES[form.template]
+  const dirty = isFormDirty(form)
+  const named = form.template !== 'overview' && form.template !== 'style'
+  const back = (): void => (dirty ? setLeaving(true) : closeForm())
+
+  return (
+    <div className="flex h-full flex-col">
+      <Header title={tpl.label} onBack={back} />
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-lg space-y-5 px-4 py-4">
+          {form.readOnly && <p className="text-[14px] text-danger">This file is not valid UTF-8, so it can only be read here.</p>}
+          {named && (
+            <Row label="Name" hint="Shown in the Bible tab and used to find it in the story.">
+              <Input value={form.name} disabled={form.readOnly} onChange={(e) => setName(e.target.value)} />
+            </Row>
+          )}
+          {form.template === 'overview' && <OverviewTop />}
+          {tpl.fields.map((f) => (
+            <FieldRow key={f.id} field={f} />
+          ))}
+          {form.template === 'overview' && <OverviewBottom />}
+          {form.extra.length > 0 && (
+            <section className="space-y-2 rounded-2xl border border-border bg-panel p-3">
+              <h2 className="text-[13px] font-medium tracking-wide text-faint uppercase">Other sections in this file</h2>
+              <p className="text-[12.5px] text-faint">Edit these in the Bible tab.</p>
+              {form.extra.map((b, i) => (
+                <div key={i}>
+                  <div className="text-[14px] font-medium">{b.heading}</div>
+                  <p className="line-clamp-3 text-[13.5px] whitespace-pre-wrap text-muted">{b.text}</p>
+                </div>
+              ))}
+            </section>
+          )}
+          {error && <p className="text-[14px] text-danger">{error}</p>}
+        </div>
+      </div>
+      <div className="space-y-2 border-t border-border px-4 py-3">
+        <Button variant="primary" className="w-full" disabled={saving || form.readOnly || (!dirty && form.target.kind !== 'new')} onClick={() => void save()}>
+          {saving && <Spinner />} Save
+        </Button>
+        <Button className="w-full" disabled={form.readOnly} onClick={() => setAssistOpen(true)}>
+          {running ? <Spinner /> : <Wand2 size={17} />} AI help
+        </Button>
+      </div>
+      <ConflictSheet />
+      <Sheet
+        open={leaving}
+        onOpenChange={setLeaving}
+        title="Discard your changes?"
+        description="This form has changes that are not saved."
+        footer={
+          <>
+            <Button onClick={() => setLeaving(false)}>Keep editing</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setLeaving(false)
+                closeForm()
+              }}
+            >
+              Discard
+            </Button>
+          </>
+        }
+      />
+    </div>
+  )
+}
+
+function ConflictSheet() {
+  const conflict = useGuided((s) => s.conflict)
+  const form = useGuided((s) => s.form)
+  const keepMine = useGuided((s) => s.keepMine)
+  const useDisk = useGuided((s) => s.useDisk)
+  // A new entry whose file the computer cannot name has nothing to put the changes on: only Close is offered.
+  const canKeep = !(form?.target.kind === 'new' && !conflict?.entryId)
+  return (
+    <Sheet
+      open={conflict !== null}
+      onOpenChange={() => undefined}
+      dismissable={false}
+      title="Changed on another screen"
+      description="This file was changed on the computer (or another phone) after you opened it."
+      footer={
+        <>
+          <Button onClick={useDisk}>{canKeep ? 'Use the computer’s version' : 'Close'}</Button>
+          {canKeep && (
+            <Button variant="primary" onClick={keepMine}>
+              Keep my changes
+            </Button>
+          )}
+        </>
+      }
+    >
+      <p className="px-4 pb-4 text-[14px] text-muted">Keeping your changes puts the fields you edited onto the computer’s version. Using the computer’s version drops them.</p>
+    </Sheet>
+  )
+}
+
+function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="space-y-1.5">
+      <div>
+        <div className="text-[15px] font-medium">{label}</div>
+        {hint && <div className="text-[12px] text-faint">{hint}</div>}
+      </div>
+      {children}
+    </div>
+  )
+}
+
+function SuggestionChip({ text, onUse }: { text: string; onUse: () => void }) {
+  return (
+    <div className="flex items-start gap-2 rounded-xl border border-dashed border-border-strong bg-panel-2 p-2.5">
+      <p className="min-w-0 flex-1 py-1.5 text-[14px] whitespace-pre-wrap text-muted">{text}</p>
+      <Button variant="outline" onClick={onUse}>
+        Use
+      </Button>
+    </div>
+  )
+}
+
+function FieldRow({ field }: { field: GuidedField }) {
+  const form = useGuided((s) => s.form)!
+  const setValue = useGuided((s) => s.setValue)
+  const job = useGuided((s) => (s.shownJobId ? s.jobs[s.shownJobId] : undefined))
+  const jobForm = useGuided((s) => (s.shownJobId ? s.jobForms[s.shownJobId] : undefined))
+  const used = useGuided((s) => s.used)
+  const use = useGuided((s) => s.use)
+  const assist = useGuided((s) => s.assist)
+  const running = useGuided((s) => isAnyRunning(s.jobs, s.ownJobs))
+  const value = form.values[field.id] ?? ''
+  const chips: { key: string; text: string }[] = []
+  if (job && job.status === 'done' && job.result && jobForm === form.key) {
+    if ('values' in job.result) {
+      const v = job.result.values[field.id]
+      if (v && v.trim() && !used.includes(`${job.id}:${field.id}`)) chips.push({ key: field.id, text: v })
+    } else if ('options' in job.result && job.fieldId === field.id && !used.includes(`${job.id}:${field.id}`)) {
+      job.result.options.forEach((text, i) => chips.push({ key: i === 0 ? field.id : `${field.id}:${i}`, text }))
+    }
+  }
+  const useChip = (text: string): void => {
+    if (!job) return
+    // A used option hides all of its siblings (they were for the same field); a value suggestion only itself.
+    use(job.id, field.id, field.id, field.id === 'ending' && form.template === 'overview' ? endingValue(endingParts(value).choice, text) : text)
+  }
+  const ending = form.template === 'overview' && field.id === 'ending'
+  const shown = ending ? endingParts(value).text : value
+
+  return (
+    <div className="space-y-1.5">
+      <div>
+        <div className="text-[15px] font-medium">{field.label}</div>
+        <div className="text-[12px] text-faint">{field.hint}</div>
+      </div>
+      {ending && (
+        <Select
+          aria-label="How it ends"
+          value={endingParts(value).choice ?? ''}
+          disabled={form.readOnly}
+          onChange={(e) => setValue(field.id, endingValue((e.target.value || null) as GuidedEndingChoice | null, endingParts(value).text))}
+        >
+          <option value="">How it ends: not chosen</option>
+          {(Object.keys(ENDING_LABELS) as GuidedEndingChoice[]).map((c) => (
+            <option key={c} value={c}>
+              {ENDING_LABELS[c]}
+            </option>
+          ))}
+        </Select>
+      )}
+      {field.size === 'line' ? (
+        <Input value={shown} disabled={form.readOnly} onChange={(e) => setValue(field.id, e.target.value)} />
+      ) : (
+        <Textarea
+          rows={field.id === 'summary' ? 4 : 3}
+          value={shown}
+          disabled={form.readOnly}
+          onChange={(e) => setValue(field.id, ending ? endingValue(endingParts(value).choice, e.target.value) : e.target.value)}
+        />
+      )}
+      {chips.map((c) => (
+        <SuggestionChip key={c.key} text={c.text} onUse={() => useChip(c.text)} />
+      ))}
+      {field.id !== 'summary' && (
+        <Button variant="ghost" disabled={running || form.readOnly} onClick={() => void assist('options', { fieldId: field.id })}>
+          <ListPlus size={16} /> Options
+        </Button>
+      )}
+    </div>
+  )
+}
+
+function OverviewTop() {
+  const form = useGuided((s) => s.form)!
+  const setProject = useGuided((s) => s.setProject)
+  return (
+    <Row label="Title" hint="The story’s title.">
+      <Input value={form.project.title} disabled={form.readOnly} onChange={(e) => setProject({ title: e.target.value })} />
+    </Row>
+  )
+}
+
+function OverviewBottom() {
+  const form = useGuided((s) => s.form)!
+  const setProject = useGuided((s) => s.setProject)
+  const setSetup = useGuided((s) => s.setSetup)
+  return (
+    <>
+      {form.setup && (
+        <>
+          <Row label="Story length" hint="How long the finished story should be.">
+            <Select value={form.setup.length} onChange={(e) => setSetup({ length: e.target.value as GuidedLength })}>
+              {(Object.keys(LENGTH_LABELS) as GuidedLength[]).map((v) => (
+                <option key={v} value={v}>
+                  {LENGTH_LABELS[v]}
+                </option>
+              ))}
+            </Select>
+          </Row>
+          <Row label="Planning style" hint="Can be changed until the first scene is written.">
+            <Select value={form.setup.planning} onChange={(e) => setSetup({ planning: e.target.value as GuidedPlanning })}>
+              {(Object.keys(PLANNING_LABELS) as GuidedPlanning[]).map((v) => (
+                <option key={v} value={v}>
+                  {PLANNING_LABELS[v]}
+                </option>
+              ))}
+            </Select>
+          </Row>
+        </>
+      )}
+      <Row label="Point of view and tense" hint="For example close third person, past tense.">
+        <Input value={form.project.povTense} onChange={(e) => setProject({ povTense: e.target.value })} />
+      </Row>
+    </>
+  )
+}
+
+// ---------------------------------------------------------------------------------------------
+// AI help sheet
+// ---------------------------------------------------------------------------------------------
+
+function AssistSheet() {
+  const open = useGuided((s) => s.assistOpen)
+  const setOpen = useGuided((s) => s.setAssistOpen)
+  const form = useGuided((s) => s.form)
+  const screen = useGuided((s) => s.screen)
+  const shown = useGuided((s) => (s.shownJobId ? s.jobs[s.shownJobId] : undefined))
+  const shownForm = useGuided((s) => (s.shownJobId ? s.jobForms[s.shownJobId] : undefined))
+  const running = useGuided((s) => isAnyRunning(s.jobs, s.ownJobs))
+  const assist = useGuided((s) => s.assist)
+  const abort = useGuided((s) => s.abort)
+  const retry = useGuided((s) => s.retry)
+  const useAll = useGuided((s) => s.useAll)
+  const [pasted, setPasted] = useState('')
+  const inForm = screen === 'form' && form !== null
+  const job = shown && (isJobRunning(shown) || shownForm === (inForm ? form!.key : null)) ? shown : undefined
+  const empty = form ? emptyFieldIds(form.template, form.values).length : 0
+
+  return (
+    <Sheet open={open} onOpenChange={setOpen} title="AI help" description="The computer writes suggestions. Nothing is saved until you press Use and then Save.">
+      <div className="space-y-3 px-4 pb-4">
+        {inForm && (
+          <div className="space-y-2">
+            <Button className="w-full" disabled={running || empty === 0} onClick={() => void assist('fill')}>
+              <Sparkles size={17} /> Fill empty fields
+            </Button>
+            <Button className="w-full" disabled={running || empty === 0} onClick={() => void assist('interview')}>
+              Interview me
+            </Button>
+            {form!.template === 'style' && (
+              <>
+                <Button className="w-full" disabled={running} onClick={() => void assist('sample')}>
+                  Show me a sample
+                </Button>
+                <Textarea rows={4} placeholder="Paste a page of writing you like" value={pasted} onChange={(e) => setPasted(e.target.value)} />
+                <Button className="w-full" disabled={running || pasted.trim() === ''} onClick={() => void assist('describeStyle', { pasted })}>
+                  Describe my style
+                </Button>
+              </>
+            )}
+            {empty === 0 && <p className="text-[12.5px] text-faint">Every field already has text, so Fill and Interview have nothing to do.</p>}
+          </div>
+        )}
+        {job && (
+          <section className="space-y-3 rounded-2xl border border-border bg-panel-2 p-3">
+            {isJobRunning(job) && (
+              <div className="flex items-center gap-2">
+                <Spinner className="text-accent" />
+                <div className="min-w-0 flex-1 text-[14px] font-medium">{statusLine(job)}</div>
+                <Button size="sm" onClick={() => void abort()}>
+                  <Square size={13} /> Stop
+                </Button>
+              </div>
+            )}
+            {job.status === 'stopped' && <p className="text-[14px] text-muted">Stopped.</p>}
+            {job.status === 'error' && (
+              <div className="space-y-2">
+                <p className="text-[14px] text-danger">{job.error ?? 'The AI help did not work.'}</p>
+                <Button disabled={running} onClick={() => void retry()}>
+                  Retry
+                </Button>
+              </div>
+            )}
+            {job.status === 'done' && job.result && <JobResult job={job} onUseAll={useAll} />}
+          </section>
+        )}
+      </div>
+    </Sheet>
+  )
+}
+
+function JobResult({ job, onUseAll }: { job: GuidedJob; onUseAll: () => void }) {
+  const used = useGuided((s) => s.used)
+  const answers = useGuided((s) => s.answers)
+  const setAnswer = useGuided((s) => s.setAnswer)
+  const fillFromAnswers = useGuided((s) => s.fillFromAnswers)
+  const useCard = useGuided((s) => s.useCard)
+  const running = useGuided((s) => isAnyRunning(s.jobs, s.ownJobs))
+  const result = job.result!
+  if ('values' in result) {
+    const n = Object.entries(result.values).filter(([id, v]) => v.trim() && !used.includes(`${job.id}:${id}`)).length
+    return (
+      <div className="space-y-2">
+        <p className="text-[14px] text-muted">{n === 0 ? 'All suggestions were used.' : `${n} suggestion${n === 1 ? ' is' : 's are'} shown under the fields.`}</p>
+        {n > 0 && (
+          <Button className="w-full" onClick={onUseAll}>
+            Use all
+          </Button>
+        )}
+      </div>
+    )
+  }
+  if ('options' in result) return <p className="text-[14px] text-muted">The options are shown under the field.</p>
+  if ('text' in result) return <p className="text-[14px] leading-relaxed whitespace-pre-wrap text-body">{result.text}</p>
+  if ('cards' in result) {
+    return (
+      <div className="space-y-2">
+        {result.cards.length === 0 && <p className="text-[14px] text-muted">No new ideas this time.</p>}
+        {result.cards.map((c) => (
+          <div key={c.name} className="flex items-start gap-2 rounded-xl border border-dashed border-border-strong bg-panel p-2.5">
+            <div className="min-w-0 flex-1 py-1">
+              <div className="text-[15px] font-medium">{c.name}</div>
+              <p className="text-[13.5px] text-muted">{c.line}</p>
+            </div>
+            <Button variant="outline" disabled={used.includes(`${job.id}:card:${c.name}`)} onClick={() => useCard(job.id, c.name, c.line)}>
+              Use
+            </Button>
+          </div>
+        ))}
+      </div>
+    )
+  }
+  // interview
+  return (
+    <div className="space-y-3">
+      {result.questions.map((q, i) => (
+        <div key={i} className="space-y-1.5">
+          <div className="text-[14.5px] font-medium">{q.question}</div>
+          {q.suggestion && answers[i] !== q.suggestion && <SuggestionChip text={q.suggestion} onUse={() => setAnswer(i, q.suggestion)} />}
+          <Textarea rows={2} value={answers[i] ?? ''} onChange={(e) => setAnswer(i, e.target.value)} />
+        </div>
+      ))}
+      <Button className="w-full" disabled={running || answers.every((a) => a.trim() === '')} onClick={() => void fillFromAnswers()}>
+        Fill from my answers
+      </Button>
+    </div>
+  )
+}

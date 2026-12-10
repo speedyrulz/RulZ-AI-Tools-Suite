@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Build output
+build/
+dist/
+
+# Model files are downloaded by the setup script, never committed
+models/
+
+# Local test images and bake-off output: personal photos stay out of the repo
+_local/
+
+# Public test photos downloaded for local runs (sources in docs/test-photos.md)
+testdata/

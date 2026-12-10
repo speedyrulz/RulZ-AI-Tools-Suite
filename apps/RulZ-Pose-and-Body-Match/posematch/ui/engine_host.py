@@ -1,0 +1,508 @@
+"""The window's engine thread: everything slow runs here, replies come back on the UI thread.
+
+Threads (plain Python threads, no QThread; results travel through one queued Qt signal):
+
+* the engine thread owns the runner. It analyses search inputs, runs library indexing and
+  serves the queued runner calls. A runner is made lazily on first use by the runner factory.
+* the scoring thread loads reference sets and ranks them (read-only, no runner).
+* the UI thread calls the public methods, gets every signal, and runs the 1-second status timer.
+
+Rules:
+
+* Every request carries a token. The host keeps the current token per kind (``input``,
+  ``index``, ``refs``, ``rank``) and an engine generation. A reply whose token is no longer
+  current, or that was started under an older engine generation, is dropped at delivery on the
+  UI thread, so it is never emitted.
+* ``search`` is latest-only: the pending search sits in one slot, a newer one replaces it.
+  ``score`` is latest-only in the same way.
+* A search that arrives during an index run is served from inside the run: index_library
+  calls ``should_stop`` before each image, and that callback first serves the pending search
+  (same thread, same runner), then answers the stop flag. A failing search never ends the run.
+* ``unload_now`` and ``set_engine`` act at once for a runner that can be stopped from another
+  thread (``is_thread_safe_runner``: the EngineWorker); other runners (InProcessRunner) get
+  the call queued for the engine thread, which runs it between images.
+* ``shutdown`` stops everything and joins both threads.
+
+Dialogs are never opened with ``exec()`` anywhere in this package.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import Counter
+from pathlib import Path
+from typing import Any, Callable
+
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
+
+from posematch.engine.errors import EngineLoadError, NotEnoughVramError, WorkerStopped
+from posematch.engine.prominence import sort_by_prominence
+from posematch.engine.registry import create_engine
+from posematch.engine.worker_client import EngineWorker
+from posematch.library import IndexSummary, InputAnalysis, index_library, load_reference_set, rank_references
+
+from .errors import HostError
+
+RunnerFactory = Callable[[str, str, "float | None"], Any]
+
+STATUSES = ("starting", "loading", "loaded", "not loaded", "analysing")
+_KINDS = ("input", "index", "refs", "rank")
+
+
+def default_runner_factory(engine_name: str, device: str, idle_unload_s: float | None):
+    """The real runner: the engine in its own worker process (nothing starts until first use)."""
+    return EngineWorker(engine_name, device, idle_unload_s=idle_unload_s)
+
+
+def is_thread_safe_runner(runner: Any) -> bool:
+    """Can ``unload()`` and ``close()`` be called from another thread while a call runs on the
+    runner? A runner says so with a ``safe_to_stop_from_any_thread`` attribute; without one,
+    only the EngineWorker is. The InProcessRunner is not."""
+    flag = getattr(runner, "safe_to_stop_from_any_thread", None)
+    if flag is not None:
+        return bool(flag)
+    return isinstance(runner, EngineWorker)
+
+
+class _Run:
+    """One index run: its token, library and stop flag."""
+
+    def __init__(self, token: Any, library: str, generation: int) -> None:
+        self.token = token
+        self.library = library
+        self.generation = generation
+        self.stop = threading.Event()
+
+
+class _Observed:
+    """The runner as index_library sees it: the same, but load events reach the status line."""
+
+    def __init__(self, runner: Any, on_event: Callable[[str], None]) -> None:
+        self._runner = runner
+        self._on_event = on_event
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._runner, name)
+
+    def analyse_file(self, path, **kwargs):
+        kwargs.setdefault("on_event", self._on_event)
+        return self._runner.analyse_file(path, **kwargs)
+
+
+class EngineHost(QObject):
+    """See the module docstring. Public methods are called from the UI thread only."""
+
+    engine_status = Signal(str)  # "starting" | "loading" | "loaded" | "not loaded" | "analysing"
+    input_ready = Signal(object, object)  # token, InputAnalysis
+    input_failed = Signal(object, object)  # token, HostError
+    index_progress = Signal(object, int, int, str, object)  # token, done, total, path, ProgressStatus
+    index_finished = Signal(object, object)  # token, IndexSummary (summary.stopped is True if cut short)
+    index_failed = Signal(object, object)  # token, HostError
+    references_ready = Signal(object, object)  # token, ReferenceSet
+    references_failed = Signal(object, object)  # token, HostError
+    ranked = Signal(object, object)  # token, RankResult
+    rank_failed = Signal(object, object)  # token, HostError
+
+    _inbox = Signal(object)  # every thread posts here; delivered on the UI thread
+
+    def __init__(
+        self,
+        data_dir: str | Path,
+        engine_name: str,
+        device: str,
+        idle_minutes: float = 5,
+        *,
+        factory: RunnerFactory | None = None,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._data_dir = Path(data_dir)
+        self._factory = factory
+        engine = create_engine(engine_name)  # loads nothing
+        self._engine_name, self._device, self._idle_minutes = engine_name, device, idle_minutes
+        self.engine_id: str = engine.engine_id
+        self.has_joint_conf: bool = engine.has_joint_conf
+
+        # state shared with the engine thread, guarded by _cond
+        self._cond = threading.Condition()
+        self._generation = 0
+        self._runner: Any = None
+        self._search_slot: tuple[Any, str, int] | None = None
+        self._index_req: _Run | None = None
+        self._active_run: _Run | None = None
+        self._commands: list[tuple[str, Any]] = []
+        self._shutdown = False
+        # state shared with the scoring thread, guarded by _score_cond
+        self._score_cond = threading.Condition()
+        self._load_slot: tuple[Any, str, int, str, bool] | None = None
+        self._score_slot: tuple[Any, ...] | None = None
+        # UI-thread state
+        self._current: dict[str, Any] = {}
+        self._status = "not loaded"
+        self._closed = False
+
+        self._inbox.connect(self._on_inbox, Qt.ConnectionType.QueuedConnection)
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self.poll_status)
+        self._timer.start()
+
+        self._engine_thread = threading.Thread(target=self._engine_loop, name="posematch-engine", daemon=True)
+        self._score_thread = threading.Thread(target=self._score_loop, name="posematch-scoring", daemon=True)
+        self._engine_thread.start()
+        self._score_thread.start()
+
+    # -- public: state ---------------------------------------------------------------------
+    @property
+    def status(self) -> str:
+        return self._status
+
+    @property
+    def engine_name(self) -> str:
+        return self._engine_name
+
+    @property
+    def device(self) -> str:
+        return self._device
+
+    @property
+    def generation(self) -> int:
+        return self._generation
+
+    def poll_status(self) -> None:
+        """The 1-second timer: read ``runner.is_loaded`` so an idle unload shows as "not loaded".
+        Only changes a resting status; a busy one is left to the engine thread."""
+        if self._closed or self._status not in ("loaded", "not loaded"):
+            return
+        runner = self._runner
+        loaded = bool(runner is not None and runner.is_loaded)
+        self._set_status("loaded" if loaded else "not loaded")
+
+    # -- public: engine thread requests -----------------------------------------------------
+    def search(self, token: Any, input_path: str | Path) -> None:
+        """Analyse the input image. Latest only. Emits input_ready or input_failed."""
+        if self._closed:
+            return
+        self._current["input"] = token
+        with self._cond:
+            self._search_slot = (token, str(input_path), self._generation)
+            self._cond.notify_all()
+
+    def start_index(self, token: Any, library: str) -> None:
+        """Analyse the library's new and changed files (a run that was stopped resumes)."""
+        if self._closed:
+            return
+        self._current["index"] = token
+        with self._cond:
+            if self._active_run is not None:
+                self._active_run.stop.set()  # a run still going ends after its current image
+            run = _Run(token, library, self._generation)
+            self._index_req = run
+            self._active_run = run
+            self._cond.notify_all()
+
+    def stop_index(self) -> None:
+        """End the index run after the current image (the summary says ``stopped``)."""
+        with self._cond:
+            run = self._active_run
+            if run is not None:
+                run.stop.set()
+            self._cond.notify_all()
+
+    def unload_now(self) -> None:
+        """Unload the engine at once, even during an index run (which then ends as stopped). A
+        search that is waiting is answered as stopped too: nothing may start the engine again
+        (and take the memory back) until new work is asked for."""
+        with self._cond:
+            waiting, self._search_slot = self._search_slot, None
+        if waiting is not None:
+            token, _path, generation = waiting
+            stopped = HostError.from_exception(WorkerStopped("the engine was unloaded before the search started"))
+            self._post("input", token, generation, "input_failed", stopped)
+        with self._cond:
+            runner = self._runner
+            run = self._active_run
+            if run is not None:
+                run.stop.set()  # so the run does not quietly restart the engine for the next image
+            if runner is None:
+                return
+            if not is_thread_safe_runner(runner):
+                # The engine thread runs it between images (it is not safe from here).
+                self._commands.append(("unload", runner))
+                self._cond.notify_all()
+                return
+        try:
+            runner.unload()  # a call in flight on the engine thread raises WorkerStopped
+        except Exception:  # noqa: BLE001
+            pass
+        self._set_status("not loaded")
+
+    def set_engine(self, engine_name: str, device: str, idle_minutes: float = 5) -> None:
+        """Switch engine or card: bump the generation, stop any run, close the old runner. The
+        new runner is made on next use. Replies from before this call are dropped."""
+        engine = create_engine(engine_name)  # raises before anything changes if the name is wrong
+        direct: Any = None
+        with self._cond:
+            self._generation += 1
+            self._engine_name, self._device, self._idle_minutes = engine_name, device, idle_minutes
+            self._search_slot = None
+            self._index_req = None
+            if self._active_run is not None:
+                self._active_run.stop.set()
+            self._active_run = None
+            old, self._runner = self._runner, None
+            if old is not None:
+                if is_thread_safe_runner(old):
+                    direct = old
+                else:
+                    self._commands.append(("close", old))
+            self._cond.notify_all()
+        with self._score_cond:
+            self._load_slot = None
+            self._score_slot = None
+        self.engine_id = engine.engine_id
+        self.has_joint_conf = engine.has_joint_conf
+        if direct is not None:
+            self._close_quietly(direct)
+        self._set_status("not loaded")
+
+    # -- public: scoring thread requests ----------------------------------------------------
+    def load_references(self, token: Any, library: str) -> None:
+        """Load a library's saved analyses for the current engine. Emits references_ready."""
+        if self._closed:
+            return
+        self._current["refs"] = token
+        with self._score_cond:
+            self._load_slot = (token, library, self._generation, self.engine_id, self.has_joint_conf)
+            self._score_cond.notify_all()
+
+    def score(self, token: Any, refset: Any, query: Any, weights: Any, allow_mirror: bool = True) -> None:
+        """Rank ``refset`` against ``query``. Latest only. Emits ranked."""
+        if self._closed:
+            return
+        self._current["rank"] = token
+        with self._score_cond:
+            self._score_slot = (token, refset, query, weights, allow_mirror, self._generation)
+            self._score_cond.notify_all()
+
+    # -- public: shutdown ---------------------------------------------------------------------
+    def shutdown(self, timeout_s: float = 10.0) -> None:
+        """Stop everything and join both threads. No worker process is left afterwards."""
+        if self._closed:
+            return
+        self._closed = True
+        self._timer.stop()
+        direct: Any = None
+        with self._cond:
+            self._shutdown = True
+            if self._active_run is not None:
+                self._active_run.stop.set()
+            runner = self._runner
+            if runner is not None and is_thread_safe_runner(runner):
+                direct = runner
+            self._cond.notify_all()
+        with self._score_cond:
+            self._score_cond.notify_all()
+        if direct is not None:
+            self._close_quietly(direct)
+        self._engine_thread.join(timeout_s)
+        self._score_thread.join(timeout_s)
+
+    # -- UI-thread delivery -----------------------------------------------------------------
+    def _post(self, kind: str, token: Any, generation: int, signal: str | None, *args: Any) -> None:
+        self._inbox.emit((kind, token, generation, signal, args))
+
+    def _post_status(self, generation: int, status: str) -> None:
+        self._post("status", None, generation, None, status)
+
+    @Slot(object)
+    def _on_inbox(self, event: tuple) -> None:
+        kind, token, generation, signal, args = event
+        if self._closed or generation != self._generation:
+            return  # a reply from before set_engine, or after shutdown
+        if kind == "status":
+            self._set_status(args[0])
+            return
+        if self._current.get(kind) != token:
+            return  # a newer request replaced this one
+        getattr(self, signal).emit(token, *args)
+
+    def _set_status(self, status: str) -> None:
+        if status != self._status:
+            self._status = status
+            self.engine_status.emit(status)
+
+    # -- the engine thread --------------------------------------------------------------------
+    @staticmethod
+    def _close_quietly(runner: Any) -> None:
+        try:
+            runner.close()
+        except Exception:  # noqa: BLE001 - closing must never stop the caller
+            pass
+
+    def _runner_for(self, generation: int) -> Any:
+        """The current runner, made on first use. None if the engine changed since the request."""
+        with self._cond:
+            if generation != self._generation:
+                return None
+            if self._runner is None:
+                factory = self._factory or default_runner_factory
+                self._runner = factory(self._engine_name, self._device, self._idle_minutes * 60.0)
+            return self._runner
+
+    def _engine_loop(self) -> None:
+        try:
+            while True:
+                with self._cond:
+                    while not (self._shutdown or self._commands or self._search_slot or self._index_req):
+                        self._cond.wait()
+                    if self._shutdown:
+                        break
+                    commands, self._commands = self._commands, []
+                for name, runner in commands:
+                    try:
+                        if name == "unload":
+                            runner.unload()
+                        else:
+                            runner.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                self._serve_search(None)
+                with self._cond:
+                    run, self._index_req = self._index_req, None
+                if run is not None:
+                    self._do_index(run)
+        finally:
+            with self._cond:
+                runner, self._runner = self._runner, None
+                commands, self._commands = self._commands, []
+            for _name, queued in commands:
+                self._close_quietly(queued)
+            if runner is not None:
+                self._close_quietly(runner)
+
+    def _resting_status(self, runner: Any) -> str:
+        try:
+            return "loaded" if runner is not None and runner.is_loaded else "not loaded"
+        except Exception:  # noqa: BLE001
+            return "not loaded"
+
+    def _drop_runner_after_load_failure(self, runner: Any, exc: BaseException) -> None:
+        """A runner that failed to load its model keeps raising that failure on every later call
+        (the EngineWorker and the InProcessRunner both remember it), so it is closed and dropped:
+        the next request makes a fresh runner with the same engine and device and tries again."""
+        if runner is None or not isinstance(exc, (EngineLoadError, NotEnoughVramError)):
+            return
+        with self._cond:
+            if self._runner is runner:
+                self._runner = None
+        self._close_quietly(runner)
+
+    def _serve_search(self, runner: Any, runner_generation: int | None = None) -> None:
+        """Analyse the pending search, if any. Every exception goes to the search's failure
+        signal, so a bad input never ends whatever called this (an index run included).
+
+        With a ``runner`` (an index run's), the search is served only when it was asked under the
+        same engine generation as that runner; a search asked after ``set_engine`` stays in the
+        slot for the engine loop, which serves it with the new runner."""
+        in_run = runner is not None  # served inside an index run, on that run's runner
+        with self._cond:
+            slot = self._search_slot
+            if slot is None or self._shutdown:
+                return
+            if runner is not None and slot[2] != runner_generation:
+                return
+            self._search_slot = None
+        token, path, generation = slot
+        try:
+            if runner is None:
+                runner = self._runner_for(generation)
+            if runner is None:
+                return  # the engine changed after the request
+            self._post_status(generation, "analysing" if runner.is_loaded else "starting")
+            found = runner.analyse_file(
+                path, on_event=lambda name: self._post_status(generation, name)
+            )
+            result = InputAnalysis(
+                sort_by_prominence(found.people, found.width, found.height), found.width, found.height
+            )
+            self._post("input", token, generation, "input_ready", result)
+        except Exception as exc:  # noqa: BLE001
+            if not in_run:
+                # Inside an index run the runner is the run's: it meets the same (sticky) load
+                # failure on its next image and ends with it, and drops the runner then.
+                self._drop_runner_after_load_failure(runner, exc)
+            self._post("input", token, generation, "input_failed", HostError.from_exception(exc))
+        finally:
+            self._post_status(generation, self._resting_status(self._runner))
+
+    def _do_index(self, run: _Run) -> None:
+        generation, token = run.generation, run.token
+        runner = None
+        seen: Counter = Counter()
+        total = 0
+
+        def on_progress(done: int, total_: int, path: str, status: str) -> None:
+            nonlocal total
+            total = total_
+            seen[str(status)] += 1
+            self._post("index", token, generation, "index_progress", done, total_, path, status)
+
+        def should_stop() -> bool:
+            self._serve_search(runner, generation)  # a search during the run is answered between images
+            return run.stop.is_set() or self._shutdown or generation != self._generation
+
+        try:
+            runner = self._runner_for(generation)
+            if runner is None:
+                return
+            self._post_status(generation, "analysing")
+            observed = _Observed(runner, lambda name: self._post_status(generation, name))
+            summary = index_library(
+                self._data_dir, run.library, runner=observed, should_stop=should_stop, on_progress=on_progress
+            )
+            self._post("index", token, generation, "index_finished", summary)
+        except WorkerStopped:
+            # Unload now, an engine change or shutdown ended the run mid-image: stopped, not failed.
+            partial = IndexSummary(stopped=True, to_do=total)
+            for status, count in seen.items():
+                if status in partial.analysed:
+                    partial.analysed[status] = count
+            self._post("index", token, generation, "index_finished", partial)
+        except Exception as exc:  # noqa: BLE001
+            self._drop_runner_after_load_failure(runner, exc)
+            self._post("index", token, generation, "index_failed", HostError.from_exception(exc))
+        finally:
+            with self._cond:
+                if self._active_run is run:
+                    self._active_run = None
+            if not self._shutdown:
+                self._serve_search(runner, generation)  # whatever was asked while the run ended
+            self._post_status(generation, self._resting_status(self._runner))
+
+    # -- the scoring thread -------------------------------------------------------------------
+    def _score_loop(self) -> None:
+        while True:
+            with self._score_cond:
+                while not (self._shutdown or self._load_slot or self._score_slot):
+                    self._score_cond.wait()
+                if self._shutdown:
+                    return
+                load, self._load_slot = self._load_slot, None
+                score = None if load is not None else self._score_slot
+                if score is not None:
+                    self._score_slot = None
+            if load is not None:
+                token, library, generation, engine_id, has_conf = load
+                try:
+                    refset = load_reference_set(self._data_dir, library, engine_id, has_conf)
+                    self._post("refs", token, generation, "references_ready", refset)
+                except Exception as exc:  # noqa: BLE001
+                    self._post("refs", token, generation, "references_failed", HostError.from_exception(exc))
+            elif score is not None:
+                token, refset, query, weights, allow_mirror, generation = score
+                try:
+                    result = rank_references(refset, query, weights=weights, allow_mirror=allow_mirror)
+                    self._post("rank", token, generation, "ranked", result)
+                except Exception as exc:  # noqa: BLE001
+                    self._post("rank", token, generation, "rank_failed", HostError.from_exception(exc))

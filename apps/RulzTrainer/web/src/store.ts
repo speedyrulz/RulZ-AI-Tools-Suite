@@ -160,6 +160,11 @@ export function startData(): void {
   client.start()
 }
 
+/** The app state held now (null before the first read): the live `current` topic's last value. */
+export function currentState(): AppState | null {
+  return snap.state
+}
+
 export function useSnapshot(): Snapshot {
   return useSyncExternalStore(
     (l) => {

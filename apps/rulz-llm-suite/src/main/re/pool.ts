@@ -25,6 +25,7 @@ import { cleanBatchTarget, type BatchTarget } from '@shared/remote'
 import type { BatchStartRequest } from '@shared/ipc'
 import type { Conversation, ConversationSummary, McpServerStatus, ToolResult } from '@shared/types'
 import { runSession, type InstanceState, type SessionChat, type SessionDeps, type SessionResult, type SessionSettings, type SessionSpec } from './session'
+import type { ModelGateLike } from '../modelGate'
 
 /** An instance a lane can use, as the wiring prepared it (the model is loaded). */
 export interface PoolHost {
@@ -76,6 +77,12 @@ export interface PoolDeps {
   events: PoolEvents
   /** A sentence when something stops a run from starting on these hosts (a benchmark, a phone job, a chat reply on this PC). */
   busy(hosts: BatchTarget['hosts']): string | null
+  /**
+   * The one model gate (src/main/modelGate.ts). A run with a host on this PC holds it as `batch:` from its start to its
+   * end; a start while someone else holds it is refused with the gate's sentence. Rentals and OpenRouter alone leave
+   * this PC's model free, so such a run does not take it.
+   */
+  gate?: ModelGateLike
   /**
    * Makes the model ready on every host of the target (loading it where needed; `load` says how: null = as it is
    * loaded or with its defaults). Rejects with a sentence; never rents or starts anything. `keep` (a run with several
@@ -184,6 +191,8 @@ export class PracticePool {
   private lastSaveAt = 0
   private saveChain: Promise<void> = Promise.resolve()
   private hostLabels = ''
+  /** The model gate's release while a run with a host on this PC holds it. */
+  private gateRelease: (() => void) | null = null
 
   constructor(private readonly deps: PoolDeps) {
     deps.store.setActive?.(() => this.activeId)
@@ -247,6 +256,8 @@ export class PracticePool {
     // An API run's adapters are a per-run override (one model, this PC only); [] means none.
     const override = req.api && !multi ? req.api.adapters.map((a) => ({ name: a.name, scale: a.scale })) : undefined
     if (req.api && multi) throw new Error('A run started over the API uses one model.')
+    // Before the first await: the run holds the model from here to its end.
+    this.takeGate(target)
     this.starting = true
     const holds: (() => void)[] = []
     // Set when the model is about to be loaded with the override: from then on a failure (the load itself, or a check of
@@ -280,6 +291,7 @@ export class PracticePool {
     } catch (e) {
       // The override was applied (the model is loaded with it) but the run never began: nothing else will settle it.
       if (loaded && override) await this.settleOverride(req.modelId)
+      this.releaseGate()
       throw e
     } finally {
       // begin() is synchronous and has acquired the hosts by now (or failed): the preparation holds can go.
@@ -290,6 +302,8 @@ export class PracticePool {
 
   async resume(runId: string, rawTarget: BatchTarget): Promise<BatchRun> {
     this.guardStart()
+    const target = cleanTarget(rawTarget)
+    this.takeGate(target)
     // Before the first await: a second resume (or a start) must find the pool taken.
     this.starting = true
     const holds: (() => void)[] = []
@@ -302,7 +316,6 @@ export class PracticePool {
       const items = saved.items.map((i): BatchItem => (i.status === 'running' ? backToPending(i, saved.split) : i))
       if (!items.some((i) => i.status === 'pending')) throw new Error('Every task of this run has been tried.')
       if (!saved.modelId) throw new Error('This run has no model recorded.')
-      const target = cleanTarget(rawTarget)
       if (multi) {
         // The same models as before, all still in the library, on this PC only.
         this.checkModels(target, saved.models!)
@@ -354,6 +367,7 @@ export class PracticePool {
       return this.begin(run, target, hosts, saved.cost ?? 0)
     } catch (e) {
       if (applied) await this.settleOverride(applied)
+      this.releaseGate()
       throw e
     } finally {
       for (const r of holds) r()
@@ -398,6 +412,24 @@ export class PracticePool {
   private guardStart(): void {
     if (this.disposed) throw new Error('RulZ LLM Suite is closing.')
     if (this.busy) throw new Error('A batch run is already running.')
+  }
+
+  /**
+   * Takes the model gate for a run with a host on this PC or a rental (throws the holder's sentence when it is held). A
+   * rental counts as local: another job can use the same rental, and the run may load or switch its model. Only a run on
+   * OpenRouter alone takes no gate.
+   */
+  private takeGate(target: BatchTarget): void {
+    if (!this.deps.gate || target.hosts.every((h) => h.kind === 'cloud')) return
+    const got = this.deps.gate.take('batch:run')
+    if (typeof got === 'string') throw new Error(got)
+    this.gateRelease = got
+  }
+
+  private releaseGate(): void {
+    const release = this.gateRelease
+    this.gateRelease = null
+    release?.()
   }
 
   /** Makes the model ready on the target's hosts and checks they agree. */
@@ -454,7 +486,9 @@ export class PracticePool {
     this.hostLabels = hosts.map((h) => h.hostLabel).join(', ')
     this.emit()
     this.saveSoon(true)
-    this.finishedPromise = this.runLanes().catch((e) => this.deps.warn?.(`The batch run stopped: ${errorText(e)}`))
+    this.finishedPromise = this.runLanes()
+      .catch((e) => this.deps.warn?.(`The batch run stopped: ${errorText(e)}`))
+      .finally(() => this.releaseGate())
     return this.run
   }
 

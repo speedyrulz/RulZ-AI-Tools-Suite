@@ -1,5 +1,5 @@
 // Small shared parts of the Runs pages: state badge, check box, popup menu, dialog.
-import { KeyboardEvent as RKeyboardEvent, ReactNode, useEffect, useRef, useState } from 'react'
+import { KeyboardEvent as RKeyboardEvent, ReactNode, RefObject, useEffect, useRef, useState } from 'react'
 import * as I from './icons'
 import { navigate } from './nav'
 import type { StateLook } from './runsModel'
@@ -40,7 +40,7 @@ export interface MenuItem {
 }
 
 /** A button that opens a menu (ARIA menu pattern: arrows, Home/End, Escape returns focus to the button). */
-export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string }) {
+export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string; /** A button with this text instead of the icon button. */ text?: string; /** The menu opens above its button. */ up?: boolean }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const btn = useRef<HTMLButtonElement>(null)
@@ -86,11 +86,17 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
         if (open && !(e.relatedTarget instanceof Node && root.current?.contains(e.relatedTarget))) setOpen(false)
       }}
     >
-      <button ref={btn} type="button" className={`rz-iconbtn${props.small ? ' rz-iconbtn--sm' : ''}`} aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={(e) => { e.stopPropagation(); setOpen(!open) }}>
-        <Icon className="rz-icon" aria-hidden />
-      </button>
+      {props.text ? (
+        <button ref={btn} type="button" className="rz-btn rz-btn--secondary" aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={(e) => { e.stopPropagation(); setOpen(!open) }}>
+          <Icon className="rz-icon" aria-hidden />{props.text}
+        </button>
+      ) : (
+        <button ref={btn} type="button" className={`rz-iconbtn${props.small ? ' rz-iconbtn--sm' : ''}`} aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={(e) => { e.stopPropagation(); setOpen(!open) }}>
+          <Icon className="rz-icon" aria-hidden />
+        </button>
+      )}
       {open && (
-        <div className={`rz-menu rz-popmenu${props.align === 'left' ? ' rz-popmenu--left' : ''}`} role="menu" aria-label={props.label} ref={menu}>
+        <div className={`rz-menu rz-popmenu${props.align === 'left' ? ' rz-popmenu--left' : ''}${props.up ? ' rz-popmenu--up' : ''}`} role="menu" aria-label={props.label} ref={menu}>
           {props.items.map((it, n) => {
             if (it.sep) return <div key={n} className="rz-menu__sep" role="separator" />
             const ItIcon = it.icon ? (I[it.icon] as typeof I.More) : null
@@ -126,26 +132,85 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
   )
 }
 
-/** A modal dialog in the guide's Dialog look. Escape and the scrim close it; focus goes to the first button and returns. */
-export function Dialog(props: { title: string; desc?: string; children?: ReactNode; foot: ReactNode; onClose: () => void }) {
-  const box = useRef<HTMLDivElement>(null)
-  const close = useRef(props.onClose)
-  close.current = props.onClose
+const TABBABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])'
+
+/** The open modals, the last one on top: only it handles Escape and Tab, and the page is inert for it alone. */
+const modalStack: { el: HTMLElement | null }[] = []
+/** What the modals made inert (not what was inert before them). */
+const madeInert = new Set<Element>()
+
+/**
+ * After any change of the stack the page is inert for exactly the modal on top: what the modals made inert is put back
+ * and worked out again for it, so a lower modal that goes first cannot free the page behind the upper one.
+ * Everything that is not the top box (and not on its way to the root) becomes `inert`. Toasts and live regions stay
+ * live, so a live region must hold no control other than a dismissal.
+ */
+function refreshInert(): void {
+  madeInert.forEach((e) => e.removeAttribute('inert'))
+  madeInert.clear()
+  const box = modalStack[modalStack.length - 1]?.el
+  if (!box) return
+  for (let node: HTMLElement | null = box; node && node !== document.body; node = node.parentElement) {
+    for (const sib of Array.from(node.parentElement?.children ?? [])) {
+      if (sib === node || sib.hasAttribute('inert') || sib.matches('.rz-toasts, [aria-live], script, style')) continue
+      sib.setAttribute('inert', '')
+      madeInert.add(sib)
+    }
+  }
+}
+
+/**
+ * What a modal box needs: focus moves into it when it opens (the `data-autofocus` element, else the first button), Escape
+ * closes it, Tab stays inside, the page behind is inert, and the focus goes back to where it was when it closes (when
+ * that element is still there).
+ */
+export function useModal(box: RefObject<HTMLElement | null>, onClose: () => void): void {
+  const close = useRef(onClose)
+  close.current = onClose
   useEffect(() => {
+    const el = box.current
+    const me = { el }
+    modalStack.push(me)
     const back = document.activeElement as HTMLElement | null
-    box.current?.querySelector<HTMLElement>('[data-autofocus], button')?.focus()
-    const esc = (e: KeyboardEvent) => {
+    el?.querySelector<HTMLElement>('[data-autofocus], button')?.focus()
+    refreshInert()
+    const key = (e: KeyboardEvent) => {
+      if (modalStack[modalStack.length - 1] !== me) return // only the modal on top answers
       if (e.key === 'Escape') {
         e.preventDefault()
         close.current()
+        return
+      }
+      if (e.key !== 'Tab' || !el) return
+      const tabbable = Array.from(el.querySelectorAll<HTMLElement>(TABBABLE))
+      const first = tabbable[0]
+      const lastOne = tabbable[tabbable.length - 1]
+      if (!first) {
+        e.preventDefault()
+        return
+      }
+      const at = document.activeElement
+      if (!el.contains(at) || (e.shiftKey && at === first) || (!e.shiftKey && at === lastOne)) {
+        e.preventDefault()
+        ;(e.shiftKey ? lastOne : first).focus()
       }
     }
-    document.addEventListener('keydown', esc)
+    document.addEventListener('keydown', key)
     return () => {
-      document.removeEventListener('keydown', esc)
-      back?.focus?.()
+      document.removeEventListener('keydown', key)
+      const wasTop = modalStack[modalStack.length - 1] === me
+      modalStack.splice(modalStack.indexOf(me), 1)
+      refreshInert()
+      // only the modal on top gives the focus back: a lower one that goes first must not pull it out of the upper one
+      if (wasTop && back?.isConnected) back.focus?.()
     }
-  }, [])
+  }, [box])
+}
+
+/** A modal dialog in the guide's Dialog look. Escape and the scrim close it; focus goes to the first button and returns. */
+export function Dialog(props: { title: string; desc?: string; children?: ReactNode; foot: ReactNode; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null)
+  useModal(box, props.onClose)
   return (
     <div className="rz-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose() }}>
       <div className="rz-dialog" role="dialog" aria-modal="true" aria-label={props.title} ref={box}>

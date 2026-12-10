@@ -179,3 +179,34 @@ def test_start_warnings(tmp_path):
     (ds / "a.txt").write_text("ohwx woman, smiling", encoding="utf-8")
     issues = webui.review_issues(cfg, None, {"images": 3, "captioned": 2}, 1)
     assert sum(1 for kind, _ in issues if kind == "warning" and ("caption" in _)) >= 2
+
+
+def test_dataset_list_does_not_keep_a_report_read_that_failed(tmp_path, monkeypatch):
+    """The new UI's dataset list (GET /train/datasets): a check.json that is there but read as none for a moment
+    (datacheck.load_report swallows OSError and answers None) is not kept as "no report": the next call, with no file
+    changed, reads it again and shows it."""
+    import json
+
+    from rulztrainer import datacheck
+
+    root = tmp_path / "datasets"
+    ds = root / "anna"
+    _img(ds / "a.png", "ohwx woman")
+    report = {"version": datacheck.VERSION, "warnings": ["a warning"],
+              "stamps": {"a.png": datacheck.stamp_of(ds / "a.png")}}
+    (ds / datacheck.CACHE_DIR).mkdir()
+    (ds / datacheck.CACHE_DIR / datacheck.REPORT_FILE).write_text(json.dumps(report), encoding="utf-8")
+    real, calls = webui.load_dataset_check, []
+
+    def flaky(folder, control_dir=""):
+        calls.append(folder)
+        return None if len(calls) == 1 else real(folder, control_dir)
+
+    monkeypatch.setattr(webui, "load_dataset_check", flaky)
+    first = webui.dataset_list(root=root)
+    assert [(d["images"], d["check"]) for d in first] == [(1, None)]
+    second = webui.dataset_list(root=root)
+    assert [(d["images"], d["check"]) for d in second] == [(1, {"warnings": ["a warning"], "stale": False})]
+    assert len(calls) == 2
+    third = webui.dataset_list(root=root)  # (read well now: kept, the report not read again)
+    assert third == second and len(calls) == 2

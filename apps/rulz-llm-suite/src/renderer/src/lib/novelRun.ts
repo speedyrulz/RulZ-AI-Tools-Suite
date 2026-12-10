@@ -12,6 +12,7 @@ import {
 } from '@shared/novelRun'
 import { invoke, on } from './api'
 import { uid } from './format'
+import { heldToken } from './modelLock'
 
 export * from '@shared/novelRun'
 
@@ -32,7 +33,8 @@ function ensureSubscribed(): void {
 }
 
 const backend: GenBackend = {
-  start: (req) => invoke('chat:start', req),
+  // Writing requests run inside a Writing action that holds the model gate (stores/novel.ts, editorLocked).
+  start: (req) => invoke('chat:start', { ...req, gateToken: heldToken('editor') }),
   abort: (requestId) => invoke('chat:abort', requestId),
   subscribe: (requestId, handler) => {
     ensureSubscribed()

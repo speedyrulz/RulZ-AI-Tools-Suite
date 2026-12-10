@@ -47,7 +47,7 @@ from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, SCH
     alpha_lr_factor, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
     keel_band_weights, keel_consensus_mode, weight_noise_reason
 from . import schedulefree
-from .config import side_to_mp
+from .config import side_to_mp, training_adapter_in_finetune
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, dropout_text_path,
                       ideogram4_caption_warning, items_for_side, load_batch,
                       batch_loss_mask,
@@ -138,6 +138,21 @@ class RenderJob:
         if self.boost:  # (sample_speed_boost: its first steps trace a half-size grid as well, so its own graphs)
             key = key + ("boost",)
         return key + (True,) if self.audio else key
+
+
+def distilled_steps_message(what: str, steps: int, grid: int, label: str) -> str:
+    """The warning for samples or probes that render another number of steps than the fixed grid a model is distilled
+    for (Arch.distilled_sample_steps): its schedule is read at in-between points, and Euler overcooks it."""
+    return (f"{what} render {steps} steps, but {label} is distilled for {grid}: other counts interpolate its schedule "
+            f"and Euler overcooks; set {grid}")
+
+
+def reduce_render(img: Image.Image, factor: int) -> Image.Image:
+    """sample_downscale: the rendered picture at 1/factor of its width and height, each new pixel the plain average of
+    its factor x factor block (PIL's reduce, an area / box filter). A side that factor does not divide rounds up and
+    its last block averages the pixels that are there. factor 1 (or less) returns the picture itself."""
+    factor = int(factor)
+    return img if factor <= 1 else img.reduce(factor)
 
 
 EDIT_SAMPLES = 3  # edit runs: the first N pairs rendered at each sample point
@@ -1971,16 +1986,11 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         if cfg.transformer_link:  # a Civitai / Hugging Face link: the file first, before anything reads the model
             self._materialize_link(cfg)
-        from .runplan import check_edit_settings, edit_run_settings
+        from . import runplan
 
-        for note in edit_run_settings(cfg):  # an edit run: probes, remote render and side-GPU jobs off (said once)
-            log.info("%s", note)
-        check_edit_settings(cfg)
-        from .runplan import expert_pair_settings
-
-        for note in expert_pair_settings(cfg):  # Wan 2.2 A14B: the weight average and the render helper off
-            log.info("%s", note)
-        cfg.validate()
+        # an edit run's and Wan 2.2 A14B's settings and refusals, then validate() (the new UI's blocking runs the same
+        # on a copy before a start)
+        runplan.first_checks(cfg, say=lambda note: log.info("%s", note))
         for i, row in enumerate(lora_merge.rows(cfg), 1):  # (a malformed row raises): before any download
             if not Path(row["path"]).expanduser().is_file():
                 raise FileNotFoundError(f"merge_loras row {i}: file not found: {row['path']}")
@@ -2021,7 +2031,7 @@ class Trainer(RaceParallelMixin):
         self.model_dir = self.arch.resolve_for_config(cfg)
         self.arch = detect_arch(cfg, self.model_dir)
         cfg.model_arch = self.arch.name
-        for note in expert_pair_settings(cfg, self.arch):  # (again: a single file names its own family only now)
+        for note in runplan.expert_pair_settings(cfg, self.arch):  # (again: a single file names its family only now)
             log.info("%s", note)
         if self.arch.name == "sdxl":  # found by its folder or file only now: validate() may have guessed another family
             cfg.validate_sdxl()
@@ -5517,7 +5527,7 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         if not cfg.training_adapter or cfg.training_adapter == "auto":
             return
-        if self.ft is not None:
+        if self.ft is not None and not training_adapter_in_finetune(self.arch.name, cfg):
             if log_it:
                 log.info("Training adapter %s is not used by a fine-tune (it trains the weights themselves)",
                          cfg.training_adapter)
@@ -5530,7 +5540,9 @@ class Trainer(RaceParallelMixin):
                 for m in targets)
         if log_it:
             log.info("Training adapter %s: matched %d modules (strength %g; on while training, off for samples and "
-                     "probes, not saved)", cfg.training_adapter, n, cfg.training_adapter_strength)
+                     "probes, not saved)%s", cfg.training_adapter, n, cfg.training_adapter_strength,
+                     "; kept in this fine-tune, as Fizgig trains it (frozen, never in the deltas)"
+                     if self.ft is not None else "")
         if not n:
             raise ValueError(f"The training adapter {cfg.training_adapter} matches no layer of this {self.arch.label} "
                              "model: pick one made for it, or clear training_adapter")
@@ -5594,11 +5606,14 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         distilled = bool(cfg.turbo_lora) or cfg.samples_on_distilled_model()
         steps0, cfg0 = self.arch.default_sample_steps, self.arch.default_sample_cfg
+        grid = getattr(self.arch, "distilled_sample_steps", None)
         for what, steps, guidance, on in (("Samples", cfg.sample_steps, cfg.sample_cfg,
                                            bool(cfg.sample_prompts) or bool(getattr(self, "edit_pairs", None))),
                                           ("Probes", cfg.probe_steps, cfg.probe_cfg, cfg.probe_every > 0)):
             if not on:
                 continue
+            if grid and steps != grid:
+                log.warning(distilled_steps_message(what, steps, grid, self.arch.label))
             if distilled and guidance != 1.0:
                 log.warning("%s use CFG %g with a turbo (distilled) sampler, which samples without guidance: set CFG "
                             "1 or the images come out overcooked", what, guidance)
@@ -5722,6 +5737,10 @@ class Trainer(RaceParallelMixin):
             clip = {"frames": job.frames} if job.frames > 1 else {}
             if job.boost:  # (only H3 Image samples: no other family's sampler is passed the key)
                 edit = {**edit, "boost": True}
+            if getattr(self.arch, "name", "") == "minimax_h3_image" and cfg.sample_sampler != "euler":
+                # (sample_sampler: only H3 Image's sampler takes the keys; every render of the run asks, probes too)
+                edit = {**edit, "sampler": cfg.sample_sampler, "lcm_noise": cfg.sample_lcm_noise,
+                        "lcm_noise_end": cfg.sample_lcm_noise_end}
             if clip and job.audio:  # (only a family that makes sound gets such a job: LTX-2.3)
                 clip["with_audio"] = True
             lat = self.arch.sample(slot.model, pos_e, pos_m, neg_e, neg_m, width=job.width, height=job.height,
@@ -5742,7 +5761,10 @@ class Trainer(RaceParallelMixin):
             else:
                 img = self.arch.decode_latents(slot.vae, lat)[0]
                 arr = ((img.permute(1, 2, 0).float().cpu().numpy() + 1) * 127.5).round().clip(0, 255).astype("uint8")
-                Image.fromarray(arr).save(job.out_path)
+                # sample_downscale: samples and likeness probes are saved (and scored) at 1/n of the rendered size;
+                # self-training pictures train at the size they render, so they keep it
+                factor = 1 if job.kind == "selftrain" else cfg.sample_downscale
+                reduce_render(Image.fromarray(arr), factor).save(job.out_path)
             board.set(slot.device, f"{job.label} done")
             return str(job.out_path)
 

@@ -254,7 +254,8 @@ export const CATALOG: CatalogApp[] = [
     folderName: 'RulZ Image Organizer',
     notes: ['Library data is kept in %LOCALAPPDATA%\\RulZ Image Organizer, separate from the program.'],
     worksWith: [
-      { id: 'training-captioner', why: 'Holds the vision model server settings this app can use for AI tagging.' }
+      { id: 'training-captioner', why: 'Holds the vision model server settings this app can use for AI tagging.' },
+      { id: 'pose-match', why: 'Ranks the photos you find here by how well the body pose matches.' }
     ],
     highlights: ['Face grouping', 'Keeps your corrections', 'Search by expression & pose', 'HEIC support', 'Runs offline'],
     keywords: ['photos', 'faces', 'people', 'face recognition', 'gallery']
@@ -572,6 +573,51 @@ export const CATALOG: CatalogApp[] = [
     keywords: ['collage', 'contact sheet', 'montage', 'comparison', 'labels']
   },
   {
+    id: 'pose-match',
+    name: 'RulZ Pose and Body Match',
+    tagline: 'Ranks reference images by how closely the body pose matches yours',
+    description:
+      'Pick an input image and a folder of reference images, and the app ranks the references by how closely the ' +
+      "person's body pose and facing direction match the person in the input image. It shows the best matches first, " +
+      'with a compare view that shows the two people side by side with their skeletons, and you can drag a match onto ' +
+      "ComfyUI's page. Two pose engines are built in: NLF, which needs an NVIDIA graphics card, and RTMW3D-x, which " +
+      'runs on the CPU. Your reference images are only read, never changed.',
+    category: 'Images',
+    repo: SUITE_REPO,
+    path: 'apps/RulZ-Pose-and-Body-Match',
+    tagPrefix: 'pose-match-v',
+    branch: 'app/pose-match',
+    install: {
+      kind: 'source',
+      setup: [
+        {
+          label: "Installing the Python environment, CUDA PyTorch and the app's libraries",
+          run: ['install.bat']
+        }
+      ]
+    },
+    launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
+    requirements: [
+      { id: 'python', note: 'Python 3.12' },
+      { id: 'nvidia', optional: true, note: 'The NLF engine needs an NVIDIA card; the RTMW3D-x engine runs on the CPU' },
+      { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
+    ],
+    folderName: 'RulZ Pose and Body Match',
+    notes: [
+      'Setup downloads CUDA PyTorch and the app’s libraries, about 3 GB.',
+      'Before the first analysis, run “Setup models.bat” in the app folder once. It shows the license notes of the model files, asks, and then downloads about 1.01 GB.',
+      'The NLF model file is released for noncommercial research use only, and the terms of the person detector are not confirmed. You are responsible for following them.',
+      'Settings and the image index are kept in %LOCALAPPDATA%\\RulZ Pose and Body Match, separate from the program.',
+      'Your reference images are only read, never changed.'
+    ],
+    worksWith: [
+      { id: 'comfyui-launcher', why: 'Starts the ComfyUI server that you drag the matching images into.' },
+      { id: 'image-organizer', why: 'Finds the photos of one person; this app then ranks them by pose.' }
+    ],
+    highlights: ['Ranks by pose and facing', 'NLF on GPU or RTMW3D-x on CPU', 'Compare view', 'References never changed'],
+    keywords: ['pose', 'body', 'match', 'skeleton', 'reference', 'rank', 'similar', 'nlf', 'rtmw3d', 'comfyui']
+  },
+  {
     id: 'hf-manager',
     name: 'RulZ Huggingface Manager',
     tagline: 'Manage your Hugging Face repos and storage buckets from one page',
@@ -640,7 +686,8 @@ export const CATALOG: CatalogApp[] = [
     ],
     worksWith: [
       { id: 'rulz-trainer', why: 'Finds your ComfyUI folder through this app to copy finished LoRAs there.' },
-      { id: 'model-merger', why: 'Merges models using a ComfyUI server, including one you start here.' }
+      { id: 'model-merger', why: 'Merges models using a ComfyUI server, including one you start here.' },
+      { id: 'pose-match', why: 'Drag its matching images onto the ComfyUI page of a server started here.' }
     ],
     highlights: ['Several servers at once', 'Per-server GPU and arguments', 'Live log and GPU memory', 'RulZFlow page option'],
     keywords: ['comfy', 'wsl', 'servers']

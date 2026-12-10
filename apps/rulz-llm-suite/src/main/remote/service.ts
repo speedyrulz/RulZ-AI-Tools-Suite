@@ -42,6 +42,13 @@ export interface RemoteServiceDeps {
   /** InstanceManager's, read when called (it is made after this service). */
   loadOn: (host: RemoteHost, modelId: string, config: LoadConfig | null) => Promise<LoadedInstance>
   isLoaded: (modelId: string) => boolean
+  /**
+   * The model gate for a load from the window `owner` (src/main/gateIpc.ts, guardLoad): throws who holds the model when
+   * a job holds it and `gateToken` is not that job's token from that window; outside any job it holds the gate itself
+   * until `run` has settled. A rental is a local model, so its loads are gated like this PC's. Absent: `run` runs as
+   * it is (tests of other parts).
+   */
+  guardLoad?: <T>(owner: number, gateToken: unknown, run: () => Promise<T>) => Promise<T>
   forgetDefaults: (modelId: string) => unknown
   /** Ends every use of a rental cleanly before it stops. */
   onStopping: (rentalId: number) => Promise<void>
@@ -193,16 +200,21 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     hfToken: async () => (await secrets.hfToken())?.value ?? null,
     handlers: {
       ...remoteHandlers(manager),
-      'remote:load': async (rentalId: number, modelId: string, config: LoadConfig | null) => {
-        const model = remoteModel(modelId)
-        const where = host(rentalId)
-        // Loading takes minutes and no request runs meanwhile: without this the idle limit could fall into it.
-        const release = manager.use(rentalId, 'loading a model', 'window')
-        try {
-          return await deps.loadOn(where, model.id, config ? parseLoadConfig(config) : null)
-        } finally {
-          release()
+      // `owner`: the window that asked (index.ts passes it from the IPC event, never from the page).
+      'remote:load': async (rentalId: number, modelId: string, config: LoadConfig | null, gateToken?: string, owner = 0) => {
+        const run = async (): Promise<LoadedInstance> => {
+          const model = remoteModel(modelId)
+          const where = host(rentalId)
+          // Loading takes minutes and no request runs meanwhile: without this the idle limit could fall into it.
+          const release = manager.use(rentalId, 'loading a model', 'window')
+          try {
+            return await deps.loadOn(where, model.id, config ? parseLoadConfig(config) : null)
+          } finally {
+            release()
+          }
         }
+        // While another job holds the model, nothing about this load is looked at or started.
+        return deps.guardLoad ? deps.guardLoad(owner, gateToken, run) : run()
       },
       'remote:estimate': (rentalId: number, modelId: string, config: LoadConfig) => {
         const model = remoteModel(modelId)

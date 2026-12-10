@@ -16,7 +16,7 @@ describe('categories', () => {
     ['Training', ['rulz-trainer', 'music-trainer', 'llm-trainer', 'trainer-optimizer']],
     ['Datasets', ['training-captioner', 'image-preparer']],
     ['Models', ['model-library', 'hf-manager']],
-    ['Images', ['image-organizer', 'image-tournament', 'rulz-image-crawler', 'image-grid']],
+    ['Images', ['image-organizer', 'image-tournament', 'rulz-image-crawler', 'image-grid', 'pose-match']],
     ['Video', ['clip-extractor']],
     ['LLM', ['llm-suite', 'coding-agent']],
     ['ComfyUI', ['comfyui-launcher', 'model-merger']]

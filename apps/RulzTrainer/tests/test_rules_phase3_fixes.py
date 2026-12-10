@@ -68,7 +68,7 @@ def test_a_fresh_draft_shows_the_default_models_notes(tmp_path):
     fields = d.get()["fields"]
     for key in DEFAULT_LIMITED:
         assert fields[key]["enabled"] is False and fields[key]["note"].startswith("Not available for MOSS-Image"), key
-    status, body = d.patch({"rev": 0, "set": {"seed": 7}})
+    status, body = d.patch({"id": d.id, "rev": 0, "set": {"seed": 7}})
     assert status == 200
     again = draft.Draft(webui.headless_form, tmp_path / ".webui_draft.json").get()["fields"]
     assert {k: v for k, v in again.items() if k != "seed"} == {k: v for k, v in body["fields"].items() if k != "seed"}
@@ -215,19 +215,21 @@ def test_reset_clears_the_flags(preset):
 def test_the_draft_file_keeps_the_flags(tmp_path):
     path = tmp_path / ".webui_draft.json"
     d = draft.Draft(webui.headless_form, path)
-    status, body = d.patch({"rev": 0, "set": {"model_preset": "LTX-2.5"}})
+    status, body = d.patch({"id": d.id, "rev": 0, "set": {"model_preset": "LTX-2.5"}})
     assert status == 200
     saved = json.loads(path.read_text(encoding="utf-8"))
-    assert saved["version"] == 1 and saved["hf_source_by_family"] is True and "advanced" not in saved
+    assert saved["version"] == 2 and saved["engine"]["hf_source_by_family"] is True
+    assert "advanced" not in saved["engine"]
     again = draft.Draft(webui.headless_form, path)
-    status, body = again.patch({"rev": body["rev"], "set": {"model_preset": "MOSS-Image-Base"}})
+    status, body = again.patch({"id": again.id, "rev": body["rev"], "set": {"model_preset": "MOSS-Image-Base"}})
     assert body["values"]["model_source"] == rules.FILE_SOURCE
-    # a draft file from before the fix has none of them: it loads as before
-    old = {k: v for k, v in saved.items() if k not in FLAGS}
+    # a version 1 draft file from before the fix (4.74.0 to 4.75.0) has none of them: it loads as before
+    old = {"version": 1, "rev": saved["rev"], "form": saved["form"],
+           **{k: v for k, v in saved["engine"].items() if k in ("preset_snapshot", "prodigyplus_held")}}
     path.write_text(json.dumps(old), encoding="utf-8")
     before = draft.Draft(webui.headless_form, path)
     assert before.rev == saved["rev"]
-    status, body = before.patch({"rev": saved["rev"], "set": {"model_preset": "MOSS-Image-Base"}})
+    status, body = before.patch({"id": before.id, "rev": saved["rev"], "set": {"model_preset": "MOSS-Image-Base"}})
     assert body["values"]["model_source"] == rules.HF_SOURCE
 
 
@@ -262,7 +264,10 @@ def test_a_load_keeps_its_own_learning_rate_and_optimizer(spec):
 # ---------------------------------------------------------------- bug 4: names in the notices
 def test_reset_notices_name_the_settings_labels_in_the_pages_order():
     assert rules.setting_label("train_frames") == "Frames per training clip"
-    assert rules.setting_label("model_source") == "model_source"  # (no label in the settings list: its name)
+    # (stage 2c: every setting has a label, model_source and race_configs among the 28 that had none)
+    assert rules.setting_label("model_source") == "Model source"
+    assert rules.setting_label("race_configs") == "Race configurations"
+    assert rules.setting_label("not_a_setting") == "not_a_setting"  # (a name the list does not hold: kept)
     f = webui.headless_form()
     f.from_config(TrainConfig(model_path="stabilityai/stable-diffusion-xl-base-1.0", optimizer="keel",
                               keel_face_gain=0.5, finetune=True))
@@ -363,3 +368,46 @@ def test_the_hf_only_notice_names_the_model():
     f.from_config(TrainConfig(model_path="Lightricks/LTX-2.5-Diffusers", model_source="files"))
     assert ("LTX-2.5 reads Hugging Face only: the model source was moved from single files to Hugging Face",
             {"type": "warning"}) in f.notices
+
+
+# ---------------------------------------------------------------- the hook on the loaded model type
+def test_every_assignment_of_the_loaded_model_type_runs_the_hook():
+    """The classic page's model show/hide source follows explicit_arch through this hook (build_page's
+    follow_model_state): it runs on every assignment, with the new value in place; a headless form registers none."""
+    f = webui.headless_form()
+    assert f.rules.explicit_arch_hook is None
+    seen = []
+    f.rules.explicit_arch_hook = lambda: seen.append((f.explicit_arch, f.effective_family()))
+    f.from_config(TrainConfig(**VIDEO_LOAD))
+    assert seen == [(("wan22_5b", rules.CUSTOM, "me/my-finetune"), "wan22_5b")]
+    f.restore(f.snapshot())  # a roll-back to a snapshot keeps the form's own type: no assignment
+    assert len(seen) == 1
+    f.restore(f.snapshot(), explicit_arch=None)  # a restore that names the saved type (here: none)
+    assert len(seen) == 2 and seen[-1][0] is None
+    f.rules.explicit_arch = ("wan22_5b", rules.CUSTOM, "me/my-finetune")  # an equal value runs it too: the page's
+    f.rules.explicit_arch = ("wan22_5b", rules.CUSTOM, "me/my-finetune")  # source decides what is a change
+    assert len(seen) == 4 and seen[-1][1] == "wan22_5b"
+
+
+def test_a_failing_hook_does_not_stop_a_load(monkeypatch):
+    """The hook runs the page's show and hide functions. One that raises is reported like a change handler's error
+    (rules._report) and the assignment's caller carries on: from_config's last steps (the family's limits applied
+    again, the Identity switch) are not skipped, so the form ends as it does without a hook."""
+    errors = []
+    monkeypatch.setattr(rules, "ERROR_SINKS", [errors.append])
+
+    def broken():
+        raise RuntimeError("a show or hide function failed")
+
+    f = webui.headless_form()
+    f.rules.explicit_arch_hook = broken
+    f.from_config(TrainConfig(**VIDEO_LOAD))
+    assert [str(e) for e in errors] == ["a show or hide function failed"]
+    assert f.explicit_arch == ("wan22_5b", rules.CUSTOM, "me/my-finetune")
+    assert not f.rules.family_released
+    g = webui.headless_form()
+    g.from_config(TrainConfig(**VIDEO_LOAD))
+    assert controls(f) == controls(g) and f.family_limited == g.family_limited
+    assert f.rules.target_family == g.rules.target_family
+    f.restore(f.snapshot(), explicit_arch=None)  # the same for a restore: the type is set and the values are put back
+    assert f.explicit_arch is None and len(errors) == 2
