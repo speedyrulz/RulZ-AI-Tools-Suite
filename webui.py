@@ -19851,19 +19851,24 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         dl_selects: dict = {}
         with fields():
             for kind, label in rulz_fleet.DOWNLOAD_KINDS.items():
-                dl_selects[kind] = ui.select(rulz_fleet.DOWNLOAD_MODES, label=label, value="off",
+                # Training state with no stored rule follows the rental (states_mode): show that as Automatic, not
+                # Never, so picking Never stores a real "off" rule
+                options = rulz_fleet.STATES_MODES if kind == "states" else rulz_fleet.DOWNLOAD_MODES
+                dl_selects[kind] = ui.select(options, label=label,
+                                             value=rulz_fleet.STATES_AUTO if kind == "states" else "off",
                                              on_change=lambda e, k=kind: e.value != state["dl"].get(k) and
                                              fl.set_download({k: e.value})).classes("w-56")
             dl_every = ui.number("Seconds between downloads during a run", value=300, min=30, step=30, precision=0,
                                  on_change=lambda e: e.value and int(e.value) != state["dl"].get("every") and
                                  fl.set_download({}, every=int(e.value))).classes("w-72")
         hint("A run keeps many checkpoints: Every LoRA / checkpoint while it runs fills this "
-             "computer's disk quickly. Best LoRA is the <job>_best file alone.")
+             "computer's disk quickly. Best LoRA is the <job>_best file alone. Training state on Automatic comes "
+             "down while it runs on interruptible rentals and when the run ends otherwise; Never stops it.")
 
     def draw_downloads(view: dict) -> None:
         settings = view["settings"]
         for kind, select in dl_selects.items():
-            state["dl"][kind] = settings["download"].get(kind, "off")
+            state["dl"][kind] = settings["download"].get(kind, rulz_fleet.STATES_AUTO if kind == "states" else "off")
             if select.value != state["dl"][kind]:
                 select.value = state["dl"][kind]
         state["dl"]["every"] = settings["download_every"]
