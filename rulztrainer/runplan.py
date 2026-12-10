@@ -171,6 +171,26 @@ WAN14_CONFIG = dict(in_channels=16, out_channels=16, num_attention_heads=40, att
                     ffn_dim=13824)
 
 
+def first_checks(cfg, say=None) -> list[str]:
+    """The trainer's first checks before it reads any model (Trainer._run, after a model link's download): an edit
+    run's settings and refusals, Wan 2.2 A14B's settings and refusals, then TrainConfig.validate(), in that order.
+    Changes cfg in place as the trainer's own run needs (edit_run_settings, expert_pair_settings, validate): a caller
+    that only asks (the new UI's blocking) gives it a copy. Raises what the checks raise, unwrapped. Returns the notes
+    on what was changed; say(note) is called with each as it comes (the trainer logs them)."""
+    notes: list[str] = []
+    for note in edit_run_settings(cfg):  # an edit run: probes, remote render and side-GPU jobs off (said once)
+        notes.append(note)
+        if say is not None:
+            say(note)
+    check_edit_settings(cfg)
+    for note in expert_pair_settings(cfg):  # Wan 2.2 A14B: the weight average and the render helper off
+        notes.append(note)
+        if say is not None:
+            say(note)
+    cfg.validate()
+    return notes
+
+
 def expert_count(family: str, experts: str = "both") -> int:
     """Adapters a run holds: two for Wan 2.2 A14B training both experts (wan_experts both), else one."""
     return 2 if family in ("wan22_14b", "wan22_14b_i2v") and str(experts or "both") == "both" else 1

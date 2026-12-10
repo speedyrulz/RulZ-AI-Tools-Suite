@@ -78,6 +78,12 @@ class Hooks:
     train_options: Callable[[list], dict] | None = None  # webui.train_options(gpus: Hooks.gpus's list)
     dataset_list: Callable[[list, dict], list] | None = None  # webui.dataset_list(extra, control_dirs=)
     add_dataset_folder: Callable[[str], tuple] | None = None  # webui.add_picked_dataset_folder(path): (ok, text, rel)
+    # ---- phase 3 release 2, stage 3b (Train: what blocks, the summary, Start, Add to queue)
+    blocking: Callable[[Any], dict] | None = None  # webui.blocking(cfg): {"start", "queue", "warnings"}
+    train_summary: Callable[..., dict] | None = None  # webui.train_summary(cfg, n_gpus, memo)
+    start_run: Callable[[Any], dict] | None = None  # webui.start_training_result: {"ok", "message", "job_dir"}
+    queue_add: Callable[[Any], dict] | None = None  # webui.queue_add_result: {"ok", "message", "entry"}
+    emptied_notice: Callable[[Any, list], str] | None = None  # webui.emptied_notice(cfg, emptied)
 
 
 IDLE_RUN = {"id": None, "job": "", "state": "idle", "stage": None, "step": None, "total": None, "frac": None,
