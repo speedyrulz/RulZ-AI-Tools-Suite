@@ -1,0 +1,549 @@
+import { toast } from 'sonner'
+import { create } from 'zustand'
+import {
+  DEFAULT_GUIDED_SETUP,
+  GUIDED_OVERVIEW_ID,
+  GUIDED_PHONE_UPDATE_MESSAGE,
+  GUIDED_STALE_MESSAGE,
+  isGuidedRefusal,
+  type GuidedAssistRequest,
+  type GuidedChange,
+  type GuidedDocRef,
+  type GuidedJob,
+  type GuidedStory,
+  type GuidedTemplateId,
+  type GuidedValues
+} from '@shared/guided'
+import { errorMessage } from '../lib/format'
+import {
+  buildAssistRequest,
+  buildSaveRequest,
+  formEntryId,
+  newRequestId,
+  openForm,
+  isFormDirty,
+  saveRefusal,
+  setupOf,
+  styleProjectPov,
+  suggestedValues,
+  type GuidedForm
+} from '../lib/guidedForm'
+import { link } from '../lib/remote'
+import { useProject } from './project'
+
+/** What the phone shows for a refusal: an older computer does not know the guided channels. */
+export function guidedError(e: unknown): string {
+  const message = errorMessage(e)
+  return isGuidedRefusal(message) ? GUIDED_PHONE_UPDATE_MESSAGE : message
+}
+
+export const isJobRunning = (job: GuidedJob): boolean => ['queued', 'waiting', 'writing'].includes(job.status)
+
+export type GuidedScreen = 'checklist' | 'list' | 'form'
+
+const sameFolder = (a: string, b: string): boolean => a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase()
+
+interface GuidedStore {
+  folder: string | null
+  loading: boolean
+  loaded: boolean
+  /** The computer is too old for guided writing. */
+  unsupported: boolean
+  error: string
+  story: GuidedStory | null
+  damaged: string | null
+  docs: GuidedDocRef[]
+  screen: GuidedScreen
+  /** The wizard whose entries are listed (screen 'list'). */
+  listTemplate: GuidedTemplateId | null
+  form: GuidedForm | null
+  formLoading: boolean
+  formError: string
+  saving: boolean
+  /** The file changed on another screen while this form was open. */
+  conflict: { diskHash: string; diskText: string; entryId: string | null } | null
+  jobs: Record<string, GuidedJob>
+  ownJobs: string[]
+  /** The form (key) each own job was asked from; null for a job asked from a list. Its suggestions show only there. */
+  jobForms: Record<string, string | null>
+  /** Set while the author is asked whether to leave the project with unsaved wizard text. */
+  leaveAsk: ((leave: boolean) => void) | null
+  /** The job the AI help sheet shows. */
+  shownJobId: string | null
+  /** Suggestions already used: `${jobId}:${fieldId or card name}`. */
+  used: string[]
+  answers: string[]
+  lastRequest: GuidedAssistRequest | null
+  assistOpen: boolean
+  starting: boolean
+  /** Reads the guided state of a project (and starts over when the project is another one). */
+  load: (folder: string) => Promise<void>
+  refresh: () => Promise<void>
+  reset: () => void
+  makeGuided: () => Promise<boolean>
+  showChecklist: () => void
+  showList: (template: GuidedTemplateId) => void
+  openOverview: () => Promise<boolean>
+  openStyle: () => Promise<boolean>
+  openEntry: (id: string, template: GuidedTemplateId) => Promise<boolean>
+  openNew: (template: GuidedTemplateId, name?: string, summary?: string) => void
+  closeForm: () => void
+  setName: (name: string) => void
+  setValue: (fieldId: string, text: string) => void
+  setProject: (patch: Partial<GuidedForm['project']>) => void
+  setSetup: (patch: Partial<NonNullable<GuidedForm['setup']>>) => void
+  save: () => Promise<boolean>
+  keepMine: () => void
+  useDisk: () => void
+  setAssistOpen: (open: boolean) => void
+  /** Resolves true when the project may be left: no unsaved wizard text, or the author chose to discard it. */
+  askLeave: () => Promise<boolean>
+  answerLeave: (leave: boolean) => void
+  assist: (kind: GuidedAssistRequest['kind'], more?: Partial<Pick<GuidedAssistRequest, 'fieldId' | 'questions' | 'answers' | 'pasted'>>) => Promise<GuidedJob | null>
+  suggestFor: (template: GuidedTemplateId) => Promise<GuidedJob | null>
+  retry: () => Promise<GuidedJob | null>
+  abort: () => Promise<void>
+  use: (jobId: string, key: string, fieldId: string, text: string) => void
+  useAll: () => void
+  useCard: (jobId: string, name: string, line: string) => void
+  setAnswer: (index: number, text: string) => void
+  fillFromAnswers: () => Promise<void>
+  job: (job: GuidedJob) => void
+  change: (change: GuidedChange) => void
+}
+
+const FRESH = {
+  loading: false,
+  loaded: false,
+  unsupported: false,
+  error: '',
+  story: null,
+  damaged: null,
+  docs: [],
+  screen: 'checklist' as GuidedScreen,
+  listTemplate: null,
+  form: null,
+  formLoading: false,
+  formError: '',
+  saving: false,
+  conflict: null,
+  jobs: {},
+  ownJobs: [],
+  jobForms: {},
+  leaveAsk: null,
+  shownJobId: null,
+  used: [],
+  answers: [],
+  lastRequest: null,
+  assistOpen: false,
+  starting: false
+}
+
+export const useGuided = create<GuidedStore>((set, get) => {
+  let seq = 0
+  let formSeq = 0
+  const dismissed = new Set<string>()
+
+  const folderOf = (): string | null => get().folder ?? useProject.getState().state?.folder ?? null
+  const projectFields = (): { title: string; povTense: string } => {
+    const p = useProject.getState().state?.project
+    return { title: p?.title ?? '', povTense: p?.povTense ?? '' }
+  }
+  const failed = (e: unknown): void => {
+    const message = guidedError(e)
+    if (message === GUIDED_PHONE_UPDATE_MESSAGE) set({ unsupported: true })
+    toast.error(message)
+  }
+  const patchForm = (patch: (f: GuidedForm) => GuidedForm): void => {
+    const f = get().form
+    if (f) set({ form: patch(f), formError: '' })
+  }
+
+  /**
+   * The form after the file was saved: what was sent is now what is saved (`before`); what was typed while the save
+   * ran stays as it is. `notSaved` names the steps after the file that failed (they stay unsaved).
+   */
+  const afterSave = (sent: GuidedForm, current: GuidedForm, res: { hash?: string; entryId?: string | null; rev?: number | null }, notSaved: ('project' | 'setup')[]): GuidedForm => {
+    const entryId = res.entryId ?? null
+    const next: GuidedForm = {
+      ...current,
+      baseHash: res.hash || current.baseHash,
+      before: { ...sent.values },
+      nameBefore: sent.name,
+      target: sent.target.kind === 'new' && entryId ? { kind: 'entry', id: entryId, template: sent.template } : current.target,
+      requestId: sent.target.kind === 'new' && entryId ? null : current.requestId
+    }
+    if (!notSaved.includes('project')) next.projectBefore = { title: sent.project.title, povTense: styleProjectPov(sent) ?? sent.project.povTense }
+    if (!notSaved.includes('setup') && sent.setup) next.setupBefore = { ...sent.setup }
+    if (typeof res.rev === 'number') next.rev = res.rev
+    return next
+  }
+
+  /** Reads the project again and bases the form's title and point of view on what is saved now. */
+  const rebaseProject = async (key: string): Promise<void> => {
+    await useProject.getState().reopen()
+    const p = projectFields()
+    if (get().form?.key === key) patchForm((f) => ({ ...f, projectBefore: { ...p } }))
+  }
+
+  /** Another form opens: a finished job shown for the old one goes away (a running one stays, so Stop is reachable). */
+  const clearShown = (): void => {
+    const id = get().shownJobId
+    if (id && !(get().jobs[id] && isJobRunning(get().jobs[id]))) set({ shownJobId: null })
+  }
+
+  const startJob = async (req: GuidedAssistRequest, formKey: string | null): Promise<GuidedJob | null> => {
+    if (get().starting || get().ownJobs.some((id) => get().jobs[id] && isJobRunning(get().jobs[id]))) return null
+    set({ starting: true, lastRequest: req })
+    try {
+      const job = await link.invoke('guided:assist', req)
+      set((s) => ({ ownJobs: [...s.ownJobs, job.id], jobForms: { ...s.jobForms, [job.id]: formKey }, shownJobId: job.id, assistOpen: true }))
+      get().job(get().jobs[job.id] ?? job)
+      return job
+    } catch (e) {
+      failed(e)
+      return null
+    } finally {
+      set({ starting: false })
+    }
+  }
+
+  return {
+    ...FRESH,
+    folder: null,
+
+    load: async (folder) => {
+      if (get().folder !== null && !sameFolder(get().folder!, folder)) get().reset()
+      const mine = ++seq
+      set({ folder, loading: true })
+      try {
+        const [got, jobs] = await Promise.all([link.invoke('guided:get', folder), link.invoke('guided:jobs', folder).catch(() => [] as GuidedJob[])])
+        if (mine !== seq) return
+        set({ story: got.story, damaged: got.damaged, docs: got.docs, loaded: true, unsupported: false, error: '' })
+        for (const j of jobs) get().job(j)
+      } catch (e) {
+        if (mine !== seq) return
+        const message = guidedError(e)
+        set({ unsupported: message === GUIDED_PHONE_UPDATE_MESSAGE, error: message === GUIDED_PHONE_UPDATE_MESSAGE ? '' : message, loaded: true })
+      } finally {
+        if (mine === seq) set({ loading: false })
+      }
+    },
+
+    refresh: async () => {
+      const folder = folderOf()
+      if (folder) await get().load(folder)
+    },
+
+    reset: () => {
+      get().leaveAsk?.(true)
+      seq++
+      formSeq++
+      dismissed.clear()
+      set({ ...FRESH, folder: null })
+    },
+
+    makeGuided: async () => {
+      const folder = folderOf()
+      if (!folder) return false
+      try {
+        const story = await link.invoke('guided:start', folder, { ...DEFAULT_GUIDED_SETUP })
+        set({ story, damaged: null })
+        await get().refresh()
+        return true
+      } catch (e) {
+        failed(e)
+        return false
+      }
+    },
+
+    showChecklist: () => set({ screen: 'checklist', listTemplate: null }),
+    showList: (template) => set({ screen: 'list', listTemplate: template }),
+
+    openOverview: async () => {
+      const exists = useProject.getState().state?.bible.some((e) => e.id === GUIDED_OVERVIEW_ID)
+      if (exists) return get().openEntry(GUIDED_OVERVIEW_ID, 'overview')
+      get().openNew('overview', 'Story overview')
+      return true
+    },
+
+    openStyle: async () => {
+      const folder = folderOf()
+      if (!folder) return false
+      const mine = ++formSeq
+      clearShown()
+      set({ formLoading: true, formError: '', screen: 'form', listTemplate: null })
+      try {
+        const file = await link.invoke('novel:readFile', folder, 'style.md')
+        if (mine !== formSeq) return false
+        set({ form: openForm({ template: 'style', target: { kind: 'style' }, name: '', file, project: projectFields(), story: get().story }), conflict: null })
+        return true
+      } catch (e) {
+        if (mine === formSeq) {
+          set({ screen: 'checklist' })
+          failed(e)
+        }
+        return false
+      } finally {
+        if (mine === formSeq) set({ formLoading: false })
+      }
+    },
+
+    openEntry: async (id, template) => {
+      const folder = folderOf()
+      if (!folder) return false
+      const mine = ++formSeq
+      const keepList = get().listTemplate
+      clearShown()
+      set({ formLoading: true, formError: '', screen: 'form', listTemplate: template === 'overview' ? null : keepList })
+      try {
+        const file = await link.invoke('novel:readFile', folder, `bible/${id}.md`)
+        if (mine !== formSeq) return false
+        const entry = useProject.getState().state?.bible.find((e) => e.id === id)
+        set({
+          form: openForm({ template, target: { kind: 'entry', id, template }, name: entry?.name ?? id, file, project: projectFields(), story: get().story }),
+          conflict: null
+        })
+        return true
+      } catch (e) {
+        if (mine === formSeq) {
+          set({ screen: keepList ? 'list' : 'checklist' })
+          failed(e)
+        }
+        return false
+      } finally {
+        if (mine === formSeq) set({ formLoading: false })
+      }
+    },
+
+    openNew: (template, name = '', summary = '') => {
+      formSeq++
+      clearShown()
+      const form = openForm({ template, target: { kind: 'new', template, requestId: newRequestId() }, name, file: null, project: projectFields(), story: get().story })
+      if (summary) form.values = { ...form.values, summary }
+      set({ form, screen: 'form', formLoading: false, formError: '', conflict: null, listTemplate: template === 'overview' ? null : get().listTemplate })
+    },
+
+    closeForm: () => {
+      formSeq++
+      const list = get().listTemplate
+      set({ form: null, formError: '', conflict: null, screen: list ? 'list' : 'checklist' })
+    },
+
+    setName: (name) => patchForm((f) => ({ ...f, name })),
+    setValue: (fieldId, text) => patchForm((f) => ({ ...f, values: { ...f.values, [fieldId]: text } })),
+    setProject: (patch) => patchForm((f) => ({ ...f, project: { ...f.project, ...patch } })),
+    setSetup: (patch) => patchForm((f) => (f.setup ? { ...f, setup: { ...f.setup, ...patch } } : f)),
+
+    save: async () => {
+      const form = get().form
+      const folder = folderOf()
+      if (!form || !folder || get().saving) return false
+      const refusal = saveRefusal(form)
+      if (refusal) {
+        set({ formError: refusal })
+        toast.error(refusal)
+        return false
+      }
+      // The answer belongs to the form it was sent for: if the author left it meanwhile, nothing lands in another form.
+      const open = (): boolean => get().form?.key === form.key && get().folder === folder
+      set({ saving: true, formError: '' })
+      try {
+        const res = await link.invoke('guided:saveDoc', buildSaveRequest(folder, form))
+        const current = open() ? get().form : null
+        if (res.ok) {
+          if (current) set({ form: afterSave(form, current, res, []) })
+          toast.success('Saved.')
+          void useProject.getState().reopen()
+          void get().refresh()
+          return true
+        }
+        if (res.reason === 'conflict' && res.cause === 'project') {
+          // project.json changed on another screen (not the file): read the project again and base the form on it.
+          await rebaseProject(form.key)
+          const msg = 'The title or point of view was changed on another screen. It has been reloaded; check it and press Save again.'
+          if (open()) set({ formError: msg })
+          toast.error(msg)
+          return false
+        }
+        if (res.reason === 'conflict') {
+          if (open()) set({ conflict: { diskHash: res.diskHash, diskText: res.diskText, entryId: res.entryId } })
+          return false
+        }
+        if (res.reason === 'stale') {
+          toast.error(res.message || GUIDED_STALE_MESSAGE)
+          const story = (await link.invoke('guided:get', folder).catch(() => null))?.story ?? null
+          if (story && get().folder === folder) {
+            set({ story })
+            if (open()) patchForm((f) => ({ ...f, rev: story.rev, setupBefore: setupOf(story) }))
+          }
+          if (open()) set({ formError: res.message || GUIDED_STALE_MESSAGE })
+          return false
+        }
+        // The file may have been written before a later step failed: the form keeps the author's values.
+        if (res.hash) {
+          const notSaved = res.notSaved ?? ['project', 'setup']
+          if (current) set({ form: afterSave(form, current, res, notSaved) })
+          // project.json changed meanwhile: the next Save must send fresh before values, the author's edits stay.
+          if (notSaved.includes('project')) await rebaseProject(form.key)
+          void get().refresh()
+        }
+        if (open()) set({ formError: res.error })
+        toast.error(res.error)
+        return false
+      } catch (e) {
+        // A lost answer: the form is as it was, so the retry carries the same request id.
+        const message = guidedError(e)
+        if (message === GUIDED_PHONE_UPDATE_MESSAGE) set({ unsupported: true })
+        if (open()) set({ formError: message })
+        toast.error(message)
+        return false
+      } finally {
+        set({ saving: false })
+      }
+    },
+
+    keepMine: () => {
+      const c = get().conflict
+      const f = get().form
+      if (!c || !f) return
+      // The author's changes go onto the computer's version: the same save, based on the file as it is now. A new
+      // entry whose file exists already becomes that entry (the engine refuses a new target with a base).
+      if (f.target.kind === 'new') {
+        if (!c.entryId) return
+        const id = c.entryId
+        patchForm((form) => ({ ...form, target: { kind: 'entry', id, template: form.template }, requestId: null, baseHash: c.diskHash }))
+      } else patchForm((form) => ({ ...form, baseHash: c.diskHash }))
+      set({ conflict: null })
+    },
+
+    useDisk: () => {
+      const c = get().conflict
+      const f = get().form
+      set({ conflict: null })
+      if (!f || !c) return
+      if (f.target.kind === 'entry') void get().openEntry(f.target.id, f.template)
+      else if (f.target.kind === 'style') void get().openStyle()
+      else if (c.entryId) void get().openEntry(c.entryId, f.template)
+    },
+
+    setAssistOpen: (assistOpen) => set({ assistOpen }),
+
+    askLeave: () => {
+      const f = get().form
+      if (!f || !isFormDirty(f)) return Promise.resolve(true)
+      return new Promise<boolean>((resolve) => set({ leaveAsk: resolve }))
+    },
+
+    answerLeave: (leave) => {
+      const ask = get().leaveAsk
+      set({ leaveAsk: null })
+      ask?.(leave)
+    },
+
+    assist: async (kind, more) => {
+      const form = get().form
+      const folder = folderOf()
+      if (!form || !folder) return null
+      return startJob(buildAssistRequest(folder, form, formEntryId(form), kind, more), form.key)
+    },
+
+    suggestFor: async (template) => {
+      const folder = folderOf()
+      if (!folder) return null
+      return startJob({ folder, kind: 'suggest', template, values: {}, before: {} }, null)
+    },
+
+    retry: async () => {
+      const req = get().lastRequest
+      const id = get().shownJobId
+      return req ? startJob(req, id ? (get().jobForms[id] ?? null) : null) : null
+    },
+
+    abort: async () => {
+      const id = get().shownJobId
+      if (!id) return
+      try {
+        await link.invoke('guided:abort', id)
+      } catch (e) {
+        failed(e)
+      }
+    },
+
+    use: (jobId, key, fieldId, text) => {
+      if (fieldId) patchForm((f) => ({ ...f, values: { ...f.values, [fieldId]: text } }))
+      set((s) => ({ used: [...s.used, `${jobId}:${key}`] }))
+    },
+
+    useAll: () => {
+      const s = get()
+      const job = s.shownJobId ? s.jobs[s.shownJobId] : null
+      const form = s.form
+      if (!job || !form || get().jobForms[job.id] !== form.key || job.status !== 'done' || !job.result || !('values' in job.result)) return
+      const values: GuidedValues = suggestedValues(job.result.values, form, job.kind === 'describeStyle')
+      const fresh = Object.fromEntries(Object.entries(values).filter(([id]) => !s.used.includes(`${job.id}:${id}`)))
+      patchForm((f) => ({ ...f, values: { ...f.values, ...fresh } }))
+      set((st) => ({ used: [...st.used, ...Object.keys(fresh).map((id) => `${job.id}:${id}`)] }))
+    },
+
+    useCard: (jobId, name, line) => {
+      const template = get().jobs[jobId]?.template
+      if (!template) return
+      set((s) => ({ used: [...s.used, `${jobId}:card:${name}`], assistOpen: false }))
+      get().openNew(template, name, line)
+    },
+
+    setAnswer: (index, text) => set((s) => ({ answers: s.answers.map((a, i) => (i === index ? text : a)) })),
+
+    fillFromAnswers: async () => {
+      const s = get()
+      const job = s.shownJobId ? s.jobs[s.shownJobId] : null
+      if (!job || !job.result || !('questions' in job.result)) return
+      const questions = job.result.questions.map((q) => q.question)
+      if (s.answers.every((a) => a.trim() === '')) {
+        toast.error('Answer at least one question first.')
+        return
+      }
+      await get().assist('interviewFill', { questions, answers: questions.map((_, i) => s.answers[i] ?? '') })
+    },
+
+    job: (job) => {
+      const folder = get().folder
+      if (!folder || !sameFolder(folder, job.folder)) return
+      set((s) => ({ jobs: { ...s.jobs, [job.id]: job } }))
+      const own = get().ownJobs.includes(job.id)
+      if (own && job.status === 'done' && job.result && 'questions' in job.result && get().shownJobId === job.id) {
+        const count = job.result.questions.length
+        if (get().answers.length !== count) set({ answers: Array.from({ length: count }, () => '') })
+      }
+      // Results that are shown under the fields: the sheet gets out of the way.
+      if (own && get().shownJobId === job.id && job.status === 'done' && ['fill', 'options', 'interviewFill', 'describeStyle'].includes(job.kind)) set({ assistOpen: false })
+      if (own && !isJobRunning(job) && !dismissed.has(job.id)) {
+        dismissed.add(job.id)
+        for (const w of new Set(job.warnings)) toast.warning(w)
+        // The result stays on the phone; the computer can forget the job.
+        void link.invoke('guided:dismiss', job.id).catch(() => undefined)
+      }
+    },
+
+    change: (change) => {
+      const folder = get().folder
+      if (!folder || !sameFolder(folder, change.folder)) return
+      const story = change.story
+      set({ story })
+      if (!story) return
+      patchForm((f) => {
+        if (f.rev === null || !f.setup || !f.setupBefore) return f
+        const dirty = f.setup.length !== f.setupBefore.length || f.setup.planning !== f.setupBefore.planning
+        const fresh = setupOf(story)!
+        return { ...f, rev: story.rev, setupBefore: fresh, setup: dirty ? f.setup : { ...fresh } }
+      })
+    }
+  }
+})
+
+/** Events from the computer: a guided job moved, or the guided story changed. */
+export function listenForGuidedChanges(): void {
+  link.on('guided:job', (job) => useGuided.getState().job(job))
+  link.on('guided:changed', (change) => useGuided.getState().change(change))
+}

@@ -262,8 +262,8 @@ Desktop (`components/writing/guided/*`, store `stores/guided.ts`, logic in `lib/
 Phone (Writer for Android): a **Guided** entry in the project's tabs with the same checklist, wizard forms one
 field per row, suggestions as chips with Use, AI help in a sheet; all calls go to the PC. New shared files the
 phone needs (`guided.ts`, `guidedTemplates.ts`) are added to `scripts/sync-shared.mjs`; they import only files
-the phone already syncs (`novel.ts`, `phone.ts`, ...), never `types.ts` (the phone's copy of `types.ts` is older
-than the desktop's, and the desktop's imports `cloud.ts`, which the phone does not sync).
+the phone already syncs (`novel.ts`, `phone.ts`, ...), never `types.ts`. The phone also syncs `cloud.ts` since
+S1, because the desktop's `types.ts` imports it; before that the phone's copy of `types.ts` was out of date.
 
 Guided phone handlers are registered like Adventure's: wrapped in `asPhone` (cloud-model rule) and `runAs(owner)`
 (change origin), with every folder argument in the registry's folder sets. Guided jobs call `busyReason()` before

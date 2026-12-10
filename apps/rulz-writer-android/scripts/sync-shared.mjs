@@ -1,7 +1,8 @@
 // Copies the contract and helpers shared with RulZ LLM Suite (the desktop app) into src/shared.
 // Run after changing them there: npm run sync-shared [path to the desktop app]
 // phone.ts is the contract; the other files are what it imports (novel.ts, which imports types.ts) and the
-// pure helpers the phone uses (outline ids, tracked-state reading order, check quotes, voice notes).
+// pure helpers the phone uses (outline ids, tracked-state reading order, check quotes, voice notes), and the guided
+// writing contract (guided.ts, which imports novel.ts) with its templates (guidedTemplates.ts).
 // All of them are free of node: imports and heavy libraries.
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -14,7 +15,7 @@ if (!existsSync(from)) {
 }
 const to = join(import.meta.dirname, '..', 'src', 'shared')
 mkdirSync(to, { recursive: true })
-for (const file of ['phone.ts', 'adventure.ts', 'novel.ts', 'types.ts', 'remote.ts', 'novelText.ts', 'novelOutline.ts', 'novelState.ts', 'novelChecks.ts', 'novelVoice.ts']) {
+for (const file of ['phone.ts', 'adventure.ts', 'novel.ts', 'types.ts', 'remote.ts', 'novelText.ts', 'novelOutline.ts', 'novelState.ts', 'novelChecks.ts', 'novelVoice.ts', 'guided.ts', 'guidedTemplates.ts', 'cloud.ts']) {
   copyFileSync(join(from, file), join(to, file))
   console.log(`copied ${file}`)
 }
