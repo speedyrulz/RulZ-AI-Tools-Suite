@@ -482,7 +482,7 @@ ARCH_TURBO = {
 # while it samples, and never saved into it, so the trained LoRA works on the plain model. Fizgig measured on
 # Qwen-Image 2.1: a LoRA trained without one collapses into texture or wobbles part-way, with no warning in the loss;
 # with Fizgig's adapter likeness reached 77 against 56 without (and 76 with SimpleTuner's).
-ARCH_TRAINING_ADAPTER = {
+ARCH_TRAINING_ADAPTER: dict[str, dict] = {
     "qwen_image21": {"repo": "ShootTheSound/Fizgig-Qwen-Image-2.1-Training-Adapter",
                      "file": "fizgig_qwen_image_2.1_training_adapter_v2.safetensors"},
     # MiniMax H3 (CFG-distilled: musubi-tuner saw one-frame LoRAs break up within ~50 steps without an adapter or a
@@ -958,10 +958,17 @@ ZIMAGE_OSTRIS_ADAPTER = {"repo": "ostris/zimage_turbo_training_adapter",
 # feed-forward of the 34 layers, kohya names, 85 MB, used at 1.0 on every Fizgig preset; its card states no licence).
 # Fizgig's A/B (Fast preset, 24 photos of one person): close-up likeness at epoch 20 81.8 with it, 71.4 without, skin
 # detail kept (~0.95 of the base render against ~0.7), the two meeting by epoch 70. Not compared in RulZ AI Trainer.
-# Fizgig keeps it on for fine-tunes too; here, as for every family, a fine-tune trains without one. ostris' adapter
-# (IDEOGRAM46_OSTRIS_ADAPTER) can still be set by path. Ideogram 4 (the older model) has none.
+# As in Fizgig it stays on in a full fine-tune too ("finetune": True; the only family where it does): frozen over the
+# layers the fine-tune trains, off for samples and probes, never in the saved deltas or the LoRA extracted from them.
+# ostris' adapter (IDEOGRAM46_OSTRIS_ADAPTER) can still be set by path. Ideogram 4 (the older model) has none.
 ARCH_TRAINING_ADAPTER["ideogram46"] = {"repo": "ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
-                                       "file": "fizgig_ideogram_4.6_training_adapter.safetensors"}
+                                       "file": "fizgig_ideogram_4.6_training_adapter.safetensors", "finetune": True}
+
+
+def training_adapter_in_finetune(family: str) -> bool:
+    """Whether a full fine-tune of this family keeps its training adapter (auto or a file) on: Ideogram 4.6 only, as
+    Fizgig trains it; every other family's fine-tune trains without one."""
+    return bool(ARCH_TRAINING_ADAPTER.get(family, {}).get("finetune"))
 IDEOGRAM46_OSTRIS_ADAPTER = {"repo": "ostris/ideogram_4_training_adapter",
                              "file": "ideogram46_training_adapter_v1.safetensors"}
 COMFY_REPOS["zimage"] = "Comfy-Org/z_image_turbo"  # the Turbo repo holds the text encoder and VAE of both variants

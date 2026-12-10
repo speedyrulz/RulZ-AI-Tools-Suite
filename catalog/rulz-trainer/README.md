@@ -5218,7 +5218,8 @@ Editing (before / after pair) training is not in this release, nor are slider Lo
   `fizgig_ideogram_4.6_training_adapter.safetensors` (85 MB) from [ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter](https://huggingface.co/ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter),
   on at strength 1 while the LoRA trains, off for samples and probes, never saved. Fizgig's test (24 photos of one
   person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture; the two met by
-  epoch 70. Not compared here yet. A full fine-tune trains without it; *Training adapter: none* turns it off. To try
+  epoch 70. Not compared here yet. A full fine-tune keeps it on too, as Fizgig trains it (never in the fine-tune's saved changes or the
+  LoRA extracted from them); *Training adapter: none* turns it off. To try
   ostris' adapter instead, download `ideogram46_training_adapter_v1.safetensors` from [ostris/ideogram_4_training_adapter](https://huggingface.co/ostris/ideogram_4_training_adapter)
   and set *Training adapter* to that file.
 - **LoRAs** are saved in Ideogram 4's layout; ComfyUI needs Ideogram 4.6 support to load them.
