@@ -601,7 +601,9 @@ and write the same files in `~/.rulz_vast/fleet`. The tab is not shown when the 
   already downloaded there or to start fresh; a move copies, checks every file, switches, and only then deletes the old
   copy, and one that stops half way can be resumed or cancelled. Downloads are paused while a move runs.
 - **Resume points off the instance (since 4.21.0).** *Training state (newest)* is a download kind of its own. The
-  default is *While it runs* every 30 minutes for interruptible rentals, and *When the run ends* otherwise. A state is about three times
+  default (*Automatic*) is *While it runs* every 30 minutes for interruptible rentals, and *When the run ends* otherwise;
+  pick *Never* to keep states on the instance (before 4.78.1 the card showed *Never* while Automatic was in effect, so
+  the state still came down at the end). A state is about three times
   the LoRA, because it keeps the optimizer as well as the weights, and each download is traffic off the instance.
   When a state is on this computer, **Past runs** and a vast.ai row of **Previous Runs** offer three buttons.
   *Continue on this PC* fills the Train tab with this PC's model and dataset paths (check them) and the same job
