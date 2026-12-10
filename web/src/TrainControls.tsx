@@ -301,7 +301,8 @@ export function ItemView({ item }: { item: Item }) {
   const first = keys[0]
   const kind = controlKind(first, ctx.schema)
   const inline = single && (kind === 'switch' || kind === 'checkbox')
-  const wide = (kind === 'textarea' && single) || item.setting.type === 'list[dict]'
+  // the model link takes the whole row: a long address, its Check button and the token box with Save and Remove
+  const wide = (kind === 'textarea' && single) || item.setting.type === 'list[dict]' || first === 'transformer_link'
   const head = label ?? <KeyText k={first} />
   const plain = typeof head === 'string' ? head : first
   const marks = keys.flatMap((k) => ctx.marks[k] ?? [])
