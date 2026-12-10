@@ -684,7 +684,7 @@ VISIBILITY_SITES = {
     "train tab | ui.column().bind_visibility_from(w['optimizer'], 'value', lambda x: x in SCHEDULE_FREE)":
         ('prodigyplus_args',),
     "train tab | ui.column().bind_visibility_from(w['optimizer'], 'value', lambda x: x in AUTOMAGIC)":
-        ('automagic_clip_threshold', 'automagic_groups', 'automagic_lr_reset', 'automagic_lr_reset_to',
+        ('automagic_clip_threshold', 'automagic_compile_slabs', 'automagic_groups', 'automagic_lr_reset', 'automagic_lr_reset_to',
          'automagic_max_lr', 'automagic_max_lr_change', 'automagic_min_lr', 'automagic_polarity_history',
          'automagic_sensitivity_quantile', 'automagic_vote', 'keel_band_weights', 'keel_bands', 'keel_body_weight',
          'keel_cautious', 'keel_consensus', 'keel_consensus_mode', 'keel_consensus_power', 'keel_face_gain',
@@ -694,7 +694,7 @@ VISIBILITY_SITES = {
     "train tab | w['automagic_lr_reset_to'].bind_visibility_from(w['automagic_lr_reset'], 'value')":
         ('automagic_lr_reset_to',),
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in ('automagic4', 'keel', 'keel_fb'))":
-        ('automagic_max_lr_change', 'automagic_sensitivity_quantile', 'automagic_vote'),
+        ('automagic_compile_slabs', 'automagic_max_lr_change', 'automagic_sensitivity_quantile', 'automagic_vote'),
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL)":
         ('keel_cautious', 'keel_gauge', 'keel_gauge_eps'),
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL) #2":
