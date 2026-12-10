@@ -86,6 +86,7 @@ Each name opens the app's source folder; **Guide** opens its guide in the wiki.
 | [RulZ Image Tournament](apps/RulZ-Image-Tournament) | Images | Finds your favourite picture, two at a time | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Tournament) |
 | [RulZ Image Crawler](apps/rulz-image-crawler) | Images | Saves the pictures from a website or folder that match your description | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Crawler) |
 | [RulZ Image Grid](apps/RulZ-Image-Grid) | Images | Lays pictures out in a labelled grid and saves it as one image | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Image-Grid) |
+| [RulZ Pose and Body Match](apps/RulZ-Pose-and-Body-Match) | Images | Ranks reference images by how closely the person's body pose and facing direction match your input image | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Pose-Match) |
 | [RulZ Simple Video Clip Extractor](apps/rulz-simple-video-clip-extractor) | Video | Cuts frame-accurate clips, losslessly or with NVENC, and repairs lens distortion | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Clip-Extractor) |
 | [RulZ LLM Suite](apps/rulz-llm-suite) | LLM | Runs local language models with llama.cpp: chat, tools, writing, reverse engineering and an API server | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite) |
 | [RulZ Coding Agent](apps/rulz-coding-agent) | LLM | Describe an app in plain English and a local model builds it | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent) |
@@ -116,7 +117,7 @@ npm run build:win    # installer in dist/
 
 Each app is released by pushing a tag named after it: `rulz-trainer-v`, `music-trainer-v`, `llm-trainer-v`,
 `trainer-optimizer-v`, `training-captioner-v`, `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`,
-`image-tournament-v`, `rulz-image-crawler-v`, `image-grid-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`,
+`image-tournament-v`, `rulz-image-crawler-v`, `image-grid-v`, `pose-match-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`,
 `comfyui-launcher-v`, `model-merger-v`, `coding-agent-android-v` or `writer-android-v`, then the version. The
 launcher itself uses plain `v<version>` tags.
 

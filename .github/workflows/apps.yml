@@ -29,6 +29,7 @@ on:
       - 'image-grid-v*'
       - 'hf-manager-v*'
       - 'model-library-v*'
+      - 'pose-match-v*'
       - 'trainer-optimizer-v*'
       - 'comfyui-launcher-v*'
       - 'model-merger-v*'
@@ -65,6 +66,7 @@ jobs:
             [rulz-image-crawler]=rulz-image-crawler [image-preparer]=RulZ-Image-Preparer
             [image-grid]=RulZ-Image-Grid [hf-manager]=RulZ-Huggingface-Manager
             [model-library]=RulZ-Model-Library
+            [pose-match]=RulZ-Pose-and-Body-Match
             [trainer-optimizer]=RulZ-AI-Trainer-Optimizer
             [comfyui-launcher]=RulZ-ComfyUI-Launcher
             [model-merger]=rulz-model-merger
@@ -174,6 +176,7 @@ jobs:
             'image-grid'         = @{ dir = 'RulZ-Image-Grid'; name = 'RulZ Image Grid'; kind = 'dotnet' }
             'hf-manager'         = @{ dir = 'RulZ-Huggingface-Manager'; name = 'RulZ Huggingface Manager'; kind = 'source' }
             'model-library'      = @{ dir = 'RulZ-Model-Library'; name = 'RulZ Model Library'; kind = 'source' }
+            'pose-match'         = @{ dir = 'RulZ-Pose-and-Body-Match'; name = 'RulZ Pose and Body Match'; kind = 'source' }
             'trainer-optimizer'  = @{ dir = 'RulZ-AI-Trainer-Optimizer'; name = 'RulZ AI Trainer Optimizer'; kind = 'source' }
             'comfyui-launcher'   = @{ dir = 'RulZ-ComfyUI-Launcher'; name = 'RulZ ComfyUI Launcher'; kind = 'python' }
             'model-merger'       = @{ dir = 'rulz-model-merger'; name = 'RulZ Model Merger'; kind = 'electron' }
@@ -199,6 +202,7 @@ jobs:
             'rulz-image-crawler' { (Select-String -Path "$env:DIR/crawler_app/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'hf-manager'       { (Select-String -Path "$env:DIR/rulz_hf_manager/__init__.py" -Pattern "__version__\s*=\s*'([^']+)'").Matches[0].Groups[1].Value }
             'model-library'    { (Select-String -Path "$env:DIR/rulz_model_library/__init__.py" -Pattern "__version__\s*=\s*'([^']+)'").Matches[0].Groups[1].Value }
+            'pose-match'       { (Select-String -Path "$env:DIR/posematch/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'trainer-optimizer' { (Select-String -Path "$env:DIR/rulz_optimizer/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'comfyui-launcher' { (Select-String -Path "$env:DIR/rulz_comfy_launcher/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             { $_ -in 'llm-suite', 'coding-agent', 'coding-agent-android', 'writer-android', 'model-merger' } { (Get-Content "$env:DIR/package.json" -Raw | ConvertFrom-Json).version }
@@ -364,6 +368,19 @@ jobs:
           python -m pip install --quiet -r requirements.txt pytest
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pytest -q tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Pose and Body Match's tests run offscreen on the CPU with fake pose engines. PyTorch is not installed, so the
+      # NLF tests skip, and rtmlib is not installed, so the RTMW3D-x engine tests skip. No model files are downloaded.
+      - if: env.APP == 'pose-match'
+        name: Run the Pose and Body Match tests
+        working-directory: ${{ env.DIR }}
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install --quiet -r requirements-dev.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pytest -q -p no:cacheprovider
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Trainer Optimizer's tests need no GPU, network or real AI CLI.
       - if: env.APP == 'trainer-optimizer'

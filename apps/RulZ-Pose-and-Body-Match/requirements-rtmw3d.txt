@@ -1,0 +1,4 @@
+# Installed by install.bat after requirements.txt, with: pip install --no-deps -r requirements-rtmw3d.txt
+# (--no-deps on purpose: its declared opencv and onnxruntime requirements would pull a CPU-only
+# onnxruntime next to onnxruntime-gpu, and a second OpenCV; see docs/engine-notes.md)
+rtmlib==0.0.16
