@@ -97,7 +97,17 @@ class Run(CF.Run):
         from rulztrainer import lora_merge
 
         lora_merge.preflight = lambda *a, **k: []
-        webui.subprocess.Popen = lambda *a, **k: FakeProc()
+        real_popen = webui.subprocess.Popen
+
+        def popen(*a, **k):
+            # only the training run is faked; any other process (subprocess.run uses `with Popen(...)`, e.g. a GPU
+            # or tool probe that runs on a CI runner and not here) goes to the real Popen
+            cmd = a[0] if a else k.get("args")
+            if isinstance(cmd, (list, tuple)) and "rulztrainer.train" in [str(c) for c in cmd]:
+                return FakeProc()
+            return real_popen(*a, **k)
+
+        webui.subprocess.Popen = popen
         webui._record_job = lambda pid, job_dir: None
         webui.lt_live_test = lambda *a, **k: None
         webui.JOB_FILE = self.rec.tmp / "job.json"
