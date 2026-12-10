@@ -92,13 +92,49 @@ def test_models_root(monkeypatch, tmp_path):
     assert rtmw3d._default_models_root() == tmp_path / "elsewhere"
 
 
-def test_load_failed_message_names_the_setup_step(monkeypatch):
+def test_load_failed_message_names_the_setup_step(monkeypatch, tmp_path):
+    from posematch.ui import errors
+
+    monkeypatch.setattr(errors, "_APP_FOLDER", tmp_path)  # a folder without Setup models.bat
     exc = EngineLoadError("FileNotFoundError", "model missing", "nlf-l")
     text = HostError.from_exception(exc).message
     assert "run python -m posematch.modelfiles" in text and "model missing" in text
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     text = HostError.from_exception(exc).message
     assert "run Setup models.cmd in the app folder" in text and "model missing" in text
+
+
+def test_load_failed_message_names_the_bat_in_a_source_install(monkeypatch, tmp_path):
+    from posematch.ui import errors
+
+    exc = EngineLoadError("FileNotFoundError", "model missing", "nlf-l")
+    monkeypatch.setattr(errors, "_APP_FOLDER", tmp_path)
+    assert "run python -m posematch.modelfiles" in HostError.from_exception(exc).message
+    (tmp_path / "Setup models.bat").write_text("@echo off")
+    text = HostError.from_exception(exc).message
+    assert "run Setup models.bat in the app folder" in text and "model missing" in text
+    monkeypatch.setattr(sys, "frozen", True, raising=False)  # the frozen wording is unchanged
+    assert "run Setup models.cmd in the app folder" in HostError.from_exception(exc).message
+
+
+def test_the_source_install_has_its_bat_files():
+    from posematch.ui import errors
+
+    assert (errors._APP_FOLDER / "Setup models.bat").is_file()
+    assert (errors._APP_FOLDER / "install.bat").is_file()
+
+
+def test_worker_command_swaps_pythonw_for_python(monkeypatch, tmp_path):
+    scripts = tmp_path / "Scripts"
+    scripts.mkdir()
+    (scripts / "python.exe").write_bytes(b"")
+    (scripts / "pythonw.exe").write_bytes(b"")
+    monkeypatch.setattr(sys, "executable", str(scripts / "pythonw.exe"))
+    monkeypatch.setattr("posematch.engine.worker_client.os.name", "nt")
+    w = EngineWorker("fake", "cpu")
+    assert w._worker_command() == [str(scripts / "python.exe"), "-m", "posematch.engine.worker"]
+    explicit = EngineWorker("fake", "cpu", python=str(scripts / "pythonw.exe"))
+    assert explicit._worker_command()[0] == str(scripts / "pythonw.exe")  # an explicit python wins
 
 
 def test_self_check_fake_worker_round_trip(monkeypatch):

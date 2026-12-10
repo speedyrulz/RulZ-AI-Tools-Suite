@@ -430,8 +430,9 @@ def test_load_with_the_variable_hiding_every_card(small_model, monkeypatch):
     assert jit == [] and os.environ["CUDA_VISIBLE_DEVICES"] == "-1"
 
 
-def test_a_failed_load_leaves_the_engine_unloaded():
+def test_a_failed_load_leaves_the_engine_unloaded(small_model):
     e = engine_with(Stub(*people_arrays(1)))
+    e.model_path = small_model[0]  # the model file of the app folder is not needed for this
     with pytest.raises(GpuError):
         e.load("cpu")
     with pytest.raises(RuntimeError, match="before load"):

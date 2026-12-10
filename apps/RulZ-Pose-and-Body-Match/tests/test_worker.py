@@ -857,6 +857,18 @@ def test_a_card_name_becomes_its_uuid(rec, make, image, monkeypatch):
     }
 
 
+def test_auto_device_takes_the_preferred_card(rec, make, image, monkeypatch):
+    fake_cards(monkeypatch)
+    make("t-env", "auto").analyse_file(image)
+    assert read_env(rec)["device"] == UUID_B
+
+
+def test_auto_device_takes_the_first_card_when_the_preferred_one_is_missing(rec, make, image, monkeypatch):
+    monkeypatch.setattr(gpu, "list_cards", lambda: [Card(0, "NVIDIA GeForce RTX 3090", UUID_A, 20000, 24576)])
+    make("t-env", "auto").analyse_file(image)
+    assert read_env(rec)["device"] == UUID_A
+
+
 def test_an_unknown_card_fails_before_any_process_starts(rec, make, image, monkeypatch):
     fake_cards(monkeypatch)
 

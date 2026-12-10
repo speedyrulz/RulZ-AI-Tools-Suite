@@ -9,4 +9,6 @@ def engine_label(engine: str) -> str:
 
 
 def device_label(device: str) -> str:
-    return "CPU" if device.lower() == "cpu" else device
+    if device.lower() == "cpu":
+        return "CPU"
+    return "Automatic card" if device.lower() == "auto" else device

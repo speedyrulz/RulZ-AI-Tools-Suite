@@ -27,7 +27,7 @@ def test_window_opens_and_closes(qapp, tmp_path):
     assert (window.minimumWidth(), window.minimumHeight()) == MIN_SIZE == (1100, 700)
     assert window.title_label.text() == "Pose and Body Match"
     assert window.mark.pixmap() is not None and not window.mark.pixmap().isNull()
-    assert window.engine_badge.text() == "NLF · RTX 4060 Ti · not loaded"
+    assert window.engine_badge.text() == "NLF · Automatic card · not loaded"
     assert not window.grab().isNull()
     assert window.close()
     assert not (tmp_path / "settings.json").exists()  # opening writes nothing
@@ -94,7 +94,7 @@ def test_command_line_values_apply_to_this_run_and_are_not_saved(qapp, tmp_path)
     assert window.engine_badge.text() == "RTMW3D · CPU · not loaded"
     window.close()
     assert not (tmp_path / "settings.json").exists()
-    assert window.settings.engine == "nlf-l" and window.settings.device == "RTX 4060 Ti"
+    assert window.settings.engine == "nlf-l" and window.settings.device == "auto"
 
 
 def test_toggling_saves_the_theme_but_not_the_overrides(qapp, tmp_path):
@@ -103,7 +103,7 @@ def test_toggling_saves_the_theme_but_not_the_overrides(qapp, tmp_path):
     window.close()
     data = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
     assert data["theme"] == "dark"
-    assert data["engine"] == "nlf-l" and data["device"] == "RTX 4060 Ti"
+    assert data["engine"] == "nlf-l" and data["device"] == "auto"
 
 
 def test_broken_settings_file_still_opens_with_a_warning(qapp, tmp_path):

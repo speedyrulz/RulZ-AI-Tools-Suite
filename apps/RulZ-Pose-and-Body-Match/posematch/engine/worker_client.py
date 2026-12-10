@@ -343,7 +343,18 @@ class EngineWorker:
         window). An explicit `python=` always wins."""
         if not self._explicit_python and getattr(sys, "frozen", False):
             return [str(Path(sys.executable).resolve().parent / "posematch.exe"), "worker"]
-        return [self._python, "-m", "posematch.engine.worker"]
+        return [self._console_python(), "-m", "posematch.engine.worker"]
+
+    def _console_python(self) -> str:
+        """`self._python`, but python.exe when it is pythonw.exe (the window started from source
+        by start-windows.bat). The worker talks over its stdin/stdout pipes and writes to stderr,
+        and a windowless interpreter has no standard streams of its own; python.exe is started
+        with CREATE_NO_WINDOW, so it shows no console either."""
+        if not self._explicit_python and os.name == "nt":
+            path = Path(self._python)
+            if path.name.lower() == "pythonw.exe" and (path.parent / "python.exe").is_file():
+                return str(path.parent / "python.exe")
+        return self._python
 
     def _start(self) -> _Child:
         # A stop request (unload, close, idle) that arrives while the worker is being started

@@ -23,7 +23,7 @@ THEMES = ("dark", "light")
 class Settings:
     theme: str = "dark"
     engine: str = "nlf-l"
-    device: str = "RTX 4060 Ti"  # a card name, or "cpu"
+    device: str = "auto"  # a card name, "cpu", or "auto": the RTX 4060 Ti if present, else the first NVIDIA card
     idle_minutes: int = 5
     last_library: str | None = None
     pose_weight: int = 50
