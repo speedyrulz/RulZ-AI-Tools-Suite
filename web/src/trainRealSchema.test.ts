@@ -1,14 +1,21 @@
 // The model against the repository's real settings list (apps/RulzTrainer/rulztrainer/app/settings_schema.json), shaped
 // as GET /api/v1/schema serves it (schema.py build(): each entry plus form_keys from settings_form_keys.json and
-// form_key; sections from the entries; no `controls` on a server of draft version 1).
+// form_key; sections from the entries; `controls` from form_controls.json, schema.controls()).
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { buildLayout } from './trainModel'
-import type { Schema, SchemaSetting } from './trainTypes'
+import { buildLayout, raceSpecs } from './trainModel'
+import { draftFixture } from './trainFixtures'
+import type { ControlSpec, Schema, SchemaSetting } from './trainTypes'
 
 const read = (name: string) => JSON.parse(readFileSync(new URL(`../../rulztrainer/app/${name}`, import.meta.url), 'utf8'))
 const entries = read('settings_schema.json').settings as Omit<SchemaSetting, 'form_keys' | 'form_key'>[]
 const keysOf = read('settings_form_keys.json').form_keys as Record<string, string[]>
+
+const CONTROL_MEMBERS = ['label', 'min', 'max', 'step', 'placeholder', 'multiple', 'rows_of']
+/** schema.controls(): {key: {kind: ui_kind, ...CONTROL_MEMBERS present}}. */
+const controls = Object.fromEntries(
+  (read('form_controls.json').controls as Record<string, unknown>[]).map((c) => [c.key as string, { kind: c.ui_kind, ...Object.fromEntries(CONTROL_MEMBERS.filter((m) => m in c).map((m) => [m, c[m]])) } as unknown as ControlSpec])
+)
 
 /** schema.form_key(): the control of the same name, else the only one, else none. */
 const formKey = (field: string, keys: string[]) => (keys.includes(field) ? field : keys.length === 1 ? keys[0] : null)
@@ -20,7 +27,7 @@ function served(): Schema {
   const used = new Map<number, string>()
   for (const e of entries) used.set(e.section_order, e.section)
   const sections = [...used.entries()].sort((a, b) => a[0] - b[0]).map(([order, name]) => ({ name, order }))
-  return { version: 1, sections, settings }
+  return { version: 1, sections, settings, controls }
 }
 
 describe('the real settings list', () => {
@@ -39,7 +46,7 @@ describe('the real settings list', () => {
   const SHARED_PAIRS = ['datasets', 'sample_height'] // second setting of a pair that edits one control (dataset_dir + datasets, sample_width + sample_height)
 
   it('draws every control of every setting that is not level config by exactly one item', () => {
-    expect(shown.length).toBe(395)
+    expect(shown.length).toBe(396) // 395 before the model link (transformer_link, 4.79.0)
     const wrong: string[] = []
     for (const s of shown) {
       for (const k of s.form_keys) {
@@ -57,6 +64,25 @@ describe('the real settings list', () => {
     expect(left.length).toBe(7)
     expect(left.filter((k) => SHARED_PAIRS.includes(k))).toEqual(['datasets', 'sample_height'])
     expect(left.filter((k) => !SHARED_PAIRS.includes(k)).every((k) => shown.find((s) => s.key === k)!.section_order === 9)).toBe(true)
+  })
+
+  it('describes every control it draws, with a kind the page knows', () => {
+    const kinds = new Set(['number', 'text', 'textarea', 'select', 'radio', 'switch', 'checkbox', 'datasets', 'race_rows', 'merge_rows', 'file', 'folder'])
+    const drawn = items.flatMap((it) => it.controls)
+    expect(drawn.filter((k) => !controls[k])).toEqual([])
+    expect(drawn.filter((k) => !kinds.has(controls[k].kind))).toEqual([])
+    expect(controls.transformer_link.kind).toBe('text')
+  })
+
+  it('gives the race editor a control or a plain type for every setting a configuration may change', () => {
+    const rows = controls.race_configs.rows_of!
+    expect(rows.name?.kind).toBe('text')
+    const members = Object.entries(rows.settings!)
+    expect(members.length).toBeGreaterThan(100)
+    const specs = raceSpecs(schema, draftFixture())
+    // every setting with a control of a kind the pair editor can hold is offered; a few with other kinds are not
+    const missing = members.filter(([k]) => !specs.has(k)).map(([k]) => k)
+    expect(missing).toEqual([])
   })
 
   it('claims no control key twice', () => {

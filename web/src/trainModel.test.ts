@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  buildLayout, changedKeys, expertOptions, formatOverrides, gpuLabel, groupSummary, guessKind, hasExperts, isOn, itemState, moveRow, normPath, numText,
-  ownerSetting, parseNumberText, parseOverrides, parseTrainRoute, raceRowsFromValue, raceValueFromRows, sameValue, sectionCounts, setRowMember, shownItems,
-  sortIssues, tickDataset, toggleDevice, trainHref, untickDataset, controlKind, followsText, levelShows, editorShouldTake, summaryWait, draftKey
+  buildLayout, changedKeys, expertOptions, gpuLabel, groupSummary, isOn, itemState, moveRow, normPath, numText, newPair, oddText, pairFromValue, pairValue,
+  ownerSetting, parseNumberText, parseTrainRoute, raceOffer, raceRowsFromValue, raceSpecs, raceValueFromRows, sameValue, sectionCounts, setRowMember, shownItems,
+  sortIssues, tickDataset, toggleDevice, trainHref, untickDataset, controlKind, controlLabel, itemLabel, followsText, levelShows, editorShouldTake, summaryWait, draftKey
 } from './trainModel'
 import { draftFixture, schemaFixture, setting } from './trainFixtures'
 
@@ -111,17 +111,23 @@ describe('the settings model', () => {
     expect(itemState(layout.byControl.get('race_configs')!, d, layout).shown).toBe(false)
   })
 
-  it('works out the kind of a control: the schema first, else from the draft', () => {
+  it('reads the kind of a control from the settings list (every control is described)', () => {
+    expect(controlKind('dora', schema)).toBe('switch')
+    expect(controlKind('lora_rank', schema)).toBe('number')
+    expect(controlKind('network_type', schema)).toBe('select')
+    expect(controlKind('job_name', schema)).toBe('text')
+    expect(controlKind('datasets', schema)).toBe('datasets')
+    expect(controlKind('race_configs', schema)).toBe('race_rows')
+  })
+
+  it('reads a label from the draft first, then the settings list', () => {
     const d = draftFixture()
-    expect(controlKind('dora', schema, d)).toBe('switch')
-    expect(controlKind('dora', { ...schema, controls: undefined }, d)).toBe('switch')
-    expect(controlKind('lora_rank', { ...schema, controls: undefined }, d)).toBe('number')
-    expect(controlKind('network_type', { ...schema, controls: undefined }, d)).toBe('select')
-    expect(controlKind('job_name', { ...schema, controls: undefined }, d)).toBe('text')
-    expect(guessKind('datasets', [], undefined)).toBe('datasets')
-    expect(guessKind('race_configs', [], undefined)).toBe('race_rows')
-    expect(guessKind('merge_loras', [], undefined)).toBe('merge_rows')
-    expect(guessKind('x', null, undefined)).toBe('number')
+    expect(controlLabel('lora_rank', d, schema)).toBe('Rank')
+    d.fields.model_path = { label: 'Single file' }
+    expect(controlLabel('model_path', d, schema)).toBe('Single file')
+    const item = layout.byControl.get('model_path')!
+    expect(itemLabel(item, schema, d)).toBe('Single file')
+    expect(itemLabel(item, schema)).toBe('Model path')
   })
 
   it('says what a closed card holds, in one line', () => {
@@ -156,23 +162,61 @@ describe('the summary', () => {
 })
 
 describe('race configurations', () => {
-  it('reads and writes "setting=value, ..." like the classic page', () => {
-    expect(parseOverrides('learning_rate=2e-4, lora_targets=[q, k, v], dora=yes, name="a b"')).toEqual({ learning_rate: 0.0002, lora_targets: ['q', 'k', 'v'], dora: true, name: 'a b' })
-    expect(parseOverrides('')).toEqual({})
-    expect(parseOverrides('seed=7, ')).toEqual({ seed: 7 })
-    expect(() => parseOverrides('learning_rate')).toThrow("'learning_rate' is not setting=value")
-    expect(formatOverrides({ learning_rate: 0.0002, lora_targets: ['q', 'k'], dora: true, text: 'a b' })).toBe('learning_rate=0.0002, lora_targets=[q, k], dora=true, text="a b"')
+  const d = draftFixture()
+  const specs = raceSpecs(schemaFixture(), d)
+
+  it('draws each setting with its own control: the kind, the label and the choices come from the settings list and the draft', () => {
+    expect(specs.get('learning_rate')).toMatchObject({ kind: 'number', label: 'Learning rate' })
+    expect(specs.get('optimizer')).toMatchObject({ kind: 'select', choices: [['adamw', 'AdamW'], ['automagic', 'Automagic']] })
+    expect(specs.get('keel_gauge')).toMatchObject({ kind: 'switch' })
+    expect(specs.get('hull_betas')).toMatchObject({ kind: 'numbers', label: 'Hull betas' })
+    expect(specs.get('lora_targets')).toMatchObject({ kind: 'names', choices: [['q', 'q'], ['k', 'k'], ['v', 'v']] })
+    expect(specs.get('hull_face_safe')).toMatchObject({ kind: 'switch' })
   })
-  it('makes rows from the draft and the draft from rows', () => {
-    const rows = raceRowsFromValue([{ name: 'c1', learning_rate: 0.0002 }, { name: 'c2' }])
-    expect(rows).toEqual([{ name: 'c1', text: 'learning_rate=0.0002' }, { name: 'c2', text: '' }])
-    const allowed = new Set(['learning_rate', 'seed'])
-    const p = raceValueFromRows([...rows, { name: '', text: 'rank=4' }, { name: 'bad', text: 'oops' }], allowed)
-    expect(p.value[0]).toEqual({ name: 'c1', learning_rate: 0.0002 })
-    expect(p.value[2]).toEqual({ name: 'c3', rank: 4 })
-    expect(p.shared).toEqual(['', '', 'rank', ''])
-    expect(p.errors[3]).toBe("Cannot read this: 'oops' is not setting=value")
-    expect(p.errors.slice(0, 3)).toEqual(['', '', ''])
+
+  it('offers the settings by the groups of train/options, the rest under Other, and only ones with something to choose', () => {
+    const offer = raceOffer(specs, { groups: [{ name: 'LR & optimizer', keys: ['learning_rate', 'optimizer'] }, { name: 'Seed', keys: ['seed'] }] })
+    expect(offer.map((g) => g.name)).toEqual(['LR & optimizer', 'Seed', 'Other'])
+    expect(offer[2].keys).toEqual(expect.arrayContaining(['keel_gauge', 'hull_betas', 'lora_targets']))
+    const bare = raceSpecs(schemaFixture(), { ...d, fields: { ...d.fields, optimizer: {} } })
+    expect(raceOffer(bare, undefined).flatMap((g) => g.keys)).not.toContain('optimizer')
+  })
+
+  it('makes rows from the draft: a drawable pair is typed, one the editor cannot draw is kept as it came', () => {
+    const rows = raceRowsFromValue([{ name: 'c1', learning_rate: 0.0002, 'x y': 3, optimizer: 'nope', hull_betas: [0.9, 0.99] }, { name: 'c2' }], specs)
+    expect(rows[0].name).toBe('c1')
+    expect(rows[0].pairs.map((p) => [p.key, p.odd])).toEqual([['learning_rate', false], ['x y', true], ['optimizer', true], ['hull_betas', false]])
+    expect(rows[0].pairs[3].text).toBe('0.9, 0.99')
+    expect(rows[1].pairs).toEqual([])
+  })
+
+  it('makes the draft from rows: odd pairs go back untouched, an empty name is the position, an unreadable box is an error', () => {
+    const odd = { 'x y': { deep: [1, 2] } }
+    const rows = raceRowsFromValue([{ name: 'c1', learning_rate: 0.0002, ...odd }, { name: 'c2' }], specs)
+    rows.push({ name: '  ', pairs: [pairFromValue(specs.get('keel_gauge'), 'keel_gauge', true)] })
+    const p = raceValueFromRows(rows, specs)
+    expect(p.value).toEqual([{ name: 'c1', learning_rate: 0.0002, 'x y': { deep: [1, 2] } }, { name: 'c2' }, { name: 'c3', keel_gauge: true }])
+    expect(p.value[0]['x y']).toBe(rows[0].pairs[1].value) // the same value, not a copy of its text
+    expect(p.errors).toEqual(['', '', ''])
+    rows[0].pairs[0] = { ...rows[0].pairs[0], text: 'abc' }
+    expect(raceValueFromRows(rows, specs).errors[0]).toBe('Learning rate: That is not a number.')
+    rows[0].pairs[0] = { ...rows[0].pairs[0], text: '' }
+    expect(raceValueFromRows(rows, specs).errors[0]).toBe('Learning rate: Needs a number.')
+  })
+
+  it('reads typed values: numbers as numbers, a list of numbers, a text, a choice', () => {
+    expect(pairValue(specs.get('learning_rate'), pairFromValue(specs.get('learning_rate'), 'learning_rate', 0.5))).toEqual({ ok: true, value: 0.5 })
+    expect(pairValue(specs.get('hull_betas'), { key: 'hull_betas', value: [], text: '0.9 0.99, 1', odd: false })).toEqual({ ok: true, value: [0.9, 0.99, 1] })
+    expect(pairValue(specs.get('hull_betas'), { key: 'hull_betas', value: [], text: '0.9, x', odd: false }).ok).toBe(false)
+    expect(oddText({ a: 1 })).toBe('{"a":1}')
+    expect(oddText('abc')).toBe('abc')
+  })
+
+  it('starts a new pair from the draft value when its control can hold it', () => {
+    expect(newPair(specs.get('learning_rate')!, 0.001)).toMatchObject({ value: 0.001, text: '0.001', odd: false })
+    expect(newPair(specs.get('learning_rate')!, undefined)).toMatchObject({ value: 0, text: '0' })
+    expect(newPair(specs.get('optimizer')!, 'bogus')).toMatchObject({ value: 'adamw' })
+    expect(newPair(specs.get('keel_gauge')!, undefined)).toMatchObject({ value: false })
   })
 })
 
@@ -196,16 +240,15 @@ describe('datasets and merge rows', () => {
     expect(moveRow([1, 2, 3], 0, -1)).toEqual([1, 2, 3])
   })
   it('knows the experts and which models have them', () => {
-    expect(expertOptions({ both: 'Both', high: 'High' })).toEqual([['both', 'Both'], ['high', 'High']])
-    expect(expertOptions(['both', 'low'])).toEqual([['both', 'both'], ['low', 'low']])
+    expect(expertOptions([{ value: 'both', label: 'Both' }, { value: 'high', label: 'High' }])).toEqual([['both', 'Both'], ['high', 'High']])
+    expect(expertOptions(undefined, [['both', 'Both experts'], ['low', 'Low']])).toEqual([['both', 'Both experts'], ['low', 'Low']])
     expect(expertOptions(undefined)).toHaveLength(3)
-    expect(hasExperts('Wan 2.2 T2V-A14B')).toBe(true)
-    expect(hasExperts('Wan 2.2 TI2V-5B')).toBe(false)
-    expect(hasExperts(undefined)).toBe(false)
   })
   it('names GPUs and keeps the order a person ticked them in', () => {
-    expect(gpuLabel({ id: 'cuda:0', name: 'RTX 5090', vram_gb: 31.6 })).toBe('RTX 5090 (32 GB)')
-    expect(gpuLabel({ id: 'cpu', name: 'cpu' })).toBe('cpu')
+    // the server's gpus carry the picker's id as `label`; `name` and `vram_gb` stay null in this release
+    expect(gpuLabel({ id: 'cuda:0', label: 'cuda:0', name: null, vram_gb: null })).toBe('cuda:0')
+    expect(gpuLabel({ id: 'cuda:0', label: 'cuda:0', name: 'RTX 5090', vram_gb: 31.6 })).toBe('RTX 5090 (32 GB)')
+    expect(gpuLabel({ id: 'cpu', label: 'cpu' })).toBe('cpu')
     expect(toggleDevice('cuda:1', 'cuda:0', true)).toBe('cuda:1,cuda:0')
     expect(toggleDevice('cuda:1,cuda:0', 'cuda:1', false)).toBe('cuda:0')
     expect(toggleDevice('', 'cuda:0', true)).toBe('cuda:0')

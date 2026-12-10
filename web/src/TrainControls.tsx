@@ -4,11 +4,12 @@ import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 're
 import * as I from './icons'
 import { draftStore } from './trainData'
 import {
-  controlKind, followsText, gpuLabel, itemLabel, itemState, numText, parseNumberText, sameValue, shortLabel, toggleDevice,
+  controlKind, controlLabel, followsText, gpuLabel, itemLabel, itemState, numText, parseNumberText, sameValue, shortLabel, toggleDevice,
   type Item
 } from './trainModel'
 import type { ControlSpec, OptionPair } from './trainTypes'
 import { BufferedBox, KeyText, Switch, TickBox, useTrain, valueOf, type TrainCtx } from './trainCtx'
+import { LinkBox } from './TrainLink'
 import { DatasetsBody, MergeBody, RaceBody, TargetsBody } from './TrainComposite'
 
 const GPU_KEYS = new Set(['device', 'text_encoder_device'])
@@ -37,8 +38,7 @@ function NumberBox({ k, value, spec, disabled, label, describedBy }: { k: string
       }}
     />
   )
-  if (!spec?.suffix) return box
-  return <div className="tf-unit">{box}<span className="tf-unit__s">{spec.suffix}</span></div>
+  return box
 }
 
 function TextBox({ k, value, spec, disabled, label, mono, area, describedBy }: { k: string; value: unknown; spec?: ControlSpec; disabled: boolean; label: string; mono?: boolean; area?: boolean; describedBy?: string }) {
@@ -133,7 +133,7 @@ function RadioBox({ k, value, options, disabled, label, describedBy }: { k: stri
 }
 
 /** The GPUs as a list to tick; the first one ticked is the main one. */
-function GpuList({ k, value, disabled, gpus, describedBy }: { k: string; value: unknown; disabled: boolean; gpus: { id: string; name: string; vram_gb?: number }[]; describedBy?: string }) {
+function GpuList({ k, value, disabled, gpus, describedBy }: { k: string; value: unknown; disabled: boolean; gpus: NonNullable<TrainCtx['options']>['gpus']; describedBy?: string }) {
   const text = typeof value === 'string' ? value : ''
   const ids = text.split(',').map((s) => s.trim()).filter(Boolean)
   return (
@@ -153,7 +153,7 @@ function GpuList({ k, value, disabled, gpus, describedBy }: { k: string; value: 
 export function ControlView({ k, label, describedBy }: { k: string; label: string; describedBy?: string }) {
   const ctx = useTrain()
   const spec = ctx.schema?.controls?.[k]
-  const kind = controlKind(k, ctx.schema, ctx.draft)
+  const kind = controlKind(k, ctx.schema)
   const value = valueOf(ctx, k)
   const field = ctx.draft.fields[k]
   const disabled = field?.enabled === false
@@ -167,14 +167,16 @@ export function ControlView({ k, label, describedBy }: { k: string; label: strin
       return <NumberBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} />
     case 'textarea':
       return <TextBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} area />
-    case 'path':
+    case 'file':
+    case 'folder':
       return <TextBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} mono />
     case 'radio':
       return <RadioBox k={k} value={value} options={options} disabled={disabled} label={label} describedBy={describedBy} />
     case 'select':
-      if (Array.isArray(value)) return <MultiSelect k={k} value={value} options={options} disabled={disabled} label={label} describedBy={describedBy} />
+      if (spec?.multiple || Array.isArray(value)) return <MultiSelect k={k} value={Array.isArray(value) ? value : []} options={options} disabled={disabled} label={label} describedBy={describedBy} />
       return <SelectBox k={k} value={value} options={options} disabled={disabled} label={label} describedBy={describedBy} />
     default:
+      if (k === 'transformer_link') return <LinkBox k={k} label={label} disabled={disabled} describedBy={describedBy} />
       if (k === 'devices' && ctx.options?.gpus.length) return <GpuList k={k} value={value} disabled={disabled} gpus={ctx.options.gpus} describedBy={describedBy} />
       return <TextBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} />
   }
@@ -219,7 +221,7 @@ export function YoursMark({ keys, label }: { keys: string[]; label: string }) {
 
 /** The label of one control of a setting that has several: the control's own (schema `controls`), never the setting's. */
 function subLabel(k: string, ctx: TrainCtx): string | null {
-  const l = ctx.schema?.controls?.[k]?.label
+  const l = controlLabel(k, ctx.draft, ctx.schema)
   return l ? shortLabel(l) : null
 }
 
@@ -266,7 +268,7 @@ function CompositeItem({ item, keys, enabled }: { item: Item; keys: string[]; en
   const ctx = useTrain()
   const id = useId()
   const first = keys[0]
-  const label = itemLabel(item, ctx.schema)
+  const label = itemLabel(item, ctx.schema, ctx.draft)
   const marks = keys.flatMap((k) => ctx.marks[k] ?? [])
   const notes = keys.map((k) => ctx.draft.fields[k]?.note).filter((n, i, a): n is string => !!n && a.indexOf(n) === i)
   // while a reset of the setting waits or is out, its editor is switched off: nothing typed meanwhile can undo the reset
@@ -295,9 +297,9 @@ export function ItemView({ item }: { item: Item }) {
   const keys = item.controls.filter((k) => ctx.draft.fields[k]?.visible !== false && k in ctx.draft.values)
   const single = keys.length === 1
   if (item.composite) return <CompositeItem item={item} keys={keys} enabled={st.enabled} />
-  const label = itemLabel(item, ctx.schema)
+  const label = itemLabel(item, ctx.schema, ctx.draft)
   const first = keys[0]
-  const kind = controlKind(first, ctx.schema, ctx.draft)
+  const kind = controlKind(first, ctx.schema)
   const inline = single && (kind === 'switch' || kind === 'checkbox')
   const wide = (kind === 'textarea' && single) || item.setting.type === 'list[dict]'
   const head = label ?? <KeyText k={first} />

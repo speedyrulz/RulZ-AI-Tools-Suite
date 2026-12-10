@@ -10,6 +10,7 @@ import { useDraft, useSchema, useSummary, useTrainOptions, type SummaryState } f
 import { Ctx, type TrainCtx } from './trainCtx'
 import { ItemView } from './TrainControls'
 import { PhoneSummary, SummaryPanel, useActions } from './TrainSummary'
+import { NoteBar } from './TrainConfigMenu'
 import {
   changedKeys, groupSummary, groupYoursCount, parseTrainRoute, sectionCounts, shownItems, trainHref,
   type Group, type SectionModel
@@ -62,8 +63,8 @@ function useAnnounce(snap: DraftSnap, sum: SummaryState): string {
     }
     if (!wasBusy.current) return
     wasBusy.current = false
-    const bad = Object.values(snap.marks).flat().find((m) => m.kind === 'failed' || m.kind === 'old')
-    setSay(bad ? (bad.kind === 'failed' ? bad.text : `Not saved: ${bad.text}`) : 'Saved')
+    const bad = Object.values(snap.marks).flat().find((m) => m.kind === 'failed')
+    setSay(bad ? bad.text : 'Saved')
   }, [snap.busy, snap.marks])
   useEffect(() => {
     if (issues == null) return
@@ -227,6 +228,7 @@ export function TrainPage() {
       <div className={`tp${phone ? ' tp--phone' : ''}`} data-busy={snap.busy || undefined}>
         <h1 className="rz-sr">Train</h1>
         <div className="rz-sr tp-live" role="status" aria-live="polite" aria-atomic="true">{say}</div>
+        <NoteBar />
         <div className="tp-cols" ref={cols}>
           {(!phone || !sectionId) && <Outline sections={layout.sections} current={sectionId} counts={counts} onPick={pick} />}
           {(!phone || sectionId) && mainView}

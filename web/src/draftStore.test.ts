@@ -57,14 +57,6 @@ describe('DraftStore', () => {
     expect(r.store.current()?.values.dora).toBe(true)
   })
 
-  it('sends no id while the draft has none (draft version 1)', async () => {
-    const d = draftFixture({ id: undefined, version: 1 })
-    const r = rig(d, [ok(bumped(d, { dora: true }))])
-    r.store.set('dora', true)
-    await r.store.settle()
-    expect(r.calls[0].body).toEqual({ rev: 12, set: { dora: true } })
-  })
-
   it('sends nothing for a box that holds what the draft holds (32 and 32.0)', async () => {
     const r = rig(draftFixture(), [])
     r.store.set('lora_rank', 32.0, true)
@@ -169,28 +161,12 @@ describe('DraftStore', () => {
     expect(r.store.getSnapshot().marks.learning_rate).toBeUndefined()
   })
 
-  it('takes a reset on the same route, and says a version 1 server cannot', async () => {
+  it('takes a reset on the same route, with the draft id and rev', async () => {
     const d = draftFixture()
     const r = rig(d, [ok(bumped(d, { lora_alpha: 32 }))])
     r.store.reset('lora_alpha')
     await r.store.settle()
     expect(r.calls[0].body).toEqual({ rev: 12, id: '9f2c41d07ab35e61', reset: ['lora_alpha'] })
-    const old = rig(draftFixture({ id: undefined, version: 1 }), [])
-    old.store.reset('lora_alpha')
-    expect(old.calls).toEqual([])
-    expect(old.toasts[0]).toContain('cannot reset')
-  })
-
-  it('on a version 1 refusal of some keys, says so under them and sends the rest', async () => {
-    const d = draftFixture({ id: undefined, version: 1 })
-    const refuse = () => new ApiError(400, 'bad_request', 'Refused', { error: 'bad_request', keys: ['device'] })
-    const r = rig(d, [refuse, ok(bumped(d, { dora: true }))])
-    r.store.set('device', 'cpu', true)
-    r.store.set('dora', true, true)
-    await r.store.flush()
-    expect(r.calls).toHaveLength(2)
-    expect((r.calls[1].body as { set: Record<string, unknown> }).set).toEqual({ dora: true })
-    expect(r.store.getSnapshot().marks.device[0].kind).toBe('old')
   })
 
   it('fetches again for a live pair it does not hold, and not for the one it holds', async () => {
@@ -464,7 +440,7 @@ describe('DraftStore, fix round 3', () => {
     expect(m.store.getSnapshot().marks.lora_rank).toBeUndefined()
   })
 
-  it('a PATCH that succeeds clears the failed and old marks of the keys it carried', async () => {
+  it('a PATCH that succeeds clears the failed marks of the keys it carried', async () => {
     const d = draftFixture()
     const m = manual(d)
     m.store.set('lora_rank', 64)
@@ -474,8 +450,6 @@ describe('DraftStore, fix round 3', () => {
     await tick()
     expect(m.store.getSnapshot().marks.lora_rank?.[0].kind).toBe('failed')
     m.store.reset('lora_rank')
-    // reset clears it at once; put it back as the server's refusal would, then a success must clear it
-    ;(m.store as unknown as { mark(k: string[], kind: 'old', t: string): void }).mark(['lora_rank'], 'old', 'old server')
     m.sends[1].ok(bumped(d, { lora_rank: 32 }, 13))
     await tick()
     expect(m.store.getSnapshot().marks.lora_rank).toBeUndefined()
@@ -495,21 +469,6 @@ describe('DraftStore, fix round 3', () => {
 })
 
 describe('DraftStore, fix round 4', () => {
-  it('puts a reset back with the accepted keys after a version 1 refusal of other keys', async () => {
-    const d = draftFixture()
-    const m = manual(d)
-    m.store.set('dora', true)
-    m.store.set('lora_rank', 64)
-    m.store.set('device', 'cpu')
-    m.store.reset('lora_alpha')
-    m.sends[0].ok(bumped(d, { dora: true }, 13))
-    await tick()
-    expect(m.sends[1].body).toMatchObject({ set: { lora_rank: 64, device: 'cpu' }, reset: ['lora_alpha'] })
-    m.sends[1].fail(new ApiError(400, 'bad_request', 'Refused', { error: 'bad_request', keys: ['device'] }))
-    await tick()
-    expect(m.sends[2].body).toMatchObject({ set: { lora_rank: 64 }, reset: ['lora_alpha'] })
-  })
-
   it('gives up a waiting change as failed when there is still no draft after the load: one toast, no loop', async () => {
     const r = rig(null, [() => new ApiError(500, 'x', 'The settings could not be read')])
     r.store.set('dora', true)

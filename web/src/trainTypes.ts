@@ -1,7 +1,23 @@
-// The shapes of the Train page's routes (docs/new-ui-contract.md, "The settings draft" and the phase 3 release 2 text).
-// Everything the server may leave out is optional: the page reads a version 1 draft as well as a version 2 one.
+// The shapes of the Train page's routes (docs/new-ui-contract.md, "Phase 3, release 2: Train with All settings", as built).
 
-export type ControlKind = 'number' | 'text' | 'textarea' | 'select' | 'radio' | 'switch' | 'checkbox' | 'path' | 'datasets' | 'race_rows' | 'merge_rows'
+export type ControlKind =
+  | 'number' | 'text' | 'textarea' | 'select' | 'radio' | 'switch' | 'checkbox' | 'datasets' | 'race_rows' | 'merge_rows' | 'file' | 'folder'
+
+/** One member of a race row's `settings` (schema `controls.race_configs.rows_of.settings`). */
+export type RaceSettingSpec =
+  | { control: true }
+  | { type: 'number' | 'switch' | 'text'; label?: string }
+  | { type: 'numbers'; label?: string }
+  | { type: 'names'; label?: string; choices?: string[] }
+
+/** A row editor's members (`rows_of`): race rows have `name` and `settings`, Merge LoRAs rows `path`, `strength` and `expert`. */
+export interface RowsOf {
+  name?: { kind?: string; label?: string }
+  settings?: Record<string, RaceSettingSpec>
+  path?: { kind?: string; label?: string }
+  strength?: { kind?: string; label?: string; min?: number; max?: number; step?: number }
+  expert?: { kind?: string; label?: string; option_pairs?: [string, string][] }
+}
 
 export interface ControlSpec {
   kind: ControlKind
@@ -9,9 +25,12 @@ export interface ControlSpec {
   min?: number
   max?: number
   step?: number
+  /** Not in the contract: a unit shown inside the box. Kept for the fixtures' sake; the server sends none. */
   suffix?: string
   rows?: number
   placeholder?: string
+  multiple?: boolean
+  rows_of?: RowsOf
 }
 
 export interface SchemaSetting {
@@ -39,8 +58,8 @@ export interface Schema {
   version: number
   sections: SchemaSection[]
   settings: SchemaSetting[]
-  /** Draft version 2 and later: every control of the form described. Missing on the server of draft version 1. */
-  controls?: Record<string, ControlSpec>
+  /** Every control of the form described (draft version 2). */
+  controls: Record<string, ControlSpec>
 }
 
 export type OptionPair = [unknown, string]
@@ -52,6 +71,12 @@ export interface DraftField {
   follows?: string
   note?: string
   options?: OptionPair[]
+  /** Only where it differs from the schema's `controls` label (today the single-file box on Wan 2.2 A14B). */
+  label?: string
+  /** `datasets`: which of a row's own fields the classic picker shows; `merge_loras`: whether the Expert choice shows. */
+  shows?: { edit?: boolean; probe?: boolean; expert?: boolean }
+  /** `race_configs`: the server's check text per row ('' for none). A notice, not a refusal. */
+  checks?: string[]
 }
 
 export interface DraftIssue {
@@ -60,15 +85,16 @@ export interface DraftIssue {
   message: string
 }
 
+/** A draft answer's notice: `type` (null or 'warning' ...) on a draft, `level` on Start's and a run action's notices. */
 export interface Notice {
-  type?: string
+  type?: string | null
+  level?: string
   message: string
 }
 
 export interface Draft {
-  version?: number
-  /** Draft version 2: the draft's own id. Missing on version 1 (then no id is sent). */
-  id?: string
+  version: number
+  id: string
   rev: number
   values: Record<string, unknown>
   fields: Record<string, DraftField>
@@ -114,15 +140,18 @@ export interface Summary {
   changes: SummaryChange[]
   start: { can: boolean; why: string }
   queue: { can: boolean; why: string }
+  /** What only the click checks, as one sentence. */
+  later?: string
 }
 
 export interface TrainOptions {
-  gpus: { id: string; name: string; vram_gb?: number }[]
+  /** `label` is the id itself; `name` and `vram_gb` stay null in this release. */
+  gpus: { id: string; label: string; name?: string | null; vram_gb?: number | null }[]
   configs?: string[]
   megapixels: number[]
   dataset_kinds: string[]
   race?: { groups: { name: string; keys: string[] }[] }
-  merge_experts?: unknown
+  merge_experts?: { value: string; label: string }[]
 }
 
 export interface DatasetInfo {
@@ -151,8 +180,41 @@ export interface DatasetRow {
 
 export interface MergeRow {
   path: string
-  strength: number
+  strength: number | null
   expert: string
 }
 
 export type RaceRow = { name: string } & Record<string, unknown>
+
+// ---------------------------------------------------------------- config files and run actions
+
+export interface LoadedReport {
+  message: string
+  appended: string[]
+  defaults: string[]
+  ignored: string[]
+  note: string
+}
+
+export interface LoadAnswer {
+  draft: Draft
+  loaded: LoadedReport
+}
+
+export interface ToDraftAnswer {
+  draft: Draft
+  message: string
+  warnings: { level: string; message: string }[]
+}
+
+export interface QueueAgainAnswer {
+  queued: number
+  refused: { id: string; message: string }[]
+  message: string
+}
+
+export interface RunActions {
+  again: boolean
+  continue: boolean
+  queue_again: boolean
+}

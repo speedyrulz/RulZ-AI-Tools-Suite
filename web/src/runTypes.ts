@@ -1,3 +1,4 @@
+import type { RunActions } from './trainTypes'
 // The shapes of the phase 2 routes and topics (docs/new-ui-contract.md, "Phase 2: Runs").
 
 export type RowState = 'running' | 'finished' | 'failed' | 'stopped'
@@ -23,6 +24,8 @@ export interface RunRow {
   error: string | null
   experiment: { name: string; arm: string } | null
   files: boolean
+  /** What may be done with the run in the Train page and the queue (the server's rules). */
+  actions?: RunActions
 }
 
 export interface QueueRow {

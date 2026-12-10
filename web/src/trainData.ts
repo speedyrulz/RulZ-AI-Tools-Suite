@@ -7,7 +7,7 @@ import { onTopic } from './liveBus'
 import { currentState, useLiveTopics } from './store'
 import { toast } from './toast'
 import { buildLayout, draftKey, holdText, summaryWait, type Layout } from './trainModel'
-import type { DatasetInfo, Draft, Schema, Summary, TrainOptions } from './trainTypes'
+import type { DatasetInfo, Draft, Notice, Schema, Summary, TrainOptions } from './trainTypes'
 
 export const draftStore = new DraftStore({
   net: { get: (p) => getJson(p), send: (m, p, b) => sendJson(m, p, b) },
@@ -218,9 +218,14 @@ export interface ActionResult {
   run?: string
   /** A refusal belongs to the draft it was made for: this rev. */
   rev?: number
+  /** What the server said besides (Start's `notices`: the emptied boxes that use their defaults). */
+  notices?: Notice[]
 }
 
-/** Send what waits, then POST /draft/start or /draft/queue on the draft's id and rev. A refusal's text is the result's message. */
+/**
+ * Send what waits, then POST /draft/start or /draft/queue on the draft's id and rev. A refusal's text is the result's
+ * message (409 `refused`: "Not started: ..." / "Not queued: ...", 400 `invalid`: "A setting is invalid: ...").
+ */
 export async function runAction(kind: 'start' | 'queue'): Promise<ActionResult> {
   // an editor still holds text that was never sent: the server's older list would run (a click that got past the buttons)
   const held = () => {
@@ -236,15 +241,12 @@ export async function runAction(kind: 'start' | 'queue'): Promise<ActionResult> 
   if (!settled) return { ok: false, message: 'A change of yours could not be sent, so nothing was started. Look at the setting, then press the button again.', rev: draftStore.current()?.rev }
   const d = draftStore.current()
   if (!d) return { ok: false, message: 'The settings are not loaded yet.' }
-  const body: Record<string, unknown> = { rev: d.rev }
-  if (d.id != null) body.id = d.id
   const at = draftStore.startTick()
   try {
-    const r = await sendJson<{ started?: boolean; queued?: boolean; run?: string; message?: string }>('POST', `/api/v1/draft/${kind}`, body)
-    return { ok: true, message: r.message ?? (kind === 'start' ? 'Started.' : 'Added to the queue.'), run: r.run }
+    const r = await sendJson<{ started?: boolean; queued?: boolean; run?: string; message?: string; notices?: Notice[] }>('POST', `/api/v1/draft/${kind}`, { id: d.id, rev: d.rev })
+    return { ok: true, message: r.message ?? (kind === 'start' ? 'Started.' : 'Added to the queue.'), run: r.run, notices: r.notices ?? [] }
   } catch (e) {
     if (e instanceof ApiError) {
-      if (e.status === 404 || e.status === 405) return { ok: false, message: `This server is too old to ${kind === 'start' ? 'start' : 'queue'} a run from this page. Use the classic UI.`, rev: d.rev }
       if (e.status === 409 && e.code === 'rev') {
         const newer = (e.body as { draft?: Draft } | undefined)?.draft
         if (newer) draftStore.adoptFrom(newer, at)

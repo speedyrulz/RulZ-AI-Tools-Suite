@@ -10,7 +10,7 @@
 // - `skipped`, `overridden`, `notices` and `errors` of an answer are shown (marks under the control, else a toast).
 import { ApiError } from './api'
 import { sameValue } from './trainModel'
-import type { Draft, PatchAnswer } from './trainTypes'
+import type { Draft, Notice, PatchAnswer } from './trainTypes'
 
 export interface Net {
   get<T>(path: string): Promise<T>
@@ -25,8 +25,16 @@ export interface Env {
 }
 
 export interface Mark {
-  kind: 'skipped' | 'overridden' | 'old' | 'failed'
+  kind: 'skipped' | 'overridden' | 'failed'
   text: string
+}
+
+/** The two row editors: an `overridden` answer for one of them makes the editor redraw its rows from the answer. */
+export const ROW_KEYS = ['race_configs', 'merge_loras']
+
+/** A notice is a warning: a draft's notice says `type`, Start's and a run action's say `level`. */
+export function isWarning(n: Notice): boolean {
+  return n.level === 'warning' || n.type === 'warning' || n.type === 'negative'
 }
 
 export interface DraftSnap {
@@ -308,10 +316,6 @@ export class DraftStore {
 
   /** PATCH reset: the app's value again ("Follow rank again", the summary's resets). One request for all the keys. */
   reset(...keys: string[]): void {
-    if (!this.draft || this.draft.id == null) {
-      this.env.notify('This server cannot reset a single setting yet.', 'info')
-      return
-    }
     for (const key of keys) {
       delete this.pending[key]
       delete this.marks[key]
@@ -415,8 +419,7 @@ export class DraftStore {
       this.sending = body.set
       this.resetting = new Set(body.reset) // before the update: the reset counts as waiting until it counts as out
       this.emit()
-      const payload: Record<string, unknown> = { rev: this.draft!.rev }
-      if (this.draft!.id != null) payload.id = this.draft!.id
+      const payload: Record<string, unknown> = { id: this.draft!.id, rev: this.draft!.rev }
       if (Object.keys(body.set).length) payload.set = body.set
       if (body.reset.length) payload.reset = body.reset
       const at = this.startTick()
@@ -457,18 +460,6 @@ export class DraftStore {
           this.putBack(mine, body.reset)
           continue
         }
-        if (e instanceof ApiError && e.status === 400 && Array.isArray((e.body as { keys?: unknown } | undefined)?.keys)) {
-          // A server of draft version 1 refuses a whole PATCH that holds a key it does not take: say so, send the rest.
-          const keys = ((e.body as { keys: string[] }).keys).filter((k) => k in mine)
-          const rest = Object.fromEntries(Object.entries(mine).filter(([k]) => !keys.includes(k)))
-          this.mark(keys, 'old', 'This server cannot take this setting yet.')
-          if (keys.length) this.failures++
-          if (keys.length && (Object.keys(rest).length || body.reset.length)) {
-            this.putBack(rest, body.reset)
-            continue
-          }
-          if (keys.length) continue
-        }
         this.failures++
         this.retake(body.reset) // the reset did not go through: its editor shows the draft's rows again and can be used
         const text = e instanceof Error ? e.message : 'The change could not be sent.'
@@ -482,12 +473,7 @@ export class DraftStore {
 
   /** A mark under each control whose change was not saved; it goes when the person changes the control again. */
   private failed(keys: string[], why: string): void {
-    this.mark(keys, 'failed', `Not saved: ${why}`)
-  }
-
-  /** A failed / old mark, but not for a key that has a newer value waiting: that one is still to be saved. */
-  private mark(keys: string[], kind: 'failed' | 'old', text: string): void {
-    for (const k of keys) if (!(k in this.pending) && !this.resets.has(k)) this.marks = { ...this.marks, [k]: [{ kind, text }] }
+    for (const k of keys) if (!(k in this.pending) && !this.resets.has(k)) this.marks = { ...this.marks, [k]: [{ kind: 'failed', text: `Not saved: ${why}` }] }
     this.emit()
   }
 
@@ -495,8 +481,8 @@ export class DraftStore {
     let next = this.marks
     for (const k of keys) {
       const m = next[k]
-      if (m?.some((x) => x.kind === 'failed' || x.kind === 'old')) {
-        const rest = m.filter((x) => x.kind !== 'failed' && x.kind !== 'old')
+      if (m?.some((x) => x.kind === 'failed')) {
+        const rest = m.filter((x) => x.kind !== 'failed')
         const { [k]: _gone, ...others } = next
         next = rest.length ? { ...others, [k]: rest } : others
       }
@@ -513,14 +499,20 @@ export class DraftStore {
   private answered(a: PatchAnswer): void {
     const marks: Record<string, Mark[]> = {}
     const add = (key: string, m: Mark) => (marks[key] = [...(marks[key] ?? []), m])
+    const redraw: string[] = []
     for (const s of a.skipped ?? []) add(s.key, { kind: 'skipped', text: noteText(s.reason) })
     for (const k of a.overridden ?? []) {
       if (k in this.pending) continue
-      add(k, { kind: 'overridden', text: 'Another setting you chose set this to a different value.' })
+      if (ROW_KEYS.includes(k)) {
+        // the control keeps other rows than were sent (a name, a rounded number, an expert): the editor redraws from the answer
+        redraw.push(k)
+        add(k, { kind: 'overridden', text: 'Some values were adjusted. The rows show what was saved.' })
+      } else add(k, { kind: 'overridden', text: 'Another setting you chose set this to a different value.' })
     }
     // keep marks of keys this answer says nothing about; a key changed again loses its own in `set`
     this.marks = { ...this.marks, ...marks }
-    for (const n of a.notices ?? []) this.env.notify(n.message, n.type === 'negative' || n.type === 'warning' ? 'error' : 'info')
+    this.retake(redraw)
+    for (const n of a.notices ?? []) this.env.notify(n.message, isWarning(n) ? 'error' : 'info')
     for (const e of a.errors ?? []) this.env.notify(e, 'error')
     this.emit()
   }

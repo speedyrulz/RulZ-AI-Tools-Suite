@@ -40,7 +40,7 @@ export interface MenuItem {
 }
 
 /** A button that opens a menu (ARIA menu pattern: arrows, Home/End, Escape returns focus to the button). */
-export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string }) {
+export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string; /** A button with this text instead of the icon button. */ text?: string; /** The menu opens above its button. */ up?: boolean }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const btn = useRef<HTMLButtonElement>(null)
@@ -86,11 +86,17 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
         if (open && !(e.relatedTarget instanceof Node && root.current?.contains(e.relatedTarget))) setOpen(false)
       }}
     >
-      <button ref={btn} type="button" className={`rz-iconbtn${props.small ? ' rz-iconbtn--sm' : ''}`} aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={(e) => { e.stopPropagation(); setOpen(!open) }}>
-        <Icon className="rz-icon" aria-hidden />
-      </button>
+      {props.text ? (
+        <button ref={btn} type="button" className="rz-btn rz-btn--secondary" aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={(e) => { e.stopPropagation(); setOpen(!open) }}>
+          <Icon className="rz-icon" aria-hidden />{props.text}
+        </button>
+      ) : (
+        <button ref={btn} type="button" className={`rz-iconbtn${props.small ? ' rz-iconbtn--sm' : ''}`} aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={(e) => { e.stopPropagation(); setOpen(!open) }}>
+          <Icon className="rz-icon" aria-hidden />
+        </button>
+      )}
       {open && (
-        <div className={`rz-menu rz-popmenu${props.align === 'left' ? ' rz-popmenu--left' : ''}`} role="menu" aria-label={props.label} ref={menu}>
+        <div className={`rz-menu rz-popmenu${props.align === 'left' ? ' rz-popmenu--left' : ''}${props.up ? ' rz-popmenu--up' : ''}`} role="menu" aria-label={props.label} ref={menu}>
           {props.items.map((it, n) => {
             if (it.sep) return <div key={n} className="rz-menu__sep" role="separator" />
             const ItIcon = it.icon ? (I[it.icon] as typeof I.More) : null
