@@ -667,11 +667,26 @@ def _adam_betas(cfg: TrainConfig) -> tuple[float, float]:
     return (float(cfg.adam_beta1), float(cfg.adam_beta2))
 
 
+_compile_slabs_noted: set = set()
+
+
+def _note_compile_slabs_unused(name: str, finetune: bool) -> None:
+    # once per process and case (build_optimizer runs again for every fine-tune window)
+    key = (name, bool(finetune))
+    if key in _compile_slabs_noted:
+        return
+    _compile_slabs_noted.add(key)
+    log.info("automagic_compile_slabs has no effect here: it compiles a full fine-tune's large-weight update with "
+             "automagic4, keel or keel_fb (%s)", f"{name} is not one of them" if finetune else "this is not a fine-tune")
+
+
 def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales=None):
     """`params` may be a list of tensors or a list of param-group dicts (LoRA+). `pairs`: the (lora_down, lora_up)
     pairs among them (lora.lora_pairs), which Keel preconditions; the other optimizers ignore them. `ref_norms` and
     `scales`: each pair's frozen-weight norm and alpha / rank, for Hull."""
     name, lr, wd = trained_optimizer(cfg)  # (the optimizer effective_optimizer picks, with lr_alpha_scale applied)
+    if cfg.automagic_compile_slabs and name not in AUTOMAGIC:
+        _note_compile_slabs_unused(name, cfg.finetune)
     if name not in ("adamw", "adamw8bit") and (cfg.adam_beta1, cfg.adam_beta2, cfg.adam_eps) != (0.9, 0.99, 1e-8):
         log.info("adam_beta1 / adam_beta2 / adam_eps are ignored with %s (they set adamw and adamw8bit only)", name)
     if name == "adamw":
@@ -759,6 +774,17 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
         kw = dict(lr=cfg.learning_rate, min_lr=floor, max_lr=cfg.automagic_max_lr,
                   weight_decay=cfg.weight_decay, polarity_history=cfg.automagic_polarity_history,
                   clip_threshold=cfg.automagic_clip_threshold, fused=False)
+        # Automagic 4 (and Keel on it): a fine-tune's large weights in bigger row slabs (fewer kernel launches), and
+        # with automagic_compile_slabs their update through torch.compile
+        a4_slabs = {}
+        if cfg.finetune:
+            from .optimizers.automagic4 import FINETUNE_BUCKET_ELEMS
+
+            a4_slabs = dict(bucket_elems=FINETUNE_BUCKET_ELEMS)
+            if cfg.automagic_compile_slabs and name not in KEEL_ON_A3 and name != "automagic3":
+                a4_slabs["compile_slabs"] = True
+        if cfg.automagic_compile_slabs and "compile_slabs" not in a4_slabs:
+            _note_compile_slabs_unused(name, cfg.finetune)
         if name in KEEL:
             from .optimizers.keel import Keel, Keel3
 
@@ -779,7 +805,8 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
                        face_gain=cfg.keel_face_gain, face_gain_max=cfg.keel_face_gain_max,
                        face_gain_beta=cfg.keel_face_gain_beta, body_weight=cfg.keel_body_weight if fb else 0.0,
                        **({} if on_a3 else dict(sensitivity_quantile=cfg.automagic_sensitivity_quantile,
-                                                vote=cfg.automagic_vote, max_vote=cfg.automagic_max_lr_change)), **kw)
+                                                vote=cfg.automagic_vote, max_vote=cfg.automagic_max_lr_change,
+                                                **a4_slabs)), **kw)
             if fb and cfg.keel_lookahead and cfg.face_weight != cfg.body_weight:
                 log.info("%s: the lookahead follows the probes' combined score, weighted face %g / body %g "
                          "(face_weight, body_weight); set them equal for an equal focus", name, cfg.face_weight,
@@ -792,7 +819,7 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
                         "(8 Nov 2026), and a P-H3-Image run it ruined trained fine on automagic3")
 
             return Automagic4(params, sensitivity_quantile=cfg.automagic_sensitivity_quantile, vote=cfg.automagic_vote,
-                              max_vote=cfg.automagic_max_lr_change, **kw)
+                              max_vote=cfg.automagic_max_lr_change, **a4_slabs, **kw)
         from .optimizers.automagic3 import Automagic3
 
         return Automagic3(params, **kw)

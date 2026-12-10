@@ -178,6 +178,7 @@
   {"key": "automagic_sensitivity_quantile", "in": "w", "kind": "number", "ui_kind": "number", "label": "Sensitivity quantile", "min": 0.05, "max": 1, "step": 0.05, "value": 0.9},
   {"key": "automagic_vote", "in": "w", "kind": "select", "ui_kind": "select", "label": "Vote", "value": "graded", "option_pairs": [["graded", "graded (trend minus flips)"], ["extremes", "extremes (Automagic 3's rule)"]]},
   {"key": "automagic_max_lr_change", "in": "w", "kind": "number", "ui_kind": "number", "label": "Max lr change / step", "min": 0.001, "max": 1, "step": 0.01, "value": 0.05},
+  {"key": "automagic_compile_slabs", "in": "w", "kind": "switch", "ui_kind": "switch", "label": "Compiled fine-tune update", "value": false},
   {"key": "keel_gauge", "in": "w", "kind": "switch", "ui_kind": "switch", "label": "Gauge preconditioner", "value": true},
   {"key": "keel_gauge_eps", "in": "w", "kind": "number", "ui_kind": "number", "label": "Gauge eps", "min": 0.0001, "max": 1, "step": 0.01, "value": 0.01},
   {"key": "keel_cautious", "in": "w", "kind": "switch", "ui_kind": "switch", "label": "Cautious mask", "value": true},
