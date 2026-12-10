@@ -8,6 +8,7 @@ import { CreatePage } from './pages/CreatePage'
 import { GalleryPage } from './pages/GalleryPage'
 import { QueuePage } from './pages/QueuePage'
 import { SettingsPage } from './pages/SettingsPage'
+import { TestPage } from './pages/TestPage'
 import { useApp, type Page } from './stores/app'
 import { bootStores, startEvents } from './stores/events'
 
@@ -15,6 +16,8 @@ function CurrentPage({ page }: { page: Page }) {
   switch (page) {
     case 'create':
       return <CreatePage />
+    case 'test':
+      return <TestPage />
     case 'queue':
       return <QueuePage />
     case 'gallery':

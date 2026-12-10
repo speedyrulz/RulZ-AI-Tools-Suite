@@ -1,7 +1,7 @@
 // Every StudioApi call as an ipcMain handler on 'studio:<group>.<name>'. Arguments come from the renderer, so each is
 // checked here (types, ranges, ids) before it reaches a module; a path is never taken from the renderer.
 import type { BatchRequest, HandoffTargets, Job, LibraryItem, LoraInfo, ServerConfig, StudioSettings } from '@shared/types'
-import type { Handoff, Library, LoraCatalog, RecipeService, Scheduler } from './contracts'
+import type { Handoff, Library, LoraCatalog, RecipeService, Scheduler, TestService } from './contracts'
 import { isAllowedExternal } from './trust'
 import type { ModelService } from './models'
 import type { ServerRegistry } from './servers'
@@ -15,6 +15,9 @@ import {
   parseBatchRequest,
   parseGpu,
   parseLibraryQuery,
+  parsePromptSet,
+  parseTestSpec,
+  pngBytes,
   serverId,
   stringList,
   text
@@ -29,6 +32,7 @@ export interface IpcDeps {
   models: ModelService
   loras: LoraCatalog
   library: Library
+  tests: TestService
   handoff: Handoff
   settings: SettingsStore
   version: string
@@ -162,6 +166,18 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
       const url = own?.url ?? d.servers.config(fallback?.id ?? '')?.url ?? item.server.url
       await d.handoff.openInComfy(item, url)
     },
+
+    'tests.run': (spec) => d.tests.run(parseTestSpec(spec)),
+    'tests.preview': (spec) => d.tests.preview(parseTestSpec(spec)),
+    'tests.list': () => d.tests.list(),
+    'tests.saveGrid': (testId, png) => d.tests.saveGrid(id(testId, 'The test id'), pngBytes(png)),
+    'tests.cancel': (testId) => d.tests.cancel(id(testId, 'The test id')),
+    'tests.remove': (testId) => d.tests.remove(id(testId, 'The test id')),
+    'tests.checkpointGroups': (sid) => d.tests.checkpointGroups(sid === undefined ? undefined : serverId(sid)),
+
+    'promptSets.list': () => d.tests.promptSets(),
+    'promptSets.save': (set) => d.tests.savePromptSet(parsePromptSet(set)),
+    'promptSets.remove': (setId) => d.tests.removePromptSet(id(setId, 'The prompt set id')),
 
     'settings.get': () => d.settings.get(),
     'settings.set': (patch) => {

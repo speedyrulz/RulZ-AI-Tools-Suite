@@ -2,7 +2,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { LibraryItem, LibraryPage, LibraryQuery, StudioSettings } from '@shared/types'
+import type { LibraryItem, LibraryPage, LibraryQuery, StudioSettings, TestRun } from '@shared/types'
 import type { Library, NewResult } from '../contracts'
 import { LibraryIndex } from './db'
 import {
@@ -25,6 +25,8 @@ export interface LibraryOptions {
   getSettings: () => StudioSettings
   trash: (path: string) => Promise<void>
   makeThumbnail: (src: string, dest: string, maxPx: number) => Promise<void>
+  /** Family and label of a recipe, for a test grid's settings file (the grid has no job to take them from). */
+  recipeInfo?: (recipeId: string) => { family: string; label: string } | undefined
   now?: () => number
 }
 
@@ -92,6 +94,8 @@ function readSidecar(file: string): { item: LibraryItem } | { reason: string } {
   item.sentPrompt = typeof item.sentPrompt === 'string' ? item.sentPrompt : ''
   item.family = item.family ?? ''
   item.batchId = item.batchId ?? ''
+  item.kind = item.kind === 'grid' ? 'grid' : 'image'
+  if (typeof item.testId !== 'string' || !item.testId) delete item.testId
   return { item }
 }
 
@@ -242,15 +246,83 @@ export function createLibrary(opts: LibraryOptions): Library {
             startedAt !== undefined && finishedAt !== undefined ? Math.round((finishedAt - startedAt) / 100) / 10 : undefined
         },
         rating: 0,
-        tags: [],
+        tags: cleanTags(r.job.tags ?? []),
         apiPrompt: r.apiPrompt
       }
+      if (r.job.testId) item.testId = r.job.testId
       if (!(await createExclusive(file, r.bytes))) continue
       let sideOk: boolean
       try {
         sideOk = await createExclusive(sidecar, JSON.stringify(item, null, 2))
       } catch (e) {
         await rm(file, { force: true }).catch(() => undefined) // the picture Studio just created
+        throw e
+      }
+      if (!sideOk) {
+        await rm(file, { force: true }).catch(() => undefined)
+        continue
+      }
+      upsertNew(item)
+      return item
+    }
+    throw new Error(`No free file name for ${base} in ${dir}`)
+  }
+
+  const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+  async function addGridNow(r: {
+    run: TestRun
+    png: Uint8Array
+    width: number
+    height: number
+    server: LibraryItem['server']
+  }): Promise<LibraryItem> {
+    if (closed) throw new Error('The library is closed')
+    if (r.png.length < 8 || PNG_SIG.some((b, i) => r.png[i] !== b)) throw new Error('The grid picture is not a PNG')
+    const id = `${r.run.id}-1`
+    if (!isItemId(id, r.run.id)) throw new Error('Not a valid test id')
+    if (index.get(id)) throw new Error('This test already has a grid picture')
+    const created = now()
+    const dir = join(libDir(), dateFolder(created))
+    const safe = r.run.spec.name.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '') || 'grid'
+    const base = `${timePrefix(created)}_test_${safe}`
+    const base0 = r.run.spec.base
+    const recipe = opts.recipeInfo?.(base0.recipeId)
+    await mkdir(dir, { recursive: true })
+    if (closed) throw new Error('The library is closed')
+    for (let attempt = 0; attempt < 1000; attempt++) {
+      const stem = uniqueStem(dir, base)
+      const file = join(dir, `${stem}.png`)
+      const sidecar = join(dir, `${stem}.json`)
+      const item: LibraryItem & { test: TestRun } = {
+        id,
+        file,
+        sidecar,
+        kind: 'grid',
+        testId: r.run.id,
+        width: r.width,
+        height: r.height,
+        createdAt: created,
+        jobId: r.run.id,
+        batchId: r.run.id,
+        promptId: '',
+        settings: structuredClone(base0),
+        sentPrompt: String(base0.values.prompt ?? ''),
+        family: recipe?.family ?? '',
+        recipeLabel: recipe?.label ?? '',
+        server: { ...r.server },
+        timings: {},
+        rating: 0,
+        tags: ['test', 'grid'],
+        apiPrompt: {},
+        test: structuredClone(r.run)
+      }
+      if (!(await createExclusive(file, r.png))) continue
+      let sideOk: boolean
+      try {
+        sideOk = await createExclusive(sidecar, JSON.stringify(item, null, 2))
+      } catch (e) {
+        await rm(file, { force: true }).catch(() => undefined)
         throw e
       }
       if (!sideOk) {
@@ -309,6 +381,11 @@ export function createLibrary(opts: LibraryOptions): Library {
   return {
     add(r) {
       const run = addChain.then(() => addNow(r))
+      addChain = run.catch(() => undefined)
+      return run
+    },
+    addGrid(r) {
+      const run = addChain.then(() => addGridNow(r))
       addChain = run.catch(() => undefined)
       return run
     },

@@ -3,10 +3,11 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { app, BrowserWindow, dialog, ipcMain, net, nativeTheme, protocol, screen, shell } from 'electron'
-import type { Scheduler, Library } from './contracts'
+import type { Scheduler, Library, TestService } from './contracts'
 import { createLibrary } from './library'
 import { createRecipes } from './recipes'
 import { createScheduler } from './scheduler'
+import { createTestService } from './tests'
 import { createFileSize } from './integrations/wslFiles'
 import { createHandoff } from './integrations/handoff'
 import { createLoraCatalog } from './integrations/loras'
@@ -22,7 +23,7 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 // Must be registered before the app is ready.
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'studio-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
+  { scheme: 'studio-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }
 ])
 
 const primary = app.requestSingleInstanceLock()
@@ -152,7 +153,11 @@ function registerMediaScheme(lib: Library): void {
       if (params.length > 0 && !thumb) return notFound()
       const path = thumb ? await lib.thumbnailPath(itemId) : lib.filePath(itemId)
       if (!path || !existsSync(path)) return notFound()
-      return await net.fetch(pathToFileURL(path).toString())
+      const res = await net.fetch(pathToFileURL(path).toString())
+      // the Test page draws gallery pictures onto a canvas and exports it: the pictures must not taint it
+      const headers = new Headers(res.headers)
+      headers.set('Access-Control-Allow-Origin', '*')
+      return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
     } catch {
       return notFound()
     }
@@ -178,7 +183,11 @@ async function main(): Promise<void> {
     appDataDir: userData,
     getSettings: settings.get,
     trash: (p) => shell.trashItem(p),
-    makeThumbnail
+    makeThumbnail,
+    recipeInfo: (recipeId) => {
+      const r = recipes.get(recipeId)
+      return r ? { family: r.family, label: r.label } : undefined
+    }
   })
   const lib = library
   const loras = createLoraCatalog({ appDataDir: userData, modelLibraryIndexPath: modelLibraryIndexPath(appData) })
@@ -193,6 +202,7 @@ async function main(): Promise<void> {
     localAppData: process.env.LOCALAPPDATA
   })
 
+  let tests: TestService | undefined
   const sched = createScheduler({
     appDataDir: userData,
     servers: () => servers.handles(),
@@ -201,10 +211,16 @@ async function main(): Promise<void> {
     loraInfo: (file) => loras.get(file),
     getSettings: settings.get,
     fileSize: createFileSize(),
-    onJobs: (jobs) => send('jobs', jobs),
+    onJobs: (jobs) => {
+      send('jobs', jobs)
+      tests?.refresh()
+    },
     onPreview: (frame) => send('preview', frame),
     onServers: (status) => send('servers', status),
-    onLibraryAdded: (items) => send('libraryAdded', items)
+    onLibraryAdded: (items) => {
+      send('libraryAdded', items)
+      tests?.refresh()
+    }
   })
   scheduler = sched
 
@@ -215,9 +231,20 @@ async function main(): Promise<void> {
     isOnline: (id) => sched.status().some((s) => s.id === id && s.online)
   })
 
+  tests = createTestService({
+    appDataDir: userData,
+    recipes,
+    scheduler: sched,
+    library: lib,
+    loras: (serverId) => models.loras(serverId),
+    onTests: (list) => send('tests', list)
+  })
+  const testService = tests
+
   const handlers = createHandlers({
     servers,
     scheduler: sched,
+    tests: testService,
     recipes,
     models,
     loras,

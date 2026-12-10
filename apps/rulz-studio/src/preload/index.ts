@@ -54,13 +54,24 @@ const api: StudioApi = {
     imageGrid: call('handoff.imageGrid'),
     openInComfy: call('handoff.openInComfy')
   },
+  tests: {
+    run: call('tests.run'),
+    preview: call('tests.preview'),
+    list: call('tests.list'),
+    saveGrid: call('tests.saveGrid'),
+    cancel: call('tests.cancel'),
+    remove: call('tests.remove'),
+    checkpointGroups: call('tests.checkpointGroups')
+  },
+  promptSets: { list: call('promptSets.list'), save: call('promptSets.save'), remove: call('promptSets.remove') },
   settings: { get: call('settings.get'), set: call('settings.set'), chooseLibraryDir: call('settings.chooseLibraryDir') },
   app: { version: call('app.version'), openExternal: call('app.openExternal') },
   on: {
     jobs: (cb) => subscribe('jobs', cb),
     preview: (cb) => subscribe('preview', cb),
     servers: (cb) => subscribe('servers', cb),
-    libraryAdded: (cb) => subscribe('libraryAdded', cb)
+    libraryAdded: (cb) => subscribe('libraryAdded', cb),
+    tests: (cb) => subscribe('tests', cb)
   }
 }
 

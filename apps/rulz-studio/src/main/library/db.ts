@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { LibraryItem, LibraryPage, LibraryQuery } from '@shared/types'
 
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 const DEFAULT_LIMIT = 200
 
 const SCHEMA = `
@@ -21,10 +21,13 @@ CREATE TABLE items (
   models_lc TEXT NOT NULL,
   rating INTEGER NOT NULL,
   sidecar TEXT NOT NULL,
-  json TEXT NOT NULL
+  json TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'image',
+  test_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX idx_items_created ON items(created_at);
 CREATE INDEX idx_items_job ON items(job_id);
+CREATE INDEX idx_items_test ON items(test_id);
 CREATE TABLE tags (
   id TEXT NOT NULL,
   tag TEXT NOT NULL,
@@ -49,6 +52,7 @@ function openChecked(path: string): DatabaseSync {
     if (!check || Object.values(check)[0] !== 'ok') throw new Error('damaged')
     db.prepare('SELECT count(*) AS c FROM items').get()
     db.prepare('SELECT count(*) AS c FROM tags').get()
+    db.prepare('SELECT kind, test_id FROM items LIMIT 1').get()
     return db
   } catch (e) {
     db.close()
@@ -70,7 +74,9 @@ function itemRow(item: LibraryItem): unknown[] {
     Object.values(s.models).join('\n').toLowerCase(),
     item.rating,
     item.sidecar,
-    JSON.stringify(item)
+    JSON.stringify(item),
+    item.kind === 'grid' ? 'grid' : 'image',
+    item.testId ?? ''
   ]
 }
 
@@ -124,7 +130,7 @@ export class LibraryIndex {
     this.db
       .prepare(
         `INSERT OR REPLACE INTO items (id, job_id, batch_id, created_at, family, recipe_id, prompt_lc, loras_lc,
-          models_lc, rating, sidecar, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          models_lc, rating, sidecar, json, kind, test_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(...(itemRow(item) as never[]))
     this.db.prepare('DELETE FROM tags WHERE id = ?').run(item.id)
@@ -189,6 +195,14 @@ export class LibraryIndex {
     if (q.tag?.trim()) {
       where.push('id IN (SELECT id FROM tags WHERE tag_lc = ?)')
       args.push(q.tag.trim().toLowerCase())
+    }
+    if (q.kind === 'image' || q.kind === 'grid') {
+      where.push('kind = ?')
+      args.push(q.kind)
+    }
+    if (q.testId) {
+      where.push('test_id = ?')
+      args.push(q.testId)
     }
     if (q.minRating !== undefined && q.minRating > 0) {
       where.push('rating >= ?')

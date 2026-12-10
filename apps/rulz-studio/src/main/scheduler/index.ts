@@ -2,15 +2,17 @@
 // them through the servers' events, files the pictures in the library, and recovers after a restart.
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import type {
-  ApiGraph,
-  BatchRequest,
-  Job,
-  LibraryItem,
-  OtherJob,
-  Recipe,
-  RecipeVariant,
-  ServerStatus
+import {
+  TEST_MAX_CELLS,
+  type ApiGraph,
+  type BatchRequest,
+  type Job,
+  type JobListRequest,
+  type LibraryItem,
+  type OtherJob,
+  type Recipe,
+  type RecipeVariant,
+  type ServerStatus
 } from '@shared/types'
 import {
   ComfyHttpError,
@@ -25,7 +27,7 @@ import {
   type SystemStats
 } from '../contracts'
 import type { StudioComfyClient } from '../comfy/client'
-import { makeId, seedFor } from './ids'
+import { makeId, normalizeSeed, seedFor } from './ids'
 import { loadState, saveState, type Persisted, type PersistedStop, type Speed } from './jobs'
 import { blocker, pickServer, type PickCandidate } from './pick'
 import { cleanGpuName, describeComfyError, errMsg, hostKey, sleep, sniffExt, toGiB } from './util'
@@ -1362,6 +1364,41 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     return { batchId, jobIds }
   }
 
+  /** One batch of jobs with their own settings (test cells): seeds exactly as given (clamped like submit's). */
+  function submitJobs(req: JobListRequest): { batchId: string; jobIds: string[] } {
+    const entries = Array.isArray(req.jobs) ? req.jobs : []
+    if (entries.length < 1 || entries.length > TEST_MAX_CELLS) {
+      throw new Error(`A test queues 1 to ${TEST_MAX_CELLS} pictures, not ${entries.length}.`)
+    }
+    const t = now()
+    const batchId = makeId(t, random, usedBatchIds)
+    const tags = req.tags && req.tags.length > 0 ? [...req.tags] : undefined
+    const jobIds: string[] = []
+    entries.forEach((entry, i) => {
+      const id = makeId(t, random, usedIds)
+      const settings = structuredClone(entry.settings)
+      settings.values.seed = normalizeSeed(settings.values.seed)
+      jobs.push({
+        id,
+        batchId,
+        index: i,
+        settings,
+        sentPrompt: String(settings.values.prompt ?? ''),
+        state: 'waiting',
+        pinnedServerId: req.gpu === 'both' ? undefined : req.gpu,
+        createdAt: t,
+        resultIds: [],
+        ...(req.testId ? { testId: req.testId } : {}),
+        ...(tags ? { tags: [...tags] } : {})
+      })
+      jobIds.push(id)
+    })
+    saveNow()
+    syncServers()
+    void dispatch().catch(() => undefined)
+    return { batchId, jobIds }
+  }
+
   /** The variant's RAM figure (no file sizes are known yet at start). */
   function ramGiBOf(j: Job): number {
     return deps.recipes.get(j.settings.recipeId)?.variants.find((v) => v.id === j.settings.variantId)?.ramGiB ?? 0
@@ -1441,6 +1478,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     start,
     stop,
     submit,
+    submitJobs,
     list,
     others,
     status,

@@ -278,6 +278,8 @@ export interface LibraryItem {
   kind: 'image' | 'grid'
   /** The LoRA test this picture belongs to (a cell or the grid itself). */
   testId?: string
+  /** Grids only: the test as it was when the grid was saved (labels stay readable after the test is removed). */
+  test?: TestRun
   width: number
   height: number
   createdAt: number

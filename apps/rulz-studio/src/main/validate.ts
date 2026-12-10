@@ -1,6 +1,6 @@
 // Checks for values that come from the renderer (or from files the user can edit). Each function returns a clean copy
 // or throws an Error with a plain message; nothing here trusts a type, a range or a path.
-import type { BatchRequest, JobSettings, LibraryQuery, ParamKey, SeedMode } from '@shared/types'
+import { MAX_SEED, type BatchRequest, type JobSettings, type LibraryQuery, type ParamKey, type PromptSet, type SeedMode, type TestAxis, type TestSpec } from '@shared/types'
 
 export const PARAM_KEYS: ParamKey[] = [
   'prompt', 'negative', 'seed', 'steps', 'guidance', 'sampler', 'scheduler', 'width', 'height', 'shift'
@@ -131,6 +131,11 @@ export function parseLibraryQuery(v: unknown): LibraryQuery {
   for (const k of ['text', 'family', 'recipeId', 'lora', 'model', 'tag'] as const) {
     if (v[k] !== undefined && v[k] !== '') q[k] = text(v[k], k, 300, true)
   }
+  if (v.kind !== undefined) {
+    if (v.kind !== 'image' && v.kind !== 'grid') throw new Error('Unknown picture kind.')
+    q.kind = v.kind
+  }
+  if (v.testId !== undefined && v.testId !== '') q.testId = id(v.testId, 'The test id')
   if (v.minRating !== undefined) q.minRating = int(v.minRating, 'minRating', 0, 5)
   if (v.from !== undefined) q.from = num(v.from, 'from', 0, 1e15)
   if (v.to !== undefined) q.to = num(v.to, 'to', 0, 1e15)
@@ -141,4 +146,82 @@ export function parseLibraryQuery(v: unknown): LibraryQuery {
   if (v.offset !== undefined) q.offset = int(v.offset, 'offset', 0, 10_000_000)
   if (v.limit !== undefined) q.limit = int(v.limit, 'limit', 1, 2000)
   return q
+}
+
+// ---- LoRA tests (M2) -----------------------------------------------------------------------------------------------------
+function numberList(v: unknown, what: string, min: number, max: number, integer = false): number[] {
+  if (!Array.isArray(v) || v.length < 1 || v.length > 50) throw new Error(`${what} needs 1 to 50 values.`)
+  return v.map((x) => (integer ? int(x, what, min, max) : num(x, what, min, max)))
+}
+
+/** One axis of a test, unknown fields dropped. Deeper rules (LoRA index exists, text present...) are validateSpec's. */
+export function parseTestAxis(v: unknown): TestAxis {
+  if (!isRecord(v)) throw new Error('A test axis is missing.')
+  switch (v.kind) {
+    case 'loraStrength':
+      return { kind: 'loraStrength', loraIndex: int(v.loraIndex, 'The LoRA number', 0, 31), values: numberList(v.values, 'The LoRA strengths', -4, 4) }
+    case 'loraFile': {
+      const files = stringList(v.files, 'The LoRA files', 50, 500)
+      for (const f of files) if (f !== '') modelFile(f, 'A LoRA file')
+      if (files.length < 1) throw new Error('The LoRA files need 1 to 50 values.')
+      return { kind: 'loraFile', loraIndex: int(v.loraIndex, 'The LoRA number', 0, 31), files }
+    }
+    case 'variant': {
+      const ids = stringList(v.variantIds, 'The model variants', 50, 100)
+      if (ids.length < 1) throw new Error('The model variants need 1 to 50 values.')
+      return { kind: 'variant', variantIds: ids }
+    }
+    case 'steps':
+      return { kind: 'steps', values: numberList(v.values, 'The steps', 1, 200, true) }
+    case 'guidance':
+      return { kind: 'guidance', values: numberList(v.values, 'The guidance values', 0, 30) }
+    case 'seed':
+      return { kind: 'seed', values: numberList(v.values, 'The seeds', 0, MAX_SEED, true) }
+    case 'sampler': {
+      const values = stringList(v.values, 'The samplers', 50, 100)
+      if (values.length < 1) throw new Error('The samplers need 1 to 50 values.')
+      return { kind: 'sampler', values }
+    }
+    case 'promptReplace': {
+      const replacements = stringList(v.replacements, 'The replacements', 50, 4000)
+      if (replacements.length < 1) throw new Error('The replacements need 1 to 50 values.')
+      return { kind: 'promptReplace', find: text(v.find, 'The text to replace', 4000), replacements }
+    }
+    default:
+      throw new Error('Unknown test axis.')
+  }
+}
+
+export function parseTestSpec(v: unknown): TestSpec {
+  if (!isRecord(v)) throw new Error('The test is missing.')
+  const spec: TestSpec = {
+    name: text(v.name, 'The test name', 80),
+    base: parseJobSettings(v.base),
+    x: parseTestAxis(v.x),
+    seeds: numberList(v.seeds, 'The seeds', 0, MAX_SEED, true).slice(0, 16),
+    gpu: parseGpu(v.gpu)
+  }
+  if (Array.isArray(v.seeds) && v.seeds.length > 16) throw new Error('A test takes at most 16 seeds.')
+  if (v.y !== undefined && v.y !== null) spec.y = parseTestAxis(v.y)
+  if (v.prompts !== undefined && v.prompts !== null) {
+    const prompts = stringList(v.prompts, 'The prompts', 50, 4000)
+    if (prompts.length < 1 || prompts.some((p) => p.trim() === '')) throw new Error('A prompt set needs 1 to 50 prompts, none empty.')
+    spec.prompts = prompts
+  }
+  return spec
+}
+
+export function parsePromptSet(v: unknown): Omit<PromptSet, 'id'> & { id?: string } {
+  if (!isRecord(v)) throw new Error('The prompt set is missing.')
+  const prompts = stringList(v.prompts, 'The prompts', 50, 4000)
+  if (prompts.length < 1 || prompts.some((p) => p.trim() === '')) throw new Error('A prompt set needs 1 to 50 prompts, none empty.')
+  const out: Omit<PromptSet, 'id'> & { id?: string } = { name: text(v.name, 'The prompt set name', 80), prompts }
+  if (v.id !== undefined && v.id !== null) out.id = id(v.id, 'The prompt set id')
+  return out
+}
+
+/** PNG bytes from the renderer (structured clone gives a Uint8Array; a Node Buffer is one too). */
+export function pngBytes(v: unknown): Uint8Array {
+  if (!(v instanceof Uint8Array)) throw new Error('The grid picture must be PNG bytes.')
+  return v
 }

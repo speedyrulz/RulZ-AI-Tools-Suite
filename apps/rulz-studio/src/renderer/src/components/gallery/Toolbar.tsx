@@ -1,10 +1,11 @@
-import { Search, X } from 'lucide-react'
+import { FlaskConical, Search, X } from 'lucide-react'
 import { useMemo } from 'react'
 import { scopeOptions, type Sort } from '../../lib/gallery'
 import { hasActiveFilters } from '../../lib/gallery'
 import { useCatalog } from '../../stores/catalog'
 import { useGallery } from '../../stores/gallery'
-import { Button, Input, Select } from '../ui'
+import { useTests } from '../../stores/tests'
+import { Badge, Button, Checkbox, Input, Select } from '../ui'
 
 const SORTS: { value: Sort; label: string }[] = [
   { value: 'newest', label: 'Newest first' },
@@ -20,6 +21,7 @@ export function Toolbar() {
   const clearFilters = useGallery((s) => s.clearFilters)
   const recipes = useCatalog((s) => s.recipes)
   const scopes = useMemo(() => scopeOptions(recipes), [recipes])
+  const testName = useTests((s) => s.tests.find((t) => t.run.id === filters.testId)?.run.spec.name)
   return (
     <div className="space-y-3 border-b border-border bg-panel px-6 py-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -47,8 +49,22 @@ export function Toolbar() {
             </option>
           ))}
         </Select>
+        <Checkbox checked={filters.gridsOnly} onChange={(gridsOnly) => setFilters({ gridsOnly })}>
+          Grids only
+        </Checkbox>
         <span className="text-xs text-faint tabular-nums">{total} pictures</span>
       </div>
+      {filters.testId && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone="accent">
+            <FlaskConical size={12} />
+            {testName ? `Test: ${testName}` : 'One test'}
+            <button type="button" aria-label="Show every picture again" onClick={() => setFilters({ testId: '' })}>
+              <X size={12} />
+            </button>
+          </Badge>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-3">
         <Input aria-label="LoRA file name contains" placeholder="LoRA" className="w-44" value={filters.lora} onChange={(e) => setFilters({ lora: e.target.value })} />
         <Input aria-label="Model file name contains" placeholder="Model file" className="w-44" value={filters.model} onChange={(e) => setFilters({ model: e.target.value })} />

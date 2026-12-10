@@ -1,0 +1,179 @@
+import type { TestRun } from '@shared/types'
+import { splitFile } from './format'
+
+// Pure layout of the labelled grid picture of a LoRA test (the drawing is in gridDraw.ts).
+// Columns = the thing tested; rows = each y value x prompt x seed, labelled on the left.
+
+/** The longest side of one cell in the picture, px. */
+export const GRID_CELL_MAX = 512
+/** The longest side of the whole picture, px. */
+export const GRID_SIDE_MAX = 16384
+/** Cells are never scaled below this, even when the picture is huge. */
+export const GRID_CELL_MIN = 4
+
+// Dark values of the app's CSS tokens (src/renderer/src/styles.css, the .dark block): --bg, --panel, --panel-2,
+// --border, --text, --muted, --faint, --danger-text. The grid is always dark, whatever theme the app shows.
+export const GRID_COLORS = {
+  bg: '#050505',
+  panel: '#0c0c0e',
+  panel2: '#141417',
+  border: '#232328',
+  text: '#f2f2f3',
+  muted: '#a3a3ab',
+  faint: '#82828c',
+  dangerText: '#ff8a8e'
+}
+
+// The app's UI font (--font-sans in styles.css).
+export const GRID_FONT = "'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif"
+
+/** Sizes in px at full scale. Labels are never scaled, only the cells are. */
+export const GRID_METRICS = {
+  pad: 24,
+  gap: 8,
+  titleSize: 30,
+  titleLine: 42,
+  detailSize: 20,
+  detailLine: 28,
+  labelSize: 18,
+  labelLine: 24,
+  rowLabelW: 240,
+  colLabelLines: 2,
+  rowLabelLines: 3
+}
+
+export interface GridLayoutInput {
+  cols: number
+  rows: number
+  /** Size of the pictures as they come from the server. */
+  cellW: number
+  cellH: number
+  /** Lines under the title in the header band. */
+  detailLines: number
+}
+
+export interface GridLayout {
+  width: number
+  height: number
+  cellW: number
+  cellH: number
+  /** Top-left of cell (0, 0). */
+  originX: number
+  originY: number
+  headerH: number
+  colLabelH: number
+  rowLabelW: number
+  pad: number
+  gap: number
+  /** Factor the cells were scaled by (1 = native). */
+  scale: number
+}
+
+export function layoutGrid(input: GridLayoutInput): GridLayout {
+  const m = GRID_METRICS
+  const cols = Math.max(1, input.cols)
+  const rows = Math.max(1, input.rows)
+  const nativeW = Math.max(1, input.cellW)
+  const nativeH = Math.max(1, input.cellH)
+  const headerH = m.pad + m.titleLine + Math.max(0, input.detailLines) * m.detailLine + Math.round(m.pad / 2)
+  const colLabelH = m.colLabelLines * m.labelLine + 12
+  const fixedW = m.pad * 2 + m.rowLabelW
+  const fixedH = headerH + colLabelH + m.pad
+
+  // Longest cell side at most GRID_CELL_MAX.
+  let k = Math.min(1, GRID_CELL_MAX / Math.max(nativeW, nativeH))
+  // Then the whole picture at most GRID_SIDE_MAX per side.
+  const maxCellW = (GRID_SIDE_MAX - fixedW - (cols - 1) * m.gap) / cols
+  const maxCellH = (GRID_SIDE_MAX - fixedH - (rows - 1) * m.gap) / rows
+  k = Math.min(k, maxCellW / nativeW, maxCellH / nativeH)
+
+  const cellW = Math.max(GRID_CELL_MIN, Math.floor(nativeW * k))
+  const cellH = Math.max(GRID_CELL_MIN, Math.floor(nativeH * k))
+  return {
+    width: fixedW + cols * cellW + (cols - 1) * m.gap,
+    height: fixedH + rows * cellH + (rows - 1) * m.gap,
+    cellW,
+    cellH,
+    originX: m.pad + m.rowLabelW,
+    originY: headerH + colLabelH,
+    headerH,
+    colLabelH,
+    rowLabelW: m.rowLabelW,
+    pad: m.pad,
+    gap: m.gap,
+    scale: k
+  }
+}
+
+export function cellX(layout: GridLayout, col: number): number {
+  return layout.originX + col * (layout.cellW + layout.gap)
+}
+
+export function cellY(layout: GridLayout, row: number): number {
+  return layout.originY + row * (layout.cellH + layout.gap)
+}
+
+type Measure = (text: string) => number
+
+/** How many leading characters of `s` fit in `maxWidth` (at least 1). */
+function fitPrefix(s: string, maxWidth: number, measure: Measure): number {
+  let n = 1
+  while (n < s.length && measure(s.slice(0, n + 1)) <= maxWidth) n++
+  return n
+}
+
+/** `line` cut so that line + '…' fits. */
+export function ellipsize(line: string, maxWidth: number, measure: Measure): string {
+  let s = line
+  while (s.length > 0 && measure(`${s}…`) > maxWidth) s = s.slice(0, -1)
+  return `${s.trimEnd()}…`
+}
+
+/** Word-wraps a label into at most `maxLines` lines; when text is left over the last line ends with an ellipsis. */
+export function wrapLabel(text: string, maxWidth: number, maxLines: number, measure: Measure): string[] {
+  const words = text.split(/\s+/).filter(Boolean)
+  const lines: string[] = []
+  let cur = ''
+  for (let word of words) {
+    const joined = cur ? `${cur} ${word}` : word
+    if (measure(joined) <= maxWidth) {
+      cur = joined
+      continue
+    }
+    if (cur) lines.push(cur)
+    cur = ''
+    while (measure(word) > maxWidth) {
+      const n = fitPrefix(word, maxWidth, measure)
+      lines.push(word.slice(0, n))
+      word = word.slice(n)
+    }
+    cur = word
+  }
+  if (cur) lines.push(cur)
+  if (lines.length <= maxLines) return lines
+  const kept = lines.slice(0, maxLines)
+  kept[maxLines - 1] = ellipsize(kept[maxLines - 1], maxWidth, measure)
+  return kept
+}
+
+function loraName(file: string): string {
+  return splitFile(file).name.replace(/\.safetensors$/i, '')
+}
+
+export interface GridHeader {
+  title: string
+  lines: string[]
+}
+
+/** The header band: test name, then recipe, the base LoRAs with strengths, and the seeds. */
+export function gridHeader(run: TestRun, recipeLabel: string): GridHeader {
+  const spec = run.spec
+  const lines: string[] = []
+  lines.push(`${recipeLabel} (${spec.base.variantId})`)
+  if (spec.base.loras.length > 0) {
+    lines.push(`LoRAs: ${spec.base.loras.map((l) => `${loraName(l.file)} at ${l.strength}`).join(', ')}`)
+  }
+  const seedVaries = spec.x.kind === 'seed' || spec.y?.kind === 'seed'
+  if (!seedVaries && spec.seeds.length > 0) lines.push(`Seeds: ${spec.seeds.join(', ')}`)
+  return { title: spec.name, lines }
+}
