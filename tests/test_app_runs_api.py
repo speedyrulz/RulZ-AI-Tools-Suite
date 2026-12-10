@@ -36,7 +36,7 @@ def isolated_home(tmp_path, monkeypatch):
 def world(tmp_path, monkeypatch):
     root = tmp_path / "demo"
     info = demo_runs.build(root)
-    hooks = demo_runs.make_hooks(root, info)
+    hooks = demo_runs.make_hooks(root, info, patch=monkeypatch)  # (webui's globals pointed at DIR, put back after)
     hooks.stop_training = lambda: "Stopping after this step."
     hooks.kill_training = lambda: "Killed."
     calls = []

@@ -312,13 +312,21 @@ class Draft:
     skipped, and the answer's fields[key].visible is its opposite."""
 
     def __init__(self, factory: Callable[..., Any], path=None, log: Callable[[str], None] | None = None,
-                 gpus: Callable[[], list[str]] | None = None):
+                 gpus: Callable[[], list[str]] | None = None, link_clash: Callable[[str, str], str] | None = None):
         self.factory = factory
+        # webui.link_clash_message (Hooks.link_clash): the either-or note under transformer_link while both a link and
+        # a file are set, added here and not in the shared engine (the classic page and the model rules stay as they are)
+        self.link_clash = link_clash
         self.path = Path(path) if path is not None else None
         self.log = log or (lambda line: print(line, flush=True))
         self.gpus = gpus
         self.hidden: Callable[[str], bool] = self._table_hidden
         self.lock = threading.RLock()
+        # the replace generation: moved by every whole-draft replacement (Load, upload, Reset, Run again, Continue,
+        # Bring from the classic page, Undo) and every whole state put back (a roll-back, a fresh draft), whichever
+        # method does it (_replace, _load). The id stays over a replacement, so check-link's pin (set_if_holds) asks
+        # this number too: a check that began before a replacement writes nothing into the new settings.
+        self.generation = 0
         self._id = ""
         self._rev = 0
         self.ident: tuple[str, int] = ("", 0)  # (id, rev) as one value: the live topic reads it without the lock
@@ -557,6 +565,7 @@ class Draft:
         (its form, whose values, id and rev untouched); else a fresh draft (a new id, rev + 1 so every page fetches
         it, no Undo, saved so a restart does not bring back an older file), and the answer is (why, the reason the
         fresh draft could not be saved or None). None when nothing failed."""
+        self.generation += 1  # (every whole state put in: a check that began before it never pins into it)
         data = None
         if state is not None:
             data = {**state, "id": self.id, "rev": self.rev}
@@ -694,6 +703,12 @@ class Draft:
             add("sweep_split", rules.SWEEP_SPLIT_NOTE)
         preset = self.form.rules.labels.get("identity_preset")
         add("preset_toggle", str(getattr(preset, "text", "") or "") if preset is not None else "")
+        if self.link_clash is not None and "transformer_link" in self.form.w and "transformer_file" in self.form.w:
+            try:
+                add("transformer_link", self.link_clash(str(self.form.w["transformer_link"].value or ""),
+                                                        str(self.form.w["transformer_file"].value or "")) or "")
+            except Exception as e:  # noqa: BLE001 - only a note: a hook that broke is reported with the request
+                self._errors.append(f"The link note could not be worked out: {type(e).__name__}: {e}")
         return {k: "\n".join(v) for k, v in out.items() if v}
 
     @staticmethod
@@ -1213,6 +1228,7 @@ class Draft:
                 raise ValueError("replace() needs a config or a state")
             before = self._state()
             undo = {"state": before, "rev": self.rev, "what": what}
+            self.generation += 1  # (a replacement from a config does not go through _load)
             if config is None:
                 self._load({"kept": {}, "base": None, "base_source": None, "engine": {}, **state,
                             "origins": state.get("origins") or []}, fallback=False)  # (raises: nothing changed)
@@ -1309,6 +1325,43 @@ class Draft:
         """The draft's settings as a TrainConfig (Form.to_config; raises what it raises) when (ident, rev) is the
         draft's: (200, the config) or (409, the rev answer)."""
         return self._checked(ident, rev, lambda: self.form.to_config(), answer=False)
+
+    def config_value_checked(self, ident, rev, key: str) -> tuple[int, Any]:
+        """(200, (the draft's settings as a TrainConfig, the value control `key` holds now, the replace generation))
+        when (ident, rev) is the draft's, all read in one hold of the draft's lock; else (409, the rev answer). Raises
+        what to_config raises. check-link reads the config it checks, and the link box's value and the generation it
+        later compares (set_if_holds), here."""
+        return self._checked(ident, rev, lambda: (self.form.to_config(), copy.deepcopy(self.control(key).value),
+                                                  self.generation), answer=False)
+
+    def set_if_holds(self, ident, generation: int, key: str, expect, value) -> tuple[bool, dict]:
+        """check-link's pin: a PATCH set of `key` to `value` at the draft's current rev (an ordinary change: rev + 1,
+        whose it is by rule 2, no Undo of its own), made only while the draft still has the id `ident`, no whole-draft
+        replacement happened since `generation` was read (a Load, Reset, Undo ... of settings that hold the same link
+        is another draft's settings), and `key` still holds `expect` (compared as text without surrounding spaces, as
+        the classic Check compares its box). (applied, the draft as GET answers it); applied is True only when the
+        draft serves `value` for `key` afterwards: False when nothing was written (another draft, a replacement, the
+        value changed meanwhile, the key skipped as hidden or greyed out, the change failed and was rolled back) or a
+        rule changed the value again."""
+        def text(v) -> str:
+            return str(v if v is not None else "").strip()
+
+        with self._request():
+            applied = False
+            if (ident == self.id and generation == self.generation and key in self.keys()
+                    and text(self.control(key).value) == text(expect)):
+                status, out, pending = self._patch({"id": self.id, "rev": self.rev, "set": {key: value}})
+                if status == 200:
+                    applied = (not any(s.get("key") == key for s in out.get("skipped") or [])
+                               and text((out.get("values") or {}).get(key)) == text(value))
+                    out.pop("skipped", None)
+                    out.pop("overridden", None)
+                    body = out
+                else:
+                    body, pending = self._body()
+            else:
+                body, pending = self._body()
+        return applied, self._finish(body, pending)
 
     def run_config_checked(self, ident, rev) -> tuple[int, Any]:
         """For Start and Add to queue: (200, (the config, the number boxes to_config read empty)) when (ident, rev) is

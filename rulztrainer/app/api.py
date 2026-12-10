@@ -26,7 +26,7 @@ from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, Plain
                                  Response)
 from starlette.websockets import WebSocket
 
-from . import live, runactions, runroutes, runview, schema, security, state, trainroutes
+from . import linkroutes, live, runactions, runroutes, runview, schema, security, state, trainroutes
 from .draft import MAX_BODY, Draft
 from .runlist import RunLister
 from .runs import Resolver, contained
@@ -183,7 +183,8 @@ class NewUI:
             if self._draft is None:
                 if self.hooks.form_factory is None:
                     raise ApiError(503, "draft", "The settings draft is not available here.")
-                self._draft = Draft(self.hooks.form_factory, self.hooks.draft_file, gpus=self.hooks.gpus)
+                self._draft = Draft(self.hooks.form_factory, self.hooks.draft_file, gpus=self.hooks.gpus,
+                                    link_clash=self.hooks.link_clash)
             return self._draft
 
     def draft_topic(self) -> dict:
@@ -297,6 +298,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
                        file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)
     trainroutes.register(api, ui, json_body=json_body, read_json=read_json, no_store=NO_STORE)
     runactions.register(api, ui, json_body=json_body, no_store=NO_STORE)
+    linkroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
 
     @api.api_route("/{rest:path}", methods=ALL_METHODS, include_in_schema=False)
     def api_unknown(rest: str) -> Response:

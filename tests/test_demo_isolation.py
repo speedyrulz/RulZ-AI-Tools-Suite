@@ -1,0 +1,428 @@
+"""scripts/demo_runs.py serve keeps every changing route of the new UI inside its folder (DIR): the draft, the config
+files, the classic page's settings, Start (a fake: no trainer), Add to queue, Run again, Queue again, the model link's
+Check (no network), the Civitai token, adding a dataset folder, Stop and Kill.
+
+The test starts the demo's API in-process on a temporary DIR, calls each of those routes once (each must have worked
+and left its file in DIR), plus a Load and a Save of files outside DIR (refused) and the notifications' test message
+(sent nowhere), and checks that nothing outside DIR was created or changed: the app folder's configs/ (all of it),
+output/ (its entries, its run folders' files one level down, the queue file and its lock), the classic page's state,
+the draft, the job file, the settings file, the dataset list, the linked models folder, the real Civitai token file and
+everything in its folder (existence, size and change time only: never their content), the app folder's own entries
+and the temporary folder around DIR. No real process is started, signalled or killed: Popen, os.kill and
+webui._kill_tree are replaced, and a saved pid is adopted only at its recorded create time (a stub psutil.Process)."""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+APP = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(APP))
+sys.path.insert(0, str(APP / "scripts"))
+
+import demo_runs  # noqa: E402
+import webui  # noqa: E402
+
+from rulztrainer.app import api, jobs, security  # noqa: E402
+from rulztrainer.config import TrainConfig  # noqa: E402
+
+BASE = "http://127.0.0.1:7870"
+HERE = ("127.0.0.1", 50000)
+LINK = "https://civitai.com/models/101055?modelVersionId=128078"
+SECRET = "Zq9DemoSentinelTok3n_ABCDEFG"
+# the real places, worked out from constants that no patch touches (before make_hooks repoints anything)
+REAL_ROOT = Path(webui.__file__).resolve().parent
+REAL_TOKEN = Path.home() / ".rulztrainer" / "civitai_token.json"
+
+
+PICTURES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm"}
+KEEP = {"status.json", "train.log", "STOP", "config.yaml"}  # (a run folder's files always looked at)
+MANY = 200  # pictures in one run folder past which they are left out (the files in KEEP never are)
+
+
+def stamp(path: Path):
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_size if path.is_file() else "dir", st.st_mtime_ns)
+
+
+def entries(folder: Path, skip: set[str] = frozenset()) -> dict:
+    try:
+        return {p.name: stamp(p) for p in folder.iterdir() if p.name not in skip and p.is_file()} | \
+            {p.name + "/": "dir" for p in folder.iterdir() if p.name not in skip and p.is_dir()}
+    except OSError:
+        return {}
+
+
+def walk(folder: Path) -> dict:
+    """Every file and folder under `folder` (relative path -> size and change time); stat only, never content."""
+    out = {}
+    try:
+        for dirpath, dirnames, filenames in os.walk(folder):
+            here = Path(dirpath)
+            for n in dirnames + filenames:
+                out[str((here / n).relative_to(folder))] = stamp(here / n)
+    except OSError:
+        pass
+    return out
+
+
+def run_folders(output: Path) -> dict:
+    """output/'s folders one level deep: each folder's files (size and change time). A folder with more than MANY
+    pictures leaves its pictures out; status.json, train.log, STOP and config.yaml are always in."""
+    out = {}
+    try:
+        folders = [p for p in output.iterdir() if p.is_dir()]
+    except OSError:
+        return out
+    for f in folders:
+        try:
+            files = [p for p in f.iterdir() if p.is_file()]
+        except OSError:
+            continue
+        many = sum(p.suffix.lower() in PICTURES for p in files) > MANY
+        out[f.name] = {p.name: stamp(p) for p in files
+                       if p.name in KEEP or not (many and p.suffix.lower() in PICTURES)}
+    return out
+
+
+def snapshot(tmp: Path, demo: Path, app: Path = REAL_ROOT, token: Path = REAL_TOKEN) -> dict:
+    """What must not change: (exists, size, change time) of each place outside DIR; never a file's content. `app` and
+    `token` are the real app folder and Civitai token file (a test of this function passes a made-up tree)."""
+    out = {}
+    for rel in ("configs", "output", ".webui_form.json", ".webui_draft.json", ".webui_job.json", ".rulz_settings.json",
+                "output/_queue.json", "output/_queue.lock", "output/_autostop.json", "datasets",
+                "datasets/.rulz_datasets.json", "models/linked", "models/linked/links.json"):
+        out[f"app:{rel}"] = stamp(app / rel)
+    out["app:configs/**"] = walk(app / "configs")
+    out["app:output/*"] = entries(app / "output")
+    out["app:output/*/*"] = run_folders(app / "output")
+    out["app:*"] = {k: v for k, v in entries(app).items() if not k.endswith("/")}  # (the app folder's files)
+    out["app:*/"] = sorted(k for k in entries(app) if k.endswith("/"))
+    out["token"] = stamp(token)
+    out["token folder"] = stamp(token.parent)
+    out["token folder/**"] = walk(token.parent)
+    out["tmp"] = entries(tmp, skip={demo.name})
+    return out
+
+
+def test_the_snapshot_sees_a_change_inside_a_subfolder(tmp_path):
+    """snapshot() on a made-up app folder and home: a file changed one level down in output/, in a subfolder of
+    configs/ and in the token's folder each changes the snapshot; a picture in a run folder with many is left out."""
+    app, home = tmp_path / "app", tmp_path / "home" / ".rulztrainer"
+    run = app / "output" / "run1"
+    (app / "configs" / "sub").mkdir(parents=True)
+    run.mkdir(parents=True)
+    (home / "cache").mkdir(parents=True)
+    files = [run / "status.json", app / "configs" / "sub" / "x.yaml", home / "cache" / "a.json"]
+    for f in files:
+        f.write_text("1", encoding="utf-8")
+    demo = tmp_path / "demo"
+    demo.mkdir()
+    base = snapshot(tmp_path, demo, app=app, token=home / "civitai_token.json")
+    for f in files:
+        f.write_text("12", encoding="utf-8")  # (another size: seen whatever the clock's resolution)
+        assert snapshot(tmp_path, demo, app=app, token=home / "civitai_token.json") != base, f
+        f.write_text("1", encoding="utf-8")
+        base = snapshot(tmp_path, demo, app=app, token=home / "civitai_token.json")
+    for i in range(MANY + 1):
+        (run / f"s{i}.png").write_bytes(b"x")
+    many = snapshot(tmp_path, demo, app=app, token=home / "civitai_token.json")
+    assert "s0.png" not in many["app:output/*/*"]["run1"] and "status.json" in many["app:output/*/*"]["run1"]
+
+
+@pytest.fixture
+def no_processes(monkeypatch):
+    """No real process is started, signalled or killed by anything this test calls."""
+    calls = []
+
+    def popen(*a, **k):
+        calls.append(("Popen", a))
+        raise AssertionError("the demo started a process")
+
+    def kill(*a, **k):
+        calls.append(("kill", a))
+        raise AssertionError("the demo signalled a process")
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(os, "kill", kill)
+    monkeypatch.setattr(webui, "_kill_tree", lambda proc: calls.append(("kill_tree", getattr(proc, "pid", None))))
+    return calls
+
+
+class FakeProc:
+    """The demo's live run for Stop and Kill: a process that 'runs' (never a real one)."""
+    pid = 999_999_999
+
+    def poll(self):
+        return None
+
+
+def test_every_changing_route_stays_inside_the_demo_folder(tmp_path, monkeypatch, no_processes):
+    for k, v in demo_runs.env_for(tmp_path / "demo").items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("CIVITAI_TOKEN", raising=False)
+    demo = (tmp_path / "demo").resolve()
+    # a config file outside DIR (next to it): a Load would append to it, a Save with replace would write over it
+    outside = tmp_path / "outside.yaml"
+    old = TrainConfig(job_name="outside").to_dict()
+    for k in list(old)[-2:]:
+        old.pop(k)
+    outside.write_text(yaml.safe_dump(old, sort_keys=False), encoding="utf-8")
+    outside_bytes = outside.read_bytes()
+    before = snapshot(tmp_path, demo)
+    monkeypatch.chdir(tmp_path)  # (put back afterwards; make_hooks moves to DIR)
+
+    info = demo_runs.build(demo)
+    hooks = demo_runs.make_hooks(demo, info, patch=monkeypatch)
+    assert Path.cwd().resolve() == demo and webui.QUEUE.path == demo / "output" / "_queue.json"
+    assert jobs.JOB.job_file == demo / "job.json" and hooks.job is jobs.JOB
+    app = FastAPI()
+    ui = api.mount(app, hooks, dist_dir=tmp_path / "dist", names=set())
+    client = TestClient(app, base_url=BASE, client=HERE, raise_server_exceptions=False)
+    token = {security.TOKEN_HEADER: ui.tokens.issue()}
+
+    def call(method, path, body=None, ok=(200,), **kw):
+        r = client.request(method, "/api/v1" + path, json=body, headers=token, **kw)
+        assert r.status_code in ok, (method, path, r.status_code, r.text)
+        return r
+
+    def ident() -> dict:
+        d = ui.draft()
+        return {"id": d.id, "rev": d.rev}
+
+    def patch(changes):
+        r = call("PATCH", "/draft", {**ident(), "set": changes})
+        assert r.json()["skipped"] == [], r.text
+        return r.json()
+
+    # a dataset in DIR, so the draft can name one
+    data = demo / "dataset_a"
+    data.mkdir()
+    for i in range(3):
+        demo_runs.picture(data / f"p{i}.png", i)
+        (data / f"p{i}.txt").write_text("a photo of demo", encoding="utf-8")
+
+    # ---- the draft and the config files
+    patch({"job_name": "iso_one", "datasets": [{"path": str(data)}]})
+    size = (demo / "configs" / "demo.yaml").stat().st_size
+    out = call("POST", "/draft/load", {**ident(), "path": "configs/demo.yaml"}).json()
+    assert out["loaded"]["appended"] and (demo / "configs" / "demo.yaml").stat().st_size > size  # (appended in DIR)
+    text = yaml.safe_dump(TrainConfig(job_name="iso_upload").to_dict(), sort_keys=False)
+    call("POST", "/draft/load", {**ident(), "name": "up.yaml", "text": text})
+    out = call("POST", "/draft/save", {**ident(), "path": ""}).json()
+    assert out["path"] == "configs/iso_upload.yaml" and (demo / "configs" / "iso_upload.yaml").is_file()
+    call("POST", "/draft/reset", ident())
+    call("POST", "/draft/undo", ident())
+    assert ui.draft().whole_state()["form"]["job_name"] == "iso_upload"
+    assert "configs/demo.yaml" in call("GET", "/train/options").json()["configs"]
+
+    # ---- a Load or Save of a file outside DIR: refused, nothing read or written
+    for path in (str(outside), "../outside.yaml", str(tmp_path / "new_outside.yaml"), "../new_outside.yaml"):
+        rev = ui.draft().rev
+        r = call("POST", "/draft/load", {**ident(), "path": path}, ok=(400,))
+        assert r.json()["error"] == "bad_request" and r.json()["message"] == demo_runs.DEMO_OUTSIDE, r.text
+        r = call("POST", "/draft/save", {**ident(), "path": path, "replace": True}, ok=(400,))
+        assert r.json()["error"] == "bad_request" and r.json()["message"] == demo_runs.DEMO_OUTSIDE, r.text
+        assert ui.draft().rev == rev
+    assert outside.read_bytes() == outside_bytes and not (tmp_path / "new_outside.yaml").exists()
+
+    # ---- the classic page's settings, each way
+    call("POST", "/draft/to-classic", ident())
+    assert (demo / "classic_form.json").is_file()
+    call("POST", "/draft/from-classic", ident())
+
+    # ---- a dataset folder added to the list
+    out = call("POST", "/train/datasets", {"path": str(data)}).json()
+    assert (demo / "datasets" / ".rulz_datasets.json").is_file()
+    assert any(Path(d["path"]).resolve() == data for d in out["datasets"])
+
+    # ---- Start and Add to queue: once as the page would (whatever the checks say), once past them
+    patch({"job_name": "iso_start", "datasets": [{"path": str(data)}]})
+    call("POST", "/draft/start", ident(), ok=(200, 409))
+    call("POST", "/draft/queue", ident(), ok=(200, 409))
+    real_blocking = hooks.blocking
+    hooks.blocking = lambda cfg: {"start": [], "queue": [], "warnings": []}
+    patch({"job_name": "iso_started"})
+    out = call("POST", "/draft/start", ident()).json()
+    assert out["started"] is True and "demo" in out["message"]
+    assert (demo / "output" / "iso_started" / "config.yaml").is_file()
+    started = TrainConfig.load_report(demo / "output" / "iso_started" / "config.yaml")[0]
+    assert started.job_name == "iso_started" and Path(started.output_dir).resolve() == demo / "output"
+    patch({"job_name": "iso_queued"})
+    out = call("POST", "/draft/queue", ident()).json()
+    assert out["queued"] is True
+    queued = [e for e in webui.QUEUE.snapshot()["waiting"] if e["job"] == "iso_queued"]
+    assert len(queued) == 1 and Path(queued[0]["config"]["output_dir"]).resolve() == demo / "output"
+    hooks.blocking = real_blocking
+
+    # ---- from an old run
+    rid = info["runs"]["finished"]["id"]
+    out = call("POST", f"/runs/{rid}/to-draft", {**ident(), "mode": "again"}).json()
+    assert out["draft"]["values"]["job_name"]
+    n = len(webui.QUEUE.snapshot()["waiting"])
+    out = call("POST", "/runs/queue-again", {"ids": [rid], "seeds": "1-2", "experiment": ""}).json()
+    assert out["queued"] >= 1 and len(webui.QUEUE.snapshot()["waiting"]) == n + out["queued"]
+
+    # ---- the model link's Check (no network) and the Civitai token
+    patch({"transformer_link": LINK})
+    out = call("POST", "/draft/check-link", ident()).json()
+    assert out["ok"] is True, out["text"]
+    assert out["applied"] is True and out["link"].startswith("https://civitai.com/api/download/models/128078")
+    call("PUT", "/train/civitai-token", {"token": SECRET})
+    assert (demo / "home" / "civitai_token.json").is_file()
+    assert call("GET", "/train/civitai-token").json()["from"] == "saved"
+    call("DELETE", "/train/civitai-token")
+    assert not (demo / "home" / "civitai_token.json").exists()
+
+    # ---- the notifications' test message: sent nowhere (the demo's notifier records it)
+    channel = {"id": "c1", "kind": "ntfy", "url": "https://ntfy.invalid/demo-topic", "enabled": True}
+    out = call("POST", "/settings/notify/test", {"channel": channel}).json()
+    assert out == {"ok": True, "error": ""}
+    assert [c["url"] for c in hooks.notifier().sent] == [channel["url"]]
+    assert isinstance(hooks.notifier(), demo_runs.DemoNotifier)
+
+    # ---- Stop and Kill on the demo's live run (a fake process in a DIR job folder)
+    live = demo / "output" / "stopped-run"
+    jobs.JOB.proc, jobs.JOB.job_dir = FakeProc(), live
+    live_id = info["runs"]["stopped"]["id"]
+    call("POST", f"/runs/{live_id}/stop")
+    assert (live / "STOP").is_file()
+    call("POST", f"/runs/{live_id}/kill")
+    assert ("kill_tree", FakeProc.pid) in no_processes
+    jobs.JOB.proc = None
+
+    assert [c for c in no_processes if c[0] != "kill_tree"] == []
+    assert snapshot(tmp_path, demo) == before
+    stray = tmp_path / "stray.txt"  # (the snapshot does see a file made outside DIR)
+    stray.write_text("x", encoding="utf-8")
+    assert snapshot(tmp_path, demo) != before
+    stray.unlink()
+
+
+def demo_server(tmp_path, monkeypatch, build: bool = True, before_hooks=None):
+    """The demo's API on tmp_path/demo, everything make_hooks changes put back by monkeypatch: (demo, info, hooks,
+    ui, call). before_hooks(demo, info) runs between the build and make_hooks."""
+    for k, v in demo_runs.env_for(tmp_path / "demo").items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("CIVITAI_TOKEN", raising=False)
+    monkeypatch.chdir(tmp_path)
+    demo = (tmp_path / "demo").resolve()
+    info = demo_runs.build(demo) if build else None
+    if before_hooks is not None:
+        before_hooks(demo, info)
+    hooks = demo_runs.make_hooks(demo, info, patch=monkeypatch)
+    app = FastAPI()
+    ui = api.mount(app, hooks, dist_dir=tmp_path / "dist", names=set())
+    client = TestClient(app, base_url=BASE, client=HERE, raise_server_exceptions=False)
+    token = {security.TOKEN_HEADER: ui.tokens.issue()}
+
+    def call(method, path, body=None, ok=(200,)):
+        r = client.request(method, "/api/v1" + path, json=body, headers=token)
+        assert r.status_code in ok, (method, path, r.status_code, r.text)
+        return r
+
+    return demo, info, hooks, ui, call
+
+
+def test_make_hooks_puts_its_environment_through_the_patcher(tmp_path, monkeypatch):
+    """The variables make_hooks sets (env_for) go through `patch`: a recording patcher sees every one of them."""
+    seen = {}
+
+    class Recorder(demo_runs.Patcher):
+        @staticmethod
+        def setenv(name, value):
+            seen[name] = value
+            monkeypatch.setenv(name, value)
+
+        @staticmethod
+        def setattr(target, name, value):
+            monkeypatch.setattr(target, name, value)
+
+        @staticmethod
+        def delenv(name, raising=True):
+            monkeypatch.delenv(name, raising=raising)
+
+        @staticmethod
+        def chdir(path):
+            monkeypatch.chdir(path)
+
+    monkeypatch.chdir(tmp_path)
+    demo_runs.make_hooks(tmp_path / "demo", None, patch=Recorder())
+    assert seen == demo_runs.env_for(tmp_path / "demo")
+
+
+def test_without_the_guard_load_and_save_go_where_the_path_says(tmp_path, monkeypatch):
+    """Hooks.config_path_guard None (the classic page and the real new UI): a Load and a Save of a file outside the
+    folder work as before (here: tmp_path, next to the demo folder; nothing real is touched)."""
+    demo, _, hooks, ui, call = demo_server(tmp_path, monkeypatch, build=False)
+    hooks.config_path_guard = None
+    outside = tmp_path / "outside.yaml"
+    outside.write_text(yaml.safe_dump(TrainConfig(job_name="outside_load").to_dict(), sort_keys=False),
+                       encoding="utf-8")
+
+    def ident() -> dict:
+        d = ui.draft()
+        return {"id": d.id, "rev": d.rev}
+
+    call("POST", "/draft/load", {**ident(), "path": str(outside)})
+    assert ui.draft().whole_state()["form"]["job_name"] == "outside_load"
+    call("POST", "/draft/save", {**ident(), "path": "../saved_outside.yaml"})
+    assert TrainConfig.load_report(tmp_path / "saved_outside.yaml")[0].job_name == "outside_load"
+
+
+class StubProcess:
+    """psutil.Process for a saved pid: started at `started` (never a real process)."""
+    started = 0.0
+
+    def __init__(self, pid):
+        self.pid = pid
+
+    def create_time(self):
+        return self.started
+
+    def is_running(self):
+        return True
+
+    def status(self):
+        return "running"
+
+
+@pytest.mark.parametrize("started, adopted", [(2_000.0, False), (1_000.4, True)])
+def test_a_saved_pid_is_adopted_only_at_its_create_time(tmp_path, monkeypatch, no_processes, started, adopted):
+    """DIR/job.json names pid 4242 started at 1000.0, in the stopped run's folder. A process with that pid started at
+    another time is another process (the pid was reused): it is not adopted, and Stop and Kill do nothing to it. One
+    started within 1 s is adopted."""
+    import json
+
+    import psutil
+
+    def record(demo, info):
+        live = demo / "output" / "stopped-run"
+        assert live.is_dir()
+        (demo / "job.json").write_text(json.dumps({"pid": 4242, "create_time": 1_000.0, "job_dir": str(live)}),
+                                       encoding="utf-8")
+
+    monkeypatch.setattr(StubProcess, "started", started)
+    monkeypatch.setattr(psutil, "Process", StubProcess)
+    demo, info, hooks, ui, call = demo_server(tmp_path, monkeypatch, before_hooks=record)
+    live = demo / "output" / "stopped-run"
+    if adopted:
+        assert isinstance(jobs.JOB.adopted, StubProcess) and jobs.JOB.adopted.pid == 4242
+        assert jobs.JOB.job_dir == live
+        return
+    assert jobs.JOB.adopted is None and jobs.JOB.proc is None
+    assert demo_runs.adopt_saved_job(jobs.JOB, {"pid": 4242, "job_dir": str(live)}) is None  # (no create time)
+    assert jobs.JOB.adopted is None
+    no_processes.clear()
+    stop_before = stamp(live / "STOP")
+    rid = info["runs"]["stopped"]["id"]
+    for what in ("stop", "kill"):
+        call("POST", f"/runs/{rid}/{what}", ok=(409,))
+    assert no_processes == [] and stamp(live / "STOP") == stop_before

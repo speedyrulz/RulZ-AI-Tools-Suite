@@ -27839,7 +27839,14 @@ def new_ui_hooks():
                  run_again=lambda rec, runs: run_again_config(rec, runs),
                  continue_config=lambda rec: continue_here_config(rec),
                  queue_again=lambda *a, **k: queue_again_here(*a, **k),
-                 pulled_state_complete=lambda rec: _pulled_state_complete(rec))
+                 pulled_state_complete=lambda rec: _pulled_state_complete(rec),
+                 # ---- phase 3 release 2, stage 3d (the model link and the Civitai token)
+                 check_link=lambda cfg: check_link_config(cfg),
+                 link_clash=lambda link, file: link_clash_message(link, file),
+                 civitai_token_status=lambda: modellink.civitai_token_status(),
+                 civitai_token_line=lambda: civitai_token_line(),
+                 civitai_token_save=lambda value, remote: save_civitai_token_action(value, remote),
+                 civitai_token_clear=lambda remote: clear_civitai_token_action(remote))
 
 
 if __name__ in {"__main__", "__mp_main__"}:
