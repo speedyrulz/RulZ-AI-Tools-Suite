@@ -693,6 +693,8 @@ VISIBILITY_SITES = {
          'keel_lookahead_pullback', 'keel_pair_sigma'),
     "train tab | w['automagic_lr_reset_to'].bind_visibility_from(w['automagic_lr_reset'], 'value')":
         ('automagic_lr_reset_to',),
+    "train tab | w[lcm_key].bind_visibility_from(w['sample_sampler'], 'value', lambda x: x == 'lcm')":
+        ('sample_lcm_noise', 'sample_lcm_noise_end'),
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in ('automagic4', 'keel', 'keel_fb'))":
         ('automagic_compile_slabs', 'automagic_max_lr_change', 'automagic_sensitivity_quantile', 'automagic_vote'),
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL)":

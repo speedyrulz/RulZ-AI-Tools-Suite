@@ -808,6 +808,8 @@ VISIBLE: dict[str, dict] = {
     "turbo_lora_strength": _NOT_IN("turbo_mode", "none"),
     "sample_frames": _VIDEO,
     "sample_lora": _IN("sample_lora_mode", "file"),
+    "sample_lcm_noise": _IN("sample_sampler", "lcm"),
+    "sample_lcm_noise_end": _IN("sample_sampler", "lcm"),
     "sample_lora_strength": _NOT_IN("sample_lora_mode", "none"),
     # ---- Likeness scoring
     "nlf_model": _IN("body_score", "smplx", "smplx_ratio"),
