@@ -11,6 +11,7 @@
 //
 // Only the channels in PHONE_INVOKE are answered, and only the events in PHONE_EVENTS are sent.
 import { PHONE_ADVENTURE_CHANNELS, type AdventureIpcEvents, type AdventureIpcInvoke } from './adventure'
+import { PHONE_GUIDED_CHANNELS, type GuidedIpcEvents, type GuidedIpcInvoke } from './guided'
 import type {
   BibleEntry,
   CheckFinding,
@@ -274,18 +275,33 @@ export const PHONE_WRITING_CHANNELS = [
 // Adventure mode (src/shared/adventure.ts): PHONE_ADVENTURE_CHANNELS leaves out the desktop-only deletes and the save
 // dialog. A computer older than the phone refuses these channels ("That is not available from the phone."); the
 // phone says to update RulZ LLM Suite then. PHONE_PROTOCOL stays 1, so older phones keep working with newer computers.
-export const PHONE_INVOKE: ReadonlySet<string> = new Set<string>([...PHONE_NOVEL_CHANNELS, ...PHONE_WRITING_CHANNELS, ...PHONE_ADVENTURE_CHANNELS])
+// Guided writing (src/shared/guided.ts) is added the same way: an older computer refuses its channels and the phone
+// shows GUIDED_PHONE_UPDATE_MESSAGE.
+export const PHONE_INVOKE: ReadonlySet<string> = new Set<string>([
+  ...PHONE_NOVEL_CHANNELS,
+  ...PHONE_WRITING_CHANNELS,
+  ...PHONE_ADVENTURE_CHANNELS,
+  ...PHONE_GUIDED_CHANNELS
+])
 
-export type PhoneEventChannel = 'novel:changed' | 'writing:job' | 'adventure:job' | 'adventure:changed'
-export const PHONE_EVENTS: ReadonlySet<string> = new Set<PhoneEventChannel>(['novel:changed', 'writing:job', 'adventure:job', 'adventure:changed'])
+export type PhoneEventChannel = 'novel:changed' | 'writing:job' | 'adventure:job' | 'adventure:changed' | 'guided:job' | 'guided:changed'
+export const PHONE_EVENTS: ReadonlySet<string> = new Set<PhoneEventChannel>([
+  'novel:changed',
+  'writing:job',
+  'adventure:job',
+  'adventure:changed',
+  'guided:job',
+  'guided:changed'
+])
 
 /** Typed view of what the phone can call (for the phone's remote.invoke). */
 export type PhoneInvoke = Pick<NovelIpcInvoke, (typeof PHONE_NOVEL_CHANNELS)[number]> &
   WritingIpcInvoke &
-  Pick<AdventureIpcInvoke, (typeof PHONE_ADVENTURE_CHANNELS)[number]>
+  Pick<AdventureIpcInvoke, (typeof PHONE_ADVENTURE_CHANNELS)[number]> &
+  GuidedIpcInvoke
 export type PhoneInvokeChannel = keyof PhoneInvoke
 
-export interface PhoneEvents extends AdventureIpcEvents {
+export interface PhoneEvents extends AdventureIpcEvents, GuidedIpcEvents {
   'novel:changed': NovelChange
   'writing:job': WritingJob
 }

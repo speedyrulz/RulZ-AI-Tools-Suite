@@ -83,16 +83,17 @@ export function rentalById(state: RemoteState | null, id: number): RemoteState['
 
 /**
  * Loads a set-up remote model on a running rental (config null = the model's saved settings). It never rents or
- * starts anything: a refusal comes back as a sentence in a toast. Null on failure.
+ * starts anything: a refusal comes back as a sentence in a toast. Null on failure. Main refuses it while a job holds the
+ * model gate, unless `gateToken` is that job's (a load by hand from the picker, the reload bar or the rental card has none).
  */
-export async function loadRemoteModel(rentalId: number, modelId: string, config: LoadConfig | null = null): Promise<LoadedInstance | null> {
+export async function loadRemoteModel(rentalId: number, modelId: string, config: LoadConfig | null = null, gateToken?: string): Promise<LoadedInstance | null> {
   if (wbenchRunning()) {
     toast(WBENCH_BUSY)
     return null
   }
   useModels.getState().setActive(modelId)
   try {
-    return await invoke('remote:load', rentalId, modelId, config)
+    return await invoke('remote:load', rentalId, modelId, config, gateToken)
   } catch (e) {
     const [first, ...rest] = errorMessage(e).split('\n')
     toast.error(first, { description: rest.join('\n') || undefined, duration: 20000 })

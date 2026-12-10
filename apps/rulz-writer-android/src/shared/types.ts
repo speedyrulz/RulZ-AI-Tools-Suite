@@ -1,4 +1,5 @@
 // Types shared by the main process, the preload bridge and the renderer.
+import type { CloudModelTag } from './cloud'
 import type { RemoteHost } from './remote'
 
 export type Theme = 'dark' | 'light' | 'system'
@@ -222,6 +223,12 @@ export interface ReSettings {
   recordApi: boolean
   /** Rounds of tool calls a clone session may make (rebuilding takes far more than answering). */
   cloneMaxToolRounds: number
+  /** Offer skills (a list in the system prompt and the rulz__load_skill tool) in interactive RE and clone sessions. */
+  skills: boolean
+  /** Folder with the user's own skills (`<name>/SKILL.md`); theirs win over the bundled ones. Empty = none. */
+  skillsDir: string
+  /** The Practice tasks panel's "Start next task" offers skills (batch runs have their own switch). */
+  practiceSkills: boolean
 }
 
 /** A clone session rebuilds part or all of the target as new source code in `outputDir`. */
@@ -256,6 +263,17 @@ export interface ReSession {
   practice?: { taskId: string; family: string; tier: string; answer?: string; expected?: string; kitDir?: string }
   /** Set for a clone session. */
   clone?: ReClone
+  /** The session's system prompt lists skills and it has the rulz__load_skill tool. Absent = no skills (older sessions). */
+  skills?: boolean
+}
+
+/** What the skill library holds, for the system prompt and the settings line. */
+export interface ReSkillsInfo {
+  /** The system prompt section; '' when there are no skills. */
+  section: string
+  count: number
+  bundled: number
+  user: number
 }
 
 /** One RE session's recorded data, as listed on the Reverse Engineering page. */
@@ -329,7 +347,7 @@ export interface ReOverview {
   /** Newest first. */
   sessions: ReSessionSummary[]
   /** `model`: the model key the counts are for (see modelKey); present only when the overview was asked for one model. */
-  practice: { kitDir: string; error?: string; model?: string; tasks: RePracticeTaskStats[] }
+  practice: { kitDir: string; error?: string; warning?: string; model?: string; sets: RePracticeSet[]; tasks: RePracticeTaskStats[] }
   /** Prompt templates; {target} is replaced by the target path. */
   goals: { label: string; text: string }[]
   clonePieces: { label: string; text: string }[]
@@ -343,12 +361,44 @@ export interface RePracticeTask {
   binary: string
   /** Prompt with {exe} filled in for the task's work folder. */
   prompt: string
+  /** Id of the task set (folder of generated tasks) the task belongs to; 'original' is <kit>/build. */
+  set: string
+}
+
+/** A folder of generated tasks: the original (<kit>/build) or one under <kit>/sets/<id>. */
+export interface RePracticeSet {
+  id: string
+  label: string
+  count: number
+  created?: string
+  families: string[]
+  seed?: number
 }
 
 export interface RePracticeInfo {
   kitDir: string
   error?: string
+  /** Set when something is odd but the list is usable (a task id in two sets). */
+  warning?: string
   tasks: RePracticeTask[]
+  /** Task sets, the original first. */
+  sets: RePracticeSet[]
+}
+
+/** What re:generateSet takes (the main process checks every field again). */
+export interface ReGenerateRequest {
+  label: string
+  perFamily: number
+  families: string[]
+  /** Integer 0..2^31-1; random when left out. */
+  seed?: number
+}
+
+/** Progress of the running set generation (re:generateProgress). */
+export interface ReGenerateProgress {
+  done: number
+  total: number
+  line: string
 }
 
 export interface ReExportOptions {
@@ -438,6 +488,8 @@ export interface ToolRequest {
   files?: FileToolScope
   /** Practice sessions: leave out the built-in tools they never get (read_pdf). */
   practice?: boolean
+  /** RE sessions with skills on: offer the rulz__load_skill tool. */
+  skills?: boolean
 }
 
 /** Where the built-in write_file and read_file tools may work (clone sessions only). */
@@ -529,9 +581,20 @@ export interface GgufInfo {
   expertUsedCount?: number
   /** Bytes of routed-expert weights per layer (all shards), for the MoE offload estimate. */
   expertBytesByLayer?: number[]
+  /**
+   * Bytes of every tensor (all shards), for tensor overrides: layer tensors under "blk.#.<rest>" with one size per
+   * layer, others under their own name with one size.
+   */
+  tensorSizes?: Record<string, number | number[]>
   slidingWindow?: number
   /** Share of layers using sliding-window attention (their KV cache is capped at the window). */
   slidingWindowFraction?: number
+  /** Per-layer sliding-window flags (true = sliding window) when the GGUF lists them; the loop layout needs them per layer. */
+  slidingWindowPattern?: boolean[]
+  /** Output vocabulary size (<arch>.vocab_size); sizes the logits scratch buffer of Inkling models. */
+  vocabSize?: number
+  /** inkling2_loop: layers [start, end) are run `count` times; llama.cpp keeps a KV cache slot for every pass. */
+  loop?: { start: number; end: number; count: number; varying: boolean }
   hasChatTemplate: boolean
   /** Built-in multi-token-prediction layers (nextn), usable as a draft without a separate file. */
   mtpLayers?: number
@@ -620,9 +683,14 @@ export interface ModelEntry {
   modifiedAt: number
   /** Runs on a vast.ai rental (docs/vast-design.md); path, files and sidecars then describe the source, not files to load here. */
   remote?: boolean
+  /** A remote Hugging Face model's architecture and name, read from the start of its file; `info` stays null for it. */
+  remoteArch?: { architecture: string; name?: string }
+  /** An OpenRouter model (docs/cloud-design.md): not a file, no load settings; never set together with `remote`. */
+  cloud?: CloudModelTag
 }
 
 export interface MemoryEstimate {
+  calibration?: { kind: 'measured' | 'corrected'; rawGpuBytes: number; samples: number; newest: number; promptTokens: number; otherBuild: boolean; offsetBytes: number }
   weightsBytes: number
   kvBytes: number | null
   overheadBytes: number
@@ -637,8 +705,32 @@ export interface MemoryEstimate {
   perGpu: GpuEstimate[]
   /** Expert weights the MoE offload setting keeps in system RAM (0 when off or unknown). */
   cpuExpertBytes: number
+  /** Other weights that the tensor override rules keep in system RAM (0 when none or unknown). */
+  cpuOverrideBytes?: number
   /** LoRA adapter weights included in the totals (0 when none). */
   adapterBytes: number
+  /** Inkling models: the prompt scratch buffer (relative-position bias) that is part of the GPU numbers. */
+  scratch?: ScratchEstimate
+  /** Inkling loop models: the --tensor-split LLM Suite passes so the weights land as the settings say. */
+  loopSplit?: LoopSplitInfo
+}
+
+export interface ScratchEstimate {
+  /** The scratch buffer of the GPU that overflows, else the largest one on a GPU (all of it when GPUs are unknown). */
+  bytes: number
+  /** Micro-batch size the estimate used. */
+  ubatch: number
+  /** The GPU whose scratch buffer does not fit although its weights do; null when none. */
+  overflowGpu: number | null
+  /** Largest micro-batch (512, 256, 128, 64, 32) below the used one with which every GPU fits; null when none does or none is needed. */
+  suggestedUbatch: number | null
+}
+
+export interface LoopSplitInfo {
+  /** The value after --tensor-split. */
+  passed: string
+  /** The weight split the user asked for (or free memory gives), in whole percents per GPU. */
+  percents: number[]
 }
 
 export interface GpuEstimate {
@@ -693,6 +785,8 @@ export interface LoadedInstance {
   host?: RemoteHost
   /** The connection to the rental is being re-made; the model is still loaded. */
   reconnecting?: boolean
+  /** A connected OpenRouter model: no process, no port (0), no GPU; requests go through InstanceManager.fetch. */
+  cloud?: { provider: 'openrouter'; free: boolean }
 }
 
 export interface InstanceErrorEvent {
@@ -741,6 +835,8 @@ export interface GenerationStats {
   totalMs?: number
   stopReason?: string
   modelName?: string
+  /** What OpenRouter charged for this reply, in micro-dollars (cloud models only). */
+  costMicro?: number
 }
 
 export interface ChatMessage {
@@ -852,6 +948,11 @@ export interface ChatRequest {
   adapters?: LoadAdapter[] | null
   /** The caller already fitted the messages to the context (Writing mode): do not trim; fail if too large. */
   prefitted?: boolean
+  /**
+   * The window's model-gate token (gate:take). A window request to a model on this PC or a rental is refused without the
+   * current holder's token. Main strips it before the request runs.
+   */
+  gateToken?: string
 }
 
 export type StreamEvent =
@@ -859,4 +960,5 @@ export type StreamEvent =
   | { type: 'delta'; requestId: string; content?: string; reasoning?: string }
   | { type: 'done'; requestId: string; stats: GenerationStats; reasoningMs?: number; toolCalls?: WireToolCall[] }
   /** `transport`: the server could not be reached or the connection broke; says nothing about the model. */
-  | { type: 'error'; requestId: string; error: string; stats?: GenerationStats; transport?: boolean }
+  /** `fatal`: the same request would fail again (spending limit, key, credits), so a batch run stops. */
+  | { type: 'error'; requestId: string; error: string; stats?: GenerationStats; transport?: boolean; fatal?: boolean }

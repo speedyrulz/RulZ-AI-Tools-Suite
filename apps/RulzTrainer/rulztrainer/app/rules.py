@@ -31,7 +31,8 @@ from rulztrainer import combined as _combined
 from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO_DEFAULT_OFF,
                                 AUTOMAGIC, KEEL, KEEL_FB, MEGAPIXEL_CHOICES, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
                                 VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
-                                detect_video_data_preset, effective_optimizer, video_data_preset, weight_noise_reason)
+                                detect_video_data_preset, effective_optimizer, sample_size_defaults, video_data_preset,
+                                weight_noise_reason)
 
 # ---------------------------------------------------------------- controls
 
@@ -1416,6 +1417,7 @@ class RulesEngine:
             old_turbo = self.turbo_on()
             self.follow_family_turbo(self.target_family, family)
             self.follow_sample_defaults(self.target_family, family, old_turbo, self.turbo_on())
+            self.follow_sample_size(self.target_family, family)
             self.set_quant_options(family)
             self.apply_family_support(family, notify=True)
         self.target_family = family
@@ -1526,6 +1528,22 @@ class RulesEngine:
 
         if current == defaults(old_family, old_turbo):
             steps.value, cfg.value = defaults(new_family, new_turbo)
+
+    def follow_sample_size(self, old_family: str, new_family: str) -> None:
+        """Move the sample resolution (megapixels), probe size and sample downscale to the new family's starting values
+        (config.sample_size_defaults: MiniMax-H3-Image renders 16 MP and saves half size), each one only while it is
+        still the old family's: a value the user changed stays. The aspect ratio is the user's."""
+        old, new = sample_size_defaults(old_family), sample_size_defaults(new_family)
+        for key in ("sample_mp", "probe_size", "sample_downscale"):
+            box = self.w.get(key)
+            if box is None or old[key] == new[key]:
+                continue
+            try:
+                same = abs(float(box.value) - float(old[key])) < 1e-6
+            except (TypeError, ValueError):
+                continue
+            if same:
+                box.value = new[key]
 
     def set_quant_options(self, family: str) -> None:
         """The quant choices of the single files to download follow the family (Krea 2 also has fp8)."""

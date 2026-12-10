@@ -29,6 +29,7 @@ import {
   type RunContext
 } from '../src/renderer/src/lib/novelRun'
 import { locateMarks, mapMarks } from '../src/renderer/src/lib/novelEditor'
+import { gateFake, type GateFake } from './helpers/gateFake'
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), message: vi.fn(), success: vi.fn(), warning: vi.fn() } }))
 
@@ -326,6 +327,7 @@ describe('stage 3 store', () => {
   let st: NovelProjectState
   let contextLength = 8192
   let onStart: (() => void) | null = null
+  let lock: GateFake
 
   const loadStore = async () => {
     vi.resetModules()
@@ -349,8 +351,11 @@ describe('stage 3 store', () => {
     st = projectState()
     texts = { 'manuscript/s1.md': 'Mara waited.', 'manuscript/s2.md': SCENE_TEXT, 'manuscript/s3.md': 'Oskar slept.', 'style.md': 'Plain.', 'bible/mara.md': MARA_FILE }
     patchReply = () => ({ rejected: [] })
+    lock = gateFake(1, (s) => handlers['gate:changed']?.(s))
     const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
       calls.push({ channel, args })
+      const g = lock.handle(channel, args)
+      if (g) return g.value
       if (channel === 'novel:openProject') return st
       if (channel === 'novel:readFile') {
         const path = args[1] as string
@@ -574,6 +579,84 @@ describe('stage 3 store', () => {
     useNovel.setState({ folder: 'C:\\novels\\other' })
     await Promise.all([first, second])
     expect(patches()).toHaveLength(0)
+  })
+
+  it('a Writing action holds the model gate as editor: for its whole run, with one take for a whole Check chapter', async () => {
+    const { useNovel } = await loadStore()
+    await useNovel.getState().selectScene('s2')
+    const heldAtStart: (string | null)[] = []
+    onStart = () => heldAtStart.push(lock.gate.heldBy())
+    replies.push(checkReply, checkReply, checkReply)
+    await useNovel.getState().checkChapter('c1')
+    expect(started().length).toBeGreaterThan(1)
+    expect(heldAtStart.every((h) => !!h && h.startsWith('editor:'))).toBe(true)
+    // One hold for the whole chapter: nothing else could start between its requests.
+    expect(lock.taken).toHaveLength(1)
+    // Every request carried the holder's token, and the model is free afterwards.
+    expect(started().every((c) => typeof (c.args[0] as { gateToken?: string }).gateToken === 'string')).toBe(true)
+    expect(lock.gate.heldBy()).toBeNull()
+  })
+
+  it('a Writing action is refused, and sends nothing, while another job holds the model', async () => {
+    const { toast } = await import('sonner')
+    const { useNovel } = await loadStore()
+    await useNovel.getState().selectScene('s2')
+    const release = lock.gate.take('guided:1') as () => void
+    replies.push(checkReply)
+    await useNovel.getState().checkScene('s2')
+    expect(await useNovel.getState().askInterview('mara', 'Hello?')).toBe(false)
+    expect(started()).toHaveLength(0)
+    expect(vi.mocked(toast.message)).toHaveBeenCalledWith('LLM Suite is already writing a guided writing step on the computer.')
+    expect(useNovel.getState().gen).toBeNull()
+    release()
+  })
+
+  it('Stop while a Writing action waits for a model load ends the wait: nothing is taken or sent', async () => {
+    const { toast } = await import('sonner')
+    vi.mocked(toast.message).mockClear()
+    const { useNovel } = await loadStore()
+    await useNovel.getState().selectScene('s2')
+    const loadDone = lock.gate.take('load:1') as () => void
+    replies.push(checkReply)
+    const check = useNovel.getState().checkScene('s2')
+    await new Promise((r) => setTimeout(r, 0))
+    useNovel.getState().stop()
+    await check
+    loadDone()
+    await new Promise((r) => setTimeout(r, 0))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(started()).toHaveLength(0)
+    expect(lock.taken).toHaveLength(0)
+    expect(lock.gate.heldBy()).toBeNull()
+    expect(vi.mocked(toast.message)).not.toHaveBeenCalled()
+  })
+
+  it('a Writing action on an OpenRouter model runs while another job holds the model gate, and takes no gate', async () => {
+    const { toast } = await import('sonner')
+    const { useNovel } = await loadStore()
+    const models = await import('../src/renderer/src/stores/models')
+    models.useModels.setState({
+      activeModelId: 'openrouter/x/y',
+      instances: [{ instanceId: 'c1', modelId: 'openrouter/x/y', modelName: 'Y', status: 'ready', contextLength, adapters: [], cloud: { provider: 'openrouter', free: false } } as never]
+    })
+    await useNovel.getState().selectScene('s2')
+    // Main tells the window who holds the gate; the window sees it (so aiBusyReason would name it for a local model).
+    const ml = await import('../src/renderer/src/lib/modelLock')
+    ml.gateBusyReason()
+    const release = lock.gate.take('adventure:1') as () => void
+    handlers['gate:changed'](lock.ipc.status())
+    expect(ml.gateBusyReason()).toBe('LLM Suite is already writing an adventure on the computer.')
+    const { aiBusyReason } = await import('../src/renderer/src/lib/aiBusy')
+    expect(aiBusyReason('writing')).toBe('LLM Suite is already writing an adventure on the computer.')
+    expect(aiBusyReason('writing', { cloud: true })).toBeNull()
+    replies.push(checkReply)
+    await useNovel.getState().checkScene('s2')
+    expect(started()).toHaveLength(1)
+    expect((started()[0].args[0] as { gateToken?: string }).gateToken).toBeUndefined()
+    expect(lock.taken).toHaveLength(0)
+    expect(vi.mocked(toast.message)).not.toHaveBeenCalledWith('LLM Suite is already writing an adventure on the computer.')
+    expect(useNovel.getState().findings.s2).toBeDefined()
+    release()
   })
 
   it('Stop during preparation sends nothing (Check and the interview)', async () => {

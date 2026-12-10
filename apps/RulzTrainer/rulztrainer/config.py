@@ -1063,6 +1063,20 @@ PRESET_PROBE_PROMPTS = {
 
 
 MEGAPIXEL_CHOICES = [round(0.25 * i, 2) for i in range(1, 17)]  # 0.25 .. 4.0 MP
+SAMPLE_MP_CHOICES = MEGAPIXEL_CHOICES + [6.0, 8.0, 12.0, 16.0]  # the sample size's area: the training choices, plus the
+#   large renders MiniMax-H3-Image is tuned for (16 MP = 4096 x 4096)
+SAMPLE_SAMPLERS = ("euler", "lcm")
+# The sample size, probe size and downscale a family starts at (the Train tab follows them on a family switch while the
+# values are still the previous family's, rules.follow_sample_size). MiniMax-H3-Image is tuned for 16 MP (about 4096 x
+# 4096) and renders badly at 1 MP and below (banodoco Discord reports, not measured here): it renders big and saves
+# half the width and height, 4096 -> 2048 for samples and 2048 -> 1024 for probes.
+GENERIC_SAMPLE_SIZE = {"sample_mp": 1.0, "probe_size": 512, "sample_downscale": 1}  # TrainConfig's own (square 1024)
+ARCH_SAMPLE_SIZE = {"minimax_h3_image": {"sample_mp": 16.0, "probe_size": 2048, "sample_downscale": 2}}
+
+
+def sample_size_defaults(family: str) -> dict:
+    """{sample_mp, probe_size, sample_downscale} a family's samples start at (square samples: sample_aspect 1:1)."""
+    return dict(ARCH_SAMPLE_SIZE.get(family, GENERIC_SAMPLE_SIZE))
 
 
 def mp_to_side(mp: float) -> int:
@@ -1206,6 +1220,10 @@ class TrainConfig:
     #   INT8 attention the file asks ComfyUI for (comfy-kitchen's kernel, optional package); training attention unchanged
     sample_speed_boost: bool = False  # MiniMax-H3-Image only: the training samples' first steps (2 of 6) render at half
     #   width and height, then grow to full size (h3/speed_boost.py); probes and LoRA tests always render at full size
+    sample_sampler: str = "euler"  # MiniMax-H3-Image only: euler (the model's own) | lcm (an LCM-style step that
+    #   re-noises the clean estimate each step, h3image/sampler.py; a community report, not measured here)
+    sample_lcm_noise: float = 0.95  # lcm: the fresh-noise strength on the first noisy step (0 - 1)
+    sample_lcm_noise_end: float = 0.90  # lcm: the same on the last noisy step (the steps between go in a straight line)
 
     # --- dataset ---
     dataset_dir: str = "datasets/my_dataset"  # the dataset folder when `datasets` lists none (single-dataset configs)
@@ -1462,6 +1480,8 @@ class TrainConfig:
     sample_reference_images: list[str] = field(default_factory=list)  # MiniMax H3 (Ref2VA): each sample clip's reference pictures (by index; one entry per prompt, up to 2 paths separated by ";", "" = none)
     sample_width: int = 1024
     sample_height: int = 1024
+    sample_downscale: int = 1  # 1-4: samples and likeness probes are saved at 1/n of the rendered width and height (an
+    #   area average); 2 = render at 4096 and keep 2048. MiniMax-H3-Image is tuned for 16 MP and renders badly at 1 MP
     sample_steps: int = 12  # the default MOSS-Image turbo LoRA's (ARCH_TURBO); each family has its own
     sample_cfg: float = 1.0
     sample_shift: float = 5.0
@@ -2376,6 +2396,17 @@ class TrainConfig:
         self.validate_link()
         self.sample_int8_attention = bool(self.sample_int8_attention)
         self.sample_speed_boost = bool(self.sample_speed_boost)
+        if isinstance(self.sample_downscale, bool) or float(self.sample_downscale) != int(float(self.sample_downscale)):
+            raise ValueError(f"sample_downscale must be a whole number 1 to 4, got {self.sample_downscale!r}")
+        self.sample_downscale = int(float(self.sample_downscale))
+        if not 1 <= self.sample_downscale <= 4:
+            raise ValueError(f"sample_downscale must be 1 to 4 (1 = save as rendered), got {self.sample_downscale!r}")
+        if self.sample_sampler not in SAMPLE_SAMPLERS:
+            raise ValueError(f"sample_sampler must be one of {', '.join(SAMPLE_SAMPLERS)}, got {self.sample_sampler!r}")
+        self.sample_lcm_noise, self.sample_lcm_noise_end = float(self.sample_lcm_noise), float(self.sample_lcm_noise_end)
+        for key in ("sample_lcm_noise", "sample_lcm_noise_end"):
+            if not 0.0 <= getattr(self, key) <= 1.0:
+                raise ValueError(f"{key} must be between 0 and 1, got {getattr(self, key)!r}")
         for key in ("experiment", "experiment_arm"):  # tags only: trimmed, and short enough to read in a table
             value = str(getattr(self, key) or "").strip()
             if len(value) > 80:

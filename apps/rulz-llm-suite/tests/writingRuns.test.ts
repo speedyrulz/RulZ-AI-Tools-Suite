@@ -268,7 +268,9 @@ describe('structured actions', () => {
     const done = await finished(t.runs, t.runs.run(request({ action: 'summarizeScene' })).id)
     expect(done.result).toEqual({ kind: 'summary', target: 'scene', targetId: 's2', reply: { summary: 'Mara reaches the dock.' }, summaryOf: `hash:${SCENE_TEXT}` })
     expect(t.requests[0].sampling.jsonSchema).not.toBe('')
-    expect(t.requests[0].disableThinking).toBe(false)
+    // Structured actions run with thinking off too: a thinking model can spend the whole reply reasoning (2026-12-10).
+    expect(t.requests[0].disableThinking).toBe(true)
+    expect(t.requests[0].sampling.thinking).toBe('off')
   })
 
   it('marks a summary out of date when the phone text has unsaved edits', async () => {

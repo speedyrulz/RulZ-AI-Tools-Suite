@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { app, BrowserWindow, dialog, Menu, nativeTheme, safeStorage, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, shell, Tray, type WebContents } from 'electron'
 import { batchAdapters } from '@shared/batch'
 import { isLocalInstance, type CloudIpcInvoke } from '@shared/cloud'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
@@ -18,7 +18,7 @@ import { EngineService } from './engine/engine'
 import { HardwareMonitor } from './engine/hardware'
 import { McpManager } from './mcp/manager'
 import { InstanceManager, resolveAdapters } from './engine/instances'
-import { broadcast, handle } from './ipc'
+import { broadcast, handle, handleFrom } from './ipc'
 import { estimateMemory, type FreeMemory } from './models/estimate'
 import { calibrate, samplesFromRuns, type VramSample } from '@shared/calibration'
 import { AdapterConverter } from './models/convert'
@@ -61,6 +61,11 @@ import { adventureDesktopHandlers, adventureHandlers } from './adventure/ipc'
 import { AdventureRuns } from './adventure/runs'
 import { AdventureStore } from './adventure/store'
 import { ModelGate } from './modelGate'
+import { PHONE_GUIDED_CHANNELS } from '@shared/guided'
+import { guidedHandlers } from './guided/ipc'
+import { GuidedRuns } from './guided/runs'
+import { GuidedStore } from './guided/store'
+import { GateIpc, isCloudTarget, watchGateOwner, type GateOwnerEvents } from './gateIpc'
 import { writeTextAtomic } from './util/jsonFile'
 
 const MiB = 1024 * 1024
@@ -252,6 +257,8 @@ async function main(): Promise<void> {
     },
     loadOn: (host, modelId, config) => instances.load(modelId, config, host),
     isLoaded: (modelId) => instances.list().some((i) => i.modelId === modelId),
+    // Read when a load is asked for (gateIpc is made further down): a rental load follows instances:load's rule.
+    guardLoad: (owner, gateToken, run) => gateIpc.guardLoad(owner, gateToken, false, run),
     forgetDefaults: (modelId) => forgetModel(modelId),
     // A batch run's tasks there go back to pending once its instance is gone.
     onStopping: async (rentalId) => {
@@ -356,6 +363,9 @@ async function main(): Promise<void> {
   benchStore.onChange = (runs) => { sampleIndex = samplesFromRuns(runs) }
   void benchStore.list().then((runs) => { sampleIndex = samplesFromRuns(runs) }).catch(() => undefined)
   const writingBenchStore = new WritingBenchStore(userData)
+  // One model job at a time on the whole computer (docs/guided-writing-design.md, section 3): main's own jobs take it
+  // directly, the window over gate:take (below).
+  const modelGate = new ModelGate()
   const bench = new BenchmarkRunner({
     instances,
     getModel: (id) => catalog.get(id),
@@ -365,7 +375,8 @@ async function main(): Promise<void> {
     sampleGpus: async () => (await hardware.refresh()).gpus,
     engineVersion: async () => (calibrationBuild = (await engine.getInfo()).version),
     onChange: (run) => broadcast('bench:changed', run),
-    store: benchStore
+    store: benchStore,
+    gate: modelGate
   })
 
   // Task sets and batch runs for other apps (/v1/re/sets, /v1/re/batches). pool and setGenerator come later in this
@@ -401,6 +412,11 @@ async function main(): Promise<void> {
     gpus: () => hardware.snapshot().gpus,
     onStatus: (s) => broadcast('server:changed', s),
     onRequest: (e) => broadcast('server:request', e),
+    // Loads, reloads and unloads other apps cause go through the model gate (gateIpc is made further down; read on use).
+    loadGate: {
+      guard: (run) => gateIpc.guardServerLoad(run),
+      busy: () => gateIpc.jobBusyReason()
+    },
     // Per-mode settings and reloads for other apps (docs/app-modes-design.md); reloadBlock and modelGate are set up below.
     modes: {
       get: (id) => settings.modeDefaults(id),
@@ -474,8 +490,20 @@ async function main(): Promise<void> {
     }
   })
 
-  // One model job at a time for the jobs main runs itself: the phone's Writing runs and adventure jobs.
-  const modelGate = new ModelGate()
+  // The gate for the window: its tokens, its chat requests and its model loads (src/main/gateIpc.ts).
+  const gateIpc = new GateIpc({ gate: modelGate, broadcast: (status) => broadcast('gate:changed', status) })
+  const gateWatched = new WeakSet<WebContents>()
+  /** The window's id for its tokens; the first take also releases them when the window reloads, crashes or closes. */
+  const gateOwner = (sender: WebContents): number => {
+    if (!gateWatched.has(sender)) {
+      gateWatched.add(sender)
+      watchGateOwner(sender as unknown as GateOwnerEvents, gateIpc)
+    }
+    return sender.id
+  }
+  ipcMain.handle('gate:take', (e, holder: unknown) => gateIpc.take(gateOwner(e.sender), holder))
+  ipcMain.handle('gate:release', (e, token: unknown) => gateIpc.release(e.sender.id, token))
+  ipcMain.handle('gate:status', () => gateIpc.status())
   // Phone writing runs wait for their own requests' events through this tap.
   const chatTap = new ChatEventTap()
   // Requests of the practice pool: the window has no part in them (it would release their tool rounds).
@@ -600,34 +628,48 @@ async function main(): Promise<void> {
   })
 
   handle('instances:list', () => instances.list())
-  handle('instances:load', async (modelId, config) => {
-    // Checked like saved settings, so a bad value from the page can't reach the command line.
-    const inst = await instances.load(modelId, config ? parseLoadConfig(config) : null)
-    // Loading it yourself makes it yours, even if the API server started it: no idle-unload.
-    apiServer.forget(inst.instanceId)
-    return inst
-  })
+  // While the gate is held, only its holder (passing its token, from the window that took it) may load, switch or unload
+  // a model on this PC or a rental. A load outside any job holds the gate itself until it has ended (gateIpc.guardLoad).
+  handleFrom('instances:load', (sender, modelId, config, gateToken) =>
+    gateIpc.guardLoad(sender, gateToken, isCloudTarget(modelId), async () => {
+      // Checked like saved settings, so a bad value from the page can't reach the command line.
+      const inst = await instances.load(modelId, config ? parseLoadConfig(config) : null)
+      // Loading it yourself makes it yours, even if the API server started it: no idle-unload.
+      apiServer.forget(inst.instanceId)
+      return inst
+    })
+  )
   // A chat that needs its model: an instance already loading (from the picker, with other settings)
   // is waited for rather than replaced by one with the saved defaults.
-  handle('instances:ensure', async (modelId, mode) => {
-    const { instance } = await instances.ensure(modelId, isMode(mode) ? mode : undefined)
-    apiServer.forget(instance.instanceId)
-    return instance
-  })
-  handle('instances:unload', (id) => {
-    apiServer.forget(id)
-    return instances.unload(id)
-  })
-  handle('instances:unloadAll', () => {
-    for (const i of instances.list()) apiServer.forget(i.instanceId)
-    return instances.unloadAll()
-  })
+  handleFrom('instances:ensure', (sender, modelId, mode, gateToken) =>
+    gateIpc.guardLoad(sender, gateToken, isCloudTarget(modelId), async () => {
+      const { instance } = await instances.ensure(modelId, isMode(mode) ? mode : undefined)
+      apiServer.forget(instance.instanceId)
+      return instance
+    })
+  )
+  // Cancel loading and Eject: an unload runs during a load the user started (gateIpc.guardUnload).
+  handleFrom('instances:unload', (sender, id, gateToken) =>
+    gateIpc.guardUnload(sender, gateToken, !!instances.get(id)?.cloud, () => {
+      apiServer.forget(id)
+      return instances.unload(id)
+    })
+  )
+  handleFrom('instances:unloadAll', (sender, gateToken) =>
+    gateIpc.guardUnload(sender, gateToken, false, () => {
+      for (const i of instances.list()) apiServer.forget(i.instanceId)
+      return instances.unloadAll()
+    })
+  )
   handle('instances:log', (id) => instances.getLog(id))
 
   handle('hardware:snapshot', () => hardware.refresh())
 
-  handle('chat:start', (req) => {
-    void chat.start(req, 'window')
+  handleFrom('chat:start', (sender, req) => {
+    // Fail closed: a request to a model on this PC or a rental must come from the window job that holds the gate.
+    gateIpc.checkRequest(sender, req)
+    const { gateToken: _gateToken, ...request } = req
+    void chat.start(request, 'window')
   })
   handle('chat:abort', (id) => chat.abort(id))
   handle('chat:releaseTurn', (id) => chat.releaseTurn(id))
@@ -782,8 +824,7 @@ async function main(): Promise<void> {
     busy: (hosts) => {
       if (bench.isRunning()) return 'A load benchmark is running. Wait for it or stop it first.'
       if (!hosts.some((h) => h.kind === 'local')) return null
-      const held = modelGate.busyReason()
-      if (held) return held
+      // The model gate is taken by the pool itself before this is asked (PoolDeps.gate).
       // A model here that is in use: a reply, a tool round or an API request.
       return instances.list().some((i) => isLocalInstance(i) && i.status === 'ready' && instances.idleSince(i.instanceId) === null) ? 'A reply is still being written on this PC. Wait for it or stop it first.' : null
     },
@@ -843,6 +884,7 @@ async function main(): Promise<void> {
           await instances.unload(instanceId)
         }
       }).then(() => undefined),
+    gate: modelGate,
     useHost: (instanceId) => instances.acquire(instanceId, 'window', 'batch run'),
     servers: () => mcp.status(),
     openScope: (opts) => mcp.openScope(opts),
@@ -894,7 +936,13 @@ async function main(): Promise<void> {
   }
 
   // ---- vast.ai (window only: never registered for the phone or the API server) ----
-  for (const channel of Object.keys(remote.handlers) as (keyof RemoteIpcInvoke)[]) handle(channel, remote.handlers[channel] as never)
+  for (const channel of Object.keys(remote.handlers) as (keyof RemoteIpcInvoke)[]) {
+    if (channel !== 'remote:load') handle(channel, remote.handlers[channel] as never)
+  }
+  // A rental load goes through the model gate as the window that asked (remote.handlers' fifth argument is that window).
+  handleFrom('remote:load', (sender, rentalId, modelId, config, gateToken) =>
+    (remote.handlers['remote:load'] as (r: unknown, m: unknown, c: unknown, t: unknown, s: number) => Promise<LoadedInstance>)(rentalId, modelId, config, gateToken, sender)
+  )
 
   handle('bench:list', () => benchStore.list())
   handle('wbench:list', () => writingBenchStore.list())
@@ -1076,6 +1124,36 @@ async function main(): Promise<void> {
   // checked in the phone dispatcher (phone/registry.ts).
   for (const channel of PHONE_ADVENTURE_CHANNELS) {
     phone.handlers.register(channel, ((owner: string, ...args: unknown[]) => asPhone(() => adventureTable[channel](owner, ...args))) as never)
+  }
+
+  // ---- Guided writing (docs/guided-writing-design.md, sections 4 to 7): guided.json, saving forms, AI help jobs ----
+  const guidedStore = new GuidedStore({
+    emit: (change) => {
+      broadcast('guided:changed', change)
+      phone.emit('guided:changed', change)
+    }
+  })
+  const guidedRuns = new GuidedRuns({
+    store: storeAdapter(novel),
+    chat: chatAdapter(chat, chatTap),
+    // The window's own jobs run as the window; a phone's calls are wrapped in asPhone below (cloud-model rule).
+    models: modelsAdapter(catalog, instances, { cloudAllowed: (id) => cloud.allowedForApps(id) }),
+    gate: modelGate,
+    busyReason,
+    holds: (owner, folder) => novel.ownersOf(folder).includes(owner),
+    emit: (job) => {
+      broadcast('guided:job', job)
+      phone.emit('guided:job', job)
+    }
+  })
+  const guidedTable = guidedHandlers({ novel, store: guidedStore, runs: guidedRuns })
+  for (const channel of Object.keys(guidedTable) as (keyof typeof guidedTable)[]) {
+    handle(channel, ((...args: unknown[]) => guidedTable[channel](WINDOW_OWNER, ...args)) as never)
+  }
+  // Every guided channel's folder is checked in the phone dispatcher (phone/registry.ts); abort and dismiss check the
+  // job's folder in GuidedRuns.
+  for (const channel of PHONE_GUIDED_CHANNELS) {
+    phone.handlers.register(channel, ((owner: string, ...args: unknown[]) => asPhone(() => runAs(owner, () => guidedTable[channel](owner, ...args)))) as never)
   }
   void phone.access.start()
 
