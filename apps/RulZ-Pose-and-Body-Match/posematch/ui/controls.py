@@ -1,0 +1,165 @@
+"""The controls row: Pose and Facing sliders, mirrored matching, minimum score and top N.
+
+Pose, Facing and the mirror switch change the ranking (``changed``: the window re-scores
+through the host, which only does arithmetic). Minimum score and top N only filter what is
+shown (``filters_changed``). Every change is saved to the settings after about 500 ms.
+"""
+
+from __future__ import annotations
+
+from typing import Callable
+
+from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QSlider, QSpinBox, QVBoxLayout, QWidget
+
+from posematch.contract import ScoreWeights
+
+from . import theme
+from .settings import Settings
+from .widgets import Label, SectionHeader, Switch
+
+SAVE_DELAY_MS = 500
+
+
+class ControlsPanel(QFrame):
+    changed = Signal()  # pose, facing or mirror changed: score again
+    filters_changed = Signal()  # minimum score or top N changed: filter what is shown
+
+    def __init__(self, settings: Settings, save: Callable[[], None] | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("card")
+        self._settings = settings
+        self._save = save
+        pad = int(theme.SPACE["space-3.5"])
+        col = QVBoxLayout(self)
+        col.setContentsMargins(pad, pad, pad, pad)
+        col.setSpacing(int(theme.SPACE["space-3"]))
+        col.addWidget(SectionHeader("Controls", "settings"))
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(int(theme.SPACE["space-4"]))
+        grid.setVerticalSpacing(int(theme.SPACE["space-2"]))
+        self.pose_slider, self.pose_value = self._slider(settings.pose_weight)
+        self.facing_slider, self.facing_value = self._slider(settings.facing_weight)
+        grid.addWidget(Label("Pose", "ui", "text"), 0, 0)
+        grid.addWidget(self.pose_slider, 0, 1)
+        grid.addWidget(self.pose_value, 0, 2)
+        grid.addWidget(Label("Facing", "ui", "text"), 1, 0)
+        grid.addWidget(self.facing_slider, 1, 1)
+        grid.addWidget(self.facing_value, 1, 2)
+        grid.setColumnStretch(1, 1)
+        col.addLayout(grid)
+
+        row = QHBoxLayout()
+        row.setSpacing(int(theme.SPACE["space-4"]))
+        self.mirror_switch = Switch("Match mirrored poses", settings.allow_mirror)
+        row.addWidget(self.mirror_switch)
+        row.addWidget(Label("Match mirrored poses", "ui", "text"))
+        row.addSpacing(int(theme.SPACE["space-4"]))
+        row.addWidget(Label("Minimum score", "ui", "text"))
+        self.min_score_spin = self._spin(0, 100, settings.min_score)
+        row.addWidget(self.min_score_spin)
+        row.addWidget(Label("Show top", "ui", "text"))
+        self.top_n_spin = self._spin(1, 100000, settings.top_n)
+        row.addWidget(self.top_n_spin)
+        row.addStretch(1)
+        col.addLayout(row)
+
+        self.hint = Label("", "caption", "warn-text")
+        self.hint.setVisible(False)
+        col.addWidget(self.hint)
+
+        self._last_valid = (settings.pose_weight, settings.facing_weight)
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(SAVE_DELAY_MS)
+        self._save_timer.timeout.connect(self.flush)
+
+        self.pose_slider.valueChanged.connect(self._on_weights)
+        self.facing_slider.valueChanged.connect(self._on_weights)
+        self.mirror_switch.toggled.connect(self._on_mirror)
+        self.min_score_spin.valueChanged.connect(self._on_filters)
+        self.top_n_spin.valueChanged.connect(self._on_filters)
+
+    # -- building ---------------------------------------------------------------------------
+    def _slider(self, value: int) -> tuple[QSlider, Label]:
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(0, 100)
+        slider.setValue(int(value))
+        slider.setMinimumWidth(180)
+        label = Label(str(int(value)), "ui", "muted")
+        label.setMinimumWidth(28)
+        return slider, label
+
+    @staticmethod
+    def _spin(low: int, high: int, value: int) -> QSpinBox:
+        spin = QSpinBox()
+        spin.setRange(low, high)
+        spin.setValue(int(value))
+        # No visible buttons (their width is 0 in the style sheet); NoButtons would leave the editor 1 px wide.
+        spin.setButtonSymbols(QSpinBox.ButtonSymbols.UpDownArrows)
+        spin.setFixedWidth(84)
+        spin.setAlignment(Qt.AlignmentFlag.AlignRight)
+        return spin
+
+    # -- values -----------------------------------------------------------------------------
+    def weights(self) -> ScoreWeights:
+        return ScoreWeights(pose=float(self.pose_slider.value()), facing=float(self.facing_slider.value()))
+
+    def allow_mirror(self) -> bool:
+        return self.mirror_switch.isChecked()
+
+    def min_score(self) -> int:
+        return self.min_score_spin.value()
+
+    def top_n(self) -> int:
+        return self.top_n_spin.value()
+
+    # -- reacting ---------------------------------------------------------------------------
+    def _on_weights(self) -> None:
+        pose, facing = self.pose_slider.value(), self.facing_slider.value()
+        if pose == 0 and facing == 0:
+            # Both 0 would count nothing: keep the last valid pair and say why.
+            for slider, value in ((self.pose_slider, self._last_valid[0]), (self.facing_slider, self._last_valid[1])):
+                slider.blockSignals(True)
+                slider.setValue(value)
+                slider.blockSignals(False)
+            self.hint.setText("Pose and Facing cannot both be 0; one of them has to count.")
+            self.hint.setVisible(True)
+            self._show_values()
+            return
+        self.hint.setVisible(False)
+        self._last_valid = (pose, facing)
+        self._show_values()
+        self._touched()
+        self.changed.emit()
+
+    def _show_values(self) -> None:
+        self.pose_value.setText(str(self.pose_slider.value()))
+        self.facing_value.setText(str(self.facing_slider.value()))
+
+    def _on_mirror(self) -> None:
+        self._touched()
+        self.changed.emit()
+
+    def _on_filters(self) -> None:
+        self._touched()
+        self.filters_changed.emit()
+
+    def _touched(self) -> None:
+        self._save_timer.start()
+
+    def flush_pending(self) -> None:
+        """Save now if a change is waiting for the debounce timer (the window calls this on close)."""
+        if self._save_timer.isActive():
+            self.flush()
+
+    def flush(self) -> None:
+        """Write the values to the settings now (the debounce timer calls this)."""
+        self._save_timer.stop()
+        s = self._settings
+        s.pose_weight, s.facing_weight = self.pose_slider.value(), self.facing_slider.value()
+        s.allow_mirror = self.mirror_switch.isChecked()
+        s.min_score, s.top_n = self.min_score_spin.value(), self.top_n_spin.value()
+        if self._save is not None:
+            self._save()

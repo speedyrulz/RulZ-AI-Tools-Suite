@@ -1,0 +1,382 @@
+# The reference library
+
+How reference images are listed, analysed once and remembered. This is the specification for
+`posematch/library/` and the `python -m posematch` command line. A person is the `Person` record
+of [joint-format.md](joint-format.md). The engine is any `PoseEngine` from
+[posematch/contract.py](../posematch/contract.py).
+
+A library is a named set of sources. A source is one folder (with or without its subfolders) or
+one image file. The images of a library are analysed by an engine, and the result is saved. A
+later search reads the saved numbers and does not run the engine on the reference images again.
+
+## 1. Five rules
+
+1. **Reference files are only read.** Nothing is written, renamed, moved or deleted in a source
+   folder, and nothing is written next to the images.
+2. **A scan never deletes saved analyses.** A folder that is missing (an unplugged drive) lists
+   as empty, and a folder that cannot be read lists only part of its files. Treating either as
+   "the files are gone" would throw away the analysis work. A scan only changes which files
+   belong to which source. Saved analyses, people and thumbnails are deleted only by
+   `library remove` and `prune`.
+3. **A source that is missing, or could not be listed completely, keeps its previous
+   membership** and is reported. Any error while listing a source, in any of its subfolders,
+   counts as "not listed completely".
+4. **One transaction per analysed image.** A stop or a crash loses at most the image in
+   progress.
+5. **Saved numbers of different engines are never mixed.** Every read of analyses or people
+   filters by `engine_id`.
+
+## 2. The data folder
+
+Default: `%LOCALAPPDATA%\RulZ Pose and Body Match\`. Only the command line reads the default,
+and only when `--data-dir` is not given. Every function in `posematch/library/` takes the data
+folder as an argument.
+
+| Path | Content |
+| --- | --- |
+| `library.sqlite` | The database (SQLite, WAL mode; the files `library.sqlite-wal` and `-shm` belong to it) |
+| `thumbs/` | Thumbnails, section 7 |
+| `index.lock` | The lock file, section 6 |
+
+## 3. The database
+
+Every connection sets `PRAGMA foreign_keys = ON`. Writes are grouped with `BEGIN IMMEDIATE`.
+
+### meta
+
+`meta(key TEXT PRIMARY KEY, value TEXT)` holds `schema_version` (1) and `format_version` (the
+contract's `FORMAT_VERSION`). A database whose stored values differ from the code's is not
+opened: the error names the stored and the expected values, and nothing is migrated or
+overwritten. A database with tables but no `meta` table is refused too.
+
+### libraries
+
+| Column | Meaning |
+| --- | --- |
+| `id` | Primary key |
+| `name` | Unique, compared case-insensitively (`COLLATE NOCASE`) |
+| `created_utc` | ISO 8601 time |
+
+### sources
+
+| Column | Meaning |
+| --- | --- |
+| `id` | Primary key |
+| `library_id` | The library; deleted with it |
+| `path` | Absolute path as the user gave it, for display |
+| `key` | `os.path.normcase(os.path.abspath(path))`; `(library_id, key)` is unique |
+| `kind` | `folder` or `file` |
+| `recursive` | 1 if the folder's subfolders are included; 0 otherwise, and for a file |
+
+### files
+
+One row per image file, even when several sources or libraries contain it.
+
+| Column | Meaning |
+| --- | --- |
+| `id` | Primary key |
+| `key` | `os.path.normcase(os.path.abspath(path))`; unique. On Windows `C:\A\b.jpg` and `c:\a\B.JPG` are the same file |
+| `path` | The spelling found on disk at the last scan, for display and for opening the file |
+| `size`, `mtime_ns` | From the last scan or analysis; NULL if the file could not be stat-ed |
+
+### source_files
+
+`source_files(source_id, file_id)`, primary key on both; deleted with either side. It is the
+membership of a source as of its last complete listing. The files of a library are the union
+over its sources; a file in two sources counts once.
+
+### engines
+
+`engines(engine_id TEXT PRIMARY KEY, has_joint_conf INTEGER)`. A row is written when an engine
+first analyses something.
+
+### analyses
+
+One row per file and engine, primary key `(file_id, engine_id)`; deleted with its file.
+
+| Column | Meaning |
+| --- | --- |
+| `size`, `mtime_ns` | The file's size and modified time (nanoseconds) when it was analysed, read just before decoding |
+| `status` | `ok` (people found), `no_person`, `unreadable` (could not be stat-ed or decoded), `engine_error` |
+| `error` | The error text for `unreadable` and `engine_error`, else NULL |
+| `width`, `height` | Pixels of the decoded, upright image; NULL if it was not decoded |
+| `analyse_s` | Seconds in `engine.analyse` (for `unreadable`, seconds until the failure); the model load is never included |
+| `analysed_utc` | ISO 8601 time |
+
+### people
+
+One row per person of an analysis, primary key `(file_id, engine_id, idx)`; deleted with its
+analysis. `idx` 0 is the most prominent person (`sort_by_prominence`).
+
+| Column | Meaning |
+| --- | --- |
+| `joints3d` | BLOB, 17 x 3 float32 little-endian (`astype('<f4').tobytes()`) |
+| `conf` | BLOB, 17 float32 |
+| `joints2d` | BLOB, 17 x 2 float32 |
+| `x0`, `y0`, `x1`, `y1` | The person's box, REAL |
+| `det_score` | REAL |
+
+NaN is stored as NaN. `load_people(conn, file_id, engine_id)` reads the blobs back with
+`np.frombuffer(...).reshape(...)`; each returned `Person` passes `validate_person`. A person that
+fails `validate_person` when the engine returns it makes the image an `engine_error`.
+
+Indexes: `source_files(file_id)`, `analyses(engine_id)`, `people(engine_id)`.
+
+## 4. When an analysis is valid
+
+An analysis is valid for a file and an engine when all three hold:
+
+- it exists for that `engine_id`;
+- its `size` and `mtime_ns` equal the file's (NULL equals NULL, so a file that cannot be stat-ed
+  and was recorded as `unreadable` stays valid until it can be stat-ed);
+- its `status` is not `engine_error`.
+
+An `unreadable` analysis is valid like any other: the image is not tried again until its size or
+modified time changes. An `engine_error` is tried again on the next run.
+
+## 5. The scan
+
+The scan is the first step of `index`, with the lock held.
+
+For each source of the library:
+
+- A folder source lists the supported image files (`imageio.SUPPORTED_EXTENSIONS`, upper or
+  lower case), in its subfolders too if `recursive`. The listing walks with `os.scandir` and
+  records every error. Symbolic links to folders are not entered, and a folder reached twice is
+  listed once.
+- A file source is that one file, if it exists and has a supported extension.
+- A source that does not exist is reported as missing. A source that hit any listing error is
+  reported as not listed completely. Both keep their `source_files` as they were.
+- A source listed completely gets its `source_files` replaced by what was found.
+- Every file found is stat-ed and its `files` row is added or updated (`path`, `size`,
+  `mtime_ns`).
+
+The scan deletes nothing else. A file removed from a folder that was listed completely leaves
+the library at the next scan; its `files` row, analysis, people and thumbnail stay until `prune`.
+
+## 6. Index
+
+`index_library(data_dir, library_name, engine=None, device="cpu", *, runner=None,
+should_stop=None, on_progress=None)`. Give exactly one of `engine` and `runner`. With `engine`
+the engine runs inside this process (an `InProcessRunner`, closed at the end). With `runner` (an
+`EngineWorker` or an `InProcessRunner`) that runner is used and never closed: the caller owns it.
+The command line uses an `EngineWorker` by default, which runs the engine in a separate process
+(see [worker.md](worker.md)); `--in-process` runs it inside the command instead.
+
+1. Takes the lock on the data folder: an exclusive lock held by the operating system on a byte
+   of `index.lock` (`msvcrt.locking` on Windows, `fcntl.flock` elsewhere). `index`,
+   `library remove` and `prune` hold it for their whole run. A second run that cannot take it
+   stops at once with a message naming the data folder. A killed process releases the lock with
+   its handle; the file stays on disk and does not block anyone. `library add` and
+   `library list` do not take the lock.
+2. Scans (section 5).
+3. Goes through the member files sorted by `key`. A file with a valid analysis for
+   `engine.engine_id` is left alone. A file known only through a source that was not listed this
+   run, and without a valid analysis, is skipped and counted as "not listed": the drive may be
+   gone, and nothing is recorded about it.
+4. Analyses each remaining file:
+   - `os.stat` the file. If that fails: `unreadable`.
+   - `runner.analyse_file(path, thumbnail=True)`: the runner reads the image (if that fails:
+     `unreadable` with the error text, and the model is not loaded for it), makes the thumbnail
+     bytes, loads the engine on first need, and analyses. A load error, and a
+     `NotEnoughVramError` in either phase, stop the run at once and record nothing for the
+     image (the cause is the card, not the image).
+   - `sort_by_prominence` on the people. An exception in the engine, a person that fails
+     `validate_person`, or a worker that crashed or timed out on the image, gives
+     `engine_error` with `"{type}: {message}"` (the thumbnail is still written when there is
+     one). Five `engine_error`s in
+     a row (not counting `unreadable` files) stop the run by raising the last error, marked with
+     the attribute `engine_error_streak` (the count). The command line turns it into one error
+     line and exit code 1, with no traceback; the images finished before were saved. No person
+     gives `no_person`.
+   - Write the thumbnail (section 7), then save in one transaction: the `engines` row if new,
+     the `analyses` row (replacing an old one for the same file and engine), its `people` rows,
+     and the file's size and mtime in `files`.
+5. `should_stop()` is checked before each image. When it returns True the run ends cleanly
+   after the image in progress, and the summary says `stopped`. Running `index` again resumes,
+   because the finished images are valid. A `KeyboardInterrupt` or a crash keeps every image that
+   was finished before it.
+6. `on_progress(done, total, path, status)` is called after each image. `total` is the number of
+   images this run set out to analyse, `status` is a `str` (`ok`, `no_person`, `unreadable` or
+   `engine_error`) that also has `.people` (the count) and `.error` attributes.
+
+The returned `IndexSummary` has: `members`, `already_valid`, `analysed` (a count per status),
+`not_listed`, `missing_sources`, `incomplete_sources` (path and first problem), `to_do`,
+`stopped`, `seconds` and `model_load_s` (None if the model was never loaded).
+
+## 7. Thumbnails
+
+For each image that could be decoded, whatever its status: a JPEG in `thumbs/`, longest side at
+most 320 px (smaller images are not enlarged), quality 85, made from the RGB array already
+decoded for the analysis. The file name is the SHA-256 hex digest of `f"{key}|{size}|{mtime_ns}"`
+plus `.jpg`, using the `key` of the file and the `size` and `mtime_ns` of the analysis. It is
+written to a temporary file in `thumbs/` and moved into place with `os.replace`. Nothing is
+written for an `unreadable` file. `thumbnail_for_file(data_dir, conn, file_id)` returns the path
+of a file's thumbnail, or None. Index never deletes thumbnails.
+
+## 8. What `remove` and `prune` delete
+
+Both take the lock.
+
+- `prune` deletes every `files` row that no source references any more (its analyses and people
+  go with it), and every file in `thumbs/` whose name is not the thumbnail name of a current
+  `analyses` row (this includes leftover temporary files). It returns the counts. It touches
+  nothing outside the data folder, and no image file.
+- `remove_library` deletes the library and its sources (their `source_files` go with them), then
+  runs `prune`. A file that another library still uses is kept.
+- `remove_source(data_dir, library_name, source_path)` deletes one source and its `source_files`
+  rows. The path is matched as `add_sources` matches it (`file_key`). It does not prune: `files`
+  rows and saved analyses stay until `prune` runs, and no image file is touched. A file that
+  another source of the library also reaches stays a member. An unknown library raises
+  `LibraryNotFound`; a path the library does not have raises `SourceError` listing its sources.
+  The `RemoveSourceResult` has `library`, `path`, `kind` and `members_left`. No command-line
+  command uses it yet (the window does).
+- `clear_analyses(data_dir)` deletes every `analyses` row (its `people`, for every engine, go by the
+  cascade) and every regular file in `thumbs/` (nothing at all when `thumbs` is a link or junction),
+  and keeps the libraries, sources, `files`, `source_files` and `engines`. It takes the lock (a held
+  lock raises `LockHeldError` and nothing is deleted), and with no database yet it returns zero counts
+  and creates nothing. Afterwards it truncates the WAL and runs `VACUUM`, so the deleted poses do not
+  stay readable in the database file; if a reader prevents that, `compacted` is False and the
+  deletion still stands. Once the delete is committed nothing raises: a thumbnail that cannot be
+  deleted (or a thumbnails folder that cannot be listed) is counted in `thumbnails_failed` and the
+  rest is still deleted; the next analysis replaces a leftover thumbnail of the same name. The
+  `ClearResult` has `analyses`, `people`, `thumbnails`, `thumbnails_failed` and `compacted`. The
+  window's "Clear saved results" button in Settings uses it.
+
+## 9. Command line
+
+`python -m posematch [--data-dir DIR] COMMAND ...`
+
+Exit codes: 0 done, 2 bad arguments or input (a path that does not exist, an unknown engine, an
+unknown library), 1 a failure the user must fix (the model cannot load, the data folder is in
+use, the database has another version, `index` stopped after five engine errors in a row) with a
+one-line message, and a traceback only for bugs. Output never fails on a character the console
+code page cannot encode: stdout and stderr replace it with a backslash escape.
+
+| Command | What it does |
+| --- | --- |
+| `library add NAME PATH... [--no-subfolders]` | Creates the library if needed and adds the paths: a folder as a `folder` source, a file as a `file` source. If any path does not exist or is not a supported image, nothing is added (exit 2). A path the library already has changes nothing and is reported. Does not scan or analyse |
+| `library list` | Each library with its sources, its number of member files as of the last scan, and per `engine_id` how many have a valid analysis. Reads the database only: no folder walk, no stat |
+| `library remove NAME` | Removes the library and prunes; prints what was deleted and that no image file was touched |
+| `prune` | Prunes; prints the counts |
+| `index NAME --engine ENGINE [--device DEVICE] [--in-process]` | Scans and analyses (`--device` defaults to `cpu`). The engine runs in a worker process that starts only when an image needs it and ends with the command; `--in-process` runs it inside the command (debugging). Prints one line per image, such as `[12/340] <path>: ok, 2 people`, then a summary. Not enough VRAM stops the run with one line (the card, free MiB, needed MiB, free MiB of each card when known; exit 1) and records nothing for the image |
+
+Ctrl+C during `index`: the first press asks for a stop after the image in progress and the run
+prints "stopped; run index again to resume" (exit 0). A second press raises `KeyboardInterrupt`
+at once. The previous signal handler is restored when the command ends.
+
+## 10. Ranking
+
+`python -m posematch [--data-dir DIR] rank IMAGE --library NAME --engine ENGINE [--device DEVICE]
+[--in-process]
+[--person N] [--top N] [--pose-weight W] [--facing-weight W] [--combine average|product]
+[--no-mirror] [--json FILE]`
+
+`rank` takes an input image and a library and lists the library's references, best match first,
+with groups for the references that cannot be ranked. Defaults: `--device cpu`, `--person 0`,
+`--top 20`, weights 0.5 and 0.5, `average`, mirroring on. In code:
+`rank_library(data_dir, library_name, engine_id, has_joint_conf, query, *, weights, allow_mirror)`
+in `posematch/library/rank.py`, which returns a `RankResult`.
+
+`rank_library` is two steps, which a window that re-scores one library on every slider move calls
+itself: `load_reference_set(data_dir, library_name, engine_id, has_joint_conf)` does everything
+that does not depend on the query (the read transaction, the `os.stat` calls, the groups, stacking
+the saved first person of each scorable file, and the references' facing) and returns a
+`ReferenceSet`; `rank_references(refset, query, *, weights, allow_mirror)` scores it and builds
+the `RankResult`. The set keeps no database connection and its arrays are read-only;
+`rank_references` never changes it, so one set can be scored again and again, from any thread.
+Reload the set when the library, its files or the engine change. `RankedEntry.file_id` is the
+`files` row; it is not part of `to_dict()` or the JSON file.
+
+### What `rank` reads and writes
+
+`rank` changes no saved data. It opens `library.sqlite` read-only (it does not create the
+database or the data folder, and it does not take the lock), changes no row, makes no thumbnail
+and does not walk the library's folders. One side effect comes from SQLite itself: to read a
+database in WAL mode it needs the two helper files `library.sqlite-wal` and
+`library.sqlite-shm` next to it, and a read-only connection creates them when they are missing
+and cannot remove them when it closes. They hold no data of `rank`'s; the next command that
+writes to the database cleans them up when it closes. It reads the library's stored membership (as of the last `index`
+scan), the saved analyses and people of the engine named by `--engine`, and the `os.stat` of
+each member file. It works while an `index` run is writing, and sees only committed data, all
+of it from one read transaction (one snapshot). The
+only file it ever writes is the `--json` file, where the user asks for it. A reference file is
+only stat-ed, never opened.
+
+Saved numbers of other engines are never read for ranking (section 1, rule 5). The engine's
+`has_joint_conf` is passed to the scorer (`score_batch` and `facing_batch`), so an engine without
+per-joint confidence does not get the "facing uncertain" mark on back views.
+
+### Where each reference goes
+
+Each member goes to exactly one place. The checks run in this order and the first that applies
+wins:
+
+1. The file does not exist or cannot be stat-ed: group `missing`, "File not found". A file that
+   is gone is never in the ranked list.
+2. There is no analysis for this `engine_id`, or its `size` or `mtime_ns` differs from the
+   file's current values: group `not_analysed`, "Not analysed yet: run index". A file changed
+   since the last `index` is not analysed by `rank`.
+3. Status `engine_error`: group `engine_error`, with the stored error text.
+4. Status `unreadable`: group `unreadable`, "Could not read file", with the stored error text.
+5. Status `no_person`: group `no_person`, "No person found".
+6. Status `ok`: the reference's person `idx 0` (the most prominent one) is scored. If the score
+   is `not_enough_body` (docs/scoring.md section 9), the file goes to group `not_enough_body`,
+   "Not enough body visible"; otherwise it is ranked.
+
+Only person `idx 0` of a reference is scored; `people_in_reference` says how many were saved.
+The input image is analysed live; `--person N` chooses which of its people is the query (0 is
+the most prominent, as for references).
+
+### Order
+
+The ranked list is sorted by `total`, highest first. Equal totals are ordered by the file's
+`key`. Each group is sorted by `key`. Scoring uses the batch scorer: `score_batch` and
+`facing_batch` score all the references at once (docs/scoring.md section 13), and each
+reference's result equals what `score_pair` and `facing_of` give for it, within the tolerances of
+the equivalence test. So two references whose totals differ by less than those tolerances (at
+most 0.00001 points, near a facing angle of 0 or 180 degrees) can be in the opposite order from a
+ranking made with `score_pair`. A reference's result does not depend on the other references, so
+two identical references always tie and are ordered by `key`.
+
+### The order of work
+
+1. Check the arguments: weights finite, not negative and not both zero; `--top` at least 1;
+   `--person` at least 0; `--json` ends in `.json`, is not the input image, and its folder
+   exists (the folder is checked after the library). Exit 2.
+2. Create the engine by name. Exit 2 if unknown.
+3. Open the store read-only and check that the library exists, before the model loads. Exit 2
+   if there is no data yet or no such library; exit 1 if the database has another version.
+4. Load the input image. Exit 2 if it cannot be read.
+5. Analyse the input through the runner: an `EngineWorker` (a separate process, started now) by
+   default, or the engine inside the command with `--in-process`. Exit 1 if the model cannot be
+   loaded, if there is not enough VRAM (one line with the card, free and needed MiB), if the
+   worker crashes or times out or the engine fails on the input image (one line), or if no
+   person is found in the input image; exit 2 if `--person N` is beyond the people found (the
+   message says how many were found).
+6. Rank and print. The runner is closed at the end, also after an error: the worker process
+   ends and frees its VRAM.
+
+### What is printed
+
+Plain ASCII. A header: the input path, "person N of M" with its facing label and yaw, the
+`engine_id`, the library and its member count, and how long scoring took for how many
+references. Then the top `--top` ranked entries, one per line: place, total with one decimal,
+the path, `pose X / facing Y`, `mirrored` when the reference matched better flipped, `k/10
+limbs`, the reference's facing label, and `(facing uncertain)` when the front/back check failed.
+Then each non-empty group: its name and count, the first 10 paths and "... and K more". When
+nothing was scored and the library has valid analyses by another engine, one line names it and
+says to run `index` with the engine asked for, or to rank with that engine.
+
+### The JSON file
+
+`--json FILE`: the file name must end in `.json` (any letter case) and must not be the input
+image itself, otherwise exit 2 before the model loads. It writes UTF-8 JSON through a temporary file in the same folder and `os.replace`.
+It holds `library`, `engine_id`, `settings` (weights, `combine`, `allow_mirror`,
+`has_joint_conf`), `members`, `scored`, `scoring_seconds`, every ranked entry in full
+(`path`, `key`, `total`, `pose`, `facing`, `facing_angle_deg`, `mirrored`, `limbs_compared`,
+`facing_uncertain`, `reference_facing`, `reference_yaw_deg`, `people_in_reference`,
+`thumbnail`), every group in full (`missing`, `not_analysed`, `engine_error`, `unreadable`,
+`no_person`, `not_enough_body`; entries have `path`, `key` and `error`), `other_engines`, and
+`input` (its path, the chosen person, how many people were found, and its facing). Paths are
+strings, and the file has no NaN (a number that is not finite is written as `null`).

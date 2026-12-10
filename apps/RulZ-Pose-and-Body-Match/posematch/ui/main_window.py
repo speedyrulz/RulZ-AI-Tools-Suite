@@ -1,0 +1,690 @@
+"""The main window: the top bar and the four panels, and the search flow between them.
+
+Flow (every request has a fresh token and nothing shown comes from an older input, library or
+engine; the host also drops replies that are no longer current):
+
+    input chosen   -> host.search -> input_ready -> person 0 picked, skeletons drawn
+    then, with a library chosen and its ReferenceSet loaded for this engine -> host.score -> ranked
+    a click on another person, a slider, the mirror switch -> host.score again (arithmetic only)
+    library chosen, edited or analysed -> the ReferenceSet is read again, then scored again
+    engine or card changed -> query, reference set and results are cleared, the input is searched again
+
+    a result opened (double-click, Enter) -> the compare view shows it; a click on another input
+    person, a slider or the mirror switch scores it again there; any change above clears it
+    a right-click on a result (grid or compare view) -> the hand-over menu; a drag -> the file
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import itertools
+import sqlite3
+from pathlib import Path
+
+from PySide6.QtCore import QMimeData, Qt, QTimer
+from PySide6.QtGui import QFontMetrics
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QMenu, QVBoxLayout, QWidget
+
+from posematch.library import LibraryError, LockHeldError, clear_analyses
+from posematch.library.rank import RankedEntry
+
+from . import handover, inputs
+from . import settings as settings_module
+from . import theme
+from .compare import CompareContext, CompareWindow
+from .controls import ControlsPanel
+from .dialogs import ConfirmDialog, MessageDialog, SettingsDialog, VramDialog, device_for, engine_cpu_only
+from .engine_host import EngineHost
+from .errors import HostError
+from .input_panel import InputPanel
+from .library_panel import LibraryPanel
+from .names import device_label, engine_label
+from .results import ResultsPanel
+from .settings import Settings
+from .widgets import Badge, BrandMark, IconButton, Label
+
+WINDOW_TITLE = "RulZ Pose and Body Match"
+APP_NAME = "Pose and Body Match"  # the user confirmed this top bar title (2026-12-07)
+MIN_SIZE = (1100, 700)
+LEFT_COLUMN_WIDTH = 400
+NOTE_WIDTH = 420  # the top bar's note for hand-over results
+NOTE_SECONDS = 10  # how long a note stays
+CLEAR_BUSY_NOTE = "An analysis is running, so nothing was cleared. Try again when it ends."
+COMPARE_CLEARED = "The input, the library or the engine changed. Open a result again to compare it."
+FLIP_NOT_READY = "The flipped copy is still being made. Drag again in a moment."
+
+_BUSY = ("starting", "loading", "analysing")
+
+
+class MainWindow(QMainWindow):
+    def __init__(
+        self,
+        data_dir: Path,
+        settings: Settings,
+        *,
+        engine: str | None = None,
+        device: str | None = None,
+        mode: str | None = None,
+        warnings: list[str] | None = None,
+        runner_factory=None,
+        card_lister=None,
+    ) -> None:
+        super().__init__()
+        self.data_dir = Path(data_dir)
+        self.settings = settings  # what the file holds; command-line values are not put in it
+        self.engine = engine or settings.engine
+        self.device = device or settings.device
+        self.idle_minutes = settings.idle_minutes
+        self.mode = mode or settings.theme
+        self.warnings = list(warnings or [])
+        if engine_cpu_only(self.engine):
+            # An engine that runs on the CPU only refuses any other device, so every search would fail.
+            if device and device.lower() != "cpu":
+                self.warnings.append(
+                    f"--device {device!r} ignored: {self.engine} runs on the CPU only, so it uses 'cpu'")
+            self.device = "cpu"
+        self.save_error: str | None = None
+        self._card_lister = card_lister
+        self._tokens = itertools.count(1)
+
+        inputs.clean_inputs(self.data_dir)  # pasted images a crash left behind
+        handover.clean_handover(self.data_dir)  # and flipped copies
+        self.flipped_copies = handover.FlippedCopies(self.data_dir, self)
+        self.compare: CompareWindow | None = None  # made when a result is first opened
+        self._drag_waiting: str | None = None  # a flipped drag that found its copy not ready yet
+
+        # The engine thread. It loads nothing until a search or an index run asks for it.
+        try:
+            self.host = EngineHost(self.data_dir, self.engine, self.device, self.idle_minutes,
+                                   factory=runner_factory, parent=self)
+        except ValueError:  # an engine name this version does not know (a newer app's settings)
+            self.warnings.append(f"unknown engine {self.engine!r}; using {Settings().engine!r}")
+            self.engine = Settings().engine
+            self.host = EngineHost(self.data_dir, self.engine, self.device, self.idle_minutes,
+                                   factory=runner_factory, parent=self)
+
+        # the query: what is being matched, and what it is matched against
+        self._input_path: str | None = None
+        self._analysis = None
+        self._person: int | None = None
+        self._refset = None
+        self._refs_pending = False
+        self._searching = False
+        # The token each kind of reply must carry to be shown. The host only drops a reply that
+        # a newer request of the same kind replaced; a change of context (new input, library or
+        # engine) can leave the old reply the newest of its kind, so the window keeps its own.
+        self._expect: dict[str, int | None] = {"input": None, "refs": None, "rank": None, "index": None}
+        self.settings_dialog: SettingsDialog | None = None
+        self.vram_dialog: VramDialog | None = None
+        self.message_dialog: MessageDialog | None = None
+        self.clear_dialog: ConfirmDialog | None = None
+
+        self.setWindowTitle(WINDOW_TITLE)
+        self.setWindowIcon(theme.app_icon())
+        self.setMinimumSize(*MIN_SIZE)
+        self.resize(1280, 800)
+
+        root = QWidget()
+        root.setObjectName("page")
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(self._build_top_bar())
+        outer.addWidget(self._build_body(), 1)
+        self.setCentralWidget(root)
+
+        self._connect()
+        self._sync_theme_button()
+        self._update_badge()
+        self.results.set_filters(self.controls.min_score(), self.controls.top_n())
+
+    # -- building -------------------------------------------------------------------------
+    def _build_top_bar(self) -> QWidget:
+        bar = QWidget()
+        bar.setObjectName("topBar")
+        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        bar.setFixedHeight(theme.TOPBAR_HEIGHT)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(int(theme.SPACE["space-4"]), 0, int(theme.SPACE["space-4"]), 0)
+        row.setSpacing(int(theme.SPACE["space-4"]))
+
+        self.mark = BrandMark(24)
+        self.title_label = Label(APP_NAME, "card-title")
+        row.addWidget(self.mark)
+        row.addSpacing(int(theme.SPACE["space-2.5"]) - int(theme.SPACE["space-4"]))
+        row.addWidget(self.title_label)
+        row.addStretch(1)
+
+        self.note = Label("", "caption", "muted")  # what a hand-over action did
+        self.note.setMaximumWidth(NOTE_WIDTH)
+        self._note_timer = QTimer(self)
+        self._note_timer.setSingleShot(True)
+        self._note_timer.timeout.connect(lambda: self.note.setText(""))
+        row.addWidget(self.note)
+
+        self.engine_badge = Badge(self._engine_text(), "neutral", "cpu")
+        self.unload_button = IconButton("power", "Unload now")
+        self.theme_button = IconButton("sun", "Switch theme")
+        self.settings_button = IconButton("settings", "Settings")
+        self.unload_button.setEnabled(False)  # enabled while the engine is loaded
+        for widget in (self.engine_badge, self.unload_button, self.theme_button, self.settings_button):
+            row.addWidget(widget)
+        return bar
+
+    def _build_body(self) -> QWidget:
+        body = QWidget()
+        row = QHBoxLayout(body)
+        pad = int(theme.SPACE["space-4"])
+        row.setContentsMargins(pad, pad, pad, pad)
+        row.setSpacing(pad)
+
+        left = QWidget()
+        left.setFixedWidth(LEFT_COLUMN_WIDTH)
+        left_col = QVBoxLayout(left)
+        left_col.setContentsMargins(0, 0, 0, 0)
+        left_col.setSpacing(pad)
+        self.input_panel = InputPanel(self.data_dir)
+        self.library_panel = LibraryPanel(self.data_dir, self.settings, self.host.engine_id, self.engine)
+        left_col.addWidget(self.input_panel, 3)
+        left_col.addWidget(self.library_panel, 2)
+
+        main = QWidget()
+        main_col = QVBoxLayout(main)
+        main_col.setContentsMargins(0, 0, 0, 0)
+        main_col.setSpacing(pad)
+        self.controls = ControlsPanel(self.settings, self._save_settings)
+        self.results = ResultsPanel()
+        main_col.addWidget(self.controls)
+        main_col.addWidget(self.results, 1)
+
+        row.addWidget(left)
+        row.addWidget(main, 1)
+        # a name that matches the old attribute, kept for the panels' own drop zone
+        self.drop_zone = self.input_panel.drop_zone
+        return body
+
+    def _connect(self) -> None:
+        h = self.host
+        h.engine_status.connect(self._on_engine_status)
+        h.input_ready.connect(self._on_input_ready)
+        h.input_failed.connect(self._on_input_failed)
+        h.index_progress.connect(self._on_index_progress)
+        h.index_finished.connect(self._on_index_finished)
+        h.index_failed.connect(self._on_index_failed)
+        h.references_ready.connect(self._on_references_ready)
+        h.references_failed.connect(self._on_references_failed)
+        h.ranked.connect(self._on_ranked)
+        h.rank_failed.connect(self._on_rank_failed)
+
+        self.input_panel.input_chosen.connect(self._start_search)
+        self.input_panel.person_clicked.connect(self._on_person_clicked)
+        self.library_panel.library_selected.connect(self._on_library_selected)
+        self.library_panel.library_edited.connect(self._reload_and_rescore)
+        self.library_panel.analyse_requested.connect(self._start_index)
+        self.library_panel.stop_requested.connect(h.stop_index)
+        self.controls.changed.connect(self._request_score)
+        self.controls.changed.connect(self._update_compare)
+        self.controls.filters_changed.connect(
+            lambda: self.results.set_filters(self.controls.min_score(), self.controls.top_n()))
+
+        self.results.result_activated.connect(self.open_compare)
+        self.results.context_menu_requested.connect(
+            lambda entry, menu: self._fill_menu(menu, entry, False, self, self.show_note))
+        self.results.drag_mime_provider = lambda entry: handover.mime_for(entry.path)
+        self.flipped_copies.ready.connect(self._on_flipped_ready)
+        self.flipped_copies.failed.connect(self._on_flipped_failed)
+
+        self.unload_button.clicked.connect(h.unload_now)
+        self.theme_button.clicked.connect(self.toggle_theme)
+        self.settings_button.clicked.connect(self.open_settings)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self.controls.flush_pending()
+        if self.compare is not None:
+            self.compare.close()
+        self.host.shutdown()  # stops the threads and leaves no worker process
+        self.flipped_copies.shutdown()
+        handover.wait_for_jobs(60.0)  # a save in progress is finished, not cut off
+        inputs.clean_inputs(self.data_dir, own_only=True)  # this app's pasted images go with it
+        handover.clean_handover(self.data_dir, own_only=True)  # and its flipped copies
+        super().closeEvent(event)
+
+    def show_note(self, tone: str, text: str) -> None:
+        """A hand-over result or error in the top bar ("muted" or "error"); it goes after a while."""
+        self.note.setToolTip(text)
+        self.note.setText(QFontMetrics(self.note.font()).elidedText(text, Qt.TextElideMode.ElideMiddle, NOTE_WIDTH))
+        self.note.setToken("danger-text" if tone == "error" else "muted")
+        self._note_timer.start(NOTE_SECONDS * 1000)
+
+    # -- the compare view and the hand-over -----------------------------------------------
+    def _compare_window(self) -> CompareWindow:
+        if self.compare is None:
+            compare = CompareWindow(self)
+            compare.context_menu_requested.connect(
+                lambda entry, flipped, menu: self._fill_menu(
+                    menu, entry, flipped, compare, self._compare_notifier(compare, entry.path)))
+            compare.drag_mime_provider = self._compare_drag_mime
+            compare.flipped_shown.connect(self._on_compare_flipped)
+            self.compare = compare
+        return self.compare
+
+    def _compare_notifier(self, compare: CompareWindow, path: str):
+        """A note for a hand-over action started from the compare view: under the scores while
+        that result is still shown, else (another result opened, or cleared) in the top bar."""
+        def notify(tone: str, text: str) -> None:
+            shown = compare.current_entry()
+            if shown is not None and shown.path == path:
+                compare.show_note(tone, text)
+            else:
+                self.show_note(tone, text)
+        return notify
+
+    def open_compare(self, entry: RankedEntry) -> None:
+        """A result was opened: show it in the compare view (beside this window)."""
+        if self._analysis is None or self._person is None or not self._input_path:
+            return  # (the grid only has rows while there is a query)
+        context = CompareContext(
+            entry=entry,
+            input_path=self._input_path,
+            input_people=list(self._analysis.people),
+            query_index=self._person,
+            input_size=(self._analysis.width, self._analysis.height),
+            data_dir=self.data_dir,
+            engine_id=self.host.engine_id,
+            has_joint_conf=self.host.has_joint_conf,
+            weights=self.controls.weights(),
+            allow_mirror=self.controls.allow_mirror(),
+        )
+        compare = self._compare_window()
+        shown = compare.current_entry()
+        if shown is None or shown.path != entry.path:
+            self._drag_waiting = None
+        compare.show_entry(context)
+        compare.show()
+        compare.raise_()
+        compare.activateWindow()
+
+    def _update_compare(self) -> None:
+        """A slider, the mirror switch or the matched input person changed: the compare view
+        scores its reference again with them."""
+        compare = self.compare
+        if compare is None or compare.current_entry() is None:
+            return
+        if self._analysis is None or self._person is None:
+            return
+        compare.update_scoring(list(self._analysis.people), self._person,
+                               self.controls.weights(), self.controls.allow_mirror())
+
+    def _clear_compare(self) -> None:
+        self._drag_waiting = None
+        if self.compare is not None and self.compare.current_entry() is not None:
+            self.compare.clear(COMPARE_CLEARED)
+
+    def _fill_menu(self, menu: QMenu, entry: RankedEntry, flipped: bool, parent: QWidget, notify) -> None:
+        """The hand-over actions for a right-click in the grid or the compare view. ``parent``
+        (a window, never the menu, which is deleted when it closes) owns the folder dialog."""
+        if flipped and not entry.mirrored:
+            # The compare view shows a re-picked person flipped: offer the flipped copy too.
+            entry = dataclasses.replace(entry, mirrored=True)
+        handover.add_actions(
+            menu, entry, flipped_shown=flipped, settings=self.settings, save_settings=self._save_settings,
+            copies=self.flipped_copies, parent=parent, notify=notify,
+        )
+
+    def _compare_drag_mime(self, entry: RankedEntry, flipped: bool) -> QMimeData | None:
+        """A drag out of the compare view: the original file, or the flipped copy when the flipped
+        view is shown (made in the background; until it is ready, no drag and a note)."""
+        if not flipped:
+            return handover.mime_for(entry.path)
+        file = self.flipped_copies.get(entry.path)
+        if file is not None:
+            return handover.mime_for(entry.path, file)
+        self._drag_waiting = entry.path
+        self.flipped_copies.request(entry.path)
+        if self.compare is not None:
+            self.compare.show_note("muted", FLIP_NOT_READY)
+        return None
+
+    def _on_compare_flipped(self, shown: bool) -> None:
+        entry = self.compare.current_entry() if self.compare is not None else None
+        if shown and entry is not None:
+            self.flipped_copies.request(entry.path)  # ready by the time it is dragged, usually
+
+    def _on_flipped_ready(self, path: str, _file: str) -> None:
+        if path == self._drag_waiting:
+            self._drag_waiting = None
+            entry = self.compare.current_entry() if self.compare is not None else None
+            if entry is not None and entry.path == path:
+                self.compare.show_note("muted", "The flipped copy is ready to drag.")
+
+    def _on_flipped_failed(self, path: str, message: str) -> None:
+        entry = self.compare.current_entry() if self.compare is not None else None
+        if entry is not None and entry.path == path:
+            self._drag_waiting = None
+            self.compare.show_note("error", f"The flipped copy could not be made. {message}")
+
+    # -- the top bar ----------------------------------------------------------------------
+    def _engine_text(self) -> str:
+        status = getattr(self, "host", None).status if hasattr(self, "host") else "not loaded"
+        return f"{engine_label(self.engine)} · {device_label(self.device)} · {status}"
+
+    def _update_badge(self) -> None:
+        status = self.host.status
+        self.engine_badge.setText(self._engine_text())
+        if status == "loaded":
+            self.engine_badge.setTone("ok")
+        elif status in _BUSY:
+            self.engine_badge.setTone("accent", "loader-2")
+        else:
+            self.engine_badge.setTone("neutral", "cpu")
+        self.engine_badge.setBusy(status in _BUSY)
+        # Also while the model loads or an image or run is being analysed: a long load or run can be
+        # ended at once.
+        self.unload_button.setEnabled(status == "loaded" or status in _BUSY)
+
+    def _on_engine_status(self, status: str) -> None:
+        self._update_badge()
+        if self._searching:
+            if status in ("starting", "loading"):
+                self.input_panel.set_status("Loading the model (first search only)…")
+            elif status == "analysing":
+                self.input_panel.set_status("Analysing…")
+
+    # -- the search flow ------------------------------------------------------------------
+    def _next(self, kind: str) -> int:
+        """A fresh token for a request of this kind; only its reply will be shown."""
+        token = next(self._tokens)
+        self._expect[kind] = token
+        return token
+
+    def _current(self, kind: str, token) -> bool:
+        return self._expect[kind] == token
+
+    def _invalidate(self) -> None:
+        """The context changed (input, library, engine): no reference set and no ranking asked
+        for before now may be shown or used."""
+        self._expect["refs"] = None
+        self._expect["rank"] = None
+        self._refset, self._refs_pending = None, False
+        self._clear_compare()  # nothing it shows may be of the old input, library or engine
+
+    def _reset_query(self) -> None:
+        self._analysis, self._person = None, None
+        self.input_panel.clear_people()
+
+    def _start_search(self, path: str) -> None:
+        """An input image was chosen (or is searched again): analyse it, and read the library's
+        saved results again at the same time (they run on different threads), so a reference file
+        changed or deleted outside the app is not scored with its old pose."""
+        self._input_path = str(path)
+        self._invalidate()
+        self._reset_query()
+        self._searching = True
+        self.input_panel.set_status("Analysing…")
+        self.results.clear("Analysing the input image…")
+        self.host.search(self._next("input"), self._input_path)
+        self._request_references(message=False)
+
+    def _request_references(self, message: bool = True) -> None:
+        library = self.library_panel.current_library()
+        if not library or self._refs_pending:
+            return
+        self._refs_pending = True
+        if message:
+            self.results.show_message("Reading the library…")
+        self.host.load_references(self._next("refs"), library)
+
+    def _on_input_ready(self, token, analysis) -> None:
+        if not self._current("input", token):
+            return
+        self._searching = False
+        self._analysis = analysis
+        people = analysis.people
+        if not people:
+            self._person = None
+            self.input_panel.show_people([], None)
+            self.input_panel.set_status("No person found in this image")
+            self.results.clear("No person found in the input image, so there is nothing to match.")
+            return
+        self._person = 0  # the most prominent
+        self.input_panel.show_people(people, 0, (analysis.width, analysis.height))
+        n = len(people)
+        self.input_panel.set_status("1 person found" if n == 1 else f"{n} people found; click one to match")
+        self._request_score()
+
+    def _on_input_failed(self, token, error: HostError) -> None:
+        if not self._current("input", token):
+            return
+        self._searching = False
+        self._reset_query()
+        if error.kind == "stopped":  # Unload now (or an engine change) ended the search: not an error
+            self.results.clear("The search was stopped.")
+            self.input_panel.set_status(
+                "The engine was unloaded before the search finished. Choose the image again to search.")
+            return
+        self.results.clear("The input image could not be analysed.")
+        self.input_panel.set_status(f"{error.title}. {error.message}", "error")
+        if error.kind == "not_enough_vram":
+            self._show_vram(error)
+        elif error.kind in ("load_failed", "engine_error", "other"):
+            self._show_message(error)
+
+    def _on_person_clicked(self, index: int) -> None:
+        if self._analysis is None or not 0 <= index < len(self._analysis.people):
+            return
+        self._person = index
+        self.input_panel.set_selected(index)
+        self._request_score()
+        self._update_compare()
+
+    def _request_score(self) -> None:
+        if self._analysis is None or self._person is None:
+            return
+        if not self.library_panel.current_library():
+            self.results.clear("Choose or create a library to see the matches.")
+            return
+        if self._refset is None:
+            self._request_references()  # (does nothing while a reading is on its way)
+            return
+        self.host.score(
+            self._next("rank"), self._refset, self._analysis.people[self._person],
+            self.controls.weights(), self.controls.allow_mirror(),
+        )
+
+    def _on_references_ready(self, token, refset) -> None:
+        if not self._current("refs", token):
+            return
+        self._refs_pending = False
+        self._refset = refset
+        self._request_score()
+
+    def _on_references_failed(self, token, error: HostError) -> None:
+        if not self._current("refs", token):
+            return
+        self._refs_pending = False
+        self.results.clear(f"{error.title}. {error.message}")
+
+    def _on_ranked(self, token, result) -> None:
+        if self._current("rank", token):
+            self.results.set_result(result)
+
+    def _on_rank_failed(self, token, error: HostError) -> None:
+        if self._current("rank", token):
+            self.results.clear(f"{error.title}. {error.message}")
+
+    def _reload_and_rescore(self) -> None:
+        """The library was chosen, edited, removed or analysed: whatever was asked about the old
+        one is dropped, the saved results are read again, then scored again."""
+        self._invalidate()
+        self.results.clear()
+        self._request_score()
+
+    def _on_library_selected(self, name: str) -> None:
+        self.settings.last_library = name or None
+        self._save_settings()
+        self._reload_and_rescore()
+
+    # -- indexing -------------------------------------------------------------------------
+    def _start_index(self, library: str) -> None:
+        self._invalidate()  # the saved results are about to change
+        self.library_panel.set_running(True)
+        self.host.start_index(self._next("index"), library)
+
+    def _on_index_progress(self, token, done: int, total: int, path: str, status) -> None:
+        if self._current("index", token):
+            self.library_panel.show_progress(done, total, path)
+
+    def _on_index_finished(self, token, summary) -> None:
+        if not self._current("index", token):
+            return
+        self.library_panel.set_running(False)
+        self.library_panel.show_summary(summary)
+        self._reload_and_rescore()
+
+    def _on_index_failed(self, token, error: HostError) -> None:
+        if not self._current("index", token):
+            return
+        self.library_panel.set_running(False)
+        self.library_panel.show_error(error)
+        if error.kind == "not_enough_vram":
+            self._show_vram(error, retry_library=self.library_panel.current_library())
+        elif error.kind in ("load_failed", "engine_error", "other"):
+            self._show_message(error)
+
+    # -- engine and card ------------------------------------------------------------------
+    def _apply_engine(self, engine: str, device: str, idle_minutes: float) -> None:
+        """Switch engine or card. Query, reference set and results are cleared (nothing from the
+        old engine stays on screen); the input is searched again with the new engine."""
+        device = device_for(engine, device)
+        self.host.set_engine(engine, device, idle_minutes)
+        self.engine, self.device, self.idle_minutes = engine, device, idle_minutes
+        self._invalidate()
+        self._expect["input"] = None
+        self._expect["index"] = None  # a run of the old engine ends; its replies are dropped
+        self._reset_query()
+        self.results.clear()
+        self.library_panel.set_running(False)
+        self.library_panel.set_engine(self.host.engine_id, engine)
+        self._update_badge()
+        if self._input_path:
+            self._start_search(self._input_path)
+
+    def open_settings(self) -> None:
+        running = {"engine": self.engine, "device": self.device,
+                   "idle_minutes": self.idle_minutes, "theme": self.mode}
+        dialog = SettingsDialog(self.settings, self._card_lister, self, running,
+                                clear_enabled=not self.library_panel.is_running())
+        dialog.applied.connect(self._on_settings_applied)
+        dialog.clear_results_requested.connect(self._confirm_clear_results)
+        self.settings_dialog = dialog
+        dialog.open()
+
+    def _confirm_clear_results(self) -> None:
+        if self.library_panel.is_running():
+            self.show_note("error", CLEAR_BUSY_NOTE)
+            return
+        dialog = ConfirmDialog(
+            "Clear saved results?",
+            "The saved poses and thumbnails of every library, for every engine, are deleted. "
+            "Your libraries keep their folders; Analyse builds the results again. Your image files "
+            "are not touched: nothing is deleted, moved or changed in your folders.",
+            "Clear saved results", danger=True, parent=(
+                self.settings_dialog if self.settings_dialog is not None and self.settings_dialog.isVisible()
+                else self),
+        )
+        dialog.confirmed.connect(self._clear_results)
+        self.clear_dialog = dialog
+        dialog.open()
+
+    def _clear_results(self) -> None:
+        # Runs on the UI thread, so no loaded results can arrive during it; a refusal changes nothing,
+        # so the window keeps what it shows. After a clear, _reload_and_rescore drops the old results.
+        try:
+            result = clear_analyses(self.data_dir)
+        except LockHeldError:
+            self.show_note("error", CLEAR_BUSY_NOTE)
+            return
+        except sqlite3.Error as exc:  # raised before or at the commit: nothing changed
+            self.show_note("error", f"The saved results could not be cleared: {exc}")
+            return
+        except (LibraryError, OSError) as exc:
+            self.show_note("error", str(exc))
+            return
+        self.library_panel.summary.setVisible(False)  # "Analysed now ..." is about results that are gone
+        self.library_panel.refresh()
+        self._reload_and_rescore()
+        analyses = "1 saved analysis" if result.analyses == 1 else f"{result.analyses} saved analyses"
+        thumbs = "1 thumbnail" if result.thumbnails == 1 else f"{result.thumbnails} thumbnails"
+        if result.thumbnails_failed:
+            failed = ("1 thumbnail" if result.thumbnails_failed == 1
+                      else f"{result.thumbnails_failed} thumbnails")
+            self.show_note(
+                "error",
+                f"Cleared {analyses} and {thumbs}. {failed} could not be deleted; "
+                "analysing the library again replaces them.")
+            return
+        self.show_note("muted", f"Cleared {analyses} and {thumbs}.")
+
+    def _on_settings_applied(self, changed: dict) -> None:
+        """``changed`` holds only the fields the user changed in the dialog. Only those are written
+        to the settings (a command-line value stays out of the file unless its field was changed)
+        and only a changed engine, card or idle time restarts the engine."""
+        s = self.settings
+        for key in ("engine", "device", "idle_minutes", "theme"):
+            if key in changed:
+                setattr(s, key, changed[key])
+        if "theme" in changed and changed["theme"] != self.mode:
+            self.set_theme(changed["theme"], save=False)
+        if changed:
+            self._save_settings()
+        if any(k in changed for k in ("engine", "device", "idle_minutes")):
+            self._apply_engine(
+                changed.get("engine", self.engine), changed.get("device", self.device),
+                changed.get("idle_minutes", self.idle_minutes),
+            )
+
+    def _show_vram(self, error: HostError, retry_library: str | None = None) -> None:
+        dialog = VramDialog(error, self)
+        dialog.use_card.connect(lambda name: self._use_card(name, retry_library))
+        self.vram_dialog = dialog
+        dialog.open()
+
+    def _use_card(self, name: str, retry_library: str | None) -> None:
+        """'Use <other card>': switch the card and repeat what failed."""
+        self.settings.device = name
+        self._save_settings()
+        self._apply_engine(self.engine, name, self.idle_minutes)  # searches the input again
+        if retry_library:
+            self._start_index(retry_library)
+
+    def _show_message(self, error: HostError) -> None:
+        dialog = MessageDialog(error.title, error.message, self)
+        self.message_dialog = dialog
+        dialog.open()
+
+    # -- theme and settings ---------------------------------------------------------------
+    def _sync_theme_button(self) -> None:
+        # The icon shows where the click goes: the sun on dark, the moon on light.
+        self.theme_button.setIconName("sun" if self.mode == theme.DARK else "moon")
+        self.theme_button.setLabel("Switch to light theme" if self.mode == theme.DARK else "Switch to dark theme")
+
+    def _save_settings(self) -> None:
+        try:
+            settings_module.save(self.settings, self.data_dir)
+            self.save_error = None
+        except OSError as exc:
+            self.save_error = str(exc)
+
+    def set_theme(self, mode: str, *, save: bool = True) -> None:
+        """Switch the theme live; with ``save`` the choice is written to settings.json."""
+        if mode not in theme.MODES:
+            raise ValueError(f"unknown theme {mode!r}")
+        self.mode = mode
+        theme.apply(QApplication.instance(), mode)
+        self._sync_theme_button()
+        if save:
+            self.settings.theme = mode
+            self._save_settings()
+
+    def toggle_theme(self) -> None:
+        self.set_theme(theme.LIGHT if self.mode == theme.DARK else theme.DARK)
