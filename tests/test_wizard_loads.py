@@ -507,8 +507,8 @@ def test_a_failed_load_button_rolls_back_everything(run, name, model_path, hull_
     file's settings without a field and its model stayed): the Load button with a file that names another family
     (Ideogram 4's path; a Custom path with model type ideogram4 after an earlier load), lora_rank abc and hull_clip
     7.0. from_config fails after the model changed; the roll-back puts back the values, to_config(), the loaded
-    settings without a field (the page's own, hull_clip 5.0 / the earlier load's 3.0: a built page always holds a loaded
-    config object) and the model type; the classic message; the file is not written (append_missing runs only after a
+    settings without a field (none loaded: hull_clip TrainConfig's 5.0, since 4.85.0 the Wizard's Identity preset is no
+    Load either; the earlier load's 3.0) and the model type; the classic message; the file is not written (append_missing runs only after a
     load that worked)."""
     s = steps(run, name)["a failed Load"]
     assert s["status"].startswith("Could not load config:"), s["status"]
@@ -517,7 +517,11 @@ def test_a_failed_load_button_rolls_back_everything(run, name, model_path, hull_
     # (the type itself is set after the widget loop, so a lora_rank that fails inside it has not changed the type yet:
     # the earlier type put back is the headless roll-back tests' in test_loaded_model_type.py)
     assert s["roll_backs"][0]["explicit_arch"] is None
-    assert s["hull_clip"] == s["base_hull_clip"] == hull_clip and s["base_none"] is False
+    assert s["hull_clip"] == hull_clip
+    if name == "failed_load":  # nothing loaded before the Load: nothing loaded after its roll-back
+        assert s["base_none"] is True and s["base_hull_clip"] is None
+    else:
+        assert s["base_hull_clip"] == hull_clip and s["base_none"] is False
     assert s["model_arch"] == "auto" and s["family"] == "moss_image"
     # the record from before (failed_load_typed: the earlier load had already made it a noted family, nothing applied)
     before = steps(run, name)["load" if name == "failed_load_typed" else "the Wizard set up"]

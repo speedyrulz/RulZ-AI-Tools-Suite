@@ -515,16 +515,18 @@ def from_classic_of(train, source: "Train") -> dict:
 
 
 def test_from_classic_after_the_identity_preset_goes_by_value(train, tmp_path):
-    """The Identity preset sets `base` (its recipe goes through from_config) and the page never clears its snapshot:
-    a page that switched it on and off, nothing loaded, is not taken for a loaded one (rule 4 would make every key the
-    owner's). By value: the same values, no key the owner's but one that is not the app's value."""
+    """The page never clears the Identity preset's snapshot: a page that switched it on and off, nothing loaded, is
+    not taken for a loaded one (rule 4 would make every key the owner's). By value: the same values, no key the
+    owner's but one that is not the app's value. (Before 4.85.0 the preset also set `base`, its recipe going through
+    from_config; since then it leaves `base` as it was, here nothing loaded. A state with both, as a Load after the
+    preset leaves it, is the next test's.)"""
     (tmp_path / "src").mkdir()
     src = Train(tmp_path / "src")
     src.change({"preset_toggle": True})
     src.change({"preset_toggle": False})
     body = from_classic_of(train, src)
     written = json.loads(train.classic.read_text(encoding="utf-8"))
-    assert isinstance(written["base"], dict) and written["preset_snapshot"]  # (the premise: both set, no Load)
+    assert written["base"] is None and written["preset_snapshot"]  # (the premise: the snapshot set, no Load)
     assert body["values"] == src.get()["values"]
     assert owner_keys(body) <= owner_keys(src.get()) and len(owner_keys(body)) < 5, owner_keys(body)
     assert_app_values(train.ui.draft(), body)
