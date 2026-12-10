@@ -10,6 +10,7 @@
 // - `skipped`, `overridden`, `notices` and `errors` of an answer are shown (marks under the control, else a toast).
 import { ApiError } from './api'
 import { sameValue } from './trainModel'
+import { notifyPick } from './pickEvents'
 import type { Draft, Notice, PatchAnswer } from './trainTypes'
 
 export interface Net {
@@ -246,6 +247,7 @@ export class DraftStore {
       this.unwait(key)
       this.start()
     }
+    notifyPick(key) // (a person's change of the model; load, restore and replace never come through set)
   }
 
   /** The key is no longer inside a typed wait. */

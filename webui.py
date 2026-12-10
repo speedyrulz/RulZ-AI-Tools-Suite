@@ -12674,6 +12674,318 @@ def model_fit_text(family: str, vram_gb: float) -> str | None:
     return "Needs block swap"
 
 
+# ---------------------------------------------------------------- model cleanup on a vast.ai rental
+# (rulztrainer.modelstore): the "Free disk space?" dialog when the user picks another model, and the "Downloaded
+# models" list on Monitor. The helpers up to ModelCleanup are plain functions so tests need no browser.
+
+CLEANUP_GB = 1024 ** 3  # the same GB as machine.disks
+
+
+def cleanup_gb(n: int | float) -> str:
+    return f"{(n or 0) / CLEANUP_GB:.1f} GB"
+
+
+def cleanup_rows(chk: dict) -> list[dict]:
+    """The checklist's entries as rows to draw. can_tick: the box may be ticked at all (not needed, not downloading,
+    nothing unresolved, no run or test going now)."""
+    blocked = bool(chk.get("busy")) or bool(chk.get("unresolved"))
+    rows = []
+    for e in chk.get("entries", []):
+        note = e.get("note") or ""
+        if not e.get("redownloadable", True) and "cannot be downloaded" not in note:
+            note = (note + "; " if note else "") + "cannot be downloaded again"
+        can = bool(e.get("selectable")) and not blocked
+        rows.append({"id": e["id"], "label": e.get("label") or e["id"], "size_bytes": int(e.get("size_bytes") or 0),
+                     "size": cleanup_gb(e.get("size_bytes")), "note": note, "status": e.get("status") or "",
+                     "can_tick": can, "ticked": can and bool(e.get("ticked"))})
+    return rows
+
+
+def cleanup_total(rows: list[dict], ticked_ids) -> tuple[int, int]:
+    """(how many, bytes) of the ticked rows; a row that cannot be ticked never counts."""
+    chosen = [r for r in rows if r["id"] in set(ticked_ids) and r["can_tick"]]
+    return len(chosen), sum(r["size_bytes"] for r in chosen)
+
+
+def cleanup_total_text(count: int, size_bytes: int) -> str:
+    return f"{count} ticked, {cleanup_gb(size_bytes)}" if count else "Nothing ticked"
+
+
+def cleanup_banner(chk: dict) -> list[str]:
+    """Why nothing can be deleted now (a run or test going; some needs not worked out), one line each."""
+    lines = []
+    if chk.get("busy"):
+        lines.append("Nothing can be deleted while this is going on: " + "; ".join(chk["busy"]) + ".")
+    if chk.get("unresolved"):
+        lines.append("Cannot tell what the run needs, so nothing can be ticked: " + "; ".join(chk["unresolved"]) + ".")
+    return lines
+
+
+def cleanup_should_ask(chk: dict | None, ask_setting: bool) -> bool:
+    """The dialog on a pick: a rental, the setting on, no run or test going, and at least one downloaded model that
+    the new pick does not need itself."""
+    if not chk or not ask_setting or not chk.get("on_rental") or chk.get("busy"):
+        return False
+    return any(e.get("needed_by") != "the new model" for e in chk.get("entries", []))
+
+
+def cleanup_result_lines(res, rows: list[dict]) -> list[str]:
+    """What a deletion did: 'Freed X GB', then each entry that was refused or failed with its reason."""
+    names = {r["id"]: r["label"] for r in rows}
+    lines = []
+    if res.error:
+        lines.append(res.error)
+    else:
+        lines.append(f"Freed {cleanup_gb(res.freed_bytes)}")
+    lines += [f"{names.get(i, i)}: not deleted, {why}" for i, why in res.refused]
+    lines += [f"{names.get(i, i)}: failed, {why}" for i, why in res.failed]
+    return lines
+
+
+class ModelCleanup:
+    """One per page (form.cleanup). picked() runs only from a user's action on the model controls (a client event:
+    the select's update:model-value, a card click, the custom path box on blur or Enter), never from a value set in
+    Python (draft restore, config or preset load, page load)."""
+
+    def __init__(self, form):
+        self.f = form
+        self.asked: set = set()  # picks already shown the dialog this page session (Keep all: not asked again)
+        self.dialog_open = False
+        self.listeners: list = []  # called after a deletion (the disk chip)
+        self.card: dict = {}
+
+    # -- what was picked
+    def pick_key(self):
+        w = self.f.w
+        preset = w["model_preset"].value
+        if preset == CUSTOM:
+            path = (w["model_path"].value or "").strip()
+            return (CUSTOM, path) if path else None
+        return (preset, "")
+
+    def configs(self) -> list:
+        try:
+            return [self.f.to_config()]
+        except Exception:  # noqa: BLE001  modelstore then reports what it cannot tell
+            return []
+
+    async def load(self, configs) -> dict | None:
+        try:
+            return await run.io_bound(modelstore.checklist, configs)
+        except Exception as exc:  # noqa: BLE001
+            ui.notify(f"Could not list the downloaded models: {exc}", type="warning")
+            return None
+
+    def watch_path(self, box) -> None:
+        """The Custom path box: a pick when the user leaves it (blur) or presses Enter with a changed value. The value
+        is compared with the one at focus, so a value set from Python and then left alone asks nothing."""
+        seen = {"v": None}
+
+        def focus(_):
+            seen["v"] = box.value
+
+        async def commit(_):
+            now = box.value
+            if seen["v"] is None or now == seen["v"]:
+                return
+            seen["v"] = now
+            await self.picked()
+
+        box.on("focus", focus)
+        box.on("blur", commit)
+        box.on("keydown.enter", commit)
+
+    async def picked(self, _=None) -> None:
+        if VAST_INSTANCE is None or self.dialog_open:
+            return
+        await asyncio.sleep(0.3)  # the form's own rules for the new model run first
+        key = self.pick_key()
+        if key is None or key in self.asked:
+            return
+        configs = self.configs()
+        chk = await self.load(configs)
+        if self.pick_key() != key:  # another pick came while the list was read
+            return
+        settings = await run.io_bound(modelstore.load_settings)
+        if not cleanup_should_ask(chk, settings["ask_on_model_change"]):
+            return
+        self.asked.add(key)
+        await self.ask(chk, configs)
+
+    # -- the rows, shared by the dialog and the list
+    def draw_rows(self, rows: list[dict], on_change) -> dict:
+        boxes = {}
+        for r in rows:
+            with ui.row().classes("w-full items-center gap-2 no-wrap" + ("" if r["can_tick"] else " opacity-60")):
+                cb = ui.checkbox(value=r["ticked"]).props("dense")
+                cb.set_enabled(r["can_tick"])
+                cb.on_value_change(on_change)
+                boxes[r["id"]] = cb
+                with ui.column().classes("gap-0 flex-1 min-w-0"):
+                    ui.label(r["label"]).classes("text-sm rz-strong")
+                    sub = " · ".join(x for x in (r["note"], r["status"]) if x)
+                    if sub:
+                        ui.label(sub).classes("rz-tile-sub rz-wrap")
+                ui.label(r["size"]).classes("rz-tile-sub").style("font-variant-numeric: tabular-nums")
+        return boxes
+
+    async def delete(self, ids: list, rows: list[dict], configs: list) -> list[str]:
+        try:
+            res = await run.io_bound(lambda: modelstore.delete(ids, needed_configs=configs))
+        except Exception as exc:  # noqa: BLE001
+            return [f"Could not delete: {exc}"]
+        for fn in list(self.listeners):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                pass
+        return cleanup_result_lines(res, rows)
+
+    # -- the dialog on a pick
+    async def ask(self, chk: dict, configs: list) -> None:
+        rows = cleanup_rows(chk)
+        self.dialog_open = True
+        try:
+            with ui.dialog().props("persistent") as dlg, ui.card().classes("w-[40rem] max-w-full gap-3") \
+                    .style("border-radius: 12px"):
+                ui.label("Free disk space?").classes("text-base font-medium")
+                ui.label("These models are downloaded on this rental. Tick the ones to delete; the new model's "
+                         "files and anything a queued run needs stay.").classes("rz-hint")
+                for line in cleanup_banner(chk):
+                    ui.label(line).classes("rz-hint rz-warn")
+                total = ui.label("").classes("rz-tile-sub")
+                holder: dict = {}
+
+                def refresh_total(_=None):
+                    ticked = [i for i, cb in holder.get("boxes", {}).items() if cb.value]
+                    total.text = cleanup_total_text(*cleanup_total(rows, ticked))
+                    delete_btn.set_enabled(bool(ticked))
+
+                with ui.column().classes("w-full gap-1 max-h-96 overflow-auto"):
+                    holder["boxes"] = self.draw_rows(rows, refresh_total)
+                never = ui.checkbox("Don't ask again when I change models").props("dense")
+                result = ui.label("").classes("rz-hint")
+                result.visible = False
+                with ui.row().classes("w-full justify-end gap-2"):
+                    keep_btn = ui.button("Keep all", on_click=lambda: dlg.submit("keep")).props("flat no-caps")
+                    delete_btn = ui.button("Delete ticked", icon="delete",
+                                           on_click=lambda: dlg.submit("delete")) \
+                        .props("flat no-caps").classes("rz-danger")
+                refresh_total()
+            while True:
+                answer = await dlg
+                if never.value:
+                    try:
+                        await run.io_bound(modelstore.save_settings, {"ask_on_model_change": False})
+                    except OSError as exc:
+                        ui.notify(f"Could not save the setting: {exc}", type="warning")
+                if answer != "delete":
+                    break
+                ids = [i for i, cb in holder["boxes"].items() if cb.value]
+                delete_btn.set_enabled(False)
+                keep_btn.set_enabled(False)
+                lines = await self.delete(ids, rows, configs)
+                ui.notify(lines[0], type="positive" if lines[0].startswith("Freed") else "warning")
+                if len(lines) > 1:  # something was refused or failed: show it, and let the user read it
+                    result.text = "\n".join(lines)
+                    result.classes("whitespace-pre-line")
+                    result.visible = True
+                    keep_btn.text = "Close"
+                    keep_btn.set_enabled(True)
+                    dlg.open()
+                    continue
+                break
+            dlg.close()
+            dlg.delete()
+        finally:
+            self.dialog_open = False
+
+    # -- the "Downloaded models" list on Monitor
+    def build_card(self) -> None:
+        """Rendered only on a rental; the list is read when the card is opened and on Refresh (it sizes folders)."""
+        c = self.card
+        with ui.expansion("Downloaded models", icon="storage").classes("w-full rz-card") as c["exp"]:
+            c["note"] = ui.label("Models downloaded on this rental. Deleting frees disk; a model a run needs again "
+                                 "downloads again.").classes("rz-hint")
+            c["banner"] = ui.column().classes("w-full gap-0")
+            c["rows"] = ui.column().classes("w-full gap-1")
+            with ui.row().classes("w-full items-center gap-3"):
+                c["total"] = ui.label("").classes("rz-tile-sub")
+                ui.space()
+                c["ask"] = ui.switch("Ask when I change models", value=True)
+                c["refresh"] = ui.button("Refresh", icon="refresh", on_click=self.refresh_card) \
+                    .props("flat no-caps")
+                c["delete"] = ui.button("Delete ticked", icon="delete", on_click=self.confirm_card) \
+                    .props("flat no-caps").classes("rz-danger")
+            c["result"] = ui.label("").classes("rz-hint whitespace-pre-line")
+        c["rows_data"], c["boxes"], c["chk"], c["loaded"] = [], {}, None, False
+        c["delete"].set_enabled(False)
+
+        async def on_ask(e):
+            try:
+                await run.io_bound(modelstore.save_settings, {"ask_on_model_change": bool(e.value)})
+            except OSError as exc:
+                ui.notify(f"Could not save the setting: {exc}", type="warning")
+
+        c["ask"].on_value_change(on_ask)
+        c["exp"].on_value_change(lambda e: self.refresh_card() if e.value and not c["loaded"] else None)
+        self.listeners.append(lambda: background_tasks.create(self.refresh_card()) if c["loaded"] else None)
+
+    def card_ticked(self) -> list:
+        return [i for i, cb in self.card["boxes"].items() if cb.value]
+
+    def card_total(self, _=None) -> None:
+        c = self.card
+        ticked = self.card_ticked()
+        c["total"].text = cleanup_total_text(*cleanup_total(c["rows_data"], ticked))
+        c["delete"].set_enabled(bool(ticked))
+
+    async def refresh_card(self) -> None:
+        c = self.card
+        chk = await self.load([])
+        if chk is None:
+            return
+        if not chk.get("on_rental"):
+            c["exp"].visible = False
+            return
+        settings = await run.io_bound(modelstore.load_settings)
+        c["loaded"], c["chk"] = True, chk
+        c["ask"].value = settings["ask_on_model_change"]
+        c["rows_data"] = cleanup_rows(chk)
+        c["banner"].clear()
+        with c["banner"]:
+            for line in cleanup_banner(chk):
+                ui.label(line).classes("rz-hint rz-warn")
+        c["rows"].clear()
+        with c["rows"]:
+            c["boxes"] = self.draw_rows(c["rows_data"], self.card_total)
+            if not c["rows_data"]:
+                ui.label("No downloaded models to list.").classes("rz-hint")
+        self.card_total()
+
+    async def confirm_card(self) -> None:
+        c = self.card
+        ids = self.card_ticked()
+        count, size = cleanup_total(c["rows_data"], ids)
+        if not count:
+            return
+        with ui.dialog() as dlg, ui.card().classes("w-[30rem] max-w-full gap-3").style("border-radius: 12px"):
+            ui.label(f"Delete {count} model{'s' if count != 1 else ''} ({cleanup_gb(size)})?") \
+                .classes("text-base font-medium")
+            ui.label("They are removed from this rental's disk.").classes("rz-hint")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat no-caps")
+                ui.button("Delete", icon="delete", on_click=lambda: dlg.submit(True)) \
+                    .props("flat no-caps").classes("rz-danger")
+        ok = await dlg
+        dlg.delete()
+        if not ok:
+            return
+        c["delete"].set_enabled(False)
+        lines = await self.delete(ids, c["rows_data"], [])
+        c["result"].text = "\n".join(lines)
+
+
 class Wizard:
     """Guided setup on its own tab for a character / person LoRA: seven short pages with the basics filled in, every
     other setting behind the Advanced switch, the experimental extras offered on the sixth page, each with what it
@@ -13441,6 +13753,14 @@ class Wizard:
             c.classes(add="selected") if key == self.focus else c.classes(remove="selected")
 
     # ---- 2 model
+    async def pick_model(self, name: str):
+        """A click on a model card (the browser's event, so a user's pick): set it, then offer to free disk."""
+        if self.w["model_preset"].value == name:
+            return
+        self.w["model_preset"].value = name
+        if getattr(self.f, "cleanup", None) is not None:
+            await self.f.cleanup.picked()
+
     def step_model(self):
         self.heading("Which model?", "The base model the LoRA is made for: it only works with that model. The files "
                                      "download on the first run.")
@@ -13460,14 +13780,16 @@ class Wizard:
                         ui.space()
                         ui.icon("check_circle").classes("rz-check")
                     ui.label(text).classes("rz-hint")
-                c.on("click", lambda _, n=name: setattr(self.w["model_preset"], "value", n))
+                c.on("click", lambda _, n=name: self.pick_model(n))
                 if name == CUSTOM or badge == "Not for training":  # Advanced only (unless it is the one picked)
                     self.show_when(c, lambda n=name: self.adv or self.w["model_preset"].value == n)
                 self.model_cards[name] = c
         with self.setting(None, "Custom model", "A local folder in diffusers layout, or a Hugging Face repo id "
                                                 "such as OpenMOSS-Team/MOSS-Image-Base.",
                           show_if=("model_preset", lambda p: p == CUSTOM)):
-            self.bind(ui.input("Path or repo id"), "model_path").classes("w-full")
+            path_box = self.bind(ui.input("Path or repo id"), "model_path").classes("w-full")
+            if getattr(self.f, "cleanup", None) is not None:
+                self.f.cleanup.watch_path(path_box)
         with self.setting(None, "Where the model comes from",
                           "Single files (the default) downloads Comfy-Org's ComfyUI files for the model: the diffusion "
                           "model and text encoder in the format you pick (int8 ConvRot: about half of bf16) and the "
@@ -21575,6 +21897,7 @@ def build_page(local: bool = True):
     d = TrainConfig()
     gpus = _gpus()
     f = Form()
+    f.cleanup = ModelCleanup(f)  # the "Free disk space?" dialog on a rental (user picks only)
     w = f.w
     theme_colors()
     ui.page_title("RulZ AI Trainer")
@@ -21918,6 +22241,10 @@ def build_page(local: bool = True):
                             w["model_path"] = ui.input("Custom path or HF repo id", value=d.model_path) \
                                 .classes("w-96 max-w-full") \
                                 .bind_visibility_from(w["model_preset"], "value", lambda p: p == CUSTOM)
+                            # a user's pick only: update:model-value comes from the browser, never from a value set
+                            # in Python (draft restore, config or preset load)
+                            w["model_preset"].on("update:model-value", f.cleanup.picked)
+                            f.cleanup.watch_path(w["model_path"])
                             # the one source the model show/hide sites follow (ModelShowHide): set from the form's
                             # controls now on each of its three inputs, the preset's and the path's changes (their
                             # first handlers, before the Model rules') and an assignment of the loaded model type
@@ -25326,6 +25653,8 @@ def build_page(local: bool = True):
                             gpu2_sub = ui.label("").classes("rz-tile-sub rz-wrap")
                         gpu2_tile.visible = False
                     sys_box = ui.element("div").classes("rz-machine-sys")
+                if VAST_INSTANCE is not None:  # rental only: the home PC never offers deleting models
+                    f.cleanup.build_card()
                 # one part of the run at a time instead of one long page
                 monitor_view = ViewSwitch(MONITOR_VIEWS, "overview")
                 # Steps / Time: the charts against the step or against training time (the run's clock)
@@ -26552,6 +26881,7 @@ def build_page(local: bool = True):
             lines.append(f"vast.ai instance {inst['id']}: it bills while it is running, with or without a job.")
         machine_tip.text = " | ".join(lines)
 
+    f.cleanup.listeners.append(machine_tick)  # the header chip shows the space a deletion freed
     ui.timer(0.5, while_connected(task_tick))
     ui.timer(2.0, while_connected(pill_tick))
     ui.timer(10.0, while_connected(machine_tick))
