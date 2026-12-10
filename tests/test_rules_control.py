@@ -227,3 +227,22 @@ def test_a_reload_gives_back_held_numbers_zero_and_empty_too(webui_module, bad):
     g.w["optimizer"].value = "adamw"  # (an empty held value puts nothing back: the box keeps its locked 0)
     assert (g.w["learning_rate"].value, g.w["lora_ema"].value, g.w["max_grad_norm"].value) == (
         0, 0.0, own["max_grad_norm"])
+
+@pytest.mark.parametrize("tool", ["noise", "soup"])
+def test_the_identity_preset_keeps_steps_with_a_noise_or_soup_run_on(webui_module, tool):
+    """to_config() gives Start 0 steps while a noise or soup run is on; the preset's snapshot must keep the Steps box's
+    own value: before the fix the preset loaded 0 into Steps and switching it off did not bring 1500 back."""
+    f = webui_module.headless_form()
+    f.rules.settle()
+    f.w["steps"].value = 1500
+    f.w[f"{tool}_files"].value = "a.safetensors\nb.safetensors"
+    f.w[f"{tool}_run"].value = True
+    f.rules.settle()
+    f.w["preset_toggle"].value = True
+    f.rules.settle()
+    assert f.w["steps"].value == 1500
+    assert f.w[f"{tool}_run"].value is True
+    f.w["preset_toggle"].value = False
+    f.rules.settle()
+    assert f.w["steps"].value == 1500
+    assert f.to_config().steps == 0  # Start still gets 0 steps for the noise or soup run

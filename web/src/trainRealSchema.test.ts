@@ -46,7 +46,8 @@ describe('the real settings list', () => {
   const SHARED_PAIRS = ['datasets', 'sample_height'] // second setting of a pair that edits one control (dataset_dir + datasets, sample_width + sample_height)
 
   it('draws every control of every setting that is not level config by exactly one item', () => {
-    expect(shown.length).toBe(397) // 395, + automagic_compile_slabs (4.80.0), + the model link (transformer_link)
+    expect(shown.length).toBe(401) // 395, + automagic_compile_slabs (4.80.0), + the model link (transformer_link),
+    // + sample_sampler, sample_lcm_noise, sample_lcm_noise_end and sample_downscale (4.81.0)
     const wrong: string[] = []
     for (const s of shown) {
       for (const k of s.form_keys) {
