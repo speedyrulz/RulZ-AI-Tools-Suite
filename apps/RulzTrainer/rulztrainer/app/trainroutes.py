@@ -136,6 +136,19 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
     def app_root() -> Path:
         return Path(hooks.app_root) if hooks.app_root is not None else configfiles.APP_ROOT
 
+    def guard(kind: str, path: str) -> None:
+        """Hooks.config_path_guard on the file the path names (resolved as the read or write opens it: from the
+        working folder); its refusal is 400 bad_request. No guard (production): nothing checked here."""
+        if hooks.config_path_guard is None:
+            return
+        try:
+            where = Path(path).resolve()
+        except (OSError, ValueError) as e:
+            raise bad(f"{path} is not a path a file can have.") from e
+        refusal = hooks.config_path_guard(kind, where)
+        if refusal:
+            raise bad(refusal)
+
     async def load_body(request: Request):
         return await read_json(request, LOAD_BODY_MAX)
 
@@ -151,6 +164,7 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
                 raise bad('Give either "path" or "name" and "text", not both.')
             path = text_field(body, "path", "path is the config file to load (text).").strip()
             gate("load", path)
+            guard("load", path)
             kind, where, fail = "path", path, "Could not load config"
             try:
                 cfg, missing, unknown = TrainConfig.load_report(path)
@@ -208,6 +222,7 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
         if example:
             raise ApiError(400, "example", configfiles.EXAMPLE_REFUSAL)
         gate("save", path)
+        guard("save", path)
         try:
             done = configfiles.save_config(cfg, path, replace=replace)
         except (OSError, ValueError) as e:

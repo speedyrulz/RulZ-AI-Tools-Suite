@@ -89,6 +89,17 @@ class Hooks:
     continue_config: Callable[[dict], dict] | None = None  # webui.continue_here_config(fleet record)
     queue_again: Callable[..., dict] | None = None  # webui.queue_again_here(records, all, seeds, experiment, before=)
     pulled_state_complete: Callable[[dict], bool] | None = None  # webui._pulled_state_complete(fleet record)
+    # ---- phase 3 release 2, stage 3d (the model link and the Civitai token)
+    check_link: Callable[[Any], tuple] | None = None  # webui.check_link_config(cfg): (ok, text, pinned link); network
+    link_clash: Callable[[str, str], str] | None = None  # webui.link_clash_message(link, file): the either-or words
+    civitai_token_status: Callable[[], dict] | None = None  # modellink.civitai_token_status: {"set", "from"}
+    civitai_token_line: Callable[[], str] | None = None  # webui.civitai_token_line(): the classic status line
+    civitai_token_save: Callable[[str, bool], tuple] | None = None  # webui.save_civitai_token_action(value, remote)
+    civitai_token_clear: Callable[[bool], tuple] | None = None  # webui.clear_civitai_token_action(remote)
+    # (kind "load" | "save", the file's resolved path) -> a refusal text or None; draft/load and draft/save ask it
+    # before they read or write a typed path. None (production: the classic page and the real new UI): no such check.
+    # scripts/demo_runs.py sets one that keeps every file inside its own folder.
+    config_path_guard: Callable[[str, Any], str | None] | None = None
 
 
 IDLE_RUN = {"id": None, "job": "", "state": "idle", "stage": None, "step": None, "total": None, "frac": None,
