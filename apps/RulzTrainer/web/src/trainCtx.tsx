@@ -48,7 +48,7 @@ export function useHold(key: string, on: boolean): void {
   const ctx = useTrain()
   const owner = useRef({}).current
   const item = ctx.layout.byControl.get(key)
-  const label = (item && itemLabel(item, ctx.schema)) || key
+  const label = (item && itemLabel(item, ctx.schema, ctx.draft)) || key
   useEffect(() => {
     if (!on) return
     draftStore.hold(key, owner, true, label)
@@ -60,7 +60,7 @@ export function useHold(key: string, on: boolean): void {
 function useHeldLabel(key: string): string {
   const ctx = useTrain()
   const item = ctx.layout.byControl.get(key)
-  return (item && itemLabel(item, ctx.schema)) || key
+  return (item && itemLabel(item, ctx.schema, ctx.draft)) || key
 }
 
 /**

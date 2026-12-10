@@ -1,7 +1,7 @@
 // The Train page's pure parts: the settings list turned into sections, sub-groups and items; what a level shows;
 // how a setting maps to the draft's controls; one-line card summaries; and small helpers the controls share.
 // No React and no network here, so every rule has a vitest test beside it (trainModel.test.ts).
-import type { ControlKind, Draft, DraftField, OptionPair, Schema, SchemaSetting, SummaryChange, SummaryIssue } from './trainTypes'
+import type { ControlKind, ControlSpec, Draft, OptionPair, RaceSettingSpec, Schema, SchemaSetting, SummaryChange, SummaryIssue, TrainOptions } from './trainTypes'
 
 // ---------------------------------------------------------------- the address
 
@@ -96,23 +96,14 @@ export function valueText(v: unknown): string {
 
 // ---------------------------------------------------------------- control kinds
 
-const COMPOSITE_KEYS: Record<string, ControlKind> = { datasets: 'datasets', race_configs: 'race_rows', merge_loras: 'merge_rows' }
-
-/**
- * The kind of a control when the schema has no `controls` (the server of draft version 1): worked out from what the
- * draft holds. This goes when every server sends `controls` (draft version 2). A list value with options is a
- * multi-select (a `select` whose value is an array).
- */
-export function guessKind(key: string, value: unknown, field: DraftField | undefined): ControlKind {
-  if (COMPOSITE_KEYS[key]) return COMPOSITE_KEYS[key]
-  if (field?.options?.length) return 'select'
-  if (typeof value === 'boolean') return 'switch'
-  if (typeof value === 'number' || value == null) return 'number'
-  return 'text'
+/** The kind of a control: the settings list's `controls` describe every control of the form. */
+export function controlKind(key: string, schema: Schema | null): ControlKind {
+  return schema?.controls?.[key]?.kind ?? 'text'
 }
 
-export function controlKind(key: string, schema: Schema | null, draft: Draft): ControlKind {
-  return schema?.controls?.[key]?.kind ?? guessKind(key, draft.values[key], draft.fields[key])
+/** A control's label: the draft's own (`fields[key].label`, where it differs from the schema's now) first, then the schema's. */
+export function controlLabel(key: string, draft: Draft, schema: Schema | null): string | undefined {
+  return draft.fields[key]?.label || schema?.controls?.[key]?.label || undefined
 }
 
 // ---------------------------------------------------------------- the settings model
@@ -275,9 +266,12 @@ export function shownItems(group: Group, draft: Draft, layout: Layout): Item[] {
   return group.items.filter((it) => itemState(it, draft, layout).shown)
 }
 
-/** A control's label: the setting's (when the item has one control), else the control's own, else null (show the key). */
-export function itemLabel(item: Item, schema: Schema | null): string | null {
-  return item.setting.label || schema?.controls?.[item.controls[0]]?.label || null
+/**
+ * A setting's label: the draft's own for its first control (a label that follows the model), else the settings list's,
+ * else the control's own, else null (show the key).
+ */
+export function itemLabel(item: Item, schema: Schema | null, draft?: Draft | null): string | null {
+  return (draft?.fields[item.controls[0]]?.label) || item.setting.label || schema?.controls?.[item.controls[0]]?.label || null
 }
 
 // ---------------------------------------------------------------- the list editors (race rows, Merge LoRAs)
@@ -410,108 +404,183 @@ export function sectionCounts(draft: Draft | null, changes: SummaryChange[] | un
   return out
 }
 
-// ---------------------------------------------------------------- race configurations: "setting=value, ..." text
-// A port of rulztrainer/race.py (_value, _split, parse_overrides, format_overrides), so a row's text means here what it
-// means in the classic UI.
+// ---------------------------------------------------------------- race configurations: a name and setting / value pairs
+// The server serves and takes race rows as parsed rows ({name, <setting>: value}). The editor draws each pair with its
+// setting's own control (schema `controls.race_configs.rows_of.settings`). A pair it cannot draw (a key it does not know,
+// a value its control cannot hold) is shown as text and sent back exactly as it came.
 
-function splitTop(text: string): string[] {
-  const parts: string[] = []
-  let depth = 0
-  let cur = ''
-  let quote = ''
-  for (const ch of text) {
-    if (quote) {
-      if (ch === quote) quote = ''
-    } else if (ch === "'" || ch === '"') quote = ch
-    else if (ch === '[') depth++
-    else if (ch === ']') depth--
-    if (ch === ',' && depth === 0 && !quote) {
-      parts.push(cur)
-      cur = ''
-    } else cur += ch
-  }
-  if (cur.trim()) parts.push(cur)
-  return parts
+export type PairKind = 'number' | 'switch' | 'select' | 'text' | 'numbers' | 'names'
+
+export interface PairSpec {
+  key: string
+  kind: PairKind
+  label: string
+  /** select and names: the choices. */
+  choices: OptionPair[]
 }
 
-export function parseRaceValue(text: string): unknown {
-  const s = text.trim()
-  if (s.startsWith('[') && s.endsWith(']')) {
-    const inner = s.slice(1, -1).trim()
-    return inner ? splitTop(inner).map(parseRaceValue) : []
+function pairSpec(key: string, m: RaceSettingSpec, ctl: ControlSpec | undefined, options: OptionPair[] | undefined): PairSpec | null {
+  const choices = options ?? []
+  if ('control' in m) {
+    const label = ctl?.label ?? key
+    switch (ctl?.kind) {
+      case 'number': return { key, kind: 'number', label, choices: [] }
+      case 'switch':
+      case 'checkbox': return { key, kind: 'switch', label, choices: [] }
+      case 'select':
+      case 'radio': return { key, kind: ctl.multiple ? 'names' : 'select', label, choices }
+      case 'text':
+      case 'textarea':
+      case 'file':
+      case 'folder': return { key, kind: 'text', label, choices: [] }
+      default: return null
+    }
   }
-  if (s.length >= 2 && s[0] === s[s.length - 1] && (s[0] === "'" || s[0] === '"')) return s.slice(1, -1)
-  const low = s.toLowerCase()
-  if (low === 'true' || low === 'yes' || low === 'on') return true
-  if (low === 'false' || low === 'no' || low === 'off') return false
-  if (/^[+-]?\d+$/.test(s)) return Number(s)
-  if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(s)) return Number(s)
-  return s
+  const label = m.label ?? key
+  if (m.type === 'names') return { key, kind: 'names', label, choices: (m.choices ?? []).map((c) => [c, c] as OptionPair) }
+  return { key, kind: m.type, label, choices: [] }
 }
 
-/** "learning_rate=2e-4, lora_targets=[q, k]" -> {learning_rate: 0.0002, lora_targets: ['q', 'k']}; throws on text that is no setting=value. */
-export function parseOverrides(text: string): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const part of splitTop(text || '')) {
-    if (!part.trim()) continue
-    const at = part.indexOf('=')
-    if (at < 0) throw new Error(`'${part.trim()}' is not setting=value`)
-    out[part.slice(0, at).trim()] = parseRaceValue(part.slice(at + 1))
+/** The settings a race configuration may change, each with the control that draws it. */
+export function raceSpecs(schema: Schema | null, draft: Draft): Map<string, PairSpec> {
+  const out = new Map<string, PairSpec>()
+  const members = schema?.controls?.race_configs?.rows_of?.settings ?? {}
+  for (const [key, m] of Object.entries(members)) {
+    const s = pairSpec(key, m, schema?.controls?.[key], draft.fields[key]?.options)
+    if (s) out.set(key, s)
   }
   return out
 }
 
-function fmtRaceValue(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(fmtRaceValue).join(', ')}]`
-  if (typeof v === 'boolean') return v ? 'true' : 'false'
-  if (typeof v === 'string' && /[,[\]\s]/.test(v)) return `"${v}"`
-  return String(v)
+/** The settings the "Add a setting" choice offers: the ones with something to choose from, in the groups of train/options. */
+export function raceOffer(specs: Map<string, PairSpec>, groups: TrainOptions['race'] | undefined): { name: string; keys: string[] }[] {
+  const usable = (k: string) => {
+    const s = specs.get(k)
+    return !!s && ((s.kind !== 'select' && s.kind !== 'names') || s.choices.length > 0)
+  }
+  const out: { name: string; keys: string[] }[] = []
+  const seen = new Set<string>()
+  for (const g of groups?.groups ?? []) {
+    const keys = g.keys.filter((k) => usable(k) && !seen.has(k))
+    keys.forEach((k) => seen.add(k))
+    if (keys.length) out.push({ name: g.name, keys })
+  }
+  const rest = [...specs.keys()].filter((k) => usable(k) && !seen.has(k))
+  if (rest.length) out.push({ name: out.length ? 'Other' : 'Settings', keys: rest })
+  return out
 }
 
-export function formatOverrides(o: Record<string, unknown>): string {
-  return Object.entries(o).map(([k, v]) => `${k}=${fmtRaceValue(v)}`).join(', ')
-}
-
-export function rowOverrides(row: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(row).filter(([k]) => k !== 'name'))
-}
-
-export interface RaceDraftRow {
-  name: string
+export interface RacePair {
+  key: string
+  /** The value of a switch, a select or a names choice; the whole value of a pair the editor cannot draw. */
+  value: unknown
+  /** The text of a number, numbers or text box (and the read-only text of a pair the editor cannot draw). */
   text: string
+  /** The editor cannot draw this pair: it is shown as text and sent back as it came. */
+  odd: boolean
 }
 
-export function raceRowsFromValue(value: unknown): RaceDraftRow[] {
+export interface RaceRowModel {
+  name: string
+  pairs: RacePair[]
+}
+
+/** How a pair's value reads as text when the editor cannot draw it. */
+export function oddText(v: unknown): string {
+  if (typeof v === 'string') return v
+  try {
+    return JSON.stringify(v) ?? String(v)
+  } catch {
+    return String(v)
+  }
+}
+
+/** One setting and its value as a pair: drawn when the setting's control can hold the value, else kept as it came. */
+export function pairFromValue(spec: PairSpec | undefined, key: string, v: unknown): RacePair {
+  const odd: RacePair = { key, value: v, text: oddText(v), odd: true }
+  if (!spec) return odd
+  switch (spec.kind) {
+    case 'number': return typeof v === 'number' && Number.isFinite(v) ? { key, value: v, text: numText(v), odd: false } : odd
+    case 'switch': return typeof v === 'boolean' ? { key, value: v, text: '', odd: false } : odd
+    case 'select': return spec.choices.some((c) => sameValue(c[0], v)) ? { key, value: v, text: '', odd: false } : odd
+    case 'text': return typeof v === 'string' ? { key, value: v, text: v, odd: false } : odd
+    case 'numbers': return Array.isArray(v) && v.every((x) => typeof x === 'number' && Number.isFinite(x)) ? { key, value: v, text: v.join(', '), odd: false } : odd
+    case 'names': return Array.isArray(v) && v.every((x) => typeof x === 'string' && (!spec.choices.length || spec.choices.some((c) => c[0] === x))) ? { key, value: v, text: '', odd: false } : odd
+  }
+}
+
+/** A pair for a setting the person just added: the draft's own value for it when the control can hold it, else a plain start. */
+export function newPair(spec: PairSpec, current: unknown): RacePair {
+  const p = pairFromValue(spec, spec.key, current)
+  if (!p.odd) return p
+  switch (spec.kind) {
+    case 'number': return { key: spec.key, value: 0, text: '0', odd: false }
+    case 'switch': return { key: spec.key, value: false, text: '', odd: false }
+    case 'select': return { key: spec.key, value: spec.choices[0]?.[0] ?? '', text: '', odd: false }
+    case 'names': return { key: spec.key, value: [], text: '', odd: false }
+    default: return { key: spec.key, value: spec.kind === 'numbers' ? [] : '', text: '', odd: false }
+  }
+}
+
+export type PairValue = { ok: true; value: unknown } | { ok: false; error: string }
+
+/** What a pair sends: its typed value, or why its text cannot be read yet. */
+export function pairValue(spec: PairSpec | undefined, p: RacePair): PairValue {
+  if (p.odd || !spec) return { ok: true, value: p.value }
+  switch (spec.kind) {
+    case 'number': {
+      const n = parseNumberText(p.text)
+      if (n === 'bad') return { ok: false, error: 'That is not a number.' }
+      return n == null ? { ok: false, error: 'Needs a number.' } : { ok: true, value: n }
+    }
+    case 'numbers': {
+      const parts = p.text.split(/[\s,]+/).filter(Boolean)
+      const out: number[] = []
+      for (const t of parts) {
+        const n = parseNumberText(t)
+        if (n === 'bad' || n == null) return { ok: false, error: 'Numbers separated by commas.' }
+        out.push(n)
+      }
+      return { ok: true, value: out }
+    }
+    case 'text': return { ok: true, value: p.text }
+    default: return { ok: true, value: p.value }
+  }
+}
+
+/** The rows of the draft's `race_configs` as the editor holds them. */
+export function raceRowsFromValue(value: unknown, specs: Map<string, PairSpec>): RaceRowModel[] {
   return (Array.isArray(value) ? value : []).map((r) => {
     const row = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>
-    return { name: String(row.name ?? ''), text: formatOverrides(rowOverrides(row)) }
+    return {
+      name: String(row.name ?? ''),
+      pairs: Object.entries(row).filter(([k]) => k !== 'name').map(([k, v]) => pairFromValue(specs.get(k), k, v))
+    }
   })
 }
 
 export interface RaceParsed {
   value: Record<string, unknown>[]
-  /** Per row: the reading error, '' when it reads. */
+  /** Per row: what cannot be read yet, '' when the row reads. */
   errors: string[]
-  /** Per row: settings a race shares, which a configuration cannot change ('' when none). */
-  shared: string[]
 }
 
-/** The rows' text as the draft's list. `allowed` is the settings a configuration may change (train/options race.groups). */
-export function raceValueFromRows(rows: RaceDraftRow[], allowed: Set<string> | null): RaceParsed {
+/** The rows as the draft's list. An empty name is the position's (`c1`, `c2`, ...), as the server names it. */
+export function raceValueFromRows(rows: RaceRowModel[], specs: Map<string, PairSpec>): RaceParsed {
   const errors: string[] = []
-  const shared: string[] = []
   const value = rows.map((r, i) => {
-    let over: Record<string, unknown> = {}
-    try {
-      over = parseOverrides(r.text)
-      errors.push('')
-    } catch (e) {
-      errors.push(`Cannot read this: ${(e as Error).message}`)
+    const row: Record<string, unknown> = { name: r.name.trim() || `c${i + 1}` }
+    let error = ''
+    for (const p of r.pairs) {
+      const spec = specs.get(p.key)
+      const v = pairValue(spec, p)
+      if (v.ok) row[p.key] = v.value
+      else error ||= `${spec?.label ?? p.key}: ${v.error}`
     }
-    shared.push(allowed ? Object.keys(over).filter((k) => !allowed.has(k)).join(', ') : '')
-    return { name: r.name.trim() || `c${i + 1}`, ...over }
+    errors.push(error)
+    return row
   })
-  return { value, errors, shared }
+  return { value, errors }
 }
 
 // ---------------------------------------------------------------- datasets and merge rows
@@ -555,21 +624,17 @@ export function moveRow<T>(list: T[], from: number, step: number): T[] {
 
 export const DEFAULT_EXPERTS: OptionPair[] = [['both', 'Both experts'], ['high', 'High-noise expert'], ['low', 'Low-noise expert']]
 
-/** train/options `merge_experts` as pairs: a list of names, a list of [name, label] or an object name -> label. */
-export function expertOptions(v: unknown): OptionPair[] {
-  if (Array.isArray(v) && v.length) return v.map((e) => (Array.isArray(e) ? ([e[0], String(e[1] ?? e[0])] as OptionPair) : ([e, String(e)] as OptionPair)))
-  if (v && typeof v === 'object' && !Array.isArray(v)) return Object.entries(v).map(([k, l]) => [k, String(l)] as OptionPair)
+/** The Expert choices: train/options `merge_experts` ([{value, label}]), else the editor's own (`rows_of.expert.option_pairs`). */
+export function expertOptions(list: TrainOptions['merge_experts'] | undefined, rowPairs?: [string, string][]): OptionPair[] {
+  if (list?.length) return list.map((e) => [e.value, e.label] as OptionPair)
+  if (rowPairs?.length) return rowPairs.map(([v, l]) => [v, l] as OptionPair)
   return DEFAULT_EXPERTS
 }
 
-/** The expert column is for the two-expert Wan 2.2 models only. */
-export function hasExperts(modelPreset: unknown): boolean {
-  return typeof modelPreset === 'string' && /A14B/i.test(modelPreset)
-}
-
-/** A GPU's label: "RTX 5090 (32 GB)". */
-export function gpuLabel(g: { id: string; name: string; vram_gb?: number }): string {
-  return g.vram_gb ? `${g.name} (${Math.round(g.vram_gb)} GB)` : g.name
+/** A GPU's label: the choice the Train tab's picker shows (the id itself); a name and memory when the server ever sends them. */
+export function gpuLabel(g: { id: string; label?: string; name?: string | null; vram_gb?: number | null }): string {
+  const base = g.name || g.label || g.id
+  return g.name && g.vram_gb ? `${base} (${Math.round(g.vram_gb)} GB)` : base
 }
 
 /** The ids in a comma list ("cuda:0,cuda:1") with one ticked or unticked; the order a person ticked in is kept. */

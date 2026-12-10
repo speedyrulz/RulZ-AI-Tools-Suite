@@ -5,10 +5,11 @@ import * as I from './icons'
 import { useSnapshot } from './store'
 import { useRunsList } from './useRuns'
 import { useMedia, PHONE_QUERY } from './useMedia'
-import { CheckBox, StateBadge } from './ui'
+import { CheckBox, MenuItem, PopMenu, StateBadge } from './ui'
 import { ApiError, sendJson } from './api'
 import { toast } from './toast'
-import { ClearQueueDialog, RemoveDialog, RenameDialog } from './RunDialogs'
+import { ClearQueueDialog, QueueAgainDialog, RemoveDialog, RenameDialog } from './RunDialogs'
+import { openRunInTrain } from './trainActions'
 import { COMPARE_READY, compareHref, runHref } from './route'
 import { etaText, whenText } from './format'
 import {
@@ -88,7 +89,19 @@ function QueueButtons({ item, ops, handle }: { item: Item; ops: QueueOps; handle
   )
 }
 
-function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps }) {
+/** Run again, Continue and Queue again for a run, only the ones the server says it may. */
+function RunMenu({ item, onQueueAgain }: { item: Item; onQueueAgain: (id: string) => void }) {
+  const act = item.row?.actions
+  if (!act || !(act.again || act.continue || act.queue_again)) return null
+  const open = (mode: 'again' | 'continue') => { openRunInTrain(item.id, mode).then((why) => { if (why) toast(why, 'error') }) }
+  const items: MenuItem[] = []
+  if (act.again) items.push({ label: 'Run again', icon: 'Play', onClick: () => open('again') })
+  if (act.continue) items.push({ label: 'Continue', icon: 'RotateCcw', onClick: () => open('continue') })
+  if (act.queue_again) items.push({ label: 'Queue again', icon: 'ListPlus', onClick: () => onQueueAgain(item.id) })
+  return <PopMenu label={`Actions for ${item.name}`} icon="More" items={items} small />
+}
+
+function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps; onQueueAgain: (id: string) => void }) {
   const { item, ops } = props
   const r = item.row
   const look = stateLook(item)
@@ -117,12 +130,12 @@ function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: Queu
       <td className="rn-num">{r?.adapter ?? item.queue?.adapter ?? ''}</td>
       <td><Best item={item} /></td>
       <td className={`rn-num${r?.started ? '' : ' rz-faint'}`}>{r?.started ? whenText(r.started) : 'Not started'}</td>
-      <td className="rn-act">{q ? <QueueButtons item={item} ops={ops} handle /> : null}</td>
+      <td className="rn-act">{q ? <QueueButtons item={item} ops={ops} handle /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} />}</td>
     </tr>
   )
 }
 
-function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps }) {
+function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps; onQueueAgain: (id: string) => void }) {
   const { item, ops } = props
   const r = item.row
   const href = runHref(item.id)
@@ -155,7 +168,7 @@ function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: Que
         <div><dt>Adapter</dt><dd>{r?.adapter ?? item.queue?.adapter ?? '-'}</dd></div>
         <div><dt>{item.group === 'queued' ? 'Steps' : 'Started'}</dt><dd>{item.group === 'queued' ? stepsText(item) : r?.started ? whenText(r.started) : 'Not started'}</dd></div>
       </dl>
-      {item.queue && <QueueButtons item={item} ops={ops} />}
+      {item.queue ? <QueueButtons item={item} ops={ops} /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} />}
     </div>
   )
 }
@@ -167,7 +180,9 @@ export function RunsPage() {
   const [filter, setFilter] = useState<Filter>(NO_FILTER)
   const [ticked, setTicked] = useState<Set<string>>(new Set())
   const [collapsed, setCollapsed] = useState<Partial<Record<GroupId, boolean>>>({})
-  const [dialog, setDialog] = useState<'rename' | 'remove' | 'clear' | null>(null)
+  const [dialog, setDialog] = useState<'rename' | 'remove' | 'clear' | 'again' | null>(null)
+  /** The runs the Queue again dialog is for (one from a row's menu, or the ticked ones). */
+  const [againIds, setAgainIds] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [dragging, setDragging] = useState<string | null>(null)
   const inFlight = useRef(false)
@@ -217,6 +232,9 @@ export function RunsPage() {
   const canRename = n === 1 && tickedItems[0]?.row?.kind === 'history'
   const canRemove = n >= 1 && tickedItems.every((it) => it.row && it.row.state !== 'running')
   const afterRemove = () => { setTicked(new Set()); reload() }
+  const againTicked = tickedItems.filter((it) => it.row?.actions?.queue_again).map((it) => it.id)
+  const queueAgainFor = (ids: string[]) => { setAgainIds(ids); setDialog('again') }
+  const names = Object.fromEntries(all.map((it) => [it.id, it.name]))
 
   return (
     <div className="rn">
@@ -241,6 +259,7 @@ export function RunsPage() {
         <span className="grow rn-desktop-only" />
         <span className="rn-sel rn-desktop-only">{n ? `${n} ticked` : 'Tick runs to rename or remove them'}</span>
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRename} title={canRename ? 'Name the ticked run' : 'Tick one saved run to name it'} onClick={() => setDialog('rename')}><I.Pencil className="rz-icon" aria-hidden />Rename</button>
+        <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={againTicked.length === 0} title={againTicked.length ? 'Queue the ticked runs again on this PC' : 'Tick runs that can be queued again'} onClick={() => queueAgainFor(againTicked)}><I.ListPlus className="rz-icon" aria-hidden />Queue again</button>
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRemove} title={canRemove ? 'Remove the ticked runs from the list (their files stay)' : 'Tick saved runs to remove them from the list'} onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden />Remove</button>
         {COMPARE_READY && (
           <button type="button" className="rz-btn rz-btn--primary rn-desktop-only" disabled={n < 2} title={n < 2 ? 'Tick two or more runs to compare them' : 'Compare the ticked runs'} onClick={compare}>
@@ -271,7 +290,7 @@ export function RunsPage() {
             <tbody>
               {groups.map((g) => (
                 <GroupRows key={g.id} id={g.id} title={g.title} count={g.items.length} collapsed={!!collapsed[g.id]} onToggle={() => toggleGroup(g.id)} cols={9} queue={g.id === 'queued' ? { paused: !!queue?.paused, busy, onPause: togglePause, onClear: () => setDialog('clear') } : undefined}>
-                  {g.items.map((it) => <Row key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} />)}
+                  {g.items.map((it) => <Row key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} onQueueAgain={(id) => queueAgainFor([id])} />)}
                 </GroupRows>
               ))}
             </tbody>
@@ -292,7 +311,7 @@ export function RunsPage() {
                     <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy} onClick={() => setDialog('clear')}><I.Trash className="rz-icon" aria-hidden />Clear</button>
                   </div>
                 )}
-                {!collapsed[g.id] && <div className="rn-cgrid">{g.items.map((it) => <Card key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} />)}</div>}
+                {!collapsed[g.id] && <div className="rn-cgrid">{g.items.map((it) => <Card key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} onQueueAgain={(id) => queueAgainFor([id])} />)}</div>}
               </section>
             ))}
           </div>
@@ -301,6 +320,7 @@ export function RunsPage() {
       {phone && n >= 1 && (
         <div className="rn-compare-bar">
           <span><b>{n}</b> {n === 1 ? 'run' : 'runs'} ticked</span>
+          {againTicked.length > 0 && <button type="button" className="rz-iconbtn" aria-label="Queue again" title="Queue again" onClick={() => queueAgainFor(againTicked)}><I.ListPlus className="rz-icon" aria-hidden /></button>}
           {canRename && <button type="button" className="rz-iconbtn" aria-label="Rename" title="Rename" onClick={() => setDialog('rename')}><I.Pencil className="rz-icon" aria-hidden /></button>}
           {canRemove && <button type="button" className="rz-iconbtn" aria-label="Remove from the list" title="Remove from the list" onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden /></button>}
           {COMPARE_READY && n >= 2 && <button type="button" className="rz-btn rz-btn--primary" onClick={compare}><I.GitCompare className="rz-icon" aria-hidden />Compare</button>}
@@ -308,6 +328,7 @@ export function RunsPage() {
       )}
       {dialog === 'rename' && tickedItems[0]?.row && <RenameDialog id={tickedItems[0].id} current={tickedItems[0].row.label} onClose={() => setDialog(null)} onDone={afterRemove} />}
       {dialog === 'remove' && <RemoveDialog ids={validTicked} hasVast={tickedItems.some((it) => /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
+      {dialog === 'again' && <QueueAgainDialog ids={againIds} names={names} onClose={() => setDialog(null)} onDone={reload} />}
       {dialog === 'clear' && <ClearQueueDialog onClose={() => setDialog(null)} onDone={reload} />}
     </div>
   )

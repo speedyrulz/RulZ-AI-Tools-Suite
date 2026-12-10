@@ -10,6 +10,7 @@ import { ItemView } from './TrainControls'
 import { useTrain } from './trainCtx'
 import { holdText, sortIssues, valueText } from './trainModel'
 import { useModal } from './ui'
+import { ConfigMenu } from './TrainConfigMenu'
 import type { Summary, SummaryIssue } from './trainTypes'
 
 export interface Actions {
@@ -44,6 +45,7 @@ export function useActions(rev?: number): Actions {
     lock.current = false
     if (!alive.current) {
       toast(r.message, r.ok ? 'ok' : 'error')
+      for (const n of r.notices ?? []) toast(n.message, 'info')
       return
     }
     setBusy(null)
@@ -52,6 +54,8 @@ export function useActions(rev?: number): Actions {
       return
     }
     toast(r.message, 'ok')
+    // what the server said besides: the emptied boxes that use their defaults
+    for (const n of r.notices ?? []) toast(n.message, 'info')
     if (kind === 'start') navigate(r.run ? runHref(r.run) : RUNS_HREF)
   }
   return { busy, refusal: refusal && refusal.rev === rev ? refusal.text : null, start: () => void go('start'), queue: () => void go('queue'), clear: () => setRefusal(null) }
@@ -125,7 +129,7 @@ function Changes({ s }: { s: Summary }) {
   )
 }
 
-export function Buttons({ g, a }: { g: Gate; a: Actions }) {
+export function Buttons({ g, a, later }: { g: Gate; a: Actions; later?: string }) {
   const sameWhy = g.startWhy === g.queueWhy
   return (
     <div className="sp-btns">
@@ -134,10 +138,14 @@ export function Buttons({ g, a }: { g: Gate; a: Actions }) {
         <I.Play className="rz-icon" aria-hidden />{a.busy === 'start' ? 'Starting...' : 'Start'}
       </button>
       {!g.startCan && g.startWhy && <p className="sp-why">{g.startWhy}</p>}
-      <button type="button" className="rz-btn rz-btn--secondary sp-queue" disabled={!g.queueCan || a.busy != null} onClick={a.queue}>
-        <I.ListPlus className="rz-icon" aria-hidden />{a.busy === 'queue' ? 'Adding...' : 'Add to queue'}
-      </button>
+      <div className="sp-pair">
+        <button type="button" className="rz-btn rz-btn--secondary sp-queue" disabled={!g.queueCan || a.busy != null} onClick={a.queue}>
+          <I.ListPlus className="rz-icon" aria-hidden />{a.busy === 'queue' ? 'Adding...' : 'Add to queue'}
+        </button>
+        <ConfigMenu />
+      </div>
       {!g.queueCan && g.queueWhy && !sameWhy && <p className="sp-why">{g.queueWhy}</p>}
+      {later && <p className="sp-later">{later}</p>}
     </div>
   )
 }
@@ -182,7 +190,7 @@ export function SummaryPanel({ st, a }: { st: SummaryState; a: Actions }) {
         {s && <Changes s={s} />}
         {!s && st.unsupported && <p className="sp-note">This server has no summary yet; only the settings' own problems are listed.</p>}
       </div>
-      <div className="sp-foot"><Buttons g={g} a={a} /></div>
+      <div className="sp-foot"><Buttons g={g} a={a} later={s?.later} /></div>
     </div>
   )
 }

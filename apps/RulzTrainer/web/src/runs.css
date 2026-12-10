@@ -14,6 +14,7 @@
 .rz-badge--danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }
 .rz-badge--sm { height: 20px; font-size: 11px; padding: 0 var(--space-2); }
 .rz-popmenu--left { right: auto; left: 0; }
+.rz-popmenu--up { top: auto; bottom: calc(100% + var(--space-1\.5)); }
 .rz-menu button.rz-menu__item { width: 100%; border: 0; background: none; font: inherit; font-size: 13px; text-align: left; }
 .rz-menu__item[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
 .rz-check__box { cursor: pointer; }

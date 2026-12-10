@@ -52,7 +52,7 @@ export function schemaFixture(): Schema {
     ],
     controls: {
       lora_rank: { kind: 'number', label: 'Rank', min: 1, max: 4096, step: 1 },
-      learning_rate: { kind: 'number', label: 'Learning rate', suffix: 'per step' },
+      learning_rate: { kind: 'number', label: 'Learning rate' },
       lora_alpha: { kind: 'number', label: 'Alpha' },
       network_type: { kind: 'select', label: 'Adapter type' },
       dora: { kind: 'switch', label: 'DoRA' },
@@ -60,7 +60,26 @@ export function schemaFixture(): Schema {
       model_path: { kind: 'text', label: 'Model path' },
       job_name: { kind: 'text', label: 'Job name' },
       datasets: { kind: 'datasets', label: 'Datasets' },
-      race_configs: { kind: 'race_rows', label: 'Configurations' },
+      race_configs: {
+        kind: 'race_rows',
+        label: 'Configurations',
+        rows_of: {
+          name: { kind: 'text', label: 'Name' },
+          settings: {
+            learning_rate: { control: true },
+            optimizer: { control: true },
+            seed: { control: true },
+            keel_gauge: { control: true },
+            hull_betas: { type: 'numbers', label: 'Hull betas' },
+            hull_face_safe: { type: 'switch', label: 'Hull face-safe gain' },
+            lora_targets: { type: 'names', label: 'Layer groups', choices: ['q', 'k', 'v'] },
+            lora_dropout: { type: 'number', label: 'LoRA dropout (0 = off)' }
+          }
+        }
+      },
+      optimizer: { kind: 'select', label: 'Optimizer' },
+      seed: { kind: 'number', label: 'Seed' },
+      keel_gauge: { kind: 'switch', label: 'Keel gauge' },
       race: { kind: 'switch', label: 'Race' },
       element_boost: { kind: 'switch', label: 'Element boost' },
       element_boost_weight: { kind: 'number', label: 'Boost weight' },
@@ -88,6 +107,7 @@ export function draftFixture(over: Partial<Draft> = {}): Draft {
       lora_rank: { enabled: true, visible: true, yours: true },
       learning_rate: { enabled: false, visible: true, yours: true, note: 'prodigyplus sets it' },
       network_type: { options: [['lora', 'LoRA'], ['lokr', 'LoKr']] },
+      optimizer: { options: [['adamw', 'AdamW'], ['automagic', 'Automagic']] },
       device: { options: [['cuda:0', 'cuda:0'], ['cpu', 'cpu']] },
       model_path: { visible: false }
     },
@@ -115,15 +135,16 @@ export function summaryFixture(over: Partial<Summary> = {}): Summary {
     changes: [{ key: 'lora_rank', label: 'Rank', value: 64, app: 32 }],
     start: { can: false, why: 'Dataset folder not found: D:/x' },
     queue: { can: true, why: '' },
+    later: 'Some checks run when you press Start: whether a run started elsewhere is still going.',
     ...over
   }
 }
 
 export const optionsFixture: TrainOptions = {
-  gpus: [{ id: 'cuda:0', name: 'RTX 5090', vram_gb: 32 }, { id: 'cuda:1', name: 'RTX 4090', vram_gb: 24 }],
+  gpus: [{ id: 'cuda:0', label: 'cuda:0', name: null, vram_gb: null }, { id: 'cuda:1', label: 'cuda:1', name: null, vram_gb: null }],
   configs: ['configs/elena.yaml'],
   megapixels: [0.25, 0.5, 1, 1.5],
   dataset_kinds: ['auto', 'person', 'thing', 'style'],
   race: { groups: [{ name: 'LR & optimizer', keys: ['learning_rate', 'optimizer'] }, { name: 'Seed', keys: ['seed'] }] },
-  merge_experts: { both: 'Both experts', high: 'High-noise expert', low: 'Low-noise expert' }
+  merge_experts: [{ value: 'both', label: 'Both experts' }, { value: 'high', label: 'High-noise expert' }, { value: 'low', label: 'Low-noise expert' }]
 }

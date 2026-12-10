@@ -42,7 +42,7 @@ describe('a setting', () => {
     expect(out).toContain('tf--off')
     expect(out).toContain('prodigyplus sets it')
     expect(out).toContain('disabled=""')
-    expect(out).toContain('per step')
+    expect(out).toContain('Learning rate')
   })
   it('draws nothing for a hidden control', () => {
     expect(html(createElement(ItemView, { item: item('model_path') }))).toBe('')
@@ -67,7 +67,7 @@ describe('a setting', () => {
     expect(t).toContain('aria-label="q"')
     expect(t).toContain('aria-label="k"')
     const g = html(createElement(ItemView, { item: item('device') }), ctx())
-    expect(g).toContain('RTX 5090 (32 GB)')
+    expect(g).toContain('>cuda:0<') // the server's gpus carry the picker's id as the label
   })
   it('draws the composites', () => {
     const d = draftFixture()
@@ -80,9 +80,10 @@ describe('a setting', () => {
     expect(ds).toContain('Add folder')
     expect(ds).toContain('Picture sizes')
     const race = html(createElement(ItemView, { item: item('race_configs') }), c)
-    expect(race).toContain('learning_rate=0.0002')
+    expect(race).toContain('aria-label="Learning rate of configuration 1"')
+    expect(race).toContain('value="0.0002"')
     expect(race).toContain('Add configuration')
-    expect(race).toContain('What a configuration may change')
+    expect(race).toContain('Add a setting that differs')
   })
 })
 

@@ -133,6 +133,16 @@ const q = <T extends Element>(sel: string): T => {
 }
 const byLabel = (label: string) => q<HTMLInputElement>(`[aria-label="${label}"]`)
 
+/** Text a number box cannot read (the browser keeps it, and says badInput): the box's value is '' and its validity says why. */
+function typeBad(el: HTMLInputElement): void {
+  Object.defineProperty(el, 'validity', { value: { badInput: true }, configurable: true })
+  typeInto(el, '')
+}
+function typeGood(el: HTMLInputElement, text: string): void {
+  Object.defineProperty(el, 'validity', { value: { badInput: false }, configurable: true })
+  typeInto(el, text)
+}
+
 function typeInto(el: HTMLInputElement | HTMLTextAreaElement, text: string): void {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
   Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, text)
@@ -210,16 +220,16 @@ describe('leaving the page', () => {
 })
 
 describe('the race rows editor', () => {
-  const raceDraft = (id: string) => draftFixture({ id, values: { ...draftFixture().values, race: true, race_configs: [{ name: 'c1' }] } })
+  const raceDraft = (id: string) => draftFixture({ id, values: { ...draftFixture().values, race: true, race_configs: [{ name: 'c1', hull_betas: [] }] } })
 
   it('keeps text that could not be sent while the draft is the same, and gives it up when another device changes the same list (round 7)', async () => {
     const s = new Server(raceDraft('t3a'))
     install(s)
     await mount(RACE)
-    const text = () => byLabel('Settings that differ in configuration 1')
+    const text = () => byLabel('Hull betas of configuration 1')
     await act(async () => { text().focus() })
     await act(async () => { typeInto(text(), 'bogus') })
-    expect(document.body.textContent).toContain('is not setting=value')
+    expect(document.body.textContent).toContain('Numbers separated by commas')
     // another device changes a different setting: the text stays, also over a later edit of another box
     s.draft = { ...s.draft, rev: 13, values: { ...s.draft.values, lora_rank: 64 } }
     await act(async () => { emitTopic('draft', { id: 't3a', rev: 13 }) })
@@ -230,7 +240,7 @@ describe('the race rows editor', () => {
     expect(text().value).toBe('bogus')
     expect(s.patches).toHaveLength(0)
     // another device adds a row to the same list: what was typed over the old list is not meant any more
-    s.draft = { ...s.draft, rev: 14, values: { ...s.draft.values, race_configs: [{ name: 'c1' }, { name: 'c2' }] } }
+    s.draft = { ...s.draft, rev: 14, values: { ...s.draft.values, race_configs: [{ name: 'c1', hull_betas: [] }, { name: 'c2', hull_betas: [] }] } }
     await act(async () => { emitTopic('draft', { id: 't3a', rev: 14 }) })
     await until(() => draftStore.current()?.rev === 14, 'the newer list')
     await until(() => document.querySelectorAll('[aria-label^="Name of configuration"]').length === 2, 'the server\'s rows')
@@ -245,9 +255,9 @@ describe('the race rows editor', () => {
     }
     install(s)
     await mount(RACE)
-    const text = () => byLabel('Settings that differ in configuration 1')
+    const text = () => byLabel('Hull betas of configuration 1')
     await act(async () => { text().focus() })
-    await act(async () => { typeInto(text(), 'learning_rate=0.5') })
+    await act(async () => { typeInto(text(), '0.5') })
     await advance(400)
     await until(() => s.patches.length === 1 && !draftStore.getSnapshot().busy, 'the PATCH and its answer')
     await act(async () => { text().blur() })
@@ -385,8 +395,8 @@ function extended(s: Server): void {
   }
 }
 
-const race3 = (id: string) => draftFixture({ id, values: { ...draftFixture().values, race: true, race_configs: [{ name: 'c1' }, { name: 'c2' }, { name: 'c3' }] } })
-const rowText = (n: number) => byLabel(`Settings that differ in configuration ${n}`)
+const race3 = (id: string) => draftFixture({ id, values: { ...draftFixture().values, race: true, race_configs: [{ name: 'c1', hull_betas: [] }, { name: 'c2', hull_betas: [] }, { name: 'c3', hull_betas: [] }] } })
+const rowText = (n: number) => byLabel(`Hull betas of configuration ${n}`)
 
 describe('round 5: an editor that holds unsent text', () => {
   it('turns Start off with the setting named, until the row reads or is removed; a click that got through is refused too', async () => {
@@ -403,7 +413,7 @@ describe('round 5: an editor that holds unsent text', () => {
     expect(r).toMatchObject({ ok: false, message: 'Fix Configurations first.' })
     expect(s.posts).toHaveLength(0)
     // the row reads: sent, and Start comes back with the summary of the new rev
-    await act(async () => { typeInto(rowText(2), 'learning_rate=0.5') })
+    await act(async () => { typeInto(rowText(2), '0.5') })
     await advance(400)
     await until(() => s.patches.length === 1, 'the PATCH')
     await again(s)
@@ -422,7 +432,7 @@ describe('round 5: an editor that holds unsent text', () => {
     const d = race3('r5b')
     const s = new Server(d)
     s.defaults = { race_configs: [] }
-    s.summary = summaryFixture({ id: 'r5b', rev: 12, start: { can: true, why: '' }, queue: { can: true, why: '' }, issues: [], changes: [{ key: 'race_configs', label: 'Configurations', value: [{ name: 'c1' }], app: [] }] })
+    s.summary = summaryFixture({ id: 'r5b', rev: 12, start: { can: true, why: '' }, queue: { can: true, why: '' }, issues: [], changes: [{ key: 'race_configs', label: 'Configurations', value: [{ name: 'c1', hull_betas: [] }], app: [] }] })
     install(s)
     await mount(RACE)
     await ready(s)
@@ -446,15 +456,15 @@ describe('round 5: an editor that holds unsent text', () => {
     await ready(s)
     const box = () => byLabel('Strength of LoRA 2')
     await act(async () => { box().focus() })
-    await act(async () => { typeInto(box(), '') })
+    await act(async () => { typeBad(box()) })
     await advance(400)
     expect(box().getAttribute('aria-invalid')).toBe('true')
     const note = document.getElementById(box().getAttribute('aria-describedby') ?? 'none')
-    expect(note?.textContent).toContain('The strength is empty.')
+    expect(note?.textContent).toContain('The strength is not a number.')
     expect(s.patches).toHaveLength(0)
     expect(startBtn().disabled).toBe(true)
     expect(why()).toBe('Fix Merge LoRAs first')
-    await act(async () => { typeInto(box(), '0.75') })
+    await act(async () => { typeGood(box(), '0.75') })
     await advance(400)
     await until(() => s.patches.length === 1, 'the PATCH')
     expect(s.patches[0].set?.merge_loras).toEqual([
@@ -577,7 +587,7 @@ describe('round 5: rows keep their own text and the focus', () => {
   })
 
   it('removing the last row puts the focus on Add', async () => {
-    const s = new Server(draftFixture({ id: 'r5k', values: { ...draftFixture().values, race: true, race_configs: [{ name: 'c1' }] } }))
+    const s = new Server(draftFixture({ id: 'r5k', values: { ...draftFixture().values, race: true, race_configs: [{ name: 'c1', hull_betas: [] }] } }))
     install(s)
     await mount(RACE)
     await click(q('[aria-label="Remove configuration 1"]'))
@@ -842,7 +852,7 @@ describe('round 6: text that could not be sent outlives its editor', () => {
     expect(startBtn().disabled).toBe(true)
     // make it valid: sent, and the hold is gone
     await act(async () => { rowText(2).focus() })
-    await act(async () => { typeInto(rowText(2), 'learning_rate=0.5') })
+    await act(async () => { typeInto(rowText(2), '0.5') })
     await advance(400)
     await until(() => s.patches.length === 1, 'the PATCH')
     expect(draftStore.getSnapshot().unsent).toEqual({})
@@ -856,7 +866,7 @@ describe('round 6: text that could not be sent outlives its editor', () => {
     await mount(MERGE)
     await ready(s)
     await act(async () => { byLabel('Strength of LoRA 2').focus() })
-    await act(async () => { typeInto(byLabel('Strength of LoRA 2'), '') })
+    await act(async () => { typeBad(byLabel('Strength of LoRA 2')) })
     await act(async () => { byLabel('Strength of LoRA 2').blur() })
     const card = () => [...document.querySelectorAll<HTMLButtonElement>('.tc__btn')].find((b) => /merge/i.test(b.textContent ?? ''))!
     await click(card())
@@ -932,14 +942,14 @@ describe('round 6: Start looks at the holds again after the saves', () => {
 describe('round 6: a reset while a PATCH of the same key is out', () => {
   it('switches the editor off, takes the reset\'s rows with its answer, and no set of the key goes out after it', async () => {
     const s = new Server(race3('r6f'))
-    s.defaults = { race_configs: [{ name: 'z1' }, { name: 'z2' }] }
+    s.defaults = { race_configs: [{ name: 'z1', hull_betas: [] }, { name: 'z2', hull_betas: [] }] }
     const gates: (() => void)[] = []
     s.onPatch = (b) => new Promise<Reply>((res) => { gates.push(() => res(s.apply(b))) })
     install(s)
     await mount(RACE)
     await ready(s)
     await act(async () => { rowText(1).focus() })
-    await act(async () => { typeInto(rowText(1), 'learning_rate=0.5') })
+    await act(async () => { typeInto(rowText(1), '0.5') })
     await advance(400)
     await until(() => s.patches.length === 1, 'the PATCH of the row')
     await act(async () => { rowText(1).blur() })
@@ -1083,7 +1093,7 @@ describe('round 7: kept rows and the draft', () => {
     await mount(MERGE)
     await ready(s)
     await act(async () => { byLabel('Strength of LoRA 2').focus() })
-    await act(async () => { typeInto(byLabel('Strength of LoRA 2'), '') })
+    await act(async () => { typeBad(byLabel('Strength of LoRA 2')) })
     await act(async () => { byLabel('Strength of LoRA 2').blur() })
     const card = () => [...document.querySelectorAll<HTMLButtonElement>('.tc__btn')].find((b) => /merge/i.test(b.textContent ?? ''))!
     await click(card())
@@ -1160,5 +1170,452 @@ describe('round 7: the lower modal goes first', () => {
     await press(document.body, 'Escape')
     expect(document.querySelector('.rz-dialog')).toBeNull()
     expect(document.querySelector('[inert]')).toBeNull()
+  })
+})
+
+// ================================================================ slice 3: race rows, merge expert, config menu, run actions
+
+const rowsDraft = (id: string, rows: unknown[], fields: Record<string, unknown> = {}) => {
+  const d = draftFixture({ id, values: { ...draftFixture().values, race: true, race_configs: rows } })
+  d.fields = { ...d.fields, ...(fields as Draft['fields']) }
+  return d
+}
+const dialogButton = (text: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('.rz-dialog button')).find((b) => b.textContent === text)!
+const lrBox = (n: number) => byLabel(`Learning rate of configuration ${n}`)
+
+describe('slice 3: the race row editor', () => {
+  it('draws a pair with its own control, shows an odd pair read-only and sends it back untouched, and shows the row check', async () => {
+    const d = rowsDraft('s3a', [{ name: 'c1', learning_rate: 0.001, 'x y': { deep: [1] } }], { race_configs: { checks: ['Pick another learning rate.'] } })
+    const s = new Server(d)
+    install(s)
+    await mount(RACE)
+    expect(lrBox(1).value).toBe('0.001')
+    expect(q('[data-pair="x y"] .tf-race__v--odd').textContent).toBe('{"deep":[1]}')
+    expect(q('[data-pair="x y"]').querySelector('input')).toBeNull()
+    expect(document.body.textContent).toContain('Pick another learning rate.')
+    await act(async () => { lrBox(1).focus() })
+    await act(async () => { typeInto(lrBox(1), '0.002') })
+    await advance(400)
+    await until(() => s.patches.length === 1, 'the PATCH')
+    expect(s.patches[0].set?.race_configs).toEqual([{ name: 'c1', learning_rate: 0.002, 'x y': { deep: [1] } }])
+  })
+
+  it('adds a setting from the offered ones and sends it with its own kind of value', async () => {
+    const s = new Server(rowsDraft('s3b', [{ name: 'c1' }]))
+    install(s)
+    await mount(RACE)
+    const add = q<HTMLSelectElement>('[aria-label="Add a setting to configuration 1"]')
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(add, 'keel_gauge'); add.dispatchEvent(new Event('change', { bubbles: true })) })
+    await until(() => s.patches.length === 1, 'the PATCH')
+    expect(s.patches[0].set?.race_configs).toEqual([{ name: 'c1', keel_gauge: false }])
+    expect(q('[data-pair="keel_gauge"] [role="switch"]')).toBeTruthy()
+  })
+
+  it('redraws the rows from the answer when it says the key was overridden, even in a box that has the focus', async () => {
+    const s = new Server(rowsDraft('s3c', [{ name: 'c1', learning_rate: 0.001 }]))
+    s.onPatch = () => {
+      s.draft = { ...s.draft, rev: s.draft.rev + 1, values: { ...s.draft.values, race_configs: [{ name: 'c1', learning_rate: 0.5 }] } }
+      return { status: 200, body: { ...s.draft, overridden: ['race_configs'] } }
+    }
+    install(s)
+    await mount(RACE)
+    await act(async () => { lrBox(1).focus() })
+    await act(async () => { typeInto(lrBox(1), '0.002') })
+    await advance(400)
+    await until(() => s.patches.length === 1 && !draftStore.getSnapshot().busy, 'the PATCH and its answer')
+    await until(() => lrBox(1).value === '0.5', 'the answer\'s rows')
+    expect(document.body.textContent).toContain('Some values were adjusted. The rows show what was saved.')
+  })
+})
+
+describe('slice 3: Merge LoRAs expert', () => {
+  it('shows the Expert choice only while the draft says shows.expert, and sends null for an emptied strength', async () => {
+    const s = new Server(draftFixture({ id: 's3d' }))
+    extended(s)
+    s.draft.fields = { ...s.draft.fields, merge_loras: { shows: { expert: true } } }
+    install(s)
+    await mount(MERGE)
+    expect(q('[aria-label="Expert of LoRA 1"]')).toBeTruthy()
+    expect(Array.from(q<HTMLSelectElement>('[aria-label="Expert of LoRA 1"]').options).map((o) => o.textContent)).toEqual(['Both experts', 'High-noise expert', 'Low-noise expert'])
+    await act(async () => { byLabel('Strength of LoRA 1').focus() })
+    await act(async () => { typeGood(byLabel('Strength of LoRA 1'), '') })
+    await advance(400)
+    await until(() => s.patches.length === 1, 'the PATCH')
+    expect((s.patches[0].set?.merge_loras as { strength: number | null }[])[0].strength).toBeNull()
+  })
+
+  it('has no Expert choice when the draft does not say so', async () => {
+    const s = new Server(draftFixture({ id: 's3e' }))
+    extended(s)
+    install(s)
+    await mount(MERGE)
+    expect(document.querySelector('[aria-label="Expert of LoRA 1"]')).toBeNull()
+  })
+})
+
+describe('slice 3: Start, the summary\'s later line and the config menu', () => {
+  it('shows the summary\'s later sentence under the buttons', async () => {
+    const s = new Server(draftFixture({ id: 's3f' }))
+    install(s)
+    await mount(ADAPTER)
+    await ready(s)
+    expect(q('.sp-later').textContent).toBe('Some checks run when you press Start: whether a run started elsewhere is still going.')
+  })
+
+  const menu = async (item: string) => {
+    await click(q('button[aria-label="Config files"]'))
+    const el = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((e) => (e.textContent ?? '').startsWith(item))
+    if (!el) throw new Error(`no menu item ${item}`)
+    await click(el)
+  }
+  it('asks "Replace?" every time the file exists, and sends replace only after the answer', async () => {
+    const s = new Server(draftFixture({ id: 's3g' }))
+    let calls = 0
+    s.onPost = (path) => {
+      if (!path.endsWith('/draft/save')) return { status: 200, body: {} }
+      calls++
+      const again = (s.posts[s.posts.length - 1].body as { replace?: boolean }).replace
+      return again ? { status: 200, body: { saved: true, path: 'configs/a.yaml', message: 'Saved configs/a.yaml.' } } : { status: 409, body: { error: 'exists', message: 'configs/a.yaml exists. Replace it?' } }
+    }
+    install(s)
+    await mount(ADAPTER)
+    await ready(s)
+    for (let round = 0; round < 2; round++) {
+      await menu('Save as a config file')
+      await act(async () => { typeInto(q('[aria-label="Path of the config file"]'), 'configs/a.yaml') })
+      await click(dialogButton('Save'))
+      await until(() => document.querySelector('.rz-dialog')?.textContent?.includes('Replace it?') ?? false, 'the question')
+      expect(s.posts.filter((p) => p.path.endsWith('/save')).slice(-1)[0].body).toMatchObject({ path: 'configs/a.yaml' })
+      await click(dialogButton('Replace'))
+      await until(() => document.querySelector('.rz-dialog') == null, 'the dialog closed')
+      expect(s.posts.filter((p) => p.path.endsWith('/save')).slice(-1)[0].body).toMatchObject({ path: 'configs/a.yaml', replace: true })
+      expect(document.body.textContent).toContain('Saved configs/a.yaml.')
+    }
+    expect(calls).toBe(4) // each time the file was asked about again, never replaced without the question
+  })
+
+  it('shows what a load answered: its message, what was appended, and the ignored keys', async () => {
+    const s = new Server(draftFixture({ id: 's3h' }))
+    s.onPost = (path) => path.endsWith('/draft/load')
+      ? { status: 200, body: { draft: { ...s.draft, rev: s.draft.rev + 1, notices: [{ type: 'info', message: 'One note.' }] }, loaded: { message: 'Loaded configs/a.yaml.', appended: ['lora_rank'], defaults: ['dora'], ignored: ['zzz'] } } }
+      : { status: 200, body: {} }
+    install(s)
+    await mount(ADAPTER)
+    await ready(s)
+    await menu('Load a config file')
+    await act(async () => { typeInto(q('[aria-label="Path of a config file"]'), 'configs/a.yaml') })
+    await click(dialogButton('Load'))
+    await until(() => document.querySelector('.tp-note') != null, 'the note')
+    const note = q('.tp-note').textContent ?? ''
+    expect(note).toContain('Loaded configs/a.yaml.')
+    expect(note).toContain('One note.')
+    expect(note).toContain('In the file, but not settings of this version (1)')
+    expect(note).toContain('Added to the file (1)')
+    expect(s.posts[0].body).toMatchObject({ id: s.draft.id, rev: s.draft.rev, path: 'configs/a.yaml' })
+  })
+
+  it('asks before it undoes when a typed change still waits, and posts no undo without the yes', async () => {
+    const d = draftFixture({ id: 's3m' })
+    d.undo = { what: 'Load of a.yaml', rev: 11 } as Draft['undo'] // the draft is at rev 12: nothing changed since, as far as the rev says
+    const s = new Server(d)
+    install(s)
+    await mount(ADAPTER)
+    await ready(s)
+    await act(async () => { byLabel('Rank').focus() })
+    await act(async () => { typeInto(byLabel('Rank'), '48') })
+    await menu('Undo')
+    expect(document.querySelector('.rz-dialog')?.textContent).toContain('Undo and lose what you changed since?')
+    expect(s.posts.filter((p) => p.path.endsWith('/undo'))).toHaveLength(0)
+  })
+
+  it('shows the error of a Replace that failed, and the dialog stays for another try', async () => {
+    const s = new Server(draftFixture({ id: 's3n' }))
+    s.onPost = (path) => {
+      if (!path.endsWith('/draft/save')) return { status: 200, body: {} }
+      const again = (s.posts[s.posts.length - 1].body as { replace?: boolean }).replace
+      return again ? { status: 500, body: { error: 'save', message: 'The disk is full.' } } : { status: 409, body: { error: 'exists', message: 'configs/a.yaml exists. Replace it?' } }
+    }
+    install(s)
+    await mount(ADAPTER)
+    await ready(s)
+    await menu('Save as a config file')
+    await act(async () => { typeInto(q('[aria-label="Path of the config file"]'), 'configs/a.yaml') })
+    await click(dialogButton('Save'))
+    await until(() => document.querySelector('.rz-dialog')?.textContent?.includes('Replace it?') ?? false, 'the question')
+    await click(dialogButton('Replace'))
+    await until(() => (document.querySelector('.rz-dialog')?.textContent ?? '').includes('The disk is full.'), 'the error')
+    expect(dialogButton('Replace')).toBeTruthy()
+  })
+
+  it('asks before it undoes, then posts the undo', async () => {
+    const d = draftFixture({ id: 's3i' })
+    d.undo = { what: 'Load of a.yaml', rev: 5 } as Draft['undo']
+    const s = new Server(d)
+    install(s)
+    await mount(ADAPTER)
+    await ready(s)
+    await menu('Undo')
+    expect(document.querySelector('.rz-dialog')?.textContent).toContain('Undo and lose what you changed since?')
+    expect(s.posts).toHaveLength(0)
+  })
+})
+
+describe('slice 3: the run actions', () => {
+  it('Run again posts to-draft with the draft\'s id and rev, then opens the Train page with the answer\'s message and warnings', async () => {
+    const { openRunInTrain, currentNote } = await import('./trainActions')
+    const s = new Server(draftFixture({ id: 's3j' }))
+    s.onPost = () => ({ status: 200, body: { draft: { ...s.draft, rev: s.draft.rev + 1 }, message: 'The settings of run a are on the page.', warnings: [{ level: 'warning', message: 'The model file is gone.' }] } })
+    install(s)
+    history.replaceState(null, '', '/app/runs/live:1')
+    await draftStore.load()
+    const why = await openRunInTrain('live:1', 'again')
+    expect(why).toBeNull()
+    expect(s.posts[0].path).toBe('/api/v1/runs/live%3A1/to-draft')
+    expect(s.posts[0].body).toEqual({ id: s.draft.id, rev: s.draft.rev, mode: 'again' })
+    expect(location.pathname).toBe('/app/train')
+    expect(currentNote()).toMatchObject({ message: 'The settings of run a are on the page.', lines: ['The model file is gone.'] })
+  })
+
+  it('takes the newer draft of a 409 rev and asks once more on it (Run again from the Runs list)', async () => {
+    const { openRunInTrain } = await import('./trainActions')
+    const s = new Server(draftFixture({ id: 's3l' }))
+    let n = 0
+    s.onPost = () => {
+      n++
+      if (n === 1) return { status: 409, body: { error: 'rev', message: 'The settings changed.', draft: { ...s.draft, rev: s.draft.rev + 5 } } }
+      return { status: 200, body: { draft: { ...s.draft, rev: s.draft.rev + 6 }, message: 'On the page.', warnings: [] } }
+    }
+    install(s)
+    history.replaceState(null, '', '/app/runs')
+    await draftStore.load()
+    const rev = s.draft.rev
+    expect(await openRunInTrain('live:3', 'continue')).toBeNull()
+    expect(s.posts.map((p) => (p.body as { rev: number }).rev)).toEqual([rev, rev + 5])
+    expect(location.pathname).toBe('/app/train')
+  })
+
+
+  it('Queue again shows what was queued, each refused line and the message', async () => {
+    const { createElement: h } = await import('react')
+    const { QueueAgainDialog } = await import('./RunDialogs')
+    const s = new Server(draftFixture({ id: 's3k' }))
+    s.onPost = () => ({ status: 200, body: { queued: 1, refused: [{ id: 'live:2', message: 'It is still running.' }], message: 'Queued 1 run.' } })
+    install(s)
+    const done = vi.fn()
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+    await act(async () => { root!.render(h(QueueAgainDialog, { ids: ['live:1', 'live:2'], names: { 'live:1': 'Run one', 'live:2': 'Run two' }, onClose: () => undefined, onDone: done })) })
+    await act(async () => { typeInto(q('.rz-dialog input[placeholder^="Empty: each"]'), '1, 2') })
+    await act(async () => { typeInto(q('.rz-dialog input[placeholder="Empty: none"]'), 'seeds') })
+    await click(dialogButton('Queue again'))
+    await until(() => (document.querySelector('.rz-dialog')?.textContent ?? '').includes('Queued 1 run.'), 'the answer')
+    expect(s.posts[0].path).toBe('/api/v1/runs/queue-again')
+    expect(s.posts[0].body).toEqual({ ids: ['live:1', 'live:2'], seeds: '1, 2', experiment: 'seeds' })
+    expect(document.querySelector('.rz-dialog')?.textContent).toContain('Run two: It is still running.')
+    expect(done).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ================================================================ slice 3, goal 6: the model link and the Civitai token
+
+const SECRET = 'civitai-SECRET-0123456789abcdef'
+const LINK_PAGE = '/app/train/training?open=length-and-learning-rate,merge'
+
+function linked(s: Server): void {
+  s.schema = {
+    ...s.schema,
+    settings: [...s.schema.settings, setting({ key: 'transformer_link', type: 'str', section: 'Training', section_order: 3, subgroup: 'Length and learning rate', label: 'Model link', level: 'guided', form_keys: ['transformer_link'] })],
+    controls: { ...s.schema.controls, transformer_link: { kind: 'text', label: 'Model link' } }
+  }
+  s.draft = { ...s.draft, values: { ...s.draft.values, transformer_link: 'https://civitai.com/models/1' } }
+}
+
+/** Every request the page made: [method, path, body text]. */
+function tokenServer(s: Server, local = true): { token: { status: number; body: unknown }; calls: () => string[] } {
+  const state = { status: 200, body: {} as unknown }
+  const seen: string[] = []
+  const orig = s.handle.bind(s)
+  s.handle = async (path, method, body) => {
+    seen.push(`${method} ${path} ${JSON.stringify(body ?? null)}`)
+    if (path === '/api/v1/train/civitai-token') {
+      if (method === 'GET') return { status: 200, body: { set: false, from: null, line: 'Civitai token: not set', local } }
+      return { status: state.status, body: state.body }
+    }
+    return orig(path, method, body)
+  }
+  return { token: state, calls: () => seen }
+}
+
+describe('slice 3: the Civitai token box', () => {
+  it('sends the value only in the PUT, empties the box at once, and keeps it out of the draft store, the toasts and every other request', async () => {
+    const s = new Server(draftFixture({ id: 's6a' }))
+    linked(s)
+    const t = tokenServer(s)
+    t.token.body = { message: 'Civitai token saved on this PC.', set: true, from: 'saved', line: 'Civitai token: saved on this PC' }
+    install(s)
+    const probe = document.createElement('div')
+    document.body.appendChild(probe)
+    const probeRoot = createRoot(probe)
+    const Probe = () => createElement('output', null, useToasts().map((x) => x.text).join('|'))
+    await act(async () => { probeRoot.render(createElement(Probe)) })
+    await mount(LINK_PAGE)
+    await until(() => (document.body.textContent ?? '').includes('Civitai token: not set'), 'the status line')
+    const box = byLabel('Civitai token')
+    expect(box.type).toBe('password')
+    await act(async () => { typeInto(box, SECRET) })
+    await click(Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Save')!)
+    expect(byLabel('Civitai token').value).toBe('')
+    await until(() => (document.body.textContent ?? '').includes('Civitai token: saved on this PC'), 'the new status line')
+    const withToken = t.calls().filter((c) => c.includes(SECRET))
+    expect(withToken).toHaveLength(1)
+    expect(withToken[0].startsWith('PUT /api/v1/train/civitai-token')).toBe(true)
+    expect(JSON.stringify(draftStore.getSnapshot())).not.toContain(SECRET)
+    expect(JSON.stringify(draftStore.current())).not.toContain(SECRET)
+    expect(probe.textContent ?? '').not.toContain(SECRET)
+    expect(document.body.textContent ?? '').not.toContain(SECRET)
+    expect(location.href).not.toContain(SECRET)
+    await act(async () => { probeRoot.unmount() })
+    probe.remove()
+  })
+
+  it('empties the box whatever the answer, and shows the error text (400 civitai_token, 409 save)', async () => {
+    const s = new Server(draftFixture({ id: 's6b' }))
+    linked(s)
+    const t = tokenServer(s)
+    t.token.status = 400
+    t.token.body = { error: 'civitai_token', message: 'That does not look like a Civitai key.' }
+    install(s)
+    await mount(LINK_PAGE)
+    await until(() => byLabel('Civitai token') != null && !byLabel('Civitai token').disabled, 'the box on')
+    const save = () => Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Save')!
+    await act(async () => { typeInto(byLabel('Civitai token'), SECRET) })
+    await click(save())
+    expect(byLabel('Civitai token').value).toBe('')
+    await until(() => (document.body.textContent ?? '').includes('That does not look like a Civitai key.'), 'the 400 text')
+    t.token.status = 409
+    t.token.body = { error: 'save', message: 'The token could not be saved on this PC.' }
+    await act(async () => { typeInto(byLabel('Civitai token'), SECRET) })
+    await click(save())
+    expect(byLabel('Civitai token').value).toBe('')
+    await until(() => (document.body.textContent ?? '').includes('The token could not be saved on this PC.'), 'the 409 text')
+    expect(document.body.textContent ?? '').not.toContain(SECRET)
+  })
+
+  it('Remove calls DELETE and shows the answer\'s line', async () => {
+    const s = new Server(draftFixture({ id: 's6c' }))
+    linked(s)
+    const t = tokenServer(s)
+    t.token.body = { message: 'Saved Civitai token removed.', set: false, from: null, line: 'Civitai token: not set' }
+    install(s)
+    await mount(LINK_PAGE)
+    await until(() => !byLabel('Civitai token').disabled, 'the box on')
+    await click(Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Remove')!)
+    await until(() => (document.body.textContent ?? '').includes('Saved Civitai token removed.'), 'the message')
+    expect(t.calls().some((c) => c.startsWith('DELETE /api/v1/train/civitai-token'))).toBe(true)
+  })
+
+  it('is off with the classic note when this browser may not change the token', async () => {
+    const s = new Server(draftFixture({ id: 's6d' }))
+    linked(s)
+    tokenServer(s, false)
+    install(s)
+    await mount(LINK_PAGE)
+    await until(() => (document.body.textContent ?? '').includes('This page runs on another machine'), 'the note')
+    expect(byLabel('Civitai token').disabled).toBe(true)
+    const names = ['Save', 'Remove']
+    for (const n of names) expect(Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === n)!.disabled).toBe(true)
+  })
+})
+
+describe('slice 3: Check link', () => {
+  const checkBtn = () => Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Check')!
+
+  it('posts the draft id and rev; applied true takes the answer\'s draft (the pinned link is in the box)', async () => {
+    const s = new Server(draftFixture({ id: 's6e' }))
+    linked(s)
+    s.onPost = (path) => {
+      const pinned = { ...s.draft, rev: s.draft.rev + 1, values: { ...s.draft.values, transformer_link: 'https://civitai.com/models/1?modelVersionId=9' } }
+      return path.endsWith('/check-link') ? { status: 200, body: { ok: true, text: 'Model One, version 9.', link: 'https://civitai.com/models/1?modelVersionId=9', applied: true, draft: pinned } } : { status: 200, body: {} }
+    }
+    install(s)
+    await mount(LINK_PAGE)
+    await click(checkBtn())
+    await until(() => (document.body.textContent ?? '').includes('Model One, version 9.'), 'the text')
+    expect(s.posts[0].path).toBe('/api/v1/draft/check-link')
+    expect(s.posts[0].body).toMatchObject({ id: 's6e', rev: 12 })
+    await until(() => byLabel('Model link').value.includes('modelVersionId=9'), 'the pinned link')
+  })
+
+  it('applied false shows the text only: the answer\'s draft is not taken', async () => {
+    const s = new Server(draftFixture({ id: 's6f' }))
+    linked(s)
+    s.onPost = () => ({ status: 200, body: { ok: true, text: 'Model One.', link: 'https://civitai.com/models/1?modelVersionId=9', applied: false, draft: { ...s.draft, rev: s.draft.rev + 1, values: { ...s.draft.values, transformer_link: 'https://elsewhere.example/x' } } } })
+    install(s)
+    await mount(LINK_PAGE)
+    await click(checkBtn())
+    await until(() => (document.body.textContent ?? '').includes('Model One.'), 'the text')
+    expect(byLabel('Model link').value).toBe('https://civitai.com/models/1')
+    expect(draftStore.current()?.rev).toBe(12)
+  })
+
+  it('shows the text of a refusal (ok false), of busy and of the other errors', async () => {
+    const s = new Server(draftFixture({ id: 's6g' }))
+    linked(s)
+    let n = 0
+    s.onPost = () => {
+      n++
+      if (n === 1) return { status: 200, body: { ok: false, text: 'That link cannot be used.', applied: false, draft: s.draft } }
+      if (n === 2) return { status: 409, body: { error: 'busy', message: 'A link check is already running.' } }
+      if (n === 3) return { status: 400, body: { error: 'bad_request', message: 'There is no link to check.' } }
+      return { status: 400, body: { error: 'invalid', message: 'A setting is invalid: Rank.' } }
+    }
+    install(s)
+    await mount(LINK_PAGE)
+    for (const text of ['That link cannot be used.', 'A link check is already running.', 'There is no link to check.', 'A setting is invalid: Rank.']) {
+      await click(checkBtn())
+      await until(() => (document.querySelector('[data-check]')?.textContent ?? '') === text, text)
+      expect(document.querySelector('[data-check]')?.getAttribute('data-check')).toBe('bad')
+    }
+  })
+})
+
+describe('slice 3: a check result belongs to the link it checked', () => {
+  const checkBtn = () => Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Check')!
+
+  it('a success stays with its link: after an edit the text is history with the prefix, and an applied pin counts as the checked link', async () => {
+    const s = new Server(draftFixture({ id: 's6h' }))
+    linked(s)
+    s.onPost = () => ({ status: 200, body: { ok: true, text: 'Model One.', link: 'https://civitai.com/models/1', applied: false, draft: s.draft } })
+    install(s)
+    await mount(LINK_PAGE)
+    await click(checkBtn())
+    await until(() => document.querySelector('[data-check]')?.textContent === 'Model One.', 'the success')
+    expect(document.querySelector('[data-check]')?.getAttribute('data-check')).toBe('ok')
+    await act(async () => { byLabel('Model link').focus() })
+    await act(async () => { typeInto(byLabel('Model link'), 'https://civitai.com/models/2') })
+    const note = document.querySelector('[data-check]')!
+    expect(note.getAttribute('data-check')).toBe('old')
+    expect(note.textContent).toBe('Checked https://civitai.com/models/1: Model One.')
+    expect(note.className).not.toContain('bad')
+    // an empty box shows nothing; a new check replaces the old text
+    await act(async () => { typeInto(byLabel('Model link'), '') })
+    expect(document.querySelector('[data-check]')).toBeNull()
+  })
+
+  it('a link that changed during the check, with ok false: the text is shown with the prefix', async () => {
+    const s = new Server(draftFixture({ id: 's6i' }))
+    linked(s)
+    let answer: (r: Reply) => void = () => undefined
+    s.onPost = () => new Promise<Reply>((res) => { answer = res })
+    install(s)
+    await mount(LINK_PAGE)
+    await click(checkBtn())
+    await until(() => s.posts.length === 1, 'the POST')
+    await act(async () => { byLabel('Model link').focus() })
+    await act(async () => { typeInto(byLabel('Model link'), 'https://civitai.com/models/3') })
+    await act(async () => { answer({ status: 200, body: { ok: false, text: 'That link cannot be used.', applied: false, draft: s.draft } }) })
+    await until(() => document.querySelector('[data-check]') != null, 'the text')
+    expect(document.querySelector('[data-check]')?.textContent).toBe('Checked https://civitai.com/models/1: That link cannot be used.')
   })
 })
