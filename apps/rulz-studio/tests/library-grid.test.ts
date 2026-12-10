@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -292,6 +292,43 @@ describe('index schema version', () => {
     expect(lib2.tags()).toEqual(['grid', 'test'])
   })
 
+  it('keeps the migration pending while the library folder is missing, and fills the index when it is back', async () => {
+    const lib = open()
+    const r = run()
+    await lib.add(result(job('c1', { testId: r.id, tags: ['test'] })))
+    await lib.addGrid(grid(r))
+    lib.close()
+    const dbPath = join(appData, 'library.sqlite')
+    for (const suffix of ['', '-wal', '-shm', '-journal']) removeDir(dbPath + suffix)
+    const old = new DatabaseSync(dbPath)
+    old.exec(`CREATE TABLE schema_version (version INTEGER NOT NULL);
+      CREATE TABLE items (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, batch_id TEXT NOT NULL, created_at INTEGER NOT NULL,
+        family TEXT NOT NULL, recipe_id TEXT NOT NULL, prompt_lc TEXT NOT NULL, loras_lc TEXT NOT NULL, models_lc TEXT NOT NULL,
+        rating INTEGER NOT NULL, sidecar TEXT NOT NULL, json TEXT NOT NULL);
+      CREATE TABLE tags (id TEXT NOT NULL, tag TEXT NOT NULL, tag_lc TEXT NOT NULL, PRIMARY KEY (id, tag_lc));
+      INSERT INTO schema_version (version) VALUES (1);`)
+    old.close()
+    // the drive is away at this start
+    const away = join(root, 'studio-away')
+    renameSync(settings.libraryDir, away)
+    const empty = open()
+    expect(empty.query({}).total).toBe(0)
+    empty.close()
+    // a second start with the folder still away: still pending, still empty
+    const again = open()
+    expect(again.query({}).total).toBe(0)
+    again.close()
+    renameSync(away, settings.libraryDir)
+    const back = open()
+    expect(back.query({}).total).toBe(2)
+    expect(back.get(`${r.id}-1`)?.kind).toBe('grid')
+    back.close()
+    // now the index is current: an empty folder later is not rescanned over the items (rename away and reopen)
+    renameSync(settings.libraryDir, away)
+    const kept = open()
+    expect(kept.query({}).total).toBe(2)
+  })
+
   it('rebuild restores grid items and cell test ids from the settings files', async () => {
     const lib = open()
     const r = run()
@@ -305,5 +342,69 @@ describe('index schema version', () => {
     expect(lib.get(cell.id)?.testId).toBe(r.id)
     expect(lib.query({ testId: r.id }).total).toBe(2)
     expect(lib.query({ tag: 'x' }).total).toBe(1)
+  })
+})
+
+describe('a grid whose index write failed', () => {
+  /** Breaks the index for a moment: the tags table is dropped through a second connection, so every upsert fails. */
+  function breakIndex(): () => void {
+    const db = new DatabaseSync(join(appData, 'library.sqlite'))
+    db.exec('DROP TABLE tags')
+    db.close()
+    return () => {
+      const fix = new DatabaseSync(join(appData, 'library.sqlite'))
+      fix.exec('CREATE TABLE tags (id TEXT NOT NULL, tag TEXT NOT NULL, tag_lc TEXT NOT NULL, PRIMARY KEY (id, tag_lc))')
+      fix.close()
+    }
+  }
+  const pngsOf = (): string[] => {
+    const out: string[] = []
+    const walk = (dir: string): void => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        if (e.isDirectory()) walk(join(dir, e.name))
+        else if (e.name.endsWith('.png')) out.push(join(dir, e.name))
+      }
+    }
+    walk(join(settings.libraryDir, 'Library'))
+    return out
+  }
+
+  it('is indexed from its files on the next try, not written a second time', async () => {
+    const lib = open()
+    const r = run()
+    await lib.add(result(job('c1', { testId: r.id })))
+    const repair = breakIndex()
+    await expect(lib.addGrid(grid(r))).rejects.toThrow(/index/)
+    expect(pngsOf().filter((p) => p.includes('_test_')).length).toBe(1)
+    repair()
+    const item = await lib.addGrid(grid(r))
+    expect(item.id).toBe(`${r.id}-1`)
+    expect(lib.get(item.id)?.kind).toBe('grid')
+    expect(pngsOf().filter((p) => p.includes('_test_')).length).toBe(1)
+    expect(lib.query({ kind: 'grid' }).total).toBe(1)
+  })
+
+  it('is found after a restart too, even when the clock has moved on', async () => {
+    const lib = open()
+    const r = run()
+    await lib.add(result(job('c1', { testId: r.id })))
+    await lib.rebuild() // the index counts as current now: a restart does not rescan
+    const repair = breakIndex()
+    await expect(lib.addGrid(grid(r))).rejects.toThrow(/index/)
+    lib.close()
+    repair()
+    const later = createLibrary({
+      appDataDir: appData,
+      getSettings: () => settings,
+      trash: async () => undefined,
+      makeThumbnail: async () => undefined,
+      now: () => NOW + 3 * 60 * 60 * 1000
+    })
+    libs.push(later)
+    // the index does not have the grid: the new addGrid must find its files, not write a second copy
+    expect(later.get(`${r.id}-1`)).toBeNull()
+    const item = await later.addGrid(grid(r))
+    expect(item.id).toBe(`${r.id}-1`)
+    expect(pngsOf().filter((p) => p.includes('_test_')).length).toBe(1)
   })
 })

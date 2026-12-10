@@ -47,7 +47,12 @@ function loraAt(c: Ctx, index: number): JobSettings['loras'][number] {
   return l
 }
 
-function axisValues(axis: TestAxis, recipe: Recipe, loraLabel?: (file: string) => string): AxisValue[] {
+function axisValues(
+  axis: TestAxis,
+  recipe: Recipe,
+  loraLabel?: (file: string) => string,
+  triggersFor?: (file: string) => string[] | undefined
+): AxisValue[] {
   switch (axis.kind) {
     case 'loraStrength':
       return axis.values.map((v) => ({
@@ -62,7 +67,12 @@ function axisValues(axis: TestAxis, recipe: Recipe, loraLabel?: (file: string) =
         apply: (c) => {
           const l = loraAt(c, axis.loraIndex)
           if (f === '') c.removed.add(axis.loraIndex)
-          else l.file = f
+          else {
+            l.file = f
+            // another file has its own trigger words; a file the catalog does not know keeps the base ones
+            const t = triggersFor?.(f)
+            if (t) l.triggers = [...t]
+          }
         }
       }))
     case 'variant':
@@ -126,9 +136,15 @@ function rowSeeds(spec: TestSpec): (number | undefined)[] {
   return usesSeedAxis(spec) ? [undefined] : spec.seeds
 }
 
-export function expandTest(spec: TestSpec, recipe: Recipe, loraLabel?: (file: string) => string): ExpandedTest {
-  const xs = axisValues(spec.x, recipe, loraLabel)
-  const ys = spec.y ? axisValues(spec.y, recipe, loraLabel) : [NONE]
+/** `triggersFor`: the trigger words the LoRA catalog has for a file (undefined when it does not know the file). */
+export function expandTest(
+  spec: TestSpec,
+  recipe: Recipe,
+  loraLabel?: (file: string) => string,
+  triggersFor?: (file: string) => string[] | undefined
+): ExpandedTest {
+  const xs = axisValues(spec.x, recipe, loraLabel, triggersFor)
+  const ys = spec.y ? axisValues(spec.y, recipe, loraLabel, triggersFor) : [NONE]
   const prompts: (string | undefined)[] = spec.prompts && spec.prompts.length > 0 ? spec.prompts : [undefined]
   const seeds = rowSeeds(spec)
   const showY = spec.y !== undefined && ys.length > 1
@@ -248,9 +264,10 @@ function axisProblem(axis: TestAxis, label: string, spec: TestSpec, recipe: Reci
       if (!axis.values.every((v) => typeof v === 'string' && v.trim() !== '')) return `${label} axis: a sampler name must not be empty.`
       break
     case 'promptReplace': {
-      if (typeof axis.find !== 'string' || axis.find === '') return `${label} axis: the text to replace must not be empty.`
+      if (typeof axis.find !== 'string' || axis.find.trim() === '') return `${label} axis: the text to replace must not be empty.`
       if (!axis.replacements.every((r) => typeof r === 'string')) return `${label} axis: a replacement must be text.`
-      const prompts = [String(base.values?.prompt ?? ''), ...(spec.prompts ?? [])]
+      // with a prompt set the base prompt is not used: the text must be in at least one of those prompts
+      const prompts = spec.prompts && spec.prompts.length > 0 ? spec.prompts : [String(base.values?.prompt ?? '')]
       if (!prompts.some((p) => typeof p === 'string' && p.includes(axis.find))) {
         return `${label} axis: the text "${axis.find}" is not in the prompt.`
       }

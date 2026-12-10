@@ -5,11 +5,11 @@ import type { LoraInfo, TestSpec, TestStatus } from '@shared/types'
 import { createTestService } from '../src/main/tests'
 import type { TestService } from '../src/main/contracts'
 import { MAX_TESTS } from '../src/main/tests/store'
-import { makePng, waitFor } from './helpers/fakeClient'
+import { makeGridPng, waitFor } from './helpers/fakeClient'
 import { createHarness, makeSettings, seededRandom, type Harness } from './helpers/fakeRecipes'
 
 let h: Harness | undefined
-afterEach(() => {
+afterEach(async () => {
   h?.close()
   h = undefined
 })
@@ -57,10 +57,10 @@ function spec(over: Partial<TestSpec> = {}): TestSpec {
 const doneAll = (s: TestService, id: string): boolean => s.list().find((t) => t.run.id === id)?.cells.every((c) => c.state === 'done') === true
 
 describe('run', () => {
-  it('queues one job per cell with the test id and tags, stores the test and emits it', () => {
+  it('queues one job per cell with the test id and tags, stores the test and emits it', async () => {
     h = createHarness()
     const { svc, emitted } = setup()
-    const st = svc.run(spec({ name: '  strength  ', y: { kind: 'steps', values: [4, 8] } }))
+    const st = await svc.run(spec({ name: '  strength  ', y: { kind: 'steps', values: [4, 8] } }))
     expect(st.run.spec.name).toBe('strength')
     expect(st.run.cols).toEqual(['0.5', '1.0'])
     expect(st.run.rows).toEqual(['4 steps', '8 steps'])
@@ -81,35 +81,35 @@ describe('run', () => {
     expect(file.tests[0].id).toBe(st.run.id)
   })
 
-  it('pins the single server of the spec', () => {
+  it('pins the single server of the spec', async () => {
     h = createHarness()
     const { svc } = setup()
-    svc.run(spec({ gpu: 'test:fast' }))
+    await svc.run(spec({ gpu: 'test:fast' }))
     expect(h.scheduler.list().every((j) => j.pinnedServerId === 'test:fast')).toBe(true)
   })
 
-  it('throws a plain message for an invalid spec and queues nothing', () => {
+  it('throws a plain message for an invalid spec and queues nothing', async () => {
     h = createHarness()
     const { svc } = setup()
-    expect(() => svc.run(spec({ x: { kind: 'loraStrength', loraIndex: 3, values: [1] } }))).toThrow(/LoRA/)
-    expect(() => svc.run(spec({ name: '' }))).toThrow(/name/)
+    await expect(svc.run(spec({ x: { kind: 'loraStrength', loraIndex: 3, values: [1] } }))).rejects.toThrow(/LoRA/)
+    await expect(svc.run(spec({ name: '' }))).rejects.toThrow(/name/)
     expect(() => svc.preview(spec({ seeds: [] }))).toThrow(/seed/)
-    expect(() => svc.run(spec({ base: makeSettings({ recipeId: 'nope' }) }))).toThrow(/nope/)
+    await expect(svc.run(spec({ base: makeSettings({ recipeId: 'nope' }) }))).rejects.toThrow(/nope/)
     expect(h.scheduler.list().length).toBe(0)
     expect(svc.list()).toEqual([])
   })
 
-  it('builds every cell first: one that cannot be built stops the test before anything is queued', () => {
+  it('builds every cell first: one that cannot be built stops the test before anything is queued', async () => {
     h = createHarness()
     h.recipes.failWhen = (s) => (s.loras[0]?.strength === 1 ? 'strength one is refused' : undefined)
     const { svc } = setup()
-    expect(() => svc.run(spec())).toThrow(/refused/)
+    await expect(svc.run(spec())).rejects.toThrow(/refused/)
     expect(h.scheduler.list().length).toBe(0)
     expect(svc.list().length).toBe(0)
     expect(h.recipes.buildCalls.every((id) => id === 'probe-id')).toBe(true)
   })
 
-  it('previews without queueing', () => {
+  it('previews without queueing', async () => {
     h = createHarness()
     const { svc, emitted } = setup()
     const p = svc.preview(spec({ seeds: [1, 2] }))
@@ -124,8 +124,8 @@ describe('list and status', () => {
     h = createHarness({ servers: [{ name: 'fast', autoMs: 5 }] })
     const { svc } = setup({ online: true })
     await h.scheduler.start()
-    const a = svc.run(spec({ name: 'first' }))
-    const b = svc.run(spec({ name: 'second' }))
+    const a = await svc.run(spec({ name: 'first' }))
+    const b = await svc.run(spec({ name: 'second' }))
     expect(svc.list().map((t) => t.run.id)).toEqual([b.run.id, a.run.id])
     await waitFor(() => doneAll(svc, a.run.id) && doneAll(svc, b.run.id), 8000, 'both tests done')
     const st = svc.list().find((t) => t.run.id === a.run.id) as TestStatus
@@ -137,7 +137,7 @@ describe('list and status', () => {
   it('needsGrid is false while a cell is unfinished, and when every cell failed or was cancelled', async () => {
     h = createHarness()
     const { svc } = setup()
-    const st = svc.run(spec())
+    const st = await svc.run(spec())
     expect(svc.list()[0].needsGrid).toBe(false)
     await svc.cancel(st.run.id)
     const after = svc.list()[0]
@@ -149,7 +149,7 @@ describe('list and status', () => {
     h = createHarness({ servers: [{ name: 'fast', autoMs: 5 }] })
     const { svc } = setup({ online: true })
     await h.scheduler.start()
-    const st = svc.run(spec())
+    const st = await svc.run(spec())
     await waitFor(() => doneAll(svc, st.run.id), 8000, 'test done')
     const items = svc.list()[0].cells.map((c) => c.itemId)
     h.scheduler.clearFinished()
@@ -167,10 +167,10 @@ describe('list and status', () => {
     expect(svc.list()[0].needsGrid).toBe(false)
   })
 
-  it('refresh emits only when something changed', () => {
+  it('refresh emits only when something changed', async () => {
     h = createHarness()
     const { svc, emitted } = setup()
-    svc.run(spec())
+    await svc.run(spec())
     expect(emitted.length).toBe(1)
     svc.refresh()
     svc.refresh()
@@ -187,7 +187,7 @@ describe('saveGrid', () => {
     h = createHarness({ servers: [{ name: 'fast', autoMs: 5 }] })
     const { svc, emitted } = setup({ online: true })
     await h.scheduler.start()
-    const st = svc.run(spec({ name: 'My / Grid' }))
+    const st = await svc.run(spec({ name: 'My / Grid' }))
     await waitFor(() => doneAll(svc, st.run.id), 8000, 'test done')
     return { svc, id: st.run.id, emitted }
   }
@@ -195,7 +195,7 @@ describe('saveGrid', () => {
   it('files the picture as the test grid, with the server of a done cell, and emits', async () => {
     const { svc, id, emitted } = await finished()
     const before = emitted.length
-    const itemId = await svc.saveGrid(id, makePng(1200, 600, 3))
+    const itemId = await svc.saveGrid(id, makeGridPng(1200, 600, 3))
     expect(itemId).toBe(`${id}-1`)
     const item = h?.library.get(itemId)
     expect(item?.kind).toBe('grid')
@@ -209,31 +209,31 @@ describe('saveGrid', () => {
     expect(emitted.length).toBeGreaterThan(before)
     expect(emitted[emitted.length - 1][0].run.gridItemId).toBe(itemId)
     expect(JSON.parse(readFileSync(join(h?.appData as string, 'tests.json'), 'utf8')).tests[0].gridItemId).toBe(itemId)
-    await expect(svc.saveGrid(id, makePng(10, 10))).rejects.toThrow(/already/)
+    await expect(svc.saveGrid(id, makeGridPng(10, 10))).rejects.toThrow(/already/)
   })
 
   it('refuses an unknown test, bytes that are not a PNG, and oversized pictures', async () => {
     const { svc, id } = await finished()
-    await expect(svc.saveGrid('20260101-000000-zzzz', makePng())).rejects.toThrow(/not in the list/)
+    await expect(svc.saveGrid('20260101-000000-zzzz', makeGridPng())).rejects.toThrow(/not in the list/)
     await expect(svc.saveGrid(id, new Uint8Array([1, 2, 3]))).rejects.toThrow(/PNG/)
     await expect(svc.saveGrid(id, new Uint8Array(100))).rejects.toThrow(/PNG/)
-    await expect(svc.saveGrid(id, makePng(32769, 10))).rejects.toThrow(/32768/)
-    await expect(svc.saveGrid(id, makePng(10, 32769))).rejects.toThrow(/32768/)
-    await expect(svc.saveGrid(id, makePng(0, 10))).rejects.toThrow(/32768/)
-    const big = makePng(100, 100)
+    await expect(svc.saveGrid(id, makeGridPng(32769, 10))).rejects.toThrow(/32768/)
+    await expect(svc.saveGrid(id, makeGridPng(10, 32769))).rejects.toThrow(/32768/)
+    await expect(svc.saveGrid(id, makeGridPng(0, 10))).rejects.toThrow(/32768/)
+    const big = makeGridPng(100, 100)
     const huge = new Uint8Array(256 * 1024 * 1024 + 1)
     huge.set(big)
     await expect(svc.saveGrid(id, huge)).rejects.toThrow(/256 MiB/)
     expect(svc.list()[0].run.gridItemId).toBeUndefined()
     expect(h?.library.query({ kind: 'grid' }).total).toBe(0)
-    expect(await svc.saveGrid(id, makePng(32768, 32768))).toBe(`${id}-1`) // the limit itself is allowed
+    expect(await svc.saveGrid(id, makeGridPng(32768, 32768))).toBe(`${id}-1`) // the limit itself is allowed
   })
 
   it('refuses when no picture of the test exists', async () => {
     h = createHarness()
     const { svc } = setup()
-    const st = svc.run(spec())
-    await expect(svc.saveGrid(st.run.id, makePng())).rejects.toThrow(/finished picture/)
+    const st = await svc.run(spec())
+    await expect(svc.saveGrid(st.run.id, makeGridPng())).rejects.toThrow(/finished picture/)
   })
 })
 
@@ -241,8 +241,8 @@ describe('cancel and remove', () => {
   it('cancels the unfinished cells only', async () => {
     h = createHarness()
     const { svc } = setup()
-    const a = svc.run(spec({ name: 'a' }))
-    const b = svc.run(spec({ name: 'b' }))
+    const a = await svc.run(spec({ name: 'a' }))
+    const b = await svc.run(spec({ name: 'b' }))
     await svc.cancel(a.run.id)
     const list = svc.list()
     expect(list.find((t) => t.run.id === a.run.id)?.cells.every((c) => c.state === 'cancelled')).toBe(true)
@@ -254,7 +254,7 @@ describe('cancel and remove', () => {
     h = createHarness({ servers: [{ name: 'fast', autoMs: 5 }] })
     const { svc, emitted } = setup({ online: true })
     await h.scheduler.start()
-    const st = svc.run(spec())
+    const st = await svc.run(spec())
     await waitFor(() => doneAll(svc, st.run.id), 8000, 'test done')
     svc.remove(st.run.id)
     expect(svc.list()).toEqual([])
@@ -284,7 +284,7 @@ describe('checkpoint groups', () => {
 })
 
 describe('prompt sets', () => {
-  it('adds, replaces and removes sets, with new ids, and keeps them across a restart', () => {
+  it('adds, replaces and removes sets, with new ids, and keeps them across a restart', async () => {
     h = createHarness()
     const { svc } = setup()
     expect(svc.promptSets()).toEqual([])
@@ -310,7 +310,7 @@ describe('prompt sets', () => {
     expect(JSON.parse(readFileSync(join(h.appData, 'prompt-sets.json'), 'utf8')).sets.length).toBe(2)
   })
 
-  it('validates the name and the prompts', () => {
+  it('validates the name and the prompts', async () => {
     h = createHarness()
     const { svc } = setup()
     const p = (name: string, prompts: string[]): (() => unknown) => () => svc.savePromptSet({ name, prompts })
@@ -328,7 +328,7 @@ describe('prompt sets', () => {
 })
 
 describe('store files', () => {
-  it('keeps an unreadable tests.json as .bad and starts empty', () => {
+  it('keeps an unreadable tests.json as .bad and starts empty', async () => {
     h = createHarness()
     writeFileSync(join(h.appData, 'tests.json'), '{ not json')
     writeFileSync(join(h.appData, 'prompt-sets.json'), '[1,2')
@@ -337,19 +337,19 @@ describe('store files', () => {
     expect(svc.promptSets()).toEqual([])
     expect(existsSync(join(h.appData, 'tests.json.bad'))).toBe(true)
     expect(existsSync(join(h.appData, 'prompt-sets.json.bad'))).toBe(true)
-    svc.run(spec()) // works, writes a fresh file
+    await svc.run(spec()) // works, writes a fresh file
     expect(JSON.parse(readFileSync(join(h.appData, 'tests.json'), 'utf8')).tests.length).toBe(1)
   })
 
-  it('loads the saved tests of an earlier run of the app', () => {
+  it('loads the saved tests of an earlier run of the app', async () => {
     h = createHarness()
     const { svc } = setup()
-    const st = svc.run(spec())
+    const st = await svc.run(spec())
     const { svc: again } = setup()
     expect(again.list().map((t) => t.run.id)).toEqual([st.run.id])
   })
 
-  it('keeps at most 200 tests, dropping the oldest that have a grid', () => {
+  it('keeps at most 200 tests, dropping the oldest that have a grid', async () => {
     h = createHarness()
     const base = spec()
     const tests = Array.from({ length: MAX_TESTS }, (_x, i) => ({
@@ -359,21 +359,31 @@ describe('store files', () => {
       cols: ['a'],
       rows: [''],
       cells: [{ col: 0, row: 0, jobId: `20260101-000001-${String(i).padStart(4, '0')}` }],
-      ...(i === 3 || i === 5 ? { gridItemId: `g${i}` } : {})
+      ...(i === 3 || i === 5 ? { gridItemId: `20260101-000000-${String(i).padStart(4, '0')}-1` } : {})
     }))
+    // the two grids are in the library (a recorded grid that is not there is forgotten)
+    for (const i of [3, 5]) {
+      await h.library.addGrid({
+        run: tests[i],
+        png: makeGridPng(10, 10),
+        width: 10,
+        height: 10,
+        server: { id: 'test:fast', name: 'fast', url: 'http://127.0.0.1:8188' }
+      })
+    }
     writeFileSync(join(h.appData, 'tests.json'), JSON.stringify({ version: 1, tests }))
     const { svc } = setup()
     expect(svc.list().length).toBe(MAX_TESTS)
-    const st = svc.run(spec())
+    const st = await svc.run(spec())
     const ids = svc.list().map((t) => t.run.id)
     expect(ids.length).toBe(MAX_TESTS)
     expect(ids[0]).toBe(st.run.id)
     expect(ids).not.toContain(tests[3].id) // the oldest with a grid went
     expect(ids).toContain(tests[5].id)
     // with no grid anywhere, nothing is dropped
-    const more = svc.run(spec({ name: 'again' }))
+    const more = await svc.run(spec({ name: 'again' }))
     expect(svc.list().map((t) => t.run.id)).not.toContain(tests[5].id)
-    const third = svc.run(spec({ name: 'third' }))
+    const third = await svc.run(spec({ name: 'third' }))
     expect(svc.list().length).toBe(MAX_TESTS + 1)
     expect(svc.list()[0].run.id).toBe(third.run.id)
     expect(more.run.id).not.toBe(third.run.id)

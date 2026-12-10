@@ -1,6 +1,6 @@
 // tests.json and prompt-sets.json in the app data folder: written atomically (temp file + rename), an unreadable
 // file is kept as <name>.bad and the list starts empty.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { PromptSet, TestRun } from '@shared/types'
 
@@ -22,40 +22,86 @@ function writeAtomicSync(file: string, data: string): void {
   }
 }
 
-function readList<T>(file: string, key: 'tests' | 'sets', ok: (x: unknown) => x is T): T[] {
-  if (!existsSync(file)) return []
+/** Where an unreadable file or dropped entries go: <name>.bad. An unreadable file is moved there (or, when a .bad
+ *  file is already there, appended to it so the earlier one is not lost); a dropped entry is appended. */
+function keepBad(file: string, entry: unknown, whole?: string): void {
   try {
-    const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown> | null
-    const list = raw?.[key]
-    if (!raw || !Array.isArray(list)) throw new Error('no list')
-    return list.filter(ok)
-  } catch {
-    try {
-      renameSync(file, `${file}.bad`)
-    } catch {
-      // ignore
+    const bad = `${file}.bad`
+    if (whole !== undefined) {
+      if (!existsSync(bad)) {
+        renameSync(file, bad)
+        return
+      }
+      let text = ''
+      try {
+        text = readFileSync(file, 'utf8')
+      } catch {
+        // an unreadable file: only a marker is kept
+      }
+      appendFileSync(bad, `${JSON.stringify({ droppedAt: new Date().toISOString(), entry: text })}
+`)
+      rmSync(file, { force: true })
+      return
     }
-    return []
+    appendFileSync(bad, `${JSON.stringify({ droppedAt: new Date().toISOString(), entry })}
+`)
+  } catch {
+    // ignore
   }
 }
 
+function readList<T>(file: string, key: 'tests' | 'sets', ok: (x: unknown) => x is T): T[] {
+  if (!existsSync(file)) return []
+  let list: unknown[]
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown> | null
+    const l = raw?.[key]
+    if (!raw || !Array.isArray(l)) throw new Error('no list')
+    list = l
+  } catch {
+    // the whole file is unreadable: kept as <name>.bad (or appended to the one already there), and the list starts empty
+    keepBad(file, undefined, 'whole file')
+    return []
+  }
+  const kept: T[] = []
+  for (const x of list) {
+    if (ok(x)) kept.push(x)
+    // an entry the app cannot use is kept in <name>.bad, so a damaged record is never silently lost
+    else keepBad(file, x)
+  }
+  return kept
+}
+
+const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
+const isStrings = (x: unknown): x is string[] => Array.isArray(x) && x.every((s) => typeof s === 'string')
+const isAxis = (x: unknown): boolean => isObj(x) && typeof x.kind === 'string'
+
 const isRun = (x: unknown): x is TestRun => {
-  const r = x as TestRun | null
+  if (!isObj(x)) return false
+  const spec = x.spec
+  if (!isObj(spec)) return false
+  const base = spec.base
   return (
-    !!r &&
-    typeof r.id === 'string' &&
-    typeof r.createdAt === 'number' &&
-    !!r.spec &&
-    typeof r.spec === 'object' &&
-    Array.isArray(r.cols) &&
-    Array.isArray(r.rows) &&
-    Array.isArray(r.cells)
+    typeof x.id === 'string' &&
+    typeof x.createdAt === 'number' &&
+    isObj(base) &&
+    typeof base.recipeId === 'string' &&
+    isObj(base.values) &&
+    isObj(base.models) &&
+    Array.isArray(base.loras) &&
+    isAxis(spec.x) &&
+    (spec.y === undefined || isAxis(spec.y)) &&
+    isStrings(x.cols) &&
+    isStrings(x.rows) &&
+    Array.isArray(x.cells) &&
+    x.cells.every((c) => isObj(c) && typeof c.col === 'number' && typeof c.row === 'number' && typeof c.jobId === 'string') &&
+    (x.gridItemId === undefined || typeof x.gridItemId === 'string')
   )
 }
 
 const isSet = (x: unknown): x is PromptSet => {
   const s = x as PromptSet | null
-  return !!s && typeof s.id === 'string' && typeof s.name === 'string' && Array.isArray(s.prompts)
+  return !!s && typeof s.id === 'string' && typeof s.name === 'string' && isStrings(s.prompts)
 }
 
 export interface TestStore {
@@ -74,37 +120,41 @@ export function createTestStore(appDataDir: string): TestStore {
   let tests = readList(testsFile, 'tests', isRun)
   let sets = readList(setsFile, 'sets', isSet)
 
-  const saveTests = (): void => writeAtomicSync(testsFile, JSON.stringify({ version: 1, tests }))
+  const saveTests = (list: TestRun[]): void => writeAtomicSync(testsFile, JSON.stringify({ version: 1, tests: list }))
 
+  // Every change is written first and kept in memory only when the write worked.
   return {
     tests: () => tests,
     add(run) {
-      tests.push(run)
+      const next = [...tests, run]
       // keep at most MAX_TESTS: the oldest ones that have a grid go first
-      while (tests.length > MAX_TESTS) {
-        const i = tests.findIndex((t) => t.gridItemId && t.id !== run.id)
+      while (next.length > MAX_TESTS) {
+        const i = next.findIndex((t) => t.gridItemId && t.id !== run.id)
         if (i < 0) break
-        tests.splice(i, 1)
+        next.splice(i, 1)
       }
-      saveTests()
+      saveTests(next)
+      tests = next
     },
     update(run) {
       const i = tests.findIndex((t) => t.id === run.id)
       if (i < 0) return
-      tests[i] = run
-      saveTests()
+      const next = [...tests]
+      next[i] = run
+      saveTests(next)
+      tests = next
     },
     remove(id) {
-      const before = tests.length
-      tests = tests.filter((t) => t.id !== id)
-      if (tests.length === before) return false
-      saveTests()
+      const next = tests.filter((t) => t.id !== id)
+      if (next.length === tests.length) return false
+      saveTests(next)
+      tests = next
       return true
     },
     sets: () => sets,
     setSets(next) {
+      writeAtomicSync(setsFile, JSON.stringify({ version: 1, sets: next }))
       sets = next
-      writeAtomicSync(setsFile, JSON.stringify({ version: 1, sets }))
     }
   }
 }

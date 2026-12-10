@@ -3,11 +3,11 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { app, BrowserWindow, dialog, ipcMain, net, nativeTheme, protocol, screen, shell } from 'electron'
-import type { Scheduler, Library, TestService } from './contracts'
+import type { Scheduler, Library } from './contracts'
 import { createLibrary } from './library'
 import { createRecipes } from './recipes'
 import { createScheduler } from './scheduler'
-import { createTestService } from './tests'
+import { createTestService, type TestServiceImpl } from './tests'
 import { createFileSize } from './integrations/wslFiles'
 import { createHandoff } from './integrations/handoff'
 import { createLoraCatalog } from './integrations/loras'
@@ -17,7 +17,7 @@ import { createModelService } from './models'
 import { createServerRegistry, detectWsl } from './servers'
 import { loadSettings } from './settings'
 import { makeThumbnail } from './thumbnails'
-import { indexHtmlPath, isAllowedExternal, isTrustedSender, isTrustedUrl, type SenderEventLike, type TrustedPage } from './trust'
+import { indexHtmlPath, isAllowedExternal, isTrustedSender, isTrustedUrl, mediaCorsOrigin, type SenderEventLike, type TrustedPage } from './trust'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
@@ -154,9 +154,13 @@ function registerMediaScheme(lib: Library): void {
       const path = thumb ? await lib.thumbnailPath(itemId) : lib.filePath(itemId)
       if (!path || !existsSync(path)) return notFound()
       const res = await net.fetch(pathToFileURL(path).toString())
-      // the Test page draws gallery pictures onto a canvas and exports it: the pictures must not taint it
+      // the Test page draws gallery pictures onto a canvas and exports it: the pictures must not taint it, so the
+      // app's own page (and no other) may read them
       const headers = new Headers(res.headers)
-      headers.set('Access-Control-Allow-Origin', '*')
+      headers.delete('Access-Control-Allow-Origin')
+      const allow = mediaCorsOrigin(request.headers.get('Origin'), trustedPage())
+      if (allow) headers.set('Access-Control-Allow-Origin', allow)
+      headers.append('Vary', 'Origin')
       return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
     } catch {
       return notFound()
@@ -202,7 +206,7 @@ async function main(): Promise<void> {
     localAppData: process.env.LOCALAPPDATA
   })
 
-  let tests: TestService | undefined
+  let tests: TestServiceImpl | undefined
   const sched = createScheduler({
     appDataDir: userData,
     servers: () => servers.handles(),
@@ -219,7 +223,7 @@ async function main(): Promise<void> {
     onServers: (status) => send('servers', status),
     onLibraryAdded: (items) => {
       send('libraryAdded', items)
-      tests?.refresh()
+      tests?.libraryChanged(items.map((i) => i.testId).filter((t): t is string => !!t))
     }
   })
   scheduler = sched
@@ -237,9 +241,25 @@ async function main(): Promise<void> {
     scheduler: sched,
     library: lib,
     loras: (serverId) => models.loras(serverId),
-    onTests: (list) => send('tests', list)
+    onTests: (list) => send('tests', list),
+    onLibraryAdded: (items) => send('libraryAdded', items)
   })
   const testService = tests
+  // a picture trashed in the Gallery, or a rebuild, changes what the tests see in the library
+  const ipcLibrary: Library = {
+    ...lib,
+    async trash(ids) {
+      const testIds = ids.map((id) => lib.get(id)?.testId).filter((t): t is string => !!t)
+      const r = await lib.trash(ids)
+      testService.libraryChanged(testIds)
+      return r
+    },
+    async rebuild() {
+      const r = await lib.rebuild()
+      testService.libraryChanged()
+      return r
+    }
+  }
 
   const handlers = createHandlers({
     servers,
@@ -248,7 +268,7 @@ async function main(): Promise<void> {
     recipes,
     models,
     loras,
-    library: lib,
+    library: ipcLibrary,
     handoff,
     settings,
     version: app.getVersion(),

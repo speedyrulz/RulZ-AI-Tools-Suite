@@ -287,7 +287,8 @@ export interface TestServiceDeps {
 }
 
 export interface TestService {
-  run(spec: TestSpec): TestStatus
+  /** Reads the LoRA list of the test's server first (trigger words, the rulz-combined check), so it is async. */
+  run(spec: TestSpec): Promise<TestStatus>
   preview(spec: TestSpec): { cells: number; cols: string[]; rows: string[] }
   list(): TestStatus[]
   saveGrid(testId: string, png: Uint8Array): Promise<string>

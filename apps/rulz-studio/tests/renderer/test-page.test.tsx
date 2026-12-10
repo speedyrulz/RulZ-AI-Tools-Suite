@@ -104,6 +104,22 @@ describe('the Test page renders with the fake API', () => {
     expect(out).not.toContain('Open grid')
   })
 
+  it('offers Draw grid again, with the reason, when the grid picture could not be saved', async () => {
+    useCreate.getState().addLora(useCatalog.getState().loras.find((l) => l.file.includes('example_person'))!)
+    useTests.getState().takeFromCreate()
+    const s = useTests.getState()
+    await s.run({ name: 'Needs grid', base: s.base!, x: { kind: 'steps', values: [4, 8] }, seeds: [1], gpu: 'both' })
+    while (h.fake.fake.advanceTests()) await Promise.resolve()
+    useTests.getState().setTests(structuredClone(h.fake.fake.state.tests))
+    // the canvas cannot be made in this test run, so drawing fails: the reason is kept and shown
+    await vi.waitFor(() => expect(Object.keys(useTests.getState().gridErrors)).toHaveLength(1))
+    const out = html(TestList)
+    expect(out).toContain('Draw grid again')
+    expect(out).toContain('Grid not saved')
+    expect(out).toContain('The grid picture could not be saved')
+    expect(out).not.toContain('Drawing the grid')
+  })
+
   it('has the page and the Test entry in the rail', () => {
     const rail = html(NavRail)
     expect(rail).toContain('aria-label="Test"')

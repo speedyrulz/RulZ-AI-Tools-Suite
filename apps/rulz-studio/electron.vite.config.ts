@@ -6,16 +6,17 @@ import type { Plugin } from 'vite'
 
 // The dev server needs inline scripts for React Fast Refresh, so the strict CSP is only
 // injected into production builds. Library pictures come through the privileged studio-media: scheme; previews as data URLs.
-const PROD_CSP = [
+export const PROD_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: studio-media:",
   "font-src 'self' data:",
-  "connect-src 'self'"
+  // the grid drawing fetch()es library pictures through the studio-media: scheme
+  "connect-src 'self' studio-media:"
 ].join('; ')
 
-function productionCsp(): Plugin {
+export function productionCsp(): Plugin {
   return {
     name: 'rulz-production-csp',
     apply: 'build',

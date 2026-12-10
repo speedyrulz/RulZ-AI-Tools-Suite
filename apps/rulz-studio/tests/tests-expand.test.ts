@@ -283,3 +283,43 @@ describe('validateSpec', () => {
     expect(bad({ base: makeSettings({ variantId: 'nope' }) })).toMatch(/nope/)
   })
 })
+
+describe('trigger words of a changed LoRA file', () => {
+  const files = ['krea2/a_001000.safetensors', 'krea2/other.safetensors', 'krea2/unknown.safetensors', '']
+  const catalog: Record<string, string[]> = { 'krea2/a_001000.safetensors': ['catword'], 'krea2/other.safetensors': ['otherword', 'second'] }
+  const s = spec({ x: { kind: 'loraFile', loraIndex: 0, files } })
+
+  it('takes the new file trigger words from the catalog, keeps the base ones for a file it does not know', () => {
+    const e = expandTest(s, recipe, undefined, (f) => catalog[f])
+    expect(e.cells[0].settings.loras[0].triggers).toEqual(['catword'])
+    expect(e.cells[1].settings.loras[0].triggers).toEqual(['otherword', 'second'])
+    expect(e.cells[2].settings.loras[0].triggers).toEqual(['catword']) // unknown file: the base triggers stay
+    expect(e.cells[2].settings.loras[0].file).toBe('krea2/unknown.safetensors')
+    expect(e.cells[3].settings.loras.map((l) => l.file)).toEqual(['krea2/b.safetensors']) // no LoRA: unchanged
+    // the cell's list is its own copy
+    expect(e.cells[1].settings.loras[0].triggers).not.toBe(catalog['krea2/other.safetensors'])
+  })
+
+  it('a known file without trigger words clears the base ones; without a catalog nothing changes', () => {
+    const e = expandTest(s, recipe, undefined, (f) => (f === 'krea2/other.safetensors' ? [] : undefined))
+    expect(e.cells[1].settings.loras[0].triggers).toEqual([])
+    const plain = expandTest(s, recipe)
+    expect(plain.cells[1].settings.loras[0].triggers).toEqual(['catword'])
+  })
+})
+
+describe('promptReplace with a prompt set', () => {
+  const bad = (over: Partial<TestSpec>): string | undefined => validateSpec(spec(over), recipe)
+
+  it('looks for the text in the set prompts only, not in the base prompt', () => {
+    // 'cat' is in the base prompt ('a cat on a roof') but in none of the set prompts
+    expect(bad({ x: { kind: 'promptReplace', find: 'cat', replacements: ['dog'] }, prompts: ['one fox', 'two foxes'] })).toMatch(/cat/)
+    expect(bad({ x: { kind: 'promptReplace', find: 'fox', replacements: ['dog'] }, prompts: ['one fox', 'two'] })).toBeUndefined()
+  })
+
+  it('refuses a find that is only whitespace', () => {
+    expect(bad({ x: { kind: 'promptReplace', find: '   ', replacements: ['a'] } })).toMatch(/replace/)
+    expect(bad({ x: { kind: 'promptReplace', find: '\n\t', replacements: ['a'] } })).toMatch(/replace/)
+    expect(bad({ x: { kind: 'promptReplace', find: ' cat', replacements: ['a'] } })).toBeUndefined()
+  })
+})

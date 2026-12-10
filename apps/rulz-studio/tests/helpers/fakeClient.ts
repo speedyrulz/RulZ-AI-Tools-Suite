@@ -27,6 +27,16 @@ export function makePng(width = 64, height = 48, marker = 0): Uint8Array {
   return b
 }
 
+/** A PNG that is complete as far as the grid check looks: signature, IHDR with the size, and a closing IEND chunk. */
+export function makeGridPng(width = 64, height = 48, marker = 0): Uint8Array {
+  const head = makePng(width, height)
+  const b = new Uint8Array(33 + 12)
+  b.set(head.subarray(0, 33), 0)
+  b[29] = marker // inside the IHDR CRC: any value will do for a fake
+  b.set([0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82], 33)
+  return b
+}
+
 export function makeTempDir(prefix = 'rulz-studio-test-'): string {
   return mkdtempSync(join(tmpdir(), prefix))
 }

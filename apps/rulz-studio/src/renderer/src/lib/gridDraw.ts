@@ -21,6 +21,36 @@ export interface GridDrawOptions {
   recipeLabel: string
   /** library.mediaUrl: the full picture of a cell. */
   mediaUrl: (itemId: string) => string
+  /** Pause before a picture that failed to load is tried again, in ms (default 400). */
+  retryDelayMs?: number
+}
+
+/** A picture that is done is tried this many times (the first try and two more) before the grid is given up. */
+export const LOAD_TRIES = 3
+
+/** Thrown when a picture that is done could not be loaded: the grid must not be saved with a hole where it belongs. */
+export class GridLoadError extends Error {
+  constructor(readonly failed: number) {
+    super(
+      `${failed === 1 ? '1 picture' : `${failed} pictures`} of the test could not be loaded, so the grid was not saved. ` +
+        'Try Draw grid again in a moment.'
+    )
+    this.name = 'GridLoadError'
+  }
+}
+
+/** Calls `load` up to `tries` times, waiting `delayMs` between tries; the last error is thrown. */
+export async function loadWithRetry<T>(load: () => Promise<T>, tries: number, delayMs: number): Promise<T> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < tries; attempt++) {
+    if (attempt > 0 && delayMs > 0) await new Promise((r) => setTimeout(r, delayMs))
+    try {
+      return await load()
+    } catch (e) {
+      lastError = e
+    }
+  }
+  throw lastError
 }
 
 /** How many cell pictures load at once (each is decoded, drawn and released before the next). */
@@ -148,6 +178,7 @@ export async function renderGridPng(status: TestStatus, opts: GridDrawOptions): 
 
   // Cells without a picture are drawn at once; the others load a few at a time.
   const jobs: (() => Promise<void>)[] = []
+  let loadFailures = 0
   run.cells.forEach((cell, i) => {
     const st = status.cells[i]
     const x = cellX(layout, cell.col)
@@ -156,13 +187,15 @@ export async function renderGridPng(status: TestStatus, opts: GridDrawOptions): 
       const itemId = st.itemId
       jobs.push(async () => {
         try {
-          const bmp = await loadBitmap(opts.mediaUrl(itemId))
+          const bmp = await loadWithRetry(() => loadBitmap(opts.mediaUrl(itemId)), LOAD_TRIES, opts.retryDelayMs ?? 400)
           try {
             drawPicture(ctx, bmp, x, y, layout.cellW, layout.cellH)
           } finally {
             bmp.close()
           }
         } catch {
+          // a picture that is done but will not load is a temporary fault: the grid is not saved (see below)
+          loadFailures++
           drawEmptyCell(ctx, x, y, layout.cellW, layout.cellH, 'gone', true)
         }
       })
@@ -179,5 +212,6 @@ export async function renderGridPng(status: TestStatus, opts: GridDrawOptions): 
     }
   }
   await Promise.all(Array.from({ length: Math.min(LOAD_AT_ONCE, jobs.length) }, worker))
+  if (loadFailures > 0) throw new GridLoadError(loadFailures)
   return canvasToPng(canvas)
 }

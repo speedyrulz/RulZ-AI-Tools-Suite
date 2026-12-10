@@ -1,7 +1,7 @@
 import { Dices, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { parseSeed } from '../../lib/create'
-import { MAX_TEST_SEEDS, newTestSeed, parsePromptLines, promptSetProblem } from '../../lib/test-spec'
+import { MAX_TEST_SEEDS, newTestSeed, parsePromptLines, promptSetProblem, savedPromptSetId } from '../../lib/test-spec'
 import { useTests } from '../../stores/tests'
 import { Badge, Button, Card, ConfirmDialog, Dialog, Field, Input, Select, Textarea } from '../ui'
 
@@ -71,10 +71,12 @@ function PromptSetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
                 const why = promptSetProblem(name, prompts)
                 setProblem(why)
                 if (why) return
+                const before = useTests.getState().promptSets.map((p) => p.id)
                 if (await save({ ...(id ? { id } : {}), name: name.trim(), prompts })) {
                   if (!id) {
-                    const added = useTests.getState().promptSets.find((p) => p.name === name.trim())
-                    if (added) setId(added.id)
+                    // select the set that is new, not one that happens to have the same name
+                    const added = savedPromptSetId(before, useTests.getState().promptSets, '')
+                    if (added) setId(added)
                   }
                 }
               }}

@@ -7,7 +7,7 @@ import { useCatalog } from '@renderer/stores/catalog'
 import { useCreate } from '@renderer/stores/create'
 import { startEvents } from '@renderer/stores/events'
 import { useGallery } from '@renderer/stores/gallery'
-import { setGridRenderer, useTests } from '@renderer/stores/tests'
+import { resetTestsModule, setGridRenderer, useTests } from '@renderer/stores/tests'
 import { boot, teardown, type Harness } from './helpers'
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 4, 0, 0, 0, 2, 0])
@@ -244,5 +244,65 @@ describe('checkpoint groups', () => {
     expect(tests().ckptFiles).toHaveLength(3)
     tests().toggleCkptFile('krea2/example-run-a_001000.safetensors')
     expect(tests().ckptFiles).toEqual([500, 1000, 1500, 2000].map((n) => `krea2/example-run-a_${String(n).padStart(6, '0')}.safetensors`))
+  })
+})
+
+describe('a grid that could not be drawn or saved', () => {
+  it('records the reason, saves nothing, and Draw grid again tries once more', async () => {
+    let fail = true
+    const render = vi.fn(async (_status: TestStatus) => {
+      if (fail) throw new Error('3 pictures of the test could not be loaded')
+      return PNG
+    })
+    setGridRenderer(render)
+    await tests().run(await strengthSpec([1]))
+    await finishAll()
+    const id = tests().tests[0].run.id
+    expect(render).toHaveBeenCalledTimes(1)
+    expect(tests().gridErrors[id]).toMatch(/could not be loaded/)
+    expect(tests().tests[0].needsGrid).toBe(true)
+    expect(h.fake.fake.state.savedGrids[id]).toBeUndefined()
+    // a later list does not start it again by itself
+    tests().setTests(structuredClone(h.fake.fake.state.tests))
+    expect(render).toHaveBeenCalledTimes(1)
+    expect(tests().gridErrors[id]).toBeDefined()
+    fail = false
+    await tests().redrawGrid(id)
+    expect(render).toHaveBeenCalledTimes(2)
+    expect(tests().gridErrors[id]).toBeUndefined()
+    expect(h.fake.fake.state.savedGrids[id]).toEqual(PNG)
+    expect(tests().tests[0].run.gridItemId).toBe(`${id}-1`)
+  })
+
+  it('treats a failed save the same way, and starts again at the next app start', async () => {
+    const render = vi.fn(async (_status: TestStatus) => PNG)
+    setGridRenderer(render)
+    const real = h.fake.tests.saveGrid
+    let broken = true
+    h.fake.tests.saveGrid = async (testId, png) => {
+      if (broken) throw new Error('disk full')
+      return real(testId, png)
+    }
+    await tests().run(await strengthSpec([1]))
+    await finishAll()
+    const id = tests().tests[0].run.id
+    expect(tests().gridErrors[id]).toMatch(/disk full/)
+    expect(h.errors.some((m) => m.includes('disk full'))).toBe(true)
+    // "the next app start": the handled flags are gone and the list comes again
+    resetTestsModule()
+    setGridRenderer(render)
+    broken = false
+    tests().setTests(structuredClone(h.fake.fake.state.tests))
+    await vi.waitFor(() => expect(h.fake.fake.state.savedGrids[id]).toEqual(PNG))
+    expect(tests().gridErrors[id]).toBeUndefined()
+  })
+
+  it('does nothing for a test that needs no grid', async () => {
+    const render = vi.fn(async (_status: TestStatus) => PNG)
+    setGridRenderer(render)
+    await tests().run(await strengthSpec([1]))
+    const id = tests().tests[0].run.id
+    await tests().redrawGrid(id) // still running: needsGrid is false
+    expect(render).not.toHaveBeenCalled()
   })
 })

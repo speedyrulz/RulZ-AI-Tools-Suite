@@ -37,6 +37,9 @@ CREATE TABLE tags (
 CREATE INDEX idx_tags_lc ON tags(tag_lc);
 `
 
+/** A row here means the index was made empty and has not yet been filled from a readable library folder. */
+const PENDING_SCAN = `CREATE TABLE IF NOT EXISTS scan_pending (x INTEGER NOT NULL); INSERT INTO scan_pending (x) VALUES (1);`
+
 type Row = Record<string, unknown>
 
 function removeDbFiles(path: string): void {
@@ -87,7 +90,8 @@ function likeEscape(s: string): string {
 export class LibraryIndex {
   private constructor(
     private db: DatabaseSync,
-    /** true when the file was missing, damaged or of another version, so it is empty and must be rebuilt. */
+    /** true when the index is empty and must be rebuilt from the settings files: the file was missing, damaged or of
+     *  another version, and no rebuild from a readable library folder has finished since (see markScanned). */
     readonly fresh: boolean
   ) {}
 
@@ -95,7 +99,8 @@ export class LibraryIndex {
     mkdirSync(dirname(path), { recursive: true })
     if (existsSync(path)) {
       try {
-        return new LibraryIndex(openChecked(path), false)
+        const db = openChecked(path)
+        return new LibraryIndex(db, LibraryIndex.pendingScan(db))
       } catch {
         // fall through: start a new index
       }
@@ -104,7 +109,23 @@ export class LibraryIndex {
     const db = new DatabaseSync(path)
     db.exec(SCHEMA)
     db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(SCHEMA_VERSION)
+    db.exec(PENDING_SCAN)
     return new LibraryIndex(db, true)
+  }
+
+  private static pendingScan(db: DatabaseSync): boolean {
+    const t = db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'scan_pending'").get()
+    if (t === undefined) return false
+    return db.prepare('SELECT 1 AS x FROM scan_pending LIMIT 1').get() !== undefined
+  }
+
+  /** Called once the index has been filled from a readable library folder: from now on it counts as current. */
+  markScanned(): void {
+    try {
+      this.db.exec('DELETE FROM scan_pending')
+    } catch {
+      // an index made before this table existed has nothing to clear
+    }
   }
 
   close(): void {

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { MAX_SEED, TEST_MAX_CELLS } from '@shared/types'
+import { stamp } from '../src/main/scheduler/ids'
 import { waitFor } from './helpers/fakeClient'
 import { createHarness, makeSettings, type Harness } from './helpers/fakeRecipes'
 
@@ -97,5 +98,19 @@ describe('submitJobs', () => {
     }
     expect(h.library.query({ testId: 'T7' }).total).toBe(2)
     expect(h.library.query({ tag: 'test: y' }).total).toBe(2)
+  })
+})
+
+describe('submitJobs and the test id', () => {
+  it('never gives a job the id of its test (the grid is "<testId>-1")', () => {
+    // every random pick is 0, so the first id of a second is "...-0000": the id the test took
+    const t = new Date(2026, 11, 10, 9, 8, 7).getTime()
+    h = createHarness({ random: () => 0, now: () => t })
+    for (const f of h.fakes) f.online = false
+    const testId = `${stamp(t)}-0000`
+    const { jobIds } = h.scheduler.submitJobs({ jobs: entries(3), gpu: 'both', testId, tags: ['test'] })
+    expect(jobIds.length).toBe(3)
+    expect(jobIds).not.toContain(testId)
+    expect(new Set(jobIds).size).toBe(3)
   })
 })

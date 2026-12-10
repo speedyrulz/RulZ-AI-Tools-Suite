@@ -21,6 +21,7 @@ import {
   parseNumberList,
   parsePromptLines,
   promptSetProblem,
+  savedPromptSetId,
   runBlocker,
   testProgress,
   toggleFile,
@@ -266,5 +267,20 @@ describe('run button', () => {
     expect(runBlocker({ result: ok, preview: { status: 'loading' }, onlineServers: 1, running: false })).toMatch(/Counting/)
     expect(runBlocker({ result: { error: 'Pick a file.' }, preview: preview(6), onlineServers: 1, running: false })).toBe('Pick a file.')
     expect(runBlocker({ result: ok, preview: preview(6), onlineServers: 1, running: true })).toMatch(/Starting/)
+  })
+})
+
+describe('the prompt set to select after a save', () => {
+  const sets = (ids: string[]) => ids.map((id) => ({ id, name: 'Portraits', prompts: ['a'] }))
+
+  it('is the new set, even when another set has the same name', () => {
+    expect(savedPromptSetId(['a', 'b'], sets(['a', 'b', 'c']), '')).toBe('c')
+    expect(savedPromptSetId([], sets(['x']), '')).toBe('x')
+  })
+
+  it('is the edited set when one is being edited, and empty when nothing is new', () => {
+    expect(savedPromptSetId(['a', 'b'], sets(['a', 'b']), 'b')).toBe('b')
+    expect(savedPromptSetId(['a', 'b'], sets(['a']), 'b')).toBe('')
+    expect(savedPromptSetId(['a'], sets(['a']), '')).toBe('')
   })
 })

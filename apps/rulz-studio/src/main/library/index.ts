@@ -135,10 +135,27 @@ export function createLibrary(opts: LibraryOptions): Library {
     return { items, skipped }
   }
 
+  /** Whether the library folder can be listed (a missing folder or an unplugged drive cannot). */
+  function folderReadable(): boolean {
+    try {
+      readdirSync(libDir())
+      return true
+    } catch {
+      return false
+    }
+  }
+
   const index = LibraryIndex.open(join(opts.appDataDir, 'library.sqlite'))
   if (index.fresh) {
+    // The index counts as current only after a scan of a readable folder: a missing or unreadable folder leaves it
+    // pending, so the next start tries again instead of keeping an empty index.
     try {
-      index.replaceAll(scan().items)
+      if (folderReadable()) {
+        index.replaceAll(scan().items)
+        index.markScanned()
+      } else if (existsSync(libDir())) {
+        console.warn(`RulZ Studio: the library folder ${libDir()} cannot be read; the index will be rebuilt at the next start`)
+      }
     } catch (e) {
       console.warn(`RulZ Studio: library scan failed: ${msg(e)}`)
     }
@@ -158,6 +175,41 @@ export function createLibrary(opts: LibraryOptions): Library {
       }
       const r = readSidecar(sidecar)
       if ('item' in r && r.item.id === id && existsSync(r.item.file)) return r.item
+    }
+    return undefined
+  }
+
+  /** The grid picture of test id written by an earlier addGrid() whose index write failed (also before a restart):
+   *  found by its settings file, '<time>_test_<safe name>[_n].json' in any date folder, newest folder first. */
+  function findGridOnDisk(id: string, safe: string): LibraryItem | undefined {
+    let folders: string[]
+    try {
+      folders = readdirSync(libDir(), { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name)
+        .sort()
+        .reverse()
+    } catch {
+      return undefined
+    }
+    const tail = `_test_${safe.replace(/[^A-Za-z0-9_-]/g, '')}`
+    // 'HHMMSS' + tail + '.json' or 'HHMMSS' + tail + '_<n>.json'
+    const name = (f: string): boolean => {
+      const rest = f.slice(6)
+      return /^\d{6}/.test(f) && (rest === `${tail}.json` || (rest.startsWith(`${tail}_`) && /^_\d+\.json$/.test(rest.slice(tail.length))))
+    }
+    for (const folder of folders) {
+      let files: string[]
+      try {
+        files = readdirSync(join(libDir(), folder))
+      } catch {
+        continue
+      }
+      for (const f of files) {
+        if (!name(f)) continue
+        const r = readSidecar(join(libDir(), folder, f))
+        if ('item' in r && r.item.id === id && r.item.kind === 'grid') return r.item
+      }
     }
     return undefined
   }
@@ -289,6 +341,12 @@ export function createLibrary(opts: LibraryOptions): Library {
     const base0 = r.run.spec.base
     const recipe = opts.recipeInfo?.(base0.recipeId)
     await mkdir(dir, { recursive: true })
+    // written before, but the index did not take it: index that copy instead of writing a second one
+    const before = findGridOnDisk(id, safe)
+    if (before) {
+      upsertNew(before)
+      return before
+    }
     if (closed) throw new Error('The library is closed')
     for (let attempt = 0; attempt < 1000; attempt++) {
       const stem = uniqueStem(dir, base)
@@ -443,17 +501,13 @@ export function createLibrary(opts: LibraryOptions): Library {
       await new Promise<void>((resolve) => setImmediate(resolve))
       // a missing or unreadable library folder (unplugged drive, network share down) must not empty the index
       const dir = libDir()
-      let readable = true
-      try {
-        readdirSync(dir)
-      } catch {
-        readable = false
-      }
+      const readable = folderReadable()
       if (!readable && index.count() > 0) {
         throw new Error(`The library folder ${dir} cannot be read; the index was kept as it was`)
       }
       const r = scan()
       index.replaceAll(r.items)
+      if (readable) index.markScanned()
       return { items: r.items.length, skipped: r.skipped }
     },
     close: () => {

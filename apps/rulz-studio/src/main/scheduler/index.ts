@@ -694,7 +694,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       }
       const cfg = rt.handle.config
       const execS = entry?.execStartMs !== undefined && entry.execEndMs !== undefined ? (entry.execEndMs - entry.execStartMs) / 1000 : undefined
-      job.finishedAt = now()
+      // set once: the library names files from this time, and a retried collect must find the files it wrote before
+      job.finishedAt ??= now()
       const items: LibraryItem[] = []
       const added: LibraryItem[] = []
       // done only when every output is filed; outputs filed before (a restart while collecting) are kept as they are
@@ -1372,6 +1373,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     }
     const t = now()
     const batchId = makeId(t, random, usedBatchIds)
+    // the test's own id names its grid picture ('<testId>-1'): no job may get the same id
+    if (req.testId) usedIds.add(req.testId)
     const tags = req.tags && req.tags.length > 0 ? [...req.tags] : undefined
     const jobIds: string[] = []
     entries.forEach((entry, i) => {

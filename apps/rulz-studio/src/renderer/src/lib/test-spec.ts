@@ -8,6 +8,7 @@ import {
   type Job,
   type JobSettings,
   type LoraInfo,
+  type PromptSet,
   type RecipeSummary,
   type ServerConfig,
   type ServerStatus,
@@ -64,6 +65,14 @@ export function parsePromptLines(text: string): string[] {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean)
+}
+
+/** The set to select after a save: the one being edited, else the set whose id was not in the list before (two sets
+ *  may have the same name, so the name does not tell). Empty when there is none. */
+export function savedPromptSetId(before: string[], after: PromptSet[], editingId: string): string {
+  if (editingId) return after.some((p) => p.id === editingId) ? editingId : ''
+  const known = new Set(before)
+  return after.find((p) => !known.has(p.id))?.id ?? ''
 }
 
 /** Why a prompt set cannot be saved, or null. */

@@ -1,5 +1,5 @@
 import type { TestStatus } from '@shared/types'
-import { FlaskConical, Images, LayoutGrid, Trash2, X } from 'lucide-react'
+import { FlaskConical, Images, LayoutGrid, RefreshCw, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { cn, formatDateTime } from '../../lib/format'
@@ -12,6 +12,8 @@ import { Badge, Button, Card, ConfirmDialog, EmptyState, ProgressBar } from '../
 function TestRow({ status, focused }: { status: TestStatus; focused: boolean }) {
   const cancel = useTests((s) => s.cancel)
   const remove = useTests((s) => s.remove)
+  const redraw = useTests((s) => s.redrawGrid)
+  const gridError = useTests((s) => s.gridErrors[status.run.id])
   const showPictures = useGallery((s) => s.showTest)
   const [confirm, setConfirm] = useState(false)
   const ref = useRef<HTMLLIElement>(null)
@@ -44,7 +46,8 @@ function TestRow({ status, focused }: { status: TestStatus; focused: boolean }) 
           <span className="min-w-0 truncate text-[13px] font-semibold" title={run.spec.name}>
             {run.spec.name}
           </span>
-          {status.needsGrid && <Badge tone="accent">Drawing the grid</Badge>}
+          {status.needsGrid && !gridError && <Badge tone="accent">Drawing the grid</Badge>}
+          {status.needsGrid && gridError && <Badge tone="danger">Grid not saved</Badge>}
           {finished && !status.needsGrid && !run.gridItemId && <Badge>No grid picture</Badge>}
           {p.failed > 0 && <Badge tone="danger">{p.failed} failed</Badge>}
         </div>
@@ -57,7 +60,18 @@ function TestRow({ status, focused }: { status: TestStatus; focused: boolean }) 
             {p.done} / {p.total} done{p.lost > 0 ? `, ${p.lost} cancelled or gone` : ''}
           </span>
         </div>
+        {status.needsGrid && gridError && (
+          <p role="alert" className="text-xs text-danger-text">
+            The grid picture could not be saved: {gridError}
+          </p>
+        )}
         <div className="flex flex-wrap gap-2">
+          {status.needsGrid && gridError && (
+            <Button size="sm" onClick={() => void redraw(run.id)}>
+              <RefreshCw size={14} />
+              Draw grid again
+            </Button>
+          )}
           {run.gridItemId && (
             <Button size="sm" onClick={() => openPicture(run.gridItemId!)}>
               <LayoutGrid size={14} />
@@ -88,7 +102,7 @@ function TestRow({ status, focused }: { status: TestStatus; focused: boolean }) 
         danger
         onConfirm={() => remove(run.id)}
       >
-        The test &quot;{run.spec.name}&quot; is taken off this list{p.active > 0 ? ' and its waiting pictures are cancelled' : ''}. The pictures it made stay in the Gallery.
+        The test &quot;{run.spec.name}&quot; is taken off this list{p.active > 0 ? ' and its unfinished pictures are cancelled' : ''}. The pictures it made stay in the Gallery.
       </ConfirmDialog>
     </li>
   )

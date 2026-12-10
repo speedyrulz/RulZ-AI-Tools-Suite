@@ -47,6 +47,8 @@ interface TestsState {
   running: boolean
   /** The test the page scrolls to and highlights (Open in Test page). */
   focusTestId: string | null
+  /** Why a test's grid picture could not be drawn or saved, by test id; cleared when it works (Draw grid again). */
+  gridErrors: Record<string, string>
 
   load: () => Promise<void>
   setTests: (tests: TestStatus[]) => void
@@ -75,6 +77,8 @@ interface TestsState {
   savePromptSet: (set: Omit<PromptSet, 'id'> & { id?: string }) => Promise<boolean>
   removePromptSet: (id: string) => Promise<void>
   focusTest: (testId: string | null) => void
+  /** Tries the grid picture of a test again after it failed. */
+  redrawGrid: (testId: string) => Promise<void>
   /** Opens the Test page on a test (from the Gallery). */
   showInTestPage: (testId: string) => void
 }
@@ -84,13 +88,25 @@ interface TestsState {
 // ---------------------------------------------------------------------------------------------
 type GridRenderer = typeof renderGridPng
 let gridRenderer: GridRenderer = renderGridPng
-/** Tests whose grid is being drawn, was saved, or failed this session. A failed one is not retried until Studio restarts. */
+/** Tests whose grid is being drawn, was saved, or failed this session. A failed one is not retried until Studio
+ *  restarts or Draw grid again is pressed (redrawGrid clears the flag). */
 const gridHandled = new Set<string>()
+
+function setGridError(id: string, error: string | null): void {
+  useTests.setState((s) => {
+    if (error === null && !(id in s.gridErrors)) return s
+    const gridErrors = { ...s.gridErrors }
+    if (error === null) delete gridErrors[id]
+    else gridErrors[id] = error
+    return { gridErrors }
+  })
+}
 
 async function ensureGrid(status: TestStatus): Promise<void> {
   const id = status.run.id
   if (gridHandled.has(id)) return
   gridHandled.add(id)
+  setGridError(id, null)
   try {
     const recipe = useCatalog.getState().recipes.find((r) => r.id === status.run.spec.base.recipeId)
     const png = await gridRenderer(status, {
@@ -99,6 +115,8 @@ async function ensureGrid(status: TestStatus): Promise<void> {
     })
     await api().tests.saveGrid(id, png)
   } catch (e) {
+    // nothing is saved: the test stays without a grid and offers Draw grid again
+    setGridError(id, errorMessage(e))
     notifyError(new Error(`The grid picture of "${status.run.spec.name}" could not be saved: ${errorMessage(e)}`))
   }
 }
@@ -135,6 +153,7 @@ export const useTests = create<TestsState>()((set, get) => ({
   name: null,
   running: false,
   focusTestId: null,
+  gridErrors: {},
 
   load: async () => {
     const [tests, promptSets] = await Promise.all([guard(() => api().tests.list()), guard(() => api().promptSets.list())])
@@ -143,7 +162,12 @@ export const useTests = create<TestsState>()((set, get) => ({
   },
 
   setTests: (tests) => {
-    set({ tests })
+    // an error stays only while its test still waits for a grid
+    const waiting = new Set(tests.filter((t) => t.needsGrid).map((t) => t.run.id))
+    set((s) => {
+      const kept = Object.entries(s.gridErrors).filter(([id]) => waiting.has(id))
+      return { tests, gridErrors: kept.length === Object.keys(s.gridErrors).length ? s.gridErrors : Object.fromEntries(kept) }
+    })
     for (const t of tests) if (t.needsGrid) void ensureGrid(t)
   },
 
@@ -255,6 +279,13 @@ export const useTests = create<TestsState>()((set, get) => ({
     const list = await guard(() => api().promptSets.remove(id))
     if (!list) return
     set((s) => ({ promptSets: list, promptSetId: s.promptSetId === id ? '' : s.promptSetId }))
+  },
+
+  redrawGrid: async (testId) => {
+    const status = get().tests.find((t) => t.run.id === testId)
+    if (!status?.needsGrid) return
+    gridHandled.delete(testId)
+    await ensureGrid(status)
   },
 
   focusTest: (focusTestId) => set({ focusTestId }),
