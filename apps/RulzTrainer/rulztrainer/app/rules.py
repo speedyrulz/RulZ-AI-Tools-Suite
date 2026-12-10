@@ -784,7 +784,7 @@ VISIBLE: dict[str, dict] = {
                                   "automagic_polarity_history", "automagic_clip_threshold")},
     "automagic_lr_reset_to": _ALL(_AUTOMAGIC_ON, _T("automagic_lr_reset")),
     **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic4", "keel", "keel_fb")) for k in (
-        "automagic_sensitivity_quantile", "automagic_vote", "automagic_max_lr_change")},
+        "automagic_sensitivity_quantile", "automagic_vote", "automagic_max_lr_change", "automagic_compile_slabs")},
     **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL)) for k in (
         "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands", "keel_band_weights",
         "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_lookahead", "keel_lookahead_pullback",
