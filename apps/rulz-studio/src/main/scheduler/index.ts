@@ -1258,7 +1258,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     replayOrphans(rt, job)
   }
 
-  /** Free RAM and VRAM are the safety line for loading models, so look again before handing out jobs. */
+  /** Free RAM is the safety line for loading models, so look again before handing out jobs. */
   async function freshStats(servers: ServerRt[]): Promise<void> {
     await Promise.all(
       servers

@@ -5,7 +5,7 @@
   "task": "text-to-image",
   "label": "MiniMax H3 Image",
   "source": "comfyui template image_minimax_h3_image_t2i (comfyui_workflow_templates 0.11.131), pruned to plain text-to-image: prompt-enhancer branch (TextGenerateV2, its CLIPLoader and system prompts, StringReplace, JsonExtractString, switches) and ResolutionSelector removed; prompt, width and height are literal inputs of MiniMaxH3ImageConditioning; the template negative is ConditioningZeroOut of the conditioning, so there is no negative input. The template defaulted to 16 MP, far too slow for a default: sizes offer 1 MP to 4 MP with about 2 MP (1440x1440) first (the node says the model is tuned for about 4 MP, 2048x2048; width and height must be multiples of 32). Sampler settings are the template's (6 steps, cfg 1, euler, simple).",
-  "$comment": "ramGiB: files 20.98 GB + 15.69 GB = 34.2 GiB, rounded up, plus 1. vramMiB is a floor only (dynamic VRAM).",
+  "$comment": "ramGiB: files 20.98 GB + 15.69 GB = 34.2 GiB, rounded up, plus 1. vramMiB is informational and never makes a job wait (dynamic VRAM).",
   "graph": {
     "9": {
       "class_type": "SaveImage",
