@@ -5019,8 +5019,8 @@ VAE (16 channels; the FLUX.2 VAE, also called `ae.safetensors`, is refused). LoR
   blocks (`q`, `k`, `v`, `o`, `ffn_up_gate`, `ffn_down`); `modulation` and `embed` are extras and off. The wizard suggests
   rank 16 with alpha 16, learning rate 1e-4 and 0.5 to 1 MP for a LoRA (Fizgig: rank 16, 1e-4 to 2e-4 at 0.5 MP;
   ai-toolkit: rank 32, 1e-4; OneTrainer: 3e-4 with alpha 1), and for a full fine-tune 5e-5 with Adafactor (Fizgig: 1e-5
-  changed nothing, 1e-4 was strong). A fine-tune of Turbo loses its few-step behaviour and RulZ AI Trainer leaves the
-  adapter off for it (Fizgig keeps it on): fine-tune Base.
+  changed nothing, 1e-4 was strong). A fine-tune of Turbo loses its few-step behaviour: fine-tune Base. Since 4.86.0 a Turbo
+  fine-tune keeps the training adapter on, as Fizgig does (never in the saved changes or the extracted LoRA).
 - **Samples.** Turbo 8 steps at CFG 1; Base 25 steps at CFG 4 with a negative prompt (ComfyUI's template; Tongyi's own
   pipeline uses shift 6 and 28 to 50 steps).
 - **Memory.** Fizgig's peaks for a rank-16 LoRA at 1 MP with gradient checkpointing and a preview included, on its own
