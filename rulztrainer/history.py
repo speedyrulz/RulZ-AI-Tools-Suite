@@ -42,7 +42,9 @@ CONFIG_KEYS = ("job_name", "preset", "network_type", "lora_rank", "lokr_factor",
                "face_weight", "body_weight", "face_loss_weight", "body_loss_weight", "crop_augment", "isolation",
                "finetune", "race", "timestep_sampling", "resolution_shift", "likeness_curriculum", "face_scale_span", "face_scale_curve",
                "body_scale_span", "body_scale_curve", "probe_face_prompt", "probe_body_prompt", "probe_seed",
-               "probe_seeds", "probe_size", "probe_steps", "probe_cfg", "turbo_lora", "resolutions",
+               "probe_seeds", "probe_size", "probe_steps", "probe_cfg", "sample_downscale", "sample_sampler",
+               "sample_lcm_noise", "sample_lcm_noise_end", "turbo_lora",
+               "resolutions",
                "reward_steps", "body_align", "selftrain", "probe_ema", "body_score", "face_model", "lora_plus_ratio", "race_follow",
                "race_patience_rising", "race_pick", "seed", "experiment", "experiment_arm")
 

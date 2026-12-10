@@ -75,6 +75,8 @@ class Arch:
     default_negative = ""  # negative prompt for samples/probes when none is given
     default_sample_steps = 20
     default_sample_cfg = 3.0
+    distilled_sample_steps: int | None = None  # a model distilled for one fixed step grid reads it at in-between points
+    #   at any other step count: the trainer warns when samples or probes use another count (None: any count is fine)
     block_token_px = 16  # pixels per latent cell (an 8x VAE, 2x2 patches)
     latent_tag = ""  # latent cache file suffix: families with another VAE must not reuse each other's latents
     size_multiple = 16  # training buckets are multiples of this many pixels
@@ -1539,6 +1541,7 @@ class MiniMaxH3ImageArch(MiniMaxH3Arch):
     modelspec = "minimax-h3-image"
     default_targets = ARCH_DEFAULT_TARGETS["minimax_h3_image"]
     default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["minimax_h3_image"]
+    distilled_sample_steps = 6  # the checkpoint's own 6 sigmas, one output head each (h3image/sampler.py)
     latent_tag = "_h3ivae"
     supports_video = False  # no audio stream, no temporal decoder: stills only, unlike MiniMax H3
     keyframe_samples = False
