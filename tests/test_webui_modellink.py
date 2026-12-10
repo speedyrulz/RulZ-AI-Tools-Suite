@@ -49,6 +49,13 @@ def test_the_link_is_trimmed_and_ignored_with_the_huggingface_source():
     assert form.to_config().transformer_link == ""  # its box is hidden there: it must not block a Hugging Face run
 
 
+def test_a_pasted_token_never_reaches_a_snapshot_or_the_config():
+    form = webui.headless_form()
+    form.w["transformer_link"].value = "https://civitai.com/api/download/models/128713?token=abcdef0123456789abcdef"
+    assert "abcdef0123456789" not in str(form.snapshot())  # the page's saved state and drafts
+    assert "abcdef0123456789" not in form.to_config().transformer_link
+
+
 def test_a_link_is_not_a_path_key():
     assert "transformer_link" not in webui.HF_RUN_PATH_KEYS
     assert "transformer_file" in webui.HF_RUN_PATH_KEYS

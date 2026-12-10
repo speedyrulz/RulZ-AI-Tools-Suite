@@ -3308,6 +3308,8 @@ class Form:
                 out[key] = widget.value
             except (TypeError, ValueError):
                 pass
+        if out.get("transformer_link"):  # a pasted Civitai token= never goes into a snapshot or draft
+            out["transformer_link"] = modellink.strip_token(out["transformer_link"])
         return out
 
     def restore(self, values: dict, explicit_arch=KEEP) -> None:
@@ -20944,9 +20946,6 @@ def build_page(local: bool = True):
                                 tl_status = hint("")
 
                                 def show_link_clash(_=None):
-                                    if "token=" in (tl_inp.value or "").lower():  # a pasted token never stays in the
-                                        tl_inp.value = modellink.strip_token(tl_inp.value)  # form (drafts, snapshots)
-                                        return  # (the change handler runs again with the clean value)
                                     msg = link_clash_message(tl_inp.value or "", tf_inp.value or "")
                                     tl_status.text = msg
                                     tl_status.classes(add="rz-warn") if msg else tl_status.classes(remove="rz-warn")
