@@ -52,7 +52,7 @@ from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
 from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_small_mp as element_boost_too_small_mp
 # the new UI's server side (rulztrainer/app): the job state both UIs share, the Fleet, the is-this-PC check
-from rulztrainer.app import fleet as app_fleet, jobs as job_state
+from rulztrainer.app import configfiles, fleet as app_fleet, jobs as job_state
 from rulztrainer.app.jobs import JOB
 from rulztrainer.app.security import PROXY_HEADERS, is_local_viewer
 # the classic form's Model rules and the tables they read, shared with the headless form (the new UI's settings draft)
@@ -419,8 +419,9 @@ def load_form_state() -> dict | None:
 
 def save_form_state(text: str) -> bool:
     """Write the file whole or not at all (a reload can read it at any moment). False: not written this time, which
-    also covers Windows briefly locking the file while another page reads it."""
-    tmp = FORM_FILE.with_name(f"{FORM_FILE.name}.{os.getpid()}.tmp")
+    also covers Windows briefly locking the file while another page reads it. The temporary file is the writing
+    thread's own (the page's event loop and the new UI's draft/to-classic, in a worker thread, write this file)."""
+    tmp = FORM_FILE.with_name(f"{FORM_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, FORM_FILE)
@@ -471,19 +472,14 @@ def probe_preset_options(kind: str) -> dict:
 
 
 def config_file_name(job_name: str) -> str:
-    """A job name as a file name that is safe on every system."""
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", job_name).strip(" .")
-    return f"{name or 'config'}.yaml"
+    """A job name as a file name that is safe on every system (rulztrainer/app/configfiles.py's, which the new UI's
+    config.yaml download names its file with too)."""
+    return configfiles.config_file_name(job_name)
 
 
 def _is_repo_example(path: str) -> bool:
     """configs/example.yaml ships with the repo; never modify it (a local change would block `git pull`)."""
-    p = Path(path)
-    p = p if p.is_absolute() else ROOT / p
-    try:
-        return p.resolve() == (ROOT / "configs" / "example.yaml").resolve()
-    except OSError:
-        return False
+    return configfiles.is_repo_example(path, ROOT)
 
 
 def dialog_start_dir(initial: str = "") -> str:
@@ -6489,6 +6485,112 @@ def register_dataset(path: str, root: Path | None = None) -> None:
     _save_registry(paths + [str(path)], root)
 
 
+def add_picked_dataset_folder(path: str, root: Path | None = None) -> tuple[bool, str, str]:
+    """The "add a folder" buttons' work once a folder is picked (the Train tab's and the Dataset tab's; the new UI's
+    POST /train/datasets): (ok, the refusal text or "", the path as the list keeps it). A folder that does not exist is
+    refused with the in-page browser's text (a pick there or in the native dialog never gives one); then
+    register_dataset, whose refusals are given as they are. Nothing checks what the folder holds."""
+    if not Path(path).is_dir():
+        return False, f"Not a folder: {path}", ""
+    rel = _relative(path)
+    try:
+        register_dataset(rel, root)
+    except ValueError as e:
+        return False, str(e), ""
+    return True, "", rel
+
+
+_DATASET_LIST_CACHE: dict = {}
+
+
+def _folder_stamp(folder) -> tuple | None:
+    """Every file under `folder` (its subfolders too, the .rulz_cache report included) with its size and change
+    time, in one os.scandir walk that follows no link to a folder: what dataset_counts and the report's `stale` read
+    from, so a picture added in a subfolder or a caption edited in place gives another stamp. None when the folder
+    cannot be read."""
+    out: list = []
+    todo = [str(folder)]
+    try:
+        while todo:
+            with os.scandir(todo.pop()) as it:
+                for e in it:
+                    if e.is_dir(follow_symlinks=False):
+                        todo.append(e.path)
+                    else:
+                        try:
+                            st = e.stat()
+                        except OSError:
+                            out.append((e.path, None, None))
+                            continue
+                        out.append((e.path, st.st_size, st.st_mtime_ns))
+    except OSError:
+        return None
+    return tuple(sorted(out, key=lambda x: x[0]))
+
+
+def dataset_list(extra=(), root: Path | None = None, control_dirs: dict[str, str] | None = None) -> list[dict]:
+    """The dataset picker's list as the new UI's GET /train/datasets serves it: the folders the classic picker lists
+    (known_datasets, with `extra`: the draft's own rows), each with its image and caption counts (dataset_counts), the
+    Hugging Face zip mark (hf_source_marks) and the saved Check dataset report ({"warnings", "stale"} or None).
+    `control_dirs` ({folder: control folder}, the draft's rows that have one) leaves a dataset's control pictures out
+    of both, as the classic picker does (DatasetPicker.control_dirs). The counts and the report are kept per folder
+    and control folder by every file's size and change time (_folder_stamp: measured 2026-12-09 on 2,000 pictures
+    with captions in two subfolders, a call that reads the kept answer takes ~12 ms, one that counts again ~500 to
+    850 ms)."""
+    paths = known_datasets(extra, root)
+    cdirs = {DatasetPicker.key(k): str(v or "").strip() for k, v in (control_dirs or {}).items()}
+    try:
+        marks = hf_source_marks(root)
+    except Exception:  # noqa: BLE001 - a list that cannot be read: no marks
+        marks = {}
+    out = []
+    for p in paths:
+        key = DatasetPicker.key(p)
+        cdir = cdirs.get(key, "")
+        stamp = _folder_stamp(p) if Path(p).is_dir() else None
+        held = _DATASET_LIST_CACHE.get((key, cdir))
+        if stamp is not None and held is not None and held[0] == stamp:
+            counts, check = held[1], held[2]
+        else:
+            counts = dataset_counts([p], {p: cdir} if cdir else None).get(p)
+            try:
+                rep = load_dataset_check(p, cdir) if Path(p).is_dir() else None
+            except Exception:  # noqa: BLE001 - a report that cannot be read is no report
+                rep = None
+            check = {"warnings": list(rep.get("warnings") or []), "stale": bool(rep.get("stale"))} \
+                if isinstance(rep, dict) else None
+            # (not kept: counts that could not be read, or a report file that is there but read as none: a read
+            # that failed for a moment (load_report swallows OSError) would otherwise show "no report" until a file
+            # changes; a report this version cannot use is read again on each call, which costs only that call)
+            unread = check is None and (Path(p) / datacheck.CACHE_DIR / datacheck.REPORT_FILE).is_file()
+            if stamp is not None and counts is not None and not unread:
+                _DATASET_LIST_CACHE[(key, cdir)] = (stamp, counts, check)
+        out.append({"path": p, "name": Path(p).name or p, "images": counts[0] if counts else None,
+                    "captioned": counts[1] if counts else None, "mark": marks.get(key, ""), "check": check})
+    return out
+
+
+def train_options(gpus: list[str], root: Path | None = None) -> dict:
+    """What this machine offers the Train page (the new UI's GET /train/options): the GPUs as the Train tab's
+    Training GPU picker lists them (`gpus`: Hooks.gpus, _gpus(), the list the draft's device controls hold: torch's
+    "cuda:N", or "cpu"; the picker shows the id itself, so "label" is the id and no name or memory is matched to
+    it), the YAML files under configs/ (relative, forward slashes), the resolution choices, the dataset kinds, what a
+    race configuration may change (race.RACE_KEYS, by group) and the Merge LoRAs expert choices."""
+    from rulztrainer import race
+    from rulztrainer.isolation import KINDS
+
+    root = ROOT if root is None else Path(root)
+    folder = root / "configs"
+    configs = sorted((p.relative_to(root).as_posix() for p in folder.iterdir()
+                      if p.is_file() and p.suffix.lower() in (".yaml", ".yml")), key=str.lower) \
+        if folder.is_dir() else []
+    return {"gpus": [{"id": g, "label": g, "name": None, "vram_gb": None}
+                     for g in form_rules.device_entries(gpus, TrainConfig().devices)["device"]["options"]],
+            "configs": configs, "megapixels": list(MEGAPIXEL_CHOICES), "dataset_kinds": list(KINDS),
+            "race": {"groups": [{"name": name, "keys": list(keys)} for name, keys in race.RACE_KEYS.items()]},
+            "merge_experts": [{"value": k, "label": v} for k, v in form_rules.MERGE_EXPERTS.items()]}
+
+
 def unregister_dataset(path: str, root: Path | None = None) -> None:
     """Take a folder off the dataset list; its files stay where they are."""
     root = DATASETS_ROOT if root is None else Path(root)
@@ -8717,13 +8819,12 @@ def build_dataset_tab(f: Form):
         picked = await pick_path("dir", "", native=native)
         if not picked:
             return
-        try:
-            register_dataset(_relative(picked))
-        except ValueError as e:
-            ui.notify(str(e), type="warning")
+        ok, why, rel = add_picked_dataset_folder(picked)  # (the new UI's POST /train/datasets's too)
+        if not ok:
+            ui.notify(why, type="warning")
             return
         await refresh_cards()
-        await open_dataset(_relative(picked))
+        await open_dataset(rel)
 
     async def copy_folder():
         if state["open"] is None or state["copying"]:
@@ -13339,6 +13440,10 @@ class Wizard:
         path = (self.cfg_path.value or "").strip() or f"configs/{cfg.job_name}.yaml"
         if _is_repo_example(path):
             ui.notify("configs/example.yaml ships with RulZ AI Trainer; save under another name", type="warning")
+            return
+        ok, _code, why = configfiles.path_gate("save", path)  # (.yaml / .yml only)
+        if not ok:
+            ui.notify(why, type="warning")
             return
         if await save_config_file(cfg, path):  # a file already there is replaced only after a yes
             ui.notify(f"Saved {path}", type="positive")
@@ -18907,10 +19012,14 @@ async def save_config_file(cfg: TrainConfig, path: str, confirm=None) -> bool:
     """Write cfg to path, as the wizard's Save config and the Config file row's Save do: a file that is already there
     is replaced only after a yes (confirm, by default confirm_replace_config). True when the file was written. The
     path is checked as cfg.save opens it (relative to the working folder); a folder there is not asked about, and
-    cfg.save fails on it as before."""
-    if Path(path).is_file() and not await (confirm or confirm_replace_config)(path):
+    cfg.save fails on it as before. The write is configfiles.save_config's, the new UI's draft/save's too: a name
+    other than .yaml / .yml is not written (False; the callers check configfiles.path_gate first and say why)."""
+    done = configfiles.save_config(cfg, path)
+    if done["ok"]:
+        return True
+    if done["code"] != "exists" or not await (confirm or confirm_replace_config)(path):
         return False
-    cfg.save(path)
+    configfiles.save_config(cfg, path, replace=True)
     return True
 
 
@@ -20723,29 +20832,23 @@ def build_page(local: bool = True):
                                 except Exception as e:  # noqa: BLE001
                                     status_msg.text = f"Could not load config: {e}"
                                     return
-                                msg = f"Loaded {path}"
-                                if missing:
-                                    names = ", ".join(missing[:12]) + (f" and {len(missing) - 12} more" if len(missing) > 12 else "")
-                                    if _is_repo_example(path):
-                                        msg += f". {len(missing)} newer options use their defaults: {names}"
-                                    else:
-                                        try:
-                                            TrainConfig.append_missing(path, cfg, missing)
-                                            msg += f". Added {len(missing)} newer options to the file with their defaults: {names}"
-                                        except OSError as e:
-                                            msg += f". {len(missing)} newer options use their defaults ({names}); could not " \
-                                                   f"add them to the file: {e}"
-                                    ui.notify(f"{len(missing)} options are new since this config was saved; they are now in the "
-                                              "form with their defaults", type="info")
-                                if unknown:
-                                    msg += f". Ignored options this version no longer has: {', '.join(unknown)}"
-                                status_msg.text = msg
+                                # the sentence, and the newer options appended to the file (not to the repo's example):
+                                # configfiles.loaded_message, the new UI's draft/load's too
+                                done = configfiles.loaded_message("path", path, cfg, missing, unknown,
+                                                                  is_example=bool(missing) and _is_repo_example(path))
+                                if done["notify"]:
+                                    ui.notify(done["notify"], type="info")
+                                status_msg.text = done["message"]
 
                             async def on_save():
                                 cfg = f.to_config()
                                 path = cfg_path.value.strip() or f"configs/{cfg.job_name}.yaml"
                                 if _is_repo_example(path):
                                     status_msg.text = "configs/example.yaml ships with RulZ AI Trainer; save under another name."
+                                    return
+                                ok, _code, why = configfiles.path_gate("save", path)  # (.yaml / .yml only)
+                                if not ok:
+                                    status_msg.text = why
                                     return
                                 if await save_config_file(cfg, path):  # a file already there: only after a yes
                                     status_msg.text = f"Saved {path}"
@@ -20763,8 +20866,8 @@ def build_page(local: bool = True):
                             ui.button(icon="description", on_click=browse_cfg).props("flat dense round") \
                                 .tooltip(BROWSE_TIP[native_cfg])
                             ui.button("Load", icon="file_open", on_click=on_load).props("flat") \
-                                .tooltip("Fills the form from the file. Options missing from the file are added to "
-                                         "it with their defaults (not to configs/example.yaml).")
+                                .tooltip("Fills the form from the file. Options missing from a .yaml or .yml file "
+                                         "are added to it with their defaults (not to configs/example.yaml).")
                             ui.button("Save", icon="save", on_click=on_save).props("flat")
 
                             def on_download_config():
@@ -20796,11 +20899,9 @@ def build_page(local: bool = True):
                                     status_msg.text = f"Could not load {name}: {err}"
                                     ui.notify(status_msg.text, type="negative")
                                     return
-                                status_msg.text = f"Loaded {name}"
-                                if missing:
-                                    status_msg.text += f". {len(missing)} newer options use their defaults"
-                                if unknown:
-                                    status_msg.text += f". Ignored options this version no longer has: {', '.join(unknown)}"
+                                # (configfiles.loaded_message: an upload is never appended to)
+                                status_msg.text = configfiles.loaded_message("upload", name, cfg, missing,
+                                                                             unknown)["message"]
                                 ui.notify(status_msg.text, type="positive")
 
                             upload_cfg = ui.upload(auto_upload=True, max_files=1, max_file_size=2_000_000,
@@ -21299,12 +21400,11 @@ def build_page(local: bool = True):
                         async def add_dataset_folder():
                             picked = await pick_path("dir", "", native=ds_native)
                             if picked:
-                                try:
-                                    register_dataset(_relative(picked))
-                                except ValueError as e:
-                                    ui.notify(str(e), type="warning")
+                                ok, why, rel = add_picked_dataset_folder(picked)  # (POST /train/datasets's too)
+                                if not ok:
+                                    ui.notify(why, type="warning")
                                     return
-                                w["datasets"].selected = [*w["datasets"].selected, _relative(picked)]
+                                w["datasets"].selected = [*w["datasets"].selected, rel]
                                 await refresh_datasets()
 
                         async def hf_added(paths):
@@ -26798,7 +26898,12 @@ def new_ui_hooks():
                  comfy_settings_path=ROOT / ".rulz_settings.json",
                  pair_conflicts=lambda p: pair_conflicts(p), keep_both_pair_targets=lambda p: keep_both_pair_targets(p),
                  replace_pair=lambda p: replace_pair(p), gpu_stats=lambda: gpu_stats_cached(),
-                 comfy_detect=comfy_detect)
+                 comfy_detect=comfy_detect,
+                 # ---- phase 3 release 2, stage 3 (Train)
+                 classic_file=lambda: FORM_FILE, classic_write=lambda text: save_form_state(text), app_root=ROOT,
+                 train_options=lambda gpus: train_options(gpus),
+                 dataset_list=lambda extra, cdirs: dataset_list(extra, control_dirs=cdirs),
+                 add_dataset_folder=lambda path: add_picked_dataset_folder(path))
 
 
 if __name__ in {"__main__", "__mp_main__"}:

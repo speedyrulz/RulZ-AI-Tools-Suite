@@ -70,6 +70,9 @@ NOT_TAKEN: dict[str, str] = {}
 # sets them, refused only when the editor could not hold them (Draft._rows_refusal), judged in the served form
 # (rows_same), and the engine's family support run after them as at a Load (what it changes is `overridden`)
 ROW_KEYS = ("race_configs", "merge_loras")
+# from-classic of a page with no loaded config (Draft._by_value): the most passes before whose each value is must have
+# settled (each pass works the app's values out again from the last pass's answer)
+PASS_LIMIT = 8
 # the controls whose label follows the form's state on the classic page, by the page's own function of the effective
 # family (served in fields[key]["label"] where it differs from the schema's, the fresh page's); every other label is
 # static (stage 2c, measured over the live visibility sweep's states)
@@ -332,6 +335,7 @@ class Draft:
         self._shadow_errors: collections.deque[str] = collections.deque(maxlen=20)
         self._shadowing = False
         self._app_cache: dict = {}  # app_values: (the replayed owner's drivers, the key left out) -> snapshot
+        self.passes = 0  # the passes the last _by_value took (from-classic; a look in a test or a debugger)
         self._judging: dict | None = None  # a PATCH's bookkeeping while it applies (the preset switch's handler)
         self._values: dict = {}  # the last values served (snapshot keeps a value it cannot read right now)
         self._sink = self._on_error
@@ -1080,11 +1084,9 @@ class Draft:
             ident, rev, changes, resets = self._parse(body)
         except BadPatch as e:
             return 400, {"error": "bad_request", "message": e.message, "keys": e.keys}, None
-        if ident != self.id or rev != self.rev:
-            what = (f"rev {self.rev}, not {rev}" if ident == self.id else "another draft: its id is not this draft's")
-            draft, pending = self._body()
-            return 409, {"error": "rev", "message": f"The draft changed ({what}): this is the draft as it is now; "
-                                                    "apply the change to it again.", "draft": draft}, pending
+        refused = self._stale(ident, rev)
+        if refused is not None:
+            return 409, *refused
         before = self._state()
         skipped, asked, reset_done = [], {}, set()
         self._judging = judging = {"baseline": json_safe(before["form"]), "flags": self._flags(self.form),
@@ -1195,6 +1197,15 @@ class Draft:
         Raises ValueError for a state that cannot be put back (the draft is as it was), and when what failed could not
         be undone either (the draft was reset to a fresh one, saved, without Undo)."""
         with self._request():
+            body, pending = self._replace(config=config, state=state, origins=origins, source=source, name=name,
+                                          what=what)
+        return self._finish(body, pending)
+
+    def _replace(self, *, config=None, state: dict | None = None, origins=None, source: str | None = None,
+                 name: str = "", what: str = "", by_value: bool = False) -> tuple[dict, Any]:
+        """replace() under the lock: (the answer without its issues, what _finish works them out from). With
+        `by_value` (and no `origins`), whose each value is comes from _by_value instead of rule 4."""
+        with self._request():
             if config is None and state is None:
                 raise ValueError("replace() needs a config or a state")
             before = self._state()
@@ -1210,6 +1221,8 @@ class Draft:
                     self._app_cache = {}
                 if origins is not None:
                     self._origins = set(origins)
+                elif by_value:
+                    self.passes = self._by_value()
                 elif config is not None or state.get("origins") is None:
                     self._origins = self.rule_4()
                 self._base_source = {"source": source, "name": name} if source is not None else None
@@ -1227,24 +1240,160 @@ class Draft:
                 self._errors.append(f"The draft could not be saved: {failed}")
                 self.log(f"[new ui] the settings draft could not be saved: {failed}")
             self._undo = undo
-            body, pending = self._body()
-        return self._finish(body, pending)
+            return self._body()
+
+    # ---- the stage 3 routes: a whole-draft request asked with {"id", "rev"}
+    def _stale(self, ident, rev) -> tuple[dict, Any] | None:
+        """Under the lock: None when (ident, rev) is the draft's; else PATCH's 409 `rev` answer with the draft as it
+        is now, and what _finish works its issues out from."""
+        if ident == self.id and rev == self.rev:
+            return None
+        what = (f"rev {self.rev}, not {rev}" if ident == self.id else "another draft: its id is not this draft's")
+        draft, pending = self._body()
+        return {"error": "rev", "message": f"The draft changed ({what}): this is the draft as it is now; "
+                                           "apply the change to it again.", "draft": draft}, pending
+
+    def _checked(self, ident, rev, inner: Callable[[], Any], answer: bool = True) -> tuple[int, Any]:
+        """(409, the rev answer) when (ident, rev) is not the draft's, else (200, inner()); the check and inner() in
+        one request under the draft's lock. With `answer`, inner() gives (body, pending) and the body's issues are
+        worked out after the lock is released, as GET and PATCH do. inner() raising leaves its exception (and the
+        draft as inner() left it) to the caller."""
+        with self._request():
+            refused = self._stale(ident, rev)
+            if refused is None:
+                out = inner()
+        if refused is not None:
+            body, pending = refused
+            self._finish(body["draft"], pending)
+            return 409, body
+        if answer:
+            body, pending = out
+            return 200, self._finish(body, pending)
+        return 200, out
+
+    def replace_checked(self, ident, rev, **kwargs) -> tuple[int, dict]:
+        """replace(**kwargs) when (ident, rev) is the draft's: (200, the draft) or (409, the rev answer)."""
+        return self._checked(ident, rev, lambda: self._replace(**kwargs))
+
+    def from_classic_checked(self, ident, rev, state: dict, what: str) -> tuple[int, dict]:
+        """from-classic: the classic page's saved state (configfiles.classic_to_draft: no origins, the classic file
+        keeps none) in place of the draft, base {"source": "classic", "name": ""}, one Undo. Whose each value is: a
+        state that holds a loaded config as a direct Load of that file gives it (rule 4); any other state by value
+        (_by_value: a key the owner's only when it is not the app's value on the model the state is on). Loaded:
+        `base` an object (the page saves None until a Load, and again after Reset) and no Identity preset record
+        (engine `preset_snapshot` empty): the preset also sets `base` (its recipe goes through from_config) and the
+        page never clears its snapshot, so a page that used the preset, with or without a Load, goes by value (a Load
+        after the preset loses the owner's mark on values equal to the app's: the known limit of by value)."""
+        loaded = isinstance(state.get("base"), dict) and not (state.get("engine") or {}).get("preset_snapshot")
+        return self._checked(ident, rev, lambda: self._replace(state={**state, "origins": None}, source="classic",
+                                                               name="", what=what, by_value=not loaded))
+
+    def reset_checked(self, ident, rev, what: str) -> tuple[int, dict]:
+        """Reset of the whole draft: the state of a fresh draft on this machine (fresh_state), every value the app's
+        (rule 5), the loaded config forgotten; one Undo."""
+        return self._checked(ident, rev, lambda: self._replace(state=self.fresh_state(), origins=[], what=what))
+
+    def undo_checked(self, ident, rev) -> tuple[int, dict | None]:
+        """undo() when (ident, rev) is the draft's: (200, the draft, or None when there is nothing to undo) or (409,
+        the rev answer)."""
+        status, out = self._checked(ident, rev, self._undo_locked, answer=False)
+        if status != 200 or out is None:
+            return status, out
+        body, pending = out
+        return 200, self._finish(body, pending)
+
+    def config_checked(self, ident, rev) -> tuple[int, Any]:
+        """The draft's settings as a TrainConfig (Form.to_config; raises what it raises) when (ident, rev) is the
+        draft's: (200, the config) or (409, the rev answer)."""
+        return self._checked(ident, rev, lambda: self.form.to_config(), answer=False)
+
+    def state_checked(self, ident, rev) -> tuple[int, dict]:
+        """A whole copy of the draft as its file keeps it (_state(): form, origins, base, base_source, engine, kept)
+        when (ident, rev) is the draft's: (200, the state) or (409, the rev answer). to-classic writes it."""
+        return self._checked(ident, rev, self._state, answer=False)
+
+    def whole_state(self) -> dict:
+        """A whole copy of the draft as its file keeps it, taken under the draft's lock."""
+        with self._request():
+            return self._state()
+
+    def fresh_state(self) -> dict:
+        """The state of a fresh draft on this machine (a new form's values and engine state, nothing loaded, every
+        value the app's): what Reset replaces the draft with."""
+        with self._request():
+            notices, errors = list(self._notices), list(self._errors)
+            try:
+                form = self._new_form()
+                self._sync_notes(form)
+                form.rules.settle()
+            finally:  # (the fresh form's own notices are not the request's: the replacement makes its own)
+                self._notices[:], self._errors[:] = notices, errors
+            engine = {k: v for k, v in form.rules.page_state().items() if k != "advanced"}
+            return json_safe({"form": form.snapshot(), "origins": [], "base": form.base_state(), "base_source": None,
+                              "engine": engine, "kept": {}})
+
+    def config(self):
+        """The draft's settings as a TrainConfig (Form.to_config, under the lock); raises what to_config raises."""
+        with self._request():
+            return self.form.to_config()
 
     def rule_4(self) -> set[str]:
         """Rule 4: after a Load (and the other whole replacements), every key is the owner's except lora_alpha while
         it equals lora_rank (the app's, so it goes on following)."""
         keys = set(self.keys())
-        alpha, rank = self.form.w.get("lora_alpha"), self.form.w.get("lora_rank")
-        if alpha is not None and rank is not None and finite_number(alpha.value) and finite_number(rank.value) \
-                and float(alpha.value) == float(rank.value):
+        if self._alpha_follows():
             keys.discard("lora_alpha")
         return keys
+
+    def _alpha_follows(self) -> bool:
+        """Whether lora_alpha equals lora_rank (both numbers): the app's then, under rule 4 and _by_value alike."""
+        alpha, rank = self.form.w.get("lora_alpha"), self.form.w.get("lora_rank")
+        return alpha is not None and rank is not None and finite_number(alpha.value) and finite_number(rank.value) \
+            and float(alpha.value) == float(rank.value)
+
+    def _by_value(self, limit: int = PASS_LIMIT) -> int:
+        """Under the lock, whose each value is when nothing recorded it (from-classic of a page with no loaded config:
+        the classic file keeps no origins): a key is the owner's only when its value is not the app's value for it
+        (app_values, on the model the draft is on), compared as the draft serves values (rows_same: 16 and 16.0 the
+        same, True not 1); lora_alpha by its own rule (the owner's only while it differs from lora_rank). The app's
+        value of a key depends on whose the drivers and inputs are, so this is worked out again from the last answer
+        until a pass changes nothing: first over the drivers alone (driver_keys: every other key the app's), then over
+        every key from there. (In one go from nothing, two inputs that set each other's model defaults, the sample
+        steps and CFG, would each be judged against the defaults of no model at all and then hold each other as the
+        owner's: on Ideogram 4, its own 20 steps and CFG 7 marked the owner's.) Returns the passes of both stages
+        together (each stage's last pass the one that changed nothing); ValueError when a stage has not settled after
+        `limit` passes (the caller puts the draft back)."""
+        keys = [k for k in self.keys() if k not in FOLLOWS]
+        values = json_safe(self.form.snapshot(self._values))
+        self._origins = set()
+        total = 0
+        for scope in (set(driver_keys(self.form)), None):
+            for n in range(1, limit + 1):
+                app = self.app_values(keys)
+                mine = {k for k in keys if not rows_same(values.get(k), app.get(k))}
+                if "lora_alpha" in self.form.w and not self._alpha_follows():
+                    mine.add("lora_alpha")
+                if scope is not None:
+                    mine &= scope
+                if mine == self._origins:
+                    total += n
+                    break
+                self._origins = mine
+            else:
+                raise ValueError(f"whose each value is did not settle in {limit} passes")
+        return total
 
     def undo(self) -> dict | None:
         """Put back the draft as it was before the last whole replacement (values, whose they were, the loaded config,
         the engine's state), at a new rev; one step. None when there is nothing to undo. A state that cannot be put back
         raises ValueError ("The settings from before could not be put back: ..."): the draft is as it was, and the
         Undo is forgotten (it would never work)."""
+        with self._request():
+            out = self._undo_locked()
+        return None if out is None else self._finish(*out)
+
+    def _undo_locked(self) -> tuple[dict, Any] | None:
+        """undo() under the lock: (the answer without its issues, what _finish works them out from), or None."""
         with self._request():
             if self._undo is None:
                 return None
@@ -1259,8 +1408,7 @@ class Draft:
             if failed:
                 self._errors.append(f"The draft could not be saved: {failed}")
                 self.log(f"[new ui] the settings draft could not be saved: {failed}")
-            body, pending = self._body()
-        return self._finish(body, pending)
+            return self._body()
 
 
 _SPEC_ORDER: list[str] | None = None

@@ -71,6 +71,13 @@ class Hooks:
     replace_pair: Callable[[list], tuple] | None = None
     gpu_stats: Callable[[], list] | None = None  # webui.gpu_stats_cached
     comfy_detect: Callable[[], list] | None = None  # comfycopy.detect(launcher config, wsl user): ComfyUI folders
+    # ---- phase 3 release 2, stage 3 (Train: config files, the classic page's settings, what this machine offers)
+    classic_file: Callable[[], Any] | None = None  # webui.FORM_FILE (.webui_form.json), looked up at each call
+    classic_write: Callable[[str], bool] | None = None  # webui.save_form_state(text): whole or not at all
+    app_root: Any = None  # webui.ROOT: where configs/example.yaml is (None: configfiles.APP_ROOT)
+    train_options: Callable[[list], dict] | None = None  # webui.train_options(gpus: Hooks.gpus's list)
+    dataset_list: Callable[[list, dict], list] | None = None  # webui.dataset_list(extra, control_dirs=)
+    add_dataset_folder: Callable[[str], tuple] | None = None  # webui.add_picked_dataset_folder(path): (ok, text, rel)
 
 
 IDLE_RUN = {"id": None, "job": "", "state": "idle", "stage": None, "step": None, "total": None, "frac": None,

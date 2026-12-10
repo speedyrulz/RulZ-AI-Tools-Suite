@@ -1,0 +1,294 @@
+"""The stage 3 routes of the new UI's Train page (docs/new-ui-contract.md, "What this machine offers" and "Config
+files"): load, save and download a config, Reset, Undo, the classic page's settings each way, this machine's options
+and the dataset list. api.mount calls register() before its catch-all; the helpers it owns are handed in, so this
+module never imports api (nor webui: the classic logic comes through the hooks and rulztrainer/app/configfiles.py).
+
+Every route is a plain def (the worker pool, never the event loop). A changing draft route carries {"id", "rev"}: a
+pair that is not the draft's is 409 `rev` with the draft, decided under the draft's lock together with the change
+(Draft.replace_checked and the other *_checked methods); the answer's issues are worked out after the lock is
+released, as GET and PATCH do. A file is read (and a config parsed) before the lock is taken; the lines a Load
+appends to its file are written after the draft took the config (a load that fails, or whose rev is stale, appends
+nothing). Every path from the browser goes through configfiles.path_gate, the classic page's buttons too."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from urllib.parse import quote
+
+from fastapi import Depends
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+
+from rulztrainer.config import TrainConfig
+
+from . import configfiles
+from .security import ApiError
+
+LOAD_BODY_MAX = 5 * 1024 * 1024  # bytes of draft/load's JSON body: an upload of 2,000,000 bytes, escaped, fits
+NAME_MAX = 255  # characters of an upload's file name (a file name on every system the browser could pick it on)
+RESET_WHAT = "Reset every setting to its default"
+RESET_DONE = "Settings reset to their defaults"
+CLASSIC_WHAT = "Brought the settings from the classic page"
+TO_CLASSIC_DONE = "The classic page now holds these settings. Reload it if it is open."
+NOTHING_TO_UNDO = "There is nothing to undo."
+BOM = chr(0xFEFF)
+
+
+def bad(message: str) -> ApiError:
+    return ApiError(400, "bad_request", message)
+
+
+def text_field(body: dict, key: str, what: str, empty: bool = False) -> str:
+    """body[key] as text a JSON answer can quote back (no lone surrogate), else 400."""
+    value = body.get(key)
+    if not isinstance(value, str) or (not empty and not value.strip()):
+        raise bad(what)
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as e:
+        raise bad(f"{key} is not valid text ({e.reason}).") from e
+    return value
+
+
+def ident(body, allowed: set) -> tuple[str, int]:
+    """The body's {"id", "rev"} (the draft the person acted on); 400 for a body that is not an object, a key it does
+    not take, or an id or rev of the wrong type (PATCH's texts)."""
+    if not isinstance(body, dict):
+        raise bad("The body must be a JSON object.")
+    extra = sorted(set(body) - set(allowed) - {"id", "rev"})
+    if extra:
+        raise bad(f"The body does not take: {', '.join(extra)}.")
+    ident_, rev = body.get("id"), body.get("rev")
+    if not isinstance(ident_, str):
+        raise bad("id is the id of the draft the change was made on (text).")
+    if isinstance(rev, bool) or not isinstance(rev, int) or rev < 0:
+        raise bad("rev is the rev of the draft the change was made on (a whole number, 0 or more).")
+    return ident_, rev
+
+
+def gate(kind: str, path: str) -> None:
+    """configfiles.path_gate, its refusal as 400 with its code."""
+    ok, code, text = configfiles.path_gate(kind, path)
+    if not ok:
+        raise ApiError(400, code or "path", text)
+
+
+def attachment(name: str) -> str:
+    """A Content-Disposition for a download named `name` (configfiles.config_file_name: no quote, backslash or control
+    character): plain when it is ASCII, else as filename*=utf-8'' (RFC 6266) so the header stays Latin-1."""
+    if name.isascii():
+        return f'attachment; filename="{name}"'
+    return f"attachment; filename*=utf-8''{quote(name)}"
+
+
+def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
+    hooks = ui.hooks
+
+    def reply(data, status: int = 200) -> Response:
+        return JSONResponse(data, status_code=status, headers=no_store)
+
+    def need(hook, what: str):
+        if hook is None:
+            raise ApiError(503, "unavailable", f"{what} is not available here.")
+        return hook
+
+    def app_root() -> Path:
+        return Path(hooks.app_root) if hooks.app_root is not None else configfiles.APP_ROOT
+
+    async def load_body(request: Request):
+        return await read_json(request, LOAD_BODY_MAX)
+
+    # ---- config files
+    @api.post("/draft/load")
+    def api_draft_load(body=Depends(load_body)) -> Response:
+        """{"id", "rev", "path"} or {"id", "rev", "name", "text"}: the classic Load (a file of this machine; the newer
+        options a .yaml / .yml file lacks are appended after the draft took it) or the classic upload (never
+        appended)."""
+        i, rev = ident(body, {"path", "name", "text"})
+        if "path" in body:
+            if "name" in body or "text" in body:
+                raise bad('Give either "path" or "name" and "text", not both.')
+            path = text_field(body, "path", "path is the config file to load (text).").strip()
+            gate("load", path)
+            kind, where, fail = "path", path, "Could not load config"
+            try:
+                cfg, missing, unknown = TrainConfig.load_report(path)
+            except Exception as e:  # noqa: BLE001 - a file that cannot be read or is not a config: nothing changed
+                raise ApiError(400, "config", f"{fail}: {e}") from e
+        else:
+            shape = 'An upload is {"name": <the file name>, "text": <its text>}.'
+            name = text_field(body, "name", shape)
+            if len(name) > NAME_MAX:
+                raise bad(f"The file name is longer than {NAME_MAX} characters.")
+            text = text_field(body, "text", shape, empty=True)
+            if len(text.encode("utf-8")) > configfiles.UPLOAD_MAX:
+                raise ApiError(413, "too_large", f"{name} is larger than {configfiles.UPLOAD_MAX:,} bytes.")
+            text = text.removeprefix(BOM)  # (the classic page reads an upload as utf-8-sig)
+            kind, where, fail = "upload", name, f"Could not load {name}"
+            try:
+                cfg, missing, unknown = TrainConfig.parse_report(text, name)
+            except Exception as e:  # noqa: BLE001
+                raise ApiError(400, "config", f"{fail}: {e}") from e
+        try:
+            status, out = ui.draft().replace_checked(i, rev, config=cfg, source="file" if kind == "path" else "upload",
+                                                     name=where, what=f"Loaded {where}")
+        except Exception as e:  # noqa: BLE001 - one the form cannot take: the draft as it was (replace rolled back)
+            raise ApiError(400, "config", f"{fail}: {e}") from e
+        if status != 200:
+            return reply(out, status)
+        done = configfiles.loaded_message(kind, where, cfg, missing, unknown,
+                                          is_example=kind == "path" and bool(missing)
+                                          and configfiles.is_repo_example(where, app_root()))
+        return reply({"draft": out, "loaded": {k: done[k] for k in ("message", "appended", "defaults", "ignored",
+                                                                     "note")}})
+
+    @api.post("/draft/save")
+    def api_draft_save(body=Depends(json_body)) -> Response:
+        """{"id", "rev", "path", "replace"?}: the draft's settings written as YAML (path "": configs/<job>.yaml), as
+        the classic Save: configs/example.yaml refused, then a name other than .yaml / .yml, then a file that is there
+        (409 `exists` unless `replace`)."""
+        i, rev = ident(body, {"path", "replace"})
+        path = text_field(body, "path", "path is where to save (text; empty: configs/<job name>.yaml).",
+                          empty=True) if "path" in body else ""
+        replace = body.get("replace", False)
+        if not isinstance(replace, bool):
+            raise bad("replace is true or false.")
+        try:
+            status, cfg = ui.draft().config_checked(i, rev)
+        except (TypeError, ValueError) as e:
+            raise ApiError(400, "invalid", f"A setting is invalid: {e}") from e
+        if status != 200:
+            return reply(cfg, status)
+        path = path.strip() or f"configs/{cfg.job_name}.yaml"
+        try:  # (ValueError: a path no file can have, a NUL in it; the classic page's own checks are left as they are)
+            example = configfiles.is_repo_example(path, app_root())
+        except ValueError as e:
+            raise ApiError(400, "save", str(e)) from e
+        if example:
+            raise ApiError(400, "example", configfiles.EXAMPLE_REFUSAL)
+        gate("save", path)
+        try:
+            done = configfiles.save_config(cfg, path, replace=replace)
+        except (OSError, ValueError) as e:
+            raise ApiError(400, "save", str(e)) from e
+        if not done["ok"] and done["code"] == "exists":
+            return reply({"error": "exists", "message": f"Replace {path}?",
+                          "detail": f"{path} already exists. Saving replaces the settings in it with the ones on "
+                                    "this page.", "path": path}, 409)
+        if not done["ok"]:  # (path_gate above refused it already)
+            raise ApiError(400, done["code"] or "save", done.get("message") or "")
+        return reply({"saved": True, "path": path, "message": f"Saved {path}"})
+
+    @api.get("/draft/config.yaml")
+    def api_draft_yaml() -> Response:
+        """The draft's settings as the classic Download gives them (named by the job)."""
+        try:
+            cfg = ui.draft().config()
+        except (TypeError, ValueError) as e:
+            raise ApiError(409, "invalid", f"A setting is invalid: {e}") from e
+        return Response(cfg.to_yaml(), media_type="application/x-yaml",
+                        headers={**no_store,
+                                 "Content-Disposition": attachment(configfiles.config_file_name(cfg.job_name))})
+
+    @api.post("/draft/reset")
+    def api_draft_reset(body=Depends(json_body)) -> Response:
+        """Every setting back to its default, the loaded config forgotten, every value the app's (one Undo)."""
+        i, rev = ident(body, set())
+        try:
+            status, out = ui.draft().reset_checked(i, rev, RESET_WHAT)
+        except ValueError as e:
+            raise ApiError(409, "state", str(e)) from e
+        if status != 200:
+            return reply(out, status)
+        return reply({"draft": out, "message": RESET_DONE})
+
+    @api.post("/draft/undo")
+    def api_draft_undo(body=Depends(json_body)) -> Response:
+        """The draft as it was before the last whole replacement (one step)."""
+        i, rev = ident(body, set())
+        try:
+            status, out = ui.draft().undo_checked(i, rev)
+        except ValueError as e:  # ("The settings from before could not be put back: ...")
+            raise ApiError(409, "state", str(e)) from e
+        if status != 200:
+            return reply(out, status)
+        if out is None:
+            raise ApiError(409, "state", NOTHING_TO_UNDO)
+        return reply({"draft": out})
+
+    # ---- the classic page's saved settings
+    def classic_path() -> Path:
+        return Path(need(hooks.classic_file, "The classic page's settings")())
+
+    @api.post("/draft/from-classic")
+    def api_draft_from_classic(body=Depends(json_body)) -> Response:
+        """The classic page's saved settings (its values, its loaded config, the engine's state) into the draft; whose
+        each value is as Draft.from_classic_checked decides (the classic file keeps no record of it)."""
+        i, rev = ident(body, set())
+        path = classic_path()
+        if not path.is_file():
+            raise ApiError(404, "classic", "The classic page has no saved settings yet: open it once.")
+        try:
+            state = configfiles.classic_to_draft(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as e:
+            raise ApiError(400, "classic", f"The classic page's settings could not be read: {e}") from e
+        try:
+            status, out = ui.draft().from_classic_checked(i, rev, state, CLASSIC_WHAT)
+        except ValueError as e:  # a state this version cannot put back: the draft as it was
+            raise ApiError(400, "classic", f"The classic page's settings could not be put in: {e}") from e
+        if status != 200:
+            return reply(out, status)
+        return reply({"draft": out})
+
+    @api.post("/draft/to-classic")
+    def api_draft_to_classic(body=Depends(json_body)) -> Response:
+        """The draft written as the classic page's saved settings (its Wizard's set-up, goal and Advanced switch kept,
+        no record of the Wizard's family values: the classic Wizard applies nothing on its reload)."""
+        i, rev = ident(body, set())
+        write = need(hooks.classic_write, "The classic page's settings")
+        path = classic_path()
+        status, state = ui.draft().state_checked(i, rev)
+        if status != 200:
+            return reply(state, status)
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+        except (OSError, ValueError):
+            existing = None  # (a file that cannot be read: written anew, as the classic page itself would)
+        if not write(configfiles.classic_text(state, existing)):
+            raise ApiError(409, "save", "The classic page's settings file could not be written; try again.")
+        return reply({"message": TO_CLASSIC_DONE})
+
+    # ---- what this machine offers
+    @api.get("/train/options")
+    def api_train_options() -> Response:
+        gpus = list(hooks.gpus()) if hooks.gpus is not None else []
+        return reply(need(hooks.train_options, "This machine's options")(gpus))
+
+    def draft_rows() -> tuple[list[str], dict[str, str]]:
+        """The draft's dataset rows: (their folders, {folder: control folder} for the rows that have one, as the
+        classic picker's control_dirs gives them)."""
+        rows = [r for r in ui.draft().whole_state()["form"].get("datasets") or []
+                if isinstance(r, dict) and str(r.get("path") or "").strip()]
+        cdirs = {str(r["path"]): str(r.get("control_dir") or "").strip() for r in rows}
+        return [str(r["path"]) for r in rows], {k: v for k, v in cdirs.items() if v}
+
+    @api.get("/train/datasets")
+    def api_train_datasets() -> Response:
+        """The dataset folders the classic picker lists (the draft's own rows with them), with their counts."""
+        listing = need(hooks.dataset_list, "The dataset list")
+        return reply({"datasets": listing(*draft_rows())})
+
+    @api.post("/train/datasets")
+    def api_train_add_dataset(body=Depends(json_body)) -> Response:
+        """{"path"}: a folder that is there, added to the list (the "add a folder" buttons' work once a folder is
+        picked); 400 `dataset` with the classic text."""
+        add = need(hooks.add_dataset_folder, "Adding a dataset folder")
+        listing = need(hooks.dataset_list, "The dataset list")
+        if not isinstance(body, dict) or set(body) != {"path"}:
+            raise bad('The body is {"path": <a folder>}.')
+        path = text_field(body, "path", 'The body is {"path": <a folder>}.').strip()
+        gate("dataset", path)
+        ok, why, rel = add(path)
+        if not ok:
+            raise ApiError(400, "dataset", why)
+        return reply({"added": rel, "datasets": listing(*draft_rows())})

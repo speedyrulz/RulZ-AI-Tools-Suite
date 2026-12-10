@@ -771,9 +771,25 @@ same record for a model switch.
      a model whose turbo is off by default) is again whose it was before the rule took it: the owner's only when the
      value the rule took was the owner's own (not one another rule had moved first in the same change: a turbo file
      of another model set back to `auto`), and the app's after a `reset` of the key while the rule held it.
-4. Load, upload, Run again, Continue and Bring from the classic page: every key becomes the owner's, except
-   `lora_alpha` when it equals `lora_rank` (the app's, so it goes on following). This is done by those routes, not by
-   `Form.from_config`: the Identity preset also goes through `from_config` and follows rules 3 and 6.
+4. Load, upload, Run again and Continue: every key becomes the owner's, except `lora_alpha` when it equals
+   `lora_rank` (the app's, so it goes on following). This is done by those routes, not by `Form.from_config`: the
+   Identity preset also goes through `from_config` and follows rules 3 and 6.
+4a. Bring from the classic page (`Draft.from_classic_checked`; the classic file keeps no record of whose each value
+   is):
+   - a classic state with a loaded config (`base` is an object) and no Identity preset snapshot
+     (`preset_snapshot` empty): rule 4, as a Load of that file would give;
+   - any other state: a key is the owner's only when its value differs from the app's value of that key on that
+     model (compared in the served form, `rows_same`); `lora_alpha` is the owner's only while it differs from
+     `lora_rank`. Worked out in two stages, the driver keys first and then every key, each until a pass changes
+     nothing (at most 8 passes a stage; past that the draft is put back and the answer is 400 `classic`). An
+     untouched classic page comes over with no key the owner's; a page where the owner switched the model and set
+     two values comes over with exactly those marked.
+   - Known limits: the classic page never clears its preset snapshot (a Load leaves it, switching the preset off
+     goes through `from_config`, which also sets `base`), so a page that used the Identity preset and then loaded a
+     config goes through the value comparison, not rule 4. Draft → classic → draft loses the owner's mark on every
+     key whose value equals the app's. Values the classic Wizard set count as the owner's when they differ from the
+     app's value; the classic file's `wizard_model_auto` is the only record of them, and release 3's Guide decides
+     what to do with it.
 5. `PATCH reset`, Reset of the whole draft: the app's. A `reset` of a key that is greyed out or hidden is put aside
    and tried once more after the other resets; still so, it is skipped like a `set` of it (`greyed out`, `hidden`).
    The value a reset would put back is checked like a `set` value:
@@ -887,31 +903,41 @@ Body `{"id", "rev", "set"?: {key: value}, "reset"?: [key]}`. A key in both is 40
 
 ### What this machine offers
 
-- `GET /api/v1/train/options`: `{"gpus": [{"id": "cuda:0", "name", "vram_gb"}], "configs": ["configs/elena.yaml"],
-  "megapixels": [0.25, ...], "dataset_kinds": ["auto", "person", "thing", "style"], "race": {"groups": [{"name",
-  "keys": [setting]}]}, "merge_experts": [...]}`. `configs`: the YAML files under `configs/`. `race.groups`: what a
-  race configuration may change (`race.RACE_KEYS`).
+- `GET /api/v1/train/options`: `{"gpus": [{"id": "cuda:0", "label": "cuda:0", "name": null, "vram_gb": null}],
+  "configs": ["configs/elena.yaml"], "megapixels": [0.25, ...], "dataset_kinds": ["auto", "person", "thing",
+  "style"], "race": {"groups": [{"name", "keys": [setting]}]}, "merge_experts": [{"value", "label"}]}`. `gpus`: the
+  choices the Train tab's Training GPU picker offers (torch's `cuda:N`, or `cpu`); the picker shows the id itself, so
+  `label` is the id and no name or memory is matched to it (`name` and `vram_gb` stay null in this release).
+  `configs`: the `.yaml` / `.yml` files under `configs/`, relative, forward slashes. `race.groups`: what a race
+  configuration may change (`race.RACE_KEYS`).
 - `GET /api/v1/train/datasets`: `{"datasets": [{"path", "name", "images", "captioned", "mark", "check": {"warnings",
   "stale"} | null}]}`: the list the classic picker shows (`known_datasets` with the draft's own rows as `extra`), the
   counts (`dataset_counts`), the Hugging Face mark, and the saved dataset check. The first call can take a moment
-  (it counts files); answers are cached by the folders' change times.
-- `POST /api/v1/train/datasets` `{"path"}`: add a folder that already holds a dataset to the list
-  (`register_dataset`, its refusals as 400 with the classic text). Creating, uploading and editing datasets is
+  (it counts files); answers are cached by every file's size and change time under each folder (one walk, folder
+  links not followed, `.rulz_cache` included), so an image or caption added in a subfolder or edited in place is
+  seen. A draft row's control folder (`control_dir`) is left out of that row's counts and of `stale`, as the classic
+  picker does.
+- `POST /api/v1/train/datasets` `{"path"}` (exactly that key): add a folder that already holds a dataset to the list
+  (the classic "add a folder" buttons' work once a folder is picked, `register_dataset`); its refusals are 400
+  `dataset` with the classic text ("Not a folder: ..." also for a path no folder can have). Answer `{"added",
+  "datasets"}`. No `id` / `rev`: it changes the list, not the draft. Creating, uploading and editing datasets is
   phase 5.
 
 ### Config files
 
-Every body carries `{"id", "rev"}`; a wrong one is 409 `rev`.
+Every body carries `{"id", "rev"}`; a wrong one is 409 `rev`. A file the route must read is read before the id/rev
+check, so a stale request whose file is missing or cannot be read gets that file's error (404 or 400) instead of 409
+`rev`; nothing changes either way.
 
 | Route | Does |
 | --- | --- |
-| `POST /api/v1/draft/load` `{"path"}` or `{"name", "text"}` | Load a config file of this machine, or an uploaded YAML text (at most 2 MB, else 413). The classic Load: `TrainConfig.load_report` / `parse_report`, `Form.from_config`; a local file that lacks newer options gets them appended, as the classic does (not `configs/example.yaml`, not an upload). 400 `config` "Could not load config: ..." changes nothing. Answer: the draft and `"loaded": {"message", "appended": [keys], "defaults": [keys], "ignored": [keys]}` (`message` is the classic sentence). |
-| `POST /api/v1/draft/save` `{"path", "replace"?: false}` | Save `to_config()` as YAML (`path` "" = `configs/<job>.yaml`). **409 `exists`** `{"path"}` when the file exists and `replace` is not true: the page asks "Replace <path>?" every time, with the classic text. 400 `invalid` ("A setting is invalid: ..."); 400 `example` for `configs/example.yaml`. Answer `{"saved": true, "path", "message": "Saved <path>"}`. The draft does not change. |
-| `GET /api/v1/draft/config.yaml` | The same YAML as an attachment named as the classic Download names it; 409 `invalid` when the form cannot be read. |
-| `POST /api/v1/draft/reset` | Every setting back to its default, the loaded config forgotten, every value the app's. The page asks first: "Reset every setting to its default? Config files you saved are not touched." |
-| `POST /api/v1/draft/undo` | Puts back the draft as it was before the last whole-draft replacement (Load, upload, Run again, Continue, Reset, Bring from the classic page): values, whose they were, the loaded config. One step; kept in memory until the next replacement, an Undo or a server restart. 409 `state` when there is nothing to undo. The page offers Undo for 30 s after the replacement and in the config menu while `undo` is not null, and asks first when the rev moved on since. |
-| `POST /api/v1/draft/from-classic` | Bring the classic page's settings (`.webui_form.json`: its values, its loaded config, the engine's saved state) into the draft. 404 `classic` when that file does not exist. |
-| `POST /api/v1/draft/to-classic` | Write the draft as the classic page's saved state, keeping that file's `wizard_set_up` and `wizard_goal` (no such file yet: the wizard not set up, no goal) and writing no `wizard_model_auto`: the values are the draft's, so the classic page's Wizard notes the family and applies nothing when it loads them. Answer `{"message": "The classic page now holds these settings. Reload it if it is open."}`. An open classic page that is changed afterwards writes its own state over it. |
+| `POST /api/v1/draft/load` `{"path"}` or `{"name", "text"}` (not both) | Load a config file of this machine, or an uploaded YAML text (at most 2,000,000 bytes UTF-8, else 413 `too_large`; a leading BOM is dropped; `name` at most 255 characters, else 400; the JSON body may be up to 5 MB). The classic Load: `TrainConfig.load_report` / `parse_report`, `Form.from_config`. A local `.yaml` / `.yml` file that lacks newer options gets them appended after the draft took it, as the classic does; any other name, `configs/example.yaml` and an upload are never appended (their missing options are listed in `defaults`; the owner's rule of 2026-12-09, the classic page alike). 400 `config` "Could not load config: ..." (an upload: "Could not load <name>: ...") changes nothing; a path no file can have is 400 `config` too. Answer: `{"draft", "loaded": {"message", "appended": [keys], "defaults": [keys], "ignored": [keys], "note"}}`: `message` is the classic sentence; `note` is "The newer options added to the file stay in it." when lines were appended (an Undo of the load leaves them), else "". |
+| `POST /api/v1/draft/save` `{"path", "replace"?: false}` | Save `to_config()` as YAML (`path` "" = `configs/<job>.yaml`). Checked in this order, as the classic Save: 400 `invalid` ("A setting is invalid: ..."); 400 `example` "configs/example.yaml ships with RulZ AI Trainer; save under another name."; 400 `extension` "Save a config as a .yaml or .yml file." for any other name (the owner's rule of 2026-12-09; the classic Train tab and Wizard refuse it with the same text); **409 `exists`** `{"message": "Replace <path>?", "detail", "path"}` when the file exists and `replace` is not true (the page asks every time, with the classic text); 400 `save` when the write fails or the path is one no file can have (a NUL in it). Answer `{"saved": true, "path", "message": "Saved <path>"}`. The draft does not change. |
+| `GET /api/v1/draft/config.yaml` | The same YAML as an attachment named as the classic Download names it (`filename*=utf-8''...` when the name is not ASCII); 409 `invalid` when the form cannot be read. |
+| `POST /api/v1/draft/reset` | Every setting back to its default, the loaded config forgotten, every value the app's (one Undo). Answer `{"draft", "message": "Settings reset to their defaults"}`. The page asks first: "Reset every setting to its default? Config files you saved are not touched." |
+| `POST /api/v1/draft/undo` | Puts back the draft as it was before the last whole-draft replacement (Load, upload, Run again, Continue, Reset, Bring from the classic page): values, whose they were, the loaded config. One step; kept in memory until the next replacement, an Undo or a server restart. Answer `{"draft"}`. 409 `state` "There is nothing to undo." when there is nothing to undo, and 409 `state` when the draft from before cannot be put back. The page offers Undo for 30 s after the replacement and in the config menu while `undo` is not null, and asks first when the rev moved on since. |
+| `POST /api/v1/draft/from-classic` | Bring the classic page's settings (`.webui_form.json`: its values, its loaded config, the engine's saved state) into the draft; whose each value is: rule 4a under "Whose value". Answer `{"draft"}` (one Undo). 404 `classic` "The classic page has no saved settings yet: open it once." when that file does not exist; 400 `classic` when it cannot be read or put in (the draft as it was). |
+| `POST /api/v1/draft/to-classic` | Write the draft as the classic page's saved state, keeping that file's `wizard_set_up` and `wizard_goal` (no such file yet: the wizard not set up, no goal) and writing no `wizard_model_auto`: the values are the draft's, so the classic page's Wizard notes the family and applies nothing when it loads them. Answer `{"message": "The classic page now holds these settings. Reload it if it is open."}`. 409 `save` when the file could not be written (it is written whole through a temp file of its own, so the classic page and this route never tear it). An open classic page that is changed afterwards writes its own state over it. |
 
 ### The summary: `GET /api/v1/draft/summary`
 
