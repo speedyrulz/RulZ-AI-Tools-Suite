@@ -278,6 +278,24 @@ def test_a_released_optimizer_lets_its_window_go_without_gc(name):
         nxt.inherit_reference(carry)  # the carry stands in for the old optimizer
 
 
+@pytest.mark.parametrize("name", ["keel", "keel_fb", "automagic4", "keel3", "automagic3"])
+def test_a_finetune_gets_bigger_row_slabs_and_lora_keeps_4m(name):
+    """A fine-tune's Automagic 4 / Keel step works in 16M-element row slabs (fewer kernel launches); a LoRA keeps 4M.
+    Keel 3 and Automagic 3 have no slabs and must still build."""
+    from rulztrainer.optimizers.automagic4 import FINETUNE_BUCKET_ELEMS
+    from rulztrainer.trainer import build_optimizer
+
+    w = nn.Parameter(torch.randn(8, 8))
+    ft = build_optimizer(TrainConfig(optimizer=name, learning_rate=1e-3, finetune=True, weight_decay=0.0),
+                         [{"params": [w], "lr": 1e-3, "name": "finetune"}])
+    lo = build_optimizer(TrainConfig(optimizer=name, learning_rate=1e-3), [nn.Parameter(torch.randn(8, 8))])
+    if hasattr(lo, "bucket_elems"):
+        assert ft.bucket_elems == FINETUNE_BUCKET_ELEMS == 16_000_000
+        assert lo.bucket_elems == 4_000_000
+    else:
+        assert name in ("keel3", "automagic3")
+
+
 def _replan_slots(n=8, numel=100):
     return {f"layers.{i}.q": FT.Slot(f"layers.{i}.q", "layers.*.q", i, numel, (10, 10), "bf16", None, torch.bfloat16)
             for i in range(n)}

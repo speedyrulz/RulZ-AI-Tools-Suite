@@ -178,6 +178,7 @@
   {"key": "automagic_sensitivity_quantile", "in": "w", "kind": "number", "value": 0.9},
   {"key": "automagic_vote", "in": "w", "kind": "select", "value": "graded", "option_pairs": [["graded", "graded (trend minus flips)"], ["extremes", "extremes (Automagic 3's rule)"]]},
   {"key": "automagic_max_lr_change", "in": "w", "kind": "number", "value": 0.05},
+  {"key": "automagic_compile_slabs", "in": "w", "kind": "switch", "value": false},
   {"key": "keel_gauge", "in": "w", "kind": "switch", "value": true},
   {"key": "keel_gauge_eps", "in": "w", "kind": "number", "value": 0.01},
   {"key": "keel_cautious", "in": "w", "kind": "switch", "value": true},

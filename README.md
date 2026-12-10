@@ -2278,7 +2278,14 @@ tensors, 48M elements; the default targets add the attention gate and text fusio
 Automagic 3 511 ms, this port 48 ms (adamw8bit 47 ms, fused AdamW 9 ms): the weights of one shape are updated as one
 stacked tensor, the flip counts are read from the packed sign planes, and the reference's bookkeeping never leaves the
 GPU. Rank 64: 564 to 174 ms. For a full fine-tune the step works in row slabs, so the transient over the largest
-weight (2.8 GB for upstream v4 and 3.8 GB for Automagic 3 on a 16384x6144 Krea 2 weight) is 61 MB. With either
+weight (2.8 GB for upstream v4 and 3.8 GB for Automagic 3 on a 16384x6144 Krea 2 weight) is 61 MB.
+`automagic_compile_slabs` (off; fine-tunes with `automagic4`, `keel` or `keel_fb`) runs that row-slab update through
+torch.compile: about twice as fast on that part (measured -49 to -53% on an RTX 5090: 5.5 to 2.8 ms on a 6144x6144
+bf16 weight, 14.9 to 7.0 ms on 16384x6144), a few seconds of compiling on the first steps, about 90 MB more GPU
+memory. The results are the same (the sign history byte for byte, the rates to rounding). It needs Triton and the
+weights on a CUDA GPU; without them, for weights other than fp32 / bf16 / fp16, and after any compile failure (one
+warning, then the rest of the run) the step runs eagerly as before. A LoRA, `automagic3` and `keel3` ignore it (the
+log says so once), and races do not vary it. With either
 Automagic the next fine-tune window starts at the adapted rate instead of the configured one, and Automagic 4 keeps
 its sensitivity reference, so the window's first step trains. Optimizer state is 1 byte per weight at the default
 polarity history of 8 (H/8 bytes in general) plus the tiny Adafactor row and column factors.
