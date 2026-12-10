@@ -84,6 +84,11 @@ class Hooks:
     start_run: Callable[[Any], dict] | None = None  # webui.start_training_result: {"ok", "message", "job_dir"}
     queue_add: Callable[[Any], dict] | None = None  # webui.queue_add_result: {"ok", "message", "entry"}
     emptied_notice: Callable[[Any, list], str] | None = None  # webui.emptied_notice(cfg, emptied)
+    # ---- phase 3 release 2, stage 3c (Run again, Continue and Queue again from a run)
+    run_again: Callable[[dict, list], dict] | None = None  # webui.run_again_config(record, records)
+    continue_config: Callable[[dict], dict] | None = None  # webui.continue_here_config(fleet record)
+    queue_again: Callable[..., dict] | None = None  # webui.queue_again_here(records, all, seeds, experiment, before=)
+    pulled_state_complete: Callable[[dict], bool] | None = None  # webui._pulled_state_complete(fleet record)
 
 
 IDLE_RUN = {"id": None, "job": "", "state": "idle", "stage": None, "step": None, "total": None, "frac": None,

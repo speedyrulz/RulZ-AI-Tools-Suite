@@ -4,7 +4,8 @@ the locks that keep two clicks at once from both passing a check. The classic St
 pinned in test_start_queue_checks.py (on the code before the split, unchanged after); the trainer's first checks in
 test_first_checks.py. tmp_path only, CPU only: Popen is faked, no run starts.
 
-TODO (part 3c): the same two-at-once test for POST /runs/queue-again (one entry, one refusal with the classic text)."""
+The same two-at-once test for POST /runs/queue-again (one entry, one refusal with the classic text) is in
+test_app_run_actions.py (stage 3c)."""
 import contextlib
 import os
 import sys

@@ -6177,39 +6177,32 @@ def _instance_choice_label(inst: dict) -> str:
     return f"{inst.get('id')} · {gpu}" + (f", {label}" if label else "")
 
 
-def continue_on_this_pc(record: dict, train_form, goto) -> None:
-    """Fill the Train tab from this run and its newest pulled state, with Undo. Does not start training.
-    The job name stays the run's. Model and dataset paths are the ones from this PC."""
-    newest = _newest_pulled(record)
-    if not _pulled_state_complete(record):
-        path = str(newest["path"]) if newest else ""
-        ui.notify(f"The downloaded training state is gone or incomplete: {path}", type="warning")
-        return
-    if train_form is None or goto is None:
-        ui.notify("The Train tab is not available from here.", type="warning")
-        return
-    send = send_entry_for_job(str(record.get("job") or ""))
-    data = continue_pc_config(record, send)
-    if not data:
-        ui.notify("This run has no settings on record.", type="warning")
-        return
-    far = continue_pc_network_paths(record, send)
-    if far:  # (the instance wrote these settings: a network path in them is never looked up here, nor put in the form)
-        ui.notify(f"Could not open the settings: they name a network path ({'; '.join(far)}), which this computer "
-                  "never looks up for a vast.ai run's record: pick the files on the Train tab and continue from there",
-                  type="negative", multi_line=True)
-        return
-    try:  # (before the form is touched: a failure here changed nothing, so nothing is rolled back)
-        cfg, unknown = config_from_dict(data)
-    except Exception as exc:  # noqa: BLE001
-        ui.notify(f"Could not open the settings: {exc}", type="negative", multi_line=True)
-        return
-    try:  # a config this version cannot take leaves the form as it was (load_with_undo rolled it back)
-        put_back = train_form.load_with_undo(cfg)
-    except Exception as exc:  # noqa: BLE001
-        ui.notify(f"Could not open the settings: {exc}", type="negative", multi_line=True)
-        return
+class RunRefused(ValueError):
+    """A run action refused (Open in Train tab, Continue on this PC, and the new UI's Run again and Continue): the
+    classic notice's text, its notice type (level: "warning" or "negative") and the new UI's error code ("state":
+    nothing to act on, "refused": the classic refusals, "seeds": Queue again's Seeds text, which the new UI answers
+    with a 400)."""
 
+    def __init__(self, message: str, level: str = "negative", code: str = "refused"):
+        super().__init__(message)
+        self.message, self.level, self.code = message, level, code
+
+
+NO_SETTINGS = "This run has no settings on record."
+
+
+def notify_refused(e: RunRefused) -> None:
+    """A RunRefused as the classic page shows it."""
+    if e.level == "warning":
+        ui.notify(e.message, type="warning")
+    else:
+        ui.notify(e.message, type="negative", multi_line=True)
+
+
+def undo_card(text: str, warn: bool, put_back, props: str = "flat dense") -> None:
+    """The card at the bottom of the window after Open in Train tab and Continue on this PC filled the Train tab: the
+    text, Undo (put_back(), then "The Train tab is back as it was.") and Dismiss; it closes itself after 30 s. (A
+    notice cannot carry a Python handler.)"""
     def dismiss():
         if not note.is_deleted:
             note.close()
@@ -6220,17 +6213,62 @@ def continue_on_this_pc(record: dict, train_form, goto) -> None:
         dismiss()
         ui.notify("The Train tab is back as it was.", type="info")
 
-    msg = (f"Filled the Train tab with {cfg.job_name} from the downloaded training state. "
-           "Model and dataset paths are this PC's; check them. Training has not started.")
-    if unknown:
-        msg += f" Ignored settings this version no longer has: {', '.join(unknown)}."
     with ui.dialog().props("seamless position=bottom") as note, ui.card().classes("w-[40rem] max-w-full"):
-        hint(msg, warn=True)
+        hint(text, warn=warn)
         with ui.row().classes("w-full justify-end gap-2"):
-            ui.button("Undo", icon="undo", on_click=undo).props("flat dense no-caps")
-            ui.button("Dismiss", on_click=dismiss).props("flat dense no-caps")
+            ui.button("Undo", icon="undo", on_click=undo).props(props)
+            ui.button("Dismiss", on_click=dismiss).props(props)
     note.open()
     ui.timer(30.0, dismiss, once=True)
+
+
+def continue_here_config(record: dict, form_ready: bool = True) -> dict:
+    """Continue on this PC without a page (the classic button and the new UI's Continue): the settings that carry this
+    Fleet run on from its newest downloaded training state, {"config": TrainConfig, "message", "notes": [the
+    sentences after it], "warn": True, "label": the job}. The job name stays the run's (it carries its own run on),
+    resume_state is the newest pulled state; model and dataset paths are this PC's (sends.json's config_in) when this
+    computer sent the run. Raises RunRefused in the classic order: the state gone or incomplete, the Train tab not
+    there (form_ready False), no settings, a network path in the instance's settings, settings that cannot be read.
+    Changes nothing. (Only a vast.ai run's downloaded state: a local source would come in here.)"""
+    newest = _newest_pulled(record)
+    if not _pulled_state_complete(record):
+        path = str(newest["path"]) if newest else ""
+        raise RunRefused(f"The downloaded training state is gone or incomplete: {path}", "warning", "state")
+    if not form_ready:
+        raise RunRefused("The Train tab is not available from here.", "warning", "state")
+    send = send_entry_for_job(str(record.get("job") or ""))
+    data = continue_pc_config(record, send)
+    if not data:
+        raise RunRefused(NO_SETTINGS, "warning", "state")
+    far = continue_pc_network_paths(record, send)
+    if far:  # (the instance wrote these settings: a network path in them is never looked up here, nor put in the form)
+        raise RunRefused(f"Could not open the settings: they name a network path ({'; '.join(far)}), which this "
+                         "computer never looks up for a vast.ai run's record: pick the files on the Train tab and "
+                         "continue from there")
+    try:
+        cfg, unknown = config_from_dict(data)
+    except Exception as exc:  # noqa: BLE001
+        raise RunRefused(f"Could not open the settings: {exc}") from exc
+    notes = [f"Ignored settings this version no longer has: {', '.join(unknown)}."] if unknown else []
+    return {"config": cfg, "notes": notes, "warn": True, "label": str(record.get("job") or cfg.job_name),
+            "message": f"Filled the Train tab with {cfg.job_name} from the downloaded training state. Model and "
+                       "dataset paths are this PC's; check them. Training has not started."}
+
+
+def continue_on_this_pc(record: dict, train_form, goto) -> None:
+    """Fill the Train tab from this run and its newest pulled state, with Undo. Does not start training.
+    The job name stays the run's. Model and dataset paths are the ones from this PC (continue_here_config)."""
+    try:  # (before the form is touched: a refusal here changed nothing, so nothing is rolled back)
+        plan = continue_here_config(record, form_ready=train_form is not None and goto is not None)
+    except RunRefused as e:
+        notify_refused(e)
+        return
+    try:  # a config this version cannot take leaves the form as it was (load_with_undo rolled it back)
+        put_back = train_form.load_with_undo(plan["config"])
+    except Exception as exc:  # noqa: BLE001
+        ui.notify(f"Could not open the settings: {exc}", type="negative", multi_line=True)
+        return
+    undo_card(" ".join([plan["message"], *plan["notes"]]), plan["warn"], put_back, "flat dense no-caps")
     goto("Train")
 
 
@@ -6406,6 +6444,137 @@ def unique_arm(arm: str, config: dict, used: dict) -> str:
         name = f"{arm} ({n})"
     used[name] = key
     return name
+
+
+# ---- Previous Runs: Open in Train tab and Queue again without a page (the classic buttons and the new UI's routes)
+
+def run_again_config(rec: dict, runs: list[dict], busy=None) -> dict:
+    """Open in Train tab without a page (the classic button and the new UI's Run again): the record's settings
+    (record_config) under a job name that is free (free_job_name; busy: the names in use, busy_job_names() when
+    None), {"config": TrainConfig, "message", "notes": [the sentences after it: the settings the run did not record,
+    the options this version no longer has, the network paths left out], "warn": bool, "label": history_label}. A
+    vast.ai run's record was written by the instance: its job name must be a plain name, a network path in its
+    settings is refused, and a network output_dir or resume_state is left out (looked at nowhere). Raises RunRefused:
+    NO_SETTINGS ("state"), else "Could not open the settings: ...". Changes nothing."""
+    data, notrec = record_config(rec, runs)
+    if not data:
+        raise RunRefused(NO_SETTINGS, "warning", "state")
+    cleared = []
+    try:
+        cfg, unknown = config_from_dict(data)
+        if instance_record(rec):  # (the instance wrote it: a name that is a path is refused, and a network
+            checked_job_name(cfg.job_name)  # path in it is never looked up here, nor put in the form)
+            far = [p for p in record_network_paths(data) if not p.startswith(("output_dir ", "resume_state "))]
+            if far:
+                raise ValueError(f"its settings name a network path ({'; '.join(far)}), which this computer never "
+                                 "looks up for a vast.ai run's record: open your own run's settings, or pick the "
+                                 "file on the Train tab")
+            for key, default in (("output_dir", TrainConfig.output_dir), ("resume_state", "")):
+                if network_path_text(getattr(cfg, key)):
+                    cleared.append(f"{key} ({getattr(cfg, key)})")
+                    setattr(cfg, key, default)
+        cfg.job_name = free_job_name(cfg.job_name, busy_job_names() if busy is None else busy, cfg.output_dir,
+                                     cfg.resume_state)
+    except Exception as e:  # noqa: BLE001
+        raise RunRefused(f"Could not open the settings: {e}") from e
+    label = history_label(rec)
+    notes = []
+    if notrec:
+        notes.append(f"This run did not record {len(notrec)} settings (the model and dataset paths among them); they "
+                     "were left at their defaults, so check them before you start.")
+    if unknown:
+        notes.append(f"Ignored settings this version no longer has: {', '.join(unknown)}.")
+    if cleared:
+        notes.append(f"Left out a network path the record names (not looked at on this computer): "
+                     f"{', '.join(cleared)}; pick the folder again if the run needs it.")
+    return {"config": cfg, "message": f"Opened {label} in the Train tab as '{cfg.job_name}'.", "notes": notes,
+            "warn": bool(notrec or cleared), "label": label}
+
+
+PARTIAL_SETTINGS = "only some of its settings were recorded, so it cannot be run again as it was."
+
+
+def again_runs(picked: list[dict], runs: list[dict], seeds_text: str, experiment: str):
+    """Queue again's runs, in order: per ticked record (rec, who, job, config) for each seed asked for (again_variants,
+    tagged with the experiment: experiment_tags, unique_arm per batch), or (rec, who, None, refusal text) for a record
+    whose settings were not all recorded. A generator: each job's free name is worked out by the caller
+    (again_variant) after the runs before it were added."""
+    arms_used: dict = {}  # arm name -> config hash, for this batch
+    for rec in picked:
+        who = history_label(rec)
+        data, notrec = record_config(rec, runs)
+        if not data or notrec:
+            yield rec, who, None, f"{who}: {PARTIAL_SETTINGS}"
+            continue
+        # no name typed: the runs are not an experiment, even when the source run was one (type its name to add
+        # more repeats to it)
+        tags = experiment_tags(rec, experiment) or {"experiment": "", "experiment_arm": ""}
+        if tags.get("experiment_arm"):  # two ticked runs with other settings never share an arm name
+            tags = {**tags, "experiment_arm": unique_arm(tags["experiment_arm"], data, arms_used)}
+        for job, config in again_variants(rec.get("job") or str(data.get("job_name") or ""), data, seeds_text):
+            yield rec, who, job, {**config, **tags}  # (the Fleet path carries the tags inside the config)
+
+
+def again_variant(rec: dict, job: str, config: dict, busy, fleet: bool = False) -> tuple[str, dict, TrainConfig]:
+    """One run Queue again adds: (its free job name, its config, its TrainConfig). busy: the names in use (this
+    batch's added ones too). fleet: the run goes to the Fleet, whose instance reads its paths. Raises the refusal."""
+    # a vast.ai run's record was written by the instance: its job name must be a plain name, and a network path in it
+    # is never looked up here (SMB); a run of this computer's own is the person's
+    cfg, _ = config_from_dict(config)
+    if instance_record(rec):
+        checked_job_name(job)
+        far = record_network_paths(config) if not fleet else []
+        if far:  # this PC would read and write them: refused, with what to do instead
+            raise ValueError(f"its settings name a network path ({'; '.join(far)}), which a vast.ai run queued again "
+                             "here never reads or writes: pick the files on the Train tab and queue from there")
+    # (on the Fleet the instance reads them, so this computer looks up none of them, and fl.plan refuses a network
+    # path it would read)
+    out, resume = (record_lookup_paths(cfg.output_dir, cfg.resume_state, instance=True)
+                   if fleet else (cfg.output_dir, cfg.resume_state))
+    job = free_job_name(job, busy, out, resume)
+    cfg.job_name = job
+    return job, {**config, "job_name": job}, cfg
+
+
+def again_summary(queued: int, refused: list[str], fleet: bool = False) -> str:
+    """Queue again's closing notice."""
+    where_to = "the Fleet queue" if fleet else "the queue"
+    text = f"Queued {queued} run{'s' if queued != 1 else ''} in {where_to}."
+    if refused:
+        text += f" {len(refused)} not queued: " + " ".join(refused)
+    return text
+
+
+def queue_again_here(picked: list[dict], runs: list[dict], seeds_text: str, experiment: str, before=()) -> dict:
+    """Queue again on this PC without a page (the classic button's This PC and the new UI's POST /runs/queue-again):
+    each ticked record's recorded settings, once per seed asked for, added through queue_run (queue_add_result: the
+    name check and the add under the start lock and the queue's lock; the free name worked out before them, so a
+    name taken in between is refused with the queue's own text). {"queued": n, "refused": [(record, text)],
+    "message": the classic notice}; before: (key, text) refusals the caller made already (the new UI's run ids that
+    name no record), first in the list and the notice. Raises ValueError for a Seeds text that is not one
+    (parse_again_seeds; a RunRefused with code "seeds", before anything is queued: the new UI answers only that one
+    with a 400, and anything else raised here, maybe after some runs were queued, is the server's own error)."""
+    try:
+        parse_again_seeds(seeds_text)
+    except ValueError as e:
+        raise RunRefused(str(e), "warning", "seeds") from e
+    queued, refused = 0, list(before)
+    busy = busy_job_names()
+    for rec, who, job, config in again_runs(picked, runs, seeds_text, experiment):
+        if job is None:
+            refused.append((rec, config))
+            continue
+        try:
+            job, config, cfg = again_variant(rec, job, config, busy)
+            ok, msg = queue_run(validated_config(cfg))
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - a refusal, an invalid setting
+            ok, msg = False, str(e) or type(e).__name__
+        if ok:
+            queued += 1
+            busy.add(job)
+        else:
+            refused.append((rec, f"{who} ({job}): {msg}"))
+    return {"queued": queued, "refused": refused, "message": again_summary(queued, [t for _, t in refused])}
 
 
 def _run_seed(rec: dict):
@@ -17893,71 +18062,27 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             ui.space()
             compare = hint("")
     def open_in_train():
-        """Fill the Train tab from the one ticked run's settings (with Undo), under a job name that is free."""
+        """Fill the Train tab from the one ticked run's settings (with Undo), under a job name that is free
+        (run_again_config)."""
         picked = selected_runs()
         if len(picked) != 1 or f is None or goto is None:
             ui.notify("Tick one run to open its settings in the Train tab.", type="warning")
             return
-        rec = picked[0]
-        data, notrec = record_config(rec, state["runs"])
-        if not data:
-            ui.notify("This run has no settings on record.", type="warning")
-            return
-        cleared = []
-        try:  # (before the form is touched: a failure here changed nothing, so nothing is rolled back)
-            cfg, unknown = config_from_dict(data)
-            if instance_record(rec):  # (the instance wrote it: a name that is a path is refused, and a network
-                checked_job_name(cfg.job_name)  # path in it is never looked up here, nor put in the form)
-                far = [p for p in record_network_paths(data) if not p.startswith(("output_dir ", "resume_state "))]
-                if far:
-                    raise ValueError(f"its settings name a network path ({'; '.join(far)}), which this computer never "
-                                     "looks up for a vast.ai run's record: open your own run's settings, or pick the "
-                                     "file on the Train tab")
-                for key, default in (("output_dir", TrainConfig.output_dir), ("resume_state", "")):
-                    if network_path_text(getattr(cfg, key)):
-                        cleared.append(f"{key} ({getattr(cfg, key)})")
-                        setattr(cfg, key, default)
-            cfg.job_name = free_job_name(cfg.job_name, busy_job_names(), cfg.output_dir, cfg.resume_state)
-        except Exception as e:  # noqa: BLE001
-            ui.notify(f"Could not open the settings: {e}", type="negative", multi_line=True)
+        try:  # (before the form is touched: a refusal here changed nothing, so nothing is rolled back)
+            plan = run_again_config(picked[0], state["runs"])
+        except RunRefused as e:
+            notify_refused(e)
             return
         try:  # a config this version cannot take leaves the form as it was (load_with_undo rolled it back)
-            put_back = f.load_with_undo(cfg)
+            put_back = f.load_with_undo(plan["config"])
         except Exception as e:  # noqa: BLE001
             ui.notify(f"Could not open the settings: {e}", type="negative", multi_line=True)
             return
-
-        def dismiss():
-            if not note.is_deleted:
-                note.close()
-                note.delete()
-
-        def undo():
-            put_back()
-            dismiss()
-            ui.notify("The Train tab is back as it was.", type="info")
-
-        msg = f"Opened {history_label(rec)} in the Train tab as '{cfg.job_name}'."
-        if notrec:
-            msg += (f" This run did not record {len(notrec)} settings (the model and dataset paths among them); they "
-                    "were left at their defaults, so check them before you start.")
-        if unknown:
-            msg += f" Ignored settings this version no longer has: {', '.join(unknown)}."
-        if cleared:
-            msg += (f" Left out a network path the record names (not looked at on this computer): "
-                    f"{', '.join(cleared)}; pick the folder again if the run needs it.")
-        # a notice cannot carry a Python handler, so the Undo is a small card at the bottom of the window
-        with ui.dialog().props("seamless position=bottom") as note, ui.card().classes("w-[40rem] max-w-full"):
-            hint(msg, warn=bool(notrec or cleared))
-            with ui.row().classes("w-full justify-end gap-2"):
-                ui.button("Undo", icon="undo", on_click=undo).props("flat dense")
-                ui.button("Dismiss", on_click=dismiss).props("flat dense")
-        note.open()
-        ui.timer(30.0, dismiss, once=True)
+        undo_card(" ".join([plan["message"], *plan["notes"]]), plan["warn"], put_back)
         goto("Train")
 
     async def queue_again():
-        """Queue each ticked run again, for each seed asked for, on this PC or the Fleet."""
+        """Queue each ticked run again, for each seed asked for, on this PC (queue_again_here) or the Fleet."""
         picked = selected_runs()
         if not picked:
             ui.notify("Tick the runs to queue again.", type="warning")
@@ -18003,66 +18128,36 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         except ValueError as e:
             ui.notify(str(e), type="warning")
             return
+        if target != "fleet":
+            done = queue_again_here(picked, state["runs"], seeds_text, experiment)
+            refused = done["refused"]
+            ui.notify(done["message"], type="warning" if refused else "positive", multi_line=True,
+                      timeout=12000 if refused else 5000)
+            return
         queued, refused = 0, []
-        fl = fleet() if target == "fleet" else None
+        fl = fleet()
         busy = busy_job_names()
-        if fl is not None:
-            q = fl.read()["queue"]
-            busy |= {e["job"] for e in q["waiting"] + q["active"]}
-        arms_used: dict = {}  # arm name -> config hash, for this batch
-
-        def arm_for(arm: str, data: dict) -> str:
-            return unique_arm(arm, data, arms_used)
-
-        for rec in picked:
-            who = history_label(rec)
-            data, notrec = record_config(rec, state["runs"])
-            if not data or notrec:
-                refused.append(f"{who}: only some of its settings were recorded, so it cannot be run again as it was.")
+        q = fl.read()["queue"]
+        busy |= {e["job"] for e in q["waiting"] + q["active"]}
+        for rec, who, job, config in again_runs(picked, state["runs"], seeds_text, experiment):
+            if job is None:
+                refused.append(config)
                 continue
-            # no name typed: the runs are not an experiment, even when the source run was one (type its name to add
-            # more repeats to it)
-            tags = experiment_tags(rec, experiment) or {"experiment": "", "experiment_arm": ""}
-            if tags.get("experiment_arm"):  # two ticked runs with other settings never share an arm name
-                tags = {**tags, "experiment_arm": arm_for(tags["experiment_arm"], data)}
-            for job, config in again_variants(rec.get("job") or str(data.get("job_name") or ""), data, seeds_text):
-                config = {**config, **tags}  # the Fleet path carries them inside the config
-                try:
-                    # a vast.ai run's record was written by the instance: its job name must be a plain name, and a
-                    # network path in it is never looked up here (SMB); a run of this computer's own is the person's
-                    cfg, _ = config_from_dict(config)
-                    if instance_record(rec):
-                        checked_job_name(job)
-                        far = record_network_paths(config) if fl is None else []
-                        if far:  # this PC would read and write them: refused, with what to do instead
-                            raise ValueError(f"its settings name a network path ({'; '.join(far)}), which a vast.ai "
-                                             "run queued again here never reads or writes: pick the files on the "
-                                             "Train tab and queue from there")
-                    # (on the Fleet the instance reads them, so this computer looks up none of them, and fl.plan
-                    # refuses a network path it would read)
-                    out, resume = (record_lookup_paths(cfg.output_dir, cfg.resume_state, instance=True)
-                                   if fl is not None else (cfg.output_dir, cfg.resume_state))
-                    job = free_job_name(job, busy, out, resume)
-                    config = {**config, "job_name": job}
-                    cfg.job_name = job
-                    if fl is None:
-                        ok, msg = queue_run(validated_config(cfg))
-                    elif await fleet_again_flow(fl, job, config, confirm_fleet_uploads, run.io_bound):
-                        ok, msg = True, ""
-                    else:  # the person said no to what it would upload from this computer: nothing queued for it
-                        ok, msg = False, "not queued: its uploads from this computer were not confirmed"
-                except (Exception, SystemExit) as e:  # noqa: BLE001 - a refusal, an unreachable instance, an invalid setting
-                    ok, msg = False, str(e) or type(e).__name__
-                if ok:
-                    queued += 1
-                    busy.add(job)
-                else:
-                    refused.append(f"{who} ({job}): {msg}")
-        where_to = "the Fleet queue" if fl is not None else "the queue"
-        text = f"Queued {queued} run{'s' if queued != 1 else ''} in {where_to}."
-        if refused:
-            text += f" {len(refused)} not queued: " + " ".join(refused)
-        ui.notify(text, type="warning" if refused else "positive", multi_line=True, timeout=12000 if refused else 5000)
+            try:
+                job, config, _cfg = again_variant(rec, job, config, busy, fleet=True)
+                if await fleet_again_flow(fl, job, config, confirm_fleet_uploads, run.io_bound):
+                    ok, msg = True, ""
+                else:  # the person said no to what it would upload from this computer: nothing queued for it
+                    ok, msg = False, "not queued: its uploads from this computer were not confirmed"
+            except (Exception, SystemExit) as e:  # noqa: BLE001 - a refusal, an unreachable instance, an invalid setting
+                ok, msg = False, str(e) or type(e).__name__
+            if ok:
+                queued += 1
+                busy.add(job)
+            else:
+                refused.append(f"{who} ({job}): {msg}")
+        ui.notify(again_summary(queued, refused, fleet=True), type="warning" if refused else "positive",
+                  multi_line=True, timeout=12000 if refused else 5000)
 
     async def compare_settings():
         """The settings that differ between 2-4 ticked runs, one column per run."""
@@ -27731,7 +27826,12 @@ def new_ui_hooks():
                  train_summary=lambda cfg, n_gpus, memo=None: train_summary(cfg, n_gpus, memo),
                  start_run=lambda cfg: when_valid(start_training_result, cfg),
                  queue_add=lambda cfg: when_valid(queue_add_result, cfg),
-                 emptied_notice=lambda cfg, emptied: emptied_notice(cfg, emptied))
+                 emptied_notice=lambda cfg, emptied: emptied_notice(cfg, emptied),
+                 # ---- phase 3 release 2, stage 3c (Run again, Continue and Queue again from a run)
+                 run_again=lambda rec, runs: run_again_config(rec, runs),
+                 continue_config=lambda rec: continue_here_config(rec),
+                 queue_again=lambda *a, **k: queue_again_here(*a, **k),
+                 pulled_state_complete=lambda rec: _pulled_state_complete(rec))
 
 
 if __name__ in {"__main__", "__mp_main__"}:
