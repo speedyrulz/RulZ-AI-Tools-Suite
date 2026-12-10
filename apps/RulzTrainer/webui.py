@@ -10584,7 +10584,7 @@ MODEL_NOTES = {
                           "training adapter (default Fizgig's, downloaded; ostris' v2 by file) that is off for samples "
                           "and never saved, so the LoRA works on Turbo itself. Fizgig's test on a 170-photo character "
                           "set: no adapter 54.8 likeness, ostris v2 72.3, Fizgig's 78.1. A full fine-tune of Turbo "
-                          "loses its few-step behaviour: fine-tune Z-Image (Base). Apache 2.0, not gated. Samples 8 "
+                          "loses its few-step behaviour (the adapter stays on in it, as in Fizgig): fine-tune Z-Image (Base). Apache 2.0, not gated. Samples 8 "
                           "steps at CFG 1. Not yet run on the real model in RulZ AI Trainer."),
     "Ideogram-4": ("", "Ideogram 4 (9.3B), strong at typography and layout, trained on structured JSON captions "
                        "(plain captions work for one character, community reports). "
@@ -11897,8 +11897,8 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                             + ". Not yet run on the real model in RulZ AI Trainer: check the first samples."))
         if variant == "turbo" and cfg.finetune:
             out.append(("warning", "A full fine-tune of Z-Image Turbo loses its few-step behaviour (its 8-step samples "
-                                   "degrade), and RulZ AI Trainer leaves the training adapter off for a fine-tune "
-                                   "(Fizgig keeps it on). Fine-tune Z-Image (Base) instead."))
+                                   "degrade); the training adapter stays on in it, as in Fizgig. Fine-tune Z-Image (Base) "
+                                   "instead."))
         if abs(cfg.timestep_shift - 1.0) > 1e-9:
             out.append(("warning", f"Timestep shift {cfg.timestep_shift:g} on Z-Image: its reference timesteps already "
                                    "carry the model's shift of 3, and this is applied on top. Leave it at 1."))

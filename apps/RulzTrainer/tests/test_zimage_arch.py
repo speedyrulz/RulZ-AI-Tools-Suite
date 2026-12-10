@@ -318,12 +318,14 @@ def test_adapter_is_planned_for_turbo_only(tmp_path):
     assert plan["transformer_file"][0] == "Comfy-Org/z_image_turbo" and plan["vae_file"][1] == "split_files/vae/ae.safetensors"
     assert dict((f, r) for f, r, _ in planned_downloads(base))["transformer_file"] == "Comfy-Org/z_image"
     assert dict((f, r) for f, r, _ in planned_downloads(base))["text_encoder_file"] == "Comfy-Org/z_image_turbo"
-    # the variant field wins over the name; a fine-tune and the De-Turbo name get none; None is not a crash
+    # the variant field wins over the name; a Turbo fine-tune keeps it (4.86.0, as Fizgig), a Base one gets none
     assert "training_adapter" not in fields(C.TrainConfig(model_arch="zimage", model_path="Tongyi-MAI/Z-Image-Turbo",
                                                           zimage_variant="base"))
     assert "training_adapter" in fields(C.TrainConfig(model_arch="zimage", model_path="my/own", model_source="hf",
                                                        zimage_variant="turbo"))
-    assert "training_adapter" not in fields(C.TrainConfig(model_arch="zimage", model_path="Tongyi-MAI/Z-Image-Turbo",
+    assert "training_adapter" in fields(C.TrainConfig(model_arch="zimage", model_path="Tongyi-MAI/Z-Image-Turbo",
+                                                      finetune=True))
+    assert "training_adapter" not in fields(C.TrainConfig(model_arch="zimage", model_path="Tongyi-MAI/Z-Image",
                                                           finetune=True))
     assert C.training_adapter_for("zimage", "Tongyi-MAI/Z-Image") is None
     assert C.training_adapter_for("zimage", "Tongyi-MAI/Z-Image-Turbo")[1].startswith("fizgig_z_image_turbo")
@@ -476,7 +478,7 @@ def test_config_presets_names_and_validation(caplog):
         assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
         turbo.validate_zimage()
     warnings = "\n".join(r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING)
-    assert "loses its few-step behaviour" in warnings and "Fizgig keeps" in warnings and "timestep_shift 3" in warnings
+    assert "loses its few-step behaviour" in warnings and "adapter stays on in the fine-tune" in warnings and "timestep_shift 3" in warnings
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="rulztrainer"):  # no shift 3 without reference; an adapter on Base
         C.TrainConfig(model_arch="zimage", model_path="Tongyi-MAI/Z-Image", timestep_sampling="logit_normal",

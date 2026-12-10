@@ -444,16 +444,25 @@ def test_a_training_adapter_rides_on_a_finetune_and_never_enters_its_deltas(tmp_
     assert not torch.allclose(sampled, trained, atol=1e-4)  # still switched by the extras after the swap back
 
 
-@pytest.mark.parametrize("family, kept", [("ideogram46", True), ("zimage", False), ("qwen_image21", False)])
-def test_the_trainer_keeps_the_adapter_in_a_finetune_for_ideogram46_only(tmp_path, family, kept):
+@pytest.mark.parametrize("family, model_path, kept", [
+    ("ideogram46", "ideogram-ai/Ideogram-4.6-dev", True), ("zimage", "Tongyi-MAI/Z-Image-Turbo", True),
+    ("zimage", "Tongyi-MAI/Z-Image", False), ("qwen_image21", "Qwen/Qwen-Image-2.1", False)])
+def test_the_trainer_keeps_the_adapter_in_a_finetune_for_ideogram46_and_zimage_turbo(tmp_path, family, model_path,
+                                                                                     kept):
+    """As Fizgig: Ideogram 4.6 and Z-Image Turbo fine-tunes keep the training adapter; Z-Image Base (even with a file
+    set) and the other families' fine-tunes train without one."""
+    from rulztrainer.comfy_files import planned_downloads
     from rulztrainer.config import training_adapter_in_finetune
 
-    assert training_adapter_in_finetune(family) is kept
+    cfg = TrainConfig(model_path=model_path, model_arch=family, finetune=True)
+    assert training_adapter_in_finetune(family, cfg) is kept
+    assert ("training_adapter" in {f for f, _, _ in planned_downloads(cfg)}) is kept
     model = _quantized_tiny()
     names = _names(model)
     path, _ = _adapter_file(tmp_path, model, names)
     tr = Trainer.__new__(Trainer)
-    tr.cfg = TrainConfig(finetune=True, training_adapter=str(path), training_adapter_strength=1.0)
+    tr.cfg = TrainConfig(model_path=model_path, model_arch=family, finetune=True, training_adapter=str(path),
+                         training_adapter_strength=1.0)
     tr.arch = SimpleNamespace(name=family, label=family)
     tr.ft = FT.FineTuner(model, names, "cpu")
     tr._attach_training_adapter(model, log_it=True)
