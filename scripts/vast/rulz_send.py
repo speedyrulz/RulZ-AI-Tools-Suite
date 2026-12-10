@@ -195,9 +195,19 @@ def zip_password(source: dict) -> str | None:
     return hfzip.password_for(source["repo_type"], source["repo_id"], source["path"])
 
 
+def strip_link_token(link: str) -> str:
+    """A model link without a pasted token= (rulztrainer.modellink.strip_token), as it may be kept in a send."""
+    try:
+        return rulz_plan._modellink().strip_token(link)
+    except Exception:  # noqa: BLE001  (the module could not be loaded: the link's query goes, token or not)
+        return str(link).split("?", 1)[0]
+
+
 def choice_for(entry: dict, choices: dict) -> dict | None:
     """The choice made for a model file of a plan (as rulz_plan.apply finds it), the standard file when there is one and
     nothing was chosen, else None."""
+    if entry.get("kind") == "link":  # a model link: the instance downloads it itself, there is nothing to choose
+        return {"how": "link"}
     path = entry["path"]
     choice = choices.get(path) or next((v for k, v in choices.items() if str(k).casefold() == path.casefold()), None)
     return choice or ({"how": "standard"} if entry.get("standard") else None)
@@ -674,14 +684,17 @@ class SendManager:
 
     # ---------------------------------------------------------------- the plan of a send
 
-    def preview(self, config: dict, root, gpus: int = 1) -> rulz_plan.SendPlan:
-        """What a config needs from this PC (slow: it walks the file system)."""
-        return rulz_plan.plan_send(config, Path(root), gpus)
+    def preview(self, config: dict, root, gpus: int = 1, links: dict | None = None) -> rulz_plan.SendPlan:
+        """What a config needs from this PC (slow: it walks the file system, and asks Civitai / Hugging Face about a
+        model link once, here: rulz_plan.check_links, unless `links` gives the checked sources)."""
+        if links is None:
+            links = rulz_plan.check_links(config)
+        return rulz_plan.plan_send(config, Path(root), gpus, links=links)
 
     def _plan(self, s: dict) -> rulz_plan.SendPlan:
         plan = self._plans.get(s["id"])
-        if plan is None:
-            plan = rulz_plan.plan_send(s["config_in"], Path(s["root"]), s["gpus"])
+        if plan is None:  # (a model link stays pinned to the source checked when the send was made)
+            plan = rulz_plan.plan_send(s["config_in"], Path(s["root"]), s["gpus"], links=s.get("links") or {})
             if plan.blockers:
                 raise _Fatal("The run's files changed since it was sent: " + "; ".join(
                     f"{b['reason']}: {b['path']}" for b in plan.blockers[:3]))
@@ -749,6 +762,10 @@ class SendManager:
         idle = int(min(1440, max(10, idle_minutes)))
         choices = {str(k): dict(v) for k, v in (choices or {}).items()}
         config = dict(copy.deepcopy(config), job_name=job)
+        for loc, _key, link, _eff in rulz_plan.config_links(config):  # a pasted token= never goes into the send
+            kept = strip_link_token(link)
+            if kept != link:
+                rulz_plan.set_at(config, loc, kept)
         row, gpus, per_hour = None, 1, None
         if instance:
             row = next((r for r in self._rows(fresh=True).values() if r["id"] == int(instance)), None)
@@ -773,6 +790,8 @@ class SendManager:
             raise SendError("It cannot be sent: " + "; ".join(f"{b['reason']}: {b['path'] or b['key']}"
                                                               for b in plan.blockers[:4]))
         for entry in plan.files:
+            if entry.get("kind") == "link":  # the instance downloads it from its signed address (no choice)
+                continue
             choice = choice_for(entry, choices)
             if choice is None or choice.get("how") not in ("upload", "bucket", "standard"):
                 raise SendError(f"Choose how to send {Path(entry['path']).name}.")
@@ -804,7 +823,7 @@ class SendManager:
                 "config_in": config, "choices": choices, "gpus": gpus, "sent": {}, "renames": {}, "fails": 0,
                 "countdown_at": None, "action": None, "result": "", "joined": None, "queue_idle": 0.0,
                 "queue_tick": None, "renting_since": now if rent else None, "watch": {}, "failed_step": None,
-                "started_event": False, "tree": None, "after_at": None}
+                "started_event": False, "tree": None, "after_at": None, "links": dict(plan.links)}
         with self._edit() as data:  # the taken-name check and the save are one step: two dialogs cannot both pass
             if job.casefold() in queued | {x["job"].casefold() for x in data["sends"] if x["state"] in LIVE}:
                 raise SendError(f"A run called {job} is already being sent or queued.")
@@ -1394,7 +1413,7 @@ class SendManager:
         todo = []
         for entry in plan.files:
             choice = choice_for(entry, s["choices"]) or {}
-            if choice.get("how") in ("upload", "bucket"):
+            if choice.get("how") in ("upload", "bucket", "link"):
                 todo.append((entry, choice))
         total = sum(e["bytes"] for e, _ in todo) or 1
         self._check_disk(s, plan, [e for e, _ in todo if e["path"] not in s["sent"]])
@@ -1405,6 +1424,24 @@ class SendManager:
             if path in s["sent"]:
                 continue
             name, size, base = Path(path).name, entry["bytes"], done
+            if entry.get("kind") == "link":
+                name, dest, remote_ = entry["name"], entry["dest"], self._remote(s)
+                if not rulz_plan.remote_ok(dest):
+                    raise _Fatal(f"{name} cannot be sent: its name is not one the instance accepts ({clean(dest)}).")
+
+                def linked(d, _t, base=base, name=name, size=size):
+                    self._progress(sid, f"{name}: the instance is downloading it from the link",
+                                   (base + min(d, size)) / total)
+
+                self.files.fetch_from_link(remote_, entry["source"], dest, progress=linked, cancel=cancel,
+                                           sleep=self.sleep)
+                done += size
+
+                def got(x, p=path, d=dest):
+                    x["sent"][p] = d
+                    x["choices"][p] = {"how": "link", "remote": d}
+                s = self._mut(sid, got) or s
+                continue
 
             def progress(d, _t, base=base, name=name, how=choice["how"], size=size):
                 self._progress(sid, f"{name}: " + ("uploading" if how == "upload" else "to the bucket"),

@@ -397,6 +397,10 @@ def family_named_in(text: str) -> str | None:
     if any(s in hint for s in ("sdxl", "sd_xl", "sd-xl", "stable-diffusion-xl", "stable_diffusion_xl",
                                "illustrious", "noobai")) or re.search(r"(^|[^a-z0-9])pony(?!tail)", hint):
         return "sdxl"
+    # Ideogram 4.6: ideogram-ai/Ideogram-4.6-dev(-Comfy), ideogram_4.6_bf16.safetensors, ideogram4.6, ideogram-4-6: the
+    # version "4.6" (or 4-6, 4_6) right after the word, and not Ideogram 4's "4-fp8" / "4_int8..."; before the plain rule
+    if re.search(r"ideogram[-_ ]?4[._-]?6(?![0-9])", hint):
+        return "ideogram46"
     for word, family in (("ideogram", "ideogram4"), ("minimax", "minimax_h3"), ("fibo", "fibo2"), ("krea", "krea2"),
                          ("moss", "moss_image")):
         if word in hint:
@@ -616,6 +620,27 @@ COMFY_TEXT_ENCODER_FILES["ideogram4"] = "text_encoders/qwen3vl_8b_{quant}.safete
 COMFY_TEXT_ENCODER_QUANTS["ideogram4"] = ("int8_convrot", "bf16", "fp8_scaled", "nvfp4")
 COMFY_TEXT_ENCODER_REPOS["ideogram4"] = {"int8_convrot": "Comfy-Org/Qwen-Image-2.1", "bf16": "Comfy-Org/Qwen-Image-2.1"}
 COMFY_VAE_FILES["ideogram4"] = "vae/flux2-vae.safetensors"
+# Ideogram 4.6 (ideogram-ai/Ideogram-4.6-dev, gated, bf16 diffusers layout; ideogram-ai/Ideogram-4.6-dev-Comfy for the
+# single files, gated too): the Ideogram 4 backbone plus a reference-picture path, the same Qwen3-VL-8B text encoder and
+# Flux2 VAE. Single files: diffusion_models/ideogram_4.6_bf16 (18.56 GB) and _int8_convrot (9.59 GB), no fp8 or nvfp4
+# file (the trainer makes nvfp4 from either on load). The text encoder is Ideogram 4's (Comfy-Org/Qwen-Image-2.1's int8_convrot /
+# bf16), and the VAE the same Flux2 VAE file from Comfy-Org/Ideogram-4 (ungated), so that only the diffusion model needs
+# the gated repo. 12 steps without guidance is the released model's sampling (Ideogram's V4_6_TURBO_12), so full
+# sampling and the defaults are the same, and there is no turbo LoRA.
+MODEL_PRESETS["Ideogram-4.6"] = "ideogram-ai/Ideogram-4.6-dev"
+ARCH_NAMES += ("ideogram46",)
+ARCH_DEFAULT_TARGETS["ideogram46"] = _CORE_TARGETS
+ARCH_FULL_SAMPLE["ideogram46"] = (12, 1.0)
+ARCH_SAMPLE_DEFAULTS["ideogram46"] = (12, 1.0)
+COMFY_REPOS["ideogram46"] = "ideogram-ai/Ideogram-4.6-dev-Comfy"
+COMFY_DIFFUSION_FILES["ideogram-ai/Ideogram-4.6-dev"] = "diffusion_models/ideogram_4.6_{quant}.safetensors"
+COMFY_DIFFUSION_QUANTS["ideogram46"] = ("int8_convrot", "bf16")
+COMFY_TEXT_ENCODER_FILES["ideogram46"] = "text_encoders/qwen3vl_8b_{quant}.safetensors"
+COMFY_TEXT_ENCODER_QUANTS["ideogram46"] = ("int8_convrot", "bf16")
+COMFY_TEXT_ENCODER_REPOS["ideogram46"] = {"int8_convrot": "Comfy-Org/Qwen-Image-2.1", "bf16": "Comfy-Org/Qwen-Image-2.1"}
+COMFY_VAE_FILES["ideogram46"] = "vae/flux2-vae.safetensors"
+# a family whose VAE is in another repo than its diffusion model (the gate): family -> repo
+COMFY_VAE_REPOS = {"ideogram46": "Comfy-Org/Ideogram-4"}
 # MiniMax H3 (Comfy-Org/MiniMax-H3, sizes from the Hub): the pruned files replace the ~13B AdaLN parameters by a
 # precomputed curve table: pruned_int8_convrot 21.0 GB (the one for 16 GB cards), pruned_bf16 40.2 GB, int8_convrot
 # 34.0 GB, bf16 66.3 GB (full files are pruned on load, h3/loading.py); Qwen3-VL-32B cut to 50 layers: int8_convrot
@@ -929,6 +954,10 @@ ARCH_TRAINING_ADAPTER["zimage"] = {"repo": "ShootTheSound/Fizgig-Z-Image-Turbo-T
                                    "file": "fizgig_z_image_turbo_training_adapter.safetensors"}
 ZIMAGE_OSTRIS_ADAPTER = {"repo": "ostris/zimage_turbo_training_adapter",
                          "file": "zimage_turbo_training_adapter_v2.safetensors"}
+# Ideogram 4.6: ostris' training adapter is not on by default (ARCH_TRAINING_ADAPTER has no "ideogram46" entry, so
+# training_adapter "auto" gives none); like Z-Image's it is used by setting training_adapter to the downloaded file
+IDEOGRAM46_OSTRIS_ADAPTER = {"repo": "ostris/ideogram_4_training_adapter",
+                             "file": "ideogram46_training_adapter_v1.safetensors"}
 COMFY_REPOS["zimage"] = "Comfy-Org/z_image_turbo"  # the Turbo repo holds the text encoder and VAE of both variants
 COMFY_DIFFUSION_FILES["Tongyi-MAI/Z-Image-Turbo"] = {
     "bf16": ("Comfy-Org/z_image_turbo", "split_files/diffusion_models/z_image_turbo_bf16.safetensors"),
@@ -1119,6 +1148,9 @@ class TrainConfig:
     model_path: str = "OpenMOSS-Team/MOSS-Image-Base"  # HF repo id or local dir with transformer/ text_encoder/ vae/
     models_dir: str = "models"  # where HF repos are downloaded
     transformer_file: str = ""  # model_source=files: ComfyUI diffusion_models/*.safetensors (bf16, fp8, int8, nvfp4)
+    # model_source=files: a Civitai or Hugging Face link to the diffusion model (.safetensors; SDXL: the all-in-one
+    # checkpoint) instead of transformer_file; downloaded into models/linked/ when the run starts (rulztrainer.modellink)
+    transformer_link: str = ""
     transformer_file_2: str = ""  # Wan 2.2 A14B, model_source=files: the LOW-noise expert (transformer_file is the high one)
     wan_experts: str = "both"  # Wan 2.2 A14B: which expert(s) train: both (a LoRA each, alternating) | high | low
     expert_switch_every: int = 10  # Wan 2.2 A14B, wan_experts both: optimizer steps on one expert before the other (ai-toolkit's)
@@ -1910,6 +1942,26 @@ class TrainConfig:
         for name in ("face_gold", "copy_check", "dp_balance", "hull_regions", "multi_gpu", "likeness_per_person"):
             if isinstance(getattr(self, name), bool):
                 setattr(self, name, "on" if getattr(self, name) else "off")
+        if self.transformer_link:  # a pasted Civitai token= never stays in a config (nor in the run's saved copy)
+            from .modellink import strip_token
+
+            self.transformer_link = strip_token(self.transformer_link)
+        for row in self.race_configs or []:  # a race row's link too (Send refuses links in race rows, but it is saved)
+            if isinstance(row, dict) and row.get("transformer_link"):
+                from .modellink import strip_token
+
+                row["transformer_link"] = strip_token(row["transformer_link"])
+
+    def validate_link(self) -> None:
+        """transformer_link's rules, without the network (rulztrainer.modellink.link_problem): not with
+        transformer_file, model_source files, a known family read from single files, not Wan 2.2 A14B. The download
+        itself is the start's pre-pass (modellink.materialize_links, Trainer._run)."""
+        if self.transformer_link:
+            from .modellink import link_problem
+
+            problem = link_problem(self)
+            if problem:
+                raise ValueError(problem)
 
     def copy_check_on(self) -> bool:
         """The SSCD copy check runs: copy_check on, or auto with self-training (it gates the kept pictures)."""
@@ -2317,6 +2369,7 @@ class TrainConfig:
                              f"a batch of stills can only train layers the LoRA has (add them to lora_targets)")
 
     def validate(self) -> None:
+        self.validate_link()
         self.sample_int8_attention = bool(self.sample_int8_attention)
         self.sample_speed_boost = bool(self.sample_speed_boost)
         for key in ("experiment", "experiment_arm"):  # tags only: trimmed, and short enough to read in a table

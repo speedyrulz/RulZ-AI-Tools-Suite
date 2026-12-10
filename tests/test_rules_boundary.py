@@ -65,6 +65,8 @@ DISPLAY_ONLY = {
     "build_page | lambda e: w['datasets'].set_probe_visible(bool(e.value))":
         "shows the per-person probe prompts with LoRA Isolation (the headless DatasetsControl keeps the flag)",
     "build_page | show_probe_gpu": "shows or hides the probe GPU",
+    "build_page | show_link_clash": "the either-or note under the model link (file and link both set)",
+    "Wizard.model_link_setting | show_clash": "the either-or note under the wizard's model link (file and link both set)",
     "build_page | race_rules_visible": "shows the race rules that apply",
     "build_page | race_summary_update": "the race summary line",
     "build_page | lambda _: race_summary_update()": "the race summary line",
@@ -534,10 +536,11 @@ VISIBILITY_SITES = {
     "train tab | ui.row().bind_visibility_from(w['model_source'], 'value', lambda x: x == HF_SOURCE)":
         (),
     "train tab | files_col.bind_visibility_from(model_view, 'state', lambda m: single_file_source_allowed(m.effective))":
-        ('model_file_quant', 'text_encoder_file', 'text_encoder_file_quant', 'tokenizer_path', 'transformer_file', 'transformer_file_2', 'vae_file'),
+        ('model_file_quant', 'text_encoder_file', 'text_encoder_file_quant', 'tokenizer_path', 'transformer_file',
+         'transformer_file_2', 'transformer_link', 'vae_file'),
     "train tab | ui.column().bind_visibility_from(w['model_source'], 'value', lambda x: x == FILE_SOURCE)":
         ('model_file_quant', 'text_encoder_file', 'text_encoder_file_quant', 'tokenizer_path', 'transformer_file',
-         'transformer_file_2', 'vae_file'),
+         'transformer_file_2', 'transformer_link', 'vae_file'),
     "train tab | tf2_inp.parent_slot.parent.bind_visibility_from(model_view, 'state', lambda m: wan22_14b_field_visible('transformer_file_2', m.family))":
         ('transformer_file_2',),
     "train tab | fields().bind_visibility_from(model_view, 'state', lambda m: m.family == 'zimage')":
@@ -750,6 +753,8 @@ VISIBILITY_SITES = {
     "train tab | hint('Qwen-Image 2.1: with its turbo LoRA samp...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'qwen_image21')":
         (),
     "train tab | hint('Ideogram 4: a new setup renders full sam...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ideogram4')":
+        (),
+    "train tab | hint('Ideogram 4.6: previews render 12 steps a...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ideogram46')":
         (),
     "train tab | hint('MiniMax H3: samples are single-frame vid...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'minimax_h3')":
         (),

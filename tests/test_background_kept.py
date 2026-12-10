@@ -402,6 +402,7 @@ _FORWARDS = {
     "flux2_klein": "rulztrainer.flux2.model.Flux2KleinTransformer",
     "flux2_klein4b": "rulztrainer.flux2.model.Flux2KleinTransformer",
     "ideogram4": "rulztrainer.ideogram4.model.Ideogram4Transformer",
+    "ideogram46": "rulztrainer.ideogram4.model.Ideogram4Transformer",
     "zimage": "rulztrainer.zimage.model.ZImageTransformer",
     "anima": "rulztrainer.anima.model.AnimaTransformer",
     "minimax_h3_image": "rulztrainer.h3.model.MiniMaxH3Transformer",
@@ -431,7 +432,8 @@ def test_a_listed_family_has_a_forward_that_takes_token_keep(family):
 
 # family -> the suffix of its tests/test_background_kept_<suffix>.py (one class, and one file, serves both FLUX.2 Kleins)
 _PROOFS = {"moss_image": "moss", "fibo2": "fibo", "qwen_image21": "qwen21", "flux3_klein": "flux3",
-           "flux2_klein": "flux2", "flux2_klein4b": "flux2", "ideogram4": "ideogram4", "zimage": "zimage",
+           "flux2_klein": "flux2", "flux2_klein4b": "flux2", "ideogram4": "ideogram4", "ideogram46": "ideogram46",
+           "zimage": "zimage",
            "anima": "anima", "minimax_h3_image": "h3image", "p_h3_image": "ph3"}
 
 
@@ -497,7 +499,8 @@ def test_thin_text_len_per_family():
     assert arch_by_name("zimage").thin_text_len(embeds, None) == 32  # (the model pads an unmasked caption too)
     assert arch_by_name("anima").thin_text_len(embeds, mask) == 0
     assert arch_by_name("fibo2").thin_text_len(torch.zeros(1, 6, 20, 4), mask) == 0
-    for family in ("krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "ideogram4"):
+    for family in ("krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "ideogram4",
+                   "ideogram46"):
         assert arch_by_name(family).thin_text_len(embeds, mask) == 20, family
 
 

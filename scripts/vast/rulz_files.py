@@ -48,6 +48,9 @@ BATCH_BYTES = 64 * 1024 * 1024
 BUCKET_BATCH_FILES = 16
 HASH_BLOCK = 8 * 1024 * 1024
 HOST_SUFFIXES = (".huggingface.co", ".hf.co")  # and huggingface.co itself: the hosts a signed address may name
+# Civitai's download bucket (Cloudflare R2), https only: where a Civitai model link's signed address points
+# (rulztrainer.modellink.R2_HOST; the same pattern is in rulz_agent's FETCH_PROGRAM)
+R2_HOST = re.compile(r"civitai-delivery-worker-[a-z0-9-]+\.[a-z0-9]+\.r2\.cloudflarestorage\.com")
 BUCKET_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 _cache_lock = threading.Lock()
 
@@ -649,9 +652,11 @@ def upload_to_bucket(bucket_id: str, path, *, api=None, progress=None, cancel=No
 
 
 def host_allowed(url: str) -> bool:
+    """https on huggingface.co, a subdomain of it, *.hf.co, or Civitai's R2 bucket (a model link's file)."""
     parts = urllib.parse.urlsplit(url)
     host = (parts.hostname or "").lower()
-    return parts.scheme == "https" and (host == "huggingface.co" or host.endswith(HOST_SUFFIXES))
+    return parts.scheme == "https" and (host == "huggingface.co" or host.endswith(HOST_SUFFIXES)
+                                        or bool(R2_HOST.fullmatch(host)))
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -822,6 +827,41 @@ def fetch_from_repo(remote, source: dict, dest: str, *, token: str | None = None
                                                             source["path"], token, opener=opener, sha256=sha),
                         dest, size, sha, progress=progress, cancel=cancel, sleep=sleep, poll=poll,
                         max_refresh=max_refresh)
+
+
+def _link_signed(source: dict) -> str:
+    """modellink.signed_address on this PC (with its tokens), its refusals as FilesError kind "hf"."""
+    try:
+        app = str(HERE.parents[1])
+        if app not in sys.path:
+            sys.path.insert(0, app)
+        from rulztrainer import modellink
+    except ImportError as e:
+        raise FilesError(f"The model link module could not be loaded ({type(e).__name__}).", "local") from None
+    try:
+        address = modellink.signed_address(source)
+    except ValueError as e:
+        raise FilesError(scrub(modellink.scrub(e)), "hf") from None
+    if not modellink.host_ok(source, address) or not host_allowed(address):
+        raise FilesError("The model's download address is on a host that is not allowed.", "hf")
+    return address
+
+
+def fetch_from_link(remote, source: dict, dest: str, *, signed=None, progress=None, cancel=None, sleep=time.sleep,
+                    poll: float = 5.0, max_refresh: int = 8) -> dict:
+    """The instance downloads a model link's file (a plan's files entry of kind "link": source = {kind, link, name,
+    size, sha256, ...}) into dest: fetch_signed, each address from signed(source) (default: this PC asks Hugging Face
+    or Civitai with its token, rulztrainer.modellink.signed_address). Only the short-lived address reaches the
+    instance; it never HEADs it (file-fetch reads ranges with GET). A file already there with its record: done at
+    once (file-fetch answers so)."""
+    check_dest(dest)
+    sha = str(source.get("sha256") or "").lower()
+    size = source.get("size")
+    if not re.fullmatch(r"[0-9a-f]{64}", sha) or not isinstance(size, int) or size <= 0:
+        raise FilesError("The model link has no checked size or sha256: check it again.", "hf")
+    signed = signed or _link_signed
+    return fetch_signed(remote, lambda: signed(source), dest, size, sha, progress=progress, cancel=cancel,
+                        sleep=sleep, poll=poll, max_refresh=max_refresh)
 
 
 def unzip_on_instance(remote, zip_rel: str, name: str, mark: str, password: str | None, *, progress=None,

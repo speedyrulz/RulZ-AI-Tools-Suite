@@ -121,7 +121,7 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
     ("all_presets", [preset(p) for p in (
         "MOSS-Image-SFT", "FIBO-2.0-dev", "Wan 2.2 TI2V-5B", "Krea-2-Turbo", "LTX-2.3", "Qwen-Image-2.1-Turbo",
         "MiniMax-H3-FL2VA", "FLUX-3-Klein-Base", "PAN-2", "FLUX-2-Klein-9B", "Wan 2.2 I2V-A14B", "FLUX-2-Klein-4B-Base",
-        "LTX-2.5", "Z-Image-Turbo", "MiniMax-H3-Ref2VA", "Anima", "Wan 2.2 T2V-A14B", "Ideogram-4", "P-H3-Image",
+        "LTX-2.5", "Z-Image-Turbo", "MiniMax-H3-Ref2VA", "Anima", "Wan 2.2 T2V-A14B", "Ideogram-4", "Ideogram-4.6", "P-H3-Image",
         "MiniMax-H3-Image", "SDXL-Base-1.0", "FIBO-2.0-edit-turbo", "Krea-2-Raw", "Qwen-Image-2.1", "FLUX-3-Klein",
         "FLUX-2-Klein-9B-Base", "FLUX-2-Klein-4B", "Z-Image", "Anima-2.9B", "MOSS-Image-Base")]),
     # variants of one family keep the user's targets and sample steps; another family does not
@@ -136,6 +136,11 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
     ("ideogram_krea_turbo", [
         preset("Ideogram-4"), preset("Krea-2-Raw"), preset("Ideogram-4"), ("set", "turbo_mode", "auto"),
         preset("Krea-2-Raw"), preset("Ideogram-4"), ("reload",), preset("Krea-2-Raw"), preset("Ideogram-4")]),
+    # Ideogram 4.6 has no turbo LoRA (turbo_mode stays auto and attaches nothing), samples 12 steps at CFG 1, and moving
+    # between it, Ideogram 4 and another family moves the sample defaults along
+    ("ideogram46_switches", [
+        preset("Ideogram-4.6"), preset("Ideogram-4"), preset("Ideogram-4.6"), preset("Krea-2-Raw"),
+        preset("Ideogram-4.6"), ("reload",), preset("Ideogram-4")]),
     # LTX-2.5 reads Hugging Face only: it moves the model source there and back; the user's choice stays; a reload in
     # between (it moves them back after it too: in phase 3 the step that put single files back by hand after the reload
     # went); a Custom path typed (through LTX-2.3 on the way) and pasted, from single files

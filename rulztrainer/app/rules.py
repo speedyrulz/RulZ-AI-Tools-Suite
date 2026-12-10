@@ -231,12 +231,13 @@ EXTRA_TARGETS = {
 }
 N_BLOCKS = {"moss_image": 42, "fibo2": 44, "krea2": 28, "qwen_image21": 32, "flux3_klein": 28, "flux2_klein": 32,
             "flux2_klein4b": 25}  # Klein 4B: 5 double + 20 single
-# Ideogram 4: 34 blocks; its per-block modulation, text projection and embedders are LoRA targets too
+# Ideogram 4 and 4.6: 34 blocks; its per-block modulation, text projection and embedders are LoRA targets too
 N_BLOCKS["ideogram4"] = 34
+N_BLOCKS["ideogram46"] = 34  # Ideogram 4.6: the same backbone
 N_BLOCKS["zimage"] = 30  # Z-Image: 30 main blocks (the 2 noise-refiner and 2 context-refiner blocks stay resident)
 N_BLOCKS["anima"] = 28  # Anima Base and Turbo: 28 blocks (the community's Anima 2.9B has 40: family_blocks)
 for _t in ("adaln", "text_in", "embed"):
-    EXTRA_TARGETS[_t] = (EXTRA_TARGETS[_t][0] + ("ideogram4",), EXTRA_TARGETS[_t][1])
+    EXTRA_TARGETS[_t] = (EXTRA_TARGETS[_t][0] + ("ideogram4", "ideogram46"), EXTRA_TARGETS[_t][1])
 N_BLOCKS["minimax_h3"] = 50
 N_BLOCKS["p_h3_image"] = 50  # P-H3-Image: H3's transformer
 N_BLOCKS["minimax_h3_image"] = 50  # MiniMax-H3-Image: H3's transformer without the audio stream
@@ -713,8 +714,8 @@ VISIBLE: dict[str, dict] = {
     # ---- Model
     "model_source": _FILES_FAMILY,
     "model_path": _IN("model_preset", CUSTOM),
-    **{k: _FILES for k in ("model_file_quant", "text_encoder_file_quant", "transformer_file", "text_encoder_file",
-                           "vae_file", "tokenizer_path")},
+    **{k: _FILES for k in ("model_file_quant", "text_encoder_file_quant", "transformer_file", "transformer_link",
+                           "text_encoder_file", "vae_file", "tokenizer_path")},
     "transformer_file_2": _ALL(_FILES, _WAN14),
     "zimage_variant": {"family": ["zimage"]},
     "sdxl_prediction": {"family": ["sdxl"]},
