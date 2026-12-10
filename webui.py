@@ -32,7 +32,7 @@ from fastapi import Request
 from nicegui import app, background_tasks, run, ui
 
 from rulztrainer.archs import get_arch
-from rulztrainer.config import (ANIMA_TURBO_SAMPLE, AUTOMAGIC, KEEL, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES,
+from rulztrainer.config import (ANIMA_TURBO_SAMPLE, AUTOMAGIC, KEEL, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, VIDEO_DATA_PRESETS,
                                 ARCH_FULL_SAMPLE, ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, WAN_EXPERTS,
@@ -178,6 +178,8 @@ def model_files_allowed(preset: str, model_path: str = "") -> bool:
     return single_file_source_allowed(preset_arch(preset, model_path))
 QUANTS = ["auto", "none", "int8", "int8_convrot", "nvfp4"]
 MP_OPTIONS = {mp: f"{mp:g} MP ({mp_to_side(mp)}^2)" for mp in MEGAPIXEL_CHOICES}
+SAMPLE_MP_OPTIONS = {mp: f"{mp:g} MP ({mp_to_side(mp)}^2)" for mp in SAMPLE_MP_CHOICES}  # (+ 6 / 8 / 12 / 16 MP)
+SAMPLER_OPTIONS = {"euler": "Euler (the model's own)", "lcm": "LCM-style (community report, not measured here)"}
 TURBO_MODES = {"auto": "The model's turbo LoRA (downloaded)", "none": "None: full-quality sampling",
                "file": "A LoRA file"}
 SAMPLE_LORA_MODES = {"auto": "The model's sampling LoRA (downloaded; MOSS-Image Base: the SFT LoRA)", "none": "None",
@@ -207,7 +209,7 @@ def size_aspect(width: int, height: int) -> tuple[str, float]:
 
     ratio = width / max(1, height)
     aspect = min(SAMPLE_ASPECTS, key=lambda k: abs(math.log(ratio * float(k.split(":")[1]) / float(k.split(":")[0]))))
-    mp = min(MEGAPIXEL_CHOICES, key=lambda m: abs(m - width * height / 2 ** 20))
+    mp = min(SAMPLE_MP_CHOICES, key=lambda m: abs(m - width * height / 2 ** 20))
     return aspect, mp
 
 
@@ -2941,6 +2943,9 @@ class Form:
             nvfp4_backward_cache=bool(v("nvfp4_backward_cache")) and v("nvfp4_backward") == "fp4",
             attention_backend=v("attention_backend"), sample_int8_attention=bool(v("sample_int8_attention")),
             sample_speed_boost=bool(v("sample_speed_boost")),
+            sample_sampler=v("sample_sampler") or "euler",
+            sample_lcm_noise=float(v("sample_lcm_noise") if v("sample_lcm_noise") is not None else 0.95),
+            sample_lcm_noise_end=float(v("sample_lcm_noise_end") if v("sample_lcm_noise_end") is not None else 0.90),
             sdxl_prediction=v("sdxl_prediction"), sdxl_zero_terminal_snr=bool(v("sdxl_zero_terminal_snr")),
             **({"zimage_variant": v("zimage_variant") or "auto"}
                if "zimage_variant" in TrainConfig.__dataclass_fields__ and "zimage_variant" in self.w else {}),
@@ -3055,6 +3060,7 @@ class Form:
             copy_max=float(v("copy_max") if v("copy_max") is not None else 0.5),
             sample_width=aspect_size(v("sample_aspect"), v("sample_mp"))[0],
             sample_height=aspect_size(v("sample_aspect"), v("sample_mp"))[1],
+            sample_downscale=int(v("sample_downscale") or 1),
             sample_steps=int(v("sample_steps")), sample_cfg=float(v("sample_cfg")),
             sample_shift=float(v("sample_shift")), sample_negative=v("sample_negative") or "",
             turbo_lora={"auto": "auto", "none": ""}.get(v("turbo_mode"), s("turbo_lora")),
@@ -10774,9 +10780,15 @@ def h3image_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: l
                                      "model is step- and guidance-distilled, and a LoRA trained on it bare may drift")
     r["sample_steps"] = (6, "MiniMax-H3-Image's own 6-step schedule (one output head per step)")
     r["sample_cfg"] = (1.0, "MiniMax-H3-Image is guidance-distilled: no CFG")
+    # community reports (banodoco Discord), not measured here: the model is tuned for 16 MP and renders badly at 1 MP
+    r["sample_mp"] = (16.0, "the model is tuned for 16 MP (4096 x 4096) and renders badly at 1 MP; saved at half size")
+    r["sample_downscale"] = (2, "samples are saved at half the width and height (4096 -> 2048), each pixel the "
+                                "average of 2 x 2 rendered ones")
     if character:
         r["probe_steps"] = (6, "the probes sample as the previews do")
         r["probe_cfg"] = (1.0, "MiniMax-H3-Image is guidance-distilled: no CFG")
+        r["probe_size"] = (2048, "the model renders badly at 1 MP and below: probes render at 2048 and are saved and "
+                                 "scored at 1024")
 
 
 def ph3_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: list[dict], vram: float | None,
@@ -11430,7 +11442,7 @@ WIZARD_AUTO = ("multi_gpu", "dp_balance", "transformer_quant", "text_encoder_qua
                "checkpoint_keep_blocks", "block_swap", "compile_model", "resolutions", "enable_buckets",
                "flip_augment", "face_refs", "body_refs", "adapter_mode", "target_text_fusion", "target_attn_gate",
                "steps", "save_every", "keep_checkpoints", "lora_ema", "sample_every", "sample_model_path",
-               "sample_steps", "sample_cfg", "probe_steps", "probe_cfg")
+               "sample_steps", "sample_cfg", "probe_steps", "probe_cfg", "sample_mp", "sample_downscale", "probe_size")
 
 # How well tested an experimental setting is: (badge, what the badge means)
 EVIDENCE = {
@@ -12990,7 +13002,8 @@ class Wizard:
                           when=self.is_character):
             self.bind(ui.number("Probe every", min=0, precision=0, suffix="steps"), "probe_every").classes("w-full")
         adv_keys = ["sample_every", "save_every", "probe_every", "sample_model_path", "keep_checkpoints", "turbo_mode",
-                    "sample_steps", "sample_cfg", "probe_steps", "probe_cfg", "probe_face_prompt", "probe_body_prompt"]
+                    "sample_steps", "sample_cfg", "probe_steps", "probe_cfg", "probe_face_prompt", "probe_body_prompt",
+                    "sample_mp", "sample_downscale", "probe_size"]
         with ui.column().classes("w-full") as bar:
             self.apply_bar(adv_keys)
         self.show_when(bar, None, adv=True)
@@ -13038,6 +13051,15 @@ class Wizard:
         with self.setting("sample_steps", "Sampling steps", "Denoising steps per preview picture. More is slower and a "
                                                             "little cleaner.", adv=True):
             self.bind(ui.number("Sample steps", min=1, precision=0), "sample_steps").classes("w-full")
+        with self.setting("sample_mp", "Sample size", "The area a preview picture renders at (the aspect ratio is "
+                                                      "the Train tab's). MiniMax-H3-Image is tuned for 16 MP.",
+                          adv=True):
+            self.bind(ui.select(SAMPLE_MP_OPTIONS, label="Sample resolution"), "sample_mp").classes("w-full")
+        with self.setting("sample_downscale", "Save samples smaller",
+                          "1 = save previews and likeness probes as rendered; 2 = save them at half the width and "
+                          "height (each pixel the average of 2 x 2), so a big render keeps a manageable file.",
+                          adv=True):
+            self.bind(ui.number("Save at 1/n size", min=1, max=4, precision=0), "sample_downscale").classes("w-full")
         with self.setting("sample_cfg", "Guidance (CFG)", "How strictly previews follow the prompt.", adv=True):
             self.bind(ui.number("Sample CFG", min=0, step=0.5), "sample_cfg").classes("w-full")
         with self.setting("probe_steps", "Probe steps", "Denoising steps per likeness probe.", adv=True,
@@ -13046,6 +13068,10 @@ class Wizard:
         with self.setting("probe_cfg", "Probe guidance (CFG)", "Guidance for the likeness probes.", adv=True,
                           when=self.is_character):
             self.bind(ui.number("Probe CFG", min=0, step=0.5), "probe_cfg").classes("w-full")
+        with self.setting("probe_size", "Probe size", "Pixels on a side of the face probe (the body probe is a 2:3 "
+                                                      "portrait of the same area).", adv=True,
+                          when=self.is_character):
+            self.bind(ui.number("Probe size (px)", min=64, step=64, precision=0), "probe_size").classes("w-full")
         self.nav()
 
     def suggest(self):
@@ -13735,7 +13761,8 @@ def metric_chips(metrics, on_change, title: str = "Show lines (all runs):",
 
 
 PROBE_SETTING_KEYS = ("probe_face_prompt", "probe_body_prompt", "probe_seed", "probe_size", "probe_steps", "probe_cfg",
-                      "turbo_lora", "resolutions")
+                      "sample_downscale", "sample_sampler", "sample_lcm_noise", "sample_lcm_noise_end", "turbo_lora",
+                      "resolutions")
 
 
 def probe_image_groups(runs: list[dict]) -> list[tuple[str, dict, list[dict]]]:
@@ -21446,6 +21473,24 @@ def build_page(local: bool = True):
                                              "(Spectral Progressive Diffusion), as in LC Speed Boost. Likeness probes "
                                              "and LoRA tests stay at full size. Not yet timed in RulZ AI Trainer: "
                                              "compare the pictures before relying on it.")
+                                w["sample_sampler"] = ui.select(SAMPLER_OPTIONS, value=d.sample_sampler,
+                                                                label="Sampler (H3 Image)").classes("w-72") \
+                                    .tooltip("MiniMax-H3-Image samples and probes: Euler is the model's own sampler. "
+                                             "LCM-style takes the clean estimate each step and puts fresh noise back "
+                                             "at the next level, which community reports find less crusty. Not "
+                                             "compared here: compare the pictures before relying on it.")
+                                w["sample_lcm_noise"] = ui.number("LCM noise (first step)", value=d.sample_lcm_noise,
+                                                                  min=0, max=1, step=0.05).classes("w-44") \
+                                    .tooltip("LCM-style sampler: how much fresh noise goes back on the first noisy "
+                                             "step (0 to 1). Default 0.95.")
+                                w["sample_lcm_noise_end"] = ui.number("LCM noise (last step)",
+                                                                      value=d.sample_lcm_noise_end, min=0, max=1,
+                                                                      step=0.05).classes("w-44") \
+                                    .tooltip("LCM-style sampler: the same on the last noisy step; the steps between "
+                                             "go in a straight line. Default 0.90.")
+                                for lcm_key in ("sample_lcm_noise", "sample_lcm_noise_end"):
+                                    w[lcm_key].bind_visibility_from(w["sample_sampler"], "value",
+                                                                    lambda x: x == "lcm")
 
                     # ---- Dataset
                     with sections.section("Basics", "Dataset", "Images, captions and resolution", "photo_library"):
@@ -22643,18 +22688,30 @@ def build_page(local: bool = True):
                             aspect0, mp0 = size_aspect(d.sample_width, d.sample_height)
                             w["sample_aspect"] = ui.select(SAMPLE_ASPECTS, value=aspect0, label="Sample aspect ratio") \
                                 .classes("w-52")
-                            w["sample_mp"] = ui.select(MP_OPTIONS, value=mp0, label="Sample resolution") \
-                                .classes("w-52")
+                            w["sample_mp"] = ui.select(SAMPLE_MP_OPTIONS, value=mp0, label="Sample resolution") \
+                                .classes("w-52") \
+                                .tooltip("The area a sample renders at. MiniMax-H3-Image is tuned for 16 MP (4096 x "
+                                         "4096) and renders badly at 1 MP and below (community reports, not "
+                                         "measured here): picking it moves this to 16 MP, with the downscale at 2.")
+                            w["sample_downscale"] = ui.number("Save samples at 1/n size", value=d.sample_downscale,
+                                                              min=1, max=4, step=1, precision=0).classes("w-44") \
+                                .tooltip("1 = save samples and likeness probes as rendered. 2 = save them at half the "
+                                         "width and height (each saved pixel is the average of a 2 x 2 block), "
+                                         "scored as saved: a 4096 sample is kept at 2048, a 2048 probe at 1024. "
+                                         "Not for video clips or self-training pictures.")
                             size_label = ui.label("").classes("rz-hint self-center")
 
                             def show_size(_=None):
                                 try:
                                     sw, sh = aspect_size(w["sample_aspect"].value, w["sample_mp"].value)
                                     size_label.text = f"= {sw} x {sh}"
+                                    n = int(w["sample_downscale"].value or 1)
+                                    if n > 1:
+                                        size_label.text += f", saved at {max(1, -(-sw // n))} x {max(1, -(-sh // n))}"
                                 except (TypeError, ValueError):
                                     size_label.text = ""
 
-                            for key in ("sample_aspect", "sample_mp"):
+                            for key in ("sample_aspect", "sample_mp", "sample_downscale"):
                                 w[key].on_value_change(show_size)
                             show_size()
                         with fields():
@@ -23691,7 +23748,8 @@ def build_page(local: bool = True):
                                                         precision=0).classes("w-36") \
                                 .tooltip("The face probe is size x size; the body probe is a 2:3 portrait with the "
                                          "same pixel count (1024: 832 x 1248), so it fits wherever samples of that "
-                                         "size do")
+                                         "size do. MiniMax-H3-Image renders badly this small: picking it moves "
+                                         "this to 2048 (saved at half size, see Save samples at 1/n size)")
                         subhead("Controller actions")
                         with fields():
                             w["likeness_normalize"] = ui.switch("Normalize face and body scores", value=d.likeness_normalize) \
