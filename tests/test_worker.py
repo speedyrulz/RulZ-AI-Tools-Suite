@@ -909,6 +909,8 @@ def test_the_card_list_is_none_when_it_cannot_be_read(rec, make, image):
 
 @pytest.mark.parametrize("name", ["t-oom-analyse", "t-oom-torch"])
 def test_out_of_memory_in_analyse_ends_the_worker(rec, make, image, monkeypatch, name):
+    if name == "t-oom-torch":
+        pytest.importorskip("torch")  # this fake engine raises PyTorch's own out-of-memory error
     fake_cards(monkeypatch)
     worker = make(name)
     with pytest.raises(NotEnoughVramError) as info:
