@@ -1131,6 +1131,11 @@ async function main(): Promise<void> {
     emit: (change) => {
       broadcast('guided:changed', change)
       phone.emit('guided:changed', change)
+    },
+    // S2: plan.json (proposals waiting for approval, the last Story check).
+    emitPlan: (change) => {
+      broadcast('guided:planChanged', change)
+      phone.emit('guided:planChanged', change)
     }
   })
   const guidedRuns = new GuidedRuns({
@@ -1144,6 +1149,12 @@ async function main(): Promise<void> {
     emit: (job) => {
       broadcast('guided:job', job)
       phone.emit('guided:job', job)
+    },
+    // S2 planning jobs: their own event, so an S1 listener of guided:job never gets one.
+    guided: guidedStore,
+    emitPlan: (job) => {
+      broadcast('guided:planJob', job)
+      phone.emit('guided:planJob', job)
     }
   })
   const guidedTable = guidedHandlers({ novel, store: guidedStore, runs: guidedRuns })

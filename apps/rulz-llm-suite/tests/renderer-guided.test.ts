@@ -95,6 +95,7 @@ function novelState(over: Record<string, unknown> = {}): NovelProjectState {
       { id: 'mara', name: 'Mara', kind: 'character', aliases: [], triggers: [], priority: 50, always: false, body: 'A ferry pilot.', problems: [] }
     ],
     style: { text: '', hash: '' },
+    outline: { format: 1, chapters: [] },
     words: {},
     blocked: null,
     ...over
@@ -272,11 +273,11 @@ describe('the form of a file', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('the checklist', () => {
-  it('shows done, to do, optional and next-stage items from the project and guided:get', () => {
+  it('shows done, to do, optional and chapter guide items from the project and guided:get', () => {
     const g = useGuided.getState()
     const list = guidedChecklist(novelState(), g.docs, g.story)
     const by = Object.fromEntries(list.items.map((i) => [i.id, i.status]))
-    expect(by).toMatchObject({ overview: 'done', style: 'missing', characters: 'done', places: 'missing', world: 'optional', groups: 'optional', items: 'optional', chapterGuide: 'later', write: 'later' })
+    expect(by).toMatchObject({ overview: 'done', style: 'missing', characters: 'done', places: 'missing', world: 'optional', groups: 'optional', items: 'optional', chapterGuide: 'missing', write: 'missing' })
   })
 
   it('loads the story and the doc list, and opens in the guided view for a guided story', () => {

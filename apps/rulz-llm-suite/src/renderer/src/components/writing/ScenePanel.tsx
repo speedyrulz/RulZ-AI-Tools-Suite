@@ -5,9 +5,19 @@ import { sceneHashKey } from '@shared/novelText'
 import { scenePath } from '../../lib/novelRun'
 import { sceneOf, summaryState, useNovel } from '../../stores/novel'
 import { Button, Field, NumberInput, Select } from '../ui'
-import { DraftArea, DraftInput, PanelSection, STATUS_LABELS } from './common'
+import { DraftArea, DraftInput, PanelSection, STATUS_LABELS, useChoiceCommit } from './common'
 
+/**
+ * The scene panel is keyed to the selected scene: drafts, choices and any "changed on another screen" notice belong to
+ * one scene, so Use mine can never apply to a different scene after the selection moves.
+ */
 export function ScenePanel() {
+  const target = useNovel((s) => s.target)
+  const sceneKey = target?.kind === 'scene' ? target.id : ''
+  return <ScenePanelBody key={sceneKey} />
+}
+
+function ScenePanelBody() {
   const target = useNovel((s) => s.target)
   const state = useNovel((s) => s.state)
   const hashes = useNovel((s) => s.hashes)
@@ -15,6 +25,11 @@ export function ScenePanel() {
   const blocked = !!state?.blocked
   const found = target?.kind === 'scene' ? sceneOf(state, target.id) : null
   const [planCount, setPlanCount] = useState<number | null>(5)
+  // Choices commit at once with the value they showed as the expectation (design 10.2, "the other way round").
+  const sceneId = found?.scene.id ?? ''
+  const povChoice = useChoiceCommit<string | null>(found?.scene.pov ?? null, (mine, was) => useNovel.getState().setScene(sceneId, 'pov', mine, { was }))
+  const presentChoice = useChoiceCommit<string[]>(found?.scene.present ?? [], (mine, was) => useNovel.getState().setScene(sceneId, 'present', mine, { was }))
+  const targetChoice = useChoiceCommit<number | null>(found?.scene.targetWords ?? null, (mine, was) => useNovel.getState().setScene(sceneId, 'targetWords', mine, { was }))
   if (!state || !found) {
     return <div className="p-4 text-xs text-faint">Open a scene to edit its title, beats, characters and summary.</div>
   }
@@ -33,13 +48,13 @@ export function ScenePanel() {
     <div className={blocked ? 'pointer-events-none opacity-60' : undefined}>
       <PanelSection title="Scene">
         <Field label="Title">
-          <DraftInput value={scene.title} onCommit={(v) => v.trim() && void store.setScene(scene.id, 'title', v.trim())} />
+          <DraftInput value={scene.title} onCommit={(v, was) => (v.trim() ? store.setScene(scene.id, 'title', v.trim(), { was }) : undefined)} />
         </Field>
         <Field label="Beats" hint="The plan the model follows">
-          <DraftArea value={scene.beats} rows={6} placeholder="What happens in this scene, in a few lines." onCommit={(v) => void store.setScene(scene.id, 'beats', v)} />
+          <DraftArea value={scene.beats} rows={6} placeholder="What happens in this scene, in a few lines." onCommit={(v, was) => store.setScene(scene.id, 'beats', v, { was })} />
         </Field>
         <Field label="Point of view">
-          <Select value={scene.pov ?? ''} aria-label="Point of view" onChange={(e) => void store.setScene(scene.id, 'pov', e.target.value || null)}>
+          <Select value={scene.pov ?? ''} aria-label="Point of view" onChange={(e) => void povChoice.run(e.target.value || null)}>
             <option value="">No one in particular</option>
             {scene.pov && !known.has(scene.pov) && <option value={scene.pov}>{scene.pov} (no such entry)</option>}
             {characters.map((c) => (
@@ -48,6 +63,7 @@ export function ScenePanel() {
               </option>
             ))}
           </Select>
+          {povChoice.notice}
         </Field>
         <Field label="Present" hint="Characters in the scene">
           {characters.length === 0 ? (
@@ -59,17 +75,19 @@ export function ScenePanel() {
                   <input
                     type="checkbox"
                     checked={scene.present.includes(c.id)}
-                    onChange={(e) => void store.setScene(scene.id, 'present', e.target.checked ? [...scene.present, c.id] : scene.present.filter((id) => id !== c.id))}
+                    onChange={(e) => void presentChoice.run(e.target.checked ? [...scene.present, c.id] : scene.present.filter((id) => id !== c.id))}
                   />
                   {c.name}
                 </label>
               ))}
             </div>
           )}
+          {presentChoice.notice}
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Target words">
-            <NumberInput className="w-full" value={scene.targetWords} placeholder="None" min={0} step={100} onChange={(v) => void store.setScene(scene.id, 'targetWords', v === null || v <= 0 ? null : Math.round(v))} />
+            <NumberInput className="w-full" value={scene.targetWords} placeholder="None" min={0} step={100} onChange={(v) => void targetChoice.run(v === null || v <= 0 ? null : Math.round(v))} />
+            {targetChoice.notice}
           </Field>
           <Field label="Status">
             <Select value={scene.status} aria-label="Status" onChange={(e) => void store.setScene(scene.id, 'status', e.target.value as SceneStatus)}>
@@ -114,21 +132,21 @@ export function ScenePanel() {
       <PanelSection title={`Chapter: ${chapter.title}`}>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Title">
-            <DraftInput value={chapter.title} onCommit={(v) => v.trim() && void store.patch([{ op: 'setChapter', chapterId: chapter.id, field: 'title', value: v.trim() }])} />
+            <DraftInput value={chapter.title} onCommit={(v, was) => (v.trim() ? store.setChapter(chapter.id, 'title', v.trim(), { was }) : undefined)} />
           </Field>
           <Field label="Act">
-            <DraftInput value={chapter.act} placeholder="Act I" onCommit={(v) => void store.patch([{ op: 'setChapter', chapterId: chapter.id, field: 'act', value: v.trim() }])} />
+            <DraftInput value={chapter.act} placeholder="Act I" onCommit={(v, was) => store.setChapter(chapter.id, 'act', v.trim(), { was })} />
           </Field>
         </div>
         <Field label="Chapter summary" hint="Used as “story so far” for later chapters">
           <DraftArea
             value={chapter.summary}
             rows={4}
-            onCommit={(v) => {
+            onCommit={(v, was) => {
               if (v === chapter.summary) return
               const ops: OutlineOp[] = [{ op: 'setChapter', chapterId: chapter.id, field: 'summary', value: v }]
               if (chapterKnown) ops.push({ op: 'setChapter', chapterId: chapter.id, field: 'summaryOf', value: sceneHashKey(chapterHashes as string[]) })
-              void store.patch(ops)
+              return store.patchChecked(ops, [{ chapter: chapter.id, field: 'summary', value: was }])
             }}
           />
         </Field>

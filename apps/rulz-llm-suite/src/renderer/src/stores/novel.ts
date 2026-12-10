@@ -19,6 +19,7 @@ import type {
   NovelStatePatchResult,
   NovelTextFile,
   OutlineChaptersReply,
+  OutlineExpect,
   OutlineOp,
   OutlineScenesReply,
   ProjectPatch,
@@ -34,7 +35,7 @@ import type {
 import type { SamplingParams, WireMessage } from '@shared/types'
 import { parseEntry } from '@shared/frontMatter'
 import { findingKey, locateQuote } from '@shared/novelChecks'
-import { newId } from '@shared/novelOutline'
+import { isOutlineConflict, newId } from '@shared/novelOutline'
 import {
   CHECK_SCHEMA,
   OUTLINE_CHAPTERS_SCHEMA,
@@ -108,6 +109,9 @@ import {
 import { modePromptExtra } from '@shared/modes'
 import { modeDefaultsOf, readyInstance, useModels } from './models'
 import { acquireModelLock, heldToken, isCloudModel, ModelLockCancelled, type ModelLockHold } from '../lib/modelLock'
+
+/** The result of an outline change that carried an expectation: 'conflict' = changed on another screen, nothing written. */
+export type PatchResult = 'ok' | 'conflict' | 'error'
 
 export type PanelTab = 'scene' | 'context' | 'checks' | 'state' | 'interview' | 'project'
 export type Target = { kind: 'scene'; id: string } | { kind: 'entry'; id: string } | null
@@ -276,8 +280,17 @@ interface NovelState {
   discardJournal: (path: string) => Promise<void>
   restoreSnapshot: (path: string, snapshot: string) => Promise<void>
   createMissingFile: (path: string) => Promise<void>
-  patch: (ops: OutlineOp[]) => Promise<boolean>
-  setScene: (sceneId: string, field: Extract<OutlineOp, { op: 'setScene' }>['field'], value: unknown) => Promise<void>
+  /** Applies outline ops; `expect` (compare-and-set, design 10.2) refuses the whole patch when a value changed meanwhile. */
+  patch: (ops: OutlineOp[], expect?: OutlineExpect[]) => Promise<boolean>
+  /**
+   * Like patch, but tells a conflict ('conflict': nothing was written, the state was reloaded, no toast) from any other
+   * failure ('error': shown as a toast, never retried without the expectation).
+   */
+  patchChecked: (ops: OutlineOp[], expect?: OutlineExpect[]) => Promise<PatchResult>
+  /** `was`: the value the field showed when editing began; sent as an expectation so a stale field cannot overwrite a newer value. */
+  setScene: (sceneId: string, field: Extract<OutlineOp, { op: 'setScene' }>['field'], value: unknown, was?: { was: unknown }) => Promise<PatchResult>
+  /** Sets one chapter field; `was` as for setScene. */
+  setChapter: (chapterId: string, field: Extract<OutlineOp, { op: 'setChapter' }>['field'], value: unknown, was?: { was: unknown }) => Promise<PatchResult>
   patchProject: (patch: ProjectPatch) => Promise<void>
   createEntry: (name: string, kind: BibleKind) => Promise<void>
   deleteScene: (sceneId: string) => Promise<void>
@@ -1493,21 +1506,31 @@ export const useNovel = create<NovelState>((set, get) => {
       await get().reloadState()
     },
 
-    patch: async (ops) => {
+    patch: async (ops, expect) => (await get().patchChecked(ops, expect)) === 'ok',
+
+    patchChecked: async (ops, expect) => {
       const folder = get().folder
-      if (!folder || get().state?.blocked) return false
+      if (!folder || get().state?.blocked) return 'error'
       try {
-        applyState(await invoke('novel:outlinePatch', folder, ops))
-        return true
+        applyState(await (expect && expect.length > 0 ? invoke('novel:outlinePatch', folder, ops, expect) : invoke('novel:outlinePatch', folder, ops)))
+        return 'ok'
       } catch (e) {
-        toast.error(errorMessage(e))
-        return false
+        const message = errorMessage(e)
+        if (expect && expect.length > 0 && isOutlineConflict(message)) {
+          // Nothing was written. Show what the other screen did; the field keeps the author's text and offers Use mine.
+          await get().reloadState()
+          return 'conflict'
+        }
+        toast.error(message)
+        return 'error'
       }
     },
 
-    setScene: async (sceneId, field, value) => {
-      await get().patch([{ op: 'setScene', sceneId, field, value }])
-    },
+    setScene: async (sceneId, field, value, was) =>
+      get().patchChecked([{ op: 'setScene', sceneId, field, value }], was ? [{ scene: sceneId, field, value: was.was }] : undefined),
+
+    setChapter: async (chapterId, field, value, was) =>
+      get().patchChecked([{ op: 'setChapter', chapterId, field, value }], was ? [{ chapter: chapterId, field, value: was.was }] : undefined),
 
     patchProject: async (patch) => {
       const folder = get().folder

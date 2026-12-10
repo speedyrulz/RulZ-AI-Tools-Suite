@@ -1,7 +1,9 @@
 import { CircleCheck, CircleDashed, CircleDot, Circle, MapPin, ScrollText, StickyNote, UserRound } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { BibleKind, SceneStatus } from '@shared/novel'
+import { DraftCore } from '../../lib/draftCore'
 import { cn } from '../../lib/format'
+import type { PatchResult } from '../../stores/novel'
 import { Button, Dialog, Field, Input, Textarea } from '../ui'
 
 export const STATUS_LABELS: Record<SceneStatus, string> = { idea: 'Idea', beats: 'Beats', draft: 'Draft', revised: 'Revised' }
@@ -139,57 +141,104 @@ export function ConfirmDialog({
 }
 
 /**
- * A value edited as text and committed after a pause, on blur and on unmount, so nothing typed is lost
- * when the user clicks elsewhere. Outside changes show up when the field is not being typed in.
+ * What a field commit may answer. 'conflict' (an outline field that changed on another screen meanwhile, design 10.2) keeps the
+ * typed text in the field and shows Use mine / Discard mine; anything else, or nothing, is the old behaviour.
  */
-export function useDraft(value: string, commit: (v: string) => void, delay = 700): { draft: string; setDraft: (v: string) => void; flush: () => void } {
-  const [draft, setDraftState] = useState(value)
-  const state = useRef({ draft: value, dirty: false, commit, timer: null as ReturnType<typeof setTimeout> | null })
-  state.current.commit = commit
-  const flush = (): void => {
-    const s = state.current
-    if (s.timer) clearTimeout(s.timer)
-    s.timer = null
-    if (!s.dirty) return
-    s.dirty = false
-    s.commit(s.draft)
-  }
-  useEffect(() => {
-    if (!state.current.dirty) {
-      state.current.draft = value
-      setDraftState(value)
-    }
-  }, [value])
-  useEffect(() => () => flush(), [])
-  const setDraft = (v: string): void => {
-    const s = state.current
-    s.draft = v
-    s.dirty = true
-    setDraftState(v)
-    if (s.timer) clearTimeout(s.timer)
-    s.timer = setTimeout(flush, delay)
-  }
-  return { draft, setDraft, flush }
-}
+export type DraftCommit = (v: string, began: string) => unknown
 
-export function DraftInput({ value, onCommit, placeholder, className, id }: { value: string; onCommit: (v: string) => void; placeholder?: string; className?: string; id?: string }) {
-  const { draft, setDraft, flush } = useDraft(value, onCommit)
+/** "This changed on another screen" with Use mine (sends again, based on the new value) and Discard mine. */
+export function ConflictNotice({ onKeep, onDiscard }: { onKeep: () => void; onDiscard: () => void }) {
   return (
-    <Input
-      id={id}
-      className={className}
-      value={draft}
-      placeholder={placeholder}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={flush}
-      onKeyDown={(e) => e.key === 'Enter' && flush()}
-    />
+    <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-warn-text">
+      <span>This changed on another screen.</span>
+      <Button size="sm" onClick={onKeep}>
+        Use mine
+      </Button>
+      <Button size="sm" variant="ghost" onClick={onDiscard}>
+        Discard mine
+      </Button>
+    </div>
   )
 }
 
-export function DraftArea({ value, onCommit, placeholder, rows = 4, className }: { value: string; onCommit: (v: string) => void; placeholder?: string; rows?: number; className?: string }) {
-  const { draft, setDraft, flush } = useDraft(value, onCommit)
-  return <Textarea rows={rows} className={className} value={draft} placeholder={placeholder} onChange={(e) => setDraft(e.target.value)} onBlur={flush} />
+/**
+ * A value edited as text and committed after a pause, on blur and on unmount, so nothing typed is lost
+ * when the user clicks elsewhere. Outside changes show up when the field is not being typed in.
+ * `commit(value, began)`: `began` is the value the field showed when editing began, for a compare-and-set commit.
+ * When it answers 'conflict' the typed text stays in the field (and is not committed again, not even on blur) until
+ * `keepMine` (sends again, based on the value shown now) or `discardMine`.
+ */
+export function useDraft(
+  value: string,
+  commit: DraftCommit,
+  delay = 700
+): { draft: string; setDraft: (v: string) => void; flush: () => void; conflict: boolean; keepMine: () => void; discardMine: () => void } {
+  const [, bump] = useState(0)
+  const core = useRef<DraftCore | null>(null)
+  if (!core.current) core.current = new DraftCore(value, commit, () => bump((n) => n + 1))
+  const c = core.current
+  c.commit = commit
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const flush = (): void => {
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = null
+    void c.flush()
+  }
+  useEffect(() => {
+    c.setValue(value)
+  }, [value, c])
+  useEffect(() => () => flush(), [])
+  const setDraft = (v: string): void => {
+    c.type(v)
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = setTimeout(flush, delay)
+  }
+  return { draft: c.draft, setDraft, flush, conflict: c.conflict, keepMine: () => c.keepMine(), discardMine: () => c.discardMine() }
+}
+
+/**
+ * For fields that commit at once (a choice, a list of checkboxes, a number): `send(mine, was)` gets the value the field
+ * showed when the choice was made. On a conflict the screen already shows the other value; `notice` offers Use mine
+ * (sends the choice again, based on the value shown now) and Discard mine.
+ */
+export function useChoiceCommit<T>(shown: T, send: (mine: T, was: T) => Promise<PatchResult>): { run: (mine: T) => Promise<void>; notice: ReactNode } {
+  const latest = useRef({ shown, send })
+  latest.current = { shown, send }
+  const [mine, setMine] = useState<{ v: T } | null>(null)
+  const run = async (v: T): Promise<void> => {
+    const r = await latest.current.send(v, latest.current.shown)
+    setMine(r === 'conflict' ? { v } : null)
+  }
+  const notice = mine ? <ConflictNotice onKeep={() => void run(mine.v)} onDiscard={() => setMine(null)} /> : null
+  return { run, notice }
+}
+
+export function DraftInput({ value, onCommit, placeholder, className, id }: { value: string; onCommit: DraftCommit; placeholder?: string; className?: string; id?: string }) {
+  const { draft, setDraft, flush, conflict, keepMine, discardMine } = useDraft(value, onCommit)
+  return (
+    <>
+      <Input
+        id={id}
+        className={className}
+        value={draft}
+        placeholder={placeholder}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={flush}
+        onKeyDown={(e) => e.key === 'Enter' && flush()}
+      />
+      {conflict && <ConflictNotice onKeep={keepMine} onDiscard={discardMine} />}
+    </>
+  )
+}
+
+export function DraftArea({ value, onCommit, placeholder, rows = 4, className }: { value: string; onCommit: DraftCommit; placeholder?: string; rows?: number; className?: string }) {
+  const { draft, setDraft, flush, conflict, keepMine, discardMine } = useDraft(value, onCommit)
+  return (
+    <>
+      <Textarea rows={rows} className={className} value={draft} placeholder={placeholder} onChange={(e) => setDraft(e.target.value)} onBlur={flush} />
+      {conflict && <ConflictNotice onKeep={keepMine} onDiscard={discardMine} />}
+    </>
+  )
 }
 
 /** "Saved 10:15" style time of an ISO string, for the journal banner. */

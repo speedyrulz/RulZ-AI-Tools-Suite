@@ -17,7 +17,7 @@ export function novelPhoneHandlers(store: NovelStore): PhoneHandlerTable {
     'novel:closeProject': (owner, folder) => runAs(owner, () => store.closeProject(folder, owner)),
     'novel:readFile': (_owner, folder, path) => store.readFile(folder, path),
     'novel:saveFile': (owner, req) => runAs(owner, () => store.saveFile(req)),
-    'novel:outlinePatch': (owner, folder, ops) => runAs(owner, () => store.outlinePatch(folder, ops)),
+    'novel:outlinePatch': (owner, folder, ops, expect) => runAs(owner, () => store.outlinePatch(folder, ops, expect)),
     'novel:projectPatch': (owner, folder, patch) => runAs(owner, () => store.projectPatch(folder, patch)),
     'novel:createEntry': (owner, folder, name, kind) => runAs(owner, () => store.createEntry(folder, name, kind)),
     'novel:deleteScene': (owner, folder, sceneId) => runAs(owner, () => store.deleteScene(folder, sceneId)),

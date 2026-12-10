@@ -1,9 +1,9 @@
 import { AlertTriangle, ArrowDown, ArrowUp, ChevronRight, Ellipsis, FilePlus2, FolderInput, GripVertical, Pencil, Plus, ScanSearch, Trash2 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import type { NovelChapter, NovelScene } from '@shared/novel'
 import { cn, formatNumber } from '../../lib/format'
 import { scenePath } from '../../lib/novelRun'
-import { liveWords, useNovel } from '../../stores/novel'
+import { liveWords, useNovel, type PatchResult } from '../../stores/novel'
 import { Button, DropdownMenu, IconButton, Input, Tooltip, type MenuItem } from '../ui'
 import { ConfirmDialog, NameDialog, STATUS_LABELS, StatusIcon } from './common'
 
@@ -60,8 +60,17 @@ export function OutlineTree() {
     else if (ci < outline.chapters.length - 1) void store.patch([{ op: 'moveScene', sceneId: scene.id, toChapterId: outline.chapters[ci + 1].id, index: 0 }])
   }
 
-  const renameField = (value: string, commit: (v: string) => void): ReactNode => (
-    <RenameInput value={value} onCommit={(v) => { commit(v); setRenaming(null) }} onCancel={() => setRenaming(null)} />
+  // A rename sends the title it started from as the expectation; on a conflict the input stays open (Use mine / Discard mine).
+  const renameField = (value: string, commit: (v: string, was: string) => Promise<PatchResult>): ReactNode => (
+    <RenameInput
+      value={value}
+      onCommit={async (v, was) => {
+        const r = await commit(v, was)
+        if (r !== 'conflict') setRenaming(null)
+        return r
+      }}
+      onCancel={() => setRenaming(null)}
+    />
   )
 
   return (
@@ -119,7 +128,7 @@ export function OutlineTree() {
                 {renaming?.kind === 'chapter' && renaming.id === chapter.id ? (
                   <div className="flex min-w-0 flex-1 items-center gap-1 px-1.5 py-1">
                     <ChevronRight size={13} className={cn('shrink-0 text-faint', open && 'rotate-90')} />
-                    {renameField(chapter.title, (v) => void store.patch([{ op: 'setChapter', chapterId: chapter.id, field: 'title', value: v }]))}
+                    {renameField(chapter.title, (v, was) => store.setChapter(chapter.id, 'title', v, { was }))}
                   </div>
                 ) : (
                   <button
@@ -161,9 +170,10 @@ export function OutlineTree() {
                       dropHere={dropAt === `s:${scene.id}`}
                       blocked={blocked}
                       onOpen={() => void store.selectScene(scene.id)}
-                      onRename={(v) => {
-                        void store.setScene(scene.id, 'title', v)
-                        setRenaming(null)
+                      onRename={async (v, was) => {
+                        const r = await store.setScene(scene.id, 'title', v, { was })
+                        if (r !== 'conflict') setRenaming(null)
+                        return r
                       }}
                       onCancelRename={() => setRenaming(null)}
                       onDragOver={() => setDropAt(`s:${scene.id}`)}
@@ -262,23 +272,61 @@ function ChapterWords({ chapter }: { chapter: NovelChapter }) {
   return <span className="shrink-0 pr-1 text-[11px] text-faint tabular-nums">{formatNumber(words)}</span>
 }
 
-function RenameInput({ value, onCommit, onCancel }: { value: string; onCommit: (v: string) => void; onCancel: () => void }) {
+function RenameInput({ value, onCommit, onCancel }: { value: string; onCommit: (v: string, was: string) => Promise<PatchResult>; onCancel: () => void }) {
   const [v, setV] = useState(value)
+  const [conflict, setConflict] = useState(false)
+  // The title the field started from; the expectation of the commit.
+  const began = useRef(value)
+  const busy = useRef(false)
+  const send = (text: string): void => {
+    if (busy.current) return
+    busy.current = true
+    void onCommit(text, began.current).then((r) => {
+      busy.current = false
+      if (r === 'conflict') setConflict(true)
+    })
+  }
+  const submit = (): void => {
+    if (conflict) return
+    if (v.trim() && v.trim() !== began.current) send(v.trim())
+    else onCancel()
+  }
   return (
-    <Input
-      autoFocus
-      className="h-7 flex-1"
-      aria-label="New title"
-      value={v}
-      onClick={(e) => e.stopPropagation()}
-      onChange={(e) => setV(e.target.value)}
-      onBlur={() => (v.trim() && v.trim() !== value ? onCommit(v.trim()) : onCancel())}
-      onKeyDown={(e) => {
-        e.stopPropagation()
-        if (e.key === 'Enter') (v.trim() && v.trim() !== value ? onCommit(v.trim()) : onCancel())
-        else if (e.key === 'Escape') onCancel()
-      }}
-    />
+    <>
+      <Input
+        autoFocus
+        className="h-7 min-w-0 flex-1"
+        aria-label="New title"
+        value={v}
+        onClick={(e) => e.stopPropagation()}
+        onChange={(e) => setV(e.target.value)}
+        onBlur={submit}
+        onKeyDown={(e) => {
+          e.stopPropagation()
+          if (e.key === 'Enter') submit()
+          else if (e.key === 'Escape') onCancel()
+        }}
+      />
+      {conflict && (
+        <span role="alert" className="flex shrink-0 items-center gap-1 text-[11px] text-warn-text">
+          Changed on another screen
+          <button
+            className="rounded px-1 text-link hover:bg-hover"
+            onClick={() => {
+              // Based on the title shown now (the project was reloaded).
+              began.current = value
+              setConflict(false)
+              send(v.trim())
+            }}
+          >
+            Use mine
+          </button>
+          <button className="rounded px-1 text-link hover:bg-hover" onClick={onCancel}>
+            Discard mine
+          </button>
+        </span>
+      )}
+    </>
   )
 }
 
@@ -303,7 +351,7 @@ function SceneRow({
   blocked: boolean
   menu: (MenuItem | 'sep')[]
   onOpen: () => void
-  onRename: (v: string) => void
+  onRename: (v: string, was: string) => Promise<PatchResult>
   onCancelRename: () => void
   onDragOver: () => void
   onDragLeave: () => void

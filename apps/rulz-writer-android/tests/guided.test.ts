@@ -28,7 +28,7 @@ const { useProject } = await import('../src/stores/project')
 const { fileBody, headingRefusal, openForm, buildSaveRequest } = await import('../src/lib/guidedForm')
 
 const FOLDER = 'C:\\Novels\\Ferry'
-const story = (rev = 1): GuidedStory => ({ format: 1, rev, createdAt: '2026-12-11T10:00:00.000Z', setup: { planning: 'chapters', length: 'novel', continuityModelId: null } })
+const story = (rev = 1): GuidedStory => ({ format: 1, rev, createdAt: '2026-12-11T10:00:00.000Z', setup: { planning: 'chapters', length: 'novel', continuityModelId: null, chapters: null, scenesPerChapter: null, wordsPerScene: null } })
 const entry = (id: string, name: string, kind: 'character' | 'place' | 'lore' | 'other', body = ''): NovelProjectState['bible'][number] => ({ id, name, kind, aliases: [], triggers: [], priority: 50, always: false, body, problems: [] })
 const projectState = (bible: NovelProjectState['bible'], styleText = ''): NovelProjectState =>
   ({
@@ -36,7 +36,8 @@ const projectState = (bible: NovelProjectState['bible'], styleText = ''): NovelP
     project: { title: 'Ferry', povTense: 'Close third, past' },
     bible,
     style: { path: 'style.md', text: styleText, hash: 'sh', meta: { bom: false, eol: 'lf' }, readOnly: false, journal: null },
-    words: {}
+    words: {},
+    outline: { format: 1, chapters: [] }
   }) as unknown as NovelProjectState
 const fileOf = (text: string, hash: string) => ({ path: 'x.md', text, hash, meta: { bom: false, eol: 'lf' }, readOnly: false, journal: null })
 const MARA = '---\nname: Mara\nkind: character\ntemplate: character\n---\nA ferry pilot.\n\n## Role\nPilot\n\n## Look\nTall.\n'
@@ -85,8 +86,8 @@ describe('guided: checklist and loading', () => {
       ['World and rules', 'optional'],
       ['Groups', 'optional'],
       ['Important items', 'optional'],
-      ['Chapter guide', 'later'],
-      ['Write', 'later']
+      ['Chapter guide', 'missing'],
+      ['Write', 'missing']
     ])
     expect(list.items.find((i) => i.id === 'characters')?.entryIds).toEqual(['mara'])
     expect(list.otherEntries).toEqual(['guild'])

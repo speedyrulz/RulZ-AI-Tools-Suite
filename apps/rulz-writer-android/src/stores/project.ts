@@ -1,9 +1,9 @@
 import { toast } from 'sonner'
 import { create } from 'zustand'
-import type { NovelProjectState, NovelProjectSummary, NovelStatePatchResult, NovelTrashItem, OutlineOp, StateOp } from '@shared/novel'
+import type { NovelProjectState, NovelProjectSummary, NovelStatePatchResult, NovelTrashItem, OutlineExpect, OutlineOp, StateOp } from '@shared/novel'
 import { errorMessage } from '../lib/format'
 import { link } from '../lib/remote'
-import { findChapter, findScene } from '@shared/novelOutline'
+import { findChapter, findScene, isOutlineConflict, OUTLINE_CONFLICT_MESSAGE } from '@shared/novelOutline'
 import { scenePath } from '../lib/outlineOps'
 import { discardDraftFor, useScene } from './editor'
 
@@ -21,7 +21,13 @@ interface ProjectStore {
   reopen: () => Promise<void>
   close: () => Promise<void>
   setState: (state: NovelProjectState) => void
-  patchOutline: (ops: OutlineOp[]) => Promise<boolean>
+  /** `expect`: what the fields were when editing began; a change on another screen refuses the patch (shows the toast). */
+  patchOutline: (ops: OutlineOp[], expect?: OutlineExpect[]) => Promise<boolean>
+  /**
+   * Like patchOutline, but a refused expectation is reported as 'conflict' (no toast; the project is read again) so the
+   * field can keep the author's text and offer Use mine / Discard mine.
+   */
+  patchOutlineChecked: (ops: OutlineOp[], expect: OutlineExpect[]) => Promise<'ok' | 'conflict' | 'error'>
   statePatch: (ops: StateOp[]) => Promise<NovelStatePatchResult | null>
   deleteScene: (sceneId: string) => Promise<boolean>
   deleteChapter: (chapterId: string) => Promise<boolean>
@@ -31,6 +37,9 @@ interface ProjectStore {
   setModel: (modelId: string | null) => Promise<void>
   dismissFinding: (sceneId: string, key: string, dismissed: boolean) => Promise<void>
 }
+
+/** Bumped whenever a project is opened, reloaded or closed; a late answer of an older one is dropped. */
+let epoch = 0
 
 export const useProject = create<ProjectStore>((set, get) => {
   /** Runs a call that returns the new project state, keeps it, and reports a refusal. */
@@ -86,6 +95,7 @@ export const useProject = create<ProjectStore>((set, get) => {
       try {
         const state = await link.invoke('novel:createProject', title.trim())
         await get().close()
+        epoch++
         set({ state, trash: [] })
         void get().loadList()
         return true
@@ -96,8 +106,10 @@ export const useProject = create<ProjectStore>((set, get) => {
     },
 
     open: async (folder) => {
+      const mine = ++epoch
       try {
         const state = await link.invoke('novel:openProject', folder)
+        if (mine !== epoch) return false
         const old = get().state
         if (old && old.folder !== folder) void link.invoke('novel:closeProject', old.folder).catch(() => undefined)
         set({ state, trash: [] })
@@ -111,22 +123,49 @@ export const useProject = create<ProjectStore>((set, get) => {
     reopen: async () => {
       const folder = get().state?.folder
       if (!folder) return
+      const mine = ++epoch
       try {
-        set({ state: await link.invoke('novel:openProject', folder) })
+        const state = await link.invoke('novel:openProject', folder)
+        // Dropped when another project was opened or closed meanwhile, or a newer reload started.
+        if (mine === epoch && get().state?.folder === folder) set({ state })
       } catch (e) {
-        toast.error(`Couldn’t open the project again: ${errorMessage(e)}`)
+        if (mine === epoch) toast.error(`Couldn’t open the project again: ${errorMessage(e)}`)
       }
     },
 
     close: async () => {
       const folder = get().state?.folder
+      epoch++
       set({ state: null, trash: [] })
       if (folder) await link.invoke('novel:closeProject', folder).catch(() => undefined)
     },
 
     setState: (state) => set({ state }),
 
-    patchOutline: (ops) => withState((folder) => link.invoke('novel:outlinePatch', folder, ops)),
+    patchOutline: async (ops, expect) => {
+      const result = await get().patchOutlineChecked(ops, expect ?? [])
+      if (result === 'conflict') toast.error(OUTLINE_CONFLICT_MESSAGE)
+      return result === 'ok'
+    },
+
+    patchOutlineChecked: async (ops, expect) => {
+      const folder = get().state?.folder
+      if (!folder) return 'error'
+      try {
+        // Without expectations the call is the one older computers know.
+        const state = await (expect.length > 0 ? link.invoke('novel:outlinePatch', folder, ops, expect) : link.invoke('novel:outlinePatch', folder, ops))
+        if (get().state?.folder === folder) set({ state })
+        return 'ok'
+      } catch (e) {
+        const message = errorMessage(e)
+        if (isOutlineConflict(message)) {
+          await get().reopen()
+          return 'conflict'
+        }
+        toast.error(message)
+        return 'error'
+      }
+    },
 
     statePatch: async (ops) => {
       const folder = get().state?.folder
@@ -158,7 +197,8 @@ export const useProject = create<ProjectStore>((set, get) => {
       const folder = get().state?.folder
       if (!folder) return
       try {
-        set({ trash: await link.invoke('novel:trash', folder) })
+        const trash = await link.invoke('novel:trash', folder)
+        if (get().state?.folder === folder) set({ trash })
       } catch (e) {
         toast.error(errorMessage(e))
       }

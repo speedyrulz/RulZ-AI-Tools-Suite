@@ -290,6 +290,21 @@ export type OutlineOp =
   | { op: 'moveScene'; sceneId: string; toChapterId: string; index: number }
   /** Adds an orphan file from manuscript\ as a scene. */
   | { op: 'adoptFile'; file: string; chapterId: string; sceneId: string; index: number | null }
+  /** Removes a blank scene (novelOutline.ts isBlankScene); refused if it is not blank or is the chapter's last scene. */
+  | { op: 'removeBlankScene'; sceneId: string }
+  /** Removes a blank chapter (novelOutline.ts isBlankChapter) with its blank scenes. */
+  | { op: 'removeBlankChapter'; chapterId: string }
+
+/**
+ * A compare-and-set condition for novel:outlinePatch, checked on fresh data right before the ops are applied
+ * (novelOutline.ts checkOutlineExpect). A failed one refuses the whole patch with OutlineConflictError.
+ */
+export type OutlineExpect =
+  /** The scene's field deep-equals `value` (lists such as present and sticky are compared in order). */
+  | { scene: string; field: SceneField; value: unknown }
+  | { chapter: string; field: ChapterField; value: unknown }
+  /** The chapter's scene ids are exactly these, in this order. */
+  | { chapterScenes: string; sceneIds: string[] }
 
 export type ProjectPatch = Partial<Pick<NovelProject, 'title' | 'modelId' | 'sampling' | 'adapters' | 'budget' | 'povTense' | 'recording'>>
 
@@ -539,8 +554,11 @@ export interface NovelIpcInvoke {
   /** Unsaved-edit journal (debounced by the renderer); a successful save removes it. */
   'novel:journal': (folder: string, path: string, text: string, baseHash: string) => void
   'novel:discardJournal': (folder: string, path: string) => void
-  /** Applies ops in order and writes outline.json; creates empty scene files for new scenes. */
-  'novel:outlinePatch': (folder: string, ops: OutlineOp[]) => NovelProjectState
+  /**
+   * Applies ops in order and writes outline.json; creates empty scene files for new scenes. `expect` (optional) is
+   * checked on fresh data first; a failed check writes nothing and throws OUTLINE_CONFLICT_MESSAGE + the detail.
+   */
+  'novel:outlinePatch': (folder: string, ops: OutlineOp[], expect?: OutlineExpect[]) => NovelProjectState
   'novel:projectPatch': (folder: string, patch: ProjectPatch) => NovelProject
   /** Creates bible/<id>.md with front matter; returns the new entry. */
   'novel:createEntry': (folder: string, name: string, kind: BibleKind) => BibleEntry

@@ -1,6 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import type { NovelOutline } from '@shared/novel'
-import { applyOutlineOps, emptyOutline, findScene, newId, removeChapter, removeScene, reinsert, sceneFileName, slugify } from '@shared/novelOutline'
+import {
+  applyOutlineOps,
+  checkOutlineExpect,
+  emptyOutline,
+  findScene,
+  isBlankChapter,
+  isBlankScene,
+  isOutlineConflict,
+  newId,
+  OUTLINE_CONFLICT_MESSAGE,
+  OutlineConflictError,
+  removeChapter,
+  removeScene,
+  reinsert,
+  sceneFileName,
+  slugify
+} from '@shared/novelOutline'
 
 function sample(): NovelOutline {
   const scene = (id: string, file: string) => ({ id, title: id, file, beats: '', summary: '', summaryOf: '', status: 'idea' as const, pov: null, present: [], sticky: [], targetWords: null })
@@ -140,5 +156,180 @@ describe('removal helpers', () => {
     expect(reinsert(r.outline, { kind: 'chapter', index: 50, chapter: r.chapter }).chapters.map((c) => c.id)).toEqual(['c2', 'c1'])
     expect(() => reinsert(sample(), { kind: 'chapter', index: 0, chapter: r.chapter })).toThrow(/same id/)
     expect(emptyOutline().chapters).toEqual([])
+  })
+})
+
+// The createProject placeholder: "Chapter 1" with a blank "Scene 1" (src/main/novel/store.ts createProject).
+function placeholder(): NovelOutline {
+  return {
+    format: 1,
+    chapters: [
+      {
+        id: 'c-p',
+        title: 'Chapter 1',
+        act: '',
+        summary: '',
+        summaryOf: '',
+        scenes: [{ id: 's-p', title: 'Scene 1', file: '01-scene-1-p.md', beats: '', summary: '', summaryOf: '', status: 'idea', pov: null, present: [], sticky: [], targetWords: null }]
+      }
+    ]
+  }
+}
+
+describe('blank rules', () => {
+  it('counts the createProject placeholder as blank', () => {
+    const o = placeholder()
+    expect(isBlankScene(o.chapters[0].scenes[0], 0)).toBe(true)
+    expect(isBlankChapter(o.chapters[0], {})).toBe(true)
+    expect(isBlankChapter({ ...o.chapters[0], title: 'untitled chapter' }, {})).toBe(true)
+    expect(isBlankChapter({ ...o.chapters[0], title: ' Chapter 12 ' }, {})).toBe(true)
+  })
+
+  it('does not count the scene title, but every other field and words', () => {
+    const s = placeholder().chapters[0].scenes[0]
+    expect(isBlankScene({ ...s, title: 'The ferry' }, 0)).toBe(true)
+    expect(isBlankScene({ ...s, beats: 'x' }, 0)).toBe(false)
+    expect(isBlankScene({ ...s, summary: 'x' }, 0)).toBe(false)
+    expect(isBlankScene({ ...s, summaryOf: 'abc' }, 0)).toBe(false)
+    expect(isBlankScene({ ...s, pov: 'mara' }, 0)).toBe(false)
+    expect(isBlankScene({ ...s, present: ['mara'] }, 0)).toBe(false)
+    expect(isBlankScene({ ...s, sticky: ['mara'] }, 0)).toBe(false)
+    expect(isBlankScene(s, 1)).toBe(false)
+  })
+
+  it('a renamed chapter, an act, a synopsis or a written scene is not blank', () => {
+    const c = placeholder().chapters[0]
+    expect(isBlankChapter({ ...c, title: 'The ferry' }, {})).toBe(false)
+    expect(isBlankChapter({ ...c, act: 'Act I' }, {})).toBe(false)
+    expect(isBlankChapter({ ...c, summary: 'Mara crosses.' }, {})).toBe(false)
+    expect(isBlankChapter(c, { 'manuscript/01-scene-1-p.md': 0 })).toBe(true)
+    expect(isBlankChapter(c, { 'manuscript/01-scene-1-p.md': 3 })).toBe(false)
+  })
+})
+
+describe('checkOutlineExpect', () => {
+  it('passes when every expectation holds', () => {
+    const o = sample()
+    o.chapters[0].scenes[0].present = ['mara', 'joss']
+    expect(() =>
+      checkOutlineExpect(o, [
+        { scene: 's1', field: 'present', value: ['mara', 'joss'] },
+        { scene: 's1', field: 'pov', value: null },
+        { scene: 's2', field: 'title', value: 's2' },
+        { chapter: 'c1', field: 'title', value: 'One' },
+        { chapter: 'c2', field: 'summary', value: '' },
+        { chapterScenes: 'c1', sceneIds: ['s1', 's2'] }
+      ])
+    ).not.toThrow()
+    expect(() => checkOutlineExpect(o, [])).not.toThrow()
+  })
+
+  it('throws a conflict for each kind that does not hold, lists compared in order', () => {
+    const o = sample()
+    o.chapters[0].scenes[0].present = ['mara', 'joss']
+    const fails = (e: Parameters<typeof checkOutlineExpect>[1][number]) => {
+      try {
+        checkOutlineExpect(o, [e])
+      } catch (err) {
+        expect(err).toBeInstanceOf(OutlineConflictError)
+        expect((err as Error).message.startsWith(OUTLINE_CONFLICT_MESSAGE)).toBe(true)
+        expect(isOutlineConflict((err as Error).message)).toBe(true)
+        return
+      }
+      throw new Error('expected a conflict')
+    }
+    fails({ scene: 's1', field: 'present', value: ['joss', 'mara'] })
+    fails({ scene: 's1', field: 'beats', value: 'old beats' })
+    fails({ scene: 'gone', field: 'title', value: 'x' })
+    fails({ chapter: 'c1', field: 'act', value: 'Act I' })
+    fails({ chapter: 'gone', field: 'title', value: 'x' })
+    fails({ chapterScenes: 'c1', sceneIds: ['s2', 's1'] })
+    fails({ chapterScenes: 'c1', sceneIds: ['s1'] })
+    fails({ chapterScenes: 'gone', sceneIds: [] })
+  })
+
+  it('refuses a malformed expectation with a plain error', () => {
+    expect(() => checkOutlineExpect(sample(), [{ scene: 's1', field: 'nope', value: 1 } as never])).toThrow(/not a scene field/)
+    expect(() => checkOutlineExpect(sample(), [{ chapter: 'c1', field: 'beats', value: 1 } as never])).toThrow(/not a chapter field/)
+    expect(() => checkOutlineExpect(sample(), [{ what: 1 } as never])).toThrow(/not an outline expectation/)
+    try {
+      checkOutlineExpect(sample(), [{ what: 1 } as never])
+    } catch (err) {
+      expect(err).not.toBeInstanceOf(OutlineConflictError)
+    }
+  })
+})
+
+describe('removeBlankScene and removeBlankChapter', () => {
+  it('removes a blank scene and reports its file', () => {
+    const o = sample()
+    const { outline, removedFiles, createdFiles } = applyOutlineOps(o, [{ op: 'removeBlankScene', sceneId: 's1' }], ['01-a-s1.md', '02-b-s2.md'])
+    expect(outline.chapters[0].scenes.map((s) => s.id)).toEqual(['s2'])
+    expect(removedFiles).toEqual(['01-a-s1.md'])
+    expect(createdFiles).toEqual([])
+  })
+
+  it('a 0-byte file is blank, a file with words or a journal (nonEmptyFiles, any case) is not', () => {
+    const run = (nonEmpty: string[]) => () => applyOutlineOps(sample(), [{ op: 'removeBlankScene', sceneId: 's1' }], [], { nonEmptyFiles: new Set(nonEmpty) })
+    expect(run([])).not.toThrow()
+    expect(run(['02-b-s2.md'])).not.toThrow()
+    expect(run(['01-A-S1.MD'])).toThrow(OutlineConflictError)
+  })
+
+  it('refuses a scene that is not blank, and a chapter last scene', () => {
+    const o = sample()
+    o.chapters[0].scenes[0].beats = 'A plan.'
+    expect(() => applyOutlineOps(o, [{ op: 'removeBlankScene', sceneId: 's1' }], [])).toThrow(OutlineConflictError)
+    let err: unknown
+    try {
+      applyOutlineOps(sample(), [{ op: 'removeBlankScene', sceneId: 's3' }], [])
+    } catch (e) {
+      err = e
+    }
+    expect((err as Error).message).toMatch(/last scene cannot be removed/)
+    expect(err).not.toBeInstanceOf(OutlineConflictError)
+    expect(() => applyOutlineOps(sample(), [{ op: 'removeBlankScene', sceneId: 'nope' }], [])).toThrow(/no scene with id/)
+  })
+
+  it('removes a blank chapter with all its scene files', () => {
+    const o = placeholder()
+    o.chapters.push({ ...sample().chapters[0], id: 'c-real', title: 'The ferry' })
+    const { outline, removedFiles } = applyOutlineOps(o, [{ op: 'removeBlankChapter', chapterId: 'c-p' }], [])
+    expect(outline.chapters.map((c) => c.id)).toEqual(['c-real'])
+    expect(removedFiles).toEqual(['01-scene-1-p.md'])
+    // The last chapter may go too: an outline can be empty.
+    expect(applyOutlineOps(placeholder(), [{ op: 'removeBlankChapter', chapterId: 'c-p' }], []).outline.chapters).toEqual([])
+  })
+
+  it('refuses a chapter that is not blank: renamed, or a scene file with words', () => {
+    const renamed = placeholder()
+    renamed.chapters[0].title = 'The ferry'
+    expect(() => applyOutlineOps(renamed, [{ op: 'removeBlankChapter', chapterId: 'c-p' }], [])).toThrow(OutlineConflictError)
+    expect(() =>
+      applyOutlineOps(placeholder(), [{ op: 'removeBlankChapter', chapterId: 'c-p' }], [], { nonEmptyFiles: new Set(['01-scene-1-p.md']) })
+    ).toThrow(OutlineConflictError)
+  })
+
+  it('refuses the whole patch: earlier ops are not applied', () => {
+    const o = placeholder()
+    const ops = [
+      { op: 'addChapter' as const, chapterId: 'c-new', sceneId: 's-new', title: 'The ferry', index: null },
+      { op: 'removeBlankChapter' as const, chapterId: 'c-p' }
+    ]
+    expect(() => applyOutlineOps(o, ops, [], { nonEmptyFiles: new Set(['01-scene-1-p.md']) })).toThrow(OutlineConflictError)
+    expect(o.chapters.map((c) => c.id)).toEqual(['c-p'])
+  })
+
+  it('a scene added and removed in one patch is neither created nor removed', () => {
+    const { createdFiles, removedFiles } = applyOutlineOps(
+      sample(),
+      [
+        { op: 'addScene', chapterId: 'c1', sceneId: 's-tmp', title: 'Tmp', index: null },
+        { op: 'removeBlankScene', sceneId: 's-tmp' }
+      ],
+      []
+    )
+    expect(createdFiles).toEqual([])
+    expect(removedFiles).toEqual([])
   })
 })

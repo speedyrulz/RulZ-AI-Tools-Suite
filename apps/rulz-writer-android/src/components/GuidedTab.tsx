@@ -1,12 +1,17 @@
-import { ArrowLeft, Check, ChevronRight, Circle, ListPlus, Plus, Sparkles, Square, Wand2 } from 'lucide-react'
+import { Check, ChevronRight, Circle, ListPlus, Plus, Sparkles, Square, Wand2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import type { GuidedJob, GuidedLength, GuidedPlanning, GuidedTemplateId } from '@shared/guided'
-import { GUIDED_PHONE_UPDATE_MESSAGE, guidedChecklist, type GuidedChecklistItem } from '@shared/guided'
+import type { GuidedJob, GuidedLength, GuidedPlanning, GuidedSizeKey, GuidedTemplateId } from '@shared/guided'
+import { GUIDED_PHONE_UPDATE_MESSAGE, GUIDED_SIZE_KEYS, GUIDED_SIZE_LABELS, GUIDED_SIZE_LIMITS, guidedChecklist, type GuidedChecklistItem } from '@shared/guided'
 import { GUIDED_TEMPLATES, type GuidedEndingChoice, type GuidedField } from '@shared/guidedTemplates'
-import { emptyFieldIds, endingParts, endingValue, isFormDirty } from '../lib/guidedForm'
+import { emptyFieldIds, endingParts, endingValue, isFormDirty, LONG_SCENE_NOTE, longScenes, sizeShown } from '../lib/guidedForm'
 import { cn } from '../lib/format'
 import { isJobRunning, useGuided } from '../stores/guided'
+import { PLAN_UPDATE_MESSAGE } from '../lib/guidedPlan'
+import { useGuidedPlan } from '../stores/guidedPlan'
 import { useProject } from '../stores/project'
+import { ChapterGuideScreen } from './guided/ChapterGuide'
+import { Header, Notice, Row } from './guided/parts'
+import { ReadyScreen } from './guided/ReadyToWrite'
 import { Badge, Button, Input, Select, Sheet, Spinner, Textarea } from './ui'
 
 const PLURAL: Record<GuidedTemplateId, string> = {
@@ -86,6 +91,8 @@ export function GuidedTab() {
     }
     if (g.screen === 'form') return <FormScreen />
     if (g.screen === 'list' && g.listTemplate) return <ListScreen template={g.listTemplate} />
+    if (g.screen === 'guide') return <ChapterGuideScreen />
+    if (g.screen === 'ready') return <ReadyScreen />
     return <ChecklistScreen />
   })()
 
@@ -93,14 +100,6 @@ export function GuidedTab() {
     <div className="h-full">
       {body}
       <AssistSheet />
-    </div>
-  )
-}
-
-function Notice({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-lg px-4 py-6 text-[14px] text-muted">{children}</div>
     </div>
   )
 }
@@ -117,13 +116,18 @@ function ChecklistScreen() {
   const openStyle = useGuided((s) => s.openStyle)
   const showList = useGuided((s) => s.showList)
   const openEntry = useGuided((s) => s.openEntry)
+  const showGuide = useGuided((s) => s.showGuide)
+  const showReady = useGuided((s) => s.showReady)
+  const plan = useGuidedPlan((s) => s.plan)
   const [other, setOther] = useState<string | null>(null)
-  const list = useMemo(() => guidedChecklist(state, docs, story), [state, docs, story])
+  const list = useMemo(() => guidedChecklist(state, docs, story, plan), [state, docs, story, plan])
   const nameOf = (id: string): string => state.bible.find((e) => e.id === id)?.name ?? id
 
   const open = (item: GuidedChecklistItem): void => {
     if (item.id === 'overview') void openOverview()
     else if (item.id === 'style') void openStyle()
+    else if (item.id === 'chapterGuide') showGuide()
+    else if (item.id === 'write') showReady()
     else if (item.template) showList(item.template)
   }
 
@@ -133,19 +137,19 @@ function ChecklistScreen() {
         <p className="text-[14px] text-muted">Set up the story step by step. Each step is a form over a normal file, so you can still edit it in the Bible tab.</p>
         <section className="rounded-2xl border border-border bg-panel p-1.5">
           {list.items.map((item) => {
-            const later = item.status === 'later'
+            const checked = item.status === 'done' || item.status === 'ready'
             return (
-              <button key={item.id} disabled={later} className="flex min-h-14 w-full items-center gap-3 rounded-xl px-3 py-2 text-left active:bg-hover disabled:opacity-60" onClick={() => open(item)}>
-                <span className={cn('flex size-6 shrink-0 items-center justify-center rounded-full', item.status === 'done' ? 'bg-ok/15 text-ok' : 'text-faint')}>
-                  {item.status === 'done' ? <Check size={15} /> : <Circle size={15} />}
+              <button key={item.id} className="flex min-h-14 w-full items-center gap-3 rounded-xl px-3 py-2 text-left active:bg-hover" onClick={() => open(item)}>
+                <span className={cn('flex size-6 shrink-0 items-center justify-center rounded-full', checked ? 'bg-ok/15 text-ok' : 'text-faint')}>
+                  {checked ? <Check size={15} /> : <Circle size={15} />}
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-[15px] font-medium">{item.label}</span>
-                  {item.count > 0 && item.id !== 'overview' && item.id !== 'style' && <span className="block text-[12.5px] text-faint">{item.count} so far</span>}
+                  {item.count > 0 && item.id !== 'overview' && item.id !== 'style' && <span className="block text-[12.5px] text-faint">{item.id === 'chapterGuide' ? `${item.count} chapter${item.count === 1 ? '' : 's'}` : `${item.count} so far`}</span>}
                 </span>
                 {item.status === 'optional' && <Badge>Optional</Badge>}
-                {later && <Badge>Next stage</Badge>}
-                {!later && <ChevronRight size={18} className="text-faint" />}
+                {item.status === 'ready' && <Badge tone="ok">Ready</Badge>}
+                <ChevronRight size={18} className="text-faint" />
               </button>
             )
           })}
@@ -191,7 +195,7 @@ function ListScreen({ template }: { template: GuidedTemplateId }) {
   const state = useProject((s) => s.state)!
   const story = useGuided((s) => s.story)
   const docs = useGuided((s) => s.docs)
-  const showChecklist = useGuided((s) => s.showChecklist)
+  const closeList = useGuided((s) => s.closeList)
   const openEntry = useGuided((s) => s.openEntry)
   const openNew = useGuided((s) => s.openNew)
   const suggestFor = useGuided((s) => s.suggestFor)
@@ -200,7 +204,7 @@ function ListScreen({ template }: { template: GuidedTemplateId }) {
   const item = list.items.find((i) => i.template === template)
   return (
     <div className="flex h-full flex-col">
-      <Header title={PLURAL[template]} onBack={showChecklist} />
+      <Header title={PLURAL[template]} onBack={closeList} />
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-lg space-y-4 px-4 py-4">
           {(item?.entryIds.length ?? 0) === 0 ? (
@@ -235,17 +239,6 @@ function isAnyRunning(jobs: Record<string, GuidedJob>, own: string[]): boolean {
   return own.some((id) => jobs[id] && isJobRunning(jobs[id]))
 }
 
-function Header({ title, onBack }: { title: string; onBack: () => void }) {
-  return (
-    <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border px-1.5">
-      <button className="inline-flex size-11 items-center justify-center rounded-full text-muted active:bg-hover" aria-label="Back" onClick={onBack}>
-        <ArrowLeft size={20} />
-      </button>
-      <div className="min-w-0 flex-1 truncate font-[family-name:var(--font-display)] text-[16px] font-semibold">{title}</div>
-    </div>
-  )
-}
-
 // ---------------------------------------------------------------------------------------------
 // The wizard form
 // ---------------------------------------------------------------------------------------------
@@ -261,6 +254,14 @@ function FormScreen() {
   const setAssistOpen = useGuided((s) => s.setAssistOpen)
   const setName = useGuided((s) => s.setName)
   const [leaving, setLeaving] = useState(false)
+  const focusField = useGuided((s) => s.focusField)
+  const clearFocus = useGuided((s) => s.clearFocus)
+  // Fix it on a field: scroll to it once the form is shown.
+  useEffect(() => {
+    if (!focusField || loading || !form) return
+    document.getElementById(`field-${focusField}`)?.scrollIntoView({ block: 'center' })
+    clearFocus()
+  }, [focusField, loading, form, clearFocus])
   if (loading || !form) return <div className="flex h-full items-center justify-center text-sm text-faint">Loading…</div>
   const tpl = GUIDED_TEMPLATES[form.template]
   const dirty = isFormDirty(form)
@@ -361,18 +362,6 @@ function ConflictSheet() {
   )
 }
 
-function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <div className="space-y-1.5">
-      <div>
-        <div className="text-[15px] font-medium">{label}</div>
-        {hint && <div className="text-[12px] text-faint">{hint}</div>}
-      </div>
-      {children}
-    </div>
-  )
-}
-
 function SuggestionChip({ text, onUse }: { text: string; onUse: () => void }) {
   return (
     <div className="flex items-start gap-2 rounded-xl border border-dashed border-border-strong bg-panel-2 p-2.5">
@@ -412,7 +401,7 @@ function FieldRow({ field }: { field: GuidedField }) {
   const shown = ending ? endingParts(value).text : value
 
   return (
-    <div className="space-y-1.5">
+    <div id={`field-${field.id}`} className="space-y-1.5">
       <div>
         <div className="text-[15px] font-medium">{field.label}</div>
         <div className="text-[12px] text-faint">{field.hint}</div>
@@ -468,18 +457,41 @@ function OverviewBottom() {
   const form = useGuided((s) => s.form)!
   const setProject = useGuided((s) => s.setProject)
   const setSetup = useGuided((s) => s.setSetup)
+  const planSupported = useGuidedPlan((s) => s.supported)
+  const setLength = useGuided((s) => s.setLength)
+  const setSize = useGuided((s) => s.setSize)
+  const defaultSize = useGuided((s) => s.useDefaultSize)
   return (
     <>
       {form.setup && (
         <>
           <Row label="Story length" hint="How long the finished story should be.">
-            <Select value={form.setup.length} onChange={(e) => setSetup({ length: e.target.value as GuidedLength })}>
+            <Select value={form.setup.length} onChange={(e) => setLength(e.target.value as GuidedLength)}>
               {(Object.keys(LENGTH_LABELS) as GuidedLength[]).map((v) => (
                 <option key={v} value={v}>
                   {LENGTH_LABELS[v]}
                 </option>
               ))}
             </Select>
+            {!planSupported && <p className="text-[12px] text-faint">{PLAN_UPDATE_MESSAGE}</p>}
+            {planSupported && <p className="text-[12px] text-faint">Picking a length fills in the three numbers below. You can change any of them.</p>}
+            {(planSupported ? GUIDED_SIZE_KEYS : []).map((key: GuidedSizeKey) => (
+              <div key={key} className="flex items-center gap-2">
+                <label className="min-w-0 flex-1 text-[14px]" htmlFor={`size-${key}`}>
+                  {GUIDED_SIZE_LABELS[key]}
+                  <span className="block text-[12px] text-faint">
+                    {GUIDED_SIZE_LIMITS[key][0].toLocaleString('en-US')} to {GUIDED_SIZE_LIMITS[key][1].toLocaleString('en-US')}
+                  </span>
+                </label>
+                <Input id={`size-${key}`} className="w-28 text-right" type="text" inputMode="numeric" value={sizeShown(form, key)} onChange={(e) => setSize(key, e.target.value)} />
+                {form.setup![key] !== null && (
+                  <Button size="sm" variant="ghost" onClick={() => defaultSize(key)}>
+                    Use default
+                  </Button>
+                )}
+              </div>
+            ))}
+            {longScenes(form) && <p className="text-[12.5px] text-warn">{LONG_SCENE_NOTE}</p>}
           </Row>
           <Row label="Planning style" hint="Can be changed until the first scene is written.">
             <Select value={form.setup.planning} onChange={(e) => setSetup({ planning: e.target.value as GuidedPlanning })}>

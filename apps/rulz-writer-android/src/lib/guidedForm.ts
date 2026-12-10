@@ -1,5 +1,6 @@
-import type { GuidedAssistRequest, GuidedExtraBlock, GuidedLength, GuidedPlanning, GuidedSaveDocRequest, GuidedSaveTarget, GuidedStory, GuidedTemplateId, GuidedValues } from '@shared/guided'
-import { GUIDED_OVERVIEW_ID } from '@shared/guided'
+import type { GuidedAssistRequest, GuidedExtraBlock, GuidedLength, GuidedPlanning, GuidedSaveDocRequest, GuidedSaveTarget, GuidedSizeKey, GuidedStory, GuidedTemplateId, GuidedValues } from '@shared/guided'
+import { GUIDED_OVERVIEW_ID, GUIDED_SIZE_KEYS, guidedSizeProblem } from '@shared/guided'
+import { lengthDefaults } from '@shared/guidedPlan'
 import { bodyToForm, cleanValue, emptyValues, GUIDED_TEMPLATES, joinEnding, splitEnding, SUMMARY_FIELD_ID, type GuidedEndingChoice } from '@shared/guidedTemplates'
 
 // The wizard form on the phone: the pure part (reading a file into a form, what changed, the save request). The
@@ -15,7 +16,8 @@ export function fileBody(fileText: string): string {
 }
 
 export type ProjectFields = { title: string; povTense: string }
-export type SetupFields = { length: GuidedLength; planning: GuidedPlanning }
+/** The story setup the overview form edits. The three size numbers are null while they follow the story length. */
+export type SetupFields = { length: GuidedLength; planning: GuidedPlanning; chapters: number | null; scenesPerChapter: number | null; wordsPerScene: number | null }
 
 export interface GuidedForm {
   /** Names this opened form (kept when a new entry becomes an entry), so answers and suggestions find their own form. */
@@ -39,6 +41,8 @@ export interface GuidedForm {
   /** Overview: story length and planning style (guided.json). Null when the story is not known. */
   setup: SetupFields | null
   setupBefore: SetupFields | null
+  /** Story size fields whose text is not a whole number (yet): the text as typed, refused at Save. */
+  sizeText: Partial<Record<GuidedSizeKey, string>>
   rev: number | null
   readOnly: boolean
 }
@@ -52,7 +56,15 @@ export function newRequestId(): string {
 }
 
 export function setupOf(story: GuidedStory | null): SetupFields | null {
-  return story ? { length: story.setup.length, planning: story.setup.planning } : null
+  return story
+    ? {
+        length: story.setup.length,
+        planning: story.setup.planning,
+        chapters: story.setup.chapters ?? null,
+        scenesPerChapter: story.setup.scenesPerChapter ?? null,
+        wordsPerScene: story.setup.wordsPerScene ?? null
+      }
+    : null
 }
 
 export interface FormSource {
@@ -85,6 +97,7 @@ export function openForm(src: FormSource): GuidedForm {
     projectBefore: { ...src.project },
     setup,
     setupBefore: setup ? { ...setup } : null,
+    sizeText: {},
     rev: setup && src.story ? src.story.rev : null,
     readOnly: src.file?.readOnly ?? false
   }
@@ -99,12 +112,21 @@ export function styleProjectPov(form: GuidedForm): string | null {
   return pov !== '' && !/[\r\n]/.test(pov) ? pov : null
 }
 
+/** Whether the setup the form holds differs from the one it was based on (typed size text that is not a number counts). */
+export function setupDirty(form: Pick<GuidedForm, 'setup' | 'setupBefore' | 'sizeText'>): boolean {
+  if (!form.setup || !form.setupBefore) return false
+  if (Object.keys(form.sizeText).length > 0) return true
+  const a = form.setup
+  const b = form.setupBefore
+  return a.length !== b.length || a.planning !== b.planning || GUIDED_SIZE_KEYS.some((k) => a[k] !== b[k])
+}
+
 export function isFormDirty(form: GuidedForm): boolean {
   if (form.name.trim() !== form.nameBefore.trim()) return true
   for (const f of GUIDED_TEMPLATES[form.template].fields) if (!same(form.values[f.id] ?? '', form.before[f.id] ?? '')) return true
   if (form.template === 'overview') {
     if (form.project.title !== form.projectBefore.title || form.project.povTense !== form.projectBefore.povTense) return true
-    if (form.setup && form.setupBefore && (form.setup.length !== form.setupBefore.length || form.setup.planning !== form.setupBefore.planning)) return true
+    if (setupDirty(form)) return true
   }
   const pov = styleProjectPov(form)
   return pov !== null && pov !== form.projectBefore.povTense
@@ -128,7 +150,63 @@ export function saveRefusal(form: GuidedForm): string | null {
   if (form.template === 'overview' && form.project.title.trim() === '') return 'Give the story a title first.'
   if (form.template !== 'overview' && form.template !== 'style' && form.name.trim() === '') return 'Give it a name first.'
   if (form.project.povTense.includes('\n')) return 'The point of view and tense must be one line.'
+  return sizeRefusal(form)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Story size (guided writing S2): three numbers under Story length
+// ---------------------------------------------------------------------------------------------
+
+/** What the field shows: the text being typed, the author's number, or the story length's default. */
+export function sizeShown(form: Pick<GuidedForm, 'setup' | 'sizeText'>, key: GuidedSizeKey): string {
+  if (form.sizeText[key] !== undefined) return form.sizeText[key] as string
+  if (!form.setup) return ''
+  return String(form.setup[key] ?? lengthDefaults(form.setup.length)[key])
+}
+
+/** A typed number is kept as the author's number (out of range too: Save refuses it and names the limits). */
+export function setSizeText(form: GuidedForm, key: GuidedSizeKey, text: string): GuidedForm {
+  if (!form.setup) return form
+  const sizeText = { ...form.sizeText }
+  if (/^\d{1,9}$/.test(text.trim())) {
+    delete sizeText[key]
+    return { ...form, setup: { ...form.setup, [key]: Number(text.trim()) }, sizeText }
+  }
+  sizeText[key] = text
+  return { ...form, sizeText }
+}
+
+/** Use default: the field follows the story length again (saved as null). */
+export function useDefaultSize(form: GuidedForm, key: GuidedSizeKey): GuidedForm {
+  if (!form.setup) return form
+  const sizeText = { ...form.sizeText }
+  delete sizeText[key]
+  return { ...form, setup: { ...form.setup, [key]: null }, sizeText }
+}
+
+/** Picking a length fills all three numbers with that length's defaults and saves them as null. */
+export function pickLength(form: GuidedForm, length: GuidedLength): GuidedForm {
+  if (!form.setup) return form
+  return { ...form, setup: { ...form.setup, length, chapters: null, scenesPerChapter: null, wordsPerScene: null }, sizeText: {} }
+}
+
+/** The sentence that refuses a size number before Save (it names the limits), or null. */
+export function sizeRefusal(form: Pick<GuidedForm, 'template' | 'setup' | 'sizeText'>): string | null {
+  if (form.template !== 'overview' || !form.setup) return null
+  for (const key of GUIDED_SIZE_KEYS) {
+    if (form.sizeText[key] !== undefined) return guidedSizeProblem(key, form.sizeText[key])
+    const problem = guidedSizeProblem(key, form.setup[key])
+    if (problem) return problem
+  }
   return null
+}
+
+/** Shown under the fields when scenes are long: continuity needs room. */
+export const LONG_SCENE_WORDS = 6000
+export const LONG_SCENE_NOTE = 'Long scenes need a model with a large context for continuity.'
+export function longScenes(form: Pick<GuidedForm, 'setup' | 'sizeText'>): boolean {
+  if (!form.setup || form.sizeText.wordsPerScene !== undefined) return false
+  return (form.setup.wordsPerScene ?? lengthDefaults(form.setup.length).wordsPerScene) > LONG_SCENE_WORDS
 }
 
 /** The `guided:saveDoc` request for a form. Only what changed goes in the project and setup patches. */
@@ -151,9 +229,10 @@ export function buildSaveRequest(folder: string, form: GuidedForm): GuidedSaveDo
     if (project.povTense !== undefined) req.before.povTense = form.projectBefore.povTense
   }
   if (form.template === 'overview' && form.setup && form.setupBefore && form.rev !== null) {
-    const patch: { length?: GuidedLength; planning?: GuidedPlanning } = {}
+    const patch: NonNullable<GuidedSaveDocRequest['setupPatch']> = {}
     if (form.setup.length !== form.setupBefore.length) patch.length = form.setup.length
     if (form.setup.planning !== form.setupBefore.planning) patch.planning = form.setup.planning
+    for (const key of GUIDED_SIZE_KEYS) if (form.setup[key] !== form.setupBefore[key]) patch[key] = form.setup[key]
     if (Object.keys(patch).length > 0) {
       req.setupPatch = patch
       req.rev = form.rev
