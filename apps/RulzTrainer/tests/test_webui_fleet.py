@@ -685,18 +685,26 @@ def test_the_fleet_tab_and_history_plan_a_past_runs_settings_with_refuse():
     assert "fleet_again_flow(fl, job, config, confirm_fleet_uploads, run.io_bound)" in history
     assert 'fl.plan(job, config, local="refuse", take_known=True)' in inspect.getsource(webui.fleet_again_flow)
     assert "fleet_queue_add_flow(" in inspect.getsource(webui.fleet_again_flow)
+    # since stage 3c the checks live in module functions the History tab's buttons call (and the new UI's routes):
+    # Queue again's per-run checks in again_variant (This PC through queue_again_here, the Fleet in the closure),
+    # Open in Train's in run_again_config
+    again = inspect.getsource(webui.again_variant)
+    opened = inspect.getsource(webui.run_again_config)
+    assert "again_variant(rec, job, config, busy, fleet=True)" in history
+    assert "again_variant(rec, job, config, busy)" in inspect.getsource(webui.queue_again_here)
+    assert "run_again_config(picked[0], state[\"runs\"])" in history
     # a vast.ai run's record only (the instance wrote it; a run of this computer's own is the person's): the job name
     # must be a plain name, and a network path in its settings is never looked up (SMB)
-    assert history.count("if instance_record(rec):") == 2
-    assert "checked_job_name(job)" in history
-    assert "far = record_network_paths(config) if fl is None else []" in history
+    assert again.count("if instance_record(rec):") == 1 and opened.count("if instance_record(rec):") == 1
+    assert "checked_job_name(job)" in again
+    assert "far = record_network_paths(config) if not fleet else []" in again
     assert ("out, resume = (record_lookup_paths(cfg.output_dir, cfg.resume_state, instance=True)\n"
-            "                                   if fl is not None else (cfg.output_dir, cfg.resume_state))") in history
-    assert "job = free_job_name(job, busy, out, resume)" in history
+            "                   if fleet else (cfg.output_dir, cfg.resume_state))") in again
+    assert "job = free_job_name(job, busy, out, resume)" in again
     # Open in Train tab: the same name check, a network path refused, and a network output_dir / resume_state left out
-    assert "checked_job_name(cfg.job_name)" in history
-    assert "far = [p for p in record_network_paths(data)" in history
-    assert "if network_path_text(getattr(cfg, key)):" in history
+    assert "checked_job_name(cfg.job_name)" in opened
+    assert "far = [p for p in record_network_paths(data)" in opened
+    assert "if network_path_text(getattr(cfg, key)):" in opened
 
 
 @pytest.mark.parametrize("rec, expected", [
@@ -816,8 +824,11 @@ def test_continue_on_this_pc_refuses_a_fleet_records_network_paths():
     import inspect
 
     src = inspect.getsource(webui.continue_on_this_pc)
-    # (since stage 2b B4 the load is Form.load_with_undo, the one load with a roll-back)
-    assert src.index("far = continue_pc_network_paths(record, send)") < src.index("train_form.load_with_undo(cfg)")
+    # (since stage 2b B4 the load is Form.load_with_undo, the one load with a roll-back; since stage 3c the checks are
+    # continue_here_config's, called before the form is touched)
+    plan = inspect.getsource(webui.continue_here_config)
+    assert "far = continue_pc_network_paths(record, send)" in plan and "if far:" in plan
+    assert src.index("continue_here_config(record") < src.index("train_form.load_with_undo(plan[\"config\"])")
 
 
 def test_the_hf_zip_refresh_reads_each_path_of_an_item_of_several():

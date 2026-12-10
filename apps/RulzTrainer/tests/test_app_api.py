@@ -288,7 +288,8 @@ def test_run_summary_and_unknown_runs(world):
     r = world.client.get(f"/api/v1/runs/{rid}")
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     assert r.json() == {"id": rid, "kind": "local", "job": "elena", "state": "finished", "step": 3, "total": 10,
-                        "where": "this PC", "canonical": rid}  # (phase 2: every run answer names its canonical id)
+                        "where": "this PC", "canonical": rid,  # (phase 2: every run answer names its canonical id)
+                        "actions": {"again": False, "continue": False, "queue_again": False}}  # (stage 3c)
     for bad in ("local:" + "0" * 24, "history:nope", "fleet:nope", "nonsense"):
         r = world.client.get(f"/api/v1/runs/{bad}")
         assert r.status_code == 404 and r.json()["error"] == "run", bad
@@ -333,7 +334,8 @@ def test_fleet_runs_answer_a_summary_and_no_files(world):
     world.ui.resolver.fleet = lambda: SimpleNamespace(load_run=lambda key: rec if key == rec["key"] else None)
     r = world.client.get("/api/v1/runs/fleet:7-elena-1")
     assert r.json() == {"id": "fleet:7-elena-1", "kind": "fleet", "job": "elena", "state": "finished", "step": 9,
-                        "total": 9, "where": "vast.ai 7", "canonical": "fleet:7-elena-1"}
+                        "total": 9, "where": "vast.ai 7", "canonical": "fleet:7-elena-1",
+                        "actions": {"again": False, "continue": False, "queue_again": False}}  # (stage 3c)
     r = world.client.get("/api/v1/runs/fleet:7-elena-1/files/status.json")
     assert r.status_code == 404 and r.json()["error"] == "run"
 
