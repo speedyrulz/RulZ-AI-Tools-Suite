@@ -34,6 +34,18 @@ def _dataset_check_lines(cfg) -> list[str]:
     return [w for w in webui.start_warnings(cfg) if w.startswith("Dataset check")]
 
 
+def test_moved_pictures_leave_the_near_identical_groups(tmp_path):
+    root = tmp_path / "ds"
+    report = {"duplicates": {"limit": 0.6, "groups": [
+        {"files": ["a.png", "b.png"], "pairs": [["a.png", "b.png", 0.9]]},
+        {"files": ["c.png", "d.png", "sub/e.png"],
+         "pairs": [["c.png", "d.png", 0.8], ["d.png", "sub/e.png", 0.7], ["c.png", "sub/e.png", 0.65]]}]}}
+    webui.drop_moved_from_groups(report, root, [str(root / "b.png"), str(root / "d.png")])
+    # a-b lost b: gone; c-d-e lost d: c and e stay, with only their own pair
+    assert report["duplicates"]["groups"] == [{"files": ["c.png", "sub/e.png"],
+                                               "pairs": [["c.png", "sub/e.png", 0.65]]}]
+
+
 def test_start_warning_from_a_current_report(tmp_path, monkeypatch):
     ds = _dataset(tmp_path / "anna")
     cfg = TrainConfig(dataset_dir=str(ds))
