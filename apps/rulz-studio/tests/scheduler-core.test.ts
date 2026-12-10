@@ -109,8 +109,12 @@ describe('pick rules', () => {
     expect(r).toEqual({ reason: 'Waiting: 5060 Ti busy, 4060 Ti needs 28.0 GiB free WSL RAM, has 14.1' })
     expect(pickServer([base({ online: false })], req)).toEqual({ reason: 'A is offline' })
     expect(pickServer([], req)).toEqual({ reason: 'No servers are enabled' })
-    const vram = pickServer([base({ vramFreeMiB: 4000 })], req)
-    expect('reason' in vram && vram.reason).toMatch(/12000 MiB free VRAM, has 4000/)
+  })
+
+  it('does not wait on free VRAM: the server frees its own cached models when the next job asks', () => {
+    // live 2026-12-10: after one job the card showed 2.4 GiB free, all of it ComfyUI's own cache
+    expect(pickServer([base({ vramFreeMiB: 2386 })], req)).toEqual({ id: 'a' })
+    expect(pickServer([base({ vramFreeMiB: 0, ramFreeGiB: 14.1 })], req)).toEqual({ reason: 'Waiting: A needs 28.0 GiB free WSL RAM, has 14.1' })
   })
 
   it('skips the RAM and VRAM rules for a server that holds the models, and counts reserved RAM', () => {
