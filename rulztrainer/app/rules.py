@@ -1282,7 +1282,7 @@ QUANT_KEYS = ("model_file_quant", "text_encoder_file_quant")  # the download for
 
 
 def legacy_preset_snapshot(snapshot) -> bool:
-    """A preset snapshot kept before 4.83.0: a TrainConfig (its dict in a saved state), not the form's raw values. A
+    """A preset snapshot kept before 4.85.0: a TrainConfig (its dict in a saved state), not the form's raw values. A
     form snapshot always holds model_preset, which TrainConfig has no field for."""
     return isinstance(snapshot, TrainConfig) or (isinstance(snapshot, dict) and "model_preset" not in snapshot)
 
@@ -1331,7 +1331,7 @@ class RulesEngine:
         # (advanced_off, the default); the draft's "lora_alpha is not the owner's"
         self.alpha_follows_rank: Callable[[], bool] = self.advanced_off
         # the form's raw values from before the Identity preset was switched on (form.snapshot(); a TrainConfig when
-        # restored from a state saved before 4.83.0)
+        # restored from a state saved before 4.85.0)
         self.preset_snapshot: dict | TrainConfig | None = None
         self.preset_applying = False  # on_preset_toggle is loading the preset's values (or the ones before it)
         self.review: Callable[[], Any] | None = None  # the owner's job after a change its review follows
@@ -1896,7 +1896,7 @@ class RulesEngine:
             snapshot = state.get("preset_snapshot")
             if not snapshot or not isinstance(snapshot, dict):
                 self.preset_snapshot = None
-            elif legacy_preset_snapshot(snapshot):  # saved before 4.83.0: switching off loads it as before
+            elif legacy_preset_snapshot(snapshot):  # saved before 4.85.0: switching off loads it as before
                 self.preset_snapshot = TrainConfig.from_dict(snapshot)
             else:
                 self.preset_snapshot = dict(snapshot)
@@ -1990,7 +1990,7 @@ class RulesEngine:
                 with self.load_scope():
                     self.form.restore({**quants, **identity_recipe(snapshot), "preset_toggle": True})
                 note.text = IDENTITY_NOTE.format(n=len(PRESETS["identity"]))
-            elif legacy_preset_snapshot(self.preset_snapshot):  # (a state saved before 4.83.0)
+            elif legacy_preset_snapshot(self.preset_snapshot):  # (a state saved before 4.85.0)
                 self.form.from_config(self.preset_snapshot)
                 note.text = "Previous settings restored."
             elif self.preset_snapshot is not None:

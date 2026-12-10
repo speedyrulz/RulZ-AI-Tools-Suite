@@ -47,7 +47,7 @@ from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, SCH
     alpha_lr_factor, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
     keel_band_weights, keel_consensus_mode, weight_noise_reason
 from . import schedulefree
-from .config import side_to_mp
+from .config import side_to_mp, training_adapter_in_finetune
 from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, dropout_text_path,
                       ideogram4_caption_warning, items_for_side, load_batch,
                       batch_loss_mask,
@@ -5527,7 +5527,7 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         if not cfg.training_adapter or cfg.training_adapter == "auto":
             return
-        if self.ft is not None:
+        if self.ft is not None and not training_adapter_in_finetune(self.arch.name):
             if log_it:
                 log.info("Training adapter %s is not used by a fine-tune (it trains the weights themselves)",
                          cfg.training_adapter)
@@ -5540,7 +5540,9 @@ class Trainer(RaceParallelMixin):
                 for m in targets)
         if log_it:
             log.info("Training adapter %s: matched %d modules (strength %g; on while training, off for samples and "
-                     "probes, not saved)", cfg.training_adapter, n, cfg.training_adapter_strength)
+                     "probes, not saved)%s", cfg.training_adapter, n, cfg.training_adapter_strength,
+                     "; kept in this fine-tune, as Fizgig trains it (frozen, never in the deltas)"
+                     if self.ft is not None else "")
         if not n:
             raise ValueError(f"The training adapter {cfg.training_adapter} matches no layer of this {self.arch.label} "
                              "model: pick one made for it, or clear training_adapter")
