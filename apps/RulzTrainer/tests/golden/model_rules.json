@@ -394,7 +394,11 @@
    {
     "cfg": {
      "model_path": "MiniMaxAI/MiniMax-H3-Image",
+     "probe_size": 2048,
+     "sample_downscale": 2,
+     "sample_height": 4096,
      "sample_steps": 6,
+     "sample_width": 4096,
      "text_encoder_file_quant": "bf16"
     },
     "family_limited": ["probe_frames", "resolution_shift", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
@@ -403,7 +407,8 @@
      "text_encoder_file_quant": ["int8_convrot", "nvfp4_awq", "bf16"]
     },
     "snapshot": {
-     "model_preset": "MiniMax-H3-Image"
+     "model_preset": "MiniMax-H3-Image",
+     "sample_mp": 16.0
     },
     "step": "model_preset=MiniMax-H3-Image"
    },
@@ -1421,7 +1426,11 @@
    {
     "cfg": {
      "model_path": "MiniMaxAI/MiniMax-H3-Image",
-     "sample_steps": 6
+     "probe_size": 2048,
+     "sample_downscale": 2,
+     "sample_height": 4096,
+     "sample_steps": 6,
+     "sample_width": 4096
     },
     "family_limited": ["probe_frames", "resolution_shift", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "notices": [["info", "Target layers set to MiniMax-H3-Image's defaults: the choices made for MiniMax H3 do not carry over to another model"]],
@@ -1430,7 +1439,8 @@
      "text_encoder_file_quant": ["int8_convrot", "nvfp4_awq", "bf16"]
     },
     "snapshot": {
-     "model_preset": "MiniMax-H3-Image"
+     "model_preset": "MiniMax-H3-Image",
+     "sample_mp": 16.0
     },
     "step": "model_preset=MiniMax-H3-Image"
    },
@@ -2537,7 +2547,11 @@
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "model_path": "MiniMaxAI/MiniMax-H3-Image",
-     "optimizer": "adamw"
+     "optimizer": "adamw",
+     "probe_size": 2048,
+     "sample_downscale": 2,
+     "sample_height": 4096,
+     "sample_width": 4096
     },
     "family_limited": ["probe_frames", "resolution_shift", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
     "options": {
@@ -2547,6 +2561,7 @@
     "snapshot": {
      "model_path": "PrunaAI/P-H3-Image",
      "model_preset": "MiniMax-H3-Image",
+     "sample_mp": 16.0,
      "wizard_cfg_path": "configs/my_lora.yaml"
     },
     "step": "model_preset=MiniMax-H3-Image"

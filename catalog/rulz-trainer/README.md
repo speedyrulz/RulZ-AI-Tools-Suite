@@ -1340,6 +1340,44 @@ after the grow starts between two of the model's distilled heads (about 0.94 at 
 for any step off the grid, from the nearest grid point (as ComfyUI does), not by the exact share of the step each head
 covers.
 
+### Big renders, saved smaller (`sample_downscale`)
+
+With `sample_downscale: 2` (Train tab, Samples: "Save samples at 1/n size"; 1 = off, the default; 1 to 4) every sample
+and every likeness probe is rendered at the size you set and saved at 1/n of its width and height, each saved pixel the
+plain average of an n x n block (PIL's box filter; a side n does not divide rounds up and its last block averages the
+pixels that are there). The probes are scored on the saved picture. It covers training samples, probes, prompt checks and
+the pictures a remote render hands back (they run the same code); video clips, self-training pictures and LoRA tests are
+saved as rendered.
+
+MiniMax-H3-Image is the reason. Community reports (banodoco Discord) say the model is tuned for 16 MP (about 4096 x 4096)
+and renders badly at 1 MP and below, and that the usual practice is to render big and scale down 2x a side. So picking
+the MiniMax-H3-Image model on the Train tab moves the sample resolution to 16 MP (4096 x 4096 at 1:1; the list now goes
+up to 16 MP), the probe size to 2048 and the downscale to 2 (samples saved at 2048, probes at 1024), and the Wizard
+recommends the same three values. This only happens while the three are still the previous model's starting values
+(1 MP, 512, 1): a value you changed stays, and picking another model moves them back the same way. These defaults are
+community reports and have not been measured here: a 16 MP render is also about 16 times the tokens of a 1 MP one, so
+check the time and memory of a sample on your card.
+
+### Step count of a distilled model
+
+MiniMax-H3-Image is distilled for 6 steps (the checkpoint's own 6 noise levels, one output head each). At any other step
+count the trainer reads that schedule at in-between points and Euler overcooks the picture, yet the generic defaults are
+12 sample steps and 8 probe steps. Samples or probes set to another count now log a warning when the run starts
+("Samples render 8 steps, but MiniMax-H3-Image is distilled for 6: ... set 6"); nothing is changed for you. The
+Wizard sets 6 for both. (P-H3-Image is not covered: off its 8-step grid it switches to H3's own shift-12 schedule rather
+than reading the grid at in-between points.)
+
+### LCM-style sampler in MiniMax-H3-Image (`sample_sampler`, `sample_lcm_noise`, `sample_lcm_noise_end`)
+
+`sample_sampler: lcm` (Train tab, Attention kernel: "Sampler (H3 Image)"; `euler`, the model's own, is the default and
+renders exactly as before) swaps the update of every sample and probe render of a MiniMax-H3-Image run: each step takes
+the model's clean estimate x0 = x - sigma * v and, except on the last step, puts it back at the next noise level with
+fresh Gaussian noise, x_next = (1 - sigma_next) * x0 + sigma_next * s * eps. The noise strength s goes in a straight line
+from `sample_lcm_noise` (0.95) on the first noisy step to `sample_lcm_noise_end` (0.90) on the last one. The noise comes
+from its own seeded generator, so a render repeats exactly. It works with the speed boost and with CFG as Euler does;
+other models ignore the setting. The community finds this "less crusty" than Euler; that is a report, not something
+measured here, and the CPU tests check only the maths with a stand-in model.
+
 ## Settings a model cannot use
 
 Since 3.26.0, picking a model in the WebUI greys out the settings that model cannot use, on the Train tab and in the
@@ -2278,7 +2316,14 @@ tensors, 48M elements; the default targets add the attention gate and text fusio
 Automagic 3 511 ms, this port 48 ms (adamw8bit 47 ms, fused AdamW 9 ms): the weights of one shape are updated as one
 stacked tensor, the flip counts are read from the packed sign planes, and the reference's bookkeeping never leaves the
 GPU. Rank 64: 564 to 174 ms. For a full fine-tune the step works in row slabs, so the transient over the largest
-weight (2.8 GB for upstream v4 and 3.8 GB for Automagic 3 on a 16384x6144 Krea 2 weight) is 61 MB. With either
+weight (2.8 GB for upstream v4 and 3.8 GB for Automagic 3 on a 16384x6144 Krea 2 weight) is 61 MB.
+`automagic_compile_slabs` (off; fine-tunes with `automagic4`, `keel` or `keel_fb`) runs that row-slab update through
+torch.compile: about twice as fast on that part (measured -49 to -53% on an RTX 5090: 5.5 to 2.8 ms on a 6144x6144
+bf16 weight, 14.9 to 7.0 ms on 16384x6144), a few seconds of compiling on the first steps, about 90 MB more GPU
+memory. The results are the same (the sign history byte for byte, the rates to rounding). It needs Triton and the
+weights on a CUDA GPU; without them, for weights other than fp32 / bf16 / fp16, and after any compile failure (one
+warning, then the rest of the run) the step runs eagerly as before. A LoRA, `automagic3` and `keel3` ignore it (the
+log says so once), and races do not vary it. With either
 Automagic the next fine-tune window starts at the adapted rate instead of the configured one, and Automagic 4 keeps
 its sensitivity reference, so the window's first step trains. Optimizer state is 1 byte per weight at the default
 polarity history of 8 (H/8 bytes in general) plus the tiny Adafactor row and column factors.
