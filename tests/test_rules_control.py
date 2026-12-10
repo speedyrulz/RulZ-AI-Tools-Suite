@@ -404,3 +404,35 @@ def test_the_identity_preset_off_gives_back_the_loaded_config_from_before_it(web
     f.w["preset_toggle"].value = False
     f.rules.settle()
     assert f.base_state() == base and f.rules.explicit_arch == arch and f.to_config().lora_dropout == 0.1
+
+
+def test_the_identity_preset_snapshot_is_a_copy_of_the_rows(webui_module):
+    """The snapshot holds copies: a dataset row edited while the preset is on is not in what switching off gives
+    back."""
+    f = webui_module.headless_form()
+    f.rules.settle()
+    f.w["datasets"].value = [{"path": "datasets/a", "resolutions": [], "repeats": 2}]
+    before = f.snapshot()
+    f.w["preset_toggle"].value = True
+    f.rules.settle()
+    rows = f.w["datasets"].value
+    rows[0]["repeats"] = 7
+    f.w["datasets"].value = rows
+    assert f.w["datasets"].value[0]["repeats"] == 7
+    f.w["preset_toggle"].value = False
+    f.rules.settle()
+    assert f.w["datasets"].value == before["datasets"]
+
+
+def test_the_identity_preset_runs_in_the_form_load_scope(webui_module):
+    """As Undo's roll_back: the restores run in the form's load scope, so nothing that follows the form (the setup
+    Wizard's family values) puts its own values over them; its end listeners run once per switch."""
+    f = webui_module.headless_form()
+    f.rules.settle()
+    seen = []
+    f.load_end_listeners = [lambda: seen.append(f.in_load())]
+    f.w["preset_toggle"].value = True
+    f.rules.settle()
+    f.w["preset_toggle"].value = False
+    f.rules.settle()
+    assert seen == [False, False]

@@ -17,6 +17,7 @@ page and a headless form (the new UI's settings draft) run the same code:
 Nothing here imports NiceGUI or webui (webui runs as __main__: importing it would load a second copy)."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import inspect
 import math
@@ -1295,9 +1296,10 @@ class RulesEngine:
     """The classic form's Model rules and the value-changing reactions they set off, over the form's controls.
 
     `form` is a webui.Form (or anything with w, extras, quant_copies, family_mirrors, family_notes, family_callbacks,
-    family_note(key), notify(message, **kw), to_config() and from_config(cfg)); the engine reads those when it runs,
-    so a test that swaps form.w sees the new controls. Its state is the form's: Form exposes each attribute under its
-    old name. `advanced` (the Advanced switch) and `preset_snapshot` (the settings from before the Identity preset)
+    family_note(key), notify(message, **kw), to_config(), from_config(cfg), snapshot() and restore(values,
+    explicit_arch=...), and optionally base_state() / restore_base(data) and load_scope()); the engine reads those when
+    it runs, so a test that swaps form.w sees the new controls. Its state is the form's: Form exposes each attribute
+    under its old name. `advanced` (the Advanced switch) and `preset_snapshot` (the settings from before the Identity preset)
     are page state: the owner sets the first and keeps both over a reload (page_state, restore_page_state)."""
 
     def __init__(self, form):
@@ -1390,6 +1392,11 @@ class RulesEngine:
 
     def control(self, key: str):
         return self.w[key] if key in self.w else self.extras[key]
+
+    def load_scope(self):
+        """The form's load scope (Form.load_scope), or none for a form without one."""
+        scope = getattr(self.form, "load_scope", None)
+        return scope() if scope is not None else contextlib.nullcontext()
 
     def label(self, role: str):
         return self.labels.setdefault(role, Sink())
@@ -1964,7 +1971,7 @@ class RulesEngine:
         self.preset_applying = True
         try:
             if e.value:
-                snapshot = self.form.snapshot()
+                snapshot = copy.deepcopy(self.form.snapshot())  # (rows and lists: never the controls' own objects)
                 snapshot["preset_toggle"] = False  # the switch already reads on; the snapshot is pre-preset
                 # the values prodigyplus holds while it locks their boxes (the snapshot has the locked ones): put back
                 # with it, so leaving prodigyplus after switching the preset off still gives the user's values
@@ -1978,24 +1985,27 @@ class RulesEngine:
                 # every control's own value back with the recipe's over it (restore() picks the download formats
                 # for the model again first, which would fill an empty one); not the model link, whose Civitai token
                 # the snapshot does not keep
-                own = {k: v for k, v in snapshot.items() if k != "transformer_link" and k not in PRESET_PRIVATE_KEYS}
-                self.form.restore({**own, **identity_recipe(snapshot), "preset_toggle": True})
+                own = {k: v for k, v in copy.deepcopy(snapshot).items()
+                       if k != "transformer_link" and k not in PRESET_PRIVATE_KEYS}
+                with self.load_scope():
+                    self.form.restore({**own, **identity_recipe(snapshot), "preset_toggle": True})
                 note.text = IDENTITY_NOTE.format(n=len(PRESETS["identity"]))
             elif legacy_preset_snapshot(self.preset_snapshot):  # (a state saved before 4.83.0)
                 self.form.from_config(self.preset_snapshot)
                 note.text = "Previous settings restored."
             elif self.preset_snapshot is not None:
-                values = {**self.preset_snapshot, "preset_toggle": False}
+                values = {**copy.deepcopy(self.preset_snapshot), "preset_toggle": False}
                 held = values.pop(PRESET_HELD_KEY, None)
                 has_base, base = PRESET_BASE_KEY in values, values.pop(PRESET_BASE_KEY, None)
                 arch = {"explicit_arch": values.pop(PRESET_ARCH_KEY)} if PRESET_ARCH_KEY in values else {}
                 restore_base = getattr(self.form, "restore_base", None)
-                if has_base and restore_base is not None and base != self.form.base_state():
-                    restore_base(base)  # (a Load while the preset was on: the loaded config from before it)
                 link = self.w.get("transformer_link")
                 if link is not None and modellink.strip_token(link.value) == values.get("transformer_link"):
                     values.pop("transformer_link")  # the snapshot keeps no Civitai token: a typed one stays
-                self.form.restore(values, **arch)
+                with self.load_scope():  # (as Undo's roll_back: nothing that follows the form puts its own values in)
+                    if has_base and restore_base is not None and base != self.form.base_state():
+                        restore_base(base)  # (a Load while the preset was on: the loaded config from before it)
+                    self.form.restore(values, **arch)
                 if isinstance(held, dict) and self.prodigyplus_held:  # (as restore_page_state)
                     for key in PRODIGYPLUS_LOCKS:
                         if key in held and held_value(held[key]):
