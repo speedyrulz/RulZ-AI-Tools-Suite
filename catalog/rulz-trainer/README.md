@@ -134,8 +134,14 @@ Datasets, GPUs), the live run pill and the light/dark switch. Since 4.75.0 **Run
 this PC and in Previous Runs, grouped by state, with the queue; and a page per run with its numbers, loss and likeness
 charts, newest pictures, every picture by step, the training maps, the log and the saved files, plus Stop, Kill, Drop
 and Continue from for a race, rename, remove and Keep newest N. A Settings page (gear menu) holds notifications, what
-happens when the queue ends, the Previous Runs save folder and the ComfyUI LoRA folder. It works on a phone too. Train,
-Compare, Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
+happens when the queue ends, the Previous Runs save folder and the ComfyUI LoRA folder. It works on a phone too.
+Since 4.82.0 **Train** works too, with every setting (All settings): eight sections with their sub-groups, the
+same show/hide and greyed-out rules as the classic Train tab, a summary of what will run with its problems, Start and
+Add to queue, the config menu (load, upload, save, download, Undo, reset, and moving the settings to and from the classic
+page), the dataset rows, the configuration race editor, and the model link with its Check button and the Civitai token
+box. On the Runs page, Run again opens a run's settings on Train under a new name. The settings you edit are kept on
+the Trainer itself, so a second tab or your phone sees the same ones. The Guided view, recipes and the setup Wizard's
+steps come later. Compare, Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
 exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
 (comma-separated). Its rules for developers are in [docs/new-ui-contract.md](docs/new-ui-contract.md).

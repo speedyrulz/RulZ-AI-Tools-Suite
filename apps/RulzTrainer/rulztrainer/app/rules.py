@@ -1927,6 +1927,11 @@ class RulesEngine:
         try:
             if e.value:
                 snapshot = self.to_config()
+                # to_config() gives Start 0 steps while a noise or soup run is on: keep the Steps box's own value, or
+                # the preset would load 0 into it and switching the preset off would not bring the old value back
+                raw = self.w["steps"].value
+                if not snapshot.steps and raw not in (None, ""):
+                    snapshot.steps = int(raw)
                 snapshot.preset = ""  # the switch already reads on; the snapshot is pre-preset
                 self.preset_snapshot = snapshot
                 self.form.from_config(TrainConfig.from_dict(apply_preset(snapshot.to_dict(), "identity")))

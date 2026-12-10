@@ -15,7 +15,7 @@ new UI.
 | --- | --- | --- | --- | --- |
 | Header W:20745 | Disk chip, credit chip V:1669, theme | Top bar machine chip, theme | 1 | done |
 | Run strip W:20782 | State, progress, ETA, live line | Run pill; the full line on the run page | 1 | done (run page line: phase 2) |
-| Footer W:25626 | Run on, Add to queue, Start/Send, Stop, Kill | Train summary (Start, Queue, Send); run page (Stop, Kill) | 2-3 | Stop, Kill done |
+| Footer W:25626 | Run on, Add to queue, Start/Send, Stop, Kill | Train summary (Start, Queue, Send); run page (Stop, Kill) | 2-3 | Stop, Kill done; Start, Add to queue done (4.82.0); Send: phase 6 |
 | Monitor W:24506 | Stat tiles, machine tiles | Run page Overview; GPUs > This PC | 2 | run page done (GPUs place: phase 6) |
 | Monitor | Loss, gradient norm, identity, likeness probes and controller chips | Run page Overview and Charts | 2 | done |
 | Monitor | Probe and sample galleries (`StepGallery` W:7731) | Run page Pictures | 2 | done |
@@ -27,15 +27,15 @@ new UI.
 | Samples tab W:9243 | Newest 120 samples, videos, columns | Run page Pictures (any run, no folder box) | 2 | done |
 | Training maps tab W:9377 | Map viewer, play | Run page Training maps | 2 | done |
 | Previous Runs W:16754 | Run table, rename, remove, change save folder | Runs list; Settings (save folder) | 2 | done |
-| Previous Runs | Open in Train tab, Queue again, Continue | Run page: Run again, Continue | 3 (moved from 2: they need the Train page's logic) | |
+| Previous Runs | Open in Train tab, Queue again, Continue | Run page: Run again, Continue | 3 (moved from 2: they need the Train page's logic) | Run again done (4.82.0); Continue for a run trained on this PC: a later release |
 | Previous Runs | Keep newest N, Make report, Export spreadsheet | Run page Files and actions | 2 | done |
 | Classic header | "Try the new UI" button; "Back to the classic UI" link in the new UI | Classic header (opens Runs until phase 3); new UI settings menu | 2 (link: 1) | done |
-| Wizard W:11992 (7 pages) | Goal, model cards, photos, training, samples and probes, extras, review | Train, Guided | 3 | |
-| Train tab W:20884 (17 sections) | Every setting | Train, All settings (schema-driven) | 3 | |
-| Train > Job | Config load/save/upload/download/reset, identity preset | Train: recipes, the config menu | 3 | |
-| DatasetPicker W:2553 | Per-dataset repeats, weight, trigger, kind, resolutions | Train > Dataset | 3 | |
-| Train > Configuration race | Race setup | Train > Experiment | 3 | |
-| Train > Probe noise check | Probe noise check | Train > Likeness button | 3 | |
+| Wizard W:11992 (7 pages) | Goal, model cards, photos, training, samples and probes, extras, review | Train, Guided | 3 | release 3 |
+| Train tab W:20884 (17 sections) | Every setting | Train, All settings (schema-driven) | 3 | done (4.82.0) |
+| Train > Job | Config load/save/upload/download/reset, identity preset | Train: recipes, the config menu | 3 | config menu and identity preset done (4.82.0); recipes: release 3 |
+| DatasetPicker W:2553 | Per-dataset repeats, weight, trigger, kind, resolutions | Train > Dataset | 3 | done (4.82.0) |
+| Train > Configuration race | Race setup | Train > Experiment | 3 | done (4.82.0) |
+| Train > Probe noise check | Probe noise check | Train > Likeness button | 3 | release 3 |
 | Train > Seed soup, Post-hoc EMA | Average finished LoRAs or checkpoints | Compare | 4 | |
 | Previous Runs | Identity, likeness, region sweeps, maps, probe images (ticked runs) | Compare | 4 | |
 | Previous Runs | Experiments, Your votes, Blind compare W:14014 | Compare | 4 | |
