@@ -950,25 +950,32 @@ ZIMAGE_VARIANT_DATA = {  # per variant, as data: sample steps and CFG, the stati
 ARCH_NAMES += ("zimage",)
 ARCH_DEFAULT_TARGETS["zimage"] = _CORE_TARGETS  # attention + feed-forward of the 30 main layers; never the refiners
 ARCH_FULL_SAMPLE["zimage"] = (25, 4.0)  # Base's: the Turbo variant samples 8 steps at CFG 1 (ZIMAGE_VARIANT_DATA)
+# A Turbo fine-tune keeps it on too (since 4.86.0, as Fizgig trains it): "finetune" as for Ideogram 4.6, Turbo only
+# (Base has no adapter, and a file set on a Base fine-tune is left off, see training_adapter_in_finetune)
 ARCH_TRAINING_ADAPTER["zimage"] = {"repo": "ShootTheSound/Fizgig-Z-Image-Turbo-Training-Adapter",
-                                   "file": "fizgig_z_image_turbo_training_adapter.safetensors"}
+                                   "file": "fizgig_z_image_turbo_training_adapter.safetensors", "finetune": True}
 ZIMAGE_OSTRIS_ADAPTER = {"repo": "ostris/zimage_turbo_training_adapter",
                          "file": "zimage_turbo_training_adapter_v2.safetensors"}
 # Ideogram 4.6 (since 4.83.0): Fizgig's training adapter by default (Fizgig 9.9.5, 2026-12-10: rank 16 on attention +
 # feed-forward of the 34 layers, kohya names, 85 MB, used at 1.0 on every Fizgig preset; its card states no licence).
 # Fizgig's A/B (Fast preset, 24 photos of one person): close-up likeness at epoch 20 81.8 with it, 71.4 without, skin
 # detail kept (~0.95 of the base render against ~0.7), the two meeting by epoch 70. Not compared in RulZ AI Trainer.
-# As in Fizgig it stays on in a full fine-tune too ("finetune": True; the only family where it does): frozen over the
+# As in Fizgig it stays on in a full fine-tune too ("finetune": True, as on Z-Image Turbo): frozen over the
 # layers the fine-tune trains, off for samples and probes, never in the saved deltas or the LoRA extracted from them.
 # ostris' adapter (IDEOGRAM46_OSTRIS_ADAPTER) can still be set by path. Ideogram 4 (the older model) has none.
 ARCH_TRAINING_ADAPTER["ideogram46"] = {"repo": "ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
                                        "file": "fizgig_ideogram_4.6_training_adapter.safetensors", "finetune": True}
 
 
-def training_adapter_in_finetune(family: str) -> bool:
-    """Whether a full fine-tune of this family keeps its training adapter (auto or a file) on: Ideogram 4.6 only, as
-    Fizgig trains it; every other family's fine-tune trains without one."""
-    return bool(ARCH_TRAINING_ADAPTER.get(family, {}).get("finetune"))
+def training_adapter_in_finetune(family: str, cfg=None) -> bool:
+    """Whether a full fine-tune of this family keeps its training adapter (auto or a file) on, as Fizgig trains them:
+    Ideogram 4.6 and Z-Image Turbo (cfg: the config, whose variant decides Z-Image; Base, or no config, gives False);
+    every other family's fine-tune trains without one."""
+    if not ARCH_TRAINING_ADAPTER.get(family, {}).get("finetune"):
+        return False
+    if family == "zimage":
+        return cfg is not None and cfg.zimage_variant_resolved() == "turbo"
+    return True
 IDEOGRAM46_OSTRIS_ADAPTER = {"repo": "ostris/ideogram_4_training_adapter",
                              "file": "ideogram46_training_adapter_v1.safetensors"}
 COMFY_REPOS["zimage"] = "Comfy-Org/z_image_turbo"  # the Turbo repo holds the text encoder and VAE of both variants
@@ -2789,8 +2796,7 @@ class TrainConfig:
         log.info("Z-Image variant: %s (zimage_variant %s)", variant, self.zimage_variant)
         if self.finetune and variant == "turbo":
             log.warning("Fine-tuning Z-Image Turbo loses its few-step behaviour (8 steps, no guidance): train Base "
-                        "for a fine-tune. Fizgig keeps its training adapter on for a Turbo fine-tune; RulZ AI "
-                        "Trainer does not use an adapter on a fine-tune")
+                        "for a fine-tune. The Turbo training adapter stays on in the fine-tune, as in Fizgig")
         if self.timestep_shift != 1.0:
             log.warning("timestep_shift %g on Z-Image: its reference noise levels already carry the static shift 3 "
                         "(timestep_sampling: reference), and the shift here is applied on top of whatever "

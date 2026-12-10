@@ -248,7 +248,7 @@ def test_the_identity_preset_keeps_steps_with_a_noise_or_soup_run_on(webui_modul
     assert f.to_config().steps == 0  # Start still gets 0 steps for the noise or soup run
 
 
-# ---- the Identity preset changes only what its recipe sets (4.85.0): values the page hides survive both ways
+# ---- the Identity preset changes only what its recipe sets (4.87.0): values the page hides survive both ways
 def _hidden_case(webui_module, f, case):
     """Put a value the page hides into the form; returns {key: value} to check and a check that to_config() indeed
     drops or rewrites it (so the case is a hidden one)."""
@@ -277,7 +277,7 @@ def _hidden_case(webui_module, f, case):
 
 @pytest.mark.parametrize("case", ["soup", "noise", "sample_pictures", "model_link", "fp4_cache"])
 def test_the_identity_preset_keeps_values_the_page_hides(webui_module, case):
-    """Before 4.85.0 the switch went through to_config(), which builds what Start uses: a soup or noise file list typed
+    """Before 4.87.0 the switch went through to_config(), which builds what Start uses: a soup or noise file list typed
     while that run is off, sample pictures of another family, the model link while Hugging Face is picked and the FP4
     backward cache without FP4 were gone from the form after switching it on, and switching it off did not bring them
     back. Now every control the recipe does not set keeps its value, and off gives back every control's value."""
@@ -346,7 +346,7 @@ def test_the_identity_preset_snapshot_survives_a_reload(webui_module):
 
 
 def test_the_identity_preset_snapshot_saved_before_4_83_still_switches_off(webui_module):
-    """A state saved before 4.85.0 holds a TrainConfig's dict: switching off loads it as those versions did."""
+    """A state saved before 4.87.0 holds a TrainConfig's dict: switching off loads it as those versions did."""
     f = webui_module.headless_form()
     f.rules.settle()
     old = f.to_config()
