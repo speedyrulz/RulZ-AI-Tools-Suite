@@ -29,6 +29,74 @@ def test_group_pairs_joins_with_union_find():
     assert len(DC.group_pairs([("a", "b", 0.6), ("c", "d", 0.6), ("b", "c", 0.6)])) == 1
 
 
+def _norm(m):
+    return (m / np.linalg.norm(m, axis=1, keepdims=True)).astype(np.float32)
+
+
+def _copies_set(seed=0):
+    """60 photos of one person (a shared direction), 45 of them with a copy from very close to loose: the shape of a
+    scraped set, where the old single pass found 3 groups and it took 9 rounds by hand."""
+    rng = np.random.default_rng(seed)
+    base = 0.8 * rng.normal(size=64) + rng.normal(size=(60, 64))
+    rows, names = [*base], [f"o{i:02d}" for i in range(60)]
+    for i, noise in enumerate(np.linspace(0.2, 1.0, 45)):
+        rows.append(base[i] + noise * rng.normal(size=64))
+        names.append(f"c{i:02d}")
+    return names, _norm(np.asarray(rows))
+
+
+def _manual_rounds(names, mat):
+    """What the owner did by hand: Check, Move the others out (keep the first), Check again, until none is found."""
+    from rulztrainer.copycheck import copy_limit
+    from rulztrainer.likeness import reference_ceiling
+    left, rounds, first = list(range(len(names))), 0, None
+    while True:
+        sub = mat[left]
+        limit = copy_limit(DC.COPY_MAX, reference_ceiling(sub))
+        sims = sub @ sub.T
+        ii, jj = np.triu_indices(len(left), k=1)
+        pairs = [(names[left[a]], names[left[b]], float(sims[a, b])) for a, b in zip(ii, jj) if sims[a, b] > limit]
+        groups = DC.group_pairs(pairs)
+        if first is None:
+            first = groups
+        if not groups:
+            return rounds, first, [names[k] for k in left]
+        rounds += 1
+        gone = {n for g in groups for n in g["files"][1:]}
+        left = [k for k in left if names[k] not in gone]
+
+
+def test_one_check_finds_what_repeated_checks_found():
+    names, mat = _copies_set()
+    rounds, first, left_by_hand = _manual_rounds(names, mat)
+    assert rounds >= 5 and len(first) <= 10  # the old single pass missed most copies: the bug this guards
+    limit, baseline, groups = DC.settle_duplicates(names, mat)
+    assert baseline is not None and limit >= DC.COPY_MAX
+    found = {n for g in groups for n in g["files"]}
+    assert len(groups) >= 40  # nearly every copy, in one pass
+    # moving the others out (keep the first of each group), then checking again, finds nothing more
+    kept = [k for k, n in enumerate(names) if n not in {f for g in groups for f in g["files"][1:]}]
+    again = DC.settle_duplicates([names[k] for k in kept], mat[kept])
+    assert again[2] == [] and again[0] == pytest.approx(limit)
+    assert found <= set(names)
+    assert len(kept) == len(left_by_hand)  # where the rounds by hand ended, not further: no walk down to 0.50
+
+
+def test_a_clean_one_shoot_set_keeps_its_raised_limit():
+    """No copies, but photos that all look alike (one room, one outfit): the limit stays well above 0.50 and nothing
+    is flagged; setting photos aside must not walk the limit down toward 0.50."""
+    rng = np.random.default_rng(1)
+    common = rng.normal(size=64)
+    mat = _norm(common + 0.6 * rng.normal(size=(60, 64)))
+    names = [f"s{i:02d}" for i in range(60)]
+    limit, baseline, groups = DC.settle_duplicates(names, mat)
+    from rulztrainer.copycheck import copy_limit
+    from rulztrainer.likeness import reference_ceiling
+    first = copy_limit(DC.COPY_MAX, reference_ceiling(mat))
+    assert first > 0.6 and limit == pytest.approx(first)
+    assert groups == []
+
+
 def _kps(nose_offset, eye=100.0):
     """Keypoints with the eyes `eye` apart and the nose `nose_offset` eye-distances right of their midpoint."""
     return [[0, 0], [eye, 0], [eye / 2 + nose_offset * eye, 40], [10, 80], [90, 80]]
