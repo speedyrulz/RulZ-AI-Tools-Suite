@@ -26728,8 +26728,8 @@ unconditional model, and the negative prompt is not used at CFG 1.
 `fizgig_ideogram_4.6_training_adapter.safetensors` (85 MB) from ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter and
 keeps it on at strength 1 while your LoRA trains, off for samples and probes, never in your saved file. Fizgig's test
 (24 photos of one person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture
-instead of going smooth; the two met by epoch 70. Not compared in RulZ AI Trainer yet. A full fine-tune trains without
-it. To train without one, set *Training adapter* to *none*. ostris' adapter (ai-toolkit trains with it) can be tried
+instead of going smooth; the two met by epoch 70. Not compared in RulZ AI Trainer yet. A full fine-tune keeps it on too,
+as Fizgig trains it: never in the fine-tune's saved changes or the LoRA extracted from them. To train without one, set *Training adapter* to *none*. ostris' adapter (ai-toolkit trains with it) can be tried
 instead: download `ideogram46_training_adapter_v1.safetensors` from ostris/ideogram_4_training_adapter, set *Training
 adapter* to *file* and pick it.
 

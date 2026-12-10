@@ -571,7 +571,7 @@ def test_family_names_and_tables():
     # Fizgig's training adapter by default (4.83.0); ostris' stays a file to pick; Ideogram 4 has none
     assert config.ARCH_TRAINING_ADAPTER["ideogram46"] == {
         "repo": "ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
-        "file": "fizgig_ideogram_4.6_training_adapter.safetensors"}
+        "file": "fizgig_ideogram_4.6_training_adapter.safetensors", "finetune": True}
     assert config.IDEOGRAM46_OSTRIS_ADAPTER == {"repo": "ostris/ideogram_4_training_adapter",
                                                 "file": "ideogram46_training_adapter_v1.safetensors"}
     assert config.training_adapter_for("ideogram46") == ("ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
@@ -612,12 +612,18 @@ def test_downloads_for_ideogram46_and_ideogram4_unchanged():
     auto = {f for f, _, _ in comfy_files.planned_downloads(
         TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", training_adapter="auto", turbo_lora="auto"))}
     assert "training_adapter" in auto and "turbo_lora" not in auto
-    # a fine-tune trains without one (as every family here); a file or none you set stays yours
-    for cfg in (TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", finetune=True),
-                TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", training_adapter="C:/x/ostris.safetensors"),
+    # a fine-tune keeps it too, as Fizgig trains it (the only family where it does)
+    ft = {f: (r, p) for f, r, p in comfy_files.planned_downloads(
+        TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", finetune=True))}
+    assert ft["training_adapter"] == plan["training_adapter"] and config.training_adapter_in_finetune("ideogram46")
+    zft = {f for f, _, _ in comfy_files.planned_downloads(
+        TrainConfig(model_path="Tongyi-MAI/Z-Image-Turbo", finetune=True))}
+    assert "training_adapter" not in zft and not config.training_adapter_in_finetune("zimage")
+    # a file or none you set stays yours
+    for cfg in (TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", training_adapter="C:/x/ostris.safetensors"),
                 TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", training_adapter="")):
         assert "training_adapter" not in {f for f, _, _ in comfy_files.planned_downloads(cfg)}
-    old ={f: (r, p) for f, r, p in comfy_files.planned_downloads(TrainConfig(model_path="ideogram-ai/ideogram-4-fp8"))}
+    old = {f: (r, p) for f, r, p in comfy_files.planned_downloads(TrainConfig(model_path="ideogram-ai/ideogram-4-fp8"))}
     assert old["vae_file"] == ("Comfy-Org/Ideogram-4", "vae/flux2-vae.safetensors")
     assert old["transformer_file"][1] == "diffusion_models/ideogram4_int8_convrot.safetensors"
     assert old["turbo_lora"][0] == "ostris/ideogram_4_turbotime_lora"
