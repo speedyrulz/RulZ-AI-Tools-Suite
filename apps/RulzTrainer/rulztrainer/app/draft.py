@@ -1300,9 +1300,10 @@ class Draft:
         state that holds a loaded config as a direct Load of that file gives it (rule 4); any other state by value
         (_by_value: a key the owner's only when it is not the app's value on the model the state is on). Loaded:
         `base` an object (the page saves None until a Load, and again after Reset) and no Identity preset record
-        (engine `preset_snapshot` empty): the preset also sets `base` (its recipe goes through from_config) and the
-        page never clears its snapshot, so a page that used the preset, with or without a Load, goes by value (a Load
-        after the preset loses the owner's mark on values equal to the app's: the known limit of by value)."""
+        (engine `preset_snapshot` empty): before 4.82.1 the preset also set `base` (its recipe went through
+        from_config), and the page never clears its snapshot, so a page that used the preset, with or without a Load,
+        goes by value (a Load after the preset loses the owner's mark on values equal to the app's: the known limit of
+        by value)."""
         loaded = isinstance(state.get("base"), dict) and not (state.get("engine") or {}).get("preset_snapshot")
         return self._checked(ident, rev, lambda: self._replace(state={**state, "origins": None}, source="classic",
                                                                name="", what=what, by_value=not loaded))
