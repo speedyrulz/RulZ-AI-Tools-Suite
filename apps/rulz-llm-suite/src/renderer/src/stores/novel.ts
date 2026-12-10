@@ -107,6 +107,7 @@ import {
 } from '../lib/novelRun'
 import { modePromptExtra } from '@shared/modes'
 import { modeDefaultsOf, readyInstance, useModels } from './models'
+import { acquireModelLock, heldToken, isCloudModel, ModelLockCancelled, type ModelLockHold } from '../lib/modelLock'
 
 export type PanelTab = 'scene' | 'context' | 'checks' | 'state' | 'interview' | 'project'
 export type Target = { kind: 'scene'; id: string } | { kind: 'entry'; id: string } | null
@@ -874,7 +875,7 @@ export const useNovel = create<NovelState>((set, get) => {
         toast.error('The active model is not ready. Wait for it to finish loading, or load one (Ctrl+L).')
         return null
       }
-      inst = (await useModels.getState().ensure(modelId, 'writing')) ?? undefined
+      inst = (await useModels.getState().ensure(modelId, 'writing', heldToken('editor'))) ?? undefined
       if (!inst) return null
     }
     return { modelId: inst.modelId, contextLength: inst.contextLength ?? 8192, instanceId: inst.instanceId }
@@ -963,7 +964,7 @@ export const useNovel = create<NovelState>((set, get) => {
     meta: { targetId: string | null; title: string; summaryOf: string; again: { count: number; note: string } }
   ): Promise<void> => {
     if (busy() || get().pending) return void toast.message('Wait for the current request to finish first.')
-    const why = aiBusyReason('writing')
+    const why = aiBusyReason('writing', { cloud: isCloudModel(writingModelId()) })
     if (why) return void toast.message(why)
     // A card still on screen is replaced: it is abandoned.
     abandonRun(get().folder, get().proposal?.recId)
@@ -1647,7 +1648,7 @@ export const useNovel = create<NovelState>((set, get) => {
       const path = scenePath(found.scene)
       const handle = editors.get(path)
       if (!handle) return
-      const why = aiBusyReason('writing')
+      const why = aiBusyReason('writing', { cloud: isCloudModel(writingModelId()) })
       if (why) return void toast.message(why)
       // Where to work is read now, before anything is awaited: the user may move on meanwhile.
       const sel = handle.selection()
@@ -2014,7 +2015,7 @@ export const useNovel = create<NovelState>((set, get) => {
       const found = sceneOf(s.state, sceneId)
       if (!s.state || !found) return
       if (busy() || s.pending) return void toast.message('Wait for the current request to finish first.')
-      const why = aiBusyReason('writing')
+      const why = aiBusyReason('writing', { cloud: isCloudModel(writingModelId()) })
       if (why) return void toast.message(why)
       stopRequested = false
       const r = await checkOne(sceneId, `Check: ${found.scene.title}`)
@@ -2031,7 +2032,7 @@ export const useNovel = create<NovelState>((set, get) => {
       const chapter = s.state?.outline.chapters.find((c) => c.id === chapterId)
       if (!chapter) return
       if (busy() || s.pending) return void toast.message('Wait for the current request to finish first.')
-      const why = aiBusyReason('writing')
+      const why = aiBusyReason('writing', { cloud: isCloudModel(writingModelId()) })
       if (why) return void toast.message(why)
       const ids = chapter.scenes.map((sc) => sc.id)
       const epoch0 = epoch
@@ -2112,7 +2113,7 @@ export const useNovel = create<NovelState>((set, get) => {
       if (s.state.blocked) return void toast.error('The project is read-only.')
       if (s.state.state?.problem) return void toast.error(`state.json cannot be used: ${s.state.state.problem}`)
       if (busy() || s.pending) return void toast.message('Wait for the current request to finish first.')
-      const why = aiBusyReason('writing')
+      const why = aiBusyReason('writing', { cloud: isCloudModel(writingModelId()) })
       if (why) return void toast.message(why)
       if (s.stateProposal && (s.stateProposal.status === 'ready' || s.stateProposal.status === 'running')) return void toast.message('Apply or reject the state update on the card first.')
       const id = uid()
@@ -2199,7 +2200,7 @@ export const useNovel = create<NovelState>((set, get) => {
         toast.message('Wait for the current request to finish first.')
         return false
       }
-      const why = aiBusyReason('writing')
+      const why = aiBusyReason('writing', { cloud: isCloudModel(writingModelId()) })
       if (why) {
         toast.message(why)
         return false
@@ -2417,6 +2418,70 @@ export async function flushAll(): Promise<FlushResult> {
     .filter((b) => b.dirty && !b.readOnly && safe.get(b.path) !== b.text)
     .map((b) => b.path)
   return { ok: failed.length === 0, failed }
+}
+
+// ---- the model gate --------------------------------------------------------------------------
+// Every Writing AI action holds the one model gate (lib/modelLock.ts) as an 'editor' job, from the start of its outermost
+// action to its result shown or failed: a Check chapter or a proposal with alternatives keeps the model across all of its
+// requests, and an action called inside another (Regenerate, Fix, Retry, Summarize all) shares the outer hold. A request
+// or model load inside carries the token (heldToken('editor'), see resolveModel and lib/novelRun.ts). A refused take
+// shows the sentence saying who holds the model, and the action does nothing.
+
+/** The model a Writing action would use: the project's, else the active one. */
+function writingModelId(): string | null {
+  return useNovel.getState().state?.project.modelId ?? useModels.getState().activeModelId
+}
+
+/** Counts Stop presses, so a Stop while the gate is being taken (before the action has started) still stops it. */
+let stops = 0
+/** Actions waiting for the gate (a model load holds it): Stop ends their wait, and they do nothing. */
+const gateWaits = new Set<AbortController>()
+
+function editorLocked<A extends unknown[], R>(fn: (...args: A) => Promise<R>, refused: R): (...args: A) => Promise<R> {
+  return async (...args) => {
+    const stops0 = stops
+    let hold: ModelLockHold
+    const wait = new AbortController()
+    gateWaits.add(wait)
+    try {
+      hold = await acquireModelLock('editor', { local: !isCloudModel(writingModelId()), signal: wait.signal })
+    } catch (e) {
+      if (!(e instanceof ModelLockCancelled)) toast.message(errorMessage(e))
+      return refused
+    } finally {
+      gateWaits.delete(wait)
+    }
+    if (stops !== stops0) {
+      hold.release()
+      return refused
+    }
+    try {
+      return await fn(...args)
+    } finally {
+      hold.release()
+    }
+  }
+}
+
+{
+  const s = useNovel.getState()
+  useNovel.setState({
+    stop: () => {
+      stops++
+      for (const wait of gateWaits) wait.abort()
+      s.stop()
+    },
+    runAction: editorLocked(s.runAction, undefined),
+    summarizeScene: editorLocked(s.summarizeScene, undefined),
+    summarizeChapter: editorLocked(s.summarizeChapter, undefined),
+    summarizeAll: editorLocked(s.summarizeAll, undefined),
+    planChapters: editorLocked(s.planChapters, undefined),
+    planScenes: editorLocked(s.planScenes, undefined),
+    checkScene: editorLocked(s.checkScene, undefined),
+    checkChapter: editorLocked(s.checkChapter, undefined),
+    updateState: editorLocked(s.updateState, undefined),
+    askInterview: editorLocked(s.askInterview, false)
+  })
 }
 
 /** Whether a scene's summary is missing / stale, for the Scene tab note. */

@@ -47,6 +47,15 @@ import type {
   WireMessage
 } from './types'
 
+/** Who holds the model gate (its holder string, e.g. "adventure:<id>"), and the sentence a refused job gets; nulls = free. */
+export interface GateStatus {
+  heldBy: string | null
+  reason: string | null
+}
+
+/** gate:take's answer: the token for the job's requests, or the sentence saying who holds the model. */
+export type GateTakeResult = { token: string } | { refused: string }
+
 export interface FileFilter {
   name: string
   extensions: string[]
@@ -128,16 +137,27 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
   'bench:stop': () => void
   'bench:delete': (runId: string) => void
 
+  // `gateToken` on the four below: the window job that holds the model gate (gate:take) loading its own model. Without it
+  // they are refused while the gate is held (docs/guided-writing-design.md, section 3).
   'instances:list': () => LoadedInstance[]
-  'instances:load': (modelId: string, config: LoadConfig | null) => LoadedInstance
+  'instances:load': (modelId: string, config: LoadConfig | null, gateToken?: string) => LoadedInstance
   /** The model's running or loading instance whatever its settings, or else a new one with its defaults for the mode. */
-  'instances:ensure': (modelId: string, mode?: AppMode) => LoadedInstance
-  'instances:unload': (instanceId: string) => void
-  'instances:unloadAll': () => void
+  'instances:ensure': (modelId: string, mode?: AppMode, gateToken?: string) => LoadedInstance
+  'instances:unload': (instanceId: string, gateToken?: string) => void
+  'instances:unloadAll': (gateToken?: string) => void
   'instances:log': (instanceId: string) => string[]
 
   'hardware:snapshot': () => HardwareSnapshot
 
+  /**
+   * The one model gate (src/main/modelGate.ts): a window job takes it for its whole job and gets a token, which its
+   * requests to a model on this PC or a rental carry (ChatRequest.gateToken). `holder` starts with chat:, editor: or
+   * wbench:. The window's tokens are released when it reloads, crashes or closes.
+   */
+  'gate:take': (holder: string) => GateTakeResult
+  'gate:release': (token: string) => void
+  'gate:status': () => GateStatus
+  /** Refused (rejects with the sentence) for a model on this PC or a rental without the gate holder's token. */
   'chat:start': (req: ChatRequest) => void
   'chat:abort': (requestId: string) => void
   'chat:countTokens': (modelId: string, messages: WireMessage[], tools: ToolRequest | null) => number | null
@@ -235,6 +255,8 @@ export interface IpcEvents extends NovelIpcEvents, PhoneIpcEvents, WritingIpcEve
   'bench:changed': BenchmarkRun
   'instances:changed': LoadedInstance[]
   'instances:error': InstanceErrorEvent
+  /** The model gate changed hands (any taker, main's own jobs included). */
+  'gate:changed': GateStatus
   'hardware:update': HardwareSnapshot
   'chat:event': StreamEvent
   'mcp:changed': McpServerStatus[]

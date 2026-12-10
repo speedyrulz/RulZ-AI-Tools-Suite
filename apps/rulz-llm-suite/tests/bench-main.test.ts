@@ -7,6 +7,7 @@ import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import type { GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry } from '@shared/types'
 import { BenchmarkRunner, type BenchDeps } from '../src/main/bench/runner'
 import { BenchStore } from '../src/main/bench/store'
+import { ModelGate } from '../src/main/modelGate'
 
 const gpu = (index: number, used: number): GpuStat => ({ index, name: `GPU ${index}`, memUsedMiB: used, memTotalMiB: 24000, utilPct: 0 })
 
@@ -562,6 +563,68 @@ describe('BenchmarkRunner', () => {
       const withDraft = harness({ draftFor: () => ({ path: 'd.gguf', sizeBytes: 1 }) })
       await expect(withDraft.runner.start(request([{ key: 'draft', values: ['off', 3] }]))).resolves.toBeTruthy()
       await withDraft.runner.stop()
+    })
+  })
+
+  describe('the model gate', () => {
+    it('holds it as bench: from start to end, and lets it go when stopped', async () => {
+      const h = harness()
+      const gate = new ModelGate()
+      h.deps.gate = gate
+      await h.runner.start(request())
+      expect(gate.heldBy()).toBe('bench:run')
+      expect(gate.take('chat:1')).toBe('LLM Suite is already writing the hardware benchmark on the computer.')
+      await finish(h)
+      expect(gate.heldBy()).toBeNull()
+      const hang = harness({ hangCompletion: true })
+      hang.deps.gate = gate
+      await hang.runner.start(request())
+      expect(gate.heldBy()).toBe('bench:run')
+      await hang.runner.stop()
+      expect(gate.heldBy()).toBeNull()
+    })
+
+    it('refuses to start while another job holds it, and changes nothing', async () => {
+      const h = harness()
+      const gate = new ModelGate()
+      h.deps.gate = gate
+      gate.take('editor:1')
+      await expect(h.runner.start(request())).rejects.toThrow('LLM Suite is already writing a Writing action on the computer.')
+      expect(h.runner.isRunning()).toBe(false)
+      expect(h.instances.load).not.toHaveBeenCalled()
+    })
+
+    it('lets it go when the start fails before the run begins', async () => {
+      const h = harness()
+      const gate = new ModelGate()
+      h.deps.gate = gate
+      h.deps.store = { save: async () => Promise.reject(new Error('disk full')) }
+      h.deps.onChange = () => {
+        throw new Error('no window')
+      }
+      await h.runner.start(request()).catch(() => undefined)
+      await finish(h)
+      expect(gate.heldBy()).toBeNull()
+    })
+
+    it('lets it go when building the run throws after the gate was taken, and a new start can run', async () => {
+      const h = harness()
+      const gate = new ModelGate()
+      h.deps.gate = gate
+      const spy = vi.spyOn(globalThis, 'structuredClone').mockImplementationOnce(() => {
+        throw new Error('cannot copy')
+      })
+      try {
+        await expect(h.runner.start(request())).rejects.toThrow('cannot copy')
+      } finally {
+        spy.mockRestore()
+      }
+      expect(gate.heldBy()).toBeNull()
+      expect(h.runner.isRunning()).toBe(false)
+      await h.runner.start(request())
+      expect(gate.heldBy()).toBe('bench:run')
+      await finish(h)
+      expect(gate.heldBy()).toBeNull()
     })
   })
 })

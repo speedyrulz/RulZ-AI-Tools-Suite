@@ -6,6 +6,7 @@ import type { LoadConfig } from '@shared/types'
 import { isRunning } from '../../lib/adventure'
 import { aiBusyReason } from '../../lib/aiBusy'
 import { invoke } from '../../lib/api'
+import { useGateStatus } from '../../lib/modelLock'
 import { modesFor, reloadOffer } from '../../lib/modes'
 import { WBENCH_BUSY, wbenchRunning } from '../../lib/wbenchFlag'
 import { useAdventure } from '../../stores/adventure'
@@ -53,6 +54,8 @@ export const ModeReloadBar = memo(function ModeReloadBar({ modelId, mode }: { mo
   })
   useWbench((s) => s.running)
   useAdventure((s) => isRunning(s.job))
+  // The model gate (a phone's Writing action, a guided step, a batch run, another app's reload): aiBusyReason reads it.
+  useGateStatus((s) => s.heldBy)
 
   const instKey = inst ? JSON.stringify(inst.config) : ''
   // The model's default load settings, read again when the model, its mode settings or its instance change.

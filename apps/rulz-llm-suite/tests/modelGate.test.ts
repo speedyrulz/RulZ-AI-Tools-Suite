@@ -37,4 +37,41 @@ describe('ModelGate', () => {
     second()
     expect(gate.heldBy()).toBeNull()
   })
+
+  it('names every holder of the app-wide lock (docs/guided-writing-design.md, section 3)', () => {
+    const cases: [string, string][] = [
+      ['chat:1', 'a chat reply'],
+      ['editor:1', 'a Writing action'],
+      ['wbench:1', 'the writing benchmark'],
+      ['bench:run', 'the hardware benchmark'],
+      ['batch:run', 'a practice or batch run'],
+      ['re:1', 'a Reverse Engineering session'],
+      ['guided:1', 'a guided writing step'],
+      ['adventure:1', 'an adventure'],
+      ['writing:1', 'a Writing action from a phone'],
+      ['who:1', 'another job']
+    ]
+    for (const [holder, what] of cases) {
+      const gate = new ModelGate()
+      gate.take(holder)
+      expect(gate.busyReason()).toBe(`LLM Suite is already writing ${what} on the computer.`)
+    }
+    const gate = new ModelGate()
+    gate.take('reload:x')
+    expect(gate.busyReason()).toBe('LLM Suite is loading a model.')
+  })
+
+  it('tells its subscribers each time the holder changes, and only then', () => {
+    const gate = new ModelGate()
+    const seen: (string | null)[] = []
+    const off = gate.subscribe((h) => seen.push(h))
+    const release = gate.take('chat:1') as () => void
+    gate.take('editor:1')
+    release()
+    release()
+    expect(seen).toEqual(['chat:1', null])
+    off()
+    gate.take('bench:run')
+    expect(seen).toEqual(['chat:1', null])
+  })
 })

@@ -70,8 +70,8 @@ while the gate is held by someone else.**
   instance whether the request is local (llama-server on this PC or a rental) or cloud (OpenRouter). A local
   request is refused unless its token is the current holder's token. Cloud requests are not gated.
 - **Main-side callers take the gate themselves**: Adventure, phone Writing and guided jobs (as today), the practice
-  and batch pool (`index.ts` pool `chat.start`, including batches started through the API), and interactive RE
-  session turns (`re/session.ts`), each for its whole job.
+  and batch pool (`index.ts` pool `chat.start`, including batches started through the API, which also run
+  `re/session.ts`), for its whole job.
 - **Model loads.** The window's `instances:load`, `instances:ensure`, `instances:unload` and `instances:unloadAll`
   are refused while the gate is held, unless the caller passes the holder's token (a job that loads its own model).
   Main-side jobs load through `models.ensure` while they hold the gate.
@@ -82,8 +82,9 @@ while the gate is held by someone else.**
   | Writing store actions (prose with alternatives, proposals, summarize all, Check chapter, Update state, interview) | renderer | `editor:` | outermost action start → result shown or failed |
   | Writing benchmark run | renderer | `wbench:` | run start → run end or pause |
   | Hardware benchmark | main | `bench:` | start → end |
-  | Practice and batch runs with a local host | main | `batch:` | batch start → batch end |
-  | Interactive RE session turn (with its tool rounds) | main | `re:` | turn start → turn end |
+  | Practice and batch runs with a host on this PC or a rental | main | `batch:` | batch start → batch end |
+  | A model load or unload outside a job (picker, Eject, API server) | main | `load:` (one shared, counted hold) | until every load and unload under it has settled |
+  | Interactive RE session turn (with its tool rounds): a window chat turn | renderer | `chat:` | as a chat turn |
   | Adventure, phone Writing, guided jobs | main | `adventure:`, `writing:`, `guided:` | whole job |
   | Mode reload | main | `reload:` | as today |
 - **One renderer helper** holds the gate for a job: `withModelLock(kind, fn)` takes the gate, runs `fn(token)`,
@@ -92,8 +93,15 @@ while the gate is held by someone else.**
   `gate:take`.
 - **Waiting states.** A chat turn parked on a tool approval keeps the gate (it is mid-job). A paused writing
   benchmark releases it and takes it again on resume.
-- The local API server (other apps calling LLM Suite) stays outside the gate; its requests already count as the
-  model being in use.
+- The local API server (other apps calling LLM Suite): its requests to a model that is already loaded stay outside
+  the gate. Its loads, reloads and unloads follow the load rule below and answer 503 with the holder's sentence
+  while a job holds the gate.
+- **Loads.** A load or unload with the job's token (from the window that took it) runs inside that job's hold. One
+  without a token is refused while a job holds the gate; when the gate is free or held only by `load:`, it joins the
+  shared `load:` hold. So Cancel loading and Eject work during a load. A window job whose take is refused only by
+  `load:` waits for the load to end (Stop cancels the wait) and then takes the gate.
+- **Window lifetime.** Tokens belong to the webContents that took them; they are dropped when it starts or commits a
+  main-frame navigation, crashes or closes.
 - **Sentences** (`describe` in `modelGate.ts`): chat "a chat reply", editor "a Writing action", wbench "the writing
   benchmark", bench "the hardware benchmark", batch "a practice or batch run", re "a Reverse Engineering session",
   guided "a guided writing step", plus the existing ones. Refusal: "LLM Suite is already writing <that> on the

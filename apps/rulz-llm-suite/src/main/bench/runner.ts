@@ -12,6 +12,7 @@ import {
   type BenchResult
 } from '@shared/benchmark'
 import type { GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, SidecarFile } from '@shared/types'
+import type { ModelGateLike } from '../modelGate'
 
 /** Wait after an unload before reading the baseline, so the previous model's memory is released. */
 const SETTLE_MS = 1500
@@ -48,6 +49,8 @@ export interface BenchDeps {
   engineVersion: () => Promise<string | undefined>
   onChange: (run: BenchmarkRun) => void
   store: BenchRunStore
+  /** The one model gate (src/main/modelGate.ts): held as `bench:` from the start to the end of a run. */
+  gate?: ModelGateLike
   fetch?: typeof fetch
   sleep?: (ms: number) => Promise<void>
   now?: () => number
@@ -195,6 +198,10 @@ export class BenchmarkRunner {
       skipLikelyOom: req.skipLikelyOom,
       results: expandCombos(req.axes).map((combo): BenchResult => ({ combo, status: 'pending' }))
     }
+    // The benchmark unloads every model on this PC: nothing else may use the model until it has ended. Taken once the
+    // run is built, and from here every way out gives it back (finished below).
+    const got = this.deps.gate?.take('bench:run') ?? (() => undefined)
+    if (typeof got === 'string') throw new Error(got)
     this.current = run
     this.stopping = false
     this.tokens = null
@@ -202,7 +209,10 @@ export class BenchmarkRunner {
     this.saveError = null
     // Made before the first await, so a stop() during the awaits below waits for the whole run.
     let finished!: () => void
-    this.loopDone = new Promise<void>((r) => (finished = r))
+    this.loopDone = new Promise<void>((r) => (finished = () => {
+      got()
+      r()
+    }))
     try {
       try {
         run.engineVersion = (await this.deps.engineVersion().catch(() => undefined)) ?? undefined
@@ -217,7 +227,15 @@ export class BenchmarkRunner {
       finished()
       throw err
     }
-    const snapshot = structuredClone(run)
+    let snapshot: BenchmarkRun
+    try {
+      snapshot = structuredClone(run)
+    } catch (err) {
+      this.current = null
+      this.ctrl = null
+      finished()
+      throw err
+    }
     void this.execute(run, model)
       .catch(() => undefined)
       .finally(finished)
