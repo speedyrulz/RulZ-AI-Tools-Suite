@@ -3280,14 +3280,24 @@ class Form:
         self.loading = True
         self.turbo_none_by_family = False  # a loaded config's turbo mode is its own, never one the family set
         self.hf_source_by_family = False  # a loaded config's model_source is its own, never one the family set
+        put_back = []  # (key, value the file named, value the page holds instead): a choice this page does not list
         try:
             self.apply_family_support(release=True)
             self.set_quant_options(cfg.arch_name())  # the loaded family's download formats, before its values
             for key, widget in self.w.items():
                 if key in values:
-                    widget.value = values[key]
+                    value = values[key]
+                    instead = unlisted_choice(key, widget, value)
+                    if instead is not KEEP:  # (an empty select would break the Wizard and the review)
+                        value = instead[0]
+                        put_back.append((key, values[key], *instead))
+                    widget.value = value
         finally:
             self.loading = False
+        fields = {f.name for f in dataclasses.fields(TrainConfig)}
+        for key, _named, instead, _says, follows in put_back:  # the loaded config follows the form (not for a family's
+            if key in fields and follows:  # fallback of the default download format: comfy_files resolves that one)
+                setattr(self._base, key, instead)
         self.explicit_arch = ((explicit, self.w["model_preset"].value, self.w["model_path"].value)
                               if explicit and self.w.get("model_preset") is not None
                               and self.w.get("model_path") is not None else None)
@@ -3303,6 +3313,9 @@ class Form:
                 toggle.value = cfg.preset == "identity"
             finally:
                 self.preset_sync = False
+        for key, named, instead, says, _follows in put_back:  # once each, naming the setting and the value
+            if says:
+                self.notify(unlisted_choice_notice(key, self.w[key], named, instead), type="warning")
 
 
     def snapshot(self, previous: dict | None = None) -> dict:
@@ -3356,6 +3369,53 @@ def fits_options(widget, value) -> bool:
         return all(v in options for v in (value if isinstance(value, list) else [value]))
     except TypeError:  # an unhashable value against a dict of options
         return False
+
+
+MACHINE_CHOICES = ("device", "text_encoder_device")  # filled from this computer's GPUs: a config of another computer
+# names GPUs this one lacks as a matter of course, and a GPU that is gone has its own way (restore leaves it alone)
+_SPEC_CHOICES: dict[str, tuple[object, str]] | None = None
+
+
+def spec_choice(key: str) -> tuple[object, str]:
+    """(the value, the label) the fresh classic page gives a control (rulztrainer/app/form_controls.json)."""
+    global _SPEC_CHOICES
+    if _SPEC_CHOICES is None:
+        _SPEC_CHOICES = {c["key"]: (c.get("value"), c.get("label") or "") for c in form_rules.load_spec()["controls"]}
+    return _SPEC_CHOICES.get(key, (None, ""))
+
+
+QUANT_CHOICES = ("model_file_quant", "text_encoder_file_quant")  # the download formats: a family without the default
+# (int8_convrot) leaves the select empty after a Load, as tests/golden/model_rules.json records; its own way, left alone
+
+
+def unlisted_choice(key: str, widget, value):
+    """What a single-choice control shows instead of `value` when its options lack it (a loaded config naming an
+    optimizer, scheduler or quant this version does not list: NiceGUI would leave the select empty, and the Wizard and
+    the review would raise on the None): KEEP when the value is listed, the control is no single choice or it is one
+    of the GPU choices (MACHINE_CHOICES) or the download formats (QUANT_CHOICES); else (the control's value, whether to
+    tell, whether the loaded config follows):
+    - a text that matches a listed option ignoring case (the config's validate() compares lower-cased: `AdaFactor`)
+      is that option, silently;
+    - else the page's own value (the spec's), else the control's value before the load, else the first option."""
+    options = getattr(widget, "options", None)
+    if (options is None or value is None or isinstance(value, (list, dict)) or getattr(widget, "multiple", False)
+            or key in MACHINE_CHOICES or key in QUANT_CHOICES or fits_options(widget, value)):
+        return KEEP
+    if isinstance(value, str):
+        same = next((o for o in options if isinstance(o, str) and o.lower() == value.lower()), None)
+        if same is not None:
+            return same, False, True
+    candidates = [spec_choice(key)[0], widget.value, *list(options)[:1]]
+    chosen = next((c for c in candidates if c is not None and fits_options(widget, c)), KEEP)
+    return KEEP if chosen is KEEP else (chosen, True, True)
+
+
+def unlisted_choice_notice(key: str, widget, named, instead) -> str:
+    """The one sentence a Load says for a choice it put back: the setting, the value the file named, the one set."""
+    options = widget.options
+    shown = options[instead] if isinstance(options, dict) and isinstance(options[instead], str) else instead
+    label = spec_choice(key)[1] or key
+    return f"{label}: {named} is not one this version has; set to {shown}."
 
 
 def headless_form(spec: dict | None = None, notify=None, gpus: list[str] | None = None) -> Form:
