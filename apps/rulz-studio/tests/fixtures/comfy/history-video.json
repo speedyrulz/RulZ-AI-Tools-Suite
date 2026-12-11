@@ -1,0 +1,22 @@
+{
+  "p-video-1": {
+    "prompt": [3, "p-video-1", {}, {}, []],
+    "outputs": {
+      "7": { "images": [{ "filename": "clip_00001_.png", "subfolder": "Test Folder", "type": "output" }] },
+      "8": { "gifs": [{ "filename": "clip_00001.mp4", "subfolder": "Test Folder", "type": "output", "format": "video/h264-mp4" }] },
+      "9": { "videos": [{ "filename": "other_00001_.webm", "subfolder": "", "type": "output" }] },
+      "10": { "images": [{ "filename": "anim_00001_.webp", "subfolder": "", "type": "output" }], "animated": [true] },
+      "11": { "images": [{ "filename": "tmp_preview.png", "subfolder": "", "type": "temp" }] },
+      "12": { "text": ["not a file"] }
+    },
+    "status": {
+      "status_str": "success",
+      "completed": true,
+      "messages": [
+        ["execution_start", { "prompt_id": "p-video-1", "timestamp": 1000 }],
+        ["execution_cached", { "nodes": [], "prompt_id": "p-video-1", "timestamp": 1001 }],
+        ["execution_success", { "prompt_id": "p-video-1", "timestamp": 6500 }]
+      ]
+    }
+  }
+}

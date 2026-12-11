@@ -1,0 +1,167 @@
+import type { Job, ServerConfig, ServerStatus } from '@shared/types'
+import { AlertTriangle, ListOrdered, Trash2, X } from 'lucide-react'
+import { useState } from 'react'
+import { Badge, Button, Card, ConfirmDialog, EmptyState, PageTitle, ProgressBar, StatusChip } from '../components/ui'
+import { api } from '../lib/api'
+import { serverLabel } from '../lib/create'
+import { formatGiB, formatMiB } from '../lib/format'
+import { STATE_LABELS, groupBatches, isActive, isFinished, jobFraction, stateTone } from '../lib/jobs'
+import { useJobs } from '../stores/jobs'
+import { useServers } from '../stores/servers'
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <div className="text-xs text-faint">{label}</div>
+      <div className="text-[13px] font-medium tabular-nums">{value}</div>
+    </div>
+  )
+}
+
+function ServerCard({ server, status }: { server: ServerConfig; status: ServerStatus | undefined }) {
+  const online = status?.online ?? false
+  return (
+    <Card className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="font-[family-name:var(--font-display)] text-[15px] font-semibold">{serverLabel(server, status)}</h3>
+          <div className="text-xs text-faint">{server.url}</div>
+        </div>
+        <StatusChip tone={online ? 'ok' : 'danger'} label={online ? 'Online' : 'Offline'} />
+      </div>
+      {online && status ? (
+        <>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Stat label="RAM free / total" value={`${formatGiB(status.ramFreeGiB)} / ${formatGiB(status.ramTotalGiB)}`} />
+            <Stat label="VRAM free" value={formatMiB(status.vramFreeMiB)} />
+            <Stat label="Studio running / pending" value={`${status.studioRunning} / ${status.studioPending}`} />
+            <Stat label="GPU" value={status.gpuName ?? '-'} />
+          </div>
+          {status.otherJobs > 0 && (
+            <p className="text-xs text-muted">
+              {status.otherJobs} job{status.otherJobs === 1 ? '' : 's'} from other programs (not touched)
+            </p>
+          )}
+        </>
+      ) : (
+        <p className="text-xs text-muted">{status?.error ?? 'This server did not answer.'}</p>
+      )}
+    </Card>
+  )
+}
+
+function JobRow({ job, serverName }: { job: Job; serverName: string | undefined }) {
+  const preview = useJobs((s) => s.previews[job.id])
+  const cancel = useJobs((s) => s.cancel)
+  const thumb = preview ?? (job.state === 'done' && job.resultIds[0] ? api().library.mediaUrl(job.resultIds[0], true) : undefined)
+  return (
+    <li className="flex items-center gap-3 rounded-lg border border-border bg-panel-2 p-2">
+      <div className="size-14 shrink-0 overflow-hidden rounded-md bg-media">
+        {thumb && <img src={thumb} alt="" className="size-full object-contain" />}
+      </div>
+      <div className="min-w-0 flex-1 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={stateTone(job.state)}>{STATE_LABELS[job.state]}</Badge>
+          <span className="text-xs text-faint tabular-nums">Picture {job.index + 1}</span>
+          {serverName && <span className="text-xs text-faint">{serverName}</span>}
+        </div>
+        {isActive(job) && job.state !== 'waiting' && <ProgressBar value={jobFraction(job)} />}
+        {job.waitReason && job.state === 'waiting' && (
+          <p className="flex items-center gap-1.5 text-xs text-warn-text">
+            <AlertTriangle size={12} />
+            {job.waitReason}
+          </p>
+        )}
+        {job.error && <p className="truncate text-xs text-danger-text">{job.error}</p>}
+      </div>
+      {isActive(job) && (
+        <Button size="sm" variant="ghost" aria-label={`Cancel picture ${job.index + 1}`} onClick={() => void cancel(job.id)}>
+          <X size={14} />
+          Cancel
+        </Button>
+      )}
+    </li>
+  )
+}
+
+export function QueuePage() {
+  const servers = useServers((s) => s.servers)
+  const statuses = useServers((s) => s.statuses)
+  const jobs = useJobs((s) => s.jobs)
+  const cancelBatch = useJobs((s) => s.cancelBatch)
+  const cancelAll = useJobs((s) => s.cancelAll)
+  const clearFinished = useJobs((s) => s.clearFinished)
+  const [confirmAll, setConfirmAll] = useState(false)
+  const groups = groupBatches(jobs)
+  const nameOf = (id: string | undefined): string | undefined => {
+    const s = servers.find((x) => x.id === id)
+    return s ? serverLabel(s, statuses.find((t) => t.id === s.id)) : undefined
+  }
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-6 p-8">
+      <PageTitle title="Queue">Studio&apos;s own jobs on each server. Jobs from other programs are never touched.</PageTitle>
+      <div className="grid gap-4 lg:grid-cols-2">
+        {servers
+          .filter((s) => s.enabled)
+          .map((s) => (
+            <ServerCard key={s.id} server={s} status={statuses.find((t) => t.id === s.id)} />
+          ))}
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="font-[family-name:var(--font-display)] text-lg font-semibold">Studio&apos;s jobs</h2>
+        <div className="flex gap-2">
+          <Button size="sm" disabled={!jobs.some(isFinished)} onClick={() => void clearFinished()}>
+            <Trash2 size={14} />
+            Clear finished
+          </Button>
+          <Button size="sm" variant="danger" disabled={!jobs.some(isActive)} onClick={() => setConfirmAll(true)}>
+            Cancel all
+          </Button>
+        </div>
+      </div>
+      {groups.length === 0 ? (
+        <EmptyState icon={<ListOrdered size={28} />} title="No jobs">
+          Jobs you start from Create show up here while they wait and run.
+        </EmptyState>
+      ) : (
+        <div className="space-y-4">
+          {groups.map((g) => (
+            <Card
+              key={g.batchId}
+              title={`Batch of ${g.jobs.length} picture${g.jobs.length === 1 ? '' : 's'}`}
+              description={
+                String(g.jobs[0].settings.values.prompt ?? '').slice(0, 120) ||
+                `${g.done} done, ${g.active} active${g.failed ? `, ${g.failed} failed` : ''}`
+              }
+              actions={
+                g.active > 0 ? (
+                  <Button size="sm" onClick={() => void cancelBatch(g.batchId)}>
+                    Cancel batch
+                  </Button>
+                ) : undefined
+              }
+            >
+              <ul className="space-y-2">
+                {g.jobs.map((j) => (
+                  <JobRow key={j.id} job={j} serverName={nameOf(j.serverId ?? j.pinnedServerId)} />
+                ))}
+              </ul>
+            </Card>
+          ))}
+        </div>
+      )}
+      <ConfirmDialog
+        open={confirmAll}
+        onOpenChange={setConfirmAll}
+        title="Cancel all jobs"
+        confirmLabel="Cancel all jobs"
+        cancelLabel="Keep them"
+        danger
+        onConfirm={() => cancelAll()}
+      >
+        Every waiting and running job of Studio is cancelled. Jobs of other programs are not touched.
+      </ConfirmDialog>
+    </div>
+  )
+}

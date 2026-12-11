@@ -1,0 +1,331 @@
+import type { CheckpointGroup, GpuChoice, JobSettings, LibraryItem, PromptSet, TestSpec, TestStatus } from '@shared/types'
+import { create } from 'zustand'
+import { api } from '../lib/api'
+import { planFromItem } from '../lib/create'
+import { renderGridPng } from '../lib/gridDraw'
+import { errorMessage, guard, notifyError, notifyInfo } from '../lib/notify'
+import {
+  DEFAULT_STRENGTHS,
+  availableAxisKinds,
+  newAxisDraft,
+  toggleFile,
+  type AxisDraft,
+  type TestMode
+} from '../lib/test-spec'
+import { useApp } from './app'
+import { useCatalog } from './catalog'
+import { useCreate } from './create'
+import { useGallery } from './gallery'
+import { selectOnlineIds, useServers } from './servers'
+
+interface TestsState {
+  /** Newest first. */
+  tests: TestStatus[]
+  promptSets: PromptSet[]
+  loaded: boolean
+
+  /** The settings every picture of the test starts from; null until taken. */
+  base: JobSettings | null
+  baseSource: string
+  mode: TestMode
+  strengthSlot: number
+  strengthValues: number[]
+  ckptSlot: number
+  ckptFiles: string[]
+  ckptNone: boolean
+  ckptGroupStem: string
+  groups: CheckpointGroup[]
+  groupsLoading: boolean
+  x: AxisDraft | null
+  y: AxisDraft | null
+  promptSetId: string
+  seeds: number[]
+  /** null = the default card. */
+  card: GpuChoice | null
+  /** null = the default name. */
+  name: string | null
+  running: boolean
+  /** The test the page scrolls to and highlights (Open in Test page). */
+  focusTestId: string | null
+  /** Why a test's grid picture could not be drawn or saved, by test id; cleared when it works (Draw grid again). */
+  gridErrors: Record<string, string>
+  /** Tests whose grid is being drawn right now (the Draw grid again button waits for it). */
+  gridDrawing: Record<string, true>
+
+  load: () => Promise<void>
+  setTests: (tests: TestStatus[]) => void
+  takeFromCreate: (silent?: boolean) => boolean
+  setBase: (settings: JobSettings, source: string) => void
+  /** Gallery's "Test these settings". */
+  openWithItem: (item: LibraryItem) => void
+  setMode: (mode: TestMode) => void
+  setStrengthSlot: (slot: number) => void
+  setStrengthValues: (values: number[]) => void
+  setCkptSlot: (slot: number) => void
+  setCkptFiles: (files: string[]) => void
+  setCkptNone: (v: boolean) => void
+  pickGroup: (stem: string) => void
+  toggleCkptFile: (file: string) => void
+  loadGroups: (serverId?: string) => Promise<void>
+  setX: (x: AxisDraft | null) => void
+  setY: (y: AxisDraft | null) => void
+  setPromptSetId: (id: string) => void
+  setSeeds: (seeds: number[]) => void
+  setCard: (card: GpuChoice | null) => void
+  setName: (name: string | null) => void
+  run: (spec: TestSpec) => Promise<boolean>
+  cancel: (testId: string) => Promise<void>
+  remove: (testId: string) => Promise<void>
+  savePromptSet: (set: Omit<PromptSet, 'id'> & { id?: string }) => Promise<boolean>
+  removePromptSet: (id: string) => Promise<void>
+  focusTest: (testId: string | null) => void
+  /** Tries the grid picture of a test again after it failed. */
+  redrawGrid: (testId: string) => Promise<void>
+  /** Opens the Test page on a test (from the Gallery). */
+  showInTestPage: (testId: string) => void
+}
+
+// ---------------------------------------------------------------------------------------------
+// Grid pictures: drawn once per test, whichever page is open
+// ---------------------------------------------------------------------------------------------
+type GridRenderer = typeof renderGridPng
+let gridRenderer: GridRenderer = renderGridPng
+/** Tests whose grid is being drawn, was saved, or failed this session. A failed one is not retried until Studio
+ *  restarts or Draw grid again is pressed (redrawGrid clears the flag). */
+const gridHandled = new Set<string>()
+/** The grid picture saved this session, by test id: when the test later needs a grid again (the picture was trashed),
+ *  it is drawn once more. */
+const gridSaved = new Map<string, string>()
+/** Tests with a drawing in flight: a second one never starts beside it. */
+const gridDrawing = new Set<string>()
+
+function setDrawing(id: string, on: boolean): void {
+  if (on) gridDrawing.add(id)
+  else gridDrawing.delete(id)
+  useTests.setState((s) => {
+    if (on === (id in s.gridDrawing)) return s
+    const next = { ...s.gridDrawing }
+    if (on) next[id] = true
+    else delete next[id]
+    return { gridDrawing: next }
+  })
+}
+
+function setGridError(id: string, error: string | null): void {
+  useTests.setState((s) => {
+    if (error === null && !(id in s.gridErrors)) return s
+    const gridErrors = { ...s.gridErrors }
+    if (error === null) delete gridErrors[id]
+    else gridErrors[id] = error
+    return { gridErrors }
+  })
+}
+
+async function ensureGrid(status: TestStatus): Promise<void> {
+  const id = status.run.id
+  if (gridHandled.has(id) || gridDrawing.has(id)) return
+  gridHandled.add(id)
+  setDrawing(id, true)
+  setGridError(id, null)
+  try {
+    const recipe = useCatalog.getState().recipes.find((r) => r.id === status.run.spec.base.recipeId)
+    const png = await gridRenderer(status, {
+      recipeLabel: recipe?.label ?? status.run.spec.base.recipeId,
+      mediaUrl: (itemId) => api().library.mediaUrl(itemId)
+    })
+    gridSaved.set(id, (await api().tests.saveGrid(id, png)) || `${id}-1`)
+  } catch (e) {
+    // nothing is saved: the test stays without a grid and offers Draw grid again
+    setGridError(id, errorMessage(e))
+    notifyError(new Error(`The grid picture of "${status.run.spec.name}" could not be saved: ${errorMessage(e)}`))
+  } finally {
+    setDrawing(id, false)
+  }
+}
+
+/** For tests: replace the canvas drawing, or forget what was drawn. */
+export function setGridRenderer(fn: GridRenderer | null): void {
+  gridRenderer = fn ?? renderGridPng
+}
+export function resetTestsModule(): void {
+  gridHandled.clear()
+  gridSaved.clear()
+  gridDrawing.clear()
+  useTests.setState({ gridDrawing: {} })
+  gridRenderer = renderGridPng
+}
+
+export const useTests = create<TestsState>()((set, get) => ({
+  tests: [],
+  promptSets: [],
+  loaded: false,
+  base: null,
+  baseSource: '',
+  mode: 'strength',
+  strengthSlot: 0,
+  strengthValues: [...DEFAULT_STRENGTHS],
+  ckptSlot: 0,
+  ckptFiles: [],
+  ckptNone: false,
+  ckptGroupStem: '',
+  groups: [],
+  groupsLoading: false,
+  x: null,
+  y: null,
+  promptSetId: '',
+  seeds: [],
+  card: null,
+  name: null,
+  running: false,
+  focusTestId: null,
+  gridErrors: {},
+  gridDrawing: {},
+
+  load: async () => {
+    const [tests, promptSets] = await Promise.all([guard(() => api().tests.list()), guard(() => api().promptSets.list())])
+    set((s) => ({ promptSets: promptSets ?? s.promptSets, loaded: true }))
+    if (tests) get().setTests(tests)
+  },
+
+  setTests: (tests) => {
+    // an error stays only while its test still waits for a grid
+    const waiting = new Set(tests.filter((t) => t.needsGrid).map((t) => t.run.id))
+    set((s) => {
+      const kept = Object.entries(s.gridErrors).filter(([id]) => waiting.has(id))
+      return { tests, gridErrors: kept.length === Object.keys(s.gridErrors).length ? s.gridErrors : Object.fromEntries(kept) }
+    })
+    for (const t of tests) {
+      if (!t.needsGrid) continue
+      // a grid saved earlier is gone from the test (its picture was trashed): it gets drawn again, once
+      if (!t.run.gridItemId && gridSaved.has(t.run.id) && !gridDrawing.has(t.run.id)) {
+        gridSaved.delete(t.run.id)
+        gridHandled.delete(t.run.id)
+      }
+      void ensureGrid(t)
+    }
+  },
+
+  takeFromCreate: (silent = false) => {
+    const settings = useCreate.getState().buildSettings()
+    if (!settings) {
+      if (!silent) notifyError(new Error('The Create page has no settings yet. Open it once, then try again.'))
+      return false
+    }
+    get().setBase(structuredClone(settings), 'the Create page')
+    return true
+  },
+
+  setBase: (settings, source) => {
+    const recipe = useCatalog.getState().recipes.find((r) => r.id === settings.recipeId)
+    const kinds = availableAxisKinds(settings, recipe)
+    const first = kinds.includes('loraStrength') ? 'loraStrength' : kinds[0]
+    const seed = Number(settings.values.seed ?? 0)
+    set({
+      base: settings,
+      baseSource: source,
+      strengthSlot: 0,
+      strengthValues: [...DEFAULT_STRENGTHS],
+      ckptSlot: 0,
+      ckptFiles: [],
+      ckptNone: false,
+      ckptGroupStem: '',
+      x: first ? newAxisDraft(first, settings, recipe) : null,
+      y: null,
+      seeds: [Number.isFinite(seed) ? seed : 0],
+      name: null
+    })
+  },
+
+  openWithItem: (item) => {
+    const online = selectOnlineIds(useServers.getState())
+    get().setBase(planFromItem(item, online).settings, item.kind === 'grid' ? 'a test grid' : 'a picture in the Gallery')
+    useGallery.getState().closeDetail()
+    useApp.getState().setPage('test')
+  },
+
+  setMode: (mode) => set({ mode }),
+  setStrengthSlot: (strengthSlot) => set({ strengthSlot }),
+  setStrengthValues: (strengthValues) => set({ strengthValues }),
+  setCkptSlot: (ckptSlot) => set({ ckptSlot }),
+  setCkptFiles: (ckptFiles) => set({ ckptFiles }),
+  setCkptNone: (ckptNone) => set({ ckptNone }),
+
+  pickGroup: (stem) => {
+    const group = get().groups.find((g) => g.stem === stem)
+    set({ ckptGroupStem: stem, ckptFiles: group ? group.files.map((f) => f.file) : [] })
+  },
+
+  toggleCkptFile: (file) => {
+    const s = get()
+    const group = s.groups.find((g) => g.stem === s.ckptGroupStem)
+    set({ ckptFiles: toggleFile(s.ckptFiles, file, group ? group.files.map((f) => f.file) : []) })
+  },
+
+  loadGroups: async (serverId) => {
+    set({ groupsLoading: true })
+    const groups = await guard(() => api().tests.checkpointGroups(serverId))
+    set((s) => ({ groups: groups ?? s.groups, groupsLoading: false }))
+  },
+
+  setX: (x) => set({ x }),
+  setY: (y) => set({ y }),
+  setPromptSetId: (promptSetId) => set({ promptSetId }),
+  setSeeds: (seeds) => set({ seeds }),
+  setCard: (card) => set({ card }),
+  setName: (name) => set({ name }),
+
+  run: async (spec) => {
+    if (get().running) return false
+    set({ running: true })
+    try {
+      const status = await api().tests.run(spec)
+      set((s) => ({ tests: [status, ...s.tests.filter((t) => t.run.id !== status.run.id)], focusTestId: status.run.id }))
+      notifyInfo(`Started "${spec.name}": ${status.cells.length} pictures. They are in the Queue.`)
+      return true
+    } catch (e) {
+      notifyError(e)
+      return false
+    } finally {
+      set({ running: false })
+    }
+  },
+
+  cancel: async (testId) => {
+    await guard(() => api().tests.cancel(testId))
+  },
+
+  remove: async (testId) => {
+    const ok = await guard(async () => {
+      await api().tests.remove(testId)
+      return true
+    })
+    if (ok) set((s) => ({ tests: s.tests.filter((t) => t.run.id !== testId) }))
+  },
+
+  savePromptSet: async (input) => {
+    const list = await guard(() => api().promptSets.save(input))
+    if (!list) return false
+    set({ promptSets: list })
+    return true
+  },
+
+  removePromptSet: async (id) => {
+    const list = await guard(() => api().promptSets.remove(id))
+    if (!list) return
+    set((s) => ({ promptSets: list, promptSetId: s.promptSetId === id ? '' : s.promptSetId }))
+  },
+
+  redrawGrid: async (testId) => {
+    const status = get().tests.find((t) => t.run.id === testId)
+    if (!status?.needsGrid || gridDrawing.has(testId)) return
+    gridHandled.delete(testId)
+    await ensureGrid(status)
+  },
+
+  focusTest: (focusTestId) => set({ focusTestId }),
+  showInTestPage: (testId) => {
+    useGallery.getState().closeDetail()
+    set({ focusTestId: testId })
+    useApp.getState().setPage('test')
+  }
+}))

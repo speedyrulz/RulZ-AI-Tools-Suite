@@ -483,15 +483,19 @@ ARCH_TURBO = {
 # Qwen-Image 2.1: a LoRA trained without one collapses into texture or wobbles part-way, with no warning in the loss;
 # with Fizgig's adapter likeness reached 77 against 56 without (and 76 with SimpleTuner's).
 ARCH_TRAINING_ADAPTER: dict[str, dict] = {
+    # since 4.88.0 a full fine-tune keeps it on too ("finetune", as Fizgig's trainer does whenever the adapter is on;
+    # Fizgig has no Qwen-Image 2.1 fine-tune preset or measurement). Fine-tunes measured here before 4.88.0 ran without
     "qwen_image21": {"repo": "ShootTheSound/Fizgig-Qwen-Image-2.1-Training-Adapter",
-                     "file": "fizgig_qwen_image_2.1_training_adapter_v2.safetensors"},
+                     "file": "fizgig_qwen_image_2.1_training_adapter_v2.safetensors", "finetune": True},
     # MiniMax H3 (CFG-distilled: musubi-tuner saw one-frame LoRAs break up within ~50 steps without an adapter or a
     # guidance loss): ostris' v3 adapters (rank 32, 0.31 GB each, the same 208 modules and key names as the others),
     # one per base: the fl2va file on FL2VA, the ref2va file ("ref2va_file") on Ref2VA, as Fizgig picks them since
     # 9.7.0 (it dropped circlestone-labs' image adapter, rank 64, 0.62 GB, FL2VA only, which RulZ AI Trainer used before
     # 3.15.0 on both bases; still usable as a path)
+    # since 4.89.0 a full fine-tune keeps it on too ("finetune"): Fizgig's H3 adapter is a fixed option, on for LoRA and
+    # fine-tune runs alike
     "minimax_h3": {"repo": "ostris/minimax_h3_training_adapter", "file": "minimax_h3_training_adapter_v3.safetensors",
-                   "ref2va_file": "minimax_h3_ref2va_training_adapter_v3.safetensors"},
+                   "ref2va_file": "minimax_h3_ref2va_training_adapter_v3.safetensors", "finetune": True},
 }
 
 
@@ -969,7 +973,8 @@ ARCH_TRAINING_ADAPTER["ideogram46"] = {"repo": "ShootTheSound/Fizgig-Ideogram-4.
 
 def training_adapter_in_finetune(family: str, cfg=None) -> bool:
     """Whether a full fine-tune of this family keeps its training adapter (auto or a file) on, as Fizgig trains them:
-    Ideogram 4.6 and Z-Image Turbo (cfg: the config, whose variant decides Z-Image; Base, or no config, gives False);
+    Ideogram 4.6, MiniMax H3, Qwen-Image 2.1 and Z-Image Turbo (cfg: the config, whose variant decides Z-Image; Base,
+    or no config, gives False);
     every other family's fine-tune trains without one."""
     if not ARCH_TRAINING_ADAPTER.get(family, {}).get("finetune"):
         return False

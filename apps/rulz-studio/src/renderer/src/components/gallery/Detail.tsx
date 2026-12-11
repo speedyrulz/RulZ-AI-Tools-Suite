@@ -1,0 +1,323 @@
+import {
+  ChevronLeft,
+  ChevronRight,
+  Dices,
+  ExternalLink,
+  FlaskConical,
+  FolderOpen,
+  Images,
+  Layers,
+  LayoutGrid,
+  Send,
+  Star,
+  Trash2,
+  Wand2,
+  X
+} from 'lucide-react'
+import { useState } from 'react'
+import { api } from '../../lib/api'
+import { splitFile, cn, formatDateTime, formatSeconds, secondsBetween } from '../../lib/format'
+import { detailRows } from '../../lib/gallery'
+import { guard } from '../../lib/notify'
+import { useApp } from '../../stores/app'
+import { useCreate } from '../../stores/create'
+import { useGallery } from '../../stores/gallery'
+import { useTests } from '../../stores/tests'
+import { Badge, Button, ConfirmDialog, Dialog, Input, Spinner, Tooltip } from '../ui'
+import type { LibraryItem } from '@shared/types'
+
+export function RatingStars({ value, onChange }: { value: number; onChange: (n: number) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Rating" className="flex items-center gap-0.5">
+      {[1, 2, 3, 4, 5].map((n) => (
+        <button
+          key={n}
+          type="button"
+          role="radio"
+          aria-checked={value === n}
+          aria-label={`${n} star${n === 1 ? '' : 's'}`}
+          onClick={() => onChange(value === n ? 0 : n)}
+          className="rounded p-1 text-muted transition-colors hover:text-text"
+        >
+          <Star size={18} className={cn(n <= value && 'fill-warn text-warn')} />
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function TagEditor({ item }: { item: LibraryItem }) {
+  const suggestions = useGallery((s) => s.tags)
+  const setTags = useGallery((s) => s.setTags)
+  const [text, setText] = useState('')
+  const add = (): void => {
+    const t = text.trim()
+    setText('')
+    if (t && !item.tags.includes(t)) void setTags(item.id, [...item.tags, t])
+  }
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-1.5">
+        {item.tags.map((t) => (
+          <Badge key={t}>
+            {t}
+            <button aria-label={`Remove tag ${t}`} onClick={() => void setTags(item.id, item.tags.filter((x) => x !== t))}>
+              <X size={12} />
+            </button>
+          </Badge>
+        ))}
+        {item.tags.length === 0 && <span className="text-xs text-faint">No tags</span>}
+      </div>
+      <div className="flex gap-2">
+        <Input
+          aria-label="Add a tag"
+          placeholder="Add a tag"
+          list="studio-tag-suggestions"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') add()
+          }}
+        />
+        <datalist id="studio-tag-suggestions">
+          {suggestions.filter((t) => !item.tags.includes(t)).map((t) => (
+            <option key={t} value={t} />
+          ))}
+        </datalist>
+        <Button size="sm" onClick={add} disabled={!text.trim()}>
+          Add
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="grid grid-cols-[120px_1fr] gap-3 py-1.5 text-[13px]">
+      <dt className="text-faint">{label}</dt>
+      <dd className="min-w-0 break-words text-body">{children}</dd>
+    </div>
+  )
+}
+
+function Settings({ item }: { item: LibraryItem }) {
+  const t = item.timings
+  return (
+    <dl className="divide-y divide-border">
+      {detailRows(item).map((r) => (
+        <Row key={r.label} label={r.label}>
+          <span className={cn(r.label === 'Seed' && 'font-mono tabular-nums')}>{r.value}</span>
+        </Row>
+      ))}
+      <Row label="Models">
+        <ul className="space-y-0.5">
+          {Object.entries(item.settings.models).map(([slot, file]) => (
+            <li key={slot} title={file}>
+              <span className="text-faint">{slot}: </span>
+              {splitFile(file).name}
+            </li>
+          ))}
+        </ul>
+      </Row>
+      <Row label="LoRAs">
+        {item.settings.loras.length === 0 ? (
+          <span className="text-faint">None</span>
+        ) : (
+          <ul className="space-y-1">
+            {item.settings.loras.map((l) => (
+              <li key={l.file}>
+                {splitFile(l.file).name} <span className="text-faint tabular-nums">at {l.strength}</span>
+                {l.triggers.length > 0 && <div className="text-xs text-faint">Trigger words: {l.triggers.join(', ')}</div>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Row>
+      <Row label="Queued">{formatDateTime(t.queuedAt)}</Row>
+      <Row label="Started">{formatDateTime(t.startedAt)}</Row>
+      <Row label="Finished">{formatDateTime(t.finishedAt)}</Row>
+      <Row label="Seconds">
+        <span className="tabular-nums">
+          {formatSeconds(t.execS ?? secondsBetween(t.startedAt, t.finishedAt))} to render, {formatSeconds(secondsBetween(t.queuedAt, t.finishedAt))} in all
+        </span>
+      </Row>
+    </dl>
+  )
+}
+
+/** What a grid picture is: the test it belongs to, its size, and ways to its pictures. */
+export function GridInfo({ item }: { item: LibraryItem }) {
+  const test = useTests((s) => s.tests.find((t) => t.run.id === item.testId))
+  const showTest = useGallery((s) => s.showTest)
+  const showInTestPage = useTests((s) => s.showInTestPage)
+  const testId = item.testId ?? item.batchId
+  // the grid's own copy of the test keeps the labels after the test is removed from the Test page
+  const run = test?.run ?? item.test
+  return (
+    <div className="space-y-2 rounded-lg border border-border bg-panel-2 p-3">
+      <div className="flex items-center gap-2 text-[13px] font-medium">
+        <LayoutGrid size={16} />
+        {run ? run.spec.name : 'LoRA test grid'}
+      </div>
+      <p className="text-xs text-muted tabular-nums">
+        {run ? `${run.cols.length} columns x ${run.rows.length} rows, ${run.cells.length} pictures` : ''}
+        {!test && (run ? ' · removed from the Test page; its pictures and this grid are kept.' : 'This test was removed from the Test page, but its pictures and this grid are kept.')}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" onClick={() => showTest(testId)}>
+          <Images size={14} />
+          Show pictures
+        </Button>
+        <Button size="sm" disabled={!test} onClick={() => showInTestPage(testId)}>
+          <FlaskConical size={14} />
+          Open in Test page
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) {
+  const targets = useApp((s) => s.targets)
+  const openWithItem = useTests((s) => s.openWithItem)
+  const isGrid = item.kind === 'grid'
+  const applyItem = useCreate((s) => s.applyItem)
+  const sameNew = useCreate((s) => s.sameWithNewSeed)
+  const variations = useCreate((s) => s.variations)
+  const [confirm, setConfirm] = useState(false)
+  const trash = useGallery((s) => s.trash)
+
+  const gated = (ok: boolean, label: string, button: React.ReactNode): React.ReactNode =>
+    ok ? (
+      button
+    ) : (
+      <Tooltip content={`${label} is not installed`}>
+        <span tabIndex={0}>{button}</span>
+      </Tooltip>
+    )
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-2">
+        <Button
+          onClick={() => {
+            applyItem(item)
+            onClose()
+          }}
+        >
+          <Wand2 size={16} />
+          Use these settings
+        </Button>
+        {!isGrid && (
+          <Button onClick={() => void sameNew(item)}>
+            <Dices size={16} />
+            Same with a new seed
+          </Button>
+        )}
+        {!isGrid && (
+          <Button onClick={() => void variations(item)}>
+            <Layers size={16} />
+            Variations
+          </Button>
+        )}
+        <Button onClick={() => openWithItem(item)}>
+          <FlaskConical size={16} />
+          Test these settings
+        </Button>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {gated(
+          !!targets.imageTournament,
+          'Image Tournament',
+          <Button disabled={!targets.imageTournament} onClick={() => void guard(() => api().handoff.imageTournament([item.id]))}>
+            <Send size={16} />
+            Send to Image Tournament
+          </Button>
+        )}
+        {gated(
+          !!targets.imageGrid,
+          'Image Grid',
+          <Button disabled={!targets.imageGrid} onClick={() => void guard(() => api().handoff.imageGrid([item.id]))}>
+            <Images size={16} />
+            Send to Image Grid
+          </Button>
+        )}
+        <Button onClick={() => void guard(() => api().handoff.openInComfy(item.id))}>
+          <ExternalLink size={16} />
+          Open in ComfyUI
+        </Button>
+        <Button onClick={() => void guard(() => api().library.reveal(item.id))}>
+          <FolderOpen size={16} />
+          Show in folder
+        </Button>
+        <Button variant="danger" onClick={() => setConfirm(true)}>
+          <Trash2 size={16} />
+          Move to Recycle Bin
+        </Button>
+      </div>
+      <ConfirmDialog
+        open={confirm}
+        onOpenChange={setConfirm}
+        title="Move to Recycle Bin"
+        confirmLabel="Move to Recycle Bin"
+        danger
+        onConfirm={async () => {
+          await trash([item.id])
+        }}
+      >
+        The picture and its settings file go to the Recycle Bin. You can restore them from there.
+      </ConfirmDialog>
+    </div>
+  )
+}
+
+export function DetailDialog() {
+  const detailId = useGallery((s) => s.detailId)
+  const item = useGallery((s) => s.detail)
+  const close = useGallery((s) => s.closeDetail)
+  const step = useGallery((s) => s.step)
+  const setRating = useGallery((s) => s.setRating)
+
+  return (
+    <Dialog
+      open={detailId !== null}
+      onOpenChange={(open) => {
+        if (!open) close()
+      }}
+      size="xl"
+      title={item ? item.recipeLabel : 'Picture'}
+      footer={
+        <>
+          <Button onClick={() => step(-1)}>
+            <ChevronLeft size={16} />
+            Previous
+          </Button>
+          <Button onClick={() => step(1)}>
+            Next
+            <ChevronRight size={16} />
+          </Button>
+        </>
+      }
+    >
+      {!item ? (
+        <div className="flex items-center gap-2 text-[13px] text-muted">
+          <Spinner /> Loading
+        </div>
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+          <div className="flex max-h-[70vh] items-center justify-center overflow-hidden rounded-xl border border-border bg-media">
+            <img src={api().library.mediaUrl(item.id)} alt={String(item.settings.values.prompt ?? 'Picture')} className="max-h-[70vh] w-full object-contain" />
+          </div>
+          <div className="min-w-0 space-y-5">
+            <RatingStars value={item.rating} onChange={(n) => void setRating(item.id, n)} />
+            {item.kind === 'grid' && <GridInfo item={item} />}
+            <TagEditor item={item} />
+            <Actions item={item} onClose={close} />
+            <Settings item={item} />
+          </div>
+        </div>
+      )}
+    </Dialog>
+  )
+}

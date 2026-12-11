@@ -1,0 +1,13 @@
+{
+  "p-err-1": {
+    "outputs": {},
+    "status": {
+      "status_str": "error",
+      "completed": false,
+      "messages": [
+        ["execution_start", { "prompt_id": "p-err-1", "timestamp": 2000 }],
+        ["execution_error", { "prompt_id": "p-err-1", "node_id": "5", "node_type": "KSampler", "exception_message": "Out of memory\n", "timestamp": 2500 }]
+      ]
+    }
+  }
+}

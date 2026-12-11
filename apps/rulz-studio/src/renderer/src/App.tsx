@@ -1,0 +1,71 @@
+import { useEffect } from 'react'
+import { Toaster, toast } from 'sonner'
+import { NavRail } from './components/shell/NavRail'
+import { TopBar } from './components/shell/TopBar'
+import { TooltipProvider } from './components/ui'
+import { setNotifier } from './lib/notify'
+import { CreatePage } from './pages/CreatePage'
+import { GalleryPage } from './pages/GalleryPage'
+import { QueuePage } from './pages/QueuePage'
+import { SettingsPage } from './pages/SettingsPage'
+import { TestPage } from './pages/TestPage'
+import { useApp, type Page } from './stores/app'
+import { bootStores, startEvents } from './stores/events'
+
+function CurrentPage({ page }: { page: Page }) {
+  switch (page) {
+    case 'create':
+      return <CreatePage />
+    case 'test':
+      return <TestPage />
+    case 'queue':
+      return <QueuePage />
+    case 'gallery':
+      return <GalleryPage />
+    case 'settings':
+      return <SettingsPage />
+  }
+}
+
+export function App() {
+  const page = useApp((s) => s.page)
+  const theme = useApp((s) => s.settings?.theme ?? 'dark')
+  const setTheme = useApp((s) => s.setTheme)
+
+  useEffect(() => {
+    setNotifier({ error: (m) => void toast.error(m), info: (m) => void toast(m) })
+    const stop = startEvents()
+    void bootStores()
+    return stop
+  }, [])
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark')
+  }, [theme])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault()
+        void setTheme(useApp.getState().settings?.theme === 'light' ? 'dark' : 'light')
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [setTheme])
+
+  return (
+    <TooltipProvider>
+      <div className="flex h-full flex-col bg-bg text-text">
+        <TopBar />
+        <div className="flex min-h-0 flex-1">
+          <NavRail />
+          <main className="min-w-0 flex-1 overflow-y-auto">
+            <CurrentPage page={page} />
+          </main>
+        </div>
+      </div>
+      <Toaster theme={theme} position="bottom-right" richColors />
+    </TooltipProvider>
+  )
+}
