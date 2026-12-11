@@ -2432,6 +2432,17 @@ def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
     return len(matched)
 
 
+def flattened_module_names(names) -> dict[str, list[str]]:
+    """{a module name with its dots as underscores: the module names that flatten to it}: how a kohya file names
+    layers once lora_unet_ is gone (blocks_0_attn_out_proj for blocks.0.attn.out_proj). A key with two names is
+    ambiguous and is not used."""
+    out: dict[str, list[str]] = {}
+    for n in names:
+        if n:
+            out.setdefault(n.replace(".", "_"), []).append(n)
+    return out
+
+
 def attach_training_adapter(model: nn.Module, path: str, strength: float = 1.0,
                             rename: Callable[[str], str] | None = None,
                             convert: Callable[[dict], dict] | None = None) -> int:
@@ -2446,6 +2457,7 @@ def attach_training_adapter(model: nn.Module, path: str, strength: float = 1.0,
     entries = parse_comfy_lora(state, default_alpha=peft_meta.get("lora_alpha"),
                                alpha_pattern=peft_meta.get("alpha_pattern"), loha_as_lora=True)
     names = {n for n, _ in model.named_modules()}
+    plain: dict[str, list[str]] | None = None  # kohya's flattened names (blocks_0_attn_out_proj) -> ours, built if needed
     matched, missed, skipped = set(), [], 0
     for name, (kind, down, up, scale) in entries.items():
         if kind != "lora":
@@ -2453,6 +2465,11 @@ def attach_training_adapter(model: nn.Module, path: str, strength: float = 1.0,
             continue
         if name not in names and rename is not None:
             name = rename(name)
+        if name not in names:  # a kohya file (lora_unet_ + the module name with dots as underscores): its one layer
+            if plain is None:
+                plain = flattened_module_names(names)
+            hits = plain.get(name, [])
+            name = hits[0] if len(hits) == 1 else name
         module = model.get_submodule(name) if name in names else None
         if module is None or not (isinstance(module, LoRALinear) or _is_linear_like(module)) \
                 or down.shape[1] != module.in_features or up.shape[0] != module.out_features:
