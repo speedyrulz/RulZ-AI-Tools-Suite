@@ -2,7 +2,7 @@
 // ticked, and the two ways out: Download, and Copy to ComfyUI (the Files view's own route, one POST per file of a pair).
 import { useMemo, useRef, useState } from 'react'
 import * as I from './icons'
-import { checkpoints, FILES_GONE, preselect, SlotLook } from './compareModel'
+import { checkpointOfFile, checkpoints, FILES_GONE, preselect, SlotLook } from './compareModel'
 import { groupInt } from './format'
 import { sizeText } from './FilesView'
 import type { SavedAnswer, StatusAnswer } from './runTypes'
@@ -10,13 +10,19 @@ import { useComfyCopy } from './useComfyCopy'
 import { useRunRoute } from './useRuns'
 import { useModal } from './ui'
 
-export function PickPanel({ id, name, look, answer, step, onClose }: { id: string; name: string; look: SlotLook; answer: StatusAnswer | null; step: number; onClose: () => void }) {
+/** `exact`: a Test LoRAs pick names the file it tested (`file`) and the strength it is picked at (`note`): that file is ticked, no step is looked for, and the run is not renamed. `answer` is not read then (the run's saved files tell if they are gone). */
+export function PickPanel({ id, name, look, answer, step, exact, onClose }: { id: string; name: string; look: SlotLook; answer: StatusAnswer | null; step: number; exact?: { file: string; note: string }; onClose: () => void }) {
   const box = useRef<HTMLElement>(null)
   useModal(box, onClose)
-  const gone = !answer?.files
+  const gone = !exact && !answer?.files
   const saved = useRunRoute<SavedAnswer>(id, '/saved', !gone, false)
-  const list = useMemo(() => checkpoints(saved.data), [saved.data])
-  const pre = useMemo(() => preselect(list, step), [list, step])
+  // a Test LoRAs pick is one file: its checkpoint shows (and Download / Copy to ComfyUI act on) that file only, not the whole group it sits in
+  const list = useMemo(() => {
+    const all = checkpoints(saved.data)
+    if (!exact) return all
+    return all.map((c) => (c.files.some((f) => f.name === exact.file) ? { ...c, files: c.files.filter((f) => f.name === exact.file) } : c))
+  }, [saved.data, exact])
+  const pre = useMemo(() => (exact ? { pick: checkpointOfFile(list, exact.file), exact: true, nearest: null } : preselect(list, step)), [list, step, exact])
   const [chosen, setChosen] = useState<string | null>(null)
   const current = list.find((c) => c.key === (chosen ?? pre.pick?.key)) ?? null
   const comfy = useComfyCopy(id)
@@ -40,7 +46,8 @@ export function PickPanel({ id, name, look, answer, step, onClose }: { id: strin
           {!gone && list.length > 0 && (
             <>
               <p className="cp-hint">
-                {pre.exact ? `Saved at step ${stepText}, the slider's step.`
+                {exact ? (pre.pick ? (current?.key === pre.pick.key ? `${exact.note}. This is the file the test used: ${exact.file}.` : `This is not the file the test used (${exact.file}).`) : `${exact.note}. The file the test used (${exact.file}) is not among this run's saved files: choose one below.`)
+                  : pre.exact ? `Saved at step ${stepText}, the slider's step.`
                   : pre.pick ? `Nothing was saved at step ${stepText}: nearest saved: step ${groupInt(pre.nearest ?? 0)}.`
                   : `Nothing was saved at or before step ${stepText}: choose a file below.`}
               </p>

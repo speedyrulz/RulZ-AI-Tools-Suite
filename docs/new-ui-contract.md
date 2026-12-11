@@ -1686,4 +1686,277 @@ Plain `def` handlers; POSTs need the page token as every write does.
   both bad, win share; the agreement table and the combined sentence; the unblind note; Forget all votes with a confirm
   naming the count ("Forget all 37 votes? This also forgets Test LoRAs votes and cannot be undone."); the unreadable-file
   and kept-aside messages.
-- Test LoRAs voting waits for release 4c; the summary still shows old Test LoRAs votes when no runs are compared.
+- Test LoRAs votes: release 4c adds blind compare of two test columns (`POST /api/v1/tests/{where}/{id}/blind`, below);
+  the summary shows Test LoRAs votes when no runs are compared.
+
+## Phase 4, release 4c: Test LoRAs
+
+Set up, start, follow, stop and read LoRA tests (the classic "Test LoRAs" tab) from the new UI, on This PC and on Fleet
+instances; blind-compare two columns of a test; Pick a tested file. Server: `rulztrainer/app/testroutes.py`, registered
+after `blind` and before the catch-all. This section is the whole contract for the web part.
+
+### One path with the classic tab
+
+- Every action is a module-level function of `webui.py` that the classic tab's handlers call too: `lt_form_spec` (the
+  form's checks and the spec), `lt_validate` (the full check, This PC), `lt_remote_precheck` (an instance: what needs no
+  files there), `lt_start_local` (`lt_start` under `modelstore.start_guard` and `JOB.start_lock`, the live test and the
+  GPUs a training job or an intruder reduction run holds asked again inside the lock), `lt_start_remote`,
+  `lt_stop_test`, `lt_remote_poll`, `lt_pull_once` (shares the classic tab's `_LT_PULLS_LOCK`), `lt_fetch_lora` (Pick's
+  copy), `lt_confined_file`, `lt_grid_model`, and `blindpairs.blind_pairs_from_test` (moved out of `webui.py`).
+- `Hooks.tester` is `webui.lt_api(...)`: those functions bound to their folders (install folder, Fleet downloads folder,
+  instances, ssh route, launch). `None`: every `/api/v1/tests` route answers 503 `tester`. `scripts/demo_runs.py` gives
+  one rooted in its own folder.
+- `tests/test_test_routes.py` checks that the classic tab calls `lt_form_spec`, `lt_start_local`, `lt_start_remote` and
+  `lt_stop_test`, and no longer `lt_start`, `lt_remote_start`, `lt_stop` or `lt_remote_stop` itself. It also checks that
+  the routes call the same functions, and that a start refused for a live test, a GPU held by training, a GPU held by
+  intruder reduction, or a busy model cleanup gives the same words both ways.
+- Start on an instance makes the test id on this PC and sends it in the spec (`rulz_agent test-start` honours it).
+  - No ssh route (nothing was sent), the precheck, or the instance's own refusal: "Not started: ...".
+  - The start's answer was lost (ssh 255, timeout 124, or an exception), or a success came back that cannot be read:
+    `test-status <id>` is asked. Found: started. Anything else, "No test named" included (the instance checks the spec
+    before it makes the test, so the start may still be on its way): the test folder is made with `remote.json`
+    `"unconfirmed": true`, and the answer is "May have started on instance N as test <id>: <why>. Check that test
+    before starting again." It is never "Not started". The classic tab shows the same words and follows that test.
+  - The follower (below) settles an unconfirmed test: any status answer clears `unconfirmed` (so does the classic
+    tab's own check, `lt_remote_poll`); "No test named" turns it `failed` only after the start's timeout (600 s) plus
+    300 s since the start.
+- `remote.json` (this PC's notes on an instance test) also keeps `loras: {contestant: "output/<job>/<file>"}` (what this
+  PC sent) and `unconfirmed`. Pick trusts `run_ids` and `loras` from it only, never the downloaded `spec.json`.
+
+### Rules for every answer
+
+- Labels and opaque keys only: no config body, no token, no absolute path. Error and refusal texts, and every name,
+  label and status line read from a test's files (`name`, contestant and soup labels, `current`, `error`, `reason`,
+  `scale_note`, instance job labels) go through `testroutes.redact`, which takes out:
+  - web addresses (`http://`, `https://`) → `<address>`; `hf_` tokens → `<token>`; `Bearer <value>` → `Bearer <token>`;
+  - the value of an `Authorization:` pair, and the value after `api_key`, `apikey`, `access_token`, `auth_token`,
+    `token`, `secret`, `password`, `passwd`, `pwd` or `key` followed by `=` or `:` (any length) → `<token>`;
+  - `X-Amz-*` values → `<signature>`; hex strings of 32 or more characters → `<token>`;
+  - `user@host` and IPv4 addresses with or without `:port` → `<address>`;
+  - Windows, UNC and POSIX absolute paths → `<path>`.
+  Texts are cut to 400 characters (names and labels to 200).
+- `where` is `pc` (This PC) or an instance id (digits). A test is `/api/v1/tests/{where}/{id}`, and `id` matches
+  `loratest.TEST_ID_RE`.
+- A test's `spec.json`, `results.json` and `status.json` go through one loader (a downloaded test is instance data):
+  - Files over 16 MiB are not read. Every field is type-checked before use: an id is used only when it is a string.
+  - Contestant ids `c<N>`, soup ids `s<N>` (at most 64 together); a soup's `of` only names contestants. Strengths are
+    in the spec and within 0 to 2, seeds are whole numbers, prompt indexes are within the spec's prompts (at most 256
+    prompts, seeds, strengths and devices). A spec with more pictures than `loratest.MAX_CELLS` is shown without its
+    contestants, prompts, seeds and strengths (an empty grid).
+  - Scores are finite numbers or null. Texts are cut to 200 characters (prompts to 2,000).
+  - Picture paths are made again here (`loratest.image_rel`), never read from the file.
+  - `state` is always one of the state words below, `unknown` for anything else; `done`, `total` are whole numbers
+    (0 otherwise); an `eta_s` that is not a number gives no `eta_text`.
+  - Anything else is left out. One broken test never breaks the list or its own page.
+- POSTs need the page token. Actions that start, stop or download need `{"confirm": true}` (400 without it).
+
+### `GET /api/v1/tests/options?runs=id1,id2&steps=id1:step,id2:step&target=pc|<instance>`
+
+The Compare page's runs (at most 12; ids as on the Runs list), the slider step per run, and the target. 400 for more
+than 12 runs or a target this PC cannot send to. The targets are This PC plus the Fleet's instances; an install that is
+itself an instance has only This PC.
+
+```
+{target, targets: [{id: "pc", label: "This PC"}, {id: "<instance>", label}],
+ runs: [{id, run_id (bare Previous Runs id or null), label, ok, reason, job (instance target),
+         files: [{key, label ("000500" | "final" | "best"), name, step (int or null), size (bytes or null),
+                  unavailable}],
+         default (a file key or null)}],
+ others: This PC: [{key, label, run_id, reason, files}] (runs and job folders not compared);
+         an instance: [{key: "job:<job>", job, label, run_id, running, reason, files: null}],
+ presets: [{key, label, kind, text}] (built-in and saved; trigger word and subject from the first local config),
+ trigger_found, defaults: {name: "LoRA test", seeds: [1, 2], strengths: [0.8, 1.0, 1.2], devices: [first free GPU]},
+ gpus: [{id: "cuda:N", label, busy (reason or null)}], live (id of a running test here or null),
+ contact (instance target: {ok, error}; null for This PC), on_instance}
+```
+
+- File keys: This PC `run:<record id>::<file>` or `dir:<folder>::<file>`; an instance `job:<job>::<file>`. They are
+  opaque to the page: send them back as they came.
+- An instance target maps a Compare run only when its record's `source.instance` (a Fleet run: its record's instance)
+  is that instance and its job is in the instance's job list. Otherwise the row says "Not on instance N." When the
+  instance does not answer, `contact.ok` is false with the reason.
+- An instance's job list and each job's file listing are reused for 30 s (options, files, check and start), and one
+  request spends at most 60 s asking the instance: past that, a row's `reason` (or the check's refusal) is "Instance N
+  took too long to answer; try again."
+- `default`: the step save with the largest step at or below the slider step. The final file counts as saved at the
+  run's last step when that is known. When nothing is at or below the step: the final file, else best, else the newest
+  file.
+- `GET /api/v1/tests/options/files?target=<instance>&job=<job>`: `{job, files, reason}` for one of `others` on an
+  instance.
+
+### `POST /api/v1/tests/check {draft}`
+
+No GPU and nothing written. `draft`:
+
+```
+{target: "pc" | "<instance>", name, picks: [{key}] (order = c1, c2 ...), soups: [[pick index, ...]],
+ prompts: [{text, kind: "face" | "body" | "both"}], seeds: [1, 2] or "1, 2", strengths: [0.8, 1.0] or "0.8 1",
+ devices: ["cuda:0", ...]}
+```
+
+400 for an unknown or repeated key, a soup index out of range, a bad device or prompt kind. Answer:
+
+```
+{ok, target, pictures, estimate ("12 pictures, about 4 min to 12 min on 1 GPU"), refusal (first one or null),
+ picks: [{key, label, reason}] (This PC: another base model or LoRA layout than the first pick, an unreadable config),
+ driver: {contestant: "c1", label, model, render: {width, height, steps, cfg}, references: {face, body} (counts),
+          note}, devices (the GPUs that count), live}
+```
+
+- The checks run in the classic order and words. A GPU a training job or an intruder run holds is dropped from
+  `devices`, as the classic form does, which gives "Pick a GPU that no training job is using." when none is left.
+- This PC: `lt_validate`, then a live test ("Test <id> is still running; wait for it or stop it first."). An instance:
+  `lt_remote_precheck`; the instance checks the rest when it starts, and its refusal comes back as it is.
+- An instance that does not answer while the picks are read: 200 with `ok: false`, `refusal` "Instance N did not
+  answer: <reason>" (redacted), `picks: []`, `driver: null` (never a 500).
+- The driver is the first pick: its run's model, sample settings and references decide every picture. On an instance
+  only the note.
+
+### `POST /api/v1/tests {draft, start_key, confirm: true}`
+
+- `start_key`: 8 to 80 characters of letters, digits, `-` and `_`, one per Start press. A key belongs to the draft it
+  was first sent with.
+  - A repeat of a key after which a test may run gets the first answer again, with its status code and
+    `repeat: true`; nothing is sent again. Kept: started, may have started, a This PC launch that failed with its test
+    saved, and the 502 below. The last 200 are kept, in this process only.
+  - A repeat while the first is still on its way gets 409 `in_progress`.
+  - The same key with another draft gets 409 `start_key_reused` ("This start_key was already used for another test;
+    make a new one for each Start press.").
+  - A clean refusal (409 `not_started`) is not kept, so the same key may try again.
+- Answer 200: `{started: true | false | null, test_id, where, message, url, repeat}`.
+  - `started: null`: may have started; show the message and follow the test.
+  - A launch that failed on This PC: `started: false` with a test id (the test folder says why).
+- 409 `not_started` `{message[, check]}`: the check's refusal (an instance that did not answer included), or the start's
+  own refusal in the classic words (for example "Not started: test <id> is still running...", "Not started: cuda:0 is
+  busy (...)", "Not started: <the instance's refusal>").
+- 502 `unknown` `{error, started: true | null, test_id, where, message, url: null, repeat}`: an instance start that
+  started (or may have) as `test_id`, whose folder here could not be made (rare). Do not start it again.
+- After an instance start the follower is started for the test.
+
+### `GET /api/v1/tests?limit=100` (1 to 300)
+
+`{tests: [{id, where, instance, name, state, state_text, created, url}], live}`, newest first, This PC's and the
+downloaded instance tests. `limit` is clamped to 1 to 300. An instance test's state is the one on disk; listing never
+asks an instance.
+
+### `GET /api/v1/tests/{where}/{id}`
+
+```
+{id, where, instance, url, name, created, state, state_text, active, done, total, eta_text, current, error, reason,
+ can_stop,
+ instance tests also: unconfirmed, pulled,
+   contact: {state: "waiting" | "checking" | "ok" | "no_answer", last_answer, last_try (epoch s or null), error,
+             retry_in (s), pull_error, note (null, or "The instance does not have this test yet; its start may still
+             be on its way." / "The instance does not have this test any more.")},
+ spec: {contestants: [{id, label, kind: "file" | "soup", of (soups), run_id}], prompts: [{index, text, kind}], seeds,
+        strengths, devices, pictures},
+ results: null | {complete, scale ("run" | "references" | null), scale_note, best_strength: {cid: strength | null},
+                  winner: null | {contestant, strength, combined, label}, render: {width, height, steps, cfg, seconds,
+                  gpus}},
+ grid: {columns: [{contestant, label, kind, strength, face, body, gold, combined, n, winner, best}],
+        rows: [{prompt_index, prompt, kind, seed, cells: [null | {face, body, gold, combined, img}]}]},
+ exports: {grid: ["grid.jpg" | "grid_01.jpg" ...], scores: bool, report: bool}}
+```
+
+- States: `queued`, `loading`, `rendering`, `scoring` (active), and `done`, `stopped`, `refused`, `failed`, `lost`
+  ("Lost on the instance": the instance no longer has a test it had; not active, nothing to stop), `unknown`. A dead
+  pid on This PC reads as failed; an instance test's state is always its own status, never made from a pid (also for
+  a downloaded test without `remote.json`).
+- Before `results.json` exists, the grid shows the pictures already on disk on This PC, without scores.
+- `img` is `/api/v1/tests/{where}/{id}/img/images/...`.
+- An instance test's GET never waits on the instance. It answers what is on disk and starts at most one background
+  check of that test. The check runs `test-status` at most every 10 s, and after the instance did not answer it waits
+  20, 40 ... up to 120 s (`retry_in`). When the test has ended it downloads the test once (`lt_pull_once`).
+- A download refused for what it is (`webui.LtPullRefused`: an unsafe listing entry, a link, a folder outside the
+  downloads folder, a bad id) is not tried again (`pull_error`), and that ended test is not checked any more; a broken
+  copy or a folder move is tried again on the next check.
+- "No test named" from the instance is an answer (`contact.state` `ok`, with `note`):
+  - an unconfirmed start becomes `failed` ("the start did not reach it") only after 900 s since the start;
+  - a test the instance had becomes `lost` after 600 s of such answers.
+- The follower keeps notes on at most 500 tests.
+- The page reads the test again every few seconds while it is active, or while it is unpulled or unconfirmed.
+
+### Stop, pictures and exports
+
+- `POST /api/v1/tests/{where}/{id}/stop {confirm: true}`: This PC writes STOP; an instance gets `test-stop`. Answer
+  `{stopping: true, message}` ("Stopping: the picture in hand finishes, then what is rendered is scored"), or 409
+  `not_stopped` with the reason.
+- `GET /api/v1/tests/{where}/{id}/img/images/<...>`: a picture through `lt_confined_file` (`images/` only, picture
+  types only, no `..`, links followed and kept inside the test folder); 404 otherwise.
+- `GET /api/v1/tests/{where}/{id}/file/{grid|scores|report}[?page=N]`: an export of a test with results.
+  - It is made the first time it is asked for (`loratest_export`, off the event loop, one at a time per test) and then
+    served from that folder: `export/` for a test of This PC (the classic tab's exports, from its files);
+    `export-checked/` for a test from an instance, made only from the checked spec and results the GET serves (no
+    instance paths; picture paths made here). An `export/` an instance sent is never served, and a pull never writes
+    into `export-checked/`. `exports` in the GET lists the folder that is served.
+  - The grid is a JPEG shown inline, with `X-Pages` set to the number of pages (`?page=2` ... for more). The scores
+    (xlsx) and the report (PDF) are downloads.
+  - 409 `no_results` before there are results.
+
+### Pick
+
+- `GET /api/v1/tests/{where}/{id}/pick/{contestant}` gives `{run_id, file, label, step, strength (the column's best),
+  where, local, instance, job, fetched}`.
+  - A soup gets 409 `cannot_pick` ("A soup is mixed during the test and is not saved as a file ...").
+  - A file without a run (a loose folder) gets 409 `cannot_pick`.
+  - An instance test whose `remote.json` is missing, or does not name the contestant's file in `loras` (an older
+    Trainer's notes), gets 409 `cannot_pick`; the file never comes from the downloaded `spec.json`.
+  - A contestant the test does not have: 404 `contestant`.
+  - `local` is false, and `fetched` null, while a download of that file is running.
+- A test of This PC: open Compare's "Pick this file" for `history:<run_id>` with `file` ticked and the strength noted.
+  The run is not renamed (the classic relabel is not used).
+- An instance test with `local: false`: offer **Download from instance N**.
+  - `POST .../pick/{contestant}/download {confirm: true}` gives `{id, state: "running", instance, job, file, bytes,
+    size, frac, error, fetched}`. Follow it with `GET /api/v1/tests/downloads/{id}` (the same shape). One copy per file
+    at a time; the last 50 are kept in this process.
+  - A second request for a file that is being copied joins the running job (same `id`).
+  - The copy (`lt_fetch_lora`) goes into a hidden `<Fleet downloads>/<instance>/.rz-part-*/` folder and is moved to
+    `<Fleet downloads>/<instance>/<job>/<file>` (plus the job's `config.yaml` when it is not there yet) only once its
+    size matches; the part folder is removed whatever happens. A failed copy ends `state: "failed"` with a redacted
+    `error`, and a new request may try again. It refuses:
+    - a move of the downloads folder in progress;
+    - a link on the way, or a folder outside the downloads folder;
+    - a file the instance does not list for that job;
+    - a short copy (it is removed).
+- When `local` is true (or the download is `done`), `fetched` is `{download, comfyui}`:
+  - `GET /api/v1/tests/fetched/{instance}/{job}/{file}` downloads the file (409 `downloading` while a copy of it is
+    running; 404 `file` when it is not there).
+  - `POST /api/v1/tests/fetched/{instance}/{job}/{file}/comfyui {how}` is Copy to ComfyUI, as
+    `POST /runs/{id}/comfyui` (`how` null, `replace` or `both`; 409 `exists` asks which; 409 `comfyui_folder` when no
+    ComfyUI folder is set).
+  - These sibling routes exist because a vast.ai record with one downloaded file has no job folder the run routes can
+    reach.
+
+### Blind compare of two test columns
+
+- `POST /api/v1/tests/{where}/{id}/blind {x: {contestant, strength}, y: {contestant, strength}}` starts a session of
+  `blind.py`. The answer and every later route (`/compare/blind/{session}`, `/reveal`, `/vote`, `/img/{token}`,
+  DELETE) are release 4b's.
+- The pairs are `blindpairs.blind_pairs_from_test`: one per (prompt index, seed) both columns have a picture of. The
+  label is "Prompt N, seed S" (N counted from 1).
+- Votes are `votes.test_item(test id, contestant, strength)` with `probe` = str(prompt index), written to the Previous
+  Runs folder's `_votes.json`. These are the classic tab's records: `tests/test_test_routes.py` compares a vote through
+  the new route with the classic call path, for a test of This PC and for a pulled instance test.
+- Picture tokens resolve through `lt_confined_file` bound to the test folder. 400: the same column twice, or a column
+  the test does not have. 409 `no_results`; 409 `no_pairs`.
+- Your votes (`GET /api/v1/compare/votes`): a Test LoRAs row's `item` reads "<test name> · <LoRA label> at strength
+  1.00" (the LoRA label as the test shows it, e.g. "finished-elena · 000200"; a soup's label), from the test's folder
+  on This PC or a test downloaded from an instance (its checked spec, redacted). When the test is not here any more:
+  the classic text "Test <id> · <contestant> at strength 1.00".
+
+### The demo
+
+`scripts/demo_runs.py` builds tests of every state in `DIR/output/_tests` (queued, running, done, stopped part way,
+failed; `serve` gives the queued and running ones the server's own pid, so they stay queued and rendering while it
+runs, as a started tester process writes them). It also builds a finished test of instance 4242 in
+`DIR/fleet/4242/_tests`. `demo_tester` roots every tester function in DIR, and the probe presets file is
+`DIR/configs/probe_presets.json`; a record's job folder is looked for under DIR, never the real app folder:
+
+- `DemoRemote` answers instance 4242 from a table (jobs `vast-run` and `other-run`) and never contacts anything; its
+  test-start and test-stop are refused.
+- `DemoRR` stands in for the copies.
+- `demo_test_launch` only writes a final status.
+- The model cleanup lock is `DIR/output/_model_cleanup.lock`.
+
+`tests/test_demo_isolation.py` replaces webui's own tester defaults and `webui.ROOT` with raisers, calls every 4c route,
+and checks that nothing changed outside DIR, including the real `output/_tests` and the real Fleet downloads folder.

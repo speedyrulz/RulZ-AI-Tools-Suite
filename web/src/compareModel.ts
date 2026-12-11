@@ -309,6 +309,11 @@ export function checkpoints(saved: SavedAnswer | null): Checkpoint[] {
   return out.sort((a, b) => (a.step ?? Infinity) - (b.step ?? Infinity) || a.title.localeCompare(b.title))
 }
 
+/** The checkpoint that holds this file (a Test LoRAs pick names its exact file), else null. */
+export function checkpointOfFile(list: Checkpoint[], name: string): Checkpoint | null {
+  return list.find((c) => c.files.some((f) => f.name === name)) ?? null
+}
+
 export interface Preselect {
   pick: Checkpoint | null
   /** The pick was saved at the slider's step. */

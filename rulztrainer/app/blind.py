@@ -34,6 +34,7 @@ COMPARE_MAX = 12
 IMG_PATH = "/api/v1/compare/blind/img/"
 NO_RECORD = "Blind compare needs the run's kept pictures in Previous Runs"
 NO_PAIRS = "These two have no probe pictures in common"
+NO_TEST_PAIRS = "These two columns have no picture of the same prompt and seed in common."
 MOVED_GONE = ("This blind compare ended because the Previous Runs folder was changed. Votes already cast are kept.")
 BUSY_TEXT = votes.VotesBusy.BUSY
 SESSION_GONE = ("This blind compare ended (the Trainer restarted or it sat unused). Votes already cast are kept.")
@@ -60,13 +61,17 @@ class Pair:
         self.flip = flip  # True: X shows b, Y shows a
         self.revealed = False
         self.tokens: tuple[str, str] | None = None
+        self.title = raw.get("title")  # a Test LoRAs pair's own text ("Prompt 2, seed 1"), else None
 
     def side(self, which: str) -> dict:
         """The side shown as "x" or "y"."""
         return self.b if (which == "x") == self.flip else self.a
 
     def label(self) -> str:
-        """The text under a picture before the vote: the probe's kind and seed, never a run name or path."""
+        """The text under a picture before the vote: the probe's kind and seed (a test pair: its prompt's number and
+        seed), never a run name or path."""
+        if self.title:
+            return str(self.title)
         kind = str(self.prompt or "probe")
         return f"{kind[:1].upper()}{kind[1:]} probe" + ("" if self.seed is None else f", seed {self.seed}")
 
@@ -77,8 +82,11 @@ class Answer:
 
 
 class Session:
-    def __init__(self, sid: str, pairs: list[Pair], root: Path, now: float):
+    def __init__(self, sid: str, pairs: list[Pair], root: Path, now: float, resolve=None):
         self.id, self.pairs, self.root = sid, pairs, root  # root: the history folder captured when it was built
+        # resolve(rel) -> Path | None: where a test session's pictures are found (webui.lt_confined_file bound to the
+        # test folder); None: under root, the history folder (a run session). The votes go under root either way.
+        self.resolve = resolve
         self.root_key = BlindSessions._key(root)
         self.index = 0
         self.last = now
@@ -172,6 +180,8 @@ class BlindSessions:
                 self._drop(s.id)
                 raise BlindError(404, "session_gone", MOVED_GONE)
             s.last = now
+            if s.resolve is not None:
+                return s.resolve(found[1])
             return contained(s.root, found[1])
 
     # ---- building
@@ -199,6 +209,34 @@ class BlindSessions:
                 raw.append(p)
         if not raw:
             raise BlindError(409, "no_pairs", NO_PAIRS)
+        return self._open(raw, root, None)
+
+    def create_test(self, results: dict, col_x: dict, col_y: dict, test_dir, test_id: str, resolve) -> dict:
+        """A session over two columns ({"contestant", "strength"}) of one Test LoRAs test: the pairs of
+        blindpairs.blind_pairs_from_test (the classic tab's), one per (prompt index, seed) both columns have a picture
+        of. The votes are votes.test_item(test_id, contestant, strength) with the prompt as str(index), written to the
+        Previous Runs folder like the run votes. resolve(rel): the picture file of `rel` (images/...) in the test folder,
+        else None (webui.lt_confined_file bound to that folder); a picture it refuses never becomes a pair."""
+        if blindpairs.test_strength_key(col_x["strength"]) == blindpairs.test_strength_key(col_y["strength"]) \
+                and col_x["contestant"] == col_y["contestant"]:
+            raise BlindError(400, "bad_request", "Pick two different columns.")
+        root = Path(self.history_root())
+        raw = []
+        for p in blindpairs.blind_pairs_from_test(results, col_x, col_y, test_dir, test_id=test_id):
+            if resolve(p["a"]["rel"]) is None or resolve(p["b"]["rel"]) is None:
+                continue
+            try:
+                n = int(p["prompt"]) + 1
+            except (TypeError, ValueError):
+                n = None
+            p["title"] = (f"Prompt {n}" if n is not None else "Prompt") + \
+                ("" if p["seed"] is None else f", seed {p['seed']}")
+            raw.append(p)
+        if not raw:
+            raise BlindError(409, "no_pairs", NO_TEST_PAIRS)
+        return self._open(raw, root, resolve)
+
+    def _open(self, raw: list[dict], root: Path, resolve) -> dict:
         pairs = [Pair(i, p, bool(coin())) for i, p in enumerate(raw)]
         with self._lock:
             now = self.clock()
@@ -206,7 +244,7 @@ class BlindSessions:
             while len(self._sessions) >= self.cap:
                 self._drop(next(iter(self._sessions)))
             sid = secrets.token_urlsafe(18)
-            s = Session(sid, pairs, root, now)
+            s = Session(sid, pairs, root, now, resolve)
             self._sessions[sid] = s
         with s.lock:
             return {"session": sid, **self._state(s)}
@@ -302,9 +340,18 @@ class BlindSessions:
 # ---------------------------------------------------------------- Your votes
 
 
-def vote_item_text(item: dict, names: dict) -> str:
-    """What a vote's item is called in the tables (the classic's text): a run at a step, or a Test LoRAs column."""
+def vote_item_text(item: dict, names: dict, test_label=None) -> str:
+    """What a vote's item is called in the tables (the classic's text): a run at a step, or a Test LoRAs column.
+    test_label(item): a readable name for a Test LoRAs column (testroutes.vote_test_labeler: the test's name, the
+    LoRA's label and the strength, from the test's folder here), or None when the test is gone: the classic text."""
     if item.get("kind") == "test":
+        if test_label is not None:
+            try:
+                got = test_label(item)
+            except Exception:  # noqa: BLE001  (a broken test folder: the classic text)
+                got = None
+            if got:
+                return got
         return f"Test {item.get('test')} · {item.get('contestant')} at strength {float(item.get('strength', 0)):.2f}"
     return f"{names.get(item.get('run'), 'a removed run')} step {int(item.get('step', 0)):,}"
 
@@ -313,7 +360,7 @@ def _pct(share) -> str:
     return "-" if share is None else f"{share:.0%}"
 
 
-def votes_summary(root, record_ids: set[str] | None, names: dict) -> dict:
+def votes_summary(root, record_ids: set[str] | None, names: dict, test_label=None) -> dict:
     """Your votes as the classic panel shows them. record_ids: the history record ids whose votes to show (None: all
     votes, Test LoRAs votes included). Rows: {"key", "item" (text), "run" (record id or None), "step", "wins",
     "losses", "ties", "bad", "share" (0-1 or None), "share_text"}, sorted by wins minus losses, then wins."""
@@ -339,7 +386,7 @@ def votes_summary(root, record_ids: set[str] | None, names: dict) -> dict:
         total = t["wins"] + t["losses"] + t["ties"]
         item = t["item"]
         share = t["wins"] / total if total else None
-        rows.append({"key": key, "item": vote_item_text(item, names),
+        rows.append({"key": key, "item": vote_item_text(item, names, test_label),
                      "run": item.get("run") if item.get("kind") == "probe" else None,
                      "step": item.get("step") if item.get("kind") == "probe" else None,
                      "wins": t["wins"], "losses": t["losses"], "ties": t["ties"], "bad": t["bad"], "share": share,
@@ -472,7 +519,10 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         from .comparescale import history_label
 
         names = {r.get("id"): history_label(r) for r in index_records}
-        return reply(votes_summary(ui.resolver.history_root(), record_ids, names))
+        from .testroutes import vote_test_labeler
+
+        return reply(votes_summary(ui.resolver.history_root(), record_ids, names,
+                                   vote_test_labeler(getattr(ui.hooks, "tester", None))))
 
     @api.post("/compare/votes/clear")
     def api_votes_clear(body=Depends(json_body)) -> Response:

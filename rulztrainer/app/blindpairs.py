@@ -9,6 +9,7 @@ from pathlib import Path
 from rulztrainer import history, votes
 
 from .comparescale import history_label
+from .runs import contained
 
 
 def blind_scores(entry: dict) -> dict:
@@ -75,4 +76,48 @@ def blind_pairs_from_history(rec_a: dict, step_a: int, rec_b: dict, step_b: int,
                             "label": f"{history_label(rec_b)} step {step_b:,}", "path": pb,
                             "scores": blind_scores(ib[key])},
                       "prompt": str(key[0]), "seed": key[1]})
+    return pairs
+
+
+def test_strength_key(strength) -> str:
+    """A Test LoRAs strength as the pairs and votes name it (two decimals)."""
+    return f"{float(strength):.2f}"
+
+
+def blind_pairs_from_test(results: dict, col_a: dict, col_b: dict, test_dir, test_id: str | None = None) -> list[dict]:
+    """The pairs two Test LoRAs columns ({"contestant", "strength"}) can be compared on (the classic tab's and the new
+    UI's): the cells of the two columns with the same prompt and seed whose pictures (cell["image"], under the test
+    folder's images/) are there. Same shape as blind_pairs_from_history, each side also with "rel" (the picture's path
+    in the test folder); the pair's prompt is str(the cell's prompt), its index in the spec. A picture whose path leaves
+    the test folder (with links followed; a pulled test's results.json came from an instance) is left out. test_id:
+    the votes' test id (default: the folder's name). The same column twice gives no pairs."""
+    test_dir = Path(test_dir)
+    key = test_strength_key
+    ca, cb = (col_a["contestant"], key(col_a["strength"])), (col_b["contestant"], key(col_b["strength"]))
+    if ca == cb:
+        return []
+    labels = {c["id"]: c.get("label") or c["id"]
+              for c in results.get("contestants") or [] if isinstance(c, dict) and "id" in c}
+    cells: dict = {ca: {}, cb: {}}
+    for c in results.get("cells") or []:
+        try:
+            k = (c["contestant"], key(c["strength"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        rel = c.get("image")
+        if k in cells and isinstance(rel, str) and rel.replace("\\", "/").startswith("images/") \
+                and contained(test_dir, rel) is not None:
+            cells[k][(c.get("prompt"), c.get("seed"))] = c
+    tid = test_id or test_dir.name
+
+    def side(col, cell):
+        return {"item": votes.test_item(tid, col["contestant"], col["strength"]),
+                "label": f"{labels.get(col['contestant'], col['contestant'])} at strength {float(col['strength']):.2f}",
+                "path": test_dir / cell["image"], "rel": cell["image"], "scores": blind_scores(cell)}
+
+    pairs = []
+    for pk in cells[ca]:
+        if pk in cells[cb]:
+            pairs.append({"a": side(col_a, cells[ca][pk]), "b": side(col_b, cells[cb][pk]),
+                          "prompt": str(pk[0]), "seed": pk[1]})
     return pairs

@@ -19,7 +19,8 @@ export interface ComfyCopy {
   dialogs: ReactNode
 }
 
-export function useComfyCopy(id: string): ComfyCopy {
+/** `path`: a route of its own for one file that is not a run's (a file Pick copied from an instance): it takes `{how}` only. */
+export function useComfyCopy(id: string, path?: string): ComfyCopy {
   const [busy, setBusy] = useState(false)
   const [conflict, setConflict] = useState<{ names: string[]; at: number; text: string } | null>(null)
   const [folder, setFolder] = useState<{ names: string[]; at: number; how?: 'replace' | 'both' } | null>(null)
@@ -30,7 +31,8 @@ export function useComfyCopy(id: string): ComfyCopy {
       for (let at = from; at < names.length; at++) {
         const name = names[at]
         try {
-          const r = await sendJson<ComfyCopyAnswer | null>('POST', runPath(id, '/comfyui'), at === from && how ? { name, how } : { name })
+          const own = at === from && how ? { how } : {}
+          const r = await sendJson<ComfyCopyAnswer | null>('POST', path ?? runPath(id, '/comfyui'), path ? own : at === from && how ? { name, how } : { name })
           const t = copyToast(r, name)
           toast(t.main)
           if (t.note) toast(t.note, 'info')

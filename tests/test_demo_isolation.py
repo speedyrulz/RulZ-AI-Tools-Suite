@@ -37,6 +37,7 @@ SECRET = "Zq9DemoSentinelTok3n_ABCDEFG"
 # the real places, worked out from constants that no patch touches (before make_hooks repoints anything)
 REAL_ROOT = Path(webui.__file__).resolve().parent
 REAL_TOKEN = Path.home() / ".rulztrainer" / "civitai_token.json"
+REAL_PULLS = webui.lt_pulls_root()  # the real Fleet downloads folder (None when rulz_remote cannot load)
 
 
 PICTURES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm"}
@@ -92,10 +93,27 @@ def run_folders(output: Path) -> dict:
     return out
 
 
-def snapshot(tmp: Path, demo: Path, app: Path = REAL_ROOT, token: Path = REAL_TOKEN) -> dict:
-    """What must not change: (exists, size, change time) of each place outside DIR; never a file's content. `app` and
-    `token` are the real app folder and Civitai token file (a test of this function passes a made-up tree)."""
-    out = {}
+def fleet_tests(pulls) -> dict:
+    """The Fleet downloads folder: its entries, each instance folder's entries and its _tests/ tree (stat only)."""
+    if pulls is None:
+        return {}
+    pulls = Path(pulls)
+    out = {"*": entries(pulls)}
+    try:
+        insts = [p for p in pulls.iterdir() if p.is_dir() and p.name.isdigit()]
+    except OSError:
+        insts = []
+    for p in insts:
+        out[p.name] = entries(p)
+        out[p.name + "/_tests/**"] = walk(p / "_tests")
+    return out
+
+
+def snapshot(tmp: Path, demo: Path, app: Path = REAL_ROOT, token: Path = REAL_TOKEN, pulls=REAL_PULLS) -> dict:
+    """What must not change: (exists, size, change time) of each place outside DIR; never a file's content. `app`,
+    `token` and `pulls` are the real app folder, Civitai token file and Fleet downloads folder (a test of this function
+    passes a made-up tree)."""
+    out = {"app:output/_tests/**": walk(app / "output" / "_tests"), "fleet": fleet_tests(pulls)}
     for rel in ("configs", "output", ".webui_form.json", ".webui_draft.json", ".webui_job.json", ".rulz_settings.json",
                 "output/_queue.json", "output/_queue.lock", "output/_autostop.json", "datasets",
                 "datasets/.rulz_datasets.json", "models/linked", "models/linked/links.json"):
@@ -116,24 +134,33 @@ def test_the_snapshot_sees_a_change_inside_a_subfolder(tmp_path):
     """snapshot() on a made-up app folder and home: a file changed one level down in output/, in a subfolder of
     configs/ and in the token's folder each changes the snapshot; a picture in a run folder with many is left out."""
     app, home = tmp_path / "app", tmp_path / "home" / ".rulztrainer"
+    pulls = tmp_path / "pulls"
     run = app / "output" / "run1"
     (app / "configs" / "sub").mkdir(parents=True)
     run.mkdir(parents=True)
     (home / "cache").mkdir(parents=True)
-    files = [run / "status.json", app / "configs" / "sub" / "x.yaml", home / "cache" / "a.json"]
+    (app / "output" / "_tests" / "t1" / "images").mkdir(parents=True)
+    (pulls / "42" / "_tests" / "t2").mkdir(parents=True)
+    files = [run / "status.json", app / "configs" / "sub" / "x.yaml", home / "cache" / "a.json",
+             app / "output" / "_tests" / "t1" / "images" / "a.png", pulls / "42" / "_tests" / "t2" / "status.json",
+             pulls / "42" / "job.safetensors"]
     for f in files:
         f.write_text("1", encoding="utf-8")
     demo = tmp_path / "demo"
     demo.mkdir()
-    base = snapshot(tmp_path, demo, app=app, token=home / "civitai_token.json")
+
+    def snap():
+        return snapshot(tmp_path, demo, app=app, token=home / "civitai_token.json", pulls=pulls)
+
+    base = snap()
     for f in files:
         f.write_text("12", encoding="utf-8")  # (another size: seen whatever the clock's resolution)
-        assert snapshot(tmp_path, demo, app=app, token=home / "civitai_token.json") != base, f
+        assert snap() != base, f
         f.write_text("1", encoding="utf-8")
-        base = snapshot(tmp_path, demo, app=app, token=home / "civitai_token.json")
+        base = snap()
     for i in range(MANY + 1):
         (run / f"s{i}.png").write_bytes(b"x")
-    many = snapshot(tmp_path, demo, app=app, token=home / "civitai_token.json")
+    many = snap()
     assert "s0.png" not in many["app:output/*/*"]["run1"] and "status.json" in many["app:output/*/*"]["run1"]
 
 
@@ -442,3 +469,82 @@ def test_a_saved_pid_is_adopted_only_at_its_create_time(tmp_path, monkeypatch, n
     for what in ("stop", "kill"):
         call("POST", f"/runs/{rid}/{what}", ok=(409,))
     assert no_processes == [] and stamp(live / "STOP") == stop_before
+
+
+def test_test_loras_routes_stay_inside_the_demo_folder(tmp_path, monkeypatch, no_processes):
+    """Release 4c on the demo: the tester's functions are rooted in DIR (the install folder DIR, the Fleet downloads
+    DIR/fleet, instance 4242 answered by DemoRemote, the copies by DemoRR, the model cleanup lock in DIR/output), and
+    webui's own defaults (lt_root, lt_pulls_root, the fleet, lt_remote_instances, lt_launch) are never called: they are
+    replaced by raisers here. Every 4c route is called once; nothing outside DIR changes and no process starts."""
+    import json
+    import time as _time
+
+    from rulztrainer import modelstore
+
+    before = snapshot(tmp_path, (tmp_path / "demo").resolve())
+    demo, info, hooks, ui, call = demo_server(tmp_path, monkeypatch)
+    assert modelstore.LOCK_FILE == demo / "output" / "_model_cleanup.lock"
+
+    def raiser(*a, **k):
+        raise AssertionError("a real tester default was called")
+
+    for name in ("lt_root", "lt_pulls_root", "fleet", "lt_remote_instances", "lt_launch"):
+        monkeypatch.setattr(webui, name, raiser)
+    # the probe presets file and a record's job folder are the demo's: the real app folder is never read
+    assert Path(webui.PROBE_PRESETS_FILE).is_relative_to(demo)
+
+    class NoRealRoot:
+        def __truediv__(self, other):
+            raise AssertionError(f"the real app folder was used for {other!r}")
+
+        __rtruediv__ = __truediv__
+
+        def __fspath__(self):
+            raise AssertionError("the real app folder was used")
+
+    monkeypatch.setattr(webui, "ROOT", NoRealRoot())
+    t = info["tests"]
+    # (the demo's queued test would count as live for 120 s: aged, so a Start goes through to the fake launch)
+    old = _time.time() - 3600
+    os.utime(demo / "output" / "_tests" / t["queued"] / "status.json", (old, old))
+    a, b, v = info["runs"]["finished"]["id"], info["runs"]["finished_b"]["id"], info["runs"]["vast"]["id"]
+    opts = call("GET", f"/tests/options?runs={a},{b},{v}&steps={a}:250").json()
+    assert opts["runs"][0]["default"].endswith("finished-elena_000200.safetensors")
+    remote = call("GET", f"/tests/options?runs={a},{v}&target=4242").json()
+    assert remote["runs"][1]["ok"] and remote["runs"][0]["reason"] == "Not on instance 4242."
+    draft = {"target": "pc", "name": "Iso test", "picks": [{"key": opts["runs"][0]["default"]}],
+             "prompts": [{"text": "a portrait", "kind": "face"}], "seeds": [1], "strengths": [1.0],
+             "devices": ["cuda:0"]}
+    assert call("POST", "/tests/check", {"draft": draft}).json()["ok"] is True
+    out = call("POST", "/tests", {"draft": draft, "start_key": "iso-start-1", "confirm": True}).json()
+    new = demo / "output" / "_tests" / out["test_id"]
+    assert json.loads((new / "status.json").read_text(encoding="utf-8"))["error"] == demo_runs.DEMO_NO_TESTER
+    rdraft = {**draft, "target": "4242", "picks": [{"key": "job:vast-run::vast-run.safetensors"}]}
+    r = call("POST", "/tests", {"draft": rdraft, "start_key": "iso-start-2", "confirm": True}, ok=(409,))
+    assert "Demo instance" in r.json()["message"]
+    listed = call("GET", "/tests").json()["tests"]
+    assert {x["id"] for x in listed} >= {t["done"], t["instance"], out["test_id"]}
+    call("GET", f"/tests/pc/{t['done']}")
+    call("GET", f"/tests/4242/{t['instance']}")
+    call("POST", f"/tests/pc/{t['running']}/stop", {"confirm": True})
+    assert (demo / "output" / "_tests" / t["running"] / "STOP").is_file()
+    call("POST", f"/tests/4242/{t['instance']}/stop", {"confirm": True}, ok=(409,))
+    call("GET", f"/tests/pc/{t['done']}/file/grid")
+    # Pick: the instance file copied into DIR/fleet by the demo's copy, then served and offered to ComfyUI
+    job = call("POST", f"/tests/4242/{t['instance']}/pick/c1/download", {"confirm": True}).json()
+    for _ in range(200):
+        job = call("GET", f"/tests/downloads/{job['id']}").json()
+        if job["state"] != "running":
+            break
+        _time.sleep(0.02)
+    assert job["state"] == "done", job
+    assert (demo / "fleet" / "4242" / "vast-run" / "vast-run_000200.safetensors").is_file()
+    call("GET", job["fetched"]["download"].removeprefix("/api/v1"))
+    call("POST", job["fetched"]["comfyui"].removeprefix("/api/v1"), {}, ok=(409,))  # (no ComfyUI folder set)
+    # blind compare of two columns: the vote lands in DIR/history
+    s = call("POST", f"/tests/pc/{t['done']}/blind", {"x": {"contestant": "c1", "strength": 0.8},
+                                                      "y": {"contestant": "c2", "strength": 1.0}}).json()
+    call("POST", f"/compare/blind/{s['session']}/vote", {"pair": s["pair"]["id"], "choice": "x"})
+    assert (demo / "history" / "_votes.json").is_file()
+    assert no_processes == []
+    assert snapshot(tmp_path, demo) == before
