@@ -616,7 +616,7 @@ def test_downloads_for_ideogram46_and_ideogram4_unchanged():
     ft = {f: (r, p) for f, r, p in comfy_files.planned_downloads(
         TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", finetune=True))}
     assert ft["training_adapter"] == plan["training_adapter"] and config.training_adapter_in_finetune("ideogram46")
-    assert not config.training_adapter_in_finetune("p_h3_image")  # the other families' fine-tunes: none
+    assert not config.training_adapter_in_finetune("krea2")  # a family without an adapter: none
     # a file or none you set stays yours
     for cfg in (TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", training_adapter="C:/x/ostris.safetensors"),
                 TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", training_adapter="")):

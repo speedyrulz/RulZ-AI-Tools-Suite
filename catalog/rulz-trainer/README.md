@@ -1333,8 +1333,12 @@ matches the same seed in ComfyUI more closely. Fizgig measured 22 dB (PSNR) agai
 it; no such measurement has been made here yet. `scripts/check_int8_attention.py` renders once with and once without
 it and, given a ComfyUI render of the same seed, prints the PSNR of each: run it before turning the setting on.
 
-- Needs the optional package `comfy-kitchen` (`pip install comfy-kitchen`, version 0.2.42 has Windows and Linux CUDA
-  wheels) and an NVIDIA GPU of compute capability 7.5 or newer. Without them the log says so once and samples use
+- Needs the optional package `comfy-kitchen` (version 0.2.42 and later have Windows and Linux CUDA wheels) and an
+  NVIDIA GPU of compute capability 7.5 or newer. Since 4.91.0 `install.sh` installs it (`comfy-kitchen>=0.2.42,<0.3`)
+  as a separate step after the requirements, so vast.ai rentals have it: new ones at provisioning, running ones at
+  their next Update (the changed `install.sh` reruns the install). A failure there only prints a warning;
+  `RULZ_NO_COMFY_KITCHEN=1` skips the step. It does not depend on torch, so the image's torch stays. On Windows,
+  `install.bat` does not install it: `venv\Scripts\pip install comfy-kitchen`. Without them the log says so once and samples use
   normal attention; the run never fails because of it. A kernel error while rendering also drops back to normal
   attention for the rest of the process, with one warning.
 - Training is unchanged. Only the render path switches it on, for the length of one sample, on the block attention
@@ -4902,8 +4906,8 @@ layer before the final norm, and its own RGBA VAE: 16x, 64 channels). Pick **Qwe
   MiniMax-H3-Image have their own too (see their sections); the other families have none, and a path works on them
   too. Since 4.88.0 a full fine-tune of Qwen-Image 2.1 keeps it on too, as Fizgig's trainer does (frozen while the
   weights train, never in the saved changes or the extracted LoRA; not measured on a fine-tune: the fine-tune results
-  below were made without it). Ideogram 4.6, MiniMax H3 (since 4.89.0) and Z-Image Turbo fine-tunes keep theirs as
-  well.
+  below were made without it). Ideogram 4.6, MiniMax H3 (since 4.89.0), MiniMax-H3-Image and P-H3-Image (since
+  4.92.0) and Z-Image Turbo fine-tunes keep theirs as well.
 - **Recipe** (Fizgig's, which the setup wizard suggests): 0.5 MP (it keeps more of the model's sharpness than 1 MP and
   is quicker), rank 8 at learning rate 2e-4 (rank 16 at half the rate for big or mixed datasets; 1.5e-4 for styles),
   EMA 0.98. Fizgig found identity sits in blocks 10-14 (`lora_blocks: 10-14` trains only those).
@@ -5573,7 +5577,8 @@ fits one card while the captions cache.
 [ostris/minimax_h3_training_adapter](https://huggingface.co/ostris/minimax_h3_training_adapter)
 `p_h3_image_training_adapter_v1.safetensors` (rank 16, 0.16 GB, `diffusion_model.*.lora_A/B`, no alpha), the adapter
 ai-toolkit trains P-H3-Image with by default. The model is step- and guidance-distilled, so a LoRA trained on it bare
-drifts. The adapter is on while your LoRA trains, off for samples and probes, and never saved into your file. Quality
+drifts. The adapter is on while your LoRA trains, off for samples and probes, and never saved into your file. Since
+4.92.0 a full fine-tune keeps it on too, as on the other H3 models (Fizgig has no P-H3-Image to compare with). Quality
 with it has not been evaluated here.
 
 **Recipe** (what the setup wizard suggests): H3's (rank 16, 32 for styles, alpha = rank, learning rate 1e-4,
@@ -5658,6 +5663,8 @@ from diffusers' `minimax_h3_image` modular pipeline, ComfyUI's `MiniMaxH3ImageMo
   the 200 block layers and the 8 token-refiner layers), the adapter ai-toolkit trains MiniMax-H3-Image with by
   default (since v3.7.0; before, none existed). It is on while the LoRA trains and off for samples and probes, and
   never saved. It matched all 208 of its modules on the real model (11 November 2026).
+  Since 4.92.0 a full fine-tune keeps it on too, as Fizgig fine-tunes this model (Fizgig with its own adapter,
+  ShootTheSound/Fizgig-MiniMax-H3-Image-Training-Adapter, which this trainer does not download).
   circlestone-labs' *MiniMax-H3-Image-Training-Adapter* (`minimax_h3_image_training_adapter.safetensors`, no version
   in the name) is an image adapter for H3 itself, despite its name, and is refused here.
 - **What ai-toolkit does that this trainer does not**: edit training (reference images, labelled `Picture 1: ` and
