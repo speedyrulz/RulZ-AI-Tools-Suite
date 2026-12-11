@@ -191,6 +191,14 @@ def test_save_with_seeds_text_that_does_not_parse_writes_no_run_set_file(env):
     assert out["saved"] is True and out["notice"] == "The seeds text does not parse, so no run-set file was written."
     assert (env.demo / "configs" / "rs_noparse.yaml").is_file()
     assert not (env.demo / "configs" / "rs_noparse.runset.json").exists()
+    # a run-set file already beside it is left as it is, and the notice says Load brings its seeds back
+    env.run_as("seeds", "1-3")
+    out = env.call("POST", "/draft/save", {**env.ident(), "path": "configs/rs_noparse.yaml", "replace": True}).json()
+    kept = (env.demo / "configs" / "rs_noparse.runset.json").read_bytes()
+    env.run_as("seeds", "1-")
+    out = env.call("POST", "/draft/save", {**env.ident(), "path": "configs/rs_noparse.yaml", "replace": True}).json()
+    assert out["saved"] is True and "rs_noparse.runset.json" in out["notice"] and "Load brings back" in out["notice"]
+    assert (env.demo / "configs" / "rs_noparse.runset.json").read_bytes() == kept
 
 
 def test_the_summary_says_what_stops_a_set(env):
