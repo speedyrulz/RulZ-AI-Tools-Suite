@@ -19512,8 +19512,8 @@ def build_page(local: bool = True):
                 ui.element("img").props('src="/assets/logo.png" alt="Rulz"').classes("rz-logo rz-light-only")
                 ui.label("AI TRAINER").classes("rz-wordmark")
                 ui.label(f"v{__version__}").classes("rz-version")
-                # the new React UI, side by side with this page (same tab); its Runs pages are the first finished ones
-                ui.button("Try the new UI", icon="open_in_new", on_click=lambda: ui.navigate.to("/app/runs"),
+                # the new React UI, side by side with this page (same tab): its start page (/app/)
+                ui.button("Try the new UI", icon="open_in_new", on_click=lambda: ui.navigate.to("/app/"),
                           color=None).props("flat dense no-caps size=sm").classes("rz-new-ui-link")                     .tooltip("Open the new interface; this page stays available")
             # the tabs in the order of the work: set a run up, watch it, look back. Thin rules part the three groups.
             with ui.tabs().props("inline-label no-caps align=left dense outside-arrows mobile-arrows")                     .classes("rz-tabs") as tabs:

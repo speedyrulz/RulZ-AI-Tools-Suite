@@ -191,7 +191,10 @@ def test_golden_scenario_through_patch(tmp_path, name):
 def test_get_answers_the_whole_draft(server):
     body = server.get()
     assert set(body) == {"version", "id", "rev", "values", "fields", "config", "issues", "base", "undo", "notices",
-                         "errors"}
+                         "errors", "guide", "offers"}
+    # release 3a: a fresh draft is not set up; the Guide's recommendations are offers from the start (classic Wizard)
+    assert body["guide"]["set_up"] is False and isinstance(body["offers"], list)
+    assert all({"key", "value", "text", "reason", "applied", "auto", "visible"} <= set(o) for o in body["offers"])
     assert body["version"] == 2 and body["rev"] == 0 and body["notices"] == [] and body["errors"] == []
     assert re.fullmatch(r"[0-9a-f]{16}", body["id"]) and body["base"] is None and body["undo"] is None
     assert set(body["values"]) == set(body["fields"]) == set(ALL_KEYS)
@@ -489,7 +492,7 @@ def test_a_restart_keeps_values_rev_and_the_identity_snapshot(server):
     assert on["rev"] == 2 and on["values"]["learning_rate"] == 0.0001
     saved = json.loads(server.file.read_text(encoding="utf-8"))
     assert set(saved) == {"version", "id", "rev", "form", "origins", "base", "base_source", "engine",
-                          "kept"} and saved["rev"] == 2 and saved["version"] == 2
+                          "kept", "guide"} and saved["rev"] == 2 and saved["version"] == 2
     engine = saved["engine"]
     assert {"preset_snapshot", "prodigyplus_held", *draft.FAMILY_FLAGS} <= set(engine) and "advanced" not in engine
     assert engine["preset_snapshot"]["learning_rate"] == 0.0002 and "advanced" not in saved["form"]

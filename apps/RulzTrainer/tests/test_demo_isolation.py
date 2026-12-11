@@ -222,6 +222,7 @@ def test_every_changing_route_stays_inside_the_demo_folder(tmp_path, monkeypatch
     call("POST", "/draft/undo", ident())
     assert ui.draft().whole_state()["form"]["job_name"] == "iso_upload"
     assert "configs/demo.yaml" in call("GET", "/train/options").json()["configs"]
+    assert call("POST", "/recipes", {**ident(), "name": "Iso"}).json()["recipe"]["id"] == "iso" and (demo / "home" / "recipes" / "iso.yaml").is_file()  # noqa: E501 (a recipe stays in DIR)
 
     # ---- a Load or Save of a file outside DIR: refused, nothing read or written
     for path in (str(outside), "../outside.yaml", str(tmp_path / "new_outside.yaml"), "../new_outside.yaml"):

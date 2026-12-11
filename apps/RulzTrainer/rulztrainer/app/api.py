@@ -183,8 +183,11 @@ class NewUI:
             if self._draft is None:
                 if self.hooks.form_factory is None:
                     raise ApiError(503, "draft", "The settings draft is not available here.")
+                # the Guide's inputs (release 3a): the GPU rows (Hooks.gpu_stats) and the dataset scan, which Hooks
+                # has no field for yet (webui.datasets_summary): read when a Hooks of a later version gives one
                 self._draft = Draft(self.hooks.form_factory, self.hooks.draft_file, gpus=self.hooks.gpus,
-                                    link_clash=self.hooks.link_clash)
+                                    link_clash=self.hooks.link_clash, gpu_stats=self.hooks.gpu_stats,
+                                    scan=getattr(self.hooks, "datasets_summary", None))
             return self._draft
 
     def draft_topic(self) -> dict:
