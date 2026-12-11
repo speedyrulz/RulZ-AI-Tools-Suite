@@ -138,7 +138,8 @@ function Changes({ s }: { s: Summary }) {
 const runsText = (word: string, n: number) => (n >= 2 ? `${word} ${n} runs` : word)
 
 const LEVEL_MARK = { ok: I.Check, warn: I.Warn, unknown: I.Help } as const
-const LEVEL_SAY = { ok: 'Fits', warn: 'Warning', unknown: 'Unknown' } as const
+/** The word a screen reader hears for a line's level: only the VRAM line is about fitting. */
+const levelSay = (k: 'vram' | 'time' | 'disk', level: string): string => (level === 'ok' ? (k === 'vram' ? 'Fits' : 'Estimated') : level === 'warn' ? 'Warning' : 'Unknown')
 const LINES = [['vram', 'VRAM'], ['time', 'Time'], ['disk', 'Disk']] as const
 
 /** Rough VRAM / Time / Disk lines from GET /draft/estimates. They never block typing or Start. */
@@ -160,7 +161,7 @@ function Estimates({ st }: { st: EstimatesState | undefined }) {
                   <Mark className="rz-icon sp-est__m" aria-hidden />
                   <span className="sp-est__t">
                     <b>{label}</b>
-                    <span className="rz-sr"> ({LEVEL_SAY[e.level] ?? 'Unknown'})</span>
+                    <span className="rz-sr"> ({levelSay(k, e.level)})</span>
                     {' '}{e.text}
                     {e.basis && <small className="sp-issue__blocks sp-est__basis">{e.basis}</small>}
                   </span>
