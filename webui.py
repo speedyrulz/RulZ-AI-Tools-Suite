@@ -58,6 +58,8 @@ from rulztrainer.app import configfiles, fleet as app_fleet, jobs as job_state, 
 from rulztrainer.app.jobs import JOB
 from rulztrainer.app.seeds import parse_again_seeds  # (moved to the NiceGUI-free module: the new UI's run sets use it)
 from rulztrainer.app.security import PROXY_HEADERS, is_local_viewer
+# Compare on one scale and a run's name in the tables, shared with the new UI's GET /api/v1/compare/scale
+from rulztrainer.app.comparescale import COMMON_SCALE_KEYS, history_label, rescaled_runs  # noqa: F401
 # the classic form's Model rules and the tables they read, shared with the headless form (the new UI's settings draft)
 from rulztrainer.app import rules as form_rules
 from rulztrainer.app.rules import (CUSTOM, EXTRA_TARGETS, FAMILY_FORM_KEYS, FAMILY_MODE_VALUES, FILE_QUANT_LABELS,
@@ -13181,13 +13183,6 @@ HISTORY_TOOLTIP = ("(ps) => { ps = [].concat(ps); if (!ps.length) return ''; " +
                    "+ '</b>'; } return s; }")
 
 
-def history_label(run: dict) -> str:
-    """A run's name in the table and the legends: the label it was given, else the job and when it started."""
-    from datetime import datetime
-
-    return run.get("label") or f"{run.get('job') or 'run'} {datetime.fromtimestamp(run.get('started') or 0):%b %d %H:%M}"
-
-
 def history_rows(runs: list[dict]) -> list[dict]:
     """The Previous Runs table: one row per run, with its last smoothed probe scores and its best combined score."""
     from datetime import datetime
@@ -13253,29 +13248,6 @@ def history_continue_rows(rows: list[dict], runs: list[dict]) -> list[dict]:
                 pulled = _pulled_folder_exists(fleet_rec or {})
         out.append({**row, "continue": "", "can_continue": bool(pulled), "continue_key": key or ""})
     return out
-
-
-COMMON_SCALE_KEYS = ("face_scale_span", "face_scale_curve", "body_scale_span", "body_scale_curve", "face_weight")
-
-
-def rescaled_runs(runs: list[dict], scale: dict | None) -> tuple[list[dict], list[str]]:
-    """(runs, the labels of those left on their own scale): with a common scale ({face_scale_span, face_scale_curve,
-    body_scale_span, body_scale_curve, face_weight}) each run's probe series rebuilt from its raw scores
-    (history.rescore: its own floors and references, these spans, curves and weights); a run without raw scores
-    keeps its own. None: the runs as saved."""
-    if not scale:
-        return runs, []
-    out, own = [], []
-    fw = float(scale["face_weight"])
-    for r in runs:
-        series = history.rescore(r, float(scale["face_scale_span"]), float(scale["face_scale_curve"]),
-                                 float(scale["body_scale_span"]), float(scale["body_scale_curve"]), fw, 1.0 - fw)
-        if series is None:
-            own.append(history_label(r))
-            out.append(r)
-        else:
-            out.append({**r, "probes": series})
-    return out, own
 
 
 def history_series(runs: list[dict], part: str, metrics: list[str], mode: str = "step",

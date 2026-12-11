@@ -30,7 +30,17 @@ const rangeOf = (specs: Spec[]): number => {
 
 const toneColor = (c: ChartColors, t: Tone): string => ({ text: c.text, muted: c.muted, faint: c.faint, warn: c.warn, ok: c.ok })[t]
 
-type LineStyleType = Dash
+/** ECharts' lineStyle.type for a Dash: its own words, or the dash lengths (in pixels) of Compare's patterns. */
+export function dashType(d: Dash | undefined): 'solid' | 'dashed' | 'dotted' | number[] {
+  switch (d) {
+    case 'long': return [12, 5]
+    case 'short': return [5, 4]
+    case 'dashdot': return [8, 4, 2, 4]
+    case 'longdashdot': return [14, 5, 2, 5]
+    case 'dashed': case 'dotted': return d
+    default: return 'solid'
+  }
+}
 
 export interface ChartSpec {
   specs: Spec[]
@@ -52,7 +62,7 @@ export function buildOption(o: ChartSpec, c: ChartColors): EChartsCoreOption {
   const dec2 = o.y2?.decimals ?? decimalsFor(rangeOf(o.specs.filter((s) => s.yAxis === 1)))
   const fixed = o.y?.min != null || o.y?.max != null
   const series = o.specs.map((s) => {
-    const color = toneColor(c, s.tone)
+    const color = s.color ?? toneColor(c, s.tone)
     const base = { name: s.name, data: s.data, animation: false, yAxisIndex: s.yAxis ?? 0 }
     if (s.scatter) return { ...base, type: 'scatter' as const, symbol: s.symbol ?? 'circle', symbolSize: 4, itemStyle: { color } }
     const line = {
@@ -61,7 +71,7 @@ export function buildOption(o: ChartSpec, c: ChartColors): EChartsCoreOption {
       showSymbol: !!s.dots,
       symbol: 'circle',
       symbolSize: 4,
-      lineStyle: { color, width: s.width ?? 1.5, type: (s.dash ?? 'solid') as LineStyleType },
+      lineStyle: { color, width: s.width ?? 1.5, type: dashType(s.dash) },
       itemStyle: { color }
     }
     const markPoint = s.ring
