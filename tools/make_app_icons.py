@@ -151,6 +151,11 @@ APPS = {
           "a1.75 1.75 0 0 1-1.4 2.8z", W),
         circ(13.5, 6.5, 1, R, True), circ(17.5, 10.5, 1, R, True), circ(6.5, 12.5, 1, R, True),
         circ(8.5, 7.5, 1, R, True)], (0, 0)),
+    # Two Lucide person-standing figures in the same pose: white one, red one that matches it.
+    "pose-match": ("RulZ Pose and Body Match", "person-standing", [
+        circ(7, 5, 1.5, W, True), p("m4.5 19 2.5-5 2.5 5", W), p("m3 8.5 4 1.5 4-1.5", W), p("M7 10v4", W),
+        circ(17, 5, 1.5, R, True), p("m14.5 19 2.5-5 2.5 5", R), p("m13 8.5 4 1.5 4-1.5", R), p("M17 10v4", R)],
+        (0, 0)),
 }
 
 
@@ -305,6 +310,9 @@ INSTALL = [
     ("model-library", "RulZ-Model-Library/rulz_model_library/static/icon.png", "favicon", 64),
     ("rulz-studio", "rulz-studio/build/icon.png", "png", 1024),
     ("rulz-studio", "rulz-studio/build/icon.ico", "ico", ICO_SIZES),
+    ("pose-match", "RulZ-Pose-and-Body-Match/assets/icon.png", "png", 256),
+    ("pose-match", "RulZ-Pose-and-Body-Match/assets/icon.ico", "ico", ICO_SIZES),
+    ("pose-match", "RulZ-Pose-and-Body-Match/posematch/ui/assets/app-icon.ico", "ico", ICO_SIZES),
 ] + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher.png", "png", px) for d, px in DENSITY.items()] \
   + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher_round.png", "round", px) for d, px in DENSITY.items()] \
   + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher_foreground.png", "fg", round(px * 2.25))
