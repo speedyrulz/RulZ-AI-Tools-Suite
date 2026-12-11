@@ -451,7 +451,7 @@ export interface GuidedStoryCheck {
 
 - Written like `guided.json`: atomic (`writeBytesAtomic` into `.rulz/tmp`), path checked, unknown keys kept, writes
   serialized on the same per-project chain as `guided.json` (`GuidedStore`), LF with a trailing newline.
-- Size limits (main refuses or cuts with a warning): 40 planned chapters, 12 planned scenes, title 200 characters,
+- Size limits (main refuses or cuts with a warning): 100 planned chapters (40 before 0.57.0), 12 planned scenes, title 200 characters,
   synopsis 4,000, beats 8,000, note 2,000.
 - **A damaged `plan.json`** (it does not parse, or its format is newer) is never reset or written. The Chapter guide
   shows "The plan file is damaged" with **Show in folder**, and planning jobs, Accept and Reject are refused. The
@@ -687,13 +687,13 @@ export interface GuidedSetup {
   length: GuidedLength
   continuityModelId: string | null
   /** S2. null or missing = the length's default. */
-  chapters: number | null // whole number, 1-40
+  chapters: number | null // whole number, 1-100 (1-40 before 0.57.0)
   scenesPerChapter: number | null // whole number, 1-12
   wordsPerScene: number | null // whole number, 300-10,000
 }
 
 export const GUIDED_SIZE_LIMITS = {
-  chapters: [1, 40],
+  chapters: [1, 100],
   scenesPerChapter: [1, 12],
   wordsPerScene: [300, 10_000]
 } as const
@@ -711,7 +711,7 @@ export function storySize(setup: GuidedSetup): { chapters: number; scenesPerChap
   - `DEFAULT_GUIDED_SETUP` gets the three keys as `null`.
 - **Writing.**
   - `checkSetupPatch` accepts the three keys. Each must be `null` or a whole number within `GUIDED_SIZE_LIMITS`; any
-    other value is refused with a sentence such as "Chapters must be a whole number from 1 to 40." It is never
+    other value is refused with a sentence such as "Chapters must be a whole number from 1 to 100." It is never
     quietly clamped.
   - They are saved like length and planning: through the overview's `guided:saveDoc` `setupPatch` (now allowed to
     carry the three keys, still with `rev`), or through `guided:setSetup`. The `rev` rules of section 4 apply.
@@ -740,7 +740,7 @@ export function storySize(setup: GuidedSetup): { chapters: number; scenesPerChap
 
 | Job | What goes in | Reply budget | Schema and parser | Result |
 | --- | --- | --- | --- | --- |
-| **planChapters** | Story context; the existing chapters, if any (title, act, synopsis; "keep them; the new chapters come after them"); the ending choice and text from the overview; the note; "Plan the whole story from beginning to end" when there are no chapters | `clamp(256 + 110 × count, 1024, 4096)` | `OUTLINE_CHAPTERS_SCHEMA`, `parseOutlineChapters`; more than `count + 2` items are cut with a warning | One `GuidedChaptersProposal` (replaces an earlier pending one) |
+| **planChapters** | Story context; the existing chapters, if any (title, act, synopsis; "keep them; the new chapters come after them"); the ending choice and text from the overview; the note; "Plan the whole story from beginning to end" when there are no chapters | `clamp(256 + 110 × count, 1024, 11264)` (cap 4096 before 0.57.0) | `OUTLINE_CHAPTERS_SCHEMA`, `parseOutlineChapters`; more than `count + 2` items are cut with a warning | One `GuidedChaptersProposal` (replaces an earlier pending one) |
 | **redoChapter** | Story context; the whole chapter guide with "Chapter k (write this one again)" marked; the scene list of chapter k, if any; the note | 1,024 | `OUTLINE_CHAPTERS_SCHEMA` with `maxItems: 1`, `parseOutlineChapters`, first item | One `GuidedRedoProposal` for that chapter (replaces an earlier one) |
 | **planScenes** | Story context; the chapter guide (every chapter's title and synopsis, this one marked); scene lists of earlier chapters, accepted or pending (the previous chapter in full, older ones as titles only, shortened first); with Chapters up front, the story so far (`collectSummaries` up to this chapter, from the scene files' hashes); the entry id list (`entryIdList`); the note; "Plan only this chapter; later chapters are listed so you do not use their events" | `clamp(256 + 220 × count, 1024, 3072)` | `OUTLINE_SCENES_SCHEMA`, `parseOutlineScenes`, then `resolveSceneRefs` on the PC (ids plus `missingPov` and `missingPresent`) | One `GuidedScenesProposal` (replaces an earlier pending one for that chapter) |
 | **planAll** | planScenes for each chapter that still needs a list, in order | as planScenes, per chapter | as planScenes | One proposal per chapter, each **written as soon as it parses** |

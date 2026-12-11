@@ -56,6 +56,12 @@ export interface LoadConfig {
   draftCacheTypeV: KvCacheType
   seed: number | null
   chatTemplateFile: string
+  /** The model's thinking default (--reasoning on/off); 'auto' = the template's own. Requests that set it themselves win. */
+  thinking: 'auto' | 'on' | 'off'
+  /** Server-wide reasoning effort (--reasoning-effort); 'default' = none. Not sent while thinking is 'off'. */
+  reasoningEffort: ReasoningEffort
+  /** Server-wide thinking budget in tokens (--reasoning-budget); null = unlimited. Not sent while thinking is 'off'. */
+  thinkingBudget: number | null
   parallel: number
   /** Free-form extra llama-server arguments, appended last. */
   extraArgs: string

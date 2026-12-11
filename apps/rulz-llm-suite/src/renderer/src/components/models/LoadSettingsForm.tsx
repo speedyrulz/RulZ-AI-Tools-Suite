@@ -5,14 +5,17 @@ import { draftFiles, fileName, resolveDraft } from '@shared/draft'
 import { isQuantizedKv } from '@shared/kv'
 import { breakersToText, textToBreakers } from '@shared/variety'
 import { parseTensorSplit, rebalanceSplit, toPercents } from '@shared/split'
-import { KV_CACHE_TYPES, type DraftKind, type KvCacheType, type LoadConfig, type MemoryEstimate, type ModelEntry, type ModelSampling, type SidecarFile } from '@shared/types'
+import type { AppMode } from '@shared/modes'
+import { KV_CACHE_TYPES, REASONING_EFFORTS, type DraftKind, type KvCacheType, type LoadConfig, type MemoryEstimate, type ModelEntry, type ModelSampling, type ReasoningEffort, type SidecarFile } from '@shared/types'
 import { invoke } from '../../lib/api'
 import { cn, formatBytes, formatTokens } from '../../lib/format'
 import { useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
 import { Field, IconButton, Input, NumberInput, Select, Slider, Switch, Textarea } from '../ui'
+import { EFFORT_LABELS } from '../chat/InferencePanel'
 import { AdapterPicker } from './AdapterPicker'
 
+const MODE_NAMES = { writing: 'Writing', adventure: 'Adventure' } as const
 const CTX_PRESETS = [4096, 8192, 16384, 32768, 65536, 131072, 262144]
 const DRAFT_LABELS: Record<DraftKind, string> = { mtp: 'MTP', eagle3: 'EAGLE-3', dflash: 'DFlash', dspark: 'DSpark' }
 
@@ -30,8 +33,11 @@ export function LoadSettingsForm({
   onChange,
   estimate,
   remote,
-  hideApiSampling
+  hideApiSampling,
+  mode
 }: {
+  /** The mode these settings are for, when the form knows it. */
+  mode?: AppMode
   model: ModelEntry | null
   config: LoadConfig
   onChange: (c: LoadConfig) => void
@@ -323,6 +329,52 @@ export function LoadSettingsForm({
           )}
         </div>
       )}
+
+      <div className="space-y-2">
+        <Field
+          inline
+          label="Thinking"
+          hint="The model's default for requests that leave thinking on Auto, including chats and programs using the API server. A chat's own Thinking setting wins."
+        >
+          <Select className="w-28" value={config.thinking} onChange={(e) => set('thinking', e.target.value as LoadConfig['thinking'])}>
+            <option value="auto">Auto</option>
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </Select>
+        </Field>
+        {config.thinking !== 'off' && (
+          <>
+            <Field
+              inline
+              label="Reasoning effort"
+              hint="The model's chat template must accept the level, or every request fails (Qwen4, for example, takes low, high and xhigh)."
+            >
+              <Select className="w-32" value={config.reasoningEffort} onChange={(e) => set('reasoningEffort', e.target.value as ReasoningEffort)}>
+                {REASONING_EFFORTS.map((r) => (
+                  <option key={r} value={r}>
+                    {EFFORT_LABELS[r]}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field inline label="Thinking budget" hint="Tokens of thinking before the answer is forced; empty = unlimited">
+              <NumberInput
+                value={config.thinkingBudget}
+                placeholder="∞"
+                min={0}
+                max={1_000_000}
+                step={256}
+                onChange={(v) => set('thinkingBudget', v === null ? null : Math.max(0, Math.min(1_000_000, Math.round(v))))}
+              />
+            </Field>
+          </>
+        )}
+        {(mode === 'writing' || mode === 'adventure') && (
+          <p className="text-[11px] text-faint">
+            {MODE_NAMES[mode]} sends every request with thinking off, so these settings only affect other programs that use this model.
+          </p>
+        )}
+      </div>
 
       {model && <AdapterPicker model={model} adapters={config.adapters ?? []} onChange={(a) => set('adapters', a)} remote={remote} />}
 

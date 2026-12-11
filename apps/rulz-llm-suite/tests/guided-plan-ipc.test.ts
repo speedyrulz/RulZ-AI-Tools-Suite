@@ -421,7 +421,7 @@ describe('story size through the overview save', () => {
     const t = await setup()
     const guided = join(t.folder, '.rulz', 'guided', 'guided.json')
     const before = readFileSync(guided, 'utf8')
-    for (const bad of [{ chapters: 0 }, { chapters: 41 }, { scenesPerChapter: 2.5 }, { wordsPerScene: 'many' }]) {
+    for (const bad of [{ chapters: 0 }, { chapters: 101 }, { scenesPerChapter: 2.5 }, { wordsPerScene: 'many' }]) {
       await expect(save(t, { setupPatch: bad })).rejects.toThrow(/must be a whole number/)
     }
     await expect(

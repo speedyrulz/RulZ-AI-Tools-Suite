@@ -175,6 +175,10 @@ function thinkingFields(s: SamplingParams, disableThinking: boolean): Record<str
   const body: Record<string, unknown> = {}
   const thinking = disableThinking ? 'off' : s.thinking
   if (thinking !== 'auto') body.chat_template_kwargs = { enable_thinking: thinking === 'on' }
+  // A server started with --reasoning-effort puts that level into every request's template kwargs, and templates
+  // such as Qwen4's raise "Conflicting thinking settings" when enable_thinking is false next to it. llama-server
+  // treats a body reasoning_effort of "none" as thinking off and drops the level from the kwargs; older builds ignore it.
+  if (thinking === 'off') body.reasoning_effort = 'none'
   if (thinking !== 'off') {
     if (s.reasoningEffort !== 'default') body.reasoning_effort = s.reasoningEffort
     if (s.thinkingBudget !== null) body.thinking_budget_tokens = s.thinkingBudget

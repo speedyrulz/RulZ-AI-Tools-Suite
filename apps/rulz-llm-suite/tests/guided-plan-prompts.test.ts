@@ -46,7 +46,9 @@ describe('budgets and schemas', () => {
   it('clamps the reply budgets as the design says', () => {
     expect(chaptersBudget(1)).toBe(1024)
     expect(chaptersBudget(20)).toBe(256 + 2200)
-    expect(chaptersBudget(40)).toBe(4096)
+    expect(chaptersBudget(40)).toBe(256 + 4400)
+    expect(chaptersBudget(100)).toBe(256 + 11_000)
+    expect(chaptersBudget(150)).toBe(11_264)
     expect(scenesBudget(2)).toBe(1024)
     expect(scenesBudget(8)).toBe(256 + 1760)
     expect(scenesBudget(12)).toBe(2896)

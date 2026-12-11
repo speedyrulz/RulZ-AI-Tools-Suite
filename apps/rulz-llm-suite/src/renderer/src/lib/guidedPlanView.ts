@@ -251,7 +251,7 @@ export interface PlanDialog {
   chapterId: string | null
 }
 
-export const PLAN_COUNT_LIMITS = { chapters: [1, 40], scenes: [1, 12] } as const
+export const PLAN_COUNT_LIMITS = { chapters: [1, 100], scenes: [1, 12] } as const
 
 /**
  * The numbers a Plan dialog starts with. Plan chapters: the story size's chapters, or what is still missing when there are

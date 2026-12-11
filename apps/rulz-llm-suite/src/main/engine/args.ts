@@ -84,6 +84,13 @@ export function buildServerArgs({ model, config: c, port, alias, adapters = [], 
   for (const a of adapters) args.push('--lora', a.path)
   if (c.seed !== null) args.push('--seed', String(c.seed))
   if (c.chatTemplateFile.trim()) args.push('--chat-template-file', c.chatTemplateFile.trim())
+  // The model's thinking defaults, before the extra arguments so those still win. With thinking off the effort and
+  // budget are left out: templates such as Qwen4's refuse thinking off together with an effort.
+  if (c.thinking !== 'auto') args.push('--reasoning', c.thinking)
+  if (c.thinking !== 'off') {
+    if (c.reasoningEffort !== 'default') args.push('--reasoning-effort', c.reasoningEffort)
+    if (c.thinkingBudget !== null) args.push('--reasoning-budget', String(c.thinkingBudget))
+  }
   const s = c.sampling
   if (s.temperature !== null) args.push('--temp', String(s.temperature))
   if (s.topK !== null) args.push('--top-k', String(s.topK))

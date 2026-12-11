@@ -113,7 +113,7 @@ export const GUIDED_SIZE_KEYS: readonly GuidedSizeKey[] = ['chapters', 'scenesPe
 
 /** Inclusive [min, max] of each story-size number. */
 export const GUIDED_SIZE_LIMITS = {
-  chapters: [1, 40],
+  chapters: [1, 100],
   scenesPerChapter: [1, 12],
   wordsPerScene: [300, 10_000]
 } as const satisfies Record<GuidedSizeKey, readonly [number, number]>
@@ -130,7 +130,7 @@ function inSizeRange(key: GuidedSizeKey, value: unknown): value is number {
 }
 
 /**
- * Why a story-size value cannot be saved, as a sentence ("Chapters must be a whole number from 1 to 40."), or null
+ * Why a story-size value cannot be saved, as a sentence ("Chapters must be a whole number from 1 to 100."), or null
  * when it can (null or a whole number within GUIDED_SIZE_LIMITS). Values are refused, never clamped.
  */
 export function guidedSizeProblem(key: GuidedSizeKey, value: unknown): string | null {
@@ -495,7 +495,7 @@ export const GUIDED_PLAN_FORMAT = 1
 
 /** Size limits of planned content (main refuses an edited Accept over them, or cuts a model reply with a warning). */
 export const GUIDED_PLAN_LIMITS = {
-  chapters: 40,
+  chapters: 100,
   scenes: 12,
   title: 200,
   synopsis: 4000,
@@ -648,7 +648,7 @@ export interface GuidedStoryCheck {
 export type GuidedPlanJobKind = 'planChapters' | 'redoChapter' | 'planScenes' | 'planAll' | 'storyCheck'
 
 export type GuidedPlanJobRequest =
-  /** count 1-40 (storySize().chapters by default). */
+  /** count 1-100 (storySize().chapters by default). */
   | { kind: 'planChapters'; folder: string; count: number; note: string }
   /** note required. */
   | { kind: 'redoChapter'; folder: string; chapterId: string; note: string }

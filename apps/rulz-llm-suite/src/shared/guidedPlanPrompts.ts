@@ -19,8 +19,11 @@ import { entryIdList } from './novelRun'
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
 
-/** Reply budget of Plan chapters: clamp(256 + 110 x count, 1024, 4096). */
-export const chaptersBudget = (count: number): number => clamp(256 + 110 * count, 1024, 4096)
+/**
+ * Reply budget of Plan chapters: clamp(256 + 110 x count, 1024, 11264), about 110 tokens a chapter up to the
+ * 100-chapter limit (the cap was 4096 while the limit was 40, which already pinched a 40-chapter plan).
+ */
+export const chaptersBudget = (count: number): number => clamp(256 + 110 * count, 1024, 11_264)
 /** Reply budget of Plan scenes (and of each chapter of Plan all remaining): clamp(256 + 220 x count, 1024, 3072). */
 export const scenesBudget = (count: number): number => clamp(256 + 220 * count, 1024, 3072)
 export const REDO_BUDGET = 1024
