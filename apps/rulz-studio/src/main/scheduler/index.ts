@@ -1,0 +1,1510 @@
+// The scheduler: turns batches into jobs, feeds them to the ComfyUI servers under the feed and RAM rules, follows
+// them through the servers' events, files the pictures in the library, and recovers after a restart.
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import {
+  TEST_MAX_CELLS,
+  type ApiGraph,
+  type BatchRequest,
+  type Job,
+  type JobListRequest,
+  type LibraryItem,
+  type OtherJob,
+  type Recipe,
+  type RecipeVariant,
+  type ServerStatus
+} from '@shared/types'
+import {
+  ComfyHttpError,
+  type ComfyClient,
+  type ComfyEvent,
+  type HistoryEntry,
+  type HistoryOutputFile,
+  type QueueState,
+  type Scheduler,
+  type SchedulerDeps,
+  type ServerHandle,
+  type SystemStats
+} from '../contracts'
+import type { StudioComfyClient } from '../comfy/client'
+import { makeId, normalizeSeed, seedFor } from './ids'
+import { loadState, saveState, type Persisted, type PersistedStop, type Speed } from './jobs'
+import { blocker, pickServer, type PickCandidate } from './pick'
+import { cleanGpuName, describeComfyError, errMsg, hostKey, sleep, sniffExt, toGiB } from './util'
+
+export interface SchedulerExtras {
+  /** Tries to read a finished job's history before falling back to the file name (default 6). */
+  collectAttempts?: number
+  /** Wait between those tries, ms (default 2000, so about 10 s in all). */
+  collectRetryMs?: number
+  /** The client's POST /prompt timeout, ms (default 10 s): an abandoned POST may land until then. */
+  postTimeoutMs?: number
+  /** How long stop() waits for collects and polls in flight, ms (default 5 s). */
+  stopWaitMs?: number
+}
+
+/** The scheduler as created here: stop() resolves once work in flight has settled (or after stopWaitMs), so the caller
+ *  can close the library after it. */
+export type StudioScheduler = Omit<Scheduler, 'stop'> & { stop(): Promise<void> }
+
+/** /system_stats with unknown RAM figures as undefined (the parser gives NaN for a missing field). */
+type Stats = Omit<SystemStats, 'ramTotalGiB' | 'ramFreeGiB'> & { ramTotalGiB?: number; ramFreeGiB?: number }
+
+const known = (x: number | undefined): number | undefined => (typeof x === 'number' && Number.isFinite(x) ? x : undefined)
+
+/** Wildcard machine key: a reservation whose server is not known counts on every machine (the safe side). */
+const ANY_MACHINE = '*'
+
+/** RAM set aside for a load that may be in progress. */
+interface Reservation {
+  gib: number
+  serverId: string
+  /** hostKey() of the server's machine when the reservation was made. */
+  machine: string
+  name: string
+  /** Stats ticket current at the job's first progress: released by a later successful read on the same machine. */
+  afterTicket?: number
+}
+
+interface ServerRt {
+  handle: ServerHandle
+  disconnect?: () => void
+  polled: boolean
+  online: boolean
+  error?: string
+  checkedAt: number
+  stats?: Stats
+  queue?: QueueState
+  /** Studio's record of the model set the server holds: set only when a Studio job with these models succeeded. */
+  held?: string
+  /** The prompt whose success set `held`; affinity is believed only while it is the server's latest finished one. */
+  heldPrompt?: string
+  /** comfyui_version + argv from /system_stats: a change means another server process. */
+  ident?: string
+  /** Bumped whenever the record is cleared or the socket changes state: a proof taken before is void. */
+  heldEpoch: number
+  /** The prompt this server's socket last saw executing (preview frames carry no prompt id). */
+  lastPromptId?: string
+  needsReconcile: boolean
+  sawClose: boolean
+  orphans: ComfyEvent[]
+  /** Consecutive polls in which a tracked job was in neither queue list. */
+  misses: Map<string, number>
+}
+
+interface Built {
+  graph: ApiGraph
+  modelKey: string
+  models?: { folder: string; file: string }[]
+}
+
+type EventWithPrompt = Extract<ComfyEvent, { promptId: string }>
+
+/** A cancelled or abandoned prompt of Studio's that may still be on a server. It keeps its RAM reservation until a
+ *  /queue fetched after `since` (a poll number) no longer lists it. */
+type Stop = PersistedStop
+
+const TERMINAL = new Set(['done', 'failed', 'cancelled'])
+const MISS_LIMIT = 3
+const LOST = 'Lost: the server restarted before this job finished'
+const SIZE_RETRY_MS = 30_000
+const EMA_ALPHA = 0.3
+const MAX_ORPHANS = 100
+/** A job whose POST keeps getting no usable answer (5xx, not JSON, nothing) is failed after this many resends. */
+const MAX_RESENDS = 3
+/** RAM counted for a LoRA file whose size cannot be read. */
+const LORA_FALLBACK_GIB = 2
+
+export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioScheduler {
+  const now = deps.now ?? Date.now
+  const random = deps.random ?? Math.random
+  const pollMs = deps.pollMs ?? 2000
+  const attempts = Math.max(1, deps.collectAttempts ?? 6)
+  const retryMs = deps.collectRetryMs ?? 2000
+  const jobsFile = join(deps.appDataDir, 'jobs.json')
+  const postTimeoutMs = deps.postTimeoutMs ?? 10_000
+  const stopWaitMs = deps.stopWaitMs ?? 5000
+
+  let jobs: Job[] = []
+  let speeds: Record<string, Speed> = {}
+  const builts = new Map<string, Built>()
+  const rts = new Map<string, ServerRt>()
+  const sizeCache = new Map<string, { size: number | undefined; at: number }>()
+  /** GiB a job is still loading: held back from free RAM until its first progress event and a successful stats read
+   *  of the same machine started after it. */
+  const reserve = new Map<string, Reservation>()
+  /** Number of the last stats read started, and per machine the newest started read that succeeded with RAM figures. */
+  let statsTicket = 0
+  const machineFresh = new Map<string, number>()
+  /** stop()'s promise (a second call gets the same one), and whether collects may still file pictures. */
+  let stopping: Promise<void> | undefined
+  let addsClosed = false
+  /** Jobs that loaded their models (their time says nothing about the server's speed). */
+  const cold = new Set<string>()
+  const collecting = new Set<string>()
+  const queuedSeq = new Map<string, number>()
+  const stops: Stop[] = []
+  /** Jobs sent with their own prompt id whose POST got no answer yet (persisted). */
+  const unconfirmed = new Set<string>()
+  /** Jobs whose POST /prompt is in flight right now. */
+  const inflight = new Set<string>()
+  /** Per job: how often it was sent again, and the last error its POST got. */
+  const resends = new Map<string, { n: number; error?: string }>()
+  const usedIds = new Set<string>()
+  const usedBatchIds = new Set<string>()
+  let dispatchSeq = 0
+  let pollsStarted = 0
+  let started = false
+  let stopped = false
+  let pollTimer: ReturnType<typeof setTimeout> | undefined
+  let requestTimer: ReturnType<typeof setTimeout> | undefined
+  let saveTimer: ReturnType<typeof setTimeout> | undefined
+  let emitTimer: ReturnType<typeof setTimeout> | undefined
+  let lastEmit = 0
+  let pollChain: Promise<unknown> = Promise.resolve()
+  let dispatching: Promise<void> | undefined
+  let again = false
+  /** Set by stop() after its final write: nothing is written after that. */
+  let flushed = false
+  /** Collects in flight (stop() waits for them). */
+  const running = new Set<Promise<void>>()
+
+  const find = (id: string): Job | undefined => jobs.find((j) => j.id === id)
+  const unref = <T>(t: T): T => {
+    ;(t as { unref?: () => void }).unref?.()
+    return t
+  }
+
+  // ------------------------------------------------------------------ persistence and change notices
+
+  function persistedState(): Persisted {
+    const built: Persisted['built'] = {}
+    for (const j of jobs) {
+      const b = builts.get(j.id)
+      if (b && (j.state === 'queued' || j.state === 'running' || j.state === 'collecting')) {
+        built[j.id] = { graph: b.graph, modelKey: b.modelKey }
+      }
+    }
+    const open = [...unconfirmed].filter((id) => jobs.some((j) => j.id === id && isTracked(j)))
+    const res: NonNullable<Persisted['reserve']> = []
+    for (const [jobId, r] of reserve) {
+      if (liveReserve(r) && jobs.some((j) => j.id === jobId && isTracked(j))) res.push({ jobId, gib: r.gib, machine: r.machine })
+    }
+    return { version: 1, jobs, speeds, built, unconfirmed: open, stops: stops.map((st) => ({ ...st })), reserve: res }
+  }
+
+  function writeNow(): void {
+    if (flushed) return // after stop()'s final write: the file stays as it was flushed
+    if (saveTimer) clearTimeout(saveTimer)
+    saveTimer = undefined
+    try {
+      saveState(jobsFile, persistedState())
+    } catch (e) {
+      console.warn(`RulZ Studio: could not save jobs.json: ${errMsg(e)}`)
+    }
+  }
+
+  function doEmit(): void {
+    lastEmit = Date.now()
+    deps.onJobs(list())
+  }
+
+  /** At most five notices a second; the last state is always delivered. */
+  function emitJobs(): void {
+    if (stopped) return
+    const wait = 200 - (Date.now() - lastEmit)
+    if (wait <= 0) doEmit()
+    else if (!emitTimer) {
+      emitTimer = unref(
+        setTimeout(() => {
+          emitTimer = undefined
+          if (!stopped) doEmit()
+        }, wait)
+      )
+    }
+  }
+
+  function kick(): void {
+    if (started && !stopped) void dispatch().catch(() => undefined)
+  }
+
+  function touch(): void {
+    if (!saveTimer) saveTimer = unref(setTimeout(writeNow, 250))
+    emitJobs()
+  }
+
+  /** State changes are written at once; only progress-type updates go through the debounce of touch(). */
+  function saveNow(): void {
+    writeNow()
+    emitJobs()
+  }
+
+  function list(): Job[] {
+    return structuredClone(jobs)
+  }
+
+  // ------------------------------------------------------------------ servers
+
+  function newRt(handle: ServerHandle): ServerRt {
+    return {
+      handle,
+      polled: false,
+      online: false,
+      checkedAt: 0,
+      heldEpoch: 0,
+      needsReconcile: jobs.some((j) => j.serverId === handle.config.id && isTracked(j)),
+      sawClose: false,
+      orphans: [],
+      misses: new Map()
+    }
+  }
+
+  function connect(rt: ServerRt): void {
+    rt.disconnect = rt.handle.client.connect((e) => onEvent(rt, e))
+  }
+
+  /** Brings the server records in line with deps.servers(); returns them in configured order. */
+  function syncServers(): ServerRt[] {
+    const handles = deps.servers()
+    const out: ServerRt[] = []
+    const keep = new Set<string>()
+    for (const h of handles) {
+      const id = h.config.id
+      keep.add(id)
+      let rt = rts.get(id)
+      if (rt && rt.handle.client !== h.client) {
+        rt.disconnect?.()
+        rts.delete(id)
+        rt = undefined
+      }
+      if (!rt) {
+        rt = newRt(h)
+        rts.set(id, rt)
+        if (started && !stopped) connect(rt)
+      } else rt.handle = h
+      out.push(rt)
+    }
+    for (const [id, rt] of [...rts]) {
+      if (keep.has(id)) continue
+      rt.disconnect?.()
+      rts.delete(id)
+    }
+    return out
+  }
+
+  const isTracked = (j: Job): boolean =>
+    !!j.promptId && (j.state === 'queued' || j.state === 'running' || j.state === 'collecting')
+
+  const tracked = (rt: ServerRt): Job[] => jobs.filter((j) => j.serverId === rt.handle.config.id && isTracked(j))
+
+  function isStudio(rt: ServerRt, item: { promptId: string; clientId?: string }): boolean {
+    if (item.clientId !== undefined && item.clientId === rt.handle.client.clientId) return true
+    return jobs.some((j) => j.serverId === rt.handle.config.id && j.promptId === item.promptId)
+  }
+
+  /** RAM a queued job's models take, from sizes already read (no new reads); the variant's figure otherwise. */
+  function cachedNeedGiB(rt: ServerRt, j: Job): number {
+    const variant = deps.recipes.get(j.settings.recipeId)?.variants.find((v) => v.id === j.settings.variantId)
+    const fallback = variant?.ramGiB ?? 0
+    const models = builts.get(j.id)?.models
+    if (!models || models.length === 0) return fallback
+    let total = 0
+    for (const m of models) {
+      const hit = sizeCache.get(sizeKey(rt, m.folder, m.file))
+      if (hit?.size === undefined) return fallback
+      total += hit.size
+    }
+    return toGiB(total)
+  }
+
+  const machineOf = (c: { url: string; wslDistro?: string }): string => hostKey(c.url, c.wslDistro)
+
+  /** The machine key and name of a server by id, also when it is not enabled right now. */
+  function serverInfo(serverId: string): { machine: string; name: string } {
+    const c = rts.get(serverId)?.handle.config ?? deps.servers().find((h) => h.config.id === serverId)?.config
+    return c ? { machine: machineOf(c), name: c.name } : { machine: ANY_MACHINE, name: serverId }
+  }
+
+  function setReserve(jobId: string, serverId: string, gib: number): void {
+    reserve.set(jobId, { gib, serverId, ...serverInfo(serverId) })
+  }
+
+  /** Whether a reservation still holds RAM back. */
+  function liveReserve(r: Reservation): boolean {
+    if (r.afterTicket === undefined) return true
+    const fresh = r.machine === ANY_MACHINE ? Math.max(0, ...machineFresh.values()) : (machineFresh.get(r.machine) ?? 0)
+    return fresh <= r.afterTicket
+  }
+
+  /** Reads /system_stats for rt and notes it; a read that started after a load's first progress releases its RAM. */
+  async function readStats(rt: ServerRt): Promise<void> {
+    const ticket = ++statsTicket
+    noteStats(rt, await rt.handle.client.systemStats(), ticket)
+  }
+
+  function setHeld(rt: ServerRt, job: Job): void {
+    const b = builts.get(job.id)
+    if (!b || !job.promptId) return
+    rt.held = b.modelKey
+    rt.heldPrompt = job.promptId
+  }
+
+  /** Studio no longer knows what the server holds. Jobs that went there because it held their models will load them
+   *  now, unchecked: their RAM is counted as a cold load from here on. */
+  function clearHeld(rt: ServerRt): void {
+    rt.heldEpoch++
+    if (rt.held === undefined && rt.heldPrompt === undefined) return
+    rt.held = undefined
+    rt.heldPrompt = undefined
+    const id = rt.handle.config.id
+    for (const j of jobs) {
+      if (j.serverId !== id || cold.has(j.id)) continue
+      if (j.state !== 'queued' && !(j.state === 'running' && !j.progress)) continue
+      cold.add(j.id)
+      setReserve(j.id, id, cachedNeedGiB(rt, j))
+    }
+  }
+
+  function noteStats(rt: ServerRt, raw: SystemStats, ticket: number): void {
+    const stats: Stats = { ...raw, ramTotalGiB: known(raw.ramTotalGiB), ramFreeGiB: known(raw.ramFreeGiB) }
+    const ident = JSON.stringify([stats.comfyVersion, stats.argv])
+    if (rt.ident !== undefined && rt.ident !== ident) clearHeld(rt) // another server process
+    rt.ident = ident
+    rt.stats = stats
+    if (stats.ramFreeGiB !== undefined) {
+      const m = machineOf(rt.handle.config)
+      machineFresh.set(m, Math.max(machineFresh.get(m) ?? 0, ticket))
+    }
+  }
+
+  /** The job left the "sent, no answer" state: the server has it. */
+  function confirm(job: Job): void {
+    if (inflight.has(job.id) || !unconfirmed.delete(job.id)) return
+    if (job.state === 'queued') job.waitReason = undefined
+    writeNow()
+    emitJobs()
+  }
+
+  function statusOf(rt: ServerRt): ServerStatus {
+    const id = rt.handle.config.id
+    const q = rt.online ? rt.queue : undefined
+    let studioRunning: number
+    let studioPending: number
+    let otherJobs = 0
+    if (q) {
+      const mine = (x: { promptId: string; clientId?: string }): boolean => isStudio(rt, x)
+      studioRunning = q.running.filter(mine).length
+      studioPending = q.pending.filter(mine).length
+      otherJobs = q.running.filter((x) => !mine(x)).length + q.pending.filter((x) => !mine(x)).length
+    } else {
+      studioRunning = jobs.filter((j) => j.serverId === id && j.state === 'running').length
+      studioPending = jobs.filter((j) => j.serverId === id && j.state === 'queued').length
+    }
+    return {
+      id,
+      online: rt.online,
+      error: rt.online ? undefined : rt.error,
+      checkedAt: rt.checkedAt,
+      comfyVersion: rt.stats?.comfyVersion,
+      gpuName: cleanGpuName(rt.stats?.gpuName),
+      vramTotalMiB: rt.stats?.vramTotalMiB,
+      vramFreeMiB: rt.stats?.vramFreeMiB,
+      ramTotalGiB: rt.stats?.ramTotalGiB,
+      ramFreeGiB: rt.stats?.ramFreeGiB,
+      queueRunning: q?.running.length ?? 0,
+      queuePending: q?.pending.length ?? 0,
+      studioRunning,
+      studioPending,
+      otherJobs,
+      heldModelKey: rt.held
+    }
+  }
+
+  function status(): ServerStatus[] {
+    return syncServers().map(statusOf)
+  }
+
+  function emitServers(): void {
+    if (!stopped) deps.onServers(status())
+  }
+
+  function others(): OtherJob[] {
+    const out: OtherJob[] = []
+    for (const rt of syncServers()) {
+      if (!rt.online || !rt.queue) continue
+      for (const x of rt.queue.running) {
+        if (!isStudio(rt, x)) out.push({ serverId: rt.handle.config.id, promptId: x.promptId, state: 'running' })
+      }
+      for (const x of rt.queue.pending) {
+        if (!isStudio(rt, x)) out.push({ serverId: rt.handle.config.id, promptId: x.promptId, state: 'pending' })
+      }
+    }
+    return out
+  }
+
+  // ------------------------------------------------------------------ events
+
+  function requestPoll(): void {
+    if (requestTimer || stopped || !started) return
+    requestTimer = unref(
+      setTimeout(() => {
+        requestTimer = undefined
+        void refresh().catch(() => undefined)
+      }, 100)
+    )
+  }
+
+  function onEvent(rt: ServerRt, e: ComfyEvent): void {
+    if (stopped) return
+    if (e.type === 'socket') {
+      // the server may have restarted while the socket was down: what it holds is unknown
+      clearHeld(rt)
+      if (e.state === 'closed') rt.sawClose = true
+      else if (rt.sawClose) {
+        rt.sawClose = false
+        rt.needsReconcile = true
+        requestPoll()
+      }
+      return
+    }
+    if (e.type === 'status') {
+      requestPoll()
+      return
+    }
+    if (e.type === 'preview') {
+      const pid = e.promptId ?? rt.lastPromptId
+      const job = pid ? jobs.find((j) => j.serverId === rt.handle.config.id && j.promptId === pid) : undefined
+      if (!job || (job.state !== 'running' && job.state !== 'queued')) return
+      deps.onPreview({
+        jobId: job.id,
+        serverId: rt.handle.config.id,
+        mime: e.mime,
+        dataUrl: `data:${e.mime};base64,${Buffer.from(e.bytes).toString('base64')}`
+      })
+      return
+    }
+    if (!('promptId' in e)) return
+    const job = jobs.find((j) => j.serverId === rt.handle.config.id && j.promptId === e.promptId)
+    if (!job) {
+      rt.orphans.push(e)
+      if (rt.orphans.length > MAX_ORPHANS) rt.orphans.shift()
+      return
+    }
+    noteOutcome(job, rt, e)
+    applyEvent(job, rt, e)
+  }
+
+  /** Affinity follows what really happened on the server, also for jobs Studio no longer follows (cancelled). */
+  function noteOutcome(job: Job, rt: ServerRt, e: EventWithPrompt): void {
+    if (e.type === 'execution_success') setHeld(rt, job) // the models were loaded and the job ran through
+    else if (e.type === 'execution_error' || e.type === 'execution_interrupted') clearHeld(rt)
+    if (!TERMINAL.has(job.state)) confirm(job)
+  }
+
+  function replayOrphans(rt: ServerRt, job: Job): void {
+    const mine = rt.orphans.filter((e) => 'promptId' in e && e.promptId === job.promptId)
+    rt.orphans = rt.orphans.filter((e) => !mine.includes(e))
+    for (const e of mine) {
+      noteOutcome(job, rt, e as EventWithPrompt)
+      applyEvent(job, rt, e as EventWithPrompt)
+    }
+  }
+
+  function markRunning(job: Job, _rt: ServerRt): void {
+    if (job.state !== 'queued') return
+    job.state = 'running'
+    job.startedAt ??= now()
+    job.waitReason = undefined
+    confirm(job)
+    saveNow()
+    kick() // the server's waiting slot is free again
+  }
+
+  function applyEvent(job: Job, rt: ServerRt, e: EventWithPrompt): void {
+    if (TERMINAL.has(job.state) || job.state === 'collecting') return
+    switch (e.type) {
+      case 'execution_start':
+        rt.lastPromptId = e.promptId
+        markRunning(job, rt)
+        break
+      case 'executing':
+        rt.lastPromptId = e.promptId
+        if (e.node === null) toCollecting(job)
+        else markRunning(job, rt)
+        break
+      case 'progress':
+        rt.lastPromptId = e.promptId
+        markRunning(job, rt)
+        {
+          // sampling has begun, so the models are loaded; free RAM is trusted again after the next good stats read
+          const r = reserve.get(job.id)
+          if (r && r.afterTicket === undefined) {
+            r.afterTicket = statsTicket
+            requestPoll()
+          }
+        }
+        job.progress = { value: e.value, max: e.max, node: e.node }
+        touch()
+        break
+      case 'execution_success':
+        toCollecting(job)
+        break
+      case 'execution_error':
+        finish(job, 'failed', `${e.message}${e.nodeType ? ` (in ${e.nodeType}${e.nodeId ? ` ${e.nodeId}` : ''})` : ''}`)
+        break
+      case 'execution_interrupted':
+        finish(job, 'failed', 'Stopped on the server before it finished')
+        break
+      default:
+        break
+    }
+  }
+
+  // ------------------------------------------------------------------ job state changes
+
+  function finish(job: Job, state: 'done' | 'failed' | 'cancelled', error?: string): void {
+    if (stopped) return // the app is quitting: the state flushed to jobs.json is what the next start picks up
+    job.state = state
+    job.error = error
+    job.finishedAt = now()
+    job.waitReason = undefined
+    if (state !== 'done') job.progress = undefined
+    unconfirmed.delete(job.id)
+    resends.delete(job.id)
+    reserve.delete(job.id)
+    cold.delete(job.id)
+    queuedSeq.delete(job.id)
+    builts.delete(job.id)
+    saveNow()
+    kick()
+  }
+
+  function toCollecting(job: Job): void {
+    if (job.state === 'collecting' || TERMINAL.has(job.state)) return
+    job.state = 'collecting'
+    job.progress = undefined
+    saveNow()
+    void collect(job, {})
+  }
+
+  // ------------------------------------------------------------------ collecting results
+
+  async function builtFor(job: Job): Promise<Built | undefined> {
+    const have = builts.get(job.id)
+    if (have) return have
+    try {
+      const b = deps.recipes.build(job.settings, job.id, deps.loraInfo)
+      const made = { graph: b.graph, modelKey: b.modelKey, models: b.models }
+      builts.set(job.id, made)
+      return made
+    } catch {
+      return undefined
+    }
+  }
+
+  function filesOf(entry: HistoryEntry | null, recipe: Recipe | undefined): HistoryOutputFile[] {
+    if (!entry) return []
+    const nodes = recipe ? [recipe.output.node] : Object.keys(entry.outputs)
+    const out: HistoryOutputFile[] = []
+    for (const n of nodes) for (const f of entry.outputs[n] ?? []) if (f.type === 'output' && f.kind === 'image') out.push(f)
+    return out
+  }
+
+  const filed = (jobId: string, n: number): LibraryItem | null => deps.library.get(`${jobId}-${n}`)
+
+  /** The output files by their name: the output node's prefix is 'RulZ Studio/<jobId>'. Outputs already in the
+   *  library are not fetched again. */
+  async function probeByName(client: ComfyClient, jobId: string): Promise<{ file: HistoryOutputFile; bytes?: Uint8Array }[]> {
+    const found: { file: HistoryOutputFile; bytes?: Uint8Array }[] = []
+    for (let n = 1; n <= 16; n++) {
+      const file: HistoryOutputFile = {
+        filename: `${jobId}_${String(n).padStart(5, '0')}_.png`,
+        subfolder: 'RulZ Studio',
+        type: 'output',
+        kind: 'image'
+      }
+      if (filed(jobId, n)) {
+        found.push({ file })
+        continue
+      }
+      const bytes = await client.fetchFile(file)
+      if (!bytes) break
+      found.push({ file, bytes })
+    }
+    return found
+  }
+
+  function collect(job: Job, o: { immediate?: boolean; lost?: boolean }): Promise<void> {
+    const p = collectNow(job, o)
+    running.add(p)
+    void p.finally(() => running.delete(p))
+    return p
+  }
+
+  async function collectNow(job: Job, o: { immediate?: boolean; lost?: boolean }): Promise<void> {
+    if (collecting.has(job.id) || stopped) return
+    collecting.add(job.id)
+    try {
+      if (!job.promptId || !job.serverId) {
+        finish(job, 'failed', LOST)
+        return
+      }
+      const rt = rts.get(job.serverId)
+      if (!rt) return // the server is not enabled right now: stays tracked until it is back
+      if (job.state !== 'collecting') {
+        job.state = 'collecting'
+        job.progress = undefined
+        saveNow()
+      }
+      const client = rt.handle.client
+      const recipe = deps.recipes.get(job.settings.recipeId)
+      let entry: HistoryEntry | null = null
+      try {
+        for (let i = 0; i < (o.immediate ? 1 : attempts); i++) {
+          entry = await client.history(job.promptId)
+          if (entry || o.immediate || i === attempts - 1 || stopped) break
+          await sleep(retryMs)
+        }
+      } catch {
+        rt.needsReconcile = true // the server cannot be reached: try again when it answers
+        return
+      }
+      if (TERMINAL.has(job.state) || stopped) return
+      if (entry?.status === 'error') {
+        finish(job, 'failed', entry.error ?? 'The server reported an error')
+        return
+      }
+      let pics: { file: HistoryOutputFile; bytes?: Uint8Array }[] = filesOf(entry, recipe).map((file) => ({ file }))
+      if (pics.length === 0) {
+        try {
+          pics = await probeByName(client, job.id)
+        } catch {
+          rt.needsReconcile = true
+          return
+        }
+      }
+      if (pics.length === 0) {
+        finish(job, 'failed', o.lost ? LOST : 'The server finished, but no picture was found')
+        return
+      }
+      const built = await builtFor(job)
+      if (!built) {
+        finish(job, 'failed', 'Could not rebuild the job to file its pictures')
+        return
+      }
+      const cfg = rt.handle.config
+      const execS = entry?.execStartMs !== undefined && entry.execEndMs !== undefined ? (entry.execEndMs - entry.execStartMs) / 1000 : undefined
+      // set once: the library names files from this time, and a retried collect must find the files it wrote before
+      job.finishedAt ??= now()
+      const items: LibraryItem[] = []
+      const added: LibraryItem[] = []
+      // done only when every output is filed; outputs filed before (a restart while collecting) are kept as they are
+      for (let i = 0; i < pics.length; i++) {
+        const have = filed(job.id, i + 1)
+        if (have) {
+          items.push(have)
+          continue
+        }
+        const bytes = pics[i].bytes ?? (await client.fetchFile(pics[i].file))
+        if (!bytes) {
+          finish(job, 'failed', `The server no longer has ${pics[i].file.filename}`)
+          return
+        }
+        if (addsClosed) return // quitting: the library may be closed; the job stays collecting for the next start
+        const item = await deps.library.add({
+          job: { ...job },
+          outputIndex: i + 1,
+          bytes,
+          ext: sniffExt(bytes, pics[i].file.filename),
+          apiPrompt: built.graph,
+          server: { id: cfg.id, name: cfg.name, url: cfg.url, gpuName: cleanGpuName(rt.stats?.gpuName) },
+          recipeLabel: recipe?.label ?? job.settings.recipeId,
+          family: String(recipe?.family ?? '')
+        })
+        items.push(item)
+        added.push(item)
+      }
+      const wasCold = cold.has(job.id)
+      const seconds = execS ?? (job.startedAt !== undefined ? (job.finishedAt - job.startedAt) / 1000 : undefined)
+      job.resultIds = items.map((i) => i.id)
+      finish(job, 'done')
+      if (!wasCold && seconds !== undefined && Number.isFinite(seconds) && seconds > 0) {
+        const key = speedKey(job, cfg.id)
+        const prev = speeds[key]
+        speeds[key] = { s: prev ? prev.s * (1 - EMA_ALPHA) + seconds * EMA_ALPHA : seconds, n: (prev?.n ?? 0) + 1 }
+      }
+      if (added.length > 0) deps.onLibraryAdded(added)
+    } catch (e) {
+      // after stop() a failure is the library closing under us: the job stays collecting for the next start
+      if (TERMINAL.has(job.state) || stopped) return
+      if ((e as { code?: string } | null)?.code === 'STUDIO_INDEX_WRITE') {
+        // the files are written but the index refused them: stay collecting and try again on the next poll (the
+        // library finds the written files by their name instead of writing them again)
+        job.waitReason = `Filing the picture again soon: ${errMsg(e)}`
+        const rt = job.serverId ? rts.get(job.serverId) : undefined
+        if (rt) rt.needsReconcile = true
+        touch()
+        return
+      }
+      finish(job, 'failed', errMsg(e))
+    } finally {
+      collecting.delete(job.id)
+    }
+  }
+
+  const speedKey = (job: Job, serverId: string): string =>
+    `${job.settings.recipeId}/${job.settings.variantId}@${serverId}`
+
+  // ------------------------------------------------------------------ polling, verifying and recovery
+
+  async function pollServer(rt: ServerRt, seq: number, pollNo: number): Promise<void> {
+    const wasOnline = rt.online
+    const client = rt.handle.client
+    try {
+      const ticket = ++statsTicket
+      const [stats, queue] = await Promise.all([client.systemStats(), client.queue()])
+      noteStats(rt, stats, ticket)
+      rt.queue = queue
+      rt.online = true
+      rt.error = undefined
+    } catch (e) {
+      rt.online = false
+      rt.error = errMsg(e)
+      rt.polled = true
+      rt.checkedAt = now()
+      clearHeld(rt) // it may restart while out of reach
+      return
+    }
+    if (stopped) return
+    rt.polled = true
+    rt.checkedAt = now()
+    if (!wasOnline && tracked(rt).length > 0) rt.needsReconcile = true
+    const queue = rt.queue as QueueState
+    if (rt.needsReconcile) {
+      rt.needsReconcile = false
+      await reconcile(rt, queue)
+    }
+    await verifyTracked(rt, queue, seq)
+    if (queue.running.some((x) => !isStudio(rt, x)) || queue.pending.some((x) => !isStudio(rt, x))) clearHeld(rt)
+    await retryStops(rt, queue, pollNo)
+  }
+
+  const inQueue = (q: QueueState, promptId: string): 'running' | 'pending' | undefined =>
+    q.running.some((x) => x.promptId === promptId) ? 'running' : q.pending.some((x) => x.promptId === promptId) ? 'pending' : undefined
+
+  /** The server's queue is the check on our event-driven view: a job that is in neither list has ended or been lost. */
+  async function verifyTracked(rt: ServerRt, queue: QueueState, seq: number): Promise<void> {
+    for (const job of tracked(rt)) {
+      if (job.state === 'collecting') continue
+      if (inflight.has(job.id)) continue // its POST has not answered yet
+      if ((queuedSeq.get(job.id) ?? 0) > seq) continue // queued after this poll began: not in its snapshot
+      const where = inQueue(queue, job.promptId as string)
+      if (where) {
+        rt.misses.delete(job.id)
+        confirm(job)
+        if (where === 'running') markRunning(job, rt)
+        continue
+      }
+      const n = (rt.misses.get(job.id) ?? 0) + 1
+      rt.misses.set(job.id, n)
+      if (n >= MISS_LIMIT) {
+        rt.misses.delete(job.id)
+        await resolveAbsent(job, rt)
+      }
+    }
+  }
+
+  /** A job we followed is not in the server's queue: finished (history), or the server restarted (file by name). */
+  async function resolveAbsent(job: Job, rt: ServerRt): Promise<void> {
+    let entry: HistoryEntry | null
+    try {
+      entry = await rt.handle.client.history(job.promptId as string)
+    } catch {
+      rt.needsReconcile = true
+      return
+    }
+    if (TERMINAL.has(job.state) || inflight.has(job.id) || stopped) return
+    if (entry) confirm(job)
+    if (entry?.status === 'error') {
+      finish(job, 'failed', entry.error ?? 'The server reported an error')
+      return
+    }
+    if (!entry && unconfirmed.has(job.id)) {
+      // sent, but the answer was lost and the server has never seen it: send it again
+      sendAgain(job)
+      return
+    }
+    if (!entry) clearHeld(rt) // the server forgot our prompt: it restarted
+    await collect(job, { immediate: true, lost: true })
+  }
+
+  /** Back to waiting. The old id stays on the stop list in case the lost request turns up after all. */
+  function sendAgain(job: Job): void {
+    if (stopped) return
+    if (job.serverId && job.promptId) {
+      // the old POST may still land and load models: its stop keeps the job's RAM until well after it could
+      const r = reserve.get(job.id)
+      stops.push({
+        serverId: job.serverId,
+        promptId: job.promptId,
+        jobId: job.id,
+        gib: r && liveReserve(r) ? r.gib : 0,
+        since: pollsStarted,
+        notBefore: now() + postTimeoutMs + 2 * pollMs,
+        ...serverInfo(job.serverId)
+      })
+    }
+    const r = resends.get(job.id) ?? { n: 0 }
+    r.n++
+    resends.set(job.id, r)
+    if (r.n > MAX_RESENDS) {
+      // the server answers but never takes it: stop, so the jobs behind it get the server
+      finish(job, 'failed', `The server did not take this job (sent ${r.n} times)${r.error ? `: ${r.error}` : ''}`)
+      return
+    }
+    unconfirmed.delete(job.id)
+    reserve.delete(job.id)
+    cold.delete(job.id)
+    queuedSeq.delete(job.id)
+    job.state = 'waiting'
+    job.serverId = undefined
+    job.promptId = undefined
+    job.queuedAt = undefined
+    job.waitReason = 'Sending again: the server never received it'
+    writeNow()
+    emitJobs()
+    kick()
+  }
+
+  async function reconcile(rt: ServerRt, queue: QueueState): Promise<void> {
+    for (const job of tracked(rt)) {
+      if (inflight.has(job.id)) continue
+      if (job.state === 'collecting') {
+        await collect(job, { immediate: true, lost: true })
+        continue
+      }
+      const where = inQueue(queue, job.promptId as string)
+      if (where) {
+        confirm(job)
+        if (where === 'running') markRunning(job, rt)
+        continue
+      }
+      await resolveAbsent(job, rt)
+    }
+  }
+
+  /** Asks the server to drop a prompt of Studio's; on failure the next poll tries again. */
+  async function tryStop(stop: Stop): Promise<void> {
+    const rt = rts.get(stop.serverId)
+    if (!rt) return
+    try {
+      await rt.handle.client.deletePending([stop.promptId])
+      if (await rt.handle.client.interruptIfRunning(stop.promptId)) clearHeld(rt)
+    } catch {
+      // unreachable: retried at the next poll
+    }
+  }
+
+  /** A stop (and its RAM) is released only once a /queue fetched after it shows the prompt neither running nor
+   *  pending; until then the delete and interrupt are tried again. */
+  async function retryStops(rt: ServerRt, queue: QueueState, pollNo: number): Promise<void> {
+    for (const s of stops.filter((p) => p.serverId === rt.handle.config.id)) {
+      if (inflight.has(s.jobId)) continue
+      if (!inQueue(queue, s.promptId)) {
+        const graceOver = s.notBefore === undefined || now() >= s.notBefore
+        if (pollNo > s.since && graceOver && stops.includes(s)) {
+          stops.splice(stops.indexOf(s), 1)
+          writeNow()
+        }
+        continue
+      }
+      await tryStop(s)
+    }
+  }
+
+  async function pollOnce(): Promise<void> {
+    const servers = syncServers()
+    const seq = dispatchSeq
+    const mine = ++pollsStarted
+    await Promise.all(servers.map((rt) => pollServer(rt, seq, mine).catch(() => undefined)))
+    emitServers()
+  }
+
+  /** One poll at a time. */
+  function poll(): Promise<void> {
+    const run = pollChain.then(pollOnce)
+    pollChain = run.catch(() => undefined)
+    return run
+  }
+
+  async function refresh(): Promise<ServerStatus[]> {
+    await poll()
+    await dispatch()
+    return status()
+  }
+
+  function schedulePoll(): void {
+    if (stopped) return
+    pollTimer = unref(
+      setTimeout(() => {
+        void refresh()
+          .catch(() => undefined)
+          .then(schedulePoll)
+      }, pollMs)
+    )
+  }
+
+  // ------------------------------------------------------------------ dispatching
+
+  /** RAM still set aside on rt's machine, in all and per server that holds it. Counted by the machine key kept with
+   *  each reservation, so a server switched off or removed from the list still counts. */
+  function reservations(rt: ServerRt): { gib: number; by: Map<string, { gib: number; name: string }> } {
+    const machine = machineOf(rt.handle.config)
+    const by = new Map<string, { gib: number; name: string }>()
+    const add = (serverId: string, m: string | undefined, name: string, gib: number): void => {
+      if (gib <= 0) return
+      if (m !== undefined && m !== ANY_MACHINE && m !== machine) return
+      const cur = by.get(serverId)
+      by.set(serverId, { gib: (cur?.gib ?? 0) + gib, name })
+    }
+    for (const [jobId, r] of reserve) {
+      if (!liveReserve(r)) continue
+      const j = find(jobId)
+      if (!j || (j.state !== 'queued' && j.state !== 'running')) continue
+      add(r.serverId, r.machine, r.name, r.gib)
+    }
+    // cancelled or abandoned prompts the server may still be loading
+    for (const st of stops) add(st.serverId, st.machine, st.name ?? st.serverId, st.gib)
+    let gib = 0
+    for (const v of by.values()) gib += v.gib
+    return { gib, by }
+  }
+
+  const reservedGiB = (rt: ServerRt): number => reservations(rt).gib
+
+  /** " (22.0 GiB is still set aside for X, which is offline: cancel its jobs to release it)" when that applies. */
+  function offlineNote(pool: ServerRt[]): string {
+    const seen = new Map<string, { gib: number; name: string; why: string }>()
+    for (const rt of pool) {
+      if (!rt.online) continue
+      for (const [serverId, v] of reservations(rt).by) {
+        const other = rts.get(serverId)
+        if (other?.online) continue
+        const why = other ? 'offline' : 'switched off or removed'
+        const prev = seen.get(serverId)
+        seen.set(serverId, { gib: Math.max(prev?.gib ?? 0, v.gib), name: other?.handle.config.name ?? v.name, why })
+      }
+    }
+    const parts = [...seen.values()].map((v) => `${v.gib.toFixed(1)} GiB is still set aside for ${v.name}, which is ${v.why}`)
+    if (parts.length === 0) return ''
+    return ` (${parts.join('; ')}: cancel its jobs to release it)`
+  }
+
+  const sizeKey = (rt: ServerRt, folder: string, file: string): string => `${rt.handle.config.id}\0${folder}\0${file}`
+
+  async function sizeOf(rt: ServerRt, folder: string, file: string): Promise<number | undefined> {
+    const key = sizeKey(rt, folder, file)
+    const hit = sizeCache.get(key)
+    if (hit && (hit.size !== undefined || now() - hit.at < SIZE_RETRY_MS)) return hit.size
+    let size: number | undefined
+    try {
+      size = await deps.fileSize(rt.handle, folder, file)
+    } catch {
+      size = undefined
+    }
+    sizeCache.set(key, { size, at: now() })
+    return size
+  }
+
+  async function ramNeedGiB(rt: ServerRt, built: Built, variant: RecipeVariant): Promise<number> {
+    const models = built.models ?? []
+    let total = 0
+    for (const m of models) {
+      const s = await sizeOf(rt, m.folder, m.file)
+      if (s === undefined) return variant.ramGiB
+      total += s
+    }
+    return models.length === 0 ? variant.ramGiB : toGiB(total)
+  }
+
+  /** What a job's LoRA files add when the base models are held (unknown sizes count LORA_FALLBACK_GIB each). */
+  async function loraNeedGiB(rt: ServerRt, built: Built): Promise<number> {
+    let total = 0
+    for (const m of built.models ?? []) {
+      if (m.folder !== 'loras') continue
+      const size = await sizeOf(rt, m.folder, m.file)
+      total += size === undefined ? LORA_FALLBACK_GIB : toGiB(size)
+    }
+    return total
+  }
+
+  /**
+   * Whether the server still holds the job's models. Studio's record alone is not proof: another program's prompt
+   * may have run and finished between two polls, and its events go only to that program. So the server's latest
+   * finished prompt must be the one that set the record, and its queue may hold only Studio jobs with these models.
+   * Anything else (or no answer) clears the record and the full RAM rule applies.
+   */
+  async function provenHeld(rt: ServerRt, built: Built): Promise<boolean> {
+    const heldPrompt = rt.heldPrompt
+    if (rt.held === undefined || rt.held !== built.modelKey || !heldPrompt) return false
+    const id = rt.handle.config.id
+    const sameModels = (j: Job): boolean => builts.get(j.id)?.modelKey === built.modelKey
+    const lose = (): false => {
+      if (rt.heldPrompt === heldPrompt) clearHeld(rt)
+      return false
+    }
+    // a Studio job with other models was sent here since: the server will not hold these
+    if (jobs.some((j) => j.serverId === id && (j.state === 'queued' || j.state === 'running') && !sameModels(j))) return lose()
+    const client = rt.handle.client as ComfyClient & Partial<Pick<StudioComfyClient, 'latestHistoryId'>>
+    if (typeof client.latestHistoryId !== 'function') return lose()
+    let latest: string | null
+    let queue: QueueState
+    try {
+      ;[latest, queue] = await Promise.all([client.latestHistoryId(), client.queue()])
+    } catch {
+      return lose()
+    }
+    rt.queue = queue
+    const ours = (x: { promptId: string }): boolean =>
+      jobs.some((j) => j.serverId === id && j.promptId === x.promptId && sameModels(j))
+    if (latest !== heldPrompt || ![...queue.running, ...queue.pending].every(ours)) return lose()
+    return rt.held === built.modelKey && rt.heldPrompt === heldPrompt
+  }
+
+  function setWait(job: Job, reason: string): void {
+    if (job.waitReason === reason) return
+    job.waitReason = reason
+    touch()
+  }
+
+  async function tryDispatch(job: Job, servers: ServerRt[]): Promise<void> {
+    const recipe = deps.recipes.get(job.settings.recipeId)
+    const variant = recipe?.variants.find((v) => v.id === job.settings.variantId)
+    if (!recipe || !variant) {
+      finish(job, 'failed', `Unknown recipe or variant: ${job.settings.recipeId} / ${job.settings.variantId}`)
+      return
+    }
+    let built = builts.get(job.id)
+    if (!built) {
+      try {
+        const b = deps.recipes.build(job.settings, job.id, deps.loraInfo)
+        built = { graph: b.graph, modelKey: b.modelKey, models: b.models }
+        builts.set(job.id, built)
+        job.sentPrompt = b.sentPrompt
+      } catch (e) {
+        finish(job, 'failed', `Could not build the job: ${errMsg(e)}`)
+        return
+      }
+    }
+    const pool = job.pinnedServerId ? servers.filter((s) => s.handle.config.id === job.pinnedServerId) : servers
+    if (job.pinnedServerId && pool.length === 0) {
+      setWait(job, `${job.pinnedServerId} is not enabled`)
+      return
+    }
+    const cands: PickCandidate[] = []
+    /** What each holds-proof rested on: checked again right before the send. */
+    const proofs = new Map<string, { heldPrompt?: string; epoch: number }>()
+    for (const rt of pool) {
+      const id = rt.handle.config.id
+      const feedBusy = jobs.some((j) => j.serverId === id && j.state === 'queued')
+      // the proof costs two requests: only for a server that could take the job now
+      const holds = rt.online && !feedBusy && (await provenHeld(rt, built))
+      if (holds) proofs.set(id, { heldPrompt: rt.heldPrompt, epoch: rt.heldEpoch })
+      const ramNeed = !rt.online ? 0 : holds ? await loraNeedGiB(rt, built) : await ramNeedGiB(rt, built, variant)
+      cands.push({
+        id,
+        name: rt.handle.config.name,
+        order: servers.indexOf(rt),
+        online: rt.online,
+        feedBusy,
+        holds,
+        ramFreeGiB: rt.stats?.ramFreeGiB,
+        vramFreeMiB: rt.stats?.vramFreeMiB,
+        reservedGiB: reservedGiB(rt),
+        ramNeedGiB: ramNeed,
+        gpuName: cleanGpuName(rt.stats?.gpuName),
+        studioJobs: jobs.filter((j) => j.serverId === id && (j.state === 'queued' || j.state === 'running')).length,
+        secondsPerJob: speeds[speedKey(job, id)]?.s
+      })
+    }
+    if (job.state !== 'waiting' || stopped) return
+    const req = {
+      vramNeedMiB: variant.vramMiB,
+      ramMarginGiB: deps.getSettings().ramMarginGiB,
+      prefersNvfp4: !!variant.prefersNvfp4
+    }
+    const never = neverFits(cands, req.ramMarginGiB, built.modelKey)
+    if (never) {
+      finish(job, 'failed', never)
+      return
+    }
+    const pick = pickServer(cands, req)
+    if ('reason' in pick) {
+      setWait(job, /WSL RAM/.test(pick.reason) ? pick.reason + offlineNote(pool) : pick.reason)
+      return
+    }
+    const chosen = cands.find((c) => c.id === pick.id) as PickCandidate
+    const rt = rts.get(pick.id) as ServerRt
+    if (chosen.ramNeedGiB > 0) {
+      // the pass awaited file sizes and proofs since the stats were read: the RAM line is checked on fresh numbers
+      try {
+        await readStats(rt)
+      } catch {
+        rt.online = false
+        rt.error = 'The server stopped answering'
+        clearHeld(rt)
+        setWait(job, `${rt.handle.config.name} is offline`)
+        return
+      }
+      if (job.state !== 'waiting' || stopped) return
+      const fresh: PickCandidate = {
+        ...chosen,
+        online: rt.online,
+        feedBusy: jobs.some((j) => j.serverId === pick.id && j.state === 'queued'),
+        ramFreeGiB: rt.stats?.ramFreeGiB,
+        vramFreeMiB: rt.stats?.vramFreeMiB,
+        reservedGiB: reservedGiB(rt)
+      }
+      const why = blocker(fresh, req)
+      if (why) {
+        setWait(job, `Waiting: ${why}${/WSL RAM/.test(why) ? offlineNote(pool) : ''}`)
+        return
+      }
+    }
+    // the affinity may have been lost while this pass awaited (socket, foreign prompt, restart): decide again
+    const proof = proofs.get(pick.id)
+    if (chosen.holds && (!proof || !rt.online || rt.held !== built.modelKey || rt.heldPrompt !== proof.heldPrompt || rt.heldEpoch !== proof.epoch)) {
+      again = true
+      return
+    }
+    await send(job, rt, built, recipe, chosen)
+  }
+
+  /** A message when the job can never be sent: its RAM need plus the margin is more than every server's machine has
+   *  (all online servers with a known total, none holding the models). */
+  function neverFits(cands: PickCandidate[], margin: number, modelKey: string): string | undefined {
+    // a server that holds the models (even one busy now) can take it warm later
+    if (cands.length === 0 || cands.some((c) => !c.online || c.holds || rts.get(c.id)?.held === modelKey)) return undefined
+    const totals = cands.map((c) => rts.get(c.id)?.stats?.ramTotalGiB)
+    if (totals.some((t) => t === undefined)) return undefined
+    if (!cands.every((c, i) => c.ramNeedGiB + margin > (totals[i] as number))) return undefined
+    const c = cands[0]
+    return (
+      `Needs ${(c.ramNeedGiB + margin).toFixed(1)} GiB of WSL RAM (models + ${margin} GiB margin), ` +
+      `more than the server's machine has in all (${(totals[0] as number).toFixed(1)} GiB)`
+    )
+  }
+
+  /**
+   * Studio picks the prompt id itself and saves it with the job before the POST, so a lost answer (timeout, dropped
+   * connection) is looked up by that id instead of guessed: only a definite 4xx fails the job. Until the server
+   * confirms, the job stays queued there and keeps its RAM reservation.
+   */
+  async function send(job: Job, rt: ServerRt, built: Built, recipe: Recipe, cand: PickCandidate): Promise<void> {
+    const promptId = randomUUID()
+    job.state = 'queued'
+    job.serverId = rt.handle.config.id
+    job.promptId = promptId
+    job.queuedAt = now()
+    job.waitReason = undefined
+    job.error = undefined
+    queuedSeq.set(job.id, ++dispatchSeq)
+    if (!cand.holds) {
+      clearHeld(rt) // the server loads other models now
+      cold.add(job.id)
+    }
+    if (cand.ramNeedGiB > 0) setReserve(job.id, rt.handle.config.id, cand.ramNeedGiB)
+    unconfirmed.add(job.id)
+    inflight.add(job.id)
+    writeNow() // the intent with its prompt id is on disk before the server can have it
+    emitJobs()
+    const extra: { previewMethod?: string; promptId?: string } = { previewMethod: recipe.previewMethod, promptId }
+    let res: { promptId: string; number: number }
+    try {
+      res = await rt.handle.client.queuePrompt(built.graph, extra)
+    } catch (e) {
+      inflight.delete(job.id)
+      if (e instanceof ComfyHttpError && e.status >= 400 && e.status < 500) {
+        // a definite no: nothing was queued
+        unconfirmed.delete(job.id)
+        for (const st of stops.filter((x) => x.jobId === job.id && x.promptId === promptId)) stops.splice(stops.indexOf(st), 1)
+        if (!TERMINAL.has(job.state)) finish(job, 'failed', describeComfyError(e))
+        writeNow()
+        return
+      }
+      // no answer: the server may have queued it; the polls look for it by its id
+      rt.error = errMsg(e)
+      resends.set(job.id, { n: resends.get(job.id)?.n ?? 0, error: errMsg(e) })
+      for (const st of stops) if (st.jobId === job.id) st.since = pollsStarted
+      if (!TERMINAL.has(job.state)) setWait(job, `${rt.handle.config.name} did not answer; looking for the job there`)
+      requestPoll()
+      return
+    }
+    inflight.delete(job.id)
+    unconfirmed.delete(job.id)
+    if (res.promptId !== promptId) {
+      // a server that makes its own ids
+      for (const st of stops) if (st.jobId === job.id && st.promptId === promptId) st.promptId = res.promptId
+      if (job.promptId === promptId) job.promptId = res.promptId
+    }
+    if (TERMINAL.has(job.state)) {
+      // cancelled (or ended) while the request was in flight: make sure it is taken back out
+      for (const st of stops.filter((x) => x.jobId === job.id)) {
+        st.since = pollsStarted
+        await tryStop(st)
+      }
+      writeNow()
+      return
+    }
+    writeNow()
+    touch()
+    replayOrphans(rt, job)
+  }
+
+  /** Free RAM is the safety line for loading models, so look again before handing out jobs. */
+  async function freshStats(servers: ServerRt[]): Promise<void> {
+    await Promise.all(
+      servers
+        .filter((r) => r.online)
+        .map(async (rt) => {
+          try {
+            await readStats(rt)
+          } catch {
+            rt.online = false
+            rt.error = 'The server stopped answering'
+            clearHeld(rt)
+          }
+        })
+    )
+  }
+
+  async function dispatchPass(): Promise<void> {
+    const servers = syncServers()
+    if (servers.some((r) => !r.polled)) await poll()
+    else if (jobs.some((j) => j.state === 'waiting')) await freshStats(servers)
+    for (const job of jobs.filter((j) => j.state === 'waiting')) {
+      if (job.state !== 'waiting' || stopped) continue
+      try {
+        await tryDispatch(job, servers)
+      } catch (e) {
+        console.warn(`RulZ Studio: dispatch of ${job.id} failed: ${errMsg(e)}`)
+      }
+    }
+  }
+
+  function dispatch(): Promise<void> {
+    if (dispatching) {
+      again = true
+      return dispatching
+    }
+    dispatching = (async () => {
+      try {
+        do {
+          again = false
+          await dispatchPass()
+        } while (again && !stopped)
+      } finally {
+        dispatching = undefined
+      }
+    })()
+    return dispatching
+  }
+
+  // ------------------------------------------------------------------ cancelling
+
+  async function cancelJob(job: Job): Promise<void> {
+    if (job.state === 'waiting') {
+      finish(job, 'cancelled')
+      return
+    }
+    // collecting and finished jobs: nothing left to stop
+    if (job.state !== 'queued' && job.state !== 'running') return
+    const r = reserve.get(job.id)
+    // the RAM a load in progress takes stays reserved until the server has really dropped the prompt
+    const gib = r && liveReserve(r) ? r.gib : 0
+    const wasRunning = job.state === 'running'
+    const serverId = job.serverId
+    const promptId = job.promptId
+    finish(job, 'cancelled')
+    const rt = serverId ? rts.get(serverId) : undefined
+    if (wasRunning && rt) clearHeld(rt) // stopped part-way: what is loaded is unknown
+    if (!serverId || !promptId) return
+    const stop: Stop = { serverId, promptId, jobId: job.id, gib, since: pollsStarted, ...serverInfo(serverId) }
+    stops.push(stop)
+    writeNow()
+    await tryStop(stop)
+  }
+
+  // ------------------------------------------------------------------ public interface
+
+  function submit(req: BatchRequest): { batchId: string; jobIds: string[] } {
+    const t = now()
+    const count = Math.min(64, Math.max(1, Math.floor(Number(req.count)) || 1))
+    const batchId = makeId(t, random, usedBatchIds)
+    const jobIds: string[] = []
+    for (let i = 0; i < count; i++) {
+      const id = makeId(t, random, usedIds)
+      const settings = structuredClone(req.settings)
+      settings.values.seed = seedFor(req.seedMode, req.settings.values.seed, i, random)
+      jobs.push({
+        id,
+        batchId,
+        index: i,
+        settings,
+        sentPrompt: String(settings.values.prompt ?? ''),
+        state: 'waiting',
+        pinnedServerId: req.gpu === 'both' ? undefined : req.gpu,
+        createdAt: t,
+        resultIds: []
+      })
+      jobIds.push(id)
+    }
+    saveNow()
+    syncServers()
+    void dispatch().catch(() => undefined)
+    return { batchId, jobIds }
+  }
+
+  /** One batch of jobs with their own settings (test cells): seeds exactly as given (clamped like submit's). */
+  function submitJobs(req: JobListRequest): { batchId: string; jobIds: string[] } {
+    const entries = Array.isArray(req.jobs) ? req.jobs : []
+    if (entries.length < 1 || entries.length > TEST_MAX_CELLS) {
+      throw new Error(`A test queues 1 to ${TEST_MAX_CELLS} pictures, not ${entries.length}.`)
+    }
+    const t = now()
+    const batchId = makeId(t, random, usedBatchIds)
+    // the test's own id names its grid picture ('<testId>-1'): no job may get the same id
+    if (req.testId) usedIds.add(req.testId)
+    const tags = req.tags && req.tags.length > 0 ? [...req.tags] : undefined
+    const jobIds: string[] = []
+    entries.forEach((entry, i) => {
+      const id = makeId(t, random, usedIds)
+      const settings = structuredClone(entry.settings)
+      settings.values.seed = normalizeSeed(settings.values.seed)
+      jobs.push({
+        id,
+        batchId,
+        index: i,
+        settings,
+        sentPrompt: String(settings.values.prompt ?? ''),
+        state: 'waiting',
+        pinnedServerId: req.gpu === 'both' ? undefined : req.gpu,
+        createdAt: t,
+        resultIds: [],
+        ...(req.testId ? { testId: req.testId } : {}),
+        ...(tags ? { tags: [...tags] } : {})
+      })
+      jobIds.push(id)
+    })
+    // The jobs are queued from here on: nothing below may make the call fail (a caller that sees a throw takes the
+    // pictures as not queued), so a failure to save, announce or look at the servers is left to the next pass.
+    try {
+      saveNow()
+      syncServers()
+    } catch (e) {
+      console.warn(`RulZ Studio: after queueing a test: ${errMsg(e)}`)
+    }
+    void dispatch().catch(() => undefined)
+    return { batchId, jobIds }
+  }
+
+  /** The variant's RAM figure (no file sizes are known yet at start). */
+  function ramGiBOf(j: Job): number {
+    return deps.recipes.get(j.settings.recipeId)?.variants.find((v) => v.id === j.settings.variantId)?.ramGiB ?? 0
+  }
+
+  async function start(): Promise<void> {
+    if (started) return
+    const saved = loadState(jobsFile)
+    // pictures written just before a crash may be missing from the index: let the library see them first
+    if (saved.jobs.some((j) => j.state === 'collecting')) {
+      try {
+        await deps.library.rebuild()
+      } catch (e) {
+        console.warn(`RulZ Studio: library rebuild at start failed: ${errMsg(e)}`)
+      }
+    }
+    jobs = saved.jobs
+    speeds = saved.speeds
+    for (const j of jobs) {
+      usedIds.add(j.id)
+      usedBatchIds.add(j.batchId)
+      const b = saved.built[j.id]
+      if (b) builts.set(j.id, b)
+      if (!isTracked(j)) continue
+      if (saved.unconfirmed?.includes(j.id)) unconfirmed.add(j.id)
+      // some outputs were filed before the restart: collect the rest (the server says how many there are)
+      if (deps.library.has(j.id)) j.state = 'collecting'
+      // a load that may be in progress keeps its RAM set aside, as before the restart; the usual events release it
+      if ((j.state === 'queued' || (j.state === 'running' && !j.progress)) && j.serverId) {
+        cold.add(j.id)
+        const was = saved.reserve?.find((r) => r.jobId === j.id)
+        setReserve(j.id, j.serverId, Math.max(was?.gib ?? 0, ramGiBOf(j)))
+        const r = reserve.get(j.id) as Reservation
+        if (r.machine === ANY_MACHINE && was?.machine) r.machine = was.machine
+      }
+    }
+    for (const st of saved.stops ?? []) {
+      // stops from before machine keys were kept: look the server up, or count them everywhere
+      stops.push(st.machine ? st : { ...st, ...serverInfo(st.serverId) })
+    }
+    for (const j of jobs) {
+      if ((j.state === 'queued' || j.state === 'running' || j.state === 'collecting') && !j.promptId) {
+        // never confirmed by a server: send it again
+        j.state = 'waiting'
+        j.serverId = undefined
+      }
+    }
+    started = true
+    for (const rt of syncServers()) if (!rt.disconnect) connect(rt)
+    touch()
+    await poll()
+    await dispatch()
+    schedulePoll()
+  }
+
+  /** Flushes jobs.json once and then changes nothing; resolves when collects and polls in flight have settled, or
+   *  after stopWaitMs, so the library can be closed after it. */
+  function stop(): Promise<void> {
+    stopping ??= stopNow()
+    return stopping
+  }
+
+  async function stopNow(): Promise<void> {
+    stopped = true
+    for (const t of [pollTimer, requestTimer, emitTimer, saveTimer]) if (t) clearTimeout(t)
+    for (const rt of rts.values()) rt.disconnect?.()
+    writeNow()
+    flushed = true
+    const inFlight: Promise<unknown>[] = [...running, pollChain]
+    if (dispatching) inFlight.push(dispatching)
+    await Promise.race([Promise.allSettled(inFlight), sleep(stopWaitMs)])
+    addsClosed = true // the caller closes the library next: a late collect must not file into it
+    rts.clear()
+  }
+
+  return {
+    start,
+    stop,
+    submit,
+    submitJobs,
+    list,
+    others,
+    status,
+    refresh,
+    async cancel(jobId) {
+      const j = find(jobId)
+      if (j) await cancelJob(j)
+    },
+    async cancelBatch(batchId) {
+      for (const j of jobs.filter((x) => x.batchId === batchId)) await cancelJob(j)
+    },
+    async cancelAll() {
+      for (const j of jobs.filter((x) => !TERMINAL.has(x.state))) await cancelJob(j)
+    },
+    clearFinished() {
+      jobs = jobs.filter((j) => !TERMINAL.has(j.state))
+      saveNow()
+    }
+  }
+}

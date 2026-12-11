@@ -4898,7 +4898,9 @@ layer before the final norm, and its own RGBA VAE: 16x, 64 channels). Pick **Qwe
   Fizgig's ([ShootTheSound/Fizgig-Qwen-Image-2.1-Training-Adapter](https://huggingface.co/ShootTheSound/Fizgig-Qwen-Image-2.1-Training-Adapter),
   80 MB); `""` trains without one, a path uses another, `training_adapter_strength` scales it. MiniMax H3, P-H3-Image and
   MiniMax-H3-Image have their own too (see their sections); the other families have none, and a path works on them
-  too. Not used by a full fine-tune.
+  too. Since 4.88.0 a full fine-tune of Qwen-Image 2.1 keeps it on too, as Fizgig's trainer does (frozen while the
+  weights train, never in the saved changes or the extracted LoRA; not measured on a fine-tune: the fine-tune results
+  below were made without it). Ideogram 4.6 and Z-Image Turbo fine-tunes keep theirs as well.
 - **Recipe** (Fizgig's, which the setup wizard suggests): 0.5 MP (it keeps more of the model's sharpness than 1 MP and
   is quicker), rank 8 at learning rate 2e-4 (rank 16 at half the rate for big or mixed datasets; 1.5e-4 for styles),
   EMA 0.98. Fizgig found identity sits in blocks 10-14 (`lora_blocks: 10-14` trains only those).
