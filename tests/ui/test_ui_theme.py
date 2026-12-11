@@ -138,6 +138,14 @@ def test_logo_files_follow_the_theme():
         assert theme.mark_file(mode).exists() and theme.logo_file(mode).exists()
 
 
+def test_window_icon_is_the_suite_app_icon(qapp):
+    assert (theme.ASSETS / "app-icon.ico").exists()
+    icon = theme.app_icon()
+    assert not icon.isNull()
+    sizes = {(s.width(), s.height()) for s in icon.availableSizes()}
+    assert {(16, 16), (32, 32), (256, 256)} <= sizes
+
+
 def test_switching_theme_changes_the_active_palette(qapp):
     theme.apply(qapp, "dark")
     assert theme.mode() == "dark" and theme.is_dark()

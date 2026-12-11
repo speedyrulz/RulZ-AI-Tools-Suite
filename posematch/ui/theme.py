@@ -341,9 +341,9 @@ def logo_pixmap(height: int = 44) -> QPixmap:
 
 
 def app_icon() -> QIcon:
-    """The window icon. The guide ships no plain window icon in this app's assets; the mark
-    on dark is used."""  # guide gap: no launcher-icon.png in this app's assets, so the mark stands in
-    return QIcon(str(ASSETS / "mark.png"))
+    """The window and taskbar icon: the app's own suite icon (tile, red rim, glyph, R badge),
+    drawn by tools/make_app_icons.py with every size rendered on its own."""
+    return QIcon(str(ASSETS / "app-icon.ico"))
 
 
 # -- shadows --------------------------------------------------------------------------------
