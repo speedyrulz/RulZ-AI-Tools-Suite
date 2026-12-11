@@ -1,4 +1,4 @@
-import type { BatchRequest, GpuChoice, InputInfo, JobSettings, LibraryItem, LoraInfo, ParamKey, RecipeCheck, RecipeSummary } from '@shared/types'
+import { MAX_SEED, type BatchRequest, type GpuChoice, type InputInfo, type JobSettings, type LibraryItem, type LoraInfo, type ParamKey, type RecipeCheck, type RecipeSummary } from '@shared/types'
 import { VIDEO_DEFAULT_SECONDS, framesToSeconds, videoFrames } from '@shared/video'
 import { create } from 'zustand'
 import { api } from '../lib/api'
@@ -19,6 +19,7 @@ import {
   type LoraEntry
 } from '../lib/create'
 import { guard, notifyError, notifyInfo } from '../lib/notify'
+import { variationSeeds } from '../lib/promptHelper'
 import { modeOfTask, recipeForMode, type VideoMode, type VideoSeedMode } from '../lib/video'
 import { useApp } from './app'
 import { useCatalog } from './catalog'
@@ -78,6 +79,8 @@ interface VideoState {
   /** Why Generate is off, or null. */
   blocker: () => string | null
   generate: () => Promise<boolean>
+  /** M5: one clip per prompt (the prompt helper's variations), as one batch. */
+  generateVariations: (prompts: string[]) => Promise<boolean>
   applyItem: (item: LibraryItem) => Promise<void>
   sameWithNewSeed: (item: LibraryItem) => Promise<boolean>
 }
@@ -226,6 +229,40 @@ export const useVideo =create<VideoState>()((set, get) => ({
       const req: BatchRequest = { settings, count: 1, seedMode: 'fixed', gpu, ...(s.reference?.itemId && s.mode === 'reference' ? { sourceItemId: s.reference.itemId } : {}) }
       const res = await api().queue.submit(req)
       set({ batchId: res.batchId, lastSeed: seed, note: null })
+      return true
+    } catch (e) {
+      notifyError(e)
+      return false
+    } finally {
+      set({ submitting: false })
+    }
+  },
+
+  generateVariations: async (prompts) => {
+    const s = get()
+    if (s.submitting || s.blocker() || prompts.length === 0) return false
+    set({ submitting: true })
+    try {
+      const checks = (await get().runCheck()) ?? get().checks
+      const online = selectOnlineIds(useServers.getState())
+      const gpu = effectiveGpu(get().gpu, online)
+      if (!canGenerate(checks, gpu)) {
+        notifyError(new Error('No server can run this video right now. See the list under the button.'))
+        return false
+      }
+      const first = s.seedMode === 'fixed' ? s.seed : s.seedMode === 'last' ? (s.lastSeed ?? randomSeed()) : randomSeed()
+      const seeds = variationSeeds(s.seedMode === 'random' ? 'random' : 'fixed', first, prompts.length, MAX_SEED)
+      const jobs: { settings: JobSettings }[] = []
+      for (let i = 0; i < prompts.length; i++) {
+        const settings = get().buildSettings(seeds[i])
+        if (!settings) return false
+        settings.values.prompt = prompts[i]
+        jobs.push({ settings })
+      }
+      // like generate(): a clip made from a gallery picture keeps the link to it
+      const res = await api().queue.submitList({ jobs, gpu, ...(s.reference?.itemId && s.mode === 'reference' ? { sourceItemId: s.reference.itemId } : {}) })
+      set({ batchId: res.batchId, lastSeed: first, note: null })
+      notifyInfo(`Queued ${prompts.length} ${prompts.length === 1 ? 'clip' : 'clips'}, one for each prompt. They are in the Queue.`)
       return true
     } catch (e) {
       notifyError(e)

@@ -11,7 +11,8 @@ function makeDeps() {
   const item = { id: 'j-1', file: 'C:/lib/a.png', server: { id: 'launcher:x', url: 'http://srv' } }
   const deps = {
     servers: { list: spy('s.list', []), config: vi.fn(() => ({ url: 'http://127.0.0.1:1' })), addManual: spy('addManual', []), removeManual: spy('rm', []), setEnabled: spy('en', []) },
-    scheduler: { submit: spy('submit', { batchId: 'b', jobIds: [] }), cancel: spy('cancel'), status: () => [{ id: 'launcher:x', online: true }], refresh: async () => [] },
+    promptHelper: { status: spy('ph.status', Promise.resolve({ state: 'running', models: [], message: '' })), run: spy('ph.run', Promise.resolve({ prompts: ['x'] })), cancel: spy('ph.cancel') },
+    scheduler: { submit: spy('submit', { batchId: 'b', jobIds: [] }), submitJobs: spy('submitJobs', { batchId: 'b', jobIds: [] }), cancel: spy('cancel'), status: () => [{ id: 'launcher:x', online: true }], refresh: async () => [] },
     recipes: { list: () => [] },
     models: { list: spy('m.list', []), loras: spy('m.loras', []), check: spy('m.check', []), forgetLoras: () => undefined },
     loras: { setTriggers: spy('triggers', {}) },
@@ -40,6 +41,57 @@ function makeDeps() {
 
 const settings = { recipeId: 'r', recipeVersion: 1, variantId: 'v', values: { prompt: 'cat', seed: 5 }, models: { diffusion: 'a.safetensors' }, loras: [] }
 const batch = { settings, count: 4, seedMode: 'random', gpu: 'both' }
+
+describe('ipc validation: prompt helper (M5)', () => {
+  const good = { id: 'req-1', action: 'expand', prompt: 'a cat', kind: 'image' }
+  it('passes a good request on and refuses bad ones', () => {
+    const { h, calls } = makeDeps()
+    h['promptHelper.run'](good)
+    h['promptHelper.run']({ ...good, action: 'variations', count: 8, style: 'likes sentences', kind: 'video' })
+    expect(calls['ph.run']).toHaveLength(2)
+    for (const bad of [
+      null, 'str', { ...good, action: 'delete' }, { ...good, prompt: '' }, { ...good, prompt: 'x'.repeat(100000) },
+      { ...good, id: '' }, { ...good, id: 'a b' }, { ...good, id: '../x' }, { ...good, kind: 'audio' },
+      { ...good, action: 'variations' }, { ...good, action: 'variations', count: 1 }, { ...good, action: 'variations', count: 9 },
+      { ...good, action: 'variations', count: 2.5 }, { ...good, style: 5 }
+    ]) expect(() => h['promptHelper.run'](bad), JSON.stringify(bad)).toThrow()
+    expect(calls['ph.run']).toHaveLength(2)
+  })
+  it('takes only a request id for cancel', () => {
+    const { h, calls } = makeDeps()
+    h['promptHelper.cancel']('req-1')
+    expect(() => h['promptHelper.cancel'](7)).toThrow()
+    expect(calls['ph.cancel']).toHaveLength(1)
+  })
+  it('changes the helper address and model through settings, only with a plain http(s) address', () => {
+    const { h, calls } = makeDeps()
+    h['settings.set']({ promptHelper: { url: 'http://127.0.0.1:1234/', model: ' m1 ' } })
+    expect(calls.set[0][0]).toEqual({ promptHelper: { url: 'http://127.0.0.1:1234', model: 'm1' } })
+    for (const url of ['file:///c:/x', 'ftp://h', 'http://user:pw@h:1', 'http://h:1/?q=1', 'javascript:alert(1)', '', 'not a url', 5]) {
+      expect(() => h['settings.set']({ promptHelper: { url, model: '' } }), String(url)).toThrow()
+    }
+    expect(calls.set).toHaveLength(1)
+  })
+  it('queues a list of 1 to 8 prompts as one batch', () => {
+    const { h, calls } = makeDeps()
+    const job = { settings }
+    h['queue.submitList']({ jobs: [job, job], gpu: 'both' })
+    expect(calls.submitJobs).toHaveLength(1)
+    for (const bad of [
+      { jobs: [], gpu: 'both' }, { jobs: Array(9).fill(job), gpu: 'both' }, { jobs: [job], gpu: 'evil' }, { jobs: [{ settings: { ...settings, models: { diffusion: '../x' } } }], gpu: 'both' }, null
+    ]) expect(() => h['queue.submitList'](bad)).toThrow()
+    expect(calls.submitJobs).toHaveLength(1)
+  })
+  it('carries a valid sourceItemId into the batch and refuses a bad one', () => {
+    const { h, calls } = makeDeps()
+    h['queue.submitList']({ jobs: [{ settings }], gpu: 'both', sourceItemId: 'j-1' })
+    expect((calls.submitJobs[0][0] as { sourceItemId?: string }).sourceItemId).toBe('j-1')
+    h['queue.submitList']({ jobs: [{ settings }], gpu: 'both' })
+    expect('sourceItemId' in (calls.submitJobs[1][0] as object)).toBe(false)
+    expect(() => h['queue.submitList']({ jobs: [{ settings }], gpu: 'both', sourceItemId: '../x' })).toThrow()
+    expect(() => h['queue.submitList']({ jobs: [{ settings }], gpu: 'both', sourceItemId: 5 })).toThrow()
+  })
+})
 
 describe('ipc validation', () => {
   it('accepts a good batch and refuses bad ones', () => {

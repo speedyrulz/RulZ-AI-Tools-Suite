@@ -35,6 +35,15 @@ describe('settings', () => {
     expect(again.get().clientId).toBe('client-id-1')
   })
 
+  it('keeps the prompt helper address and model, and falls back to the local default for a bad address', () => {
+    const file = join(tmp(), 'settings.json')
+    expect(loadSettings(file, deps).get().promptHelper).toEqual({ url: 'http://127.0.0.1:1234', model: '' })
+    writeFileSync(file, JSON.stringify({ promptHelper: { url: 'http://localhost:4000/', model: ' m ' } }))
+    expect(loadSettings(file, deps).get().promptHelper).toEqual({ url: 'http://localhost:4000', model: 'm' })
+    writeFileSync(file, JSON.stringify({ promptHelper: { url: 'file:///x', model: 7 } }))
+    expect(loadSettings(file, deps).get().promptHelper).toEqual({ url: 'http://127.0.0.1:1234', model: '' })
+  })
+
   it('clamps and drops bad values', () => {
     const file = join(tmp(), 'settings.json')
     writeFileSync(file, JSON.stringify({ theme: 'x', ramMarginGiB: 9999, manualServers: [{ url: 5 }, { url: 'http://a:1' }], clientId: 'abcdefgh' }))

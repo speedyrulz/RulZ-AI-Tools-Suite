@@ -1,0 +1,180 @@
+{
+  "graph": {
+    "1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "ideogram_4.6_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "_meta": {
+        "title": "Load Diffusion Model"
+      }
+    },
+    "2": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+        "type": "ideogram4",
+        "device": "default"
+      },
+      "_meta": {
+        "title": "Load CLIP"
+      }
+    },
+    "3": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "flux2-vae.safetensors"
+      },
+      "_meta": {
+        "title": "Load VAE"
+      }
+    },
+    "9": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "a red bicycle leaning on a brick wall",
+        "clip": [
+          "2",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "CLIP Text Encode (Prompt)"
+      }
+    },
+    "10": {
+      "class_type": "KSamplerSelect",
+      "inputs": {
+        "sampler_name": "euler"
+      },
+      "_meta": {
+        "title": "KSampler Select"
+      }
+    },
+    "11": {
+      "class_type": "RandomNoise",
+      "inputs": {
+        "noise_seed": 123456789
+      },
+      "_meta": {
+        "title": "Random Noise"
+      }
+    },
+    "12": {
+      "class_type": "BasicGuider",
+      "inputs": {
+        "model": [
+          "1",
+          0
+        ],
+        "conditioning": [
+          "9",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Basic Guider"
+      }
+    },
+    "13": {
+      "class_type": "SamplerCustomAdvanced",
+      "inputs": {
+        "noise": [
+          "11",
+          0
+        ],
+        "guider": [
+          "12",
+          0
+        ],
+        "sampler": [
+          "10",
+          0
+        ],
+        "sigmas": [
+          "15",
+          0
+        ],
+        "latent_image": [
+          "17",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Sampler Custom Advanced"
+      }
+    },
+    "14": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "13",
+          0
+        ],
+        "vae": [
+          "3",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE Decode"
+      }
+    },
+    "15": {
+      "class_type": "Ideogram4Scheduler",
+      "inputs": {
+        "steps": 12,
+        "width": 1024,
+        "height": 1024,
+        "mu": 1.25,
+        "std": 2.25,
+        "alpha": 0.25
+      },
+      "_meta": {
+        "title": "Ideogram 4 Scheduler"
+      }
+    },
+    "17": {
+      "class_type": "EmptyFlux2LatentImage",
+      "inputs": {
+        "width": 1024,
+        "height": 1024,
+        "batch_size": 1
+      },
+      "_meta": {
+        "title": "Empty Flux 2 Latent"
+      }
+    },
+    "18": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "RulZ Studio/20261210-120000-ab12",
+        "images": [
+          "14",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Save Image"
+      }
+    }
+  },
+  "sentPrompt": "a red bicycle leaning on a brick wall",
+  "models": [
+    {
+      "folder": "diffusion_models",
+      "file": "ideogram_4.6_int8_convrot.safetensors"
+    },
+    {
+      "folder": "text_encoders",
+      "file": "qwen3vl_8b_int8_convrot.safetensors"
+    },
+    {
+      "folder": "vae",
+      "file": "flux2-vae.safetensors"
+    }
+  ],
+  "modelKey": "diffusion_models/ideogram_4.6_int8_convrot.safetensors|text_encoders/qwen3vl_8b_int8_convrot.safetensors|vae/flux2-vae.safetensors",
+  "inputs": []
+}

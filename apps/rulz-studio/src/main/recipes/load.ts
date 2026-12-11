@@ -2,7 +2,7 @@
 // real inputs, variant files match their slot filters, sizes fit the width and height limits).
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ApiGraph, ParamKey, Recipe, RecipeParam, RecipeTask } from '@shared/types'
+import { PROMPT_STYLE_MAX, type ApiGraph, type ParamKey, type Recipe, type RecipeParam, type RecipeTask } from '@shared/types'
 import { isLink, isRecord } from './objectInfo'
 
 const PARAM_KEYS: ParamKey[] = [
@@ -62,6 +62,9 @@ export function validateRecipe(raw: unknown, fileId: string): string[] {
   for (const k of ['family', 'label', 'source'] as const) if (typeof r[k] !== 'string' || !r[k]) bad.push(`${k} must be text`)
   if (!TASKS.includes(r.task)) bad.push('task must be one of ' + TASKS.join(', '))
   if (r.untested !== undefined && typeof r.untested !== 'boolean') bad.push('untested must be true or false')
+  if (r.promptStyle !== undefined && (typeof r.promptStyle !== 'string' || !r.promptStyle.trim() || r.promptStyle.length > PROMPT_STYLE_MAX)) {
+    bad.push(`promptStyle must be text of 1 to ${PROMPT_STYLE_MAX} characters`)
+  }
   if (!PREVIEWS.includes(r.previewMethod)) bad.push('previewMethod must be one of ' + PREVIEWS.join(', '))
   if (!isRecord(r.graph) || Object.keys(r.graph).length === 0) return [...bad, 'graph is missing']
 

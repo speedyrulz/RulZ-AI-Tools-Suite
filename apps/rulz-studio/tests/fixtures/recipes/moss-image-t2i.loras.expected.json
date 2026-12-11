@@ -1,0 +1,193 @@
+{
+  "graph": {
+    "9": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "RulZ Studio/20261210-120000-ab12",
+        "images": [
+          "18:8",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Save Image"
+      }
+    },
+    "18:1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "moss_image_sft_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "_meta": {
+        "title": "Load Diffusion Model"
+      }
+    },
+    "18:2": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3.5_9b_w4a8_gptq.safetensors",
+        "type": "moss_image",
+        "device": "default"
+      },
+      "_meta": {
+        "title": "Load CLIP"
+      }
+    },
+    "18:3": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "flux2-vae_small.safetensors"
+      },
+      "_meta": {
+        "title": "Load VAE"
+      }
+    },
+    "18:4": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "exmpl, Example Style, blue tint, a red bicycle leaning on a brick wall",
+        "clip": [
+          "18:2",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "CLIP Text Encode (Prompt)"
+      }
+    },
+    "18:5": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "blurry, low quality",
+        "clip": [
+          "18:2",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "CLIP Text Encode (Negative)"
+      }
+    },
+    "18:6": {
+      "class_type": "EmptyFlux2LatentImage",
+      "inputs": {
+        "width": 832,
+        "height": 1248,
+        "batch_size": 1
+      },
+      "_meta": {
+        "title": "Empty Flux 2 Latent"
+      }
+    },
+    "18:7": {
+      "class_type": "KSampler",
+      "inputs": {
+        "seed": 42,
+        "steps": 12,
+        "cfg": 2.5,
+        "sampler_name": "er_sde",
+        "scheduler": "simple",
+        "denoise": 1,
+        "model": [
+          "18:15",
+          0
+        ],
+        "positive": [
+          "18:4",
+          0
+        ],
+        "negative": [
+          "18:5",
+          0
+        ],
+        "latent_image": [
+          "18:6",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "KSampler"
+      }
+    },
+    "18:8": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "18:7",
+          0
+        ],
+        "vae": [
+          "18:3",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE Decode"
+      }
+    },
+    "18:15": {
+      "class_type": "SkipLayerGuidanceDiTSimple",
+      "inputs": {
+        "model": [
+          "studio_lora_2",
+          0
+        ],
+        "double_layers": "",
+        "single_layers": "22",
+        "start_percent": 0,
+        "end_percent": 0.5
+      },
+      "_meta": {
+        "title": "Skip Layer Guidance DiT Simple"
+      }
+    },
+    "studio_lora_1": {
+      "class_type": "LoraLoaderModelOnly",
+      "inputs": {
+        "model": [
+          "18:1",
+          0
+        ],
+        "lora_name": "example_lora.safetensors",
+        "strength_model": 0.8
+      }
+    },
+    "studio_lora_2": {
+      "class_type": "LoraLoaderModelOnly",
+      "inputs": {
+        "model": [
+          "studio_lora_1",
+          0
+        ],
+        "lora_name": "example_combined.safetensors",
+        "strength_model": 0.5
+      }
+    }
+  },
+  "sentPrompt": "exmpl, Example Style, blue tint, a red bicycle leaning on a brick wall",
+  "models": [
+    {
+      "folder": "diffusion_models",
+      "file": "moss_image_sft_int8_convrot.safetensors"
+    },
+    {
+      "folder": "text_encoders",
+      "file": "qwen3.5_9b_w4a8_gptq.safetensors"
+    },
+    {
+      "folder": "vae",
+      "file": "flux2-vae_small.safetensors"
+    },
+    {
+      "folder": "loras",
+      "file": "example_lora.safetensors"
+    },
+    {
+      "folder": "loras",
+      "file": "example_combined.safetensors"
+    }
+  ],
+  "modelKey": "diffusion_models/moss_image_sft_int8_convrot.safetensors|text_encoders/qwen3.5_9b_w4a8_gptq.safetensors|vae/flux2-vae_small.safetensors",
+  "inputs": []
+}

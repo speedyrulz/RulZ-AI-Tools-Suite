@@ -58,6 +58,15 @@ describe('rules', () => {
     expect(familyFromKeys(['transformer.transformer_blocks.0.attn.to_k.lora_A.weight'])).toBe('qwen-image-2.1')
     expect(familyFromKeys(['single_transformer_blocks.0.attn.to_out.lora_A.default.weight'])).toBe('flux2-klein')
     expect(familyFromKeys(['lora_unet_down_blocks_1_attentions_0_proj_in.alpha'])).toBe('sdxl')
+    // Ideogram 4 / 4.6 (fused attention.qkv, attention.o, lower-case adaln_modulation) and MOSS Image (proj.*)
+    expect(familyFromKeys(['diffusion_model.layers.3.attention.qkv.lora_A.weight', 'diffusion_model.layers.3.attention.o.lora_A.weight'])).toBe('ideogram-4.6')
+    expect(familyFromKeys(['diffusion_model.layers.3.adaln_modulation.lora_down.weight'])).toBe('ideogram-4.6')
+    expect(familyFromKeys(['lora_unet_layers_3_attention_o.lora_down.weight'])).toBe('ideogram-4.6')
+    expect(familyFromKeys(['diffusion_model.layers.7.proj.ffn_up_gate.lora_A.weight'])).toBe('moss-image')
+    expect(familyFromKeys(['diffusion_model.layers.7.proj.qkv.lora_A.weight'])).toBe('moss-image')
+    expect(familyFromKeys(['diffusion_model.layers.7.proj.q.lora_A.weight', 'diffusion_model.layers.7.proj.o.lora_A.weight'])).toBe('moss-image')
+    // Z-Image / Lumina layouts share "layers.N.attention.qkv" but name the output "out" and the modulation adaLN: not Ideogram
+    expect(familyFromKeys(['diffusion_model.layers.3.attention.qkv.lora_A.weight', 'diffusion_model.layers.3.attention.out.lora_A.weight', 'diffusion_model.layers.3.adaLN_modulation.0.lora_A.weight'])).toBeUndefined()
     // Shared by the two H3 models: no guess.
     expect(familyFromKeys(['diffusion_model.blocks.0.attn.out_proj.lora_A.weight'])).toBeUndefined()
     expect(familyFromKeys([])).toBeUndefined()

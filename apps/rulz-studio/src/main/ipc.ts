@@ -5,6 +5,7 @@ import type { Handoff, InputStore, Library, LoraCatalog, RecipeService, Schedule
 import { isVideoFile } from '@shared/video'
 import { isAllowedExternal } from './trust'
 import type { ModelService } from './models'
+import type { PromptHelper } from './promptHelper'
 import type { ServerRegistry } from './servers'
 import type { SettingsStore } from './settings'
 import {
@@ -17,6 +18,9 @@ import {
   parseBatchRequest,
   parseGpu,
   parseLibraryQuery,
+  parsePromptBatch,
+  parsePromptHelperRequest,
+  parsePromptHelperSettings,
   parsePromptSet,
   parseTestSpec,
   pngBytes,
@@ -39,6 +43,8 @@ export interface IpcDeps {
   /** M3: the input store (edit pictures and masks). */
   inputs: InputStore & { libraryChanged?: () => void }
   settings: SettingsStore
+  /** M5: the prompt helper client (LLM Suite). */
+  promptHelper: PromptHelper
   version: string
   /** Opens a folder dialog; null when cancelled. */
   chooseDirectory: () => Promise<string | null>
@@ -68,7 +74,7 @@ function parseSettingsPatch(v: unknown): Partial<StudioSettings> {
   const out: Partial<StudioSettings> = {}
   // clientId, libraryDir and the server lists are changed only by their own calls.
   for (const k of Object.keys(v)) {
-    if (!['theme', 'ramMarginGiB', 'defaultGpu', 'last', 'disabledServerIds'].includes(k)) {
+    if (!['theme', 'ramMarginGiB', 'defaultGpu', 'last', 'disabledServerIds', 'promptHelper'].includes(k)) {
       throw new Error(`The setting "${k}" cannot be changed this way.`)
     }
   }
@@ -78,6 +84,7 @@ function parseSettingsPatch(v: unknown): Partial<StudioSettings> {
   }
   if (v.ramMarginGiB !== undefined) out.ramMarginGiB = int(v.ramMarginGiB, 'The RAM margin', 0, 512)
   if (v.defaultGpu !== undefined) out.defaultGpu = parseGpu(v.defaultGpu)
+  if (v.promptHelper !== undefined) out.promptHelper = parsePromptHelperSettings(v.promptHelper)
   if (v.disabledServerIds !== undefined) out.disabledServerIds = v.disabledServerIds === null ? [] : stringList(v.disabledServerIds, 'The list', 200, 400)
   if (v.last !== undefined && v.last !== null) {
     if (!isRecord(v.last)) throw new Error('The last settings are not valid.')
@@ -121,6 +128,7 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
         family: r.family,
         label: r.label,
         task: r.task,
+        ...(r.promptStyle ? { promptStyle: r.promptStyle } : {}),
         params: r.params,
         modelSlots: r.modelSlots,
         variants: r.variants,
@@ -142,6 +150,7 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
     },
 
     'queue.submit': (req) => d.scheduler.submit(parseBatchRequest(req)),
+    'queue.submitList': (req) => d.scheduler.submitJobs(parsePromptBatch(req)),
     'queue.list': (): Job[] => d.scheduler.list(),
     'queue.others': () => d.scheduler.others(),
     'queue.cancel': (jobId) => d.scheduler.cancel(id(jobId, 'The job id')),
@@ -197,6 +206,10 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
     'promptSets.list': () => d.tests.promptSets(),
     'promptSets.save': (set) => d.tests.savePromptSet(parsePromptSet(set)),
     'promptSets.remove': (setId) => d.tests.removePromptSet(id(setId, 'The prompt set id')),
+
+    'promptHelper.status': () => d.promptHelper.status(),
+    'promptHelper.run': (req) => d.promptHelper.run(parsePromptHelperRequest(req)),
+    'promptHelper.cancel': (requestId) => d.promptHelper.cancel(text(requestId, 'The request id', 60)),
 
     'settings.get': () => d.settings.get(),
     'settings.set': (patch) => {

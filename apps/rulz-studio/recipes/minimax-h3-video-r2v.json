@@ -4,6 +4,7 @@
   "family": "minimax-h3-video",
   "task": "reference-to-video",
   "label": "MiniMax H3 video (reference picture)",
+  "promptStyle": "A video prompt for a reference picture says what happens to the person or thing in the picture, how the subject and the camera move over the clip, and what can be heard (the clip has sound). Write in the present tense and keep to one scene.",
   "untested": false,
   "source": "MiniMax H3 ref2va (pruned int8) with the Pika H3 Flex adapter and manual sigmas (6 steps), one reference picture, sound included. The graph is the job that rendered well in a live test on 2026-12-11.",
   "$comment": "Measured facts (2026-12-11, RTX 5060 Ti): about 271 s for 1024x1024, 124 frames at 24 fps; peak WSL RAM about 39.1 GiB; the model files are 38.4 GiB, so ramGiB is 40. Six progress steps take about 3 minutes, then the decode runs about a minute with no events. SaveVideo with format and codec auto writes H.264 yuv420p and AAC in an .mp4; the history metadata is { kind: video, width, height, duration, fps, frame_count }. The text encoder is nvfp4, so the variant needs an RTX 50 card (requiresRtx50). vramMiB is informational and never makes a job wait. Needs the WAS node suite (WASPikaH3FlexLoRA, WASPikaH3FlexSampling).",

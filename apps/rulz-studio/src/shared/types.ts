@@ -142,6 +142,9 @@ export interface Recipe {
   family: Family
   task: RecipeTask
   label: string // 'Krea 2'
+  /** M5: a short note on the prompts this model likes, given to the prompt helper (LLM Suite) when it rewrites a
+   *  prompt for the recipe's family. Optional; at most PROMPT_STYLE_MAX characters. */
+  promptStyle?: string
   /** M3: shown with a 'Not tested yet' badge (edit recipes never rendered by the owner's tests). */
   untested?: boolean
   /** Where the graph came from, for the record: 'comfyui template image_krea2_turbo_t2i (templates 0.11.131), pruned'. */
@@ -159,6 +162,8 @@ export interface Recipe {
   previewMethod: 'auto' | 'latent2rgb' | 'taesd' | 'none'
 }
 
+export const PROMPT_STYLE_MAX = 800
+
 /** M3: edits are recipes too, one per family and task. The Create and Test pages list only 'text-to-image'. */
 export type RecipeTask = 'text-to-image' | 'image-to-image' | 'inpaint' | 'upscale' | 'edit' | 'text-to-video' | 'reference-to-video'
 
@@ -170,6 +175,8 @@ export interface RecipeSummary {
   family: Family
   label: string
   task: Recipe['task']
+  /** M5: see Recipe.promptStyle. */
+  promptStyle?: string
   params: RecipeParam[]
   modelSlots: ModelSlot[]
   variants: RecipeVariant[]
@@ -276,6 +283,8 @@ export interface Job {
 export interface JobListRequest {
   jobs: { settings: JobSettings }[] // 1..400
   gpu: GpuChoice
+  /** M5: the gallery picture the jobs started from (a reference video), copied to each job like BatchRequest's. */
+  sourceItemId?: string
   testId?: string
   tags?: string[]
 }
@@ -365,6 +374,48 @@ export interface LibraryPage {
 // ---------------------------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------------------------
+/** M5: the prompt helper talks to RulZ LLM Suite's OpenAI-compatible server on this PC. */
+export const DEFAULT_PROMPT_HELPER_URL = 'http://127.0.0.1:1234'
+export interface PromptHelperSettings {
+  /** Address of LLM Suite's local server, no trailing slash. */
+  url: string
+  /** Model id to ask; '' = the first model LLM Suite lists. */
+  model: string
+}
+export type PromptHelperAction = 'expand' | 'rewrite' | 'variations'
+/** Variations: how many prompts one request asks for. */
+export const PROMPT_VARIATIONS_MIN = 2
+export const PROMPT_VARIATIONS_MAX = 8
+export interface PromptHelperRequest {
+  /** Chosen by the renderer ('<letters, digits, . _ ->', at most 60 characters); cancel() names it. */
+  id: string
+  action: PromptHelperAction
+  prompt: string
+  /** The recipe's promptStyle (what its model likes); '' or missing = none. */
+  style?: string
+  /** 'video' prompts describe motion and sound. */
+  kind: 'image' | 'video'
+  /** Variations only: how many prompts, PROMPT_VARIATIONS_MIN..MAX. */
+  count?: number
+}
+/** One entry of LLM Suite's model list. A cloud entry (OpenRouter and the like) sends the prompt off this PC. */
+export interface PromptHelperModel {
+  id: string
+  loaded: boolean
+  cloud: boolean
+}
+/** What a helper request returns: one prompt for expand and rewrite, 1..count for variations. */
+export interface PromptHelperResult {
+  prompts: string[]
+}
+export interface PromptHelperStatus {
+  state: 'running' | 'not-running' | 'no-model'
+  /** The models LLM Suite lists (empty unless it answered). */
+  models: PromptHelperModel[]
+  /** One plain sentence for the status line. */
+  message: string
+}
+
 export interface StudioSettings {
   theme: 'dark' | 'light'
   libraryDir: string // default <Documents>\RulZ Studio
@@ -375,6 +426,8 @@ export interface StudioSettings {
   /** Minimum WSL RAM that must stay free after a model load, GiB (default 12). */
   ramMarginGiB: number
   defaultGpu: GpuChoice // default 'both'
+  /** M5: the prompt helper's LLM Suite address and model. */
+  promptHelper: PromptHelperSettings
   last?: { recipeId: string; settings: JobSettings; count: number; seedMode: SeedMode; gpu: GpuChoice }
 }
 

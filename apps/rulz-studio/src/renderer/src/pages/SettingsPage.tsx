@@ -1,7 +1,9 @@
 import { ExternalLink, FolderOpen, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useState } from 'react'
-import { Button, Card, Field, Input, NumberInput, PageTitle, Segmented, StatusChip, Switch } from '../components/ui'
+import type { PromptHelperStatus } from '@shared/types'
+import { useEffect, useRef, useState } from 'react'
+import { Button, Card, Field, Input, NumberInput, PageTitle, Segmented, Select, StatusChip, Switch } from '../components/ui'
 import { api } from '../lib/api'
+import { modelOptions } from '../lib/promptHelper'
 import { gpuOptions, serverLabel } from '../lib/create'
 import { guard, notifyInfo } from '../lib/notify'
 import { useApp } from '../stores/app'
@@ -173,6 +175,93 @@ function DefaultsCard() {
   )
 }
 
+const DEFAULT_HELPER = { url: 'http://127.0.0.1:1234', model: '' }
+
+function PromptHelperCard() {
+  const saved = useApp((s) => s.settings?.promptHelper ?? DEFAULT_HELPER)
+  const patch = useApp((s) => s.patchSettings)
+  const [draft, setDraft] = useState<string | null>(null)
+  const [status, setStatus] = useState<PromptHelperStatus | null>(null)
+  const [checking, setChecking] = useState(false)
+  const ticket = useRef(0)
+  const address = draft ?? saved.url
+  const valid = /^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/i.test(address.trim())
+
+  const refresh = async (): Promise<void> => {
+    const mine = ++ticket.current
+    setChecking(true)
+    const s = await guard(() => api().promptHelper.status())
+    if (mine === ticket.current) {
+      setStatus(s ?? null)
+      setChecking(false)
+    }
+  }
+  // Check once when the page opens and again after the address changes.
+  useEffect(() => {
+    void refresh()
+  }, [saved.url])
+
+  const commitAddress = async (): Promise<void> => {
+    if (draft === null) return
+    const next = draft.trim()
+    if (!/^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/i.test(next)) return
+    setDraft(null)
+    if (next.replace(/\/+$/, '') !== saved.url) await patch({ promptHelper: { url: next, model: saved.model } })
+  }
+  const options = modelOptions(status?.models ?? [], saved.model)
+  const tone = status ? (status.state === 'running' ? 'ok' : status.state === 'no-model' ? 'warn' : 'danger') : 'idle'
+  const label = status ? (status.state === 'running' ? 'Running' : status.state === 'no-model' ? 'No model shared' : 'Not running') : 'Checking'
+
+  return (
+    <Card
+      title="Prompt helper"
+      description="Expand, rewrite and vary prompts with a model in RulZ LLM Suite on this PC. Only the address below is ever asked."
+      actions={
+        <Button size="sm" disabled={checking} onClick={() => void refresh()}>
+          <RefreshCw size={14} className={checking ? 'animate-spin' : undefined} />
+          Refresh
+        </Button>
+      }
+    >
+      <div className="space-y-4">
+        <Field label="LLM Suite address" hint={valid ? undefined : 'Use an address like http://127.0.0.1:1234'}>
+          <Input
+            aria-label="LLM Suite address"
+            value={address}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={() => void commitAddress()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void commitAddress()
+            }}
+          />
+        </Field>
+        <Field label="Model" hint="Empty means the first local model that is loaded. A cloud model is used only if you pick it here.">
+          <Select
+            aria-label="Prompt helper model"
+            value={saved.model}
+            onChange={(e) => void patch({ promptHelper: { url: saved.url, model: e.target.value } })}
+          >
+            <option value="">First local model that is loaded</option>
+            {options.map((m) => (
+              <option key={m.value} value={m.value}>
+                {m.label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <div className="space-y-1">
+          <StatusChip tone={tone} label={label} busy={checking} />
+          {status && (
+            <p className="text-[13px] text-muted" aria-label="Prompt helper status">
+              {status.message}
+            </p>
+          )}
+        </div>
+      </div>
+    </Card>
+  )
+}
+
 export function SettingsPage() {
   const version = useApp((s) => s.version)
   return (
@@ -181,6 +270,7 @@ export function SettingsPage() {
       <ServersCard />
       <LibraryCard />
       <MemoryCard />
+      <PromptHelperCard />
       <DefaultsCard />
       <p className="text-xs text-faint tabular-nums">RulZ Studio {version}</p>
     </div>

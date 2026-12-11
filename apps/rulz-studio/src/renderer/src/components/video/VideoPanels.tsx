@@ -45,6 +45,8 @@ import { openPicture } from '../../stores/events'
 import { useJobs } from '../../stores/jobs'
 import { selectOnlineIds, useServers } from '../../stores/servers'
 import { useVideo } from '../../stores/video'
+import { usePromptHelperBusy } from '../../stores/promptHelper'
+import { PromptHelperBar } from '../PromptHelperBar'
 import { Badge, Button, Card, Chip, EmptyState, Field, IconButton, Input, NumberInput, ProgressBar, Segmented, Select, Textarea } from '../ui'
 
 export function ModeSwitch() {
@@ -98,15 +100,29 @@ export function PromptCard() {
   const prompt = useVideo((s) => s.prompt)
   const setPrompt = useVideo((s) => s.setPrompt)
   const mode = useVideo((s) => s.mode)
+  const recipe = useVideo((s) => s.recipe())
+  const helperBusy = usePromptHelperBusy((s) => s.busy)
+  const generateVariations = useVideo((s) => s.generateVariations)
   return (
     <Card title="Prompt">
-      <Textarea
-        aria-label="Prompt"
-        rows={5}
-        placeholder={mode === 'reference' ? 'Say what happens to the person or thing in the picture' : 'Describe the clip: who, where, what moves'}
-        value={prompt}
-        onChange={(e) => setPrompt(e.target.value)}
-      />
+      <div className="space-y-4">
+        <Textarea
+          aria-label="Prompt"
+          rows={5}
+          placeholder={mode === 'reference' ? 'Say what happens to the person or thing in the picture' : 'Describe the clip: who, where, what moves'}
+          value={prompt}
+          readOnly={helperBusy}
+          onChange={(e) => setPrompt(e.target.value)}
+        />
+        <PromptHelperBar
+          prompt={prompt}
+          setPrompt={setPrompt}
+          style={recipe?.promptStyle}
+          kind="video"
+          defaultCount={4}
+          onGenerate={generateVariations}
+        />
+      </div>
     </Card>
   )
 }

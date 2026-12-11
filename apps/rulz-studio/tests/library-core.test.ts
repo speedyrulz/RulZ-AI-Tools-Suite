@@ -85,7 +85,8 @@ beforeEach(() => {
     manualServers: [],
     disabledServerIds: [],
     ramMarginGiB: 12,
-    defaultGpu: 'both'
+    defaultGpu: 'both',
+    promptHelper: { url: 'http://127.0.0.1:1234', model: '' }
   }
   trashLog = []
   failTrashFor = undefined

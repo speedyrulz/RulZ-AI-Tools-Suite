@@ -8,12 +8,16 @@ import type {
   HandoffTargets,
   InputInfo,
   Job,
+  JobSettings,
   LibraryItem,
   LibraryPage,
   LibraryQuery,
   LoraInfo,
   OtherJob,
   PreviewFrame,
+  PromptHelperRequest,
+  PromptHelperResult,
+  PromptHelperStatus,
   PromptSet,
   RecipeCheck,
   RecipeSummary,
@@ -49,6 +53,8 @@ export interface StudioApi {
   }
   queue: {
     submit(req: BatchRequest): Promise<{ batchId: string; jobIds: string[] }>
+    /** M5: one batch of 1..PROMPT_VARIATIONS_MAX jobs with their own settings (the prompt variations), seeds as given. */
+    submitList(req: { jobs: { settings: JobSettings }[]; gpu: GpuChoice; sourceItemId?: string }): Promise<{ batchId: string; jobIds: string[] }>
     list(): Promise<Job[]>
     others(): Promise<OtherJob[]>
     cancel(jobId: string): Promise<void>
@@ -112,6 +118,14 @@ export interface StudioApi {
     /** Adds (no id or unknown id) or replaces a set; returns the list. */
     save(set: Omit<PromptSet, 'id'> & { id?: string }): Promise<PromptSet[]>
     remove(id: string): Promise<PromptSet[]>
+  }
+  /** M5: the prompt helper (RulZ LLM Suite on this PC). Requests run in the main process. */
+  promptHelper: {
+    /** Asks LLM Suite which models it shares (never throws: a down server is a status). */
+    status(): Promise<PromptHelperStatus>
+    /** Throws one plain sentence when LLM Suite is down, has no model, times out (2 min) or the request was cancelled. */
+    run(req: PromptHelperRequest): Promise<PromptHelperResult>
+    cancel(requestId: string): Promise<void>
   }
   settings: {
     get(): Promise<StudioSettings>

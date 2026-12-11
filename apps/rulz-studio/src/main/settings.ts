@@ -2,8 +2,8 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import type { StudioSettings } from '@shared/types'
-import { isRecord, parseGpu, parseJobSettings } from './validate'
+import { DEFAULT_PROMPT_HELPER_URL, type StudioSettings } from '@shared/types'
+import { isRecord, normalizeHelperUrl, parseGpu, parseJobSettings } from './validate'
 
 export const DEFAULT_RAM_MARGIN_GIB = 12
 
@@ -52,6 +52,15 @@ function lastOf(v: unknown): StudioSettings['last'] {
   }
 }
 
+/** The prompt helper's address and model; an address that is not a plain http(s) one goes back to the default. */
+function helperOf(v: unknown): StudioSettings['promptHelper'] {
+  const r = isRecord(v) ? v : {}
+  return {
+    url: normalizeHelperUrl(r.url) ?? DEFAULT_PROMPT_HELPER_URL,
+    model: typeof r.model === 'string' ? r.model.trim().slice(0, 300) : ''
+  }
+}
+
 /** Fills defaults and clamps every field of an untrusted settings object. */
 export function normalizeSettings(raw: unknown, deps: SettingsDeps): StudioSettings {
   const r = isRecord(raw) ? raw : {}
@@ -64,7 +73,8 @@ export function normalizeSettings(raw: unknown, deps: SettingsDeps): StudioSetti
       ? r.disabledServerIds.filter((x): x is string => typeof x === 'string').slice(0, 200)
       : [],
     ramMarginGiB: clamp(r.ramMarginGiB, 0, 512, DEFAULT_RAM_MARGIN_GIB),
-    defaultGpu: 'both'
+    defaultGpu: 'both',
+    promptHelper: helperOf(r.promptHelper)
   }
   try {
     out.defaultGpu = parseGpu(r.defaultGpu ?? 'both')

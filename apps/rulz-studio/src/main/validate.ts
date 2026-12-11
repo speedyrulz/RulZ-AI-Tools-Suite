@@ -1,6 +1,24 @@
 // Checks for values that come from the renderer (or from files the user can edit). Each function returns a clean copy
 // or throws an Error with a plain message; nothing here trusts a type, a range or a path.
-import { INPUT_REF_RE, MAX_SEED, type BatchRequest, type JobSettings, type LibraryQuery, type ParamKey, type PromptSet, type SeedMode, type TestAxis, type TestSpec } from '@shared/types'
+import {
+  INPUT_REF_RE,
+  MAX_SEED,
+  PROMPT_STYLE_MAX,
+  PROMPT_VARIATIONS_MAX,
+  PROMPT_VARIATIONS_MIN,
+  type BatchRequest,
+  type GpuChoice,
+  type JobSettings,
+  type LibraryQuery,
+  type ParamKey,
+  type PromptHelperAction,
+  type PromptHelperRequest,
+  type PromptHelperSettings,
+  type PromptSet,
+  type SeedMode,
+  type TestAxis,
+  type TestSpec
+} from '@shared/types'
 
 export const PARAM_KEYS: ParamKey[] = [
   'prompt', 'negative', 'seed', 'steps', 'guidance', 'sampler', 'scheduler', 'width', 'height', 'shift',
@@ -226,6 +244,61 @@ export function parsePromptSet(v: unknown): Omit<PromptSet, 'id'> & { id?: strin
   const out: Omit<PromptSet, 'id'> & { id?: string } = { name: text(v.name, 'The prompt set name', 80), prompts }
   if (v.id !== undefined && v.id !== null) out.id = id(v.id, 'The prompt set id')
   return out
+}
+
+// ---- prompt helper (M5) ----------------------------------------------------------------------------------------------
+/** An http(s) address with no login, query or fragment, as 'scheme://host[:port][/path]' without a trailing slash;
+ *  null when it is not one. */
+export function normalizeHelperUrl(v: unknown): string | null {
+  if (typeof v !== 'string' || v.length > 300) return null
+  let u: URL
+  try {
+    u = new URL(v.trim())
+  } catch {
+    return null
+  }
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password || u.search || u.hash || !u.hostname) return null
+  return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}`
+}
+
+export function parsePromptHelperSettings(v: unknown): PromptHelperSettings {
+  if (!isRecord(v)) throw new Error('The prompt helper settings are missing.')
+  const url = normalizeHelperUrl(v.url)
+  if (!url) throw new Error('The LLM Suite address must look like http://127.0.0.1:1234.')
+  const model = v.model === undefined || v.model === null ? '' : text(v.model, 'The model', 300, true).trim()
+  return { url, model }
+}
+
+const HELPER_ACTIONS: PromptHelperAction[] = ['expand', 'rewrite', 'variations']
+
+export function parsePromptHelperRequest(v: unknown): PromptHelperRequest {
+  if (!isRecord(v)) throw new Error('The prompt helper request is missing.')
+  const action = v.action
+  if (typeof action !== 'string' || !HELPER_ACTIONS.includes(action as PromptHelperAction)) throw new Error('Unknown prompt helper action.')
+  const rid = text(v.id, 'The request id', 60)
+  if (!/^[A-Za-z0-9._-]+$/.test(rid)) throw new Error('The request id is not valid.')
+  const prompt = text(v.prompt, 'The prompt', MAX_TEXT)
+  if (v.kind !== 'image' && v.kind !== 'video') throw new Error('The prompt kind must be image or video.')
+  const out: PromptHelperRequest = { id: rid, action: action as PromptHelperAction, prompt, kind: v.kind }
+  if (v.style !== undefined && v.style !== null && v.style !== '') out.style = text(v.style, 'The style note', PROMPT_STYLE_MAX)
+  if (action === 'variations') {
+    out.count = int(v.count, 'The number of prompts', PROMPT_VARIATIONS_MIN, PROMPT_VARIATIONS_MAX)
+  }
+  return out
+}
+
+/** The prompts of a "generate variations" batch: one job each, the same settings otherwise. */
+export function parsePromptBatch(v: unknown): { jobs: { settings: JobSettings }[]; gpu: GpuChoice; sourceItemId?: string } {
+  if (!isRecord(v)) throw new Error('The batch request is missing.')
+  if (!Array.isArray(v.jobs) || v.jobs.length < 1 || v.jobs.length > PROMPT_VARIATIONS_MAX) {
+    throw new Error(`A batch of prompts holds 1 to ${PROMPT_VARIATIONS_MAX} jobs.`)
+  }
+  return {
+    jobs: v.jobs.map((j) => ({ settings: parseJobSettings(isRecord(j) ? j.settings : undefined) })),
+    gpu: parseGpu(v.gpu),
+    // validated like the normal submit path (parseBatchRequest)
+    ...(v.sourceItemId !== undefined && v.sourceItemId !== '' ? { sourceItemId: id(v.sourceItemId, 'The source picture id') } : {})
+  }
 }
 
 /** PNG bytes from the renderer (structured clone gives a Uint8Array; a Node Buffer is one too). */

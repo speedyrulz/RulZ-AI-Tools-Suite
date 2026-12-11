@@ -1,0 +1,352 @@
+{
+  "id": "ideogram46-t2i",
+  "version": 1,
+  "family": "ideogram-4.6",
+  "task": "text-to-image",
+  "label": "Ideogram 4.6",
+  "promptStyle": "Ideogram 4.6 likes long, concrete descriptions of the finished picture. Put the words that must be printed inside quotation marks and say where they sit and how big they are. Give colours as hex codes instead of names. Two to four huge words over a short standfirst is where it does best.",
+  "source": "comfyui template image_ideogram_4_6_text_to_image (comfyui_workflow_templates 0.11.131), pruned to plain text-to-image: the Magic Prompt path (Ideogram46MagicPrompt, its LoRA loader, the string and boolean nodes, the switch and PreviewAny) and ResolutionSelector removed; the prompt is a literal input of CLIPTextEncode and the picture size is a literal of EmptyFlux2LatentImage and Ideogram4Scheduler (both are written together); SaveImage is the template's. The Magic Prompt rewrite is covered by the prompt helper. There is no negative prompt (BasicGuider takes the positive conditioning only). Sampler settings are the template's: euler, Ideogram4Scheduler with 12 steps, mu 1.25, std 2.25, alpha 0.25.",
+  "$comment": "ramGiB: files 8.93 GiB + 8.71 GiB + 0.31 GiB = 17.95 GiB, rounded up, plus 1. ESTIMATE from file sizes, not measured: a live test must correct it. vramMiB is informational and never makes a job wait (dynamic VRAM).",
+  "graph": {
+    "18": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "RulZ Studio/preview",
+        "images": [
+          "14",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Save Image"
+      }
+    },
+    "1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "ideogram_4.6_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "_meta": {
+        "title": "Load Diffusion Model"
+      }
+    },
+    "2": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+        "type": "ideogram4",
+        "device": "default"
+      },
+      "_meta": {
+        "title": "Load CLIP"
+      }
+    },
+    "3": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "flux2-vae.safetensors"
+      },
+      "_meta": {
+        "title": "Load VAE"
+      }
+    },
+    "9": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "",
+        "clip": [
+          "2",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "CLIP Text Encode (Prompt)"
+      }
+    },
+    "10": {
+      "class_type": "KSamplerSelect",
+      "inputs": {
+        "sampler_name": "euler"
+      },
+      "_meta": {
+        "title": "KSampler Select"
+      }
+    },
+    "11": {
+      "class_type": "RandomNoise",
+      "inputs": {
+        "noise_seed": 0
+      },
+      "_meta": {
+        "title": "Random Noise"
+      }
+    },
+    "12": {
+      "class_type": "BasicGuider",
+      "inputs": {
+        "model": [
+          "1",
+          0
+        ],
+        "conditioning": [
+          "9",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Basic Guider"
+      }
+    },
+    "13": {
+      "class_type": "SamplerCustomAdvanced",
+      "inputs": {
+        "noise": [
+          "11",
+          0
+        ],
+        "guider": [
+          "12",
+          0
+        ],
+        "sampler": [
+          "10",
+          0
+        ],
+        "sigmas": [
+          "15",
+          0
+        ],
+        "latent_image": [
+          "17",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Sampler Custom Advanced"
+      }
+    },
+    "14": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "13",
+          0
+        ],
+        "vae": [
+          "3",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE Decode"
+      }
+    },
+    "15": {
+      "class_type": "Ideogram4Scheduler",
+      "inputs": {
+        "steps": 12,
+        "width": 1024,
+        "height": 1024,
+        "mu": 1.25,
+        "std": 2.25,
+        "alpha": 0.25
+      },
+      "_meta": {
+        "title": "Ideogram 4 Scheduler"
+      }
+    },
+    "17": {
+      "class_type": "EmptyFlux2LatentImage",
+      "inputs": {
+        "width": 1024,
+        "height": 1024,
+        "batch_size": 1
+      },
+      "_meta": {
+        "title": "Empty Flux 2 Latent"
+      }
+    }
+  },
+  "params": [
+    {
+      "key": "prompt",
+      "label": "Prompt",
+      "kind": "text",
+      "targets": [
+        {
+          "node": "9",
+          "input": "text"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "kind": "seed",
+      "targets": [
+        {
+          "node": "11",
+          "input": "noise_seed"
+        }
+      ],
+      "default": 0
+    },
+    {
+      "key": "steps",
+      "label": "Steps",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "15",
+          "input": "steps"
+        }
+      ],
+      "default": 12,
+      "min": 1,
+      "max": 100,
+      "step": 1
+    },
+    {
+      "key": "sampler",
+      "label": "Sampler",
+      "kind": "choice",
+      "targets": [
+        {
+          "node": "10",
+          "input": "sampler_name"
+        }
+      ],
+      "default": "euler",
+      "advanced": true
+    },
+    {
+      "key": "width",
+      "label": "Width",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "17",
+          "input": "width"
+        },
+        {
+          "node": "15",
+          "input": "width"
+        }
+      ],
+      "default": 1024,
+      "min": 256,
+      "max": 4096,
+      "step": 16
+    },
+    {
+      "key": "height",
+      "label": "Height",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "17",
+          "input": "height"
+        },
+        {
+          "node": "15",
+          "input": "height"
+        }
+      ],
+      "default": 1024,
+      "min": 256,
+      "max": 4096,
+      "step": 16
+    }
+  ],
+  "modelSlots": [
+    {
+      "slot": "diffusion",
+      "label": "Diffusion model",
+      "target": {
+        "node": "1",
+        "input": "unet_name"
+      },
+      "folder": "diffusion_models",
+      "filter": "^ideogram_4"
+    },
+    {
+      "slot": "textEncoder",
+      "label": "Text encoder",
+      "target": {
+        "node": "2",
+        "input": "clip_name"
+      },
+      "folder": "text_encoders",
+      "filter": "^qwen3vl_8b"
+    },
+    {
+      "slot": "vae",
+      "label": "VAE",
+      "target": {
+        "node": "3",
+        "input": "vae_name"
+      },
+      "folder": "vae",
+      "filter": "^flux2-vae\\.safetensors$"
+    }
+  ],
+  "variants": [
+    {
+      "id": "default",
+      "label": "int8",
+      "models": {
+        "diffusion": "ideogram_4.6_int8_convrot.safetensors",
+        "textEncoder": "qwen3vl_8b_int8_convrot.safetensors",
+        "vae": "flux2-vae.safetensors"
+      },
+      "defaults": {
+        "steps": 12,
+        "sampler": "euler"
+      },
+      "ramGiB": 19,
+      "vramMiB": 4096
+    }
+  ],
+  "loraChain": {
+    "from": [
+      "1",
+      0
+    ],
+    "to": [
+      {
+        "node": "12",
+        "input": "model"
+      }
+    ]
+  },
+  "output": {
+    "node": "18",
+    "input": "filename_prefix",
+    "kind": "image"
+  },
+  "sizes": [
+    [
+      1024,
+      1024
+    ],
+    [
+      832,
+      1248
+    ],
+    [
+      1248,
+      832
+    ],
+    [
+      896,
+      1152
+    ],
+    [
+      1152,
+      896
+    ]
+  ],
+  "previewMethod": "auto"
+}

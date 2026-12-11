@@ -320,7 +320,8 @@ export const CATALOG: CatalogApp[] = [
     worksWith: [
       { id: 'coding-agent', why: 'Builds apps with the models you run here.' },
       { id: 'llm-trainer', why: 'Trains LoRA adapters on sessions you export here, for use in this app.' },
-      { id: 'model-library', why: "Lists the files in this app's models folder and finds duplicates and damage." }
+      { id: 'model-library', why: "Lists the files in this app's models folder and finds duplicates and damage." },
+      { id: 'rulz-studio', why: 'Asks the model server here to expand and vary its picture prompts.' }
     ],
     highlights: ['GGUF model library', 'Chat with tools (MCP)', 'Speculative decoding', 'Local OpenAI/Anthropic API'],
     keywords: ['llama', 'llama.cpp', 'chat', 'gguf', 'server', 'api', 'writing']
@@ -687,7 +688,8 @@ export const CATALOG: CatalogApp[] = [
     worksWith: [
       { id: 'rulz-trainer', why: 'Finds your ComfyUI folder through this app to copy finished LoRAs there.' },
       { id: 'model-merger', why: 'Merges models using a ComfyUI server, including one you start here.' },
-      { id: 'pose-match', why: 'Drag its matching images onto the ComfyUI page of a server started here.' }
+      { id: 'pose-match', why: 'Drag its matching images onto the ComfyUI page of a server started here.' },
+      { id: 'rulz-studio', why: 'Reads the servers set up here and sends its pictures to them.' }
     ],
     highlights: ['Several servers at once', 'Per-server GPU and arguments', 'Live log and GPU memory', 'RulZFlow page option'],
     keywords: ['comfy', 'wsl', 'servers']
@@ -727,6 +729,45 @@ export const CATALOG: CatalogApp[] = [
     ],
     highlights: ['Checkpoint and LoRA merges', 'int8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Own ComfyUI in WSL'],
     keywords: ['merge', 'quantize', 'quantization', 'int8', 'nvfp4', 'checkpoints']
+  },
+  {
+    id: 'rulz-studio',
+    name: 'RulZ Studio',
+    tagline: 'Renders pictures and clips on your ComfyUI servers without workflows',
+    description:
+      'Pick a recipe, write a prompt, stack LoRAs and choose how many pictures and on which card, and Studio queues ' +
+      'the work over your ComfyUI servers, shows live previews and files every result in a gallery that remembers ' +
+      'exactly how it was made. It also edits pictures (image to image, inpaint, upscale), makes video clips, tests ' +
+      'LoRAs in labelled grids, and can expand, rewrite or vary a prompt with a model in RulZ LLM Suite. It reads the ' +
+      'servers you set up in RulZ ComfyUI Launcher and never starts or stops one.',
+    category: 'ComfyUI',
+    repo: SUITE_REPO,
+    path: 'apps/rulz-studio',
+    tagPrefix: 'rulz-studio-v',
+    branch: 'main',
+    install: {
+      kind: 'installer',
+      asset: '^RulZ-Studio-Setup-[\\d.]+\\.exe$',
+      uninstallName: 'RulZ Studio',
+      shortcutName: 'RulZ Studio'
+    },
+    launch: { target: 'RulZ Studio.exe' },
+    requirements: [
+      { id: 'nvidia', optional: true, note: 'The ComfyUI servers it sends work to need a graphics card; the video recipes need an RTX 50 card' }
+    ],
+    folderName: 'RulZ Studio',
+    notes: [
+      'Needs one or more running ComfyUI servers (version 0.48.0 or newer) with the models of the recipe you pick. Studio never starts or stops a server; use RulZ ComfyUI Launcher for that.',
+      'Settings, the job list and the tests are kept in %APPDATA%\\RulZ Studio. Pictures are kept in the library folder you choose (by default RulZ Studio in your Pictures folder), each with a settings file.',
+      'The prompt helper talks to RulZ LLM Suite on this PC (http://127.0.0.1:1234 by default). Start its server and share a model in its Developer tab.',
+      'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
+    ],
+    worksWith: [
+      { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers that Studio sends its pictures to.' },
+      { id: 'llm-suite', why: 'Its local server writes the prompts for Expand, Rewrite and Variations.' }
+    ],
+    highlights: ['Recipes instead of workflows', 'Batches over several servers', 'Edits, video and LoRA test grids', 'Prompt helper'],
+    keywords: ['studio', 'comfy', 'recipes', 'images', 'video', 'lora test', 'gallery', 'prompt', 'ideogram', 'qwen', 'krea']
   }
 ]
 

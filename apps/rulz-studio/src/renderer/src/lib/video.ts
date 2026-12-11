@@ -87,8 +87,17 @@ export function videoTimeLeft(job: Job, now: number): string | null {
   const p = job.progress
   if (sampling?.doneAt !== undefined || (p && p.max > 0 && p.value >= p.max)) return 'Decoding'
   if (!sampling || !p || p.max <= 0 || p.value <= 0) return 'Starting'
+  // sampling.startedAt is the moment the FIRST progress report came in, i.e. after step 1 had finished. So the time
+  // since then covers value - 1 steps, not value (dividing by value read 48 s for a clip that took 284 s). One
+  // finished step after the first is the least that gives a speed.
+  const done = p.value - 1
+  if (done < 1) return 'Estimating'
   const elapsed = (now - sampling.startedAt) / 1000
-  if (elapsed <= 0) return null
-  const perStep = elapsed / p.value
-  return formatLeft(perStep * (p.max - p.value))
+  if (elapsed <= 0) return 'Estimating'
+  const perStep = elapsed / done
+  // The clip is then decoded and saved, silent for about a minute (see 'Decoding').
+  return formatLeft(perStep * (p.max - p.value) + DECODE_ALLOWANCE_SECONDS)
 }
+
+/** About how long decoding and saving a clip take after the last step (estimated; a live run should correct it). */
+export const DECODE_ALLOWANCE_SECONDS = 60

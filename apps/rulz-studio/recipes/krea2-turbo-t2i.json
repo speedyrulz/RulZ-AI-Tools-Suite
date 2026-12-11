@@ -4,6 +4,7 @@
   "family": "krea2",
   "task": "text-to-image",
   "label": "Krea 2 Turbo",
+  "promptStyle": "Krea 2 reads natural sentences. Describe the subject, the setting, the light and the mood the way a photographer's caption would, in a few sentences. It has no negative prompt, so say what you want to see rather than what to avoid.",
   "source": "comfyui template image_krea2_turbo_t2i (comfyui_workflow_templates 0.11.131), pruned to plain text-to-image: prompt-enhancer branch (TextGenerateV2 and its switches and string nodes), ResolutionSelector and the example LoRA loader removed; prompt, width and height are literal inputs; the template negative is ConditioningZeroOut of the prompt, so there is no negative input. Sampler settings are the template's (8 steps, cfg 1, euler, simple).",
   "$comment": "ramGiB: files 13.49 GB + 4.03 GB = 16.3 GiB, rounded up, plus 1. vramMiB is informational and never makes a job wait: the servers use dynamic VRAM (weights stream in), measured peak 12.7 GB on a 16 GB card.",
   "graph": {
