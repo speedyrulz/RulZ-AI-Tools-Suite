@@ -226,7 +226,7 @@ export interface ActionResult {
  * Send what waits, then POST /draft/start or /draft/queue on the draft's id and rev. A refusal's text is the result's
  * message (409 `refused`: "Not started: ..." / "Not queued: ...", 400 `invalid`: "A setting is invalid: ...").
  */
-export async function runAction(kind: 'start' | 'queue'): Promise<ActionResult> {
+export async function runAction(kind: 'start' | 'queue' | 'noise'): Promise<ActionResult> {
   // an editor still holds text that was never sent: the server's older list would run (a click that got past the buttons)
   const held = () => {
     const hold = holdText(draftStore.getSnapshot().unsent)
@@ -243,8 +243,10 @@ export async function runAction(kind: 'start' | 'queue'): Promise<ActionResult> 
   if (!d) return { ok: false, message: 'The settings are not loaded yet.' }
   const at = draftStore.startTick()
   try {
-    const r = await sendJson<{ started?: boolean; queued?: boolean; run?: string; message?: string; notices?: Notice[] }>('POST', `/api/v1/draft/${kind}`, { id: d.id, rev: d.rev })
-    return { ok: true, message: r.message ?? (kind === 'start' ? 'Started.' : 'Added to the queue.'), run: r.run, notices: r.notices ?? [] }
+    // the probe noise check is a Start for this click only: no training, the probes of the listed LoRA files
+    const body = kind === 'noise' ? { id: d.id, rev: d.rev, noise_check: true } : { id: d.id, rev: d.rev }
+    const r = await sendJson<{ started?: boolean; queued?: boolean; run?: string; message?: string; notices?: Notice[] }>('POST', `/api/v1/draft/${kind === 'queue' ? 'queue' : 'start'}`, body)
+    return { ok: true, message: r.message ?? (kind === 'queue' ? 'Added to the queue.' : kind === 'noise' ? 'Started the noise check.' : 'Started.'), run: r.run, notices: r.notices ?? [] }
   } catch (e) {
     if (e instanceof ApiError) {
       if (e.status === 409 && e.code === 'rev') {

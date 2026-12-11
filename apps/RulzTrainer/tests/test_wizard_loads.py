@@ -493,10 +493,12 @@ def test_a_reload_writes_nothing_until_something_changes(run, name):
 
 
 def test_the_corners_reload_writes_only_what_it_wrote_before_b3(run):
-    """B2's pinned corner: the reload writes once, for the body references (not the Wizard's: e1435565 wrote the
-    same key, and the Wizard's values besides)."""
+    """B2's pinned corner: the reload once wrote the body references (e1435565 wrote the same key, and the Wizard's
+    values besides). That write came from the focus staying on face only after the load (release 3a's fault 4):
+    with the focus back on its default after the load, the references are filled before the reload, which writes
+    nothing."""
     s = run["scenarios"]["dropped_corner"][-1]
-    assert s["writes_since_build"] == 1 and s["write_diff"] == ["form.body_refs"]
+    assert s["writes_since_build"] == 0, s.get("write_diff")
     assert s["build_member"] == s["member_now"]
 
 

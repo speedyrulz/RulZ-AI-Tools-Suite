@@ -3,9 +3,17 @@
 One draft per process, held by the server, so a phone and a desktop edit one set of settings. It is the classic Train
 form without a page (webui.headless_form, reached only through Hooks.form_factory: importing webui here would load a
 second copy) with the classic form's Model rules: a PATCH sets each value as a person's change does, so every rule the
-classic form runs on that change runs here too. It is the form with the wizard untouched (the wizard's set-up, which
-puts the goal's recipe over a model switch once a person has used it, stays on the classic page). Its Advanced state
-reaches no rule: Alpha follows Rank while lora_alpha is not the owner's.
+classic form runs on that change runs here too. Its Advanced state reaches no rule: Alpha follows Rank while lora_alpha
+is not the owner's.
+
+Release 3a ("Guided"): the classic setup Wizard's value logic runs over the draft's form as a DraftGuide (guide.Guide,
+the class the classic Wizard is too), with a write policy read from `origins`: what the Guide writes on an explicit
+request (a goal's set-up, Reset, a focus, Use, the extras' answer) it writes whoever set it, and those values become
+the app's (Use on a key the Guide never writes by itself becomes the owner's); what it writes by itself (a model
+switch's family values and their give-back, the late scan's values, the references a new dataset brings) it writes
+only over the app's values. The Guide's record (goal, focus, set-up, the family values' and the Kinds' records) travels
+with every whole copy of the draft as `guide`; the GPU rows and the dataset scan it reads are this process's, never
+saved.
 
 Version 2 (docs/new-ui-contract.md, "Phase 3, release 2"): a draft `id` beside the rev, and per control whose value it
 holds (`origins`: the keys that are the owner's; "Whose value", rules 1 to 8), which travels with every whole copy of
@@ -35,6 +43,7 @@ from typing import Any, Callable
 
 from rulztrainer import capabilities
 
+from . import guide as G
 from . import rules
 
 VERSION = 2
@@ -87,6 +96,139 @@ NOTE_ROLES = {
     "weight_noise": ("weight_noise", "weight_noise_mode", "weight_noise_bound_norm"),
     "schedule": ("lr_scheduler", "warmup_steps", "warmup_fraction", "lr_min_factor", "lr_cycles"),
 }
+# ---- release 3a: the Guide over the draft
+GOALS = tuple(G.WIZARD_GOALS)
+FOCUSES = tuple(G.CHARACTER_FOCUS)
+# the keys a focus writes (guide.focus_settings, with the references it empties or gives back)
+FOCUS_KEYS = ("probe_face_prompt", "probe_body_prompt", "crop_augment", "likeness_curriculum", "face_weight",
+              "body_weight", "face_loss_weight", "body_loss_weight", "face_refs", "body_refs")
+# the keys the Guide writes by itself (plan A3): its basics, the recommendations its set-up takes, every family's
+# values and the focus's. Use on one of these makes it the app's again (it follows the next model switch); Use on any
+# other key (an offer only: isolation, ...) makes it the owner's
+AUTO_KEYS = frozenset(G.WIZARD_BASICS) | frozenset(G.WIZARD_AUTO) | frozenset(FOCUS_KEYS) | frozenset(
+    k for keys in G.MODEL_WIZARD_AUTO.values() for k in keys)
+# what a scan that arrives after the set-up applies (guide.Guide.scanned without Advanced: the draft has no Advanced
+# switch, so it applies them, but only over the app's values)
+LATE_SCAN_KEYS = ("steps", "resolutions", "look_warmup")
+# the place of the Guide's set-up in app_values' replay (A5): never a form key
+GUIDE_MARK = "\x00guide"
+# the owner's keys (other than INPUT_KEYS and the drivers) the set-up reads, replayed before it in app_values
+GUIDE_INPUTS = ("datasets",)
+# an extra's own settings (shown on the page once the extra is on): the schema keys that start with these prefixes
+EXTRA_PREFIXES = {"resolution_step_up": ("step_up_",), "race": ("race_",), "isolation": ("isolation_",),
+                  "reward_steps": ("reward_",), "selftrain": ("selftrain_",), "region_steer": ("region_steer_",),
+                  "holdout_images": ("holdout_",), "attn_localize": ("attn_localize_",), "id_align": ("id_align_",),
+                  "body_align": ("body_align_",), "likeness_lr_control": ("likeness_lr_",),
+                  "id_loss_weight": ("id_loss_",)}
+
+
+def empty_guide() -> dict:
+    """The Guide's record of a draft that never used it (a fresh draft, a file of 4.87.0 or older, Reset)."""
+    return {"goal": "character", "focus": "face_focus", "set_up": False, "focus_stash": {}, "extras_yes": None,
+            "kinds": None, "model_auto": None}
+
+
+def guide_record(raw) -> dict:
+    """A saved Guide record as the draft reads it: each member that is not the shape it should be takes the empty
+    record's (never a reason to set the file aside: the record only says what the Guide did). The Kinds' and the
+    family values' records are checked again where they are put back (Guide.restore_kinds, restore_model_auto)."""
+    out = empty_guide()
+    if not isinstance(raw, dict):
+        return out
+    if raw.get("goal") in GOALS:
+        out["goal"] = raw["goal"]
+    if raw.get("focus") in FOCUSES:
+        out["focus"] = raw["focus"]
+    if isinstance(raw.get("set_up"), bool):
+        out["set_up"] = raw["set_up"]
+    stash = raw.get("focus_stash")
+    if isinstance(stash, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in stash.items()):
+        out["focus_stash"] = dict(stash)
+    if raw.get("extras_yes") is None or isinstance(raw.get("extras_yes"), bool):
+        out["extras_yes"] = raw.get("extras_yes")
+    for key in ("kinds", "model_auto"):
+        if isinstance(raw.get(key), dict):
+            out[key] = copy.deepcopy(raw[key])
+    return out
+
+
+def gpu_totals(rows) -> tuple:
+    """What of the GPU rows the recommendations read (each card's memory), as a value to compare and cache by."""
+    return tuple(sorted(float(r.get("total") or 0) for r in rows or [] if isinstance(r, dict)))
+
+
+def scan_key(data) -> tuple | None:
+    """What of a dataset scan the recommendations read, as a value to compare and cache by."""
+    if not isinstance(data, dict):
+        return None
+    return (data.get("folder"), data.get("images"), data.get("median_mp"), data.get("outliers"),
+            json.dumps(json_safe(data.get("counts") or {}), sort_keys=True))
+
+
+def same_folders(a, b) -> bool:
+    """Two lists of dataset folders that name the same folders (the picker's own key: case and spelling of a path as
+    Windows reads it, rules.DatasetsControl.key), in any order."""
+    return {rules.DatasetsControl.key(p) for p in a or ()} == {rules.DatasetsControl.key(p) for p in b or ()}
+
+
+def kinds_only(a, b) -> bool:
+    """Two datasets lists (as served) that differ in no more than their rows' Kinds: what the Guide's goal Kinds
+    change (Guide.apply_kind); whose the list is does not move with them."""
+    if not isinstance(a, list) or not isinstance(b, list) or len(a) != len(b):
+        return False
+    return all(isinstance(x, dict) and isinstance(y, dict) and
+               {k: v for k, v in x.items() if k != "kind"} == {k: v for k, v in y.items() if k != "kind"}
+               for x, y in zip(a, b))
+
+
+class DraftGuide(G.Guide):
+    """The classic Wizard's value logic over the draft's form (guide.Guide), its write policy and messages the
+    draft's (Draft._guide_may, Draft._guide_wrote, the request's notices). A set-up that switches the Identity preset
+    on first settles whose each value is (Draft._checkpoint), as a PATCH that switches it on does, so the preset keeps
+    the right record."""
+
+    def __init__(self, draft: "Draft", form):
+        super().__init__(form.w, form)
+        self.draft = draft
+
+    def may_write(self, key: str) -> bool:
+        return self.draft._guide_may(key)
+
+    def wrote(self, key: str) -> None:
+        self.draft._guide_wrote(key)
+
+    def notify(self, text: str, type: str = "info") -> None:  # noqa: A002 - the Guide's name for it
+        self.draft._notify(text, type=type)
+
+    def put(self, key: str, value) -> None:
+        d = self.draft
+        if (key == "preset_toggle" and value is True and not self.w[key].value and d._judging is not None
+                and self.may_write(key)):
+            d._checkpoint(d._judging, {}, set())
+        super().put(key, value)
+
+    def trigger_changed(self) -> None:
+        """The probe prompts name the subject: they follow a new trigger word while they are the recipe's own
+        (webui.Wizard.trigger_changed: set up, the Identity preset on), as the Guide's writes (the app's keys only)."""
+        from rulztrainer.config import PRESET_PROBE_PROMPTS
+
+        if not self.set_up or not self.w["preset_toggle"].value:
+            return
+        face_p, body_p = PRESET_PROBE_PROMPTS["identity"]
+        for key, template in (("probe_face_prompt", face_p), ("probe_body_prompt", body_p)):
+            cur = (self.w[key].value or "").strip()
+            if cur and cur.startswith(template.split("{trigger}")[0]):
+                want = template.format(trigger=(self.w["trigger_word"].value or "").strip() or "the character")
+                if cur != want:
+                    self.put(key, want)
+
+    def fill_refs(self) -> None:
+        """New datasets and no references yet: the datasets become the references (webui.Wizard.fill_refs)."""
+        if not self.set_up:
+            return
+        keys = [k for k in ("face_refs", "body_refs") if not (self.w[k].value or "").strip() and k in self.recs
+                and self.recs[k][0]]
+        self.apply(keys)
 
 
 class _Quiet(logging.Filter):
@@ -230,6 +372,23 @@ class BadPatch(ValueError):
         self.message, self.keys = message, keys or []
 
 
+class GuideRefused(ValueError):
+    """A Guide request the draft does not take as it is (409 with `code`): nothing changed."""
+
+    def __init__(self, code: str, message: str, keys: list[str] | None = None):
+        super().__init__(message)
+        self.code, self.message, self.keys = code, message, keys or []
+
+
+class GuideFailed(RuntimeError):
+    """A Guide request that raised while it wrote: the draft was put back (or reset to a fresh one); the message says
+    which."""
+
+
+class NoiseRefused(ValueError):
+    """The noise check's one-off Start refused (hidden for the model, or no LoRA file listed): nothing started."""
+
+
 def new_id() -> str:
     """A draft id: 16 hex digits, made when a draft starts from nothing."""
     return secrets.token_hex(8)
@@ -298,7 +457,7 @@ def from_version_1(data: dict) -> dict:
             engine[key] = data[key]
     form = {k: v for k, v in data["form"].items() if k not in rules.DEVICE_KEYS}
     return {"rev": data["rev"], "form": form, "origins": None, "base": None, "base_source": None, "engine": engine,
-            "kept": {}}
+            "kept": {}, "guide": None}
 
 
 class Draft:
@@ -312,13 +471,27 @@ class Draft:
     skipped, and the answer's fields[key].visible is its opposite."""
 
     def __init__(self, factory: Callable[..., Any], path=None, log: Callable[[str], None] | None = None,
-                 gpus: Callable[[], list[str]] | None = None, link_clash: Callable[[str, str], str] | None = None):
+                 gpus: Callable[[], list[str]] | None = None, link_clash: Callable[[str, str], str] | None = None,
+                 gpu_stats: Callable[[], list] | None = None, scan: Callable[..., dict | None] | None = None):
         self.factory = factory
+        # the Guide's inputs that are not settings (release 3a): this machine's GPU rows (Hooks.gpu_stats, nvidia-smi
+        # through webui.gpu_stats_cached) and the dataset scan (webui.datasets_summary(paths, control_dirs)), both read
+        # outside the draft's lock and kept in memory only (never in the file, Undo or a roll-back); None: no rows /
+        # no scan (the recommendations then assume what the classic Wizard assumes without them)
+        self.gpu_stats = gpu_stats
+        self.scan = scan
+        self._smi: list[dict] = []
+        self._data: dict | None = None  # the last scan
+        self._data_paths: tuple | None = None  # the ticked folders it was made for
+        self._guide_force = False  # the Guide writes whoever set the key (an explicit request: set-up, Use ...)
+        self._guide_written: set[str] | None = None  # while set, each key the Guide wrote
         # webui.link_clash_message (Hooks.link_clash): the either-or note under transformer_link while both a link and
         # a file are set, added here and not in the shared engine (the classic page and the model rules stay as they are)
         self.link_clash = link_clash
         self.path = Path(path) if path is not None else None
         self.log = log or (lambda line: print(line, flush=True))
+        self._smi_read = False  # (the GPU rows are read the first time the Guide needs them: opening the draft never
+        # starts nvidia-smi; a draft restored set up reads them as it restores, see _restore_guide)
         self.gpus = gpus
         self.hidden: Callable[[str], bool] = self._table_hidden
         self.lock = threading.RLock()
@@ -436,7 +609,85 @@ class Draft:
             # headless form leaves to its owner: the picker's flag is what fields["datasets"]["shows"] reads
             picker.set_probe_visible(bool(isolation.value))
             isolation.on_value_change(lambda e, p=picker: p.set_probe_visible(bool(e.value)))
+        # the Guide over this form (release 3a), told of every load's end as the classic Wizard is: the loaded values
+        # are the config's own (focus and family values read again, nothing applied)
+        guide = DraftGuide(self, form)
+        guide.smi, guide.data = list(self._smi), self._data
+        form.draft_guide = guide
+        form.load_end_listeners.append(guide.after_load)
+        model = form.w.get("model_preset")
+        if model is not None:  # (the classic Wizard's own model handler, at the same point: inside the switch, before
+            # the engine's deferred jobs; only during a PATCH of this draft's form)
+            model.on_value_change(lambda _e, f=form: self._on_model(f))
         return form
+
+    def _on_model(self, form) -> None:
+        if form is not self.form or self._judging is None or self._guide_force or not form.draft_guide.set_up:
+            return
+        g = form.draft_guide
+        g.refresh()
+        g.follow_model_auto()
+
+    # ---- the Guide (release 3a)
+    @property
+    def guide(self) -> DraftGuide:
+        return self.form.draft_guide
+
+    def _guide_may(self, key: str) -> bool:
+        """The Guide's write policy: the datasets' Kinds always (the Guide's own record keeps a Kind set by hand); on an
+        explicit request every key; by itself only a key whose value is the app's ("follow unless I set it")."""
+        return key == "datasets" or self._guide_force or key not in self._origins
+
+    def _guide_wrote(self, key: str) -> None:
+        if self._guide_written is not None and key != "datasets":
+            self._guide_written.add(key)
+
+    @contextlib.contextmanager
+    def _guiding(self, force: bool):
+        """The Guide writes in here: `force` for an explicit request; yields the set of keys it wrote."""
+        was = (self._guide_force, self._guide_written)
+        written: set[str] = set()
+        self._guide_force, self._guide_written = force, written
+        try:
+            yield written
+        finally:
+            self._guide_force, self._guide_written = was
+
+    def _guide_state(self, guide: DraftGuide | None = None) -> dict:
+        """The Guide's record as the file keeps it (guide_record's shape)."""
+        g = guide or self.guide
+        return {"goal": g.goal, "focus": g.focus, "set_up": bool(g.set_up), "focus_stash": dict(g.focus_stash),
+                "extras_yes": getattr(g, "extras_yes", None), "kinds": g.kind_state(),
+                "model_auto": g.model_auto_state()}
+
+    def _restore_guide(self, form, raw) -> None:
+        """A saved Guide record onto the Guide of a form whose values are in (restore, Undo, a replacement from a
+        state): goal, focus, the focus stash, the extras' answer, the set-up flag, then the Kinds' record and the
+        family values' record, which restore_model_auto decides for the form as it is (not set up: fresh; set up and
+        the record fits the form's family: it; else the family noted with nothing applied). Nothing is applied."""
+        rec = guide_record(raw)
+        g = form.draft_guide
+        g.goal, g.focus = rec["goal"], rec["focus"]
+        g.focus_stash = dict(rec["focus_stash"])
+        if rec["extras_yes"] is not None:
+            g.extras_yes = rec["extras_yes"]
+        elif hasattr(g, "extras_yes"):
+            del g.extras_yes
+        g.set_up = rec["set_up"]
+        g.restore_kinds(rec["kinds"])
+        g.restore_model_auto(rec["model_auto"])
+        g.focus_loads = getattr(form, "loads", 0)
+        if g.set_up and not self._smi_read:  # (a set-up draft's app values depend on the rows: read them once)
+            self._smi = self._read_gpus() or self._smi
+        g.smi, g.data = list(self._smi), self._data
+        try:
+            cfg = form.to_config()
+            if cfg.preset == "identity":
+                g.focus = G.character_focus(cfg)
+            g.family = g.family_of(cfg)
+            g.recs = g.recommend(cfg)
+        except Exception:  # noqa: BLE001 - a form that gives no config, or one the recommendations cannot read (a
+            return  # NUL in a file name: os.stat refuses it): no recommendations until it does; the draft still loads
 
     def _table_hidden(self, key: str) -> bool:
         """Draft.hidden: whether the classic page hides `key` for the values the form holds now (rules.VISIBLE)."""
@@ -511,7 +762,8 @@ class Draft:
         if bad:
             raise ValueError(bad)
         return {"id": ident, "rev": rev, "form": data["form"], "origins": origins, "base": data.get("base"),
-                "base_source": data.get("base_source"), "engine": data["engine"], "kept": kept}
+                "base_source": data.get("base_source"), "engine": data["engine"], "kept": kept,
+                "guide": data.get("guide")}  # (absent before 4.88.0: not set up; guide_record reads any shape)
 
     def _set_aside(self, reason: str) -> None:
         bad = self.path.with_name(self.path.name + ".bad")
@@ -554,6 +806,7 @@ class Draft:
             for member, attr in PICK_MEMBERS.items():
                 if member in picks:
                     setattr(picker, attr, set(picks[member]))
+        self._restore_guide(form, data.get("guide"))  # (last: restore_model_auto reads the family of the form as put back)
 
     def _load(self, state: dict | None = None, fallback: bool = True) -> tuple[str, str | None] | None:
         """The saved draft, or a fresh form. Given `state` (a whole copy _state() made: a failed change's roll-back,
@@ -652,7 +905,8 @@ class Draft:
         if isinstance(picker, rules.PickHistory):  # (the draft's own: the classic page's saved state has none)
             kept["picks"] = {member: sorted(getattr(picker, attr)) for member, attr in PICK_MEMBERS.items()}
         return json_safe({"form": values, "origins": sorted(self._origins), "base": self.form.base_state(),
-                          "base_source": self._base_source, "engine": engine, "kept": kept})
+                          "base_source": self._base_source, "engine": engine, "kept": kept,
+                          "guide": self._guide_state()})
 
     def _save(self, state: dict) -> str | None:
         """Write the file whole or not at all; the reason when it could not be written."""
@@ -735,11 +989,13 @@ class Draft:
     def _read_config(self) -> tuple[dict | None, Any]:
         """Under the lock: (the config, then either the issues already known or a copy of the config for the run's own
         check). What the classic page refuses on Save and Start (to_config: "A setting is invalid") is the one issue."""
+        self._cfg_read = None
         try:
             cfg = self.form.to_config()
         except Exception as e:  # noqa: BLE001 - the form holds what to_config refuses: an issue
             text = str(e) if isinstance(e, (TypeError, ValueError)) else f"{type(e).__name__}: {e}"
             return None, [{"message": f"A setting is invalid: {text}"}]
+        self._cfg_read = cfg  # (the answer's Guide part reads it: _guide_answer)
         try:
             config = json_safe(cfg.to_dict())
             check = copy.deepcopy(cfg)
@@ -814,10 +1070,72 @@ class Draft:
                 item["note"] = notes[key]
             fields[key] = item
         undo = {"what": self._undo["what"], "rev": self._undo["rev"]} if self._undo is not None else None
+        guide, offers = self._guide_answer(getattr(self, "_cfg_read", None), shown)
         body = {"version": VERSION, "id": self.id, "rev": self.rev, "values": json_safe(values), "fields": fields,
                 "config": config, "issues": [], "base": json_safe(self._base_source), "undo": undo,
-                "notices": list(self._notices), "errors": list(self._errors)}
+                "guide": guide, "offers": offers, "notices": list(self._notices), "errors": list(self._errors)}
         return body, pending
+
+    def _guide_answer(self, cfg, shown: Callable[[str], bool]) -> tuple[dict, list]:
+        """The answer's `guide` and `offers` (release 3a): the Guide's state, each extra's place on the page, and the
+        recommendations for the draft as it is (guide.wizard_recommendations with the Guide's goal, GPU rows, scan and
+        focus; worked out here, so they are current on every answer without changing anything). An offer is
+        {"key", "value", "text", "reason", "applied", "auto", "visible"}: `applied` when the control holds the value
+        (guide._same, the classic row's test), `auto` when the Guide writes that key by itself (AUTO_KEYS: Use then
+        makes it the app's), `text` the classic row's words for the value. No offers while the form gives no config."""
+        g = self.guide
+        offers: list[dict] = []
+        focus = g.focus
+        family = g.family
+        if cfg is not None:
+            try:
+                family = g.family_of(cfg)
+            except Exception:  # noqa: BLE001 - the Guide's last family
+                pass
+            if cfg.preset == "identity":
+                focus = G.character_focus(cfg)
+            try:
+                recs = G.wizard_recommendations(cfg, g.goal, g.smi, g.data, focus)
+            except Exception as e:  # noqa: BLE001 - only the offers: the draft answers without them
+                self._errors.append(f"The recommendations could not be worked out: {type(e).__name__}: {e}")
+                recs = {}
+            keys = set(self.keys())
+            for key, (value, reason) in recs.items():
+                if key not in keys:
+                    continue
+                ctl = self.control(key)
+                offers.append({"key": key, "value": json_safe(value), "text": G._show(ctl, value),
+                               "reason": f"{reason[:1].upper()}{reason[1:]}." if reason else "",
+                               "applied": G._same(ctl.value, value), "auto": key in AUTO_KEYS,
+                               "visible": shown(key)})
+        extras = {}
+        for ex in G.EXPERIMENTS:
+            key = ex["key"]
+            if key not in self.form.w:
+                continue
+            try:
+                when = ex.get("when")
+                ok = when is None or bool(when(g))
+                if ex["group"] in G.LIKENESS_GROUPS:
+                    ok = ok and g.is_character()
+                on = g.experiment_on(ex)
+            except Exception:  # noqa: BLE001 - a predicate that cannot read the form now: shown, off
+                ok, on = True, False
+            extras[key] = {"shown": ok and shown(key), "on": bool(on), "off": json_safe(g.experiment_off(ex))}
+        yes = getattr(g, "extras_yes", None)
+        model_auto = g.model_auto_state()
+        guide = {"goal": g.goal, "focus": focus, "set_up": bool(g.set_up), "extras_yes": yes,
+                 # (not answered yet: the classic Extras page shows Yes when an extra is already on, a loaded config)
+                 "extras_open": yes if yes is not None else any(e["on"] for e in extras.values()),
+                 # (the family of the config served, not the Guide's last refresh: a fresh draft and one brought in
+                 # answer alike)
+                 "family": family,
+                 "model_auto": json_safe(model_auto), "extras": extras,
+                 "gpus": [json_safe({k: r.get(k) for k in ("index", "name", "total")}) for r in g.smi],
+                 "scan": None if g.data is None else json_safe({k: g.data.get(k) for k in
+                                                               ("images", "captioned", "median_mp", "outliers",
+                                                                "missing")})}
+        return guide, offers
 
     def _finish(self, body: dict, pending) -> dict:
         body["issues"] = self._issues(pending)
@@ -847,11 +1165,24 @@ class Draft:
                             key=lambda k: (page.get(k, len(page)), k))
             preset = ["preset_toggle"] if "preset_toggle" in drivers and "preset_toggle" in self._origins else []
             rest = self._order({k: None for k in drivers if k in self._origins and k != "preset_toggle"})
-            replay = [(k, json_safe(values.get(k))) for k in inputs + preset + rest]
+            replay = [(k, json_safe(values.get(k))) for k in inputs]
+            g = self.guide
+            if g.set_up:  # (plan A5: the app's value of a set-up draft is the Guide's set-up for its goal and focus,
+                # on the owner's model; the model-selecting drivers first, then the set-up, then the preset and the rest)
+                # (and what else the set-up reads of the owner's: the datasets, a driver, for the references it fills
+                # and the goal's Kinds)
+                selecting = [k for k in rest if k in G.Guide.MODEL_SELECTING or k in FIRST_KEYS[:3]
+                             or k in GUIDE_INPUTS]
+                rest = [k for k in rest if k not in selecting]
+                selecting += [k for k in GUIDE_INPUTS if k in self._origins and k not in drivers]
+                replay += [(k, json_safe(values.get(k))) for k in selecting]
+                replay.append((GUIDE_MARK, [g.goal, g.focus, list(gpu_totals(self._smi)),
+                                            json.dumps(scan_key(self._data))]))
+            replay += [(k, json_safe(values.get(k))) for k in preset + rest]
             arch = self.form.rules.explicit_arch
             out = {}
             for key in keys:
-                skip = key if key in drivers or key in INPUT_KEYS else None
+                skip = key if key in drivers or key in INPUT_KEYS or key in GUIDE_INPUTS else None
                 snap = self._shadow(replay, values, skip, arch)
                 out[key] = snap.get(key)
             return out
@@ -870,6 +1201,9 @@ class Draft:
             for key, _plain in replay:
                 if key == skip:
                     continue
+                if key == GUIDE_MARK:
+                    self._shadow_guide(form, _plain[0], _plain[1], done)
+                    continue
                 ctl = form.w[key] if key in form.w else form.extras[key]
                 try:
                     ctl.value = copy.deepcopy(values.get(key))
@@ -884,6 +1218,19 @@ class Draft:
             self._app_cache.clear()
         self._app_cache[fingerprint] = snap
         return snap
+
+    def _shadow_guide(self, form, goal: str, focus: str, done: set) -> None:
+        """A5 on a form for the app's values: the Guide's first set-up for `goal` (the classic Guide, writing every
+        key), with this process's GPU rows and scan, then `focus` for a character; the keys it wrote count as set for
+        the Alpha rule as the owner's do not (Alpha follows Rank there as in the set-up)."""
+        sg = G.Guide(form.w, form)
+        sg.smi, sg.data = list(self._smi), self._data
+        form.load_end_listeners.append(sg.after_load)
+        sg.goal = goal if goal in GOALS else "character"
+        sg.set_up_identity()
+        if sg.goal == "character" and focus in FOCUSES and focus != sg.focus:
+            sg.set_focus(focus)
+        form.load_end_listeners.remove(sg.after_load)
 
     # ---- PATCH
     def _parse(self, body) -> tuple[str, int, dict, list]:
@@ -1063,6 +1410,8 @@ class Draft:
                 continue
             if key == "merge_loras" and experts_only(after.get(key), baseline.get(key)):
                 continue  # (a family change put the experts to "both": whose the rows are does not move)
+            if key == "datasets" and kinds_only(after.get(key), baseline.get(key)):
+                continue  # (the Guide's goal Kinds: whose the list is does not move; its own record keeps the Kinds)
             if key in rules.PRODIGYPLUS_LOCKS and (
                     key in held_after or (key in held_before and after.get(key) == json_safe(held_before[key]))):
                 continue
@@ -1091,13 +1440,127 @@ class Draft:
     def patch(self, body) -> tuple[int, dict]:
         """(HTTP status, body): 200 with the draft, "skipped" and "overridden"; 400 for a body or key it does not
         take (nothing applied); 409 with the current draft when `id` or `rev` is not the draft's."""
+        prescan = self._prescan(body)  # (outside the lock: a new dataset list's scan, for the Guide)
         with self._request():
-            status, out, pending = self._patch(body)
+            status, out, pending = self._patch(body, prescan)
         if pending is not None:  # (after the lock: the answer's issues, or the 409's draft's)
             self._finish(out["draft"] if status == 409 else out, pending)
         return status, out
 
-    def _patch(self, body) -> tuple[int, dict, Any]:
+    # ---- the Guide's inputs: the dataset scan and the GPU rows, read outside the lock
+    def _prescan(self, body) -> tuple | None:
+        """A PATCH that sets the datasets: (the ticked folders it asks for, the scan of them) when there is a scan hook,
+        read before the lock is taken (it reads the folders); used only when the PATCH leaves exactly those folders
+        ticked. None otherwise."""
+        if self.scan is None or not isinstance(body, dict) or not isinstance(body.get("set"), dict):
+            return None
+        rows = body["set"].get("datasets")
+        if not isinstance(rows, list):
+            return None
+        paths = tuple(str(d.get("path") or "").strip() for d in rows if isinstance(d, dict)
+                      and str(d.get("path") or "").strip())
+        # the same ticked folders as the scan held (a change of a row's repeats, weight, resolutions, Kind ...): no new
+        # scan, as the classic page rescans only on a change of the ticks (the scan lists the folders and opens up to
+        # 300 image headers: typing in Repeats must not wait for it). The scan reads only the paths (no control dirs).
+        known = self._data_paths
+        if known is not None and same_folders(paths, known):
+            return None
+        return paths, self._read_scan(paths)
+
+    def _read_scan(self, paths: tuple) -> dict | None:
+        if self.scan is None or not paths:
+            return None
+        try:
+            data = self.scan(list(paths))
+        except Exception as e:  # noqa: BLE001 - no scan: the recommendations assume none (as without photos)
+            self.log(f"[new ui] the dataset scan for the guide failed: {type(e).__name__}: {e}")
+            return None
+        return copy.deepcopy(data) if isinstance(data, dict) else None
+
+    def _read_gpus(self) -> list[dict] | None:
+        """This machine's GPU rows (Hooks.gpu_stats), None when there is no hook or it failed (the rows held stay)."""
+        if self.gpu_stats is None:
+            return None
+        try:
+            rows = self.gpu_stats()
+        except Exception as e:  # noqa: BLE001 - the rows held stay
+            self.log(f"[new ui] the GPU rows for the guide could not be read: {type(e).__name__}: {e}")
+            return None
+        self._smi_read = True
+        return [dict(r) for r in rows or [] if isinstance(r, dict)]
+
+    def _ticked(self) -> tuple:
+        picker = self.form.w.get("datasets")
+        return tuple(getattr(picker, "selected", None) or ())
+
+    def _take_inputs(self, smi: list[dict] | None = None, scan: tuple | None = None) -> dict:
+        """Under the lock: GPU rows and a scan read outside it put in (a scan only when it was made for the folders
+        ticked now; a dataset list that changed since forgets the last scan). {"gpus": changed, "scan": changed}."""
+        g = self.guide
+        out = {"gpus": False, "scan": False}
+        if smi is not None and gpu_totals(smi) != gpu_totals(self._smi):
+            self._smi = list(smi)
+            out["gpus"] = True
+        g.smi = list(self._smi)
+        ticked = self._ticked()
+        if scan is not None and same_folders(scan[0], ticked):
+            # (the folders it was made for are noted even when nothing new came: the next PATCH of the same ticks
+            # does not scan again, _prescan)
+            changed = scan_key(scan[1]) != scan_key(self._data)
+            self._data, self._data_paths = scan[1], ticked
+            out["scan"] = changed and scan[1] is not None
+        elif self._data_paths is not None and not same_folders(self._data_paths, ticked):
+            self._data, self._data_paths = None, None  # (the classic forget_scan: not the folders ticked now)
+        g.data = self._data
+        return out
+
+    def _late_scan(self) -> None:
+        """A scan that arrived after the set-up (plan A7, the classic Wizard's scanned() with Advanced off, the draft
+        having no Advanced switch): the steps, resolutions and look warm-up it recommends go in, over the app's values
+        only; save every, sample every and keep checkpoints stay offers. Says what was set and what is offered."""
+        g = self.guide
+        if not g.set_up:
+            return
+        g.refresh()
+        keys = [k for k in LATE_SCAN_KEYS if k in g.recs]
+        was = {k: copy.deepcopy(self.form.w[k].value) for k in keys}
+        g.apply(keys)
+        done = [k for k in keys if not G._same(self.form.w[k].value, was[k])]
+        if done:
+            self._notify("The photo scan set " + ", ".join(
+                f"{spec_labels().get(k, k)} to {G._show(self.form.w[k], self.form.w[k].value)}" for k in done),
+                type="info")
+        offered = [k for k in ("save_every", "sample_every", "keep_checkpoints")
+                   if k in g.recs and not G._same(self.form.w[k].value, g.recs[k][0])]
+        if offered:
+            self._notify("New suggestions after the photo scan (Use takes them): "
+                         + ", ".join(spec_labels().get(k, k) for k in offered), type="info")
+
+    def _guide_after(self, asked: dict, resets: set, prescan: tuple | None) -> None:
+        """After a PATCH applied its keys (inside its roll-back, before rule 3 judges): what the classic Wizard does on
+        the same change, by itself, so only over the app's values (_guide_may): a dataset change gives the goal's
+        Kinds, forgets or takes the scan, and fills empty references; then the recommendations (and a model switch's
+        family values and their give-back: Guide.refresh); a scan that arrived after the set-up applies its values."""
+        g = self.guide
+        touched = set(asked) | set(resets)
+        with self._guiding(False):
+            try:
+                if "trigger_word" in touched:
+                    g.trigger_changed()
+                if "datasets" in touched:
+                    g.apply_kind()
+                got = self._take_inputs(scan=prescan if "datasets" in touched else None)
+                g.refresh()
+                if "datasets" in touched:
+                    g.fill_refs()
+                if got["scan"]:
+                    self._late_scan()
+            except (OSError, TypeError, ValueError) as e:  # a form the Guide cannot read (a NUL in a file name:
+                # os.stat refuses it): the owner's change still applies, without the Guide's reactions (as the
+                # classic page's handlers are reported and the change stays)
+                self._errors.append(f"The guide could not follow this change: {type(e).__name__}: {e}")
+
+    def _patch(self, body, prescan: tuple | None = None) -> tuple[int, dict, Any]:
         try:
             ident, rev, changes, resets = self._parse(body)
         except BadPatch as e:
@@ -1165,6 +1628,8 @@ class Draft:
                 # capability's [] (what a restart from the file would do too); either is `overridden`
                 self.form.rules.apply_family_support()
                 self.form.rules.settle()
+            self._guide_after(asked, reset_done, prescan)  # (release 3a: what the Guide does by itself on the change)
+            self.form.rules.settle()
             self._judge(before, judging, asked, reset_done)
         except Exception as e:  # noqa: BLE001 - checked before setting: a change that still raises leaves the
             self._judging = None  # form half-changed, so the draft goes back to its state before this PATCH
@@ -1230,7 +1695,7 @@ class Draft:
             undo = {"state": before, "rev": self.rev, "what": what}
             self.generation += 1  # (a replacement from a config does not go through _load)
             if config is None:
-                self._load({"kept": {}, "base": None, "base_source": None, "engine": {}, **state,
+                self._load({"kept": {}, "base": None, "base_source": None, "engine": {}, "guide": None, **state,
                             "origins": state.get("origins") or []}, fallback=False)  # (raises: nothing changed)
             try:
                 if config is not None:
@@ -1305,8 +1770,25 @@ class Draft:
         goes by value (a Load after the preset loses the owner's mark on values equal to the app's: the known limit of
         by value)."""
         loaded = isinstance(state.get("base"), dict) and not (state.get("engine") or {}).get("preset_snapshot")
-        return self._checked(ident, rev, lambda: self._replace(state={**state, "origins": None}, source="classic",
-                                                               name="", what=what, by_value=not loaded))
+
+        def inner():
+            body, pending = self._replace(state={**state, "origins": None}, source="classic", name="", what=what,
+                                          by_value=not loaded)
+            # release 3a: the family values the classic Wizard put in (its wizard_model_auto, as the Guide's record
+            # restore_model_auto kept for the form's family) and that still hold them are the app's: they follow the
+            # next model switch as they would have there
+            g = self.guide
+            mapped = {k for k, v in g.model_auto_applied.items()
+                      if k in self._origins and k in self.form.w and G._same(self.form.w[k].value, v)}
+            if mapped:
+                self._origins -= mapped
+                failed = self._save(self._state())
+                if failed:
+                    self._errors.append(f"The draft could not be saved: {failed}")
+                body, pending = self._body()
+            return body, pending
+
+        return self._checked(ident, rev, inner)
 
     def reset_checked(self, ident, rev, what: str) -> tuple[int, dict]:
         """Reset of the whole draft: the state of a fresh draft on this machine (fresh_state), every value the app's
@@ -1373,6 +1855,284 @@ class Draft:
 
         return self._checked(ident, rev, inner, answer=False)
 
+    def noise_config_checked(self, ident, rev) -> tuple[int, Any]:
+        """The noise check's one-off Start (plan A9): (200, (the config with the noise check on, the emptied boxes))
+        when (ident, rev) is the draft's, else (409, the rev answer). The config is read with noise_run switched on
+        and the switch put back at once, in the same hold of the lock (no rule is wired to it, nothing is saved, the
+        rev stays): the draft never keeps it on. Raises NoiseRefused where the classic page hides the noise check (Wan
+        2.2 A14B: two experts) and when no LoRA file is listed; what to_config raises otherwise."""
+        def inner():
+            if self.hidden("noise_run"):
+                raise NoiseRefused("The probe noise check is not available for this model (Wan 2.2 A14B trains two "
+                                   "experts).")
+            if not str(self.control("noise_files").value or "").strip():
+                raise NoiseRefused("List one or more LoRA files for the noise check first (two from one run is best).")
+            ctl = self.control("noise_run")
+            was = ctl.value
+            try:
+                ctl.value = True
+                cfg = self.form.to_config()
+                emptied = list(getattr(self.form, "emptied", None) or [])
+            finally:
+                ctl.value = was
+            return cfg, emptied
+
+        return self._checked(ident, rev, inner, answer=False)
+
+    # ---- recipes (release 3a, plan A8): the files are recipes.py's; the draft gives its values and takes a recipe's
+    def recipe_values(self, ident=None, rev=None) -> tuple[int, Any]:
+        """(200, (the draft's values as served, a fresh draft's values on this machine)) for a recipe's differences;
+        with (ident, rev) given, (409, the rev answer) when they are not the draft's."""
+        def inner():
+            return json_safe(self.form.snapshot(self._values)), self.fresh_state()["form"]
+
+        if ident is None:
+            with self._request():
+                return 200, inner()
+        return self._checked(ident, rev, inner, answer=False)
+
+    def apply_recipe_checked(self, ident, rev, settings: dict, keep: set, name: str, what: str) -> tuple[int, dict]:
+        """A recipe's values in place of the draft's, as Run again replaces it (one Undo): a fresh draft on this
+        machine gets the draft's run-bound values (`keep`: the job, folders, files, references, trigger ...) and then
+        the recipe's, set as a PATCH sets them (its order, its refusals: a value refused is left out and said); every
+        key the recipe does not hold is the app's value. Whose each value is: the recipe's values the owner's, the
+        run-bound keys as they were. The Guide's record stays (goal, focus, set-up, Kinds), its family values' record
+        decided again for the new form (restore_model_auto)."""
+        def inner():
+            current = json_safe(self.form.snapshot(self._values))
+            known = set(self.keys())
+            kept = {k: current[k] for k in keep if k in current}
+            mine = {k: v for k, v in settings.items() if k in known and k not in keep}
+            scratch = Draft(self.factory, None, log=lambda _line: None, gpus=self.gpus)
+            scratch._smi, scratch._smi_read, scratch._data = list(self._smi), True, copy.deepcopy(self._data)
+            g = self.guide
+            if g.set_up:
+                # a set-up draft's other keys are the app's values with the set-up in (A5): the scratch draft is set
+                # up for the same goal and focus first, so the keys the recipe does not hold get them, and the family
+                # values (and their record) are the ones the set-up put in on the scratch's model
+                both = {**kept, **mine}
+                status, out = scratch.patch({"id": scratch.id, "rev": scratch.rev, "set": {
+                    k: both[k] for k in (*FIRST_KEYS[:3], *G.Guide.MODEL_SELECTING) if k in both}})
+                if status != 200:
+                    raise ValueError(out.get("message") or f"the recipe could not be applied ({status})")
+                status, out = scratch.guide_setup_checked(scratch.id, scratch.rev, g.goal,
+                                                          g.focus if g.goal == "character" else None)
+                if status != 200:
+                    raise ValueError(out.get("message") or f"the recipe could not be applied ({status})")
+            status, out = scratch.patch({"id": scratch.id, "rev": scratch.rev, "set": {**kept, **mine}})
+            if status != 200:
+                raise ValueError(out.get("message") or f"the recipe could not be applied ({status})")
+            skipped = {s["key"]: s["reason"] for s in out.get("skipped") or []}
+            with scratch._request():
+                state = scratch._state()
+                applied = dict(scratch.guide.model_auto_applied)
+                prev = dict(scratch.guide.model_auto_prev)
+                family = scratch.guide.model_auto_family
+            # the run-bound values come over as they were, whatever the scratch form's rules say now (a hidden or
+            # greyed-out box keeps what it held: the noise files on Wan 2.2 A14B, as a restart keeps them)
+            for k, v in kept.items():
+                state["form"][k] = copy.deepcopy(v)
+            origins = ({k for k in mine if k not in skipped} | {k for k in kept if k in self._origins})
+            # the family values' record, decided for the new values as after a Load: kept only for the values the
+            # set-up put in that the new draft still holds and that are the app's (a recipe value is the owner's:
+            # nothing to give back over it); restore_model_auto then checks it fits the new form's family
+            hold = {k: v for k, v in applied.items()
+                    if k not in origins and rows_same(json_safe(state["form"].get(k)), json_safe(v))}
+            model_auto = ({"family": family, "applied": hold, "prev": {k: v for k, v in prev.items() if k in hold}}
+                          if g.set_up and family else None)
+            state["guide"] = {**self._guide_state(), "model_auto": model_auto}
+            unknown = sorted(k for k in settings if k not in known)
+            body, pending = self._replace(state=state, origins=origins, source="recipe", name=name, what=what)
+            if skipped or unknown:
+                text = "; ".join([f"{k} ({why})" for k, why in skipped.items() if k in mine]
+                                 + [f"{k} (not a setting of this version)" for k in unknown])
+                if text:
+                    self._notify(f"Not applied from the recipe: {text}", type="warning")
+                    body["notices"] = list(self._notices)
+            return body, pending
+
+        return self._checked(ident, rev, inner)
+
+    # ---- the Guide's requests (release 3a): each one change with one Undo, decided under the lock with its id and rev
+    def _guide_op(self, run: Callable[[set], Any], *, force: bool, what: str, owners: Callable[[set], set] | None = None,
+                  undo: bool = True) -> tuple[dict, Any]:
+        """Under the lock, the (id, rev) checked: `run(written)` makes the Guide's writes (`force`: whoever set each
+        key; else only the app's), the engine settles, then whose each value is: rule 3 for what the rules changed,
+        every key the Guide wrote the app's, then the keys `owners(written)` gives the owner's (Use on an offer-only
+        key). A change of the values or of the Guide's record is a new rev, saved, with one Undo (`what`) when `undo`.
+        Anything that raises puts the draft back as it was (as a PATCH that raises). (the answer, what _finish works its
+        issues out from)."""
+        before = self._state()
+        self._judging = judging = {"baseline": json_safe(before["form"]), "flags": self._flags(self.form),
+                                   "held": dict(self.form.rules.prodigyplus_held)}
+        try:
+            with self._guiding(force) as written:
+                run(written)
+                self.form.rules.settle()
+            self._judge(before, judging, {}, set())
+            self._origins -= written
+            if owners is not None:
+                self._origins |= owners(written)
+        except Exception as e:  # noqa: BLE001 - the draft goes back to its state before this request
+            self._judging = None
+            reset = self._load(before)
+            text = f"The guide could not do it ({type(e).__name__}: {e})"
+            raise GuideFailed(text + ("; the draft is as it was." if reset is None else
+                                      ", and the draft could not be put back as it was: it was reset to a fresh draft."))
+        finally:
+            self._judging = None
+        if self._commit(before) and undo:
+            self._undo = {"state": before, "rev": self.rev - 1, "what": what}
+        return self._body()
+
+    def guide_setup_checked(self, ident, rev, goal: str, focus: str | None = None,
+                            what: str = "Set up for the goal", builtin: bool = False) -> tuple[int, dict]:
+        """POST /draft/guide/setup: the set-up for a goal (and a focus) as one change with one Undo; a built-in recipe
+        (`builtin`) is Reset for its goal whatever the state. The GPU rows are read first, outside the lock."""
+        smi = self._read_gpus()
+
+        def inner():
+            self._take_inputs(smi=smi)
+            g = self.guide
+            if builtin:
+                run = self._builtin(goal)
+            elif not g.set_up:
+                run = self._first_setup(goal, focus)
+            else:
+                run = self._reset_for(goal, focus)
+            return self._guide_op(run, force=True, what=what)
+
+        return self._checked(ident, rev, inner)
+
+    def _first_setup(self, goal: str, focus: str | None) -> Callable[[set], None]:
+        def run(_written):
+            g = self.guide
+            g.set_goal(goal)  # (not set up: only the choice changes)
+            g.set_up_identity()  # (a form that already has the Identity preset keeps its values: the classic set-up)
+            if focus is not None and goal == "character":
+                g.set_focus(focus)
+        return run
+
+    def _reset_for(self, goal: str, focus: str | None) -> Callable[[set], None]:
+        def run(_written):
+            g = self.guide
+            if goal != g.goal:
+                g.set_goal(goal)  # (set up: the new goal's recommended setup goes in, as Reset)
+            else:
+                g.reset()
+            if focus is not None and goal == "character":
+                g.set_focus(focus)
+        return run
+
+    def _builtin(self, goal: str) -> Callable[[set], None]:
+        def run(_written):
+            g = self.guide
+            if goal != g.goal:
+                g.set_goal(goal)
+            if not g.set_up or goal == g.goal:
+                g.reset()  # (forced: the goal's setup over whatever the form holds)
+        return run
+
+    def guide_focus_checked(self, ident, rev, focus: str) -> tuple[int, dict]:
+        """POST /draft/guide/focus: one of the five focuses (the character goal, set up): its probes, references,
+        crops and weights written whoever set them, one Undo. GuideRefused when the draft is not set up or the goal
+        is not character."""
+        def inner():
+            g = self.guide
+            if not g.set_up:
+                raise GuideRefused("not_set_up", "Set the guide up first (pick a goal).")
+            if g.goal != "character":
+                raise GuideRefused("goal", "A focus is for a character / person LoRA.")
+            return self._guide_op(lambda _w: g.set_focus(focus), force=True,
+                                  what=f"Focus: {G.CHARACTER_FOCUS[focus][1]}")
+
+        return self._checked(ident, rev, inner)
+
+    def guide_use_checked(self, ident, rev, keys: list[str]) -> tuple[int, dict]:
+        """POST /draft/guide/use: each key's recommendation written (in the order given, the recommendations worked
+        out again after each, as the classic Use and Apply recommended), one Undo for the batch. A key the Guide writes
+        by itself (AUTO_KEYS) is the app's again; any other (an offer only) becomes the owner's. GuideRefused for a key
+        that has no recommendation now."""
+        smi = self._read_gpus()
+
+        def inner():
+            g = self.guide
+            # the check first, worked out without changing anything (a refusal changes nothing: not the GPU rows, not
+            # the Guide's recommendations or family values); the inputs and the refresh go in inside the guarded op
+            try:
+                cfg = self.form.to_config()
+            except Exception:  # noqa: BLE001 - a form that gives no config: the recommendations the Guide holds
+                cfg = None
+            if cfg is not None:
+                focus = G.character_focus(cfg) if cfg.preset == "identity" else g.focus
+                rows = list(smi) if smi is not None else list(self._smi)
+                recs = G.wizard_recommendations(cfg, g.goal, rows, g.data, focus)
+            else:
+                recs = dict(g.recs)
+            missing = [k for k in keys if k not in recs or k not in self.form.w]
+            if missing:
+                raise GuideRefused("no_offer", "No recommendation for: " + ", ".join(missing) + ".", missing)
+
+            def owners(_written):
+                return {k for k in keys if k not in AUTO_KEYS}
+
+            def run(written):
+                self._take_inputs(smi=smi)
+                g.refresh()
+                g.apply(list(keys))
+                # a key the Guide writes by itself follows again even when it held the value already (nothing written)
+                written.update(k for k in keys if k in AUTO_KEYS)
+
+            return self._guide_op(run, force=True, owners=owners,
+                                  what="Use " + ", ".join(spec_labels().get(k, k) for k in keys))
+
+        return self._checked(ident, rev, inner)
+
+    def guide_extras_checked(self, ident, rev, yes: bool) -> tuple[int, dict]:
+        """POST /draft/guide/extras: the Extras page's answer. No: every extra back to its off value (whoever set it,
+        one Undo); Yes: the extras shown, nothing changed but the Guide's record."""
+        def inner():
+            g = self.guide
+            return self._guide_op(lambda _w: g.extras_answer(bool(yes)), force=True,
+                                  what="Extras: " + ("yes" if yes else "keep it simple"))
+
+        return self._checked(ident, rev, inner)
+
+    def guide_refresh_checked(self, ident, rev) -> tuple[int, dict]:
+        """POST /draft/guide/refresh: this machine's GPU rows and the scan of the ticked folders read again (outside
+        the lock); a scan that differs after the set-up applies its values (A7, over the app's values); new GPU rows
+        are offers only. No Undo (as a PATCH)."""
+        smi = self._read_gpus()
+        with self._request():
+            paths = self._ticked()
+        scan = (paths, self._read_scan(paths)) if self.scan is not None else None
+
+        def inner():
+            def run(_written):
+                got = self._take_inputs(smi=smi, scan=scan)
+                self.guide.refresh()
+                if got["scan"]:
+                    self._late_scan()
+                if got["gpus"]:
+                    self._notify("The GPU rows changed: the recommendations follow them (Use takes one).",
+                                 type="info")
+            return self._guide_op(run, force=False, what="", undo=False)
+
+        return self._checked(ident, rev, inner)
+
+    def land_scan_checked(self, ident, rev, paths: tuple, data: dict | None) -> tuple[int, dict]:
+        """A scan read outside the lock for `paths` landed (guide_refresh_checked's step on its own: tests and a caller
+        that read the scan itself). Used only while exactly those folders are ticked."""
+        def inner():
+            def run(_written):
+                got = self._take_inputs(scan=(tuple(paths), copy.deepcopy(data)))
+                self.guide.refresh()
+                if got["scan"]:
+                    self._late_scan()
+            return self._guide_op(run, force=False, what="", undo=False)
+
+        return self._checked(ident, rev, inner)
+
     def summary_state(self) -> dict:
         """What the summary is worked out from, taken in one go under the draft's lock: {"id", "rev", "config": a
         TrainConfig or None, "invalid": to_config's refusal text or "", "changes": the owner's keys whose value differs
@@ -1430,7 +2190,7 @@ class Draft:
                 self._notices[:], self._errors[:] = notices, errors
             engine = {k: v for k, v in form.rules.page_state().items() if k != "advanced"}
             return json_safe({"form": form.snapshot(), "origins": [], "base": form.base_state(), "base_source": None,
-                              "engine": engine, "kept": {}})
+                              "engine": engine, "kept": {}, "guide": empty_guide()})
 
     def config(self):
         """The draft's settings as a TrainConfig (Form.to_config, under the lock); raises what to_config raises."""

@@ -420,7 +420,8 @@ def test_schema_route_body_and_etag(world):
     r = world.client.get("/api/v1/schema")
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/json")
     body = r.json()
-    assert set(body) == {"version", "sections", "families", "levels", "settings", "controls"} and body["version"] == 1
+    assert set(body) == {"version", "sections", "families", "levels", "settings", "controls", "guide"}
+    assert body["version"] == 1 and body["guide"]["extras"] and body["guide"]["goals"]  # release 3a's Guided parts
     assert body["controls"] == schema.controls()
     assert len(body["settings"]) == len(dataclasses.fields(TrainConfig))
     seed = next(s for s in body["settings"] if s["key"] == "seed")

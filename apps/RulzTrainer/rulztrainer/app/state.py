@@ -96,6 +96,8 @@ class Hooks:
     civitai_token_line: Callable[[], str] | None = None  # webui.civitai_token_line(): the classic status line
     civitai_token_save: Callable[[str, bool], tuple] | None = None  # webui.save_civitai_token_action(value, remote)
     civitai_token_clear: Callable[[bool], tuple] | None = None  # webui.clear_civitai_token_action(remote)
+    # ---- phase 3 release 3a (the Guide's photo scan): webui.datasets_summary(paths, control_dirs) -> dict | None
+    datasets_summary: Callable[..., dict | None] | None = None
     # (kind "load" | "save", the file's resolved path) -> a refusal text or None; draft/load and draft/save ask it
     # before they read or write a typed path. None (production: the classic page and the real new UI): no such check.
     # scripts/demo_runs.py sets one that keeps every file inside its own folder.

@@ -8,17 +8,20 @@ import { toast } from './toast'
 import { draftStore, runAction, type SummaryState } from './trainData'
 import { ItemView } from './TrainControls'
 import { useTrain } from './trainCtx'
+import { showNoiseCheck } from './guideModel'
 import { holdText, sortIssues, valueText } from './trainModel'
 import { useModal } from './ui'
 import { ConfigMenu } from './TrainConfigMenu'
 import type { Summary, SummaryIssue } from './trainTypes'
 
 export interface Actions {
-  busy: 'start' | 'queue' | null
+  busy: 'start' | 'queue' | 'noise' | null
   /** The server's refusal text of the last click (the classic wording), or null. */
   refusal: string | null
   start: () => void
   queue: () => void
+  /** The probe noise check: a Start for this click only, no training. A page without the button leaves it out. */
+  noise?: () => void
   clear: () => void
 }
 
@@ -28,7 +31,7 @@ export interface Actions {
  * was left, the answer is a toast: no state, no move to the run page.
  */
 export function useActions(rev?: number): Actions {
-  const [busy, setBusy] = useState<'start' | 'queue' | null>(null)
+  const [busy, setBusy] = useState<'start' | 'queue' | 'noise' | null>(null)
   const [refusal, setRefusal] = useState<{ text: string; rev: number | undefined } | null>(null)
   const lock = useRef(false)
   const alive = useRef(true)
@@ -36,7 +39,7 @@ export function useActions(rev?: number): Actions {
     alive.current = true
     return () => { alive.current = false }
   }, [])
-  const go = async (kind: 'start' | 'queue') => {
+  const go = async (kind: 'start' | 'queue' | 'noise') => {
     if (lock.current) return
     lock.current = true
     setBusy(kind)
@@ -56,9 +59,10 @@ export function useActions(rev?: number): Actions {
     toast(r.message, 'ok')
     // what the server said besides: the emptied boxes that use their defaults
     for (const n of r.notices ?? []) toast(n.message, 'info')
-    if (kind === 'start') navigate(r.run ? runHref(r.run) : RUNS_HREF)
+    // a noise check is a Start: the run page opens
+    if (kind !== 'queue') navigate(r.run ? runHref(r.run) : RUNS_HREF)
   }
-  return { busy, refusal: refusal && refusal.rev === rev ? refusal.text : null, start: () => void go('start'), queue: () => void go('queue'), clear: () => setRefusal(null) }
+  return { busy, refusal: refusal && refusal.rev === rev ? refusal.text : null, start: () => void go('start'), queue: () => void go('queue'), noise: () => void go('noise'), clear: () => setRefusal(null) }
 }
 
 export interface Gate {
@@ -129,7 +133,7 @@ function Changes({ s }: { s: Summary }) {
   )
 }
 
-export function Buttons({ g, a, later }: { g: Gate; a: Actions; later?: string }) {
+export function Buttons({ g, a, later, noise }: { g: Gate; a: Actions; later?: string; noise?: boolean }) {
   const sameWhy = g.startWhy === g.queueWhy
   return (
     <div className="sp-btns">
@@ -145,6 +149,14 @@ export function Buttons({ g, a, later }: { g: Gate; a: Actions; later?: string }
         <ConfigMenu />
       </div>
       {!g.queueCan && g.queueWhy && !sameWhy && <p className="sp-why">{g.queueWhy}</p>}
+      {/* its own rule: LoRA files listed (the caller's `noise`) and nothing running; it needs no datasets and no steps, so the
+          normal Start's gate does not apply, and the server's 409 `refused` text explains anything else */}
+      {noise && a.noise && (
+        <button type="button" className="rz-btn rz-btn--secondary sp-noise" disabled={a.busy != null} onClick={a.noise}
+          title="Draws the probes of the LoRA files you listed, with no training, to measure how much the likeness score moves by chance.">
+          <I.Activity className="rz-icon" aria-hidden />{a.busy === 'noise' ? 'Starting the check...' : 'Check probe noise'}
+        </button>
+      )}
       {later && <p className="sp-later">{later}</p>}
     </div>
   )
@@ -190,7 +202,7 @@ export function SummaryPanel({ st, a }: { st: SummaryState; a: Actions }) {
         {s && <Changes s={s} />}
         {!s && st.unsupported && <p className="sp-note">This server has no summary yet; only the settings' own problems are listed.</p>}
       </div>
-      <div className="sp-foot"><Buttons g={g} a={a} later={s?.later} /></div>
+      <div className="sp-foot"><Buttons g={g} a={a} later={s?.later} noise={showNoiseCheck(ctx.draft)} /></div>
     </div>
   )
 }

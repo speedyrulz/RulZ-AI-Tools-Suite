@@ -688,4 +688,4 @@ def test_the_demo_has_every_kind_of_run(world):
 
 def test_the_classic_header_has_the_try_the_new_ui_button():
     src = (ROOT / "webui.py").read_text(encoding="utf-8")
-    assert 'ui.button("Try the new UI", icon="open_in_new"' in src and 'ui.navigate.to("/app/runs")' in src
+    assert 'ui.button("Try the new UI", icon="open_in_new"' in src and 'ui.navigate.to("/app/")' in src  # release 3a: the start page
