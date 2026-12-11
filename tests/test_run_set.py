@@ -1,5 +1,5 @@
 """Release 3b, Run as one run / several seeds, on the demo harness (scripts/demo_runs.py: every file in a temporary
-folder, Start a fake): the route /draft/run-as and its answers, the summary's issues, Start and Add to queue with a
+folder, Start a fake): the PATCH keys run_as_mode and run_as_seeds and their answers, the summary's issues, Start and Add to queue with a
 set (all or nothing, front of the queue), the configs/<name>.runset.json file with Save, Load and Undo, the resets and
 Send to the classic page. No process, no GPU, nothing outside the temporary folder."""
 import json
@@ -60,7 +60,9 @@ class Env:
         return r.json()
 
     def run_as(self, mode, text="", ok=(200,)):
-        return self.call("POST", "/draft/run-as", {**self.ident(), "mode": mode, "seeds": text}, ok=ok)
+        """The run set through PATCH /draft (release 3b: the keys run_as_mode and run_as_seeds)."""
+        return self.call("PATCH", "/draft", {**self.ident(), "set": {"run_as_mode": mode, "run_as_seeds": text}},
+                         ok=ok)
 
     def draft(self) -> dict:
         return self.call("GET", "/draft").json()
@@ -79,24 +81,116 @@ def env(tmp_path, monkeypatch):
     return e
 
 
-def test_run_as_route_answers_the_draft_and_checks_its_input(env):
+def test_run_as_keys_go_through_patch_and_answer_like_controls(env):
     d = env.draft()
     assert d["run_as"] == {"mode": "one", "seeds": ""} and d["run_set"] == {"count": 0, "runs": []}
+    assert d["values"]["run_as_mode"] == "one" and d["values"]["run_as_seeds"] == ""
+    for key in ("run_as_mode", "run_as_seeds"):
+        f = d["fields"][key]
+        assert f["visible"] is True and f["enabled"] is True and f["label"] and "note" not in f, (key, f)
     rev = env.ui.draft().rev
-    out = env.run_as("seeds", "1-3").json()["draft"]
-    assert out["run_as"] == {"mode": "seeds", "seeds": "1-3"} and out["rev"] == rev + 1
+    out = env.run_as("seeds", "1-3").json()
+    assert out["run_as"] == {"mode": "seeds", "seeds": "1-3"} and out["rev"] == rev + 1  # (both keys: one rev)
+    assert out["values"]["run_as_mode"] == "seeds" and out["values"]["run_as_seeds"] == "1-3"
+    assert out["skipped"] == [] and out["overridden"] == []
     assert out["run_set"]["count"] == 3
     assert [r["seed"] for r in out["run_set"]["runs"]] == [1, 2, 3]
     assert [r["job"] for r in out["run_set"]["runs"]] == ["rs_base_s1", "rs_base_s2", "rs_base_s3"]
-    again = env.run_as("seeds", "1-3").json()["draft"]  # (the same value: nothing changes)
+    again = env.run_as("seeds", "1-3").json()  # (the same value: nothing changes)
     assert again["rev"] == out["rev"]
-    stale = env.call("POST", "/draft/run-as", {"id": out["id"], "rev": rev, "mode": "one", "seeds": ""}, ok=(409,))
+    stale = env.call("PATCH", "/draft", {"id": out["id"], "rev": rev, "set": {"run_as_mode": "one"}}, ok=(409,))
     assert stale.json()["error"] == "rev"
-    back = env.run_as("one", "1-3").json()["draft"]  # (one run keeps the text)
-    assert back["run_as"] == {"mode": "one", "seeds": "1-3"} and back["run_set"]["count"] == 0
-    for body in ({"mode": "several", "seeds": ""}, {"mode": "seeds", "seeds": "banana"}, {"mode": "seeds", "seeds": 5},
-                 {"mode": "seeds", "seeds": "1" * (seeds.SEEDS_TEXT_MAX + 1)}, {"mode": "seeds", "extra": 1}):
-        env.call("POST", "/draft/run-as", {**env.ident(), **body}, ok=(400,))
+    one = env.call("PATCH", "/draft", {**env.ident(), "set": {"run_as_mode": "one"}}).json()  # (one run keeps the text)
+    assert one["run_as"] == {"mode": "one", "seeds": "1-3"} and one["run_set"]["count"] == 0 and one["rev"] == rev + 2
+    # text that does not parse is held as typed (a text box holds any text), with the parser's message as its note
+    bad = env.call("PATCH", "/draft", {**env.ident(), "set": {"run_as_mode": "seeds", "run_as_seeds": "banana"}}).json()
+    assert bad["skipped"] == [] and bad["run_as"] == {"mode": "seeds", "seeds": "banana"}
+    assert "not a seed list" in bad["fields"]["run_as_seeds"]["note"] and bad["run_set"] == {"count": 0, "runs": []}
+    s = env.call("GET", "/draft/summary").json()
+    assert s["start"]["can"] is False and any("not usable" in i["message"] for i in s["issues"]), s["issues"]
+    # in one-run mode the text is not checked
+    assert "note" not in env.call("PATCH", "/draft", {**env.ident(), "set": {"run_as_mode": "one"}}).json()[
+        "fields"]["run_as_seeds"]
+    # what the draft cannot hold is skipped the way a control's value is, nothing written for that key
+    rev = env.ui.draft().rev
+    for key, value, why in (("run_as_mode", "several", "not one of its choices"), ("run_as_mode", 1, "not one"),
+                            ("run_as_seeds", 5, "not text"), ("run_as_seeds", "1\x00", "control character"),
+                            ("run_as_seeds", "1" * (seeds.SEEDS_TEXT_MAX + 1), "longer than")):
+        got = env.call("PATCH", "/draft", {**env.ident(), "set": {key: value}}).json()
+        assert [k["key"] for k in got["skipped"]] == [key] and why in got["skipped"][0]["reason"], got["skipped"]
+        assert got["rev"] == rev and got["run_as"] == {"mode": "one", "seeds": "banana"}
+    # a refused key beside a good one: the good one is written
+    got = env.call("PATCH", "/draft", {**env.ident(), "set": {"run_as_mode": "x", "run_as_seeds": "2-3"}}).json()
+    assert got["run_as"] == {"mode": "one", "seeds": "2-3"} and got["rev"] == rev + 1
+    # beside a setting of the form: one rev for both
+    got = env.call("PATCH", "/draft", {**env.ident(), "set": {"run_as_mode": "seeds", "seed": 11}}).json()
+    assert got["run_as"]["mode"] == "seeds" and got["values"]["seed"] == 11 and got["rev"] == rev + 2
+    # reset gives each its default
+    got = env.call("PATCH", "/draft", {**env.ident(), "reset": ["run_as_seeds"]}).json()
+    assert got["run_as"] == {"mode": "seeds", "seeds": ""} and got["rev"] == rev + 3
+    got = env.call("PATCH", "/draft", {**env.ident(), "reset": ["run_as_mode", "run_as_seeds"]}).json()
+    assert got["run_as"] == {"mode": "one", "seeds": ""}
+    # the route of the first 3b build is gone
+    env.call("POST", "/draft/run-as", {**env.ident(), "mode": "one", "seeds": ""}, ok=(404, 405))
+
+
+def test_run_as_keys_never_reach_the_config(env):
+    """The two keys are the draft's side value only: never in to_config, a saved yaml, a recipe, the to-classic
+    payload, a queue entry's config or the summary's changes."""
+    env.patch({"job_name": "rs_leak", "seed": 7})  # (a recipe keeps what differs from a fresh draft: the seed does)
+    env.run_as("seeds", "1-2")
+    keys = ("run_as_mode", "run_as_seeds")
+    cfg = env.ui.draft().config()
+    assert not any(hasattr(cfg, k) for k in keys) and not any(k in cfg.to_dict() for k in keys)
+    assert not any(k in cfg.to_yaml() for k in keys)
+    env.call("POST", "/draft/save", {**env.ident(), "path": ""})
+    saved = (env.demo / "configs" / "rs_leak.yaml").read_text(encoding="utf-8")
+    assert not any(f"{k}:" in saved for k in (*keys, "run_as"))  # (the temporary folder's name holds "run_as")
+    status, (values, _fresh) = env.ui.draft().recipe_values()
+    assert status == 200 and "seed" in values and not any(k in values for k in keys)
+    d = env.ui.draft()
+    env.call("POST", "/recipes", {"name": "rs leak", "id": d.id, "rev": d.rev})
+    recipe = env.demo / "home" / "recipes" / "rs-leak.yaml"
+    text = recipe.read_text(encoding="utf-8")
+    assert "seed" in text and not any(f"{k}:" in text for k in (*keys, "run_as"))
+    env.call("POST", "/draft/to-classic", env.ident())
+    classic = json.loads(Path(env.hooks.classic_file()).read_text(encoding="utf-8"))
+    assert "run_as" not in classic and not any(k in classic["form"] for k in keys)
+    assert not any(f'"{k}"' in json.dumps(classic) for k in (*keys, "run_as"))
+    env.call("POST", "/draft/queue", env.ident())
+    queued = [e for e in webui.QUEUE.snapshot()["waiting"] if e["job"].startswith("rs_leak_s")]
+    assert len(queued) == 2
+    for e in queued:
+        assert not any(k in e["config"] for k in (*keys, "run_as"))
+    changes = env.call("GET", "/draft/summary").json()["changes"]
+    assert changes and not any(f'"{k}"' in json.dumps(c) for c in changes for k in (*keys, "run_as")), changes
+
+
+def test_any_seeds_text_is_held_and_every_answer_still_comes(env):
+    """The seeds box holds any text now (the old route parsed it before storing): odd texts never break an answer, and
+    Start and Add to queue refuse a set whose text does not parse, with nothing queued."""
+    env.hooks.gpu_stats = lambda: []  # (the estimates read no real GPU here)
+    for text in ("-", "+", "1-2-3", "1,,2", "5-1", "\uff11-\uff13", "1-" + "9" * 190, "+-1", "1 - 3", "0x10", "1e3"):
+        out = env.run_as("seeds", text).json()
+        assert out["run_as"] == {"mode": "seeds", "seeds": text}, text
+        assert env.call("GET", "/draft").json()["run_as"]["seeds"] == text
+        env.call("GET", "/draft/summary")
+        env.call("GET", "/draft/estimates")
+    env.patch({"job_name": "rs_banana"})
+    env.run_as("seeds", "banana")
+    for route in ("/draft/start", "/draft/queue"):
+        r = env.call("POST", route, env.ident(), ok=(409,)).json()
+        assert r["error"] == "refused" and "not usable" in r["message"], r
+    assert env.waiting("rs_banana") == []
+
+
+def test_save_with_seeds_text_that_does_not_parse_writes_no_run_set_file(env):
+    env.patch({"job_name": "rs_noparse"})
+    env.run_as("seeds", "1-")
+    out = env.call("POST", "/draft/save", {**env.ident(), "path": ""}).json()
+    assert out["saved"] is True and out["notice"] == "The seeds text does not parse, so no run-set file was written."
+    assert (env.demo / "configs" / "rs_noparse.yaml").is_file()
+    assert not (env.demo / "configs" / "rs_noparse.runset.json").exists()
 
 
 def test_the_summary_says_what_stops_a_set(env):

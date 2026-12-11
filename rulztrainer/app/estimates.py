@@ -463,10 +463,13 @@ class Estimator:
         count = 1
         try:
             cfg_dict = cfg.to_dict()
-            if (run_as or {}).get("mode") == "seeds":
-                count = max(1, len(S.resolve_seeds(S.own_seed(cfg_dict), run_as.get("seeds") or "")))
-        except Exception:  # noqa: BLE001 - a seeds text that does not parse: one run (the summary says so)
+        except Exception:  # noqa: BLE001 - the lines that need it say they cannot be worked out
             cfg_dict = {}
+        if (run_as or {}).get("mode") == "seeds":
+            try:
+                count = max(1, len(S.resolve_seeds(S.own_seed(cfg_dict), run_as.get("seeds") or "")))
+            except Exception:  # noqa: BLE001 - a seeds text that does not parse: one run (the summary says so)
+                count = 1
         steps = {"vram": lambda: vram_line(cfg, gpu_rows, (measured_rows or self.measured)()),
                  "time": lambda: time_line(cfg, cfg_dict, records, count),
                  "disk": lambda: self.disk_line(cfg, cfg_dict, records, self.cached_dir(job_dir_of, history_key),

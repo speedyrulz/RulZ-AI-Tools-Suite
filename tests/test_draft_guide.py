@@ -322,7 +322,10 @@ def assert_app_values(d, body: dict) -> None:
     owner's model, then the owner's drivers)."""
     # (not the Save as path: the engine's review fills it from the job name when a reviewed key changes, so it
     # depends on the history of changes, not on the Guide; reported, not a Guide key)
-    keys = [k for k, f in body["fields"].items() if not f["yours"] and k != "wizard_cfg_path"]
+    # (nor the run_as keys of release 3b: the draft's own side value, not a setting the app has a value for)
+    from rulztrainer.app.draft import RUN_AS_KEYS
+
+    keys = [k for k, f in body["fields"].items() if not f["yours"] and k != "wizard_cfg_path" and k not in RUN_AS_KEYS]
     app = d.app_values(keys)
     wrong = {k: (body["values"][k], app[k]) for k in keys if plain(app[k]) != plain(body["values"][k])}
     assert wrong == {}

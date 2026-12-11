@@ -215,7 +215,10 @@ export interface Draft {
   /** Release 3a: the Guide's state and its recommendations. */
   guide?: GuideState
   offers?: Offer[]
-  /** Release 3b: one run or several seeds (a side value of the draft, not a setting), and the runs a Start would make. */
+  /**
+   * Release 3b: one run or several seeds (a side value of the draft, not a setting; written through PATCH as the keys
+   * `run_as_mode` and `run_as_seeds`, which `values` and `fields` also carry), and the runs a Start would make.
+   */
   run_as?: RunAs
   run_set?: RunSet
 }
