@@ -132,7 +132,7 @@ def swap_line(count: int) -> str:
     return f"{count} block{'s' if count != 1 else ''}"
 
 
-def vram_line(cfg, gpu_rows) -> dict:
+def vram_line(cfg, gpu_rows, rows=None) -> dict:
     """Will the run fit this PC's GPU (the one the config's device names)? See the module's note."""
     if cfg.finetune:
         return line("Not estimated for a full fine-tune.", "unknown",
@@ -149,11 +149,11 @@ def vram_line(cfg, gpu_rows) -> dict:
     index = device_index(cfg.device)
     if index is None:
         return line(f"This run is set to {cfg.device or 'no device'}, not a GPU.", "unknown", "")
-    rows = [r for r in gpu_rows or [] if isinstance(r, dict)]
-    if not rows:
+    gpus = [r for r in gpu_rows or [] if isinstance(r, dict)]
+    if not gpus:
         return line("No GPU found on this PC to compare with.", "unknown",
                     "The GPU list comes from nvidia-smi; it gave none.")
-    row = next((r for r in rows if str(r.get("index")) == str(index)), None)
+    row = next((r for r in gpus if str(r.get("index")) == str(index)), None)
     total = number(row.get("total"), 0.0) if row is not None else 0.0
     if total <= 0:
         return line(f"GPU {index} is not in this PC's GPU list.", "unknown", "")
@@ -161,7 +161,7 @@ def vram_line(cfg, gpu_rows) -> dict:
     name = str(row.get("name") or f"GPU {index}")
     swap = int(cfg.block_swap or 0)
     quant = cfg.transformer_quant
-    plan, _recorded = G.measured_swap(cfg, vram, quant, {})
+    plan, _recorded = G.measured_swap(cfg, vram, quant, {}, rows=rows)
     if plan is not None:
         need = int(plan["swap"])
         job = (plan.get("row") or {}).get("job") or "unnamed"
@@ -206,7 +206,7 @@ def clock_rates(rec: dict) -> tuple[float, float, int] | None:
 
 def time_comparable(cfg: dict, rec: dict, c: dict) -> bool:
     """Whether a local record (its full config c) is a run like `cfg` (a config dict) for timing."""
-    if rec.get("state") == "running" or rec.get("clock_racers") or c.get("race") or str(c.get("resume_state") or ""):
+    if rec.get("state") in ("running", "failed", "error") or rec.get("clock_racers") or c.get("race") or str(c.get("resume_state") or ""):
         return False
     if family_of(rec, c) != cfg["_family"]:
         return False
@@ -327,6 +327,9 @@ class Estimator:
         self.limit = limit
         self._items: OrderedDict = OrderedDict()
         self._lock = threading.Lock()
+        self._resolved: dict = {}  # record key -> (folder or None, status.json change time)
+        self._history_key = None
+        self._measured: tuple = (None, [])  # (the record file's (size, change time), its rows)
 
     @staticmethod
     def stamp(folder: Path) -> tuple:
@@ -337,6 +340,49 @@ class Estimator:
             except OSError:
                 out.append(None)
         return tuple(out)
+
+    def measured(self) -> list:
+        """The measured-run rows, read again only when the record file's size or change time changed."""
+        from rulztrainer import measured as M
+
+        try:
+            st = os.stat(M.RECORD_FILE)
+            sig = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            sig = None
+        with self._lock:
+            if sig is not None and self._measured[0] == sig:
+                return self._measured[1]
+        rows = M.load()
+        with self._lock:
+            self._measured = (sig, rows)
+        return rows
+
+    @staticmethod
+    def status_stamp(folder):
+        try:
+            return os.stat(Path(folder) / "status.json").st_mtime_ns
+        except OSError:
+            return None
+
+    def cached_dir(self, job_dir_of, history_key):
+        """job_dir_of with its answers kept per record while the history (history_key) and the answer's status.json
+        are unchanged: a second identical request reads no run folder. Without a key nothing is kept."""
+        if job_dir_of is None or history_key is None:
+            return job_dir_of
+
+        def one(rec, records):
+            key = str(rec.get("id") or rec.get("job"))
+            with self._lock:
+                kept = self._resolved.get(key)
+            if kept is not None and (kept[0] is None or self.status_stamp(kept[0]) == kept[1]):
+                return kept[0]
+            where = job_dir_of(rec, records)
+            with self._lock:
+                self._resolved[key] = (where, self.status_stamp(where) if where is not None else None)
+            return where
+
+        return one
 
     def facts(self, folder: Path, job: str) -> dict:
         key, stamp = (str(folder), job), self.stamp(folder)
@@ -354,10 +400,18 @@ class Estimator:
         return got
 
     def estimate(self, cfg, run_as: dict | None = None, *, records=(), job_dir_of: Callable | None = None,
-                 gpu_rows=(), free_bytes: Callable[[Path], tuple[int, str]] | None = None) -> dict:
+                 gpu_rows=(), free_bytes: Callable[[Path], tuple[int, str]] | None = None, history_key=None,
+                 measured_rows: Callable[[], list] | None = None) -> dict:
         """{"vram", "time", "disk"}: each a line(). cfg: a TrainConfig; run_as: the draft's run set; records: the
         history records; job_dir_of(record, records): the run folder that still holds the record's run (or None);
-        gpu_rows: this PC's GPUs (nvidia-smi rows); free_bytes(path) -> (free bytes, the drive's name). Never raises."""
+        gpu_rows: this PC's GPUs (nvidia-smi rows); free_bytes(path) -> (free bytes, the drive's name). history_key: any
+        object that stays the same while the history is unchanged (the resolver's HistoryIndex): the resolved run
+        folders are kept for it (and re-checked against their status.json's change time). measured_rows(): the
+        measured-run rows (default: the record file, read again only when it changed). Never raises."""
+        with self._lock:
+            if history_key is not self._history_key:
+                self._resolved.clear()
+                self._history_key = history_key
         out: dict = {}
         count = 1
         try:
@@ -366,9 +420,10 @@ class Estimator:
                 count = max(1, len(S.resolve_seeds(S.own_seed(cfg_dict), run_as.get("seeds") or "")))
         except Exception:  # noqa: BLE001 - a seeds text that does not parse: one run (the summary says so)
             cfg_dict = {}
-        steps = {"vram": lambda: vram_line(cfg, gpu_rows),
+        steps = {"vram": lambda: vram_line(cfg, gpu_rows, (measured_rows or self.measured)()),
                  "time": lambda: time_line(cfg, cfg_dict, records, count),
-                 "disk": lambda: self.disk_line(cfg, cfg_dict, records, job_dir_of, free_bytes, count)}
+                 "disk": lambda: self.disk_line(cfg, cfg_dict, records, self.cached_dir(job_dir_of, history_key),
+                                                free_bytes, count)}
         for name, fn in steps.items():
             try:
                 out[name] = fn()

@@ -239,3 +239,55 @@ def test_the_run_set_survives_a_restart_of_the_draft(env):
     env.run_as("seeds", "4-6")
     saved = json.loads((env.demo / "draft.json").read_text(encoding="utf-8"))
     assert saved["run_as"] == {"mode": "seeds", "seeds": "4-6"}
+
+
+def test_a_file_that_is_not_utf8_is_not_ours_and_load_gives_one_run(env):
+    file = env.demo / "configs" / "rs_enc.runset.json"
+    env.patch({"job_name": "rs_enc"})
+    env.run_as("seeds", "1-2")
+    env.call("POST", "/draft/save", {**env.ident(), "path": ""})
+    file.write_bytes(b"\xff\xfe\x00bad")
+    got = env.call("POST", "/draft/load", {**env.ident(), "path": "configs/rs_enc.yaml"}).json()["draft"]
+    assert got["run_as"]["mode"] == "one" and any("run set is one run" in n["message"] for n in got["notices"])
+    env.run_as("seeds", "1-2")
+    out = env.call("POST", "/draft/save", {**env.ident(), "path": "", "replace": True}).json()
+    assert "not a run-set file" in out["notice"] and file.read_bytes() == b"\xff\xfe\x00bad"
+    env.run_as("one")
+    env.call("POST", "/draft/save", {**env.ident(), "path": "", "replace": True})
+    assert file.read_bytes() == b"\xff\xfe\x00bad"  # (never deleted either)
+
+
+def test_the_run_set_file_is_written_through_a_unique_temp_file(env):
+    from rulztrainer.app import configfiles
+
+    folder = env.demo / "configs"
+    lookalike = folder / f"rs_tmp.runset.json.{__import__('os').getpid()}.tmp"
+    lookalike.write_text("unrelated", encoding="utf-8")  # (the old predictable name: left alone)
+    assert configfiles.write_run_set(folder / "rs_tmp.yaml", {"mode": "seeds", "seeds": "1-2"}) == ""
+    assert lookalike.read_text(encoding="utf-8") == "unrelated"
+    assert json.loads((folder / "rs_tmp.runset.json").read_text(encoding="utf-8"))["seeds"] == "1-2"
+    assert [p.name for p in folder.glob("rs_tmp.*.tmp")] == [lookalike.name]  # (no temp file left behind)
+
+
+def test_a_failed_take_back_pauses_the_queue_and_says_so(env, monkeypatch):
+    env.patch({"job_name": "rs_stuck"})
+    cfg = env.ui.draft().run_config_checked(*env.ident().values())[1][0]
+    cfg.output_dir = str(env.demo / "output")
+
+    def broken(ids):
+        raise OSError("queue file locked")
+
+    monkeypatch.setattr(webui.QUEUE, "remove_many", broken)
+    done = webui.start_run_set(cfg, "1-3", check=lambda c: dict(FREE),
+                               starter=lambda c: {"ok": False, "message": "Not started: nope", "job_dir": None})
+    assert done["ok"] is False and done["message"].startswith("Not started: nope")
+    assert "2 queued runs (rs_stuck_s2, rs_stuck_s3) could not be taken back" in done["message"]
+    assert "paused" in done["message"] and webui.QUEUE.snapshot()["paused"] is True
+    webui.QUEUE.set_paused(False)
+
+    def explode(c):
+        raise OSError("disk full")
+
+    with pytest.raises(RuntimeError, match="could not be taken back"):
+        webui.start_run_set(cfg, "4-5", check=lambda c: dict(FREE), starter=explode)
+    assert webui.QUEUE.snapshot()["paused"] is True

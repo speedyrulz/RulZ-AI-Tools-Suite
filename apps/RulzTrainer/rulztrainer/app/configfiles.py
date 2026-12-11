@@ -159,7 +159,7 @@ def _is_run_set_file(path: Path) -> bool:
     """Whether the file is one of ours: JSON that holds RUN_SET_KEY."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, UnicodeError):  # (a file that cannot be decoded is not ours)
         return False
     return isinstance(data, dict) and RUN_SET_KEY in data
 
@@ -179,6 +179,8 @@ def read_run_set(config_path) -> tuple[dict, str]:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return one, ""
+    except UnicodeDecodeError:
+        return one, f"{path.name} could not be used (it is not UTF-8 text): the run set is one run."
     except OSError as e:
         return one, f"{path.name} could not be read ({e}): the run set is one run."
     try:
@@ -206,13 +208,22 @@ def write_run_set(config_path, run_as: dict) -> str:
             if path.exists() and not _is_run_set_file(path):
                 return f"{path.name} is there and is not a run-set file of this app: left alone, so the seeds were not " \
                        "saved with the config."
-            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+            import tempfile
+
+            text = json.dumps({RUN_SET_KEY: 1, "seeds": run_as.get("seeds") or ""}, indent=1)
+            fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=path.stem + ".", suffix=".tmp")  # (unique, new)
+            replaced = False
             try:
-                tmp.write_text(json.dumps({RUN_SET_KEY: 1, "seeds": run_as.get("seeds") or ""}, indent=1),
-                               encoding="utf-8")
-                os.replace(tmp, path)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(text)
+                os.replace(name, path)
+                replaced = True
             finally:
-                tmp.unlink(missing_ok=True)
+                if not replaced:  # (only the temp file this call made)
+                    try:
+                        os.unlink(name)
+                    except OSError:
+                        pass
         elif path.exists() and _is_run_set_file(path):
             path.unlink()
     except OSError as e:
