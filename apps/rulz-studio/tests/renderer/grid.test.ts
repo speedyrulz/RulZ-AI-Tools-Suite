@@ -112,9 +112,15 @@ describe('grid header', () => {
   })
 
   it('names the test, the recipe, the LoRAs with their strengths and the seeds', () => {
-    const h = gridHeader(run(), 'Krea 2 Turbo')
+    const h = gridHeader(run({ x: { kind: 'steps', values: [4, 8] } }), 'Krea 2 Turbo')
     expect(h.title).toBe('My test')
     expect(h.lines).toEqual(['Krea 2 Turbo (int8)', 'LoRAs: example_style at 0.8, other at 1', 'Seeds: 1, 2'])
+  })
+
+  it('does not name a base file or strength that an axis changes', () => {
+    expect(gridHeader(run(), 'K').lines[1]).toBe('LoRAs: example_style at strength per columns, other at 1')
+    const files = run({ x: { kind: 'loraFile', loraIndex: 1, files: ['a', 'b'] }, y: { kind: 'loraStrength', loraIndex: 0, values: [0, 1] } })
+    expect(gridHeader(files, 'K').lines[1]).toBe('LoRAs: example_style at strength per rows, file per columns at 1')
   })
 
   it('leaves out the LoRA line without LoRAs, and the seed line when a seed is on an axis', () => {

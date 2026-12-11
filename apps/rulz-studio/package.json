@@ -1,7 +1,7 @@
 {
   "name": "rulz-studio",
   "productName": "RulZ Studio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Render with your own models and LoRAs on your ComfyUI servers, with a gallery that keeps every setting.",
   "main": "./out/main/index.js",
   "author": "RulZ",

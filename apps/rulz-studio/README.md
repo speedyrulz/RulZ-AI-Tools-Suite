@@ -4,7 +4,7 @@ Render pictures with your own models and LoRAs on your own ComfyUI servers, with
 recipe, write a prompt, stack LoRAs, choose how many pictures and on which card, and Studio queues the work over your
 servers, shows live previews and files every result in a gallery that remembers exactly how it was made.
 
-Version **0.1.0** (first release, milestone M1). Windows, Electron. Not in the launcher yet: install it from the
+Version **0.2.0** (milestone M2: LoRA tests). Windows, Electron. Not in the launcher yet: install it from the
 GitHub release (`RulZ-Studio-Setup-<version>.exe`).
 
 ## What it needs
@@ -15,7 +15,7 @@ GitHub release (`RulZ-Studio-Setup-<version>.exe`).
 - For combined adapter files (OFT + LoRA and the other RulZ layouts): the `RulZOFTLoRALoader` node from
   ComfyUI-RulZnodes. Plain LoRA, LoKr, LoHa, OFT and BOFT files use ComfyUI's own loader.
 
-## Recipes in 0.1.0
+## Recipes
 
 | Recipe | Model family | Default size | Notes |
 | --- | --- | --- | --- |
@@ -33,12 +33,26 @@ Each recipe names default model files; the **Model** picker on the Create page l
   LoRA list shows only LoRAs that fit the recipe's model family. Each LoRA's trigger words come from Studio's own
   list, RulZ Model Library or the LoRA's training notes; switch single words off, or edit the list. Trigger words go
   in front of the prompt, once each.
+- **Test:** try a LoRA in a grid. Four kinds:
+  - **Strength sweep:** one LoRA at several strengths (0, 0.25, 0.5, 0.75, 1.0, 1.25 by default), same seeds.
+  - **Checkpoint compare:** the files a training run saved (grouped by the step number at the end of the name), or
+    files you pick, as columns.
+  - **X/Y grid:** columns and optional rows over LoRA file, LoRA strength, recipe variant, steps, guidance, sampler,
+    seed, or prompt find-and-replace.
+  - **Prompt set:** a saved list of prompts adds rows (each prompt with each seed). Save, edit and reuse sets.
+
+  The Test page shows the picture count first, asks above 64 and refuses above 400. A test runs on one card (the RTX
+  50 card by default). When it ends, Studio draws one labelled grid picture (columns, rows, test name, recipe, LoRAs
+  and seeds) and files it in the gallery; every cell picture is filed too, tagged with the test. If a picture cannot
+  be loaded, the grid is not saved and the test shows **Draw grid again**. Trash a grid to get a new one.
 - **Queue:** every job with its server, state, live preview and why it is waiting. Cancel one job, one batch or
   everything.
 - **Gallery:** filter by prompt text, recipe, model family, model file, LoRA, tag, rating and date. The detail view
   shows every setting. **Use these settings** puts them back on the Create page; **New seed** does the same with a
   new seed. Rate (stars), tag, move to the Recycle Bin, send pictures to RulZ Image Tournament or RulZ Image Grid,
   or **Open in ComfyUI** (opens the server's page and shows the file, which carries its workflow, in Explorer).
+  Grids have a badge and their own filter (**Grids only**); **Show pictures** lists a test's cells, and **Test these
+  settings** opens a picture's settings on the Test page.
 - **Settings:** servers, library folder, RAM safety margin, default card, theme.
 
 ## Servers
@@ -63,7 +77,8 @@ Studio reads the servers set up in RulZ ComfyUI Launcher, and you can add others
 
 ## Where things are kept
 
-- Settings, the job list and Studio's trigger-word list: `%APPDATA%\RulZ Studio\`.
+- Settings, the job list, tests (`tests.json`), prompt sets (`prompt-sets.json`) and Studio's trigger-word list:
+  `%APPDATA%\RulZ Studio\`. A damaged entry in the test or prompt-set file is kept in a `.bad` file next to it.
 - Pictures: the library folder (default: `RulZ Studio` in your Pictures folder), in `Library\<date>\`, each with a
   `.json` file holding every setting needed to make it again. The gallery's index can be rebuilt from those files
   (Settings, **Rebuild index**).

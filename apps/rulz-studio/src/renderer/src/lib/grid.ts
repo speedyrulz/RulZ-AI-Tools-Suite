@@ -171,7 +171,20 @@ export function gridHeader(run: TestRun, recipeLabel: string): GridHeader {
   const lines: string[] = []
   lines.push(`${recipeLabel} (${spec.base.variantId})`)
   if (spec.base.loras.length > 0) {
-    lines.push(`LoRAs: ${spec.base.loras.map((l) => `${loraName(l.file)} at ${l.strength}`).join(', ')}`)
+    // a LoRA an axis changes is described by that axis, not by its base file or strength
+    const axisWhere = (kind: 'loraFile' | 'loraStrength', i: number): string | undefined => {
+      if (spec.x.kind === kind && spec.x.loraIndex === i) return 'columns'
+      if (spec.y?.kind === kind && spec.y.loraIndex === i) return 'rows'
+      return undefined
+    }
+    const parts = spec.base.loras.map((l, i) => {
+      const fileBy = axisWhere('loraFile', i)
+      const strengthBy = axisWhere('loraStrength', i)
+      const name = fileBy ? `file per ${fileBy}` : loraName(l.file)
+      const strength = strengthBy ? `strength per ${strengthBy}` : `${l.strength}`
+      return `${name} at ${strength}`
+    })
+    lines.push(`LoRAs: ${parts.join(', ')}`)
   }
   const seedVaries = spec.x.kind === 'seed' || spec.y?.kind === 'seed'
   if (!seedVaries && spec.seeds.length > 0) lines.push(`Seeds: ${spec.seeds.join(', ')}`)
