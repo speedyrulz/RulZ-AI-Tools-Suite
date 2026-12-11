@@ -1446,11 +1446,14 @@ class RulesEngine:
         if family == self.target_family:
             return
         if not self.loading:
+            # read first: writing the layers below can make the Wizard's bound controls refresh and apply the new
+            # family's values (its Turbo LoRA mode among them) before this runs on, and the old family's sample
+            # defaults are the ones for the mode the old model had
+            old_turbo = self.turbo_on()
             self.reset_family_layers(self.target_family, family)
             # the sample steps / CFG likewise: each family samples at its own (its turbo LoRA's, or full quality)
             self.clear_foreign_sampling_files(family)
             self.follow_family_source(self.target_family, family)
-            old_turbo = self.turbo_on()
             self.follow_family_turbo(self.target_family, family)
             self.follow_sample_defaults(self.target_family, family, old_turbo, self.turbo_on())
             self.follow_sample_size(self.target_family, family)

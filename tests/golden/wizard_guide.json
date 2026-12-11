@@ -11828,7 +11828,7 @@
     },
     "review": {
      "issues": [["info", "Downloads on start (cached after the first run): krea2_raw_int8_convrot.safetensors, qwen3vl_4b_int8_convrot.safetensors, qwen_image_vae.safetensors, krea2_turbo_lora_rank_64_bf16.safetensors"]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 0.0001, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "Krea-2-Raw (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, with the model's turbo LoRA"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 0.0001, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "Krea-2-Raw (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "8 steps, CFG 1, with the model's turbo LoRA"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
      "batch_size": "Small batches with more steps beat large batches for LoRAs.",
@@ -11840,9 +11840,9 @@
      "probe_cfg": "Turbo models sample without guidance.",
      "probe_steps": "Fast probes with the turbo LoRA.",
      "resolutions": "1 MP (1024x1024) is the size the model was trained at.",
-     "sample_cfg": "Recommended: 1. A turbo LoRA samples without guidance.",
+     "sample_cfg": "A turbo LoRA samples without guidance.",
      "sample_every": "A sample set at every checkpoint shows which one to keep.",
-     "sample_steps": "Recommended: 8. What krea2_turbo_lora_rank_64_bf16.safetensors, the model's turbo LoRA, is made for.",
+     "sample_steps": "What krea2_turbo_lora_rank_64_bf16.safetensors, the model's turbo LoRA, is made for.",
      "save_every": "About 8 checkpoints over 4000 steps to choose from afterwards.",
      "steps": "About 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier.",
      "target_attn_gate": "Krea's own LoRAs train the attention output gate too.",
@@ -11856,6 +11856,8 @@
      "model_preset": "Krea-2-Raw",
      "network_type": "lora",
      "optimizer": "adamw8bit",
+     "sample_cfg": 1.0,
+     "sample_steps": 8,
      "target_attn_gate": true,
      "target_text_fusion": true,
      "turbo_mode": "auto"
@@ -13114,7 +13116,7 @@
     },
     "review": {
      "issues": [["info", "Downloads on start (cached after the first run): krea2_raw_int8_convrot.safetensors, qwen3vl_4b_int8_convrot.safetensors, qwen_image_vae.safetensors, krea2_turbo_lora_rank_64_bf16.safetensors"]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 0.0001, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "Krea-2-Raw (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, with the model's turbo LoRA"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 0.0001, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "Krea-2-Raw (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "8 steps, CFG 1, with the model's turbo LoRA"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
      "batch_size": "Small batches with more steps beat large batches for LoRAs.",
@@ -13126,9 +13128,9 @@
      "probe_cfg": "Turbo models sample without guidance.",
      "probe_steps": "Fast probes with the turbo LoRA.",
      "resolutions": "1 MP (1024x1024) is the size the model was trained at.",
-     "sample_cfg": "Recommended: 1. A turbo LoRA samples without guidance.",
+     "sample_cfg": "A turbo LoRA samples without guidance.",
      "sample_every": "A sample set at every checkpoint shows which one to keep.",
-     "sample_steps": "Recommended: 8. What krea2_turbo_lora_rank_64_bf16.safetensors, the model's turbo LoRA, is made for.",
+     "sample_steps": "What krea2_turbo_lora_rank_64_bf16.safetensors, the model's turbo LoRA, is made for.",
      "save_every": "About 8 checkpoints over 4000 steps to choose from afterwards.",
      "steps": "About 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier.",
      "target_attn_gate": "Krea's own LoRAs train the attention output gate too.",
@@ -13142,6 +13144,8 @@
      "model_preset": "Krea-2-Raw",
      "network_type": "lora",
      "optimizer": "adamw8bit",
+     "sample_cfg": 1.0,
+     "sample_steps": 8,
      "target_attn_gate": true,
      "target_text_fusion": true,
      "turbo_mode": "auto"
@@ -13559,7 +13563,7 @@
     },
     "review": {
      "issues": [["info", "Downloads on start (cached after the first run): krea2_raw_int8_convrot.safetensors, qwen3vl_4b_int8_convrot.safetensors, qwen_image_vae.safetensors, krea2_turbo_lora_rank_64_bf16.safetensors"]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 3e-05, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "Krea-2-Raw (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, with the model's turbo LoRA"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 3e-05, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "Krea-2-Raw (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "8 steps, CFG 1, with the model's turbo LoRA"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
      "batch_size": "Small batches with more steps beat large batches for LoRAs.",
@@ -13571,9 +13575,9 @@
      "probe_cfg": "Turbo models sample without guidance.",
      "probe_steps": "Fast probes with the turbo LoRA.",
      "resolutions": "1 MP (1024x1024) is the size the model was trained at.",
-     "sample_cfg": "Recommended: 1. A turbo LoRA samples without guidance.",
+     "sample_cfg": "A turbo LoRA samples without guidance.",
      "sample_every": "A sample set at every checkpoint shows which one to keep.",
-     "sample_steps": "Recommended: 8. What krea2_turbo_lora_rank_64_bf16.safetensors, the model's turbo LoRA, is made for.",
+     "sample_steps": "What krea2_turbo_lora_rank_64_bf16.safetensors, the model's turbo LoRA, is made for.",
      "save_every": "About 8 checkpoints over 4000 steps to choose from afterwards.",
      "steps": "About 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier.",
      "target_attn_gate": "Krea's own LoRAs train the attention output gate too.",
@@ -13586,6 +13590,8 @@
      "model_preset": "Krea-2-Raw",
      "network_type": "lora",
      "optimizer": "adamw8bit",
+     "sample_cfg": 1.0,
+     "sample_steps": 8,
      "target_attn_gate": true,
      "target_text_fusion": true,
      "turbo_mode": "auto"
@@ -14787,7 +14793,7 @@
     },
     "review": {
      "issues": [["info", "Downloads on start (cached after the first run): krea2_raw_int8_convrot.safetensors, qwen3vl_4b_int8_convrot.safetensors, qwen_image_vae.safetensors, krea2_turbo_lora_rank_64_bf16.safetensors"]],
-     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 0.0001, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "Krea-2-Raw (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "20 steps, CFG 7, with the model's turbo LoRA"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
+     "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 0.0001, adamw8bit, LoRA rank 32 / alpha 32"], ["Model", "Krea-2-Raw (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 32, alpha 32"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "8 steps, CFG 1, with the model's turbo LoRA"], ["Options", "weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
      "batch_size": "Small batches with more steps beat large batches for LoRAs.",
@@ -14799,9 +14805,9 @@
      "probe_cfg": "Turbo models sample without guidance.",
      "probe_steps": "Fast probes with the turbo LoRA.",
      "resolutions": "1 MP (1024x1024) is the size the model was trained at.",
-     "sample_cfg": "Recommended: 1. A turbo LoRA samples without guidance.",
+     "sample_cfg": "A turbo LoRA samples without guidance.",
      "sample_every": "A sample set at every checkpoint shows which one to keep.",
-     "sample_steps": "Recommended: 8. What krea2_turbo_lora_rank_64_bf16.safetensors, the model's turbo LoRA, is made for.",
+     "sample_steps": "What krea2_turbo_lora_rank_64_bf16.safetensors, the model's turbo LoRA, is made for.",
      "save_every": "About 8 checkpoints over 4000 steps to choose from afterwards.",
      "steps": "About 45 epochs (capped at 4000 steps): 40 images, plus about 48 close-up crops; the likeness probes can stop it earlier.",
      "target_attn_gate": "Krea's own LoRAs train the attention output gate too.",
@@ -14815,6 +14821,8 @@
      "model_preset": "Krea-2-Raw",
      "network_type": "lora",
      "optimizer": "adamw8bit",
+     "sample_cfg": 1.0,
+     "sample_steps": 8,
      "target_attn_gate": true,
      "target_text_fusion": true,
      "turbo_mode": "auto"
