@@ -30,7 +30,8 @@ function mergeLeft(list: Left[]): Left {
   return out
 }
 
-function readSmooth(): number {
+/** The loss and gradient smoothing the run page uses (Compare draws its loss line with the same value). */
+export function readSmooth(): number {
   try {
     const v = Number(localStorage.getItem(SMOOTH_KEY))
     return localStorage.getItem(SMOOTH_KEY) != null && v >= 0 && v <= 0.98 ? v : 0.8
