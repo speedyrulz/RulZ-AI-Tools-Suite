@@ -6,13 +6,16 @@ import { clockPending, ClockSource, pickClock, remapPoints } from './xaxis'
 import type { XMode } from './xaxis'
 
 export type Tone = 'text' | 'muted' | 'faint' | 'warn' | 'ok'
-export type Dash = 'solid' | 'dashed' | 'dotted'
+/** 'solid', 'dashed' and 'dotted' are ECharts' own; the others are Compare's run patterns (chartOptions.dashType). */
+export type Dash = 'solid' | 'dashed' | 'dotted' | 'long' | 'short' | 'dashdot' | 'longdashdot'
 
 export interface Spec {
   name: string
   /** [step, y] (or [seconds, y, step] once placed in Time mode). */
   data: number[][]
   tone: Tone
+  /** A CSS colour (a token's value) that replaces the tone's: Compare's run colours. */
+  color?: string
   width?: number
   dash?: Dash
   /** Dots only (a scatter series). */

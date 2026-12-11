@@ -11,6 +11,7 @@ export type Route =
   | { page: 'runs' }
   | { page: 'run'; id: string; view: View }
   | { page: 'settings' }
+  | { page: 'compare' }
   | { page: 'place' }
 
 /** "/app/runs/history%3Aabc/charts" -> a run page. An unknown view falls back to the overview. */
@@ -19,6 +20,7 @@ export function parseRoute(path: string): Route {
   const seg = rest.split('/').filter(Boolean)
   const first = seg[0]?.toLowerCase()
   if (first === 'settings' && seg.length === 1) return { page: 'settings' }
+  if (first === 'compare') return { page: 'compare' }
   if (first !== 'runs') return { page: 'place' }
   if (seg.length === 1) return { page: 'runs' }
   let id = seg[1]
@@ -40,9 +42,10 @@ export function runHref(id: string, view: View = 'overview'): string {
 export const RUNS_HREF = '/app/runs'
 export const SETTINGS_HREF = '/app/settings'
 
-/** Compare is phase 4: its buttons stay hidden until the page exists (the Compare place in the top bar stays). */
-export const COMPARE_READY: boolean = false
+/** Compare (phase 4, release 4a) exists: the Compare buttons show. */
+export const COMPARE_READY: boolean = true
 
+/** "/app/compare?runs=a,b": plain ids get slots 1, 2 ... in order (compareModel.parseRuns; a slot is written `id:slot`). */
 export function compareHref(ids: string[]): string {
   return `/app/compare?runs=${ids.map(encodeURIComponent).join(',')}`
 }

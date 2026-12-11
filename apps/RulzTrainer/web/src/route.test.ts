@@ -13,6 +13,8 @@ describe('parseRoute', () => {
   it('falls back to the overview for an unknown view and ignores other places', () => {
     expect(parseRoute('/app/runs/x/nonsense')).toEqual({ page: 'run', id: 'x', view: 'overview' })
     expect(parseRoute('/app/train')).toEqual({ page: 'place' })
+    expect(parseRoute('/app/compare')).toEqual({ page: 'compare' })
+    expect(parseRoute('/app/compare/')).toEqual({ page: 'compare' })
     expect(parseRoute('/app/')).toEqual({ page: 'place' })
   })
   it('keeps a raw id when it cannot be decoded', () => {

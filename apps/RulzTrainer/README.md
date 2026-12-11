@@ -163,7 +163,21 @@ that run's settings, resuming from its newest complete state, with its job name 
 page back and nothing starts. The note says the step it carries on from, that the final LoRA and the checkpoints
 of the steps it reaches again are replaced (older logs are kept as segment files), and when Steps must be raised
 because the run already reached them. Fine-tunes and races keep no training states, so they get no Continue.
-Compare, Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
+Since 4.97.0 **Compare** works: tick two to twelve runs on Runs and press Compare (or **Add run** on the page).
+Each run keeps its own colour and line style; one step slider moves all of them; the likeness, loss, identity and
+region charts lay the runs over each other (**On one scale** rescores the likeness probes on one face / body
+scale, as the classic switch does), each with a **Table** of its values; below, one column of probe pictures per
+run at that step (a run with no picture there shows its newest earlier one, marked). **Pick this file** on a run
+lists its saved files with the one at that step chosen (or the nearest earlier one), with **Download** and **Copy
+to ComfyUI**. Runs 7-12 get a second row of charts. Race runs come to Compare in a later release.
+Since 4.98.0 Compare also has **Blind compare**: choose side X and side Y (each a run and a step; one run at two
+steps works too) and vote on their probe pictures pair by pair with the names hidden and the sides shuffled:
+**X better** (1), **Y better** (2), **Same** (3), **Both bad** (4, a loss for both), **Skip** or **Stop**. The names
+show after each vote; a vote cast after **Show names** is kept but not counted. **Your votes** under the pictures
+lists wins, losses, ties and both-bad per run and step, and how often the automatic scores agreed with you; it
+shares its votes with the classic page's Blind compare. A votes file that cannot be read is now kept aside as
+`_votes.unreadable-<time>.json` in the Previous Runs folder instead of being replaced.
+Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
 exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
 (comma-separated). Its rules for developers are in [docs/new-ui-contract.md](docs/new-ui-contract.md).

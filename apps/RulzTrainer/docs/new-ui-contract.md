@@ -499,6 +499,7 @@ current job (the canonical row, never twice). `Row`:
 | `error` | the run's error line when it failed, else null |
 | `experiment` | `{"name", "arm"}` or null |
 | `files` | true while a job folder on this PC holds this run (Files, Log, Samples, the loss chart need it) |
+| `race` | true for a race run (Compare, release 4a, does not take it) |
 
 `Queue` (also the `queue` topic): `{"paused": bool, "waiting": [QueueRow], "recent": [{"job", "started"? , "error"?}],
 "after": After | null, "autostop": Autostop | null}`. `QueueRow`: `{"id": "queue:<entry>", "entry": "<entry id>",
@@ -676,7 +677,7 @@ Where the server differs from or adds to the text above:
 ### Pages
 
 - `/app/runs`: the list, grouped Running, Queued, Finished, Stopped or failed; filter by state, place and text; tick
-  runs (Remove; Compare opens `/app/compare?runs=...`, which phase 4 fills). A phone shows each run as a card.
+  runs (Remove; Compare opens `/app/compare?runs=...`, filled in phase 4 release 4a). A phone shows each run as a card.
 - `/app/runs/<id>` and `/app/runs/<id>/<view>`, `view` one of `overview`, `pictures`, `charts`, `maps`, `log`,
   `files`, `settings`.
 - `/app/settings`: the first Settings page.
@@ -1508,3 +1509,181 @@ would refuse puts that text in all three).
 - `disk`: checkpoint, sample and state sizes measured in matching runs' own folders (cached on the folders' change
   times), times what `save_every`, `keep_checkpoints`, `sample_every` and `save_state` leave, times the runs of a set,
   against the free space (`warn` above 80% of it). Not counted: model downloads, caches, probe pictures.
+
+## Phase 4, release 4a: Compare and Pick this file
+
+The Compare page replaces the placeholder at `/app/compare`. It reads only routes that exist, plus one new route (the
+common scale). Race runs are not in 4a.
+
+### Address and slots
+
+`/app/compare?runs=<id>:<slot>,<id>:<slot>`. An id is `encodeURIComponent`-ed (so its own colon is `%3A`); the slot is
+written after a literal colon, and the parser splits on the last literal colon when what follows is 1 or 2 digits and what
+is before it reads as `kind:...`. A plain list `runs=a,b` gives the slots 1, 2 ... in order (what the Runs list's Compare
+button writes: `compareHref`). The page repairs the address: a repeated id keeps its first entry, a slot used twice or
+outside 1..12 goes to the lowest free one, and from the 13th run on the runs are left out with a note.
+
+- Max 12 runs. Removing a run frees its slot (the others keep theirs, so their colours do not move); adding takes the
+  lowest free slot. The page rewrites the address with `history.replaceState` (no new history entry).
+- Slots 1-6 use the run colours and dash patterns 1-6 in the first row of charts; slots 7-12 use colours and patterns 1-6
+  again in a second row titled "Runs 7-12" (the first row is then titled "Runs 1-6").
+- Colours: the tokens `--chart-1` .. `--chart-6` of `web/src/guide/tokens.css` (dark / light: 1 `#338ced` / `#257de0`,
+  2 `#e76624` / `#f47230`, 3 `#00a888` / `#00b894`, 4 `#9887ef` / `#6a4ce2`, 5 `#d28e05` / `#f2a600`, 6 `#e24d8b` /
+  `#ee7fac`), read through `chartColors.ts`. Red (`--accent`) is never a data line. Colour is on the line, the dot and
+  the chip swatch only; all text stays in the text and muted tokens. Patterns in order: solid, long dash, short dash,
+  dotted, dash-dot, long dash-dot. A line carries its run's name at its end when the line ends are apart; the run chips
+  (swatch with the same pattern and the name) are the legend.
+- A race run (`race: true` on its Runs row, which `record_row` and `local_row` now add) cannot be added: the Runs list's
+  Compare button is off with the note "Race review comes in a later release", the Add run picker lists it disabled, and a
+  race id in the address shows a dashed chip with that note and is not loaded. Nothing is fetched until the Runs list has
+  arrived (it carries the flag); if the list cannot be read the page fetches and draws nothing and says so with Try again;
+  a loaded answer whose own settings say `race` is refused as a second check. The Runs list also turns Compare off with a
+  note above 12 ticked runs.
+
+### Data
+
+- Own-scale lines come from each run's `GET /api/v1/runs/{id}/status` through the same TypeScript models as the run page
+  (`chartsModel.ts`): likeness is the `combined` line of `likenessSpecs`, loss the `smoothed` line of `lossSpecs` (same
+  smoothing value as the run page, `rulz.smoothing`), identity the `mean combined` line of `identitySpecs`, regions the
+  `held-out` subject line of `sweepRegionSpecs`. `compare.test.ts` pins each Compare line to the run page's line for one
+  status fixture. A run whose folder is gone has no `status`: its likeness and regions come from the kept record, it has
+  no loss and identity line, and the chart says so.
+- Pictures from `GET /api/v1/runs/{id}/pictures` (`probes`), files from `GET /api/v1/runs/{id}/saved`. Live runs (state
+  `running`) are read again every 15 seconds while the page is visible, and so is a run whose last read failed (the chip says
+  "Could not load", "Not found" only for a real 404); finished runs are not. A run taken off the page loses its cached
+  answer, so adding it again reads it afresh. With On one scale the scale route is read again whenever a run's step or
+  state changes.
+- One slider over 0 .. the largest step of all runs. Default: the newest step at which every run has a probe, else the
+  smallest run's last step (a run with no step at all, nothing kept, is left out of both). A dashed vertical marker on every chart sits at the slider step. Each chart has a Table
+  switch that lists the values (each run's value at or before the step, at most 40 rows including the slider's row, which is marked).
+
+### `GET /api/v1/compare/scale?runs=id1,id2,...` (On one scale)
+
+Likeness probes only; the classic Compare's "On one scale" for the new page. Ids only: nothing but a run id is ever
+resolved (a path, `..` or an unknown id is listed in `unknown` and never read). At most 12 distinct ids; none, or more
+than 12, is a 400 `bad_request`.
+
+Answer: `{"scale", "runs", "own", "unknown"}`.
+
+- `scale`: the common scale values. They are the Trainer's defaults (`TrainConfig()`), as the classic starts it:
+  `face_scale_span` 1.35, `face_scale_curve` 1.5, `body_scale_span` 1.35, `body_scale_curve` 1.5, `face_weight` 0.7.
+  The classic's "Recommended" button is a choice of the user and is not applied.
+- `runs`: `{<id>: {"probes": {"face": [[step, y], ...], "body": [...], "combined": [...], ...}}}` for every run with raw
+  scores (`probe_raw`), rescored by `history.rescore` (the module `rulztrainer/app/comparescale.py`, shared with the
+  classic page's `rescaled_runs`).
+- `own`: `[{"id", "label"}]` runs left on their own scale (no record, or no raw scores: a queue entry, an old record).
+  The page says "<run> has no raw scores and stays on its own scale".
+- `unknown`: ids that resolve to nothing.
+
+### Pictures and Pick this file
+
+- One column per run, one row per probe (kind, seed and person), all at the slider step. A cell is the run's picture at
+  that step, else its latest one before it with "from step N", else "No picture yet". Whole picture on `--media-bg`; a
+  click opens the Viewer (it keeps its picture across refreshes by run, row and step). A row whose probe prompt text
+  differs between the runs (exact text, ends trimmed; a person's own dataset prompt is used on that person's rows) shows a
+  short note (the full texts are in its tooltip). More columns than fit scroll sideways with the run names sticky at the top. Below 768 px two runs show at
+  a time with arrows (and a swipe) to move one run along.
+- Every column head has "Pick this file": a side panel with the run's saved files (`/saved`). The file saved at the slider
+  step is ticked, else the newest one saved before it ("nearest saved: step N"), else nothing with a plain message. An
+  expert pair is one entry (two download links; Copy to ComfyUI copies both). Download is the existing file URL; Copy to
+  ComfyUI is `POST /api/v1/runs/{id}/comfyui` with the Files view's folder and replace dialogs (`useComfyCopy.tsx`).
+- A run whose folder is gone: charts from the kept record, kept pictures if there are any, Pick this file off with "Files
+  were removed".
+
+## Phase 4, release 4b: Blind compare and Your votes
+
+The Compare page gets a **Blind compare** button (toolbar, secondary) and a collapsible **Your votes** panel under the
+pictures. Both use the classic page's vote file, `_votes.json` in the Previous Runs folder, and write the very same
+records.
+
+### The records (shared with the classic page)
+
+- A vote is `{a, b, probe, seed, winner, blind, time[, scores]}`. `a` and `b` are `votes.probe_item(<history record
+  id>, step)`: the record id has no `history:` prefix (the new UI's `history:<id>`, or a `local:` id that a record holds,
+  is mapped to the record's `id`). `probe` is the picture entry's kind as a string (`face`, `body`), `seed` the entry's
+  own seed. The pairs come from one builder (`rulztrainer/app/blindpairs.py`, which the classic `webui.py` imports): one
+  pair per (kind, seed) that both sides have a kept picture of at their step, whose files are there. A run with no
+  history record is refused ("Blind compare needs the run's kept pictures in Previous Runs"). `tests/test_blind_routes.py`
+  votes the same runs and steps through the new route and through the classic call path and compares `a`, `b`, `probe`,
+  `seed`, `winner`, `scores` and `votes.comparison_key`.
+- `winner` gains `"bad"` (Both bad). `tally()` counts it as one loss for each side and in a new per-item `bad` count
+  (every row has `bad`, 0 by default); `agreement()` skips it like a tie; `latest_blind` keeps it as the comparison's
+  latest vote (a later vote on the same comparison, from either side's order, replaces it, and it replaces an earlier one).
+  Share is wins / (wins + losses + ties), bad votes being among the losses. **Older Trainer versions** read only `a`,
+  `b` and `tie`: their `_valid` rejects `bad`, so for them a comparison whose latest vote is "bad" falls back to its
+  earlier vote (no crash, the vote is just not counted there). The classic Your votes table has a **Both bad** column.
+- Data-loss protection. Only a **missing** `_votes.json` counts as empty. A read that gets PermissionError (Windows
+  readers hold the file briefly) is tried again a few times. A file that is there and cannot be parsed (not JSON, not a
+  list) is, on the next `record` or `clear` (`record_ex`, `clear_ex`), moved aside to
+  `_votes.unreadable-<YYYYmmdd-HHMMSS>.json` in the same folder (a number is added when that name is taken) and logged,
+  and the new state is written to a fresh file; the answer carries the kept file's name ("Your votes file could not be
+  read; it was kept as <name> and a new one started."). A file that stays locked is neither moved nor replaced: the write
+  fails (`VotesUnreadable`) and the vote is not saved. `votes.load()` keeps its lenient signature (an unreadable file
+  reads as empty) for callers that only display; `load_strict()` is for the new paths. A moved-aside name is not a run
+  record (a name starting with `_`).
+
+### Routes (`rulztrainer/app/blind.py`)
+
+Plain `def` handlers; POSTs need the page token as every write does.
+
+- `GET /api/v1/compare/blind/options?runs=id1,id2` (max 12): per run `{id, ok, note, steps, default}`: the steps that
+  have kept probe pictures and the run's best step. `ok` is false (with the note above) for a run with no record.
+- `POST /api/v1/compare/blind {x: {run, step}, y: {run, step}}` starts a session and answers `{session, total, index,
+  counts, done, pair, revealed}` with `pair = {id, label, x_img, y_img}`. `label` is the probe kind and seed ("Face
+  probe, seed 1"), never a run name or path; `x_img` and `y_img` are `/api/v1/compare/blind/img/<token>` with random
+  tokens only. The random side flip of every pair is chosen and kept only on the server. 400: the same run at the same
+  step; 404: no such run; 409 `no_record`; 409 `no_pairs` ("These two have no probe pictures in common").
+- `GET /api/v1/compare/blind/img/{token}`: the picture of a live session's token (it counts as the session's use); 404
+  for any other. The file is found again under the history folder with the run-file safety (`runs.contained`: links
+  followed, no `..`, drive, backslash or device name), and a record file name that leaves the folder never becomes a pair.
+- `GET /api/v1/compare/blind/{session}`: the current `{total, index, counts, pair, revealed[, names]}`, or `done: true`
+  (lets a phone or a lost reply recover). A revealed pair carries its names.
+- `POST /api/v1/compare/blind/{session}/reveal {pair}`: marks the current pair revealed and answers `{x, y}` with the
+  names ("<run label> step N"). A pair that was revealed is saved as not blind whatever the switch does afterwards.
+- `POST /api/v1/compare/blind/{session}/vote {pair, choice}` with `choice` `x`, `y`, `same`, `bad` or `skip`. `x` and
+  `y` are mapped through the pair's flip to `a`/`b`; `same` is `tie`; `bad` is `bad`; `skip` records nothing.
+  `blind` is `not revealed`. Answers `{names: {x, y} (null for a skip), pair (the next one) or done, index, total, counts,
+  kept, voted}`. A retry of the answer just given for the previous pair (same pair, same choice) gets the stored answer
+  again and records nothing twice. Any other pair that is not the current one is a 409 `stale` whose body is the
+  current state, so the client resyncs. 503 `votes_unreadable`: the votes file is locked or unreadable; 503
+  `votes_busy` ("Your votes file is busy; nothing was saved."): the cross-process lock on the votes file could not be
+  taken (writes never go on without it); in both the vote is not saved and the pair stays the current one.
+- `DELETE /api/v1/compare/blind/{session}` (page token needed): ends the session; its picture tokens answer 404 from
+  then on. Answers `{ended: true}`, or `{ended: false}` for a session that was already gone (safe to repeat). The page
+  calls it (keepalive, best effort) on Stop, Close, when every pair is done, and when the view goes away.
+- Sessions are in this server process only: 2 hours without use, at most 20 (the least recently used goes). An unknown
+  or expired session, or a restart, is 404 `{"error": "session_gone"}`. A session is bound to the history folder it was
+  built from: its picture tokens are served only from that folder, and its votes are written there. If the Previous
+  Runs folder setting has changed since, the session ends and every route answers 404 `session_gone` with the message
+  "This blind compare ended because the Previous Runs folder was changed." (votes already cast are kept).
+- `GET /api/v1/compare/votes?runs=id1,...`: the classic Your votes. `rows` (`item` text as the classic words it, `run` the
+  record id and `step` for a run row, `wins`, `losses`, `ties`, `bad`, `share`, `share_text`) sorted by wins minus losses,
+  filtered to the comparisons that involve those runs (ids mapped to record ids; none given: every vote, Test LoRAs
+  votes included); `counted`, `unblind`, `total`, `all`; `agreement` per scorer (`n`, `agree`, `share`) and the
+  `combined_sentence`; `unreadable` (`{reason, message}`, with no rows) when the file cannot be read, and `kept_aside`,
+  the last file moved aside in this process. 400 above 12 ids.
+- `POST /api/v1/compare/votes/clear {confirm: true}`: `{forgotten, kept}`; 400 without `confirm: true`; 503
+  `votes_busy` / `votes_unreadable` when the lock was not taken or the file stayed locked (nothing changed). A corrupt
+  file is moved aside (`kept`) and the votes start again.
+- The Your votes panel is also on the empty Compare page (no runs ticked): it then shows every vote, Test LoRAs votes
+  included, and Forget all votes is reachable there.
+
+### The page
+
+- Blind compare opens a chooser: X run + step, Y run + step (selects; steps are those with kept probe pictures; a run
+  that cannot be compared is disabled with its note). Defaults: the first two usable runs at the slider step, each
+  snapped to the nearest step that has kept pictures (the lower when two are as near); one usable run gives that run at
+  two steps. The same run at the same step is refused. Start opens the full-screen view.
+- The view: pictures X and Y side by side (stacked below 768 px), whole picture on `--media-bg`, the probe label, "Pair 3
+  of 12", the buttons X better (1), Y better (2), Same (3), Both bad (4), Skip (S) all secondary and equal, Stop (Esc),
+  and a Show names switch. After a vote the two names show for 1.6 s, then the next pair. One request at a time: the
+  buttons are disabled while a vote or a reveal is on its way; with Show names on each pair is revealed on the server
+  first, and only then can it be voted. Keys are ignored while the focus is in a text input, select or textarea, or with
+  Ctrl, Alt or Meta held. A 409 resyncs on the server's current pair with a note; session_gone shows "This blind compare
+  ended (the Trainer restarted or it sat unused); votes already cast are kept." with Start again. The done screen shows
+  this session's counts (X better, Y better, Same, Both bad, Skipped) and a link to Your votes.
+- Your votes (collapsible): rows for the compared runs (the run's chip swatch when it is on the page), wins, losses, ties,
+  both bad, win share; the agreement table and the combined sentence; the unblind note; Forget all votes with a confirm
+  naming the count ("Forget all 37 votes? This also forgets Test LoRAs votes and cannot be undone."); the unreadable-file
+  and kept-aside messages.
+- Test LoRAs voting waits for release 4c; the summary still shows old Test LoRAs votes when no runs are compared.

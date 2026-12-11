@@ -1,0 +1,85 @@
+// "Pick this file": a side panel with one run's saved files, the one at the slider step (or the newest saved before it)
+// ticked, and the two ways out: Download, and Copy to ComfyUI (the Files view's own route, one POST per file of a pair).
+import { useMemo, useRef, useState } from 'react'
+import * as I from './icons'
+import { checkpoints, FILES_GONE, preselect, SlotLook } from './compareModel'
+import { groupInt } from './format'
+import { sizeText } from './FilesView'
+import type { SavedAnswer, StatusAnswer } from './runTypes'
+import { useComfyCopy } from './useComfyCopy'
+import { useRunRoute } from './useRuns'
+import { useModal } from './ui'
+
+export function PickPanel({ id, name, look, answer, step, onClose }: { id: string; name: string; look: SlotLook; answer: StatusAnswer | null; step: number; onClose: () => void }) {
+  const box = useRef<HTMLElement>(null)
+  useModal(box, onClose)
+  const gone = !answer?.files
+  const saved = useRunRoute<SavedAnswer>(id, '/saved', !gone, false)
+  const list = useMemo(() => checkpoints(saved.data), [saved.data])
+  const pre = useMemo(() => preselect(list, step), [list, step])
+  const [chosen, setChosen] = useState<string | null>(null)
+  const current = list.find((c) => c.key === (chosen ?? pre.pick?.key)) ?? null
+  const comfy = useComfyCopy(id)
+  const stepText = groupInt(step)
+
+  return (
+    <div className="rz-overlay cp-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+      <aside className="cp-panel" role="dialog" aria-modal="true" aria-label={`Pick a file of ${name}`} ref={box}>
+        <div className="cp-panel__head">
+          <div>
+            <h2 className="cp-panel__title">Pick this file</h2>
+            <p className="cp-panel__sub"><span className="cp-swatch" style={{ background: look.token }} aria-hidden />{name}</p>
+          </div>
+          <button type="button" className="rz-iconbtn" aria-label="Close" onClick={onClose}><I.X className="rz-icon" aria-hidden /></button>
+        </div>
+        <div className="cp-panel__body">
+          {gone && <p className="cp-note"><I.Info className="rz-icon" aria-hidden />{FILES_GONE}</p>}
+          {!gone && !saved.loaded && <p className="cp-note"><I.Info className="rz-icon" aria-hidden />Loading the saved files.</p>}
+          {!gone && saved.error && !saved.data && <p className="cp-note"><I.Error className="rz-icon" aria-hidden />The saved files could not be read: {saved.error}</p>}
+          {!gone && saved.data && list.length === 0 && <p className="cp-note"><I.Info className="rz-icon" aria-hidden />No LoRA file is saved for this run yet.</p>}
+          {!gone && list.length > 0 && (
+            <>
+              <p className="cp-hint">
+                {pre.exact ? `Saved at step ${stepText}, the slider's step.`
+                  : pre.pick ? `Nothing was saved at step ${stepText}: nearest saved: step ${groupInt(pre.nearest ?? 0)}.`
+                  : `Nothing was saved at or before step ${stepText}: choose a file below.`}
+              </p>
+              <ul className="cp-files" role="radiogroup" aria-label="Saved files"> {/* native radio inputs: arrows move and select, Tab leaves the group */}
+                {list.map((c) => {
+                  const on = c.key === current?.key
+                  return (
+                    <li key={c.key}>
+                      <label className="cp-file" data-on={on}>
+                        <input type="radio" className="rz-sr" name={`pick-${id}`} checked={on} onChange={() => setChosen(c.key)} />
+                        <span className="cp-file__name">{c.title}{c.files.some((f) => f.best) && <span className="rz-badge rz-badge--sm rz-badge--ok cp-best"><I.Trophy className="rz-icon" aria-hidden />Best</span>}</span>
+                        <span className="cp-file__meta rz-tnum">
+                          {c.step != null ? `step ${groupInt(c.step)}` : 'final'}
+                          {c.files[0].likeness != null ? `, likeness ${c.files[0].likeness.toFixed(1)}%` : ''}
+                          {`, ${sizeText(c.files.reduce((n, f) => n + f.size, 0))}`}
+                          {c.files.length > 1 ? `, ${c.files.length} files` : ''}
+                        </span>
+                      </label>
+                    </li>
+                  )
+                })}
+              </ul>
+              <div className="cp-actions">
+                {current && current.files.map((f) => (
+                  <a key={f.name} className="rz-btn rz-btn--primary" href={f.url} download>
+                    <I.Download className="rz-icon" aria-hidden />{current.files.length > 1 ? `Download ${f.name}` : 'Download'}
+                  </a>
+                ))}
+                {saved.data?.comfyui && current && (
+                  <button type="button" className="rz-btn rz-btn--secondary" disabled={comfy.busy} onClick={() => { void comfy.copy(current.files.map((f) => f.name)) }}>
+                    <I.Copy className="rz-icon" aria-hidden />Copy to ComfyUI
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </aside>
+      {comfy.dialogs}
+    </div>
+  )
+}

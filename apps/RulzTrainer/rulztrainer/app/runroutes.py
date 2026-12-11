@@ -15,6 +15,45 @@ from .runs import Run
 from .security import ApiError, is_local_viewer, local_only
 
 ZIP_KINDS = ("loras", "logs", "probes", "samples")
+COMPARE_MAX = 12  # runs one Compare page shows (and the scale route takes)
+
+
+def comparescale_answer(resolver, runs: str) -> dict:
+    """GET /api/v1/compare/scale?runs=id1,id2,...: the likeness probe series of those runs rebuilt on one common scale
+    (comparescale: the classic Compare on one scale). Ids only: each is resolved like any run id, so no path is ever
+    read from the query. {"scale": the values used, "runs": {id: {"probes": {face, body, combined[, racers]}}} for
+    the runs rebuilt, "own": [{"id", "label"}] the runs left on their own scale (no raw scores), "unknown": [ids no run
+    answers to]}. 400 for no id or more than COMPARE_MAX."""
+    from . import comparescale
+
+    ids = list(dict.fromkeys(p.strip() for p in str(runs).split(",") if p.strip()))
+    if not ids:
+        raise ApiError(400, "bad_request", "Give the runs to compare: ?runs=id1,id2.")
+    if len(ids) > COMPARE_MAX:
+        raise ApiError(400, "bad_request", f"Compare takes at most {COMPARE_MAX} runs.")
+    scale = comparescale.default_scale()
+    out: dict = {}
+    own: list[dict] = []
+    unknown: list[str] = []
+    for rid in ids:
+        run = resolver.resolve(rid)
+        if run is None:
+            unknown.append(rid)
+            continue
+        rec = run.record
+        series = None
+        if rec is not None:
+            try:
+                (view,), left = comparescale.rescaled_runs([rec], scale)
+                series = None if left else view["probes"]
+            except (ValueError, TypeError, KeyError, ZeroDivisionError):  # an odd record: it stays on its own scale
+                series = None
+        if series is None:
+            label = comparescale.history_label(rec) if rec is not None else str(run.summary().get("job") or rid)
+            own.append({"id": rid, "label": label})
+        else:
+            out[rid] = {"probes": series}
+    return {"scale": scale, "runs": out, "own": own, "unknown": unknown}
 
 
 def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_headers: dict, no_store: dict) -> None:
@@ -74,6 +113,10 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         if data is None:
             raise ApiError(404, "run", "This run has no settings here.")
         return reply(data)
+
+    @api.get("/compare/scale")
+    def api_compare_scale(runs: str = "") -> Response:
+        return reply(comparescale_answer(ui.resolver, runs))
 
     @api.get("/runs/{run_id}/kept/{path:path}")
     def api_run_kept(run_id: str, path: str, request: Request) -> Response:
