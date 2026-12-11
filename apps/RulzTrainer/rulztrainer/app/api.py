@@ -26,7 +26,8 @@ from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, Plain
                                  Response)
 from starlette.websockets import WebSocket
 
-from . import blind, linkroutes, live, modelroutes, runactions, runroutes, runview, schema, security, state, trainroutes
+from . import (blind, linkroutes, live, modelroutes, runactions, runroutes, runview, schema, security, state,
+               testroutes, trainroutes)
 from .draft import MAX_BODY, Draft
 from .runlist import RunLister
 from .runs import Resolver, contained
@@ -302,6 +303,8 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
                        file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)
     blind.register(api, ui, json_body=json_body, error=error, send_file=send_file, inline_types=RUN_INLINE_TYPES,
                    file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)
+    testroutes.register(api, ui, json_body=json_body, error=error, send_file=send_file, inline_types=RUN_INLINE_TYPES,
+                        file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)  # after blind: it opens blind sessions
     trainroutes.register(api, ui, json_body=json_body, read_json=read_json, no_store=NO_STORE)
     runactions.register(api, ui, json_body=json_body, no_store=NO_STORE)
     linkroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
