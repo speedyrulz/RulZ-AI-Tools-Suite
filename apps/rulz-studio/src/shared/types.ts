@@ -68,11 +68,19 @@ export type ParamKey =
   | 'width'
   | 'height'
   | 'shift'
+  // M3 edits
+  | 'image' // the source picture: an InputRef
+  | 'mask' // inpaint mask: an InputRef (white = change, black = keep; read from the red channel)
+  | 'denoise' // 0..1, how much of the source is redrawn (image-to-image, inpaint, upscale second pass)
+  | 'maskGrow' // pixels the mask is grown by before inpainting
+  | 'maskBlend' // pixels the inpainted area is blended into the original over (soft edge)
 
 export interface RecipeParam {
   key: ParamKey
   label: string
-  kind: 'text' | 'int' | 'float' | 'choice' | 'seed'
+  /** 'image' and 'mask' hold an InputRef; the builder writes inputUploadName(ref) into a LoadImage / LoadImageMask
+   *  literal, and the scheduler uploads the file to the chosen server just before sending (M3). */
+  kind: 'text' | 'int' | 'float' | 'choice' | 'seed' | 'image' | 'mask'
   /** Every place the value is written. Each target must be a literal input in `graph` (never a link). */
   targets: NodeInputRef[]
   default: string | number
@@ -126,8 +134,10 @@ export interface Recipe {
   id: string // 'krea2-turbo-t2i'
   version: number // bump when graph or targets change
   family: Family
-  task: 'text-to-image'
+  task: RecipeTask
   label: string // 'Krea 2'
+  /** M3: shown with a 'Not tested yet' badge (edit recipes never rendered by the owner's tests). */
+  untested?: boolean
   /** Where the graph came from, for the record: 'comfyui template image_krea2_turbo_t2i (templates 0.11.131), pruned'. */
   source: string
   graph: ApiGraph
@@ -142,6 +152,9 @@ export interface Recipe {
   previewMethod: 'auto' | 'latent2rgb' | 'taesd' | 'none'
 }
 
+/** M3: edits are recipes too, one per family and task. The Create and Test pages list only 'text-to-image'. */
+export type RecipeTask = 'text-to-image' | 'image-to-image' | 'inpaint' | 'upscale' | 'edit'
+
 export type Family = 'krea2' | 'qwen-image-2.1' | 'minimax-h3-image' | (string & {})
 
 export interface RecipeSummary {
@@ -154,6 +167,7 @@ export interface RecipeSummary {
   modelSlots: ModelSlot[]
   variants: RecipeVariant[]
   sizes: [number, number][]
+  untested?: boolean
 }
 
 /** Result of checking a recipe (or a filled job) against one server. */
@@ -215,6 +229,8 @@ export interface BatchRequest {
   count: number // 1..64
   seedMode: SeedMode
   gpu: GpuChoice
+  /** M3: the gallery picture an edit started from (dropped by the scheduler when the library no longer has it). */
+  sourceItemId?: string
 }
 
 export type JobState = 'waiting' | 'queued' | 'running' | 'collecting' | 'done' | 'failed' | 'cancelled'
@@ -242,6 +258,8 @@ export interface Job {
   testId?: string
   /** Tags the library gives each result when it is filed (M2: tests tag their cells). */
   tags?: string[]
+  /** M3: the gallery picture an edit started from (filed on the result as LibraryItem.sourceItemId). */
+  sourceItemId?: string
 }
 
 /** Queue jobs whose settings differ (one per test cell). Seeds are used exactly as given. */
@@ -280,6 +298,8 @@ export interface LibraryItem {
   testId?: string
   /** Grids only: the test as it was when the grid was saved (labels stay readable after the test is removed). */
   test?: TestRun
+  /** M3: the gallery picture this edit started from (may since have been trashed). */
+  sourceItemId?: string
   width: number
   height: number
   createdAt: number
@@ -420,4 +440,36 @@ export interface PromptSet {
 export interface CheckpointGroup {
   stem: string // e.g. 'krea2/run-a' for 'krea2/run-a_001384.safetensors'
   files: { file: string; step: number }[] // ascending step
+}
+
+// ---------------------------------------------------------------------------------------------
+// Edits (M3)
+// ---------------------------------------------------------------------------------------------
+/** A picture or mask in Studio's input store: '<libraryDir>/Inputs/<sha256 of the PNG bytes>.png'. The store is
+ *  content-addressed (the same bytes are kept once), outside 'Library/' (never indexed), and never emptied by
+ *  Studio. Settings hold the ref, so an edit can be made again while its input file exists. */
+export type InputRef = string // 'input:<64 lowercase hex>'
+export const INPUT_REF_RE = /^input:[0-9a-f]{64}$/
+/** The name a server's LoadImage / LoadImageMask reads: uploaded to its input folder under 'rulz-studio/'. */
+export function inputUploadName(ref: InputRef): string {
+  if (!INPUT_REF_RE.test(ref)) throw new Error(`Not an input reference: ${JSON.stringify(ref)}`)
+  return `rulz-studio/${ref.slice('input:'.length)}.png`
+}
+/** Largest width or height of a stored input, px. */
+export const INPUT_MAX_SIDE = 8192
+/** Image-to-image and prompt edits render at the source size, scaled down to at most this many megapixels and
+ *  rounded down to multiples of EDIT_SIZE_STEP (the renderer fills width/height). Inpaint never rescales. */
+export const EDIT_MAX_MP = 2.1
+export const EDIT_SIZE_STEP = 16
+/** Upscale: the window sets width/height to the source size x the chosen factor (1..4, default 2), rounded to
+ *  EDIT_SIZE_STEP and lowered to at most this many megapixels. Upscale recipes read the picture, enlarge it 4x with
+ *  the upscale model, scale it to width x height, then (all but family 'upscale-model') re-render it lightly. */
+export const UPSCALE_MAX_OUTPUT_MP = 4.2
+
+export interface InputInfo {
+  ref: InputRef
+  kind: 'image' | 'mask'
+  width: number
+  height: number
+  bytes: number
 }

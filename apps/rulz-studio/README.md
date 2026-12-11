@@ -4,7 +4,7 @@ Render pictures with your own models and LoRAs on your own ComfyUI servers, with
 recipe, write a prompt, stack LoRAs, choose how many pictures and on which card, and Studio queues the work over your
 servers, shows live previews and files every result in a gallery that remembers exactly how it was made.
 
-Version **0.2.0** (milestone M2: LoRA tests). Windows, Electron. Not in the launcher yet: install it from the
+Version **0.3.0** (milestone M3: image edits). Windows, Electron. Not in the launcher yet: install it from the
 GitHub release (`RulZ-Studio-Setup-<version>.exe`).
 
 ## What it needs
@@ -26,6 +26,18 @@ GitHub release (`RulZ-Studio-Setup-<version>.exe`).
 
 Each recipe names default model files; the **Model** picker on the Create page lists the other files the server has.
 
+Edit recipes (used by the Edit page):
+
+| Edit | Krea 2 Turbo | Qwen-Image 2.1 and Turbo | MiniMax H3 Image | Model only |
+| --- | --- | --- | --- | --- |
+| Image to image | Yes | Yes | Untested | |
+| Inpaint | Yes | Yes | Untested | |
+| Upscale | Yes | Yes | Untested | 4x-UltraSharpV2, no model pass |
+| Edit with a prompt | | Yes (Turbo tested, base untested) | | |
+
+**Edit with a prompt** is Qwen-Image 2.1 only: Krea 2 ignores the reference picture. The MiniMax H3 Image edits and
+the base (non-Turbo) Qwen edit have never been run.
+
 ## Pages
 
 - **Create:** recipe, models, prompt (and negative where the recipe has one), size, seed, steps and sampler, the LoRA
@@ -33,6 +45,18 @@ Each recipe names default model files; the **Model** picker on the Create page l
   LoRA list shows only LoRAs that fit the recipe's model family. Each LoRA's trigger words come from Studio's own
   list, RulZ Model Library or the LoRA's training notes; switch single words off, or edit the list. Trigger words go
   in front of the prompt, once each.
+- **Edit:** change a picture from the gallery (**Edit** in the detail view) or from a file (**Open a picture...**).
+  Four tabs:
+  - **Image to image:** redraw the whole picture from a prompt. **Denoise** sets how much changes (low keeps more).
+  - **Inpaint:** paint a mask with the brush (eraser, brush size, Undo, Invert, Clear) and only the painted part is
+    redrawn. Studio crops around the mask, renders the crop, and pastes it back with a soft edge. **Grow the mask**
+    (8 px) and **Soft edge** (32 px) set how far the change reaches; every pixel further out stays exactly as it was.
+  - **Upscale:** 4x-UltraSharpV2 scaled to 2x, then a short model pass (about 0.3 denoise) to add detail. Switch the
+    pass off for the model upscale alone. Output is capped at about 4.2 megapixels.
+  - **Edit with a prompt:** describe the change ("make the t-shirt bright red") and Qwen-Image 2.1 edits the picture.
+
+  Results go to the gallery tagged `edit` and `edit: <kind>`, linked to the picture they came from. The Edit page has its own LoRA stack,
+  seed, picture count and card choice; it starts on the card that made the picture.
 - **Test:** try a LoRA in a grid. Four kinds:
   - **Strength sweep:** one LoRA at several strengths (0, 0.25, 0.5, 0.75, 1.0, 1.25 by default), same seeds.
   - **Checkpoint compare:** the files a training run saved (grouped by the step number at the end of the name), or
@@ -83,6 +107,13 @@ Studio reads the servers set up in RulZ ComfyUI Launcher, and you can add others
   `.json` file holding every setting needed to make it again. The gallery's index can be rebuilt from those files
   (Settings, **Rebuild index**).
 - ComfyUI also keeps its own copy of each picture in its output folder, under `RulZ Studio\`.
+- Pictures and masks an edit reads: the library folder's `Inputs\` folder, one PNG (named by its content hash) plus a
+  `.json` file each. Before an edit runs, Studio uploads them into each server's ComfyUI **input** folder, under
+  `rulz-studio\`. Studio never removes them from there: clear that folder yourself when it gets big.
+- When you change the library folder, Studio **copies** (never moves) the `Inputs\` folder to the new one in the
+  background. The copy resumes after a restart, and quitting waits up to 5 seconds for it. If the old folder is gone
+  or unreadable (an unplugged drive), its inputs are not copied, and a job that needs one fails with "The picture to
+  edit is gone from Studio's input folder": open the picture on the Edit page again.
 
 ## Restarts
 

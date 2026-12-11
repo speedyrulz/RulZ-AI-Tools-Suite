@@ -1,0 +1,267 @@
+// The input store: pictures and masks an edit reads, kept as '<libraryDir>/Inputs/<sha256>.png' (+ '<sha256>.json').
+// Content-addressed, outside 'Library/' (the gallery index never sees it), and never deleted by Studio.
+import { createHash, randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { INPUT_MAX_SIDE, INPUT_REF_RE, type InputInfo, type InputRef, type StudioSettings } from '@shared/types'
+import type { InputStore } from './contracts'
+
+export const INPUT_MAX_BYTES = 256 * 1024 * 1024
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+export interface InputStoreOptions {
+  getSettings: () => StudioSettings
+  /** Size of a decodable picture, or null when the bytes are not a picture. */
+  decodeImage: (bytes: Uint8Array) => { width: number; height: number } | null
+  /** Re-encodes a picture (PNG or JPEG) as PNG, or null when it cannot be read. */
+  toPng: (bytes: Uint8Array) => Uint8Array | null
+  /** Told about a failed copy to a new library folder (default: console.error). */
+  onCopyError?: (message: string) => void
+  /** Folder for 'inputs-folders.json' (earlier library folders). Without it the list lives in memory only. */
+  appDataDir?: string
+}
+
+export type CopyingInputStore = InputStore & {
+  /** Resolves when the copies started so far are done (never rejects). */
+  whenCopied(): Promise<void>
+  /** Call right after the library folder setting changed: starts the copy now. */
+  libraryChanged(): void
+}
+
+function isPng(b: Uint8Array): boolean {
+  return b.length >= 8 && PNG_SIGNATURE.every((v, i) => b[i] === v)
+}
+
+function isJpeg(b: Uint8Array): boolean {
+  return b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff
+}
+
+/** The file stem of a valid reference ('input:<64 hex>' -> the 64 hex), or null. Never builds a path from other text. */
+function stemOf(ref: unknown): string | null {
+  if (typeof ref !== 'string' || !INPUT_REF_RE.test(ref)) return null
+  return ref.slice('input:'.length)
+}
+
+/** The sha in 'studio-media://input/<sha>' as a reference, or null for any other address. */
+export function inputRefFromMediaUrl(url: URL): InputRef | null {
+  if (url.hostname !== 'input' || url.username || url.password || url.port || url.hash || url.search) return null
+  const sha = url.pathname.replace(/^\//, '')
+  return /^[0-9a-f]{64}$/.test(sha) ? `input:${sha}` : null
+}
+
+export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
+  // Library folders used earlier, newest first. When the folder changes, the old Inputs are copied (never moved) to the
+  // new one in the background; until a picture has been copied it is still found in the old folder. The list is kept in
+  // '<appDataDir>/inputs-folders.json', so a restart before the copy finished still finds the files and resumes the
+  // copy; a folder leaves the list once a copy from it completed with nothing missing.
+  let seen = opts.getSettings().libraryDir
+  let previous: string[] = []
+  let copying: Promise<void> = Promise.resolve()
+  const listFile = opts.appDataDir ? join(opts.appDataDir, 'inputs-folders.json') : null
+
+  const saveList = (): void => {
+    if (!listFile) return
+    const tmp = `${listFile}.${randomBytes(6).toString('hex')}.tmp`
+    try {
+      mkdirSync(dirname(listFile), { recursive: true })
+      writeFileSync(tmp, JSON.stringify({ folders: previous }), 'utf8')
+      renameSync(tmp, listFile)
+    } catch (e) {
+      try {
+        rmSync(tmp, { force: true })
+      } catch {
+        /* nothing to clean */
+      }
+      report(`The list of earlier library folders could not be saved: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  function report(msg: string): void {
+    if (opts.onCopyError) opts.onCopyError(msg)
+    else console.error(msg)
+  }
+
+  /** Copies each picture with its description as a pair (picture first, so a description never lacks its picture),
+   *  skipping pairs already there. True when nothing is left to copy. */
+  const copyInputs = async (from: string, to: string): Promise<boolean> => {
+    const put = async (src: string, dest: string): Promise<void> => {
+      if (existsSync(dest)) return
+      const tmp = `${dest}.${randomBytes(6).toString('hex')}.tmp`
+      try {
+        await copyFile(src, tmp)
+        await rename(tmp, dest)
+      } catch (e) {
+        await rm(tmp, { force: true }).catch(() => undefined)
+        throw e
+      }
+    }
+    try {
+      const names = new Set(await readdir(from))
+      await mkdir(to, { recursive: true })
+      for (const n of names) {
+        const m = /^([0-9a-f]{64})\.png$/.exec(n)
+        if (!m) continue
+        await put(join(from, n), join(to, n))
+        if (names.has(`${m[1]}.json`)) await put(join(from, `${m[1]}.json`), join(to, `${m[1]}.json`))
+      }
+      return true
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return true // nothing stored there
+      report(`Stored pictures could not be copied to the new library folder: ${e instanceof Error ? e.message : String(e)}`)
+      return false
+    }
+  }
+
+  const scheduleCopy = (oldLibrary: string): void => {
+    copying = copying.then(async () => {
+      const cur = seen
+      if (oldLibrary === cur) return
+      const ok = await copyInputs(join(oldLibrary, 'Inputs'), join(cur, 'Inputs'))
+      // only drop the folder if the library did not move again meanwhile and everything arrived
+      if (ok && cur === seen) {
+        previous = previous.filter((d) => d !== oldLibrary)
+        saveList()
+      }
+    })
+  }
+
+  try {
+    if (listFile && existsSync(listFile)) {
+      const j = JSON.parse(readFileSync(listFile, 'utf8')) as { folders?: unknown }
+      if (Array.isArray(j.folders)) previous = j.folders.filter((d): d is string => typeof d === 'string' && d !== '' && d !== seen)
+    }
+  } catch {
+    /* an unreadable list is the same as none */
+  }
+  for (const d of [...previous]) scheduleCopy(d)
+
+  /** Notices a changed library folder. Called at the start of every operation. */
+  const follow = (): string => {
+    const cur = opts.getSettings().libraryDir
+    if (cur !== seen) {
+      const old = seen
+      seen = cur
+      previous = previous.filter((d) => d !== cur && d !== old)
+      previous.unshift(old)
+      saveList()
+      for (const d of [...previous]) scheduleCopy(d)
+    }
+    return join(cur, 'Inputs')
+  }
+  const dir = (): string => follow()
+
+  const filePaths = (stem: string): { png: string; json: string } => ({
+    png: join(dir(), `${stem}.png`),
+    json: join(dir(), `${stem}.json`)
+  })
+
+  /** Where a stored picture is now: the current folder when it has the picture and its description, else an earlier
+   *  folder that has both (the copy has not reached it yet). */
+  const locate = (stem: string): { png: string; json: string } => {
+    const cur = filePaths(stem)
+    if (existsSync(cur.png) && existsSync(cur.json)) return cur
+    for (const d of previous) {
+      const p = { png: join(d, 'Inputs', `${stem}.png`), json: join(d, 'Inputs', `${stem}.json`) }
+      if (existsSync(p.png) && existsSync(p.json)) return p
+    }
+    return cur
+  }
+
+  const writeAtomic = async (target: string, data: Uint8Array | string): Promise<void> => {
+    const tmp = `${target}.${randomBytes(6).toString('hex')}.tmp`
+    try {
+      await writeFile(tmp, data)
+      await rename(tmp, target)
+    } catch (e) {
+      await rm(tmp, { force: true }).catch(() => undefined)
+      throw e
+    }
+  }
+
+  const readMeta = (stem: string): { kind: InputInfo['kind']; width: number; height: number } | null => {
+    try {
+      const m = JSON.parse(readFileSync(locate(stem).json, 'utf8')) as Record<string, unknown>
+      if ((m.kind !== 'image' && m.kind !== 'mask') || !Number.isInteger(m.width) || !Number.isInteger(m.height)) return null
+      return { kind: m.kind, width: m.width as number, height: m.height as number }
+    } catch {
+      return null
+    }
+  }
+
+  const infoOf = (stem: string, kind?: InputInfo['kind']): InputInfo | null => {
+    const meta = readMeta(stem)
+    if (!meta) return null
+    try {
+      const st = statSync(locate(stem).png)
+      if (!st.isFile()) return null
+      return { ref: `input:${stem}`, kind: kind ?? meta.kind, width: meta.width, height: meta.height, bytes: st.size }
+    } catch {
+      return null
+    }
+  }
+
+  const store: CopyingInputStore = {
+    whenCopied: () => copying,
+    libraryChanged: () => void follow(),
+
+    async add(png, kind) {
+      if (kind !== 'image' && kind !== 'mask') throw new Error('The input kind must be image or mask.')
+      if (!(png instanceof Uint8Array)) throw new Error('The picture must be PNG bytes.')
+      if (png.length > INPUT_MAX_BYTES) throw new Error('That picture file is too big (over 256 MiB).')
+      if (!isPng(png)) throw new Error('That is not a PNG picture.')
+      const size = opts.decodeImage(png)
+      if (!size || !(size.width > 0) || !(size.height > 0)) throw new Error('That picture could not be read.')
+      if (size.width > INPUT_MAX_SIDE || size.height > INPUT_MAX_SIDE) {
+        throw new Error(`That picture is too large: the longest side may be ${INPUT_MAX_SIDE} px.`)
+      }
+      const stem = createHash('sha256').update(png).digest('hex')
+      const p = filePaths(stem)
+      await mkdir(dir(), { recursive: true })
+      // an existing PNG with the same hash is kept as it is
+      if (!existsSync(p.png)) await writeAtomic(p.png, png)
+      let meta = readMeta(stem)
+      if (!meta) {
+        meta = { kind, width: size.width, height: size.height }
+        await writeAtomic(p.json, JSON.stringify(meta))
+      }
+      const st = await stat(p.png)
+      return { ref: `input:${stem}`, kind, width: meta.width, height: meta.height, bytes: st.size }
+    },
+
+    async addFile(path, kind) {
+      if (typeof path !== 'string' || path === '') throw new Error('The picture file is missing.')
+      const st = await stat(path)
+      if (!st.isFile()) throw new Error('That is not a file.')
+      if (st.size > INPUT_MAX_BYTES) throw new Error('That picture file is too big (over 256 MiB).')
+      const bytes = new Uint8Array(await readFile(path))
+      if (isPng(bytes)) return store.add(bytes, kind)
+      if (!isJpeg(bytes)) throw new Error('Only PNG and JPEG pictures can be used.')
+      const png = opts.toPng(bytes)
+      if (!png) throw new Error('That picture could not be read.')
+      return store.add(png, kind)
+    },
+
+    info(ref) {
+      const stem = stemOf(ref)
+      return stem ? infoOf(stem) : null
+    },
+
+    path(ref) {
+      const stem = stemOf(ref)
+      if (!stem) return null
+      const p = locate(stem).png
+      return existsSync(p) ? p : null
+    },
+
+    async read(ref) {
+      const p = store.path(ref)
+      if (!p) return null
+      try {
+        return new Uint8Array(await readFile(p))
+      } catch {
+        return null
+      }
+    }
+  }
+  return store
+}

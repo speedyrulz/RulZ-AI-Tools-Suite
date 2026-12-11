@@ -7,12 +7,23 @@ import { createRecipes, parseRecipe, validateRecipe } from '../src/main/recipes'
 import { EXTRA_FILES, FIXTURES_DIR, RECIPES_DIR, RECIPE_IDS, objectInfo, recipe, recipes } from './recipes-helpers'
 
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T
+/** M3: the edit recipes next to the four text-to-image ones. */
+const EDIT_IDS = [
+  'krea2-turbo-i2i', 'krea2-turbo-inpaint', 'krea2-turbo-upscale',
+  'minimax-h3-image-i2i', 'minimax-h3-image-inpaint', 'minimax-h3-image-upscale',
+  'qwen21-edit', 'qwen21-i2i', 'qwen21-inpaint', 'qwen21-upscale',
+  'qwen21-turbo-edit', 'qwen21-turbo-i2i', 'qwen21-turbo-inpaint', 'qwen21-turbo-upscale',
+  'upscale-model'
+]
+const ALL_IDS = [...RECIPE_IDS, ...EDIT_IDS].sort()
+/** The recipes that sample with a diffusion model: prompt, seed and three model files. */
+const diffusionRecipes = (): Recipe[] => recipes.list().filter((r) => r.family !== 'upscale-model')
 const raw = (id: string): Recipe => JSON.parse(readFileSync(join(RECIPES_DIR, `${id}.json`), 'utf8')) as Recipe
 
 describe('recipes folder', () => {
-  it('has exactly the four recipe files and they all load', () => {
-    expect(readdirSync(RECIPES_DIR).filter((f) => f.endsWith('.json')).sort()).toEqual(RECIPE_IDS.map((i) => `${i}.json`))
-    expect(recipes.list().map((r) => r.id).sort()).toEqual(RECIPE_IDS)
+  it('has exactly the four text-to-image recipe files and the edit recipes, and they all load', () => {
+    expect(readdirSync(RECIPES_DIR).filter((f) => f.endsWith('.json')).sort()).toEqual(ALL_IDS.map((i) => `${i}.json`))
+    expect(recipes.list().map((r) => r.id).sort()).toEqual(ALL_IDS)
   })
   it('get() finds a recipe by id and returns undefined for others', () => {
     expect(recipes.get('qwen21-t2i')?.label).toBe('Qwen-Image 2.1')
@@ -20,17 +31,18 @@ describe('recipes folder', () => {
   })
   it('the loaded recipes carry no $comment and use LF line endings on disk', () => {
     for (const r of recipes.list()) expect('$comment' in r).toBe(false)
-    for (const id of RECIPE_IDS) expect(readFileSync(join(RECIPES_DIR, `${id}.json`), 'utf8')).not.toContain('\r')
+    for (const id of ALL_IDS) expect(readFileSync(join(RECIPES_DIR, `${id}.json`), 'utf8')).not.toContain('\r')
   })
-  it.each(RECIPE_IDS)('%s: every class type and input of the graph exists in the fixture object info', (id) => {
+  it.each(ALL_IDS)('%s: every class type and input of the graph exists in the fixture object info', (id) => {
     for (const n of Object.values(recipe(id).graph)) {
       const entry = objectInfo[n.class_type] as { input: { required?: object; optional?: object } } | undefined
       expect(entry, n.class_type).toBeDefined()
       const names = new Set([...Object.keys(entry!.input.required ?? {}), ...Object.keys(entry!.input.optional ?? {})])
-      for (const input of Object.keys(n.inputs)) expect(names.has(input), `${n.class_type}.${input}`).toBe(true)
+      // 'images.image_1' is a member of the autogrow input 'images'
+      for (const input of Object.keys(n.inputs)) expect(names.has(input) || names.has(input.split('.')[0]), `${n.class_type}.${input}`).toBe(true)
     }
   })
-  it.each(RECIPE_IDS)('%s: no prompt-enhancer or other leftover nodes', (id) => {
+  it.each(ALL_IDS)('%s: no prompt-enhancer or other leftover nodes', (id) => {
     const bad = ['TextGenerateV2', 'ComfySwitchNode', 'PrimitiveBoolean', 'PrimitiveStringMultiline', 'StringConcatenate',
       'StringReplace', 'JsonExtractString', 'PreviewAny', 'ResolutionSelector', 'SaveImageAdvanced']
     for (const n of Object.values(recipe(id).graph)) expect(bad).not.toContain(n.class_type)
@@ -42,9 +54,10 @@ describe('recipes folder', () => {
     }
   })
   it('the variants name their model files and RAM and VRAM floors', () => {
-    for (const r of recipes.list()) {
+    for (const r of diffusionRecipes()) {
       const v = r.variants[0]
-      expect(Object.keys(v.models).sort()).toEqual(['diffusion', 'textEncoder', 'vae'])
+      const upscales = r.task === 'upscale' // the upscale recipes with a second pass also name the upscale model
+      expect(Object.keys(v.models).sort()).toEqual(upscales ? ['diffusion', 'textEncoder', 'upscale', 'vae'] : ['diffusion', 'textEncoder', 'vae'])
       expect(v.ramGiB).toBeGreaterThan(15)
       expect(v.vramMiB).toBe(4096)
     }
@@ -97,7 +110,7 @@ describe('validateRecipe: each kind of mistake is caught', () => {
     expect(() => parseRecipe(JSON.stringify(r), 'krea2-turbo-t2i.json')).toThrow()
   })
   it('the unmodified recipes have no problems', () => {
-    for (const id of RECIPE_IDS) expect(validateRecipe(raw(id), id)).toEqual([])
+    for (const id of ALL_IDS) expect(validateRecipe(raw(id), id)).toEqual([])
   })
 })
 
@@ -130,7 +143,8 @@ describe('recipe contents: variants, filters and sizes', () => {
 
 describe('the repository is public: no private names in tracked fixtures or recipes', () => {
   const MODEL_FILE = /^[^\n|]*\.(safetensors|ckpt|pt|pth|gguf|bin|sft)$/i
-  const allowed = new Set<string>(EXTRA_FILES)
+  // the second public upscale model, listed by the fixture's UpscaleModelLoader next to the recipes' default
+  const allowed = new Set<string>([...EXTRA_FILES, '4x-UltraSharpV2_Lite.safetensors'])
   for (const r of recipes.list()) for (const v of r.variants) for (const f of Object.values(v.models)) allowed.add(f)
 
   function strings(x: unknown, out: string[] = []): string[] {
@@ -158,7 +172,7 @@ describe('the repository is public: no private names in tracked fixtures or reci
   it('no fixture or recipe file holds a local path', () => {
     const files = [
       join(FIXTURES_DIR, 'object_info.json'),
-      ...RECIPE_IDS.map((i) => join(RECIPES_DIR, `${i}.json`)),
+      ...ALL_IDS.map((i) => join(RECIPES_DIR, `${i}.json`)),
       ...readdirSync(join(FIXTURES_DIR, 'recipes')).map((n) => join(FIXTURES_DIR, 'recipes', n))
     ]
     for (const f of files) expect(readFileSync(f, 'utf8'), f).not.toMatch(/C:\\|\/home\/|\/mnt\/|\\\\wsl|Users\\|F:\\/)

@@ -171,5 +171,6 @@
       "file": "example_combined.safetensors"
     }
   ],
-  "modelKey": "krea2-turbo-t2i|turbo|diffusion_models/krea2/krea2_turbo_int8_convrot.safetensors|text_encoders/qwen3_vl_4b_instruct_nvfp4.safetensors|vae/qwen_image_vae.safetensors"
+  "modelKey": "diffusion_models/krea2/krea2_turbo_int8_convrot.safetensors|text_encoders/qwen3_vl_4b_instruct_nvfp4.safetensors|vae/qwen_image_vae.safetensors",
+  "inputs": []
 }

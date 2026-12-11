@@ -1,0 +1,479 @@
+{
+  "id": "qwen21-turbo-upscale",
+  "version": 1,
+  "family": "qwen-image-2.1",
+  "task": "upscale",
+  "label": "Qwen-Image 2.1 Turbo (upscale)",
+  "source": "built from qwen21-turbo-t2i: the source goes through the 4x upscale model, is scaled to the chosen size (lanczos), VAE-encoded and given a light second pass (denoise 0.3) with the same model and LoRAs.",
+  "$comment": "ramGiB: files 7.26 GB + 9.35 GB = 15.5 GiB, rounded up, plus 1. vramMiB is informational and never makes a job wait (dynamic VRAM).",
+  "graph": {
+    "461": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "RulZ Studio/preview",
+        "images": [
+          "459:457",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Save Image"
+      }
+    },
+    "459:451": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "qwen_image_2.1_turbo_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "_meta": {
+        "title": "Load Diffusion Model"
+      }
+    },
+    "459:452": {
+      "class_type": "TextEncodeQwenImage21",
+      "inputs": {
+        "prompt": "",
+        "negative_prompt": "",
+        "resolution": 1024,
+        "clip": [
+          "459:453",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Text Encode Qwen Image 2.1"
+      }
+    },
+    "459:453": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+        "type": "qwen_image",
+        "device": "default"
+      },
+      "_meta": {
+        "title": "Load CLIP"
+      }
+    },
+    "459:454": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+      },
+      "_meta": {
+        "title": "Load VAE"
+      }
+    },
+    "459:457": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "459:486",
+          0
+        ],
+        "vae": [
+          "459:454",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE Decode"
+      }
+    },
+    "459:484": {
+      "class_type": "ManualSigmas",
+      "inputs": {
+        "sigmas": "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"
+      },
+      "_meta": {
+        "title": "Manual Sigmas (Qwen-Image-2.1-Turbo 8-step schedule)"
+      }
+    },
+    "459:486": {
+      "class_type": "SamplerCustomAdvanced",
+      "inputs": {
+        "noise": [
+          "459:488",
+          0
+        ],
+        "guider": [
+          "459:489",
+          0
+        ],
+        "sampler": [
+          "459:487",
+          0
+        ],
+        "sigmas": [
+          "459:505",
+          1
+        ],
+        "latent_image": [
+          "459:504",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Sampler Custom Advanced"
+      }
+    },
+    "459:487": {
+      "class_type": "KSamplerSelect",
+      "inputs": {
+        "sampler_name": "euler"
+      },
+      "_meta": {
+        "title": "KSampler Select (euler)"
+      }
+    },
+    "459:488": {
+      "class_type": "RandomNoise",
+      "inputs": {
+        "noise_seed": 531123706903762
+      },
+      "_meta": {
+        "title": "Random Noise"
+      }
+    },
+    "459:489": {
+      "class_type": "CFGGuider",
+      "inputs": {
+        "cfg": 1,
+        "model": [
+          "459:490",
+          0
+        ],
+        "positive": [
+          "459:452",
+          0
+        ],
+        "negative": [
+          "459:452",
+          1
+        ]
+      },
+      "_meta": {
+        "title": "CFG Guider"
+      }
+    },
+    "459:490": {
+      "class_type": "QwenImage21Cache",
+      "inputs": {
+        "device": "auto",
+        "dtype": "default",
+        "model": [
+          "459:451",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Qwen Image 2.1 Cache"
+      }
+    },
+    "459:500": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": ""
+      },
+      "_meta": {
+        "title": "Load Image"
+      }
+    },
+    "459:501": {
+      "class_type": "UpscaleModelLoader",
+      "inputs": {
+        "model_name": "4x-UltraSharpV2.safetensors"
+      },
+      "_meta": {
+        "title": "Load Upscale Model"
+      }
+    },
+    "459:502": {
+      "class_type": "ImageUpscaleWithModel",
+      "inputs": {
+        "upscale_model": [
+          "459:501",
+          0
+        ],
+        "image": [
+          "459:500",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Upscale Image (using Model)"
+      }
+    },
+    "459:503": {
+      "class_type": "ImageScale",
+      "inputs": {
+        "image": [
+          "459:502",
+          0
+        ],
+        "upscale_method": "lanczos",
+        "width": 1024,
+        "height": 1024,
+        "crop": "disabled"
+      },
+      "_meta": {
+        "title": "Scale Image"
+      }
+    },
+    "459:504": {
+      "class_type": "VAEEncode",
+      "inputs": {
+        "pixels": [
+          "459:503",
+          0
+        ],
+        "vae": [
+          "459:454",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE Encode"
+      }
+    },
+    "459:505": {
+      "class_type": "SplitSigmasDenoise",
+      "inputs": {
+        "sigmas": [
+          "459:484",
+          0
+        ],
+        "denoise": 0.3
+      },
+      "_meta": {
+        "title": "Split Sigmas (Denoise)"
+      }
+    }
+  },
+  "params": [
+    {
+      "key": "image",
+      "label": "Source picture",
+      "kind": "image",
+      "targets": [
+        {
+          "node": "459:500",
+          "input": "image"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "key": "prompt",
+      "label": "Prompt",
+      "kind": "text",
+      "targets": [
+        {
+          "node": "459:452",
+          "input": "prompt"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "key": "negative",
+      "label": "Negative prompt",
+      "kind": "text",
+      "targets": [
+        {
+          "node": "459:452",
+          "input": "negative_prompt"
+        }
+      ],
+      "default": "",
+      "advanced": true
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "kind": "seed",
+      "targets": [
+        {
+          "node": "459:488",
+          "input": "noise_seed"
+        }
+      ],
+      "default": 0
+    },
+    {
+      "key": "guidance",
+      "label": "Guidance (CFG)",
+      "kind": "float",
+      "targets": [
+        {
+          "node": "459:489",
+          "input": "cfg"
+        }
+      ],
+      "default": 1,
+      "min": 0,
+      "max": 30,
+      "step": 0.1,
+      "advanced": true
+    },
+    {
+      "key": "sampler",
+      "label": "Sampler",
+      "kind": "choice",
+      "targets": [
+        {
+          "node": "459:487",
+          "input": "sampler_name"
+        }
+      ],
+      "default": "euler",
+      "advanced": true
+    },
+    {
+      "key": "width",
+      "label": "Output width",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "459:503",
+          "input": "width"
+        }
+      ],
+      "default": 1024,
+      "min": 64,
+      "max": 8192,
+      "step": 16
+    },
+    {
+      "key": "height",
+      "label": "Output height",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "459:503",
+          "input": "height"
+        }
+      ],
+      "default": 1024,
+      "min": 64,
+      "max": 8192,
+      "step": 16
+    },
+    {
+      "key": "denoise",
+      "label": "Denoise",
+      "kind": "float",
+      "targets": [
+        {
+          "node": "459:505",
+          "input": "denoise"
+        }
+      ],
+      "default": 0.3,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    }
+  ],
+  "modelSlots": [
+    {
+      "slot": "diffusion",
+      "label": "Diffusion model",
+      "target": {
+        "node": "459:451",
+        "input": "unet_name"
+      },
+      "folder": "diffusion_models",
+      "filter": "qwen_image_2\\.1_turbo"
+    },
+    {
+      "slot": "textEncoder",
+      "label": "Text encoder",
+      "target": {
+        "node": "459:453",
+        "input": "clip_name"
+      },
+      "folder": "text_encoders",
+      "filter": "^qwen3vl_8b"
+    },
+    {
+      "slot": "vae",
+      "label": "VAE",
+      "target": {
+        "node": "459:454",
+        "input": "vae_name"
+      },
+      "folder": "vae",
+      "filter": "^qwen_image_2\\.1_vae"
+    },
+    {
+      "slot": "upscale",
+      "label": "Upscale model",
+      "folder": "upscale_models",
+      "filter": "^4x-UltraSharpV2",
+      "target": {
+        "node": "459:501",
+        "input": "model_name"
+      }
+    }
+  ],
+  "variants": [
+    {
+      "id": "turbo",
+      "label": "Turbo (int8)",
+      "models": {
+        "diffusion": "qwen_image_2.1_turbo_int8_convrot.safetensors",
+        "textEncoder": "qwen3vl_8b_int8_convrot.safetensors",
+        "vae": "qwen_image_2.1_vae_bf16.safetensors",
+        "upscale": "4x-UltraSharpV2.safetensors"
+      },
+      "defaults": {
+        "guidance": 1,
+        "sampler": "euler"
+      },
+      "ramGiB": 17,
+      "vramMiB": 4096
+    }
+  ],
+  "loraChain": {
+    "from": [
+      "459:451",
+      0
+    ],
+    "to": [
+      {
+        "node": "459:490",
+        "input": "model"
+      }
+    ]
+  },
+  "output": {
+    "node": "461",
+    "input": "filename_prefix",
+    "kind": "image"
+  },
+  "sizes": [
+    [
+      1024,
+      1024
+    ],
+    [
+      832,
+      1216
+    ],
+    [
+      1216,
+      832
+    ],
+    [
+      768,
+      1344
+    ],
+    [
+      1344,
+      768
+    ]
+  ],
+  "previewMethod": "auto"
+}

@@ -1,9 +1,11 @@
 // Checks for values that come from the renderer (or from files the user can edit). Each function returns a clean copy
 // or throws an Error with a plain message; nothing here trusts a type, a range or a path.
-import { MAX_SEED, type BatchRequest, type JobSettings, type LibraryQuery, type ParamKey, type PromptSet, type SeedMode, type TestAxis, type TestSpec } from '@shared/types'
+import { INPUT_REF_RE, MAX_SEED, type BatchRequest, type JobSettings, type LibraryQuery, type ParamKey, type PromptSet, type SeedMode, type TestAxis, type TestSpec } from '@shared/types'
 
 export const PARAM_KEYS: ParamKey[] = [
-  'prompt', 'negative', 'seed', 'steps', 'guidance', 'sampler', 'scheduler', 'width', 'height', 'shift'
+  'prompt', 'negative', 'seed', 'steps', 'guidance', 'sampler', 'scheduler', 'width', 'height', 'shift',
+  // M3 edits
+  'image', 'mask', 'denoise', 'maskGrow', 'maskBlend'
 ]
 export const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'checkpoints', 'loras', 'upscale_models']
 const SEED_MODES: SeedMode[] = ['random', 'fixed', 'increment']
@@ -74,6 +76,9 @@ export function parseJobSettings(v: unknown): JobSettings {
   if (!isRecord(v.values)) throw new Error('The settings have no values.')
   for (const [k, val] of Object.entries(v.values)) {
     if (!PARAM_KEYS.includes(k as ParamKey)) throw new Error(`Unknown setting "${k}".`)
+    if ((k === 'image' || k === 'mask') && !(val === '' || (typeof val === 'string' && INPUT_REF_RE.test(val)))) {
+      throw new Error(`The ${k} must be a picture stored by Studio.`)
+    }
     if (typeof val === 'string') values[k as ParamKey] = text(val, k, MAX_TEXT, true)
     else if (typeof val === 'number' && Number.isFinite(val)) values[k as ParamKey] = val
     else throw new Error(`The value of ${k} must be text or a number.`)
@@ -121,7 +126,8 @@ export function parseBatchRequest(v: unknown): BatchRequest {
     settings: parseJobSettings(v.settings),
     count: int(v.count, 'The picture count', 1, 64),
     seedMode: seedMode as SeedMode,
-    gpu: parseGpu(v.gpu)
+    gpu: parseGpu(v.gpu),
+    ...(v.sourceItemId !== undefined && v.sourceItemId !== '' ? { sourceItemId: id(v.sourceItemId, 'The source picture id') } : {})
   }
 }
 
@@ -222,6 +228,12 @@ export function parsePromptSet(v: unknown): Omit<PromptSet, 'id'> & { id?: strin
 
 /** PNG bytes from the renderer (structured clone gives a Uint8Array; a Node Buffer is one too). */
 export function pngBytes(v: unknown): Uint8Array {
-  if (!(v instanceof Uint8Array)) throw new Error('The grid picture must be PNG bytes.')
+  if (!(v instanceof Uint8Array)) throw new Error('The picture must be PNG bytes.')
+  return v
+}
+
+/** The kind of a stored input: a picture or a mask. */
+export function inputKind(v: unknown): 'image' | 'mask' {
+  if (v !== 'image' && v !== 'mask') throw new Error('The input kind must be image or mask.')
   return v
 }

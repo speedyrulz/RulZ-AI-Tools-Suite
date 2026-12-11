@@ -95,8 +95,15 @@ export class FakeComfy implements ComfyClient {
     deleted: [] as string[],
     interrupted: [] as string[],
     fetched: [] as string[],
-    historyCalls: [] as string[]
+    historyCalls: [] as string[],
+    uploads: [] as { name: string; subfolder: string; overwrite: boolean; bytes: number }[]
   }
+  /** The next uploadImage call throws this (M3 input uploads). */
+  uploadRejectNext?: Error
+  /** uploadImage waits for this before it answers (e.g. to cancel a job while its upload runs). */
+  uploadGate?: Promise<void>
+  /** uploadImage answers with this name instead of the one it was given (a server that renamed the file). */
+  uploadRenameTo?: string
   /** The next queuePrompt call throws this. */
   rejectNext?: Error
   /** An answer for every queuePrompt call. */
@@ -156,8 +163,16 @@ export class FakeComfy implements ComfyClient {
   async viewMetadata(): Promise<Record<string, string> | null> {
     return null
   }
-  async uploadImage(name: string): Promise<{ name: string; subfolder: string }> {
-    return { name, subfolder: '' }
+  async uploadImage(name: string, bytes: Uint8Array, opts: { subfolder?: string; overwrite?: boolean } = {}): Promise<{ name: string; subfolder: string }> {
+    this.guard()
+    const err = this.uploadRejectNext
+    this.uploadRejectNext = undefined
+    if (this.uploadGate) await this.uploadGate
+    if (err) throw err
+    const subfolder = opts.subfolder ?? ''
+    this.log.uploads.push({ name, subfolder, overwrite: !!opts.overwrite, bytes: bytes.length })
+    this.files.set(`input/${subfolder}/${name}`, bytes)
+    return { name: this.uploadRenameTo ?? name, subfolder }
   }
 
   async queuePrompt(graph: ApiGraph, extra: { previewMethod?: string; promptId?: string }): Promise<{ promptId: string; number: number }> {

@@ -75,8 +75,14 @@ export interface FamilyGroup {
   recipes: RecipeSummary[]
 }
 
-/** Recipes grouped by family, families and recipes in the order they first appear. */
+/** Recipes grouped by family, families and recipes in the order they first appear. Only text-to-image recipes: the
+ *  edit recipes (M3) belong to the Edit page. */
 export function groupRecipes(recipes: RecipeSummary[]): FamilyGroup[] {
+  return groupAnyRecipes(recipes.filter((r) => r.task === 'text-to-image'))
+}
+
+/** Same grouping without the task filter (the Edit page filters by tab first). */
+export function groupAnyRecipes(recipes: RecipeSummary[]): FamilyGroup[] {
   const groups = new Map<Family, FamilyGroup>()
   for (const r of recipes) {
     let g = groups.get(r.family)
@@ -398,7 +404,9 @@ export function newSeedRequest(item: LibraryItem, onlineIds: string[], rng?: () 
     settings: withSeed(plan.settings, randomSeed(rng)),
     count: 1,
     seedMode: 'random',
-    gpu: plan.gpu
+    gpu: plan.gpu,
+    // An edit keeps its stored input refs (they are in the cloned settings) and the picture it started from.
+    ...(item.sourceItemId ? { sourceItemId: item.sourceItemId } : {})
   }
 }
 

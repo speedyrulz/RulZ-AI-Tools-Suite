@@ -2,8 +2,9 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
-import { app, BrowserWindow, dialog, ipcMain, net, nativeTheme, protocol, screen, shell } from 'electron'
-import type { Scheduler, Library } from './contracts'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, nativeTheme, protocol, screen, shell } from 'electron'
+import type { InputStore, Scheduler, Library } from './contracts'
+import { createInputStore, inputRefFromMediaUrl } from './inputs'
 import { createLibrary } from './library'
 import { createRecipes } from './recipes'
 import { createScheduler } from './scheduler'
@@ -34,6 +35,7 @@ let scheduler: Scheduler | undefined
 let library: Library | undefined
 let quitting = false
 let serverUrls: () => string[] = () => []
+let inputStore: { whenCopied(): Promise<void> } | undefined
 
 const trustedPage = (): TrustedPage => ({
   devUrl: isDev ? process.env.ELECTRON_RENDERER_URL : undefined,
@@ -138,12 +140,30 @@ function createWindow(theme: 'dark' | 'light'): void {
 }
 
 // ---- studio-media:// -----------------------------------------------------------------------------------------------------
-/** Only 'studio-media://item/<id>' with an optional '?thumb=1'; everything else is a 404. */
-function registerMediaScheme(lib: Library): void {
+/** Answers with a local file; the app's own page (and no other) may read it, because the Test page and the edit
+ *  tools draw these pictures onto a canvas and export it. */
+async function serveFile(path: string, request: Request, contentType?: string): Promise<Response> {
+  const res = await net.fetch(pathToFileURL(path).toString())
+  const headers = new Headers(res.headers)
+  if (contentType) headers.set('Content-Type', contentType)
+  headers.delete('Access-Control-Allow-Origin')
+  const allow = mediaCorsOrigin(request.headers.get('Origin'), trustedPage())
+  if (allow) headers.set('Access-Control-Allow-Origin', allow)
+  headers.append('Vary', 'Origin')
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+}
+
+/** 'studio-media://item/<id>' with an optional '?thumb=1', and 'studio-media://input/<sha256>'; everything else is a 404. */
+function registerMediaScheme(lib: Library, inputs: InputStore): void {
   protocol.handle('studio-media', async (request) => {
     const notFound = (): Response => new Response('Not found', { status: 404 })
     try {
       const u = new URL(request.url)
+      if (u.hostname === 'input') {
+        const ref = inputRefFromMediaUrl(u)
+        const path = ref ? inputs.path(ref) : null
+        return path ? await serveFile(path, request, 'image/png') : notFound()
+      }
       if (u.hostname !== 'item' || u.username || u.password || u.port || u.hash) return notFound()
       const rest = u.pathname.replace(/^\//, '')
       const itemId = decodeURIComponent(rest)
@@ -153,15 +173,7 @@ function registerMediaScheme(lib: Library): void {
       if (params.length > 0 && !thumb) return notFound()
       const path = thumb ? await lib.thumbnailPath(itemId) : lib.filePath(itemId)
       if (!path || !existsSync(path)) return notFound()
-      const res = await net.fetch(pathToFileURL(path).toString())
-      // the Test page draws gallery pictures onto a canvas and exports it: the pictures must not taint it, so the
-      // app's own page (and no other) may read them
-      const headers = new Headers(res.headers)
-      headers.delete('Access-Control-Allow-Origin')
-      const allow = mediaCorsOrigin(request.headers.get('Origin'), trustedPage())
-      if (allow) headers.set('Access-Control-Allow-Origin', allow)
-      headers.append('Vary', 'Origin')
-      return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+      return await serveFile(path, request)
     } catch {
       return notFound()
     }
@@ -206,12 +218,29 @@ async function main(): Promise<void> {
     localAppData: process.env.LOCALAPPDATA
   })
 
+  const inputs = createInputStore({
+    appDataDir: userData,
+    getSettings: settings.get,
+    decodeImage: (bytes) => {
+      const img = nativeImage.createFromBuffer(Buffer.from(bytes))
+      if (img.isEmpty()) return null
+      const { width, height } = img.getSize()
+      return width > 0 && height > 0 ? { width, height } : null
+    },
+    toPng: (bytes) => {
+      const img = nativeImage.createFromBuffer(Buffer.from(bytes))
+      return img.isEmpty() ? null : new Uint8Array(img.toPNG())
+    }
+  })
+
   let tests: TestServiceImpl | undefined
+  inputStore = inputs
   const sched = createScheduler({
     appDataDir: userData,
     servers: () => servers.handles(),
     recipes,
     library: lib,
+    inputs,
     loraInfo: (file) => loras.get(file),
     getSettings: settings.get,
     fileSize: createFileSize(),
@@ -270,10 +299,20 @@ async function main(): Promise<void> {
     loras,
     library: ipcLibrary,
     handoff,
+    inputs,
     settings,
     version: app.getVersion(),
     chooseDirectory: async () => {
       const opts = { title: 'Choose the picture library folder', properties: ['openDirectory' as const, 'createDirectory' as const] }
+      const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
+      return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]
+    },
+    chooseInputFile: async () => {
+      const opts = {
+        title: 'Choose a picture',
+        properties: ['openFile' as const],
+        filters: [{ name: 'Pictures (PNG, JPEG)', extensions: ['png', 'jpg', 'jpeg'] }]
+      }
       const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
       return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]
     },
@@ -288,7 +327,7 @@ async function main(): Promise<void> {
   registerIpc(ipcMain, handlers, (e) =>
     !!mainWindow && isTrustedSender(e as SenderEventLike, mainWindow.webContents.mainFrame, trustedPage())
   )
-  registerMediaScheme(lib)
+  registerMediaScheme(lib, inputs)
 
   createWindow(settings.get().theme)
   await sched.start()
@@ -316,7 +355,10 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   if (quitting) return
   quitting = true
-  const stopped = scheduler ? scheduler.stop() : Promise.resolve()
+  const stopped = (scheduler ? scheduler.stop() : Promise.resolve()).then(() =>
+    // an unfinished copy of stored edit pictures is resumed at the next start
+    inputStore ? Promise.race([inputStore.whenCopied(), new Promise<void>((r) => setTimeout(r, 5000))]) : undefined
+  )
   void stopped
     .catch((e) => console.error('RulZ Studio: scheduler stop failed:', e))
     .finally(() => {

@@ -20,9 +20,16 @@ function makeDeps() {
       setTags: spy('tags'), trash: spy('trash'), filePath: (id: string) => (id === 'j-1' ? 'C:/lib/a.png' : null), rebuild: spy('rebuild')
     },
     handoff: { openInComfy: spy('openInComfy'), imageGrid: spy('grid') },
+    inputs: {
+      add: spy('in.add', Promise.resolve({ ref: 'input:x' })),
+      addFile: spy('in.addFile', Promise.resolve({ ref: 'input:y' })),
+      info: spy('in.info', null),
+      libraryChanged: spy('in.changed')
+    },
     settings: { get: () => ({ theme: 'dark' }), set: spy('set', {}) },
     version: '0.1.0',
     chooseDirectory: async () => 'D:/new',
+    chooseInputFile: async (): Promise<string | null> => 'D:/pics/a.jpg',
     openExternal: spy('open'),
     serverUrls: () => ['http://127.0.0.1:8188'],
     revealFile: spy('reveal'),
@@ -48,6 +55,25 @@ describe('ipc validation', () => {
       { ...batch, settings: { ...settings, loras: [{ file: 'a', strength: 'high', triggers: [] }] } },
       null, 'str'
     ]) expect(() => h['queue.submit'](bad)).toThrow()
+    expect(calls.submit).toHaveLength(1)
+  })
+
+  it('passes edit settings and the source picture through, and refuses refs that are not stored pictures', () => {
+    const { h, calls } = makeDeps()
+    const ref = 'input:' + 'a'.repeat(64)
+    const edit = {
+      ...batch,
+      sourceItemId: 'j-1',
+      settings: { ...settings, values: { prompt: 'cat', seed: 5, image: ref, mask: '', denoise: 0.6, maskGrow: 8, maskBlend: 32 } }
+    }
+    h['queue.submit'](edit)
+    const sent = calls.submit[0][0] as { sourceItemId?: string; settings: { values: Record<string, unknown> } }
+    expect(sent.sourceItemId).toBe('j-1')
+    expect(sent.settings.values).toMatchObject({ image: ref, mask: '', denoise: 0.6, maskGrow: 8, maskBlend: 32 })
+    for (const bad of ['C:/x.png', '../a.png', 'input:' + 'A'.repeat(64), 5]) {
+      expect(() => h['queue.submit']({ ...edit, settings: { ...edit.settings, values: { image: bad } } })).toThrow()
+    }
+    expect(() => h['queue.submit']({ ...edit, sourceItemId: '../x' })).toThrow()
     expect(calls.submit).toHaveLength(1)
   })
 
@@ -93,6 +119,7 @@ describe('ipc validation', () => {
     await h['settings.chooseLibraryDir']()
     expect(calls.set[1]).toEqual([{ libraryDir: 'D:/new' }])
     expect(calls.rebuild).toHaveLength(1)
+    expect(calls['in.changed']).toHaveLength(1) // the copy of stored inputs starts when the folder is saved
   })
 
   it('goes back to the old library folder when the rebuild fails', async () => {
@@ -111,6 +138,30 @@ describe('ipc validation', () => {
     await expect(h['handoff.openInComfy']('zzz')).rejects.toThrow()
   })
 
+  it('checks the input calls', async () => {
+    const { h, deps, calls } = makeDeps()
+    const bytes = new Uint8Array([1, 2, 3])
+    for (const bad of ['mask ', 'other', 5, undefined, null]) expect(() => h['inputs.add'](bytes, bad)).toThrow(/image or mask/)
+    for (const bad of ['abc', [1, 2], null, { length: 3 }]) expect(() => h['inputs.add'](bad, 'image')).toThrow(/PNG bytes/)
+    expect(calls['in.add']).toBeUndefined()
+    await h['inputs.add'](bytes, 'mask')
+    expect(calls['in.add'][0]).toEqual([bytes, 'mask'])
+    expect(() => h['inputs.info'](5)).toThrow()
+    h['inputs.info']('input:../x')
+    expect(calls['in.info'][0]).toEqual(['input:../x']) // the store answers null for a bad reference
+
+    await h['inputs.fromItem']('j-1')
+    expect(calls['in.addFile'][0]).toEqual(['C:/lib/a.png', 'image'])
+    expect(() => h['inputs.fromItem']('zzz')).toThrow(/not in the library/)
+    expect(() => h['inputs.fromItem']('../x')).toThrow()
+
+    await h['inputs.pickFile']()
+    expect(calls['in.addFile'][1]).toEqual(['D:/pics/a.jpg', 'image'])
+    deps.chooseInputFile = async () => null
+    expect(await h['inputs.pickFile']()).toBeNull()
+    expect(calls['in.addFile']).toHaveLength(2)
+  })
+
   it('registers every handler as studio:<name> and passes the arguments, not the event', async () => {
     const { h } = makeDeps()
     const reg = new Map<string, (e: unknown, ...a: unknown[]) => unknown>()
@@ -122,7 +173,7 @@ describe('ipc validation', () => {
     ok = false
     expect(() => reg.get('studio:app.version')!({})).toThrow(/did not come from/)
     const names = [...reg.keys()].map((c) => c.replace('studio:', ''))
-    for (const n of ['servers.list', 'recipes.check', 'models.setTriggers', 'queue.clearFinished', 'library.rebuildIndex', 'handoff.targets']) {
+    for (const n of ['servers.list', 'recipes.check', 'models.setTriggers', 'queue.clearFinished', 'library.rebuildIndex', 'handoff.targets', 'inputs.fromItem', 'inputs.add', 'inputs.pickFile', 'inputs.info']) {
       expect(names).toContain(n)
     }
   })

@@ -175,5 +175,6 @@
       "file": "example_combined.safetensors"
     }
   ],
-  "modelKey": "qwen21-t2i|base|diffusion_models/qwen_image_2.1_int8_convrot.safetensors|text_encoders/qwen3vl_8b_int8_convrot.safetensors|vae/qwen_image_2.1_vae_bf16.safetensors"
+  "modelKey": "diffusion_models/qwen_image_2.1_int8_convrot.safetensors|text_encoders/qwen3vl_8b_int8_convrot.safetensors|vae/qwen_image_2.1_vae_bf16.safetensors",
+  "inputs": []
 }

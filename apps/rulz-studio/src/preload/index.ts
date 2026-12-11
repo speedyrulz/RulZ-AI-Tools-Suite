@@ -48,6 +48,14 @@ const api: StudioApi = {
     tags: call('library.tags'),
     rebuildIndex: call('library.rebuildIndex')
   },
+  inputs: {
+    fromItem: call('inputs.fromItem'),
+    add: call('inputs.add'),
+    pickFile: call('inputs.pickFile'),
+    info: call('inputs.info'),
+    // No IPC: the main process serves studio-media://input/<sha256> (see index.ts).
+    mediaUrl: (ref) => `studio-media://input/${ref.replace(/^input:/, '')}`
+  },
   handoff: {
     targets: call('handoff.targets'),
     imageTournament: call('handoff.imageTournament'),

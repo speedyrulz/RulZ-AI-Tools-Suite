@@ -45,10 +45,10 @@ describe('build: merging values', () => {
     expect(g['30:3'].inputs.cfg).toBe(1)
   })
 
-  it('modelKey is the recipe, variant and the sorted base model files, and ignores LoRAs', () => {
+  it('modelKey is the sorted base model files only (M3: no recipe or variant id), and ignores LoRAs', () => {
     const a = build(base()).modelKey
     expect(a).toBe(
-      'krea2-turbo-t2i|turbo|diffusion_models/krea2/krea2_turbo_int8_convrot.safetensors|' +
+      'diffusion_models/krea2/krea2_turbo_int8_convrot.safetensors|' +
         'text_encoders/qwen3_vl_4b_instruct_nvfp4.safetensors|vae/qwen_image_vae.safetensors'
     )
     const withLora = { ...base(), loras: [{ file: EXAMPLE_LORA, strength: 1, triggers: [] }] }

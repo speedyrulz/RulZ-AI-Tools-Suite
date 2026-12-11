@@ -3,6 +3,7 @@ import {
   MAX_SEED,
   type BatchRequest,
   type HandoffTargets,
+  type InputInfo,
   type Job,
   type JobSettings,
   type LibraryItem,
@@ -23,7 +24,8 @@ import {
   type TestRun,
   type TestSpec,
   type TestStatus,
-  TEST_MAX_CELLS
+  TEST_MAX_CELLS,
+  INPUT_MAX_SIDE
 } from '@shared/types'
 
 // A complete fake StudioApi with made-up data. Used by the tests, and installed by main.tsx when the page opens in a
@@ -191,6 +193,57 @@ export const FAKE_RECIPES: RecipeSummary[] = [
   }
 ]
 
+// M3: one edit recipe per task (made-up ids and files, like the rest of this file).
+function editParams(kind: 'i2i' | 'inpaint' | 'upscale' | 'edit', steps: number): RecipeParam[] {
+  const common = [param('prompt', 'Prompt', 'text', ''), param('seed', 'Seed', 'seed', 0), param('steps', 'Steps', 'int', steps, { min: 1, max: 100, step: 1, advanced: true })]
+  const image = param('image', 'Picture', 'image', '')
+  const size = [param('width', 'Width', 'int', 1024, { min: 256, max: 4096, step: 16 }), param('height', 'Height', 'int', 1024, { min: 256, max: 4096, step: 16 })]
+  if (kind === 'i2i') return [...common, param('negative', 'Negative prompt', 'text', ''), image, param('denoise', 'Denoise', 'float', 0.7, { min: 0.05, max: 1, step: 0.05 }), ...size]
+  if (kind === 'inpaint')
+    return [
+      ...common,
+      image,
+      param('mask', 'Mask', 'mask', ''),
+      param('denoise', 'Denoise', 'float', 1, { min: 0.05, max: 1, step: 0.05 }),
+      param('maskGrow', 'Grow the mask', 'int', 8, { min: 0, max: 64, step: 1 }),
+      param('maskBlend', 'Soft edge', 'int', 32, { min: 0, max: 128, step: 1 })
+    ]
+  if (kind === 'upscale') {
+    const big = [param('width', 'Width', 'int', 1024, { min: 64, max: INPUT_MAX_SIDE, step: 16 }), param('height', 'Height', 'int', 1024, { min: 64, max: INPUT_MAX_SIDE, step: 16 })]
+    return [...common, image, param('denoise', 'Denoise', 'float', 0.3, { min: 0.05, max: 1, step: 0.05 }), ...big]
+  }
+  return [...common, image, ...size]
+}
+
+function editRecipe(id: string, base: RecipeSummary, kind: 'i2i' | 'inpaint' | 'upscale' | 'edit', extra: Partial<RecipeSummary> = {}): RecipeSummary {
+  const task = kind === 'i2i' ? 'image-to-image' : kind === 'inpaint' ? 'inpaint' : kind === 'upscale' ? 'upscale' : 'edit'
+  const names = { i2i: 'image to image', inpaint: 'inpaint', upscale: 'upscale', edit: 'edit' }
+  return {
+    ...structuredClone(base),
+    id,
+    task,
+    label: `${base.label} ${names[kind]}`,
+    params: editParams(kind, base.params.find((p) => p.key === 'steps')?.default as number),
+    ...extra
+  }
+}
+
+const UPSCALE_MODEL_RECIPE: RecipeSummary = {
+  id: 'upscale-model',
+  version: 1,
+  family: 'upscale-model',
+  label: 'Upscale model only',
+  task: 'upscale',
+  params: [
+    param('image', 'Picture', 'image', ''),
+    param('width', 'Width', 'int', 2048, { min: 256, max: INPUT_MAX_SIDE, step: 16 }),
+    param('height', 'Height', 'int', 2048, { min: 256, max: INPUT_MAX_SIDE, step: 16 })
+  ],
+  modelSlots: [{ slot: 'upscaler', label: 'Upscale model', target: { node: '1', input: 'model_name' }, folder: 'upscale_models' }],
+  variants: [{ id: 'default', label: 'Default', models: { upscaler: 'example-upscaler-4x.pth' }, defaults: {}, ramGiB: 2, vramMiB: 2000 }],
+  sizes: []
+}
+
 export const FAKE_LORAS: LoraInfo[] = [
   { file: 'krea2/example_style.safetensors', family: 'krea2', familySource: 'folder', adapter: 'lora', triggers: ['examplestyle'], triggerSource: 'studio', sizeBytes: 150_000_000 },
   { file: 'krea2/example_detail.safetensors', family: 'krea2', familySource: 'notes', adapter: 'lokr', triggers: [], triggerSource: 'none', sizeBytes: 60_000_000 },
@@ -218,7 +271,8 @@ const FILES: Record<string, string[]> = {
   ],
   text_encoders: ['example-krea2-te.safetensors', 'example-qwen21-te.safetensors', 'example-h3-te.safetensors'],
   vae: ['example-krea2-vae.safetensors', 'example-qwen21-vae.safetensors', 'example-h3-vae.safetensors'],
-  loras: FAKE_LORAS.map((l) => l.file)
+  loras: FAKE_LORAS.map((l) => l.file),
+  upscale_models: ['example-upscaler-4x.pth']
 }
 
 const DEFAULT_SETTINGS: StudioSettings = {
@@ -254,6 +308,7 @@ export function svgDataUrl(label: string, w = 256, h = 256): string {
 // ---------------------------------------------------------------------------------------------
 // Builders
 // ---------------------------------------------------------------------------------------------
+// (the edit recipes are added below, after sampleSettings is defined, so the sample items above keep their places)
 export function sampleSettings(recipe: RecipeSummary, seed: number, prompt: string, loras: JobSettings['loras'] = []): JobSettings {
   const variant = recipe.variants[0]
   const values: JobSettings['values'] = { prompt, seed, width: recipe.sizes[0][0], height: recipe.sizes[0][1] }
@@ -264,6 +319,17 @@ export function sampleSettings(recipe: RecipeSummary, seed: number, prompt: stri
   }
   return { recipeId: recipe.id, recipeVersion: recipe.version, variantId: variant.id, values, models: { ...variant.models }, loras }
 }
+
+FAKE_RECIPES.push(
+  editRecipe('krea2-turbo-i2i', FAKE_RECIPES[0], 'i2i'),
+  editRecipe('krea2-turbo-inpaint', FAKE_RECIPES[0], 'inpaint'),
+  editRecipe('krea2-turbo-upscale', FAKE_RECIPES[0], 'upscale'),
+  editRecipe('qwen21-base-i2i', FAKE_RECIPES[1], 'i2i'),
+  editRecipe('qwen21-turbo-i2i', FAKE_RECIPES[2], 'i2i'),
+  editRecipe('qwen21-turbo-edit', FAKE_RECIPES[2], 'edit'),
+  editRecipe('minimax-h3-image-i2i', FAKE_RECIPES[3], 'i2i', { untested: true }),
+  UPSCALE_MODEL_RECIPE
+)
 
 function makeItem(i: number, recipe: RecipeSummary, server: ServerConfig, prompt: string, extra: Partial<LibraryItem> = {}): LibraryItem {
   const jobId = `20261210-1200${String(i).padStart(2, '0')}-ab${i}c`
@@ -347,6 +413,10 @@ export interface FakeState {
   promptSets: PromptSet[]
   /** Grid pictures saved by tests.saveGrid, by test id. */
   savedGrids: Record<string, Uint8Array>
+  /** M3: the input store, by ref. */
+  inputs: Record<string, InputInfo>
+  /** What the next inputs.pickFile() returns (null = the dialog was cancelled). */
+  nextPick: InputInfo | null
 }
 
 export interface FakeControls {
@@ -447,6 +517,26 @@ function previewSpec(spec: TestSpec, recipes: RecipeSummary[]): { cells: number;
   return { cells: cols.length * rows.length, cols, rows }
 }
 
+/** A made-up input reference: 'input:' and 64 hex digits that depend on the text. */
+export function fakeRef(text: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  for (let i = 0; i < text.length; i++) {
+    h1 = Math.imul(h1 ^ text.charCodeAt(i), 0x01000193)
+    h2 = Math.imul(h2 + text.charCodeAt(i), 0x85ebca6b) ^ (h2 >>> 13)
+  }
+  const part = (n: number): string => (n >>> 0).toString(16).padStart(8, '0')
+  let out = ''
+  let a = h1
+  let b = h2
+  for (let i = 0; i < 8; i++) {
+    a = Math.imul(a ^ (b >>> 7), 0x9e3779b1) + i
+    b = Math.imul(b ^ (a >>> 11), 0x85ebca6b) + i
+    out += part(a ^ b)
+  }
+  return `input:${out}`
+}
+
 function pngSize(png: Uint8Array): { width: number; height: number } | null {
   if (png.length < 24) return null
   const dv = new DataView(png.buffer, png.byteOffset, png.byteLength)
@@ -486,7 +576,9 @@ export function createFakeStudio(): FakeStudio {
         prompts: ['portrait of a sailor, soft window light', 'a woman reading in a train carriage, warm light', 'close-up of an old fisherman laughing']
       }
     ],
-    savedGrids: {}
+    savedGrids: {},
+    inputs: {},
+    nextPick: null
   }
   state.loras.push(...structuredClone(CHECKPOINT_LORAS))
 
@@ -640,6 +732,34 @@ export function createFakeStudio(): FakeStudio {
         l.triggers = [...words]
         l.triggerSource = words.length ? 'studio' : l.triggerSource
         return structuredClone(l)
+      }
+    },
+    inputs: {
+      async fromItem(itemId) {
+        const item = itemOrThrow(itemId)
+        const info: InputInfo = { ref: fakeRef(`item:${itemId}`), kind: 'image', width: item.width, height: item.height, bytes: 1000 }
+        state.inputs[info.ref] = info
+        return structuredClone(info)
+      },
+      async add(png, kind) {
+        const size = pngSize(png) ?? { width: 64, height: 64 }
+        if (size.width > INPUT_MAX_SIDE || size.height > INPUT_MAX_SIDE) throw new Error('That picture is too big')
+        const info: InputInfo = { ref: fakeRef(`bytes:${Array.from(png).join(',')}`), kind, width: size.width, height: size.height, bytes: png.length }
+        state.inputs[info.ref] = info
+        return structuredClone(info)
+      },
+      async pickFile() {
+        call('inputs.pickFile')
+        const info = state.nextPick
+        if (info) state.inputs[info.ref] = info
+        return info ? structuredClone(info) : null
+      },
+      async info(ref) {
+        const info = state.inputs[ref]
+        return info ? structuredClone(info) : null
+      },
+      mediaUrl(ref) {
+        return svgDataUrl(ref.slice(6, 18))
       }
     },
     queue: {

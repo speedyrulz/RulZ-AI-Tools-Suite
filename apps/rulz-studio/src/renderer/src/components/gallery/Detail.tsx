@@ -1,4 +1,6 @@
 import {
+  Brush,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Dices,
@@ -17,10 +19,13 @@ import {
 import { useState } from 'react'
 import { api } from '../../lib/api'
 import { splitFile, cn, formatDateTime, formatSeconds, secondsBetween } from '../../lib/format'
+import { TAB_LABELS, canReseed, visibleTabs } from '../../lib/edit'
 import { detailRows } from '../../lib/gallery'
 import { guard } from '../../lib/notify'
 import { useApp } from '../../stores/app'
+import { useCatalog } from '../../stores/catalog'
 import { useCreate } from '../../stores/create'
+import { useEdit } from '../../stores/edit'
 import { useGallery } from '../../stores/gallery'
 import { useTests } from '../../stores/tests'
 import { Badge, Button, ConfirmDialog, Dialog, Input, Spinner, Tooltip } from '../ui'
@@ -185,6 +190,10 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
   const applyItem = useCreate((s) => s.applyItem)
   const sameNew = useCreate((s) => s.sameWithNewSeed)
   const variations = useCreate((s) => s.variations)
+  const recipes = useCatalog((s) => s.recipes)
+  const openEdit = useEdit((s) => s.openWithItem)
+  const reseed = canReseed(recipes.find((r) => r.id === item.settings.recipeId))
+  const [editOpen, setEditOpen] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const trash = useGallery((s) => s.trash)
 
@@ -209,13 +218,13 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
           <Wand2 size={16} />
           Use these settings
         </Button>
-        {!isGrid && (
+        {!isGrid && reseed && (
           <Button onClick={() => void sameNew(item)}>
             <Dices size={16} />
             Same with a new seed
           </Button>
         )}
-        {!isGrid && (
+        {!isGrid && reseed && (
           <Button onClick={() => void variations(item)}>
             <Layers size={16} />
             Variations
@@ -225,7 +234,31 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
           <FlaskConical size={16} />
           Test these settings
         </Button>
+        {!isGrid && (
+          <Button aria-expanded={editOpen} onClick={() => setEditOpen((o) => !o)}>
+            <Brush size={16} />
+            Edit
+            <ChevronDown size={14} className={cn('transition-transform', editOpen && 'rotate-180')} />
+          </Button>
+        )}
       </div>
+      {!isGrid && editOpen && (
+        <div role="group" aria-label="Edit this picture" className="flex flex-wrap gap-2 rounded-lg border border-border bg-sunken p-2">
+          {visibleTabs(recipes).map((tab) => (
+            <Button
+              key={tab}
+              size="sm"
+              onClick={() =>
+                void openEdit(item, tab).then((ok) => {
+                  if (ok) onClose()
+                })
+              }
+            >
+              {TAB_LABELS[tab]}
+            </Button>
+          ))}
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
         {gated(
           !!targets.imageTournament,

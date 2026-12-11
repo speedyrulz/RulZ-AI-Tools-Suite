@@ -5,6 +5,7 @@ import { TopBar } from './components/shell/TopBar'
 import { TooltipProvider } from './components/ui'
 import { setNotifier } from './lib/notify'
 import { CreatePage } from './pages/CreatePage'
+import { EditPage } from './pages/EditPage'
 import { GalleryPage } from './pages/GalleryPage'
 import { QueuePage } from './pages/QueuePage'
 import { SettingsPage } from './pages/SettingsPage'
@@ -16,6 +17,8 @@ function CurrentPage({ page }: { page: Page }) {
   switch (page) {
     case 'create':
       return <CreatePage />
+    case 'edit':
+      return <EditPage />
     case 'test':
       return <TestPage />
     case 'queue':

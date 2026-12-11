@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path'
 import type {
   ApiGraph,
   BatchRequest,
+  InputInfo,
+  InputRef,
   Job,
   JobSettings,
   LibraryItem,
@@ -14,7 +16,9 @@ import type {
   ServerStatus,
   StudioSettings
 } from '@shared/types'
-import type { BuiltJob, RecipeService, ServerHandle } from '../../src/main/contracts'
+import { createHash } from 'node:crypto'
+import type { BuiltJob, InputStore, RecipeService, ServerHandle } from '../../src/main/contracts'
+import { jobInputRefs } from '../../src/main/recipes/build'
 import { createLibrary } from '../../src/main/library'
 import type { Library } from '../../src/main/contracts'
 import { createScheduler, type StudioScheduler } from '../../src/main/scheduler'
@@ -55,6 +59,39 @@ export function makeRecipe(): Recipe {
   }
 }
 
+/** An edit recipe on the same model files as makeRecipe(): an inpaint with a picture and a mask (M3). */
+export function makeEditRecipe(): Recipe {
+  const r = makeRecipe()
+  r.id = 'test-edit'
+  r.task = 'inpaint'
+  r.label = 'Test Edit'
+  r.graph['20'] = { class_type: 'LoadImage', inputs: { image: 'x.png' } }
+  r.graph['21'] = { class_type: 'LoadImageMask', inputs: { image: 'x.png', channel: 'red' } }
+  r.params = [
+    ...PROMPT_SEED,
+    { key: 'image', label: 'Picture', kind: 'image', targets: [{ node: '20', input: 'image' }], default: '' },
+    { key: 'mask', label: 'Mask', kind: 'mask', targets: [{ node: '21', input: 'image' }], default: '' }
+  ]
+  return r
+}
+
+/** The prompt and seed params the scheduler's fake recipes have (it writes seeds only into recipes with one). */
+const PROMPT_SEED: Recipe['params'] = [
+  { key: 'prompt', label: 'Prompt', kind: 'text', targets: [{ node: '3', input: 'seed' }], default: '' },
+  { key: 'seed', label: 'Seed', kind: 'seed', targets: [{ node: '3', input: 'seed' }], default: 0 }
+]
+
+/** A plain upscale (M3): a picture, no prompt and no seed. */
+export function makeUpscaleRecipe(): Recipe {
+  const r = makeRecipe()
+  r.id = 'test-upscale'
+  r.task = 'upscale'
+  r.label = 'Test Upscale'
+  r.graph['20'] = { class_type: 'LoadImage', inputs: { image: 'x.png' } }
+  r.params = [{ key: 'image', label: 'Picture', kind: 'image', targets: [{ node: '20', input: 'image' }], default: '' }]
+  return r
+}
+
 export function makeSettings(over: Partial<JobSettings> = {}): JobSettings {
   return {
     recipeId: 'test-recipe',
@@ -75,16 +112,27 @@ export interface FakeRecipeService extends RecipeService {
 
 export function createFakeRecipes(): FakeRecipeService {
   const recipe = makeRecipe()
+  recipe.params = [...PROMPT_SEED]
+  const edit = makeEditRecipe()
+  const upscale = makeUpscaleRecipe()
+  const all = [recipe, edit, upscale]
   const svc: FakeRecipeService = {
     buildCalls: [],
-    list: () => [recipe],
-    get: (id) => (id === recipe.id ? recipe : undefined),
+    list: () => all,
+    get: (id) => all.find((r) => r.id === id),
     check: (_graph, _info, _lists, serverId) => ({ serverId, ok: true, missingNodes: [], missingModels: [], badValues: [] }),
     build(settings, jobId): BuiltJob {
       svc.buildCalls.push(jobId)
       const fail = svc.failWhen?.(settings)
       if (fail) throw new Error(fail)
-      const graph = structuredClone(recipe.graph)
+      const r = all.find((x) => x.id === settings.recipeId) ?? recipe
+      const graph = structuredClone(r.graph)
+      const inputs = jobInputRefs(r, settings)
+      if (r === edit) {
+        graph['20'].inputs.image = `rulz-studio/${String(settings.values.image).slice(6)}.png`
+        graph['21'].inputs.image = `rulz-studio/${String(settings.values.mask).slice(6)}.png`
+      }
+      if (r === upscale) graph['20'].inputs.image = `rulz-studio/${String(settings.values.image).slice(6)}.png`
       graph['1'].inputs.unet_name = settings.models.diffusion
       graph['3'].inputs.seed = Number(settings.values.seed ?? 0)
       graph['9'].inputs.filename_prefix = `RulZ Studio/${jobId}`
@@ -96,10 +144,51 @@ export function createFakeRecipes(): FakeRecipeService {
       // like build.ts: the base files only (LoRAs do not change which big files stay loaded)
       const base = models.filter((m) => m.folder !== 'loras').map((m) => m.file)
       const key = `${settings.variantId}|${base.sort().join('|')}`
-      return { graph, sentPrompt: String(settings.values.prompt ?? ''), models, modelKey: key }
+      return { graph, sentPrompt: String(settings.values.prompt ?? ''), models, modelKey: key, inputs }
     }
   }
   return svc
+}
+
+/** An in-memory InputStore (M3): add() keeps bytes by their sha256; `drop` forgets a file (deleted from disk). */
+export interface FakeInputStore extends InputStore {
+  files: Map<InputRef, Uint8Array>
+  reads: InputRef[]
+  /** read() waits for this before it answers. */
+  readGate?: Promise<void>
+  drop(ref: InputRef): void
+}
+
+export function createFakeInputs(): FakeInputStore {
+  const files = new Map<InputRef, Uint8Array>()
+  const kinds = new Map<InputRef, InputInfo['kind']>()
+  const store: FakeInputStore = {
+    files,
+    reads: [],
+    async add(png, kind) {
+      const ref = `input:${createHash('sha256').update(png).digest('hex')}`
+      files.set(ref, png)
+      kinds.set(ref, kind)
+      return { ref, kind, width: 64, height: 48, bytes: png.length }
+    },
+    async addFile() {
+      throw new Error('not in the fake')
+    },
+    info(ref) {
+      const b = files.get(ref)
+      return b ? { ref, kind: kinds.get(ref) ?? 'image', width: 64, height: 48, bytes: b.length } : null
+    },
+    path: () => null,
+    async read(ref) {
+      store.reads.push(ref)
+      if (store.readGate) await store.readGate
+      return files.get(ref) ?? null
+    },
+    drop(ref) {
+      files.delete(ref)
+    }
+  }
+  return store
 }
 
 /** Deterministic random numbers (mulberry32). */
@@ -133,6 +222,10 @@ export interface HarnessOptions {
   fileSizeHook?: (file: string) => void | Promise<void>
   postTimeoutMs?: number
   stopWaitMs?: number
+  /** M3: the input store the scheduler reads uploads from (none: jobs with inputs are refused). */
+  inputs?: InputStore
+  uploadRetryMs?: number
+  uploadTimeoutMs?: number
 }
 
 export interface Harness {
@@ -219,7 +312,8 @@ export function createHarness(o: HarnessOptions = {}): Harness {
         settings: req.settings ?? makeSettings(),
         count: req.count ?? 1,
         seedMode: req.seedMode ?? 'increment',
-        gpu: req.gpu ?? 'both'
+        gpu: req.gpu ?? 'both',
+        ...(req.sourceItemId !== undefined ? { sourceItemId: req.sourceItemId } : {})
       }),
     job: (id) => {
       const j = h.scheduler.list().find((x) => x.id === id)
@@ -254,7 +348,10 @@ export function createHarness(o: HarnessOptions = {}): Harness {
     collectAttempts: o.collectAttempts ?? 3,
     collectRetryMs: o.collectRetryMs ?? 10,
     postTimeoutMs: o.postTimeoutMs,
-    stopWaitMs: o.stopWaitMs
+    stopWaitMs: o.stopWaitMs,
+    inputs: o.inputs,
+    uploadRetryMs: o.uploadRetryMs,
+    uploadTimeoutMs: o.uploadTimeoutMs
   })
   return h
 }
