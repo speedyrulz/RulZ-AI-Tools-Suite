@@ -1,0 +1,126 @@
+"""rulztrainer.app.estimates: the three lines under the Train summary (memory, time, disk) from made-up records, GPU
+rows and run folders in a temporary folder. No GPU, no network, no real history."""
+import copy
+import sys
+from pathlib import Path
+
+APP = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(APP))
+
+from rulztrainer.app import estimates as E  # noqa: E402
+from rulztrainer.config import TrainConfig  # noqa: E402
+
+GPU = [{"index": 0, "name": "Test GPU", "total": 24576}]
+LEVELS = {"ok", "warn", "unknown"}
+
+
+def cfg_of(**kw) -> TrainConfig:
+    base = dict(job_name="est", steps=1000, device="cuda:0", output_dir="out")
+    base.update(kw)
+    return TrainConfig(**base)
+
+
+def record(cfg: TrainConfig, *, seconds_per_step=2.0, wall_ratio=1.1, steps=200, job="done_run", folder=None, **over):
+    full = cfg.to_dict()
+    full.update(over)
+    rec = {"id": job, "job": job, "arch": cfg.arch_name(), "state": "done", "config_all": full,
+           "clock": {"rows": [[0, 0.0, 0.0], [steps, steps * seconds_per_step, steps * seconds_per_step * wall_ratio]]},
+           "source": None}
+    if folder is not None:
+        rec["folder"] = str(folder)
+    return rec
+
+
+def shape_ok(out: dict) -> None:
+    assert set(out) == {"vram", "time", "disk"}
+    for line in out.values():
+        assert set(line) == {"text", "level", "basis"} and line["level"] in LEVELS and isinstance(line["text"], str)
+
+
+def test_time_uses_comparable_runs_only_and_gives_a_range():
+    cfg = cfg_of()
+    recs = [record(cfg, seconds_per_step=2.0, job="a"), record(cfg, seconds_per_step=3.0, job="b"),
+            record(cfg_of(batch_size=4), seconds_per_step=9.0, job="other_batch"),
+            record(cfg, seconds_per_step=1.0, job="short", steps=10)]  # (10 steps: too short a clock)
+    out = E.estimate(cfg, None, records=recs, gpu_rows=GPU)
+    shape_ok(out)
+    t = out["time"]
+    assert t["level"] == "ok" and "from 2 of your runs" in t["text"]
+    # 1000 steps x 2.0 s x 1.1 = 2200 s = 37 min; x 3.0 s = 3300 s = 55 min
+    assert "37 min to 55 min" in t["text"], t["text"]
+
+
+def test_time_is_unknown_without_a_like_run_a_race_or_a_vast_record():
+    cfg = cfg_of()
+    assert E.estimate(cfg, None, records=[], gpu_rows=GPU)["time"]["level"] == "unknown"
+    vast = record(cfg)
+    vast["source"] = {"kind": "vast"}
+    assert E.estimate(cfg, None, records=[vast], gpu_rows=GPU)["time"]["level"] == "unknown"
+    racing = record(cfg)
+    racing["clock_racers"] = ["a", "b"]
+    assert E.estimate(cfg, None, records=[racing], gpu_rows=GPU)["time"]["level"] == "unknown"
+    assert E.estimate(cfg_of(race=True), None, records=[record(cfg)], gpu_rows=GPU)["time"]["level"] == "unknown"
+
+
+def test_time_covers_the_whole_run_set():
+    cfg = cfg_of()
+    recs = [record(cfg, seconds_per_step=2.0)]
+    one = E.estimate(cfg, None, records=recs, gpu_rows=GPU)["time"]["text"]
+    three = E.estimate(cfg, {"mode": "seeds", "seeds": "1-3"}, records=recs, gpu_rows=GPU)["time"]["text"]
+    assert "37 min" in one and "1 h 50 min for 3 runs" in three, (one, three)
+
+
+def test_memory_is_unknown_for_what_it_does_not_model_and_never_ok_from_the_table():
+    for bad in (cfg_of(finetune=True), cfg_of(multi_gpu="data_parallel", devices=[0, 1]), cfg_of(race=True)):
+        line = E.estimate(bad, None, records=[], gpu_rows=GPU)["vram"]
+        assert line["level"] == "unknown", line
+    assert E.estimate(cfg_of(), None, records=[], gpu_rows=[])["vram"]["level"] == "unknown"
+    assert E.estimate(cfg_of(device="cpu"), None, records=[], gpu_rows=GPU)["vram"]["level"] == "unknown"
+    assert E.estimate(cfg_of(device="cuda:3"), None, records=[], gpu_rows=GPU)["vram"]["level"] == "unknown"
+    table = E.estimate(cfg_of(), None, records=[], gpu_rows=GPU)["vram"]
+    assert table["level"] in ("unknown", "warn")  # (the Guide's table may warn, never says it fits)
+
+
+def test_disk_sizes_come_from_a_like_runs_own_folder(tmp_path):
+    cfg = cfg_of(steps=1000, save_every=250, keep_checkpoints=0, sample_every=0, save_state=False, output_dir=str(tmp_path))
+    done = tmp_path / "old_run"
+    done.mkdir()
+    for step in (250, 500):
+        (done / f"old_run_{step:06d}.safetensors").write_bytes(b"x" * 1000)
+    (done / "old_run.safetensors").write_bytes(b"x" * 1000)
+    rec = record(cfg, job="old_run")
+    out = E.estimate(cfg, None, records=[rec], job_dir_of=lambda r, rs: done, gpu_rows=GPU,
+                     free_bytes=lambda p: (10 * E.GIB, "T:"))
+    d = out["disk"]
+    assert d["level"] == "ok" and "5 checkpoints" in d["text"] and "10 GB free on T:" in d["text"], d
+    # a run set of 3 is three times the size
+    out3 = E.estimate(cfg, {"mode": "seeds", "seeds": "1-3"}, records=[rec], job_dir_of=lambda r, rs: done,
+                      gpu_rows=GPU, free_bytes=lambda p: (10 * E.GIB, "T:"))
+    assert "for 3 runs" in out3["disk"]["text"]
+
+
+def test_disk_warns_above_80_percent_of_the_free_space(tmp_path):
+    cfg = cfg_of(steps=100, save_every=50, sample_every=0, save_state=False, output_dir=str(tmp_path))
+    done = tmp_path / "old_run"
+    done.mkdir()
+    (done / "old_run_000050.safetensors").write_bytes(b"x" * 1_000_000)
+    rec = record(cfg, job="old_run")
+    free = lambda p: (int(3 * 1_000_000 / 0.9), "T:")  # noqa: E731 - 3 files of 1 MB are 90% of it
+    d = E.estimate(cfg, None, records=[rec], job_dir_of=lambda r, rs: done, gpu_rows=GPU, free_bytes=free)["disk"]
+    assert d["level"] == "warn" and "80%" in d["text"], d
+
+
+def test_disk_is_unknown_without_a_folder_to_measure(tmp_path):
+    cfg = cfg_of(output_dir=str(tmp_path))
+    d = E.estimate(cfg, None, records=[record(cfg)], job_dir_of=lambda r, rs: None, gpu_rows=GPU)["disk"]
+    assert d["level"] == "unknown"
+
+
+def test_estimate_never_raises():
+    out = E.estimate(object(), {"mode": "seeds", "seeds": "x y"}, records=[{"config_all": 3}, 5, None],
+                     job_dir_of=lambda r, rs: 1 / 0, gpu_rows=[None, 3])
+    shape_ok(out)
+    cfg = cfg_of()
+    bad_records = [{"config_all": copy.deepcopy(cfg.to_dict()), "clock": {"rows": "nope"}, "arch": cfg.arch_name()}, {}]
+    shape_ok(E.estimate(cfg, {"mode": "seeds", "seeds": "banana"}, records=bad_records, gpu_rows=GPU,
+                        free_bytes=lambda p: 1 / 0))

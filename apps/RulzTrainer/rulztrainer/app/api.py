@@ -187,7 +187,8 @@ class NewUI:
                 # has no field for yet (webui.datasets_summary): read when a Hooks of a later version gives one
                 self._draft = Draft(self.hooks.form_factory, self.hooks.draft_file, gpus=self.hooks.gpus,
                                     link_clash=self.hooks.link_clash, gpu_stats=self.hooks.gpu_stats,
-                                    scan=getattr(self.hooks, "datasets_summary", None))
+                                    scan=getattr(self.hooks, "datasets_summary", None),
+                                    run_names=getattr(self.hooks, "run_set_names", None))
             return self._draft
 
     def draft_topic(self) -> dict:
