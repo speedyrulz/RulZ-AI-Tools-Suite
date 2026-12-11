@@ -1889,14 +1889,43 @@ class Draft:
             kept = {k: current[k] for k in keep if k in current}
             mine = {k: v for k, v in settings.items() if k in known and k not in keep}
             scratch = Draft(self.factory, None, log=lambda _line: None, gpus=self.gpus)
+            scratch._smi, scratch._smi_read, scratch._data = list(self._smi), True, copy.deepcopy(self._data)
+            g = self.guide
+            if g.set_up:
+                # a set-up draft's other keys are the app's values with the set-up in (A5): the scratch draft is set
+                # up for the same goal and focus first, so the keys the recipe does not hold get them, and the family
+                # values (and their record) are the ones the set-up put in on the scratch's model
+                both = {**kept, **mine}
+                status, out = scratch.patch({"id": scratch.id, "rev": scratch.rev, "set": {
+                    k: both[k] for k in (*FIRST_KEYS[:3], *G.Guide.MODEL_SELECTING) if k in both}})
+                if status != 200:
+                    raise ValueError(out.get("message") or f"the recipe could not be applied ({status})")
+                status, out = scratch.guide_setup_checked(scratch.id, scratch.rev, g.goal,
+                                                          g.focus if g.goal == "character" else None)
+                if status != 200:
+                    raise ValueError(out.get("message") or f"the recipe could not be applied ({status})")
             status, out = scratch.patch({"id": scratch.id, "rev": scratch.rev, "set": {**kept, **mine}})
             if status != 200:
                 raise ValueError(out.get("message") or f"the recipe could not be applied ({status})")
             skipped = {s["key"]: s["reason"] for s in out.get("skipped") or []}
             with scratch._request():
                 state = scratch._state()
-            state["guide"] = {**self._guide_state(), "model_auto": None}
+                applied = dict(scratch.guide.model_auto_applied)
+                prev = dict(scratch.guide.model_auto_prev)
+                family = scratch.guide.model_auto_family
+            # the run-bound values come over as they were, whatever the scratch form's rules say now (a hidden or
+            # greyed-out box keeps what it held: the noise files on Wan 2.2 A14B, as a restart keeps them)
+            for k, v in kept.items():
+                state["form"][k] = copy.deepcopy(v)
             origins = ({k for k in mine if k not in skipped} | {k for k in kept if k in self._origins})
+            # the family values' record, decided for the new values as after a Load: kept only for the values the
+            # set-up put in that the new draft still holds and that are the app's (a recipe value is the owner's:
+            # nothing to give back over it); restore_model_auto then checks it fits the new form's family
+            hold = {k: v for k, v in applied.items()
+                    if k not in origins and rows_same(json_safe(state["form"].get(k)), json_safe(v))}
+            model_auto = ({"family": family, "applied": hold, "prev": {k: v for k, v in prev.items() if k in hold}}
+                          if g.set_up and family else None)
+            state["guide"] = {**self._guide_state(), "model_auto": model_auto}
             unknown = sorted(k for k in settings if k not in known)
             body, pending = self._replace(state=state, origins=origins, source="recipe", name=name, what=what)
             if skipped or unknown:
@@ -2012,10 +2041,20 @@ class Draft:
         smi = self._read_gpus()
 
         def inner():
-            self._take_inputs(smi=smi)
             g = self.guide
-            g.refresh()
-            missing = [k for k in keys if k not in g.recs or k not in self.form.w]
+            # the check first, worked out without changing anything (a refusal changes nothing: not the GPU rows, not
+            # the Guide's recommendations or family values); the inputs and the refresh go in inside the guarded op
+            try:
+                cfg = self.form.to_config()
+            except Exception:  # noqa: BLE001 - a form that gives no config: the recommendations the Guide holds
+                cfg = None
+            if cfg is not None:
+                focus = G.character_focus(cfg) if cfg.preset == "identity" else g.focus
+                rows = list(smi) if smi is not None else list(self._smi)
+                recs = G.wizard_recommendations(cfg, g.goal, rows, g.data, focus)
+            else:
+                recs = dict(g.recs)
+            missing = [k for k in keys if k not in recs or k not in self.form.w]
             if missing:
                 raise GuideRefused("no_offer", "No recommendation for: " + ", ".join(missing) + ".", missing)
 
@@ -2023,6 +2062,8 @@ class Draft:
                 return {k for k in keys if k not in AUTO_KEYS}
 
             def run(written):
+                self._take_inputs(smi=smi)
+                g.refresh()
                 g.apply(list(keys))
                 # a key the Guide writes by itself follows again even when it held the value already (nothing written)
                 written.update(k for k in keys if k in AUTO_KEYS)

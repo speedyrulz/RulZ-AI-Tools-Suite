@@ -533,3 +533,77 @@ def test_the_schema_has_the_guides_catalog():
     assert iso["badge"] in cat["evidence"] and iso["what"] and "isolation_pairs" in iso["sub"]
     assert {"key", "group", "title", "badge", "badge_text", "badge_tip", "short", "what", "tested", "cost",
             "control", "options", "off", "sub"} == set(iso)
+
+
+# ---------------------------------------------------------------- review fixes (Codex review of 625293e5)
+def apply_recipe(r, settings: dict) -> dict:
+    from rulztrainer.app import recipes, schema
+
+    keep = set(recipes.run_bound({k: c.get("kind") for k, c in schema.controls().items()}))
+    return r.ok(r.d.apply_recipe_checked(r.d.id, r.d.rev, settings, keep, "R", "Recipe: R"))
+
+
+def test_a_recipe_keeps_the_family_values_record_as_a_load_does(webui):
+    """[P1] Set up on MOSS-Image, a recipe that stays on MOSS-Image: the family values are in and their record kept,
+    so leaving MOSS-Image gives back what they replaced; every key of the app's holds the app's value (A5)."""
+    r = Replay(webui, "one_24")
+    r.patch({"model_preset": "MOSS-Image-Base", "datasets": [{"path": "datasets/alice"}]})
+    r.set_up("character")
+    body = apply_recipe(r, {"model_preset": "MOSS-Image-Base", "lora_rank": 48})
+    assert body["values"]["lora_rank"] == 48 and body["values"]["weight_decay"] == 0.0001
+    assert body["guide"]["model_auto"]["family"] == "moss_image"
+    assert body["guide"]["model_auto"]["applied"].get("weight_decay") == 0.0001
+    assert "weight_decay" not in owners(body)
+    assert_app_values(r.d, body)
+    body = r.patch({"model_preset": "Krea-2-Raw"})
+    assert body["values"]["weight_decay"] == 0.01 and body["values"]["timestep_sampling"] != "reference"
+
+
+def test_a_recipe_value_over_a_family_value_is_not_given_back(webui):
+    r = Replay(webui, "one_24")
+    r.patch({"model_preset": "MOSS-Image-Base", "datasets": [{"path": "datasets/alice"}]})
+    r.set_up("character")
+    body = apply_recipe(r, {"model_preset": "MOSS-Image-Base", "weight_decay": 0.05})
+    assert body["values"]["weight_decay"] == 0.05 and "weight_decay" in owners(body)
+    assert "weight_decay" not in body["guide"]["model_auto"]["applied"]
+    body = r.patch({"model_preset": "Krea-2-Raw"})
+    assert body["values"]["weight_decay"] == 0.05
+
+
+def test_a_recipe_carries_hidden_run_bound_values(webui, tmp_path):
+    """[P1] A run-bound value in a box hidden now (a turbo LoRA file kept while the turbo mode is auto) comes over
+    as it was: it does not go through PATCH's refusals (hidden, greyed out). (The review's own example, noise files
+    on Wan 2.2 A14B, cannot arise: the engine's family support empties that list on the switch, a plain PATCH as
+    well.)"""
+    lora = tmp_path / "t.safetensors"
+    lora.write_bytes(b"x")
+    r = Replay(webui, "one_24")
+    r.patch({"model_preset": "Krea-2-Raw", "job_name": "keep_me"})
+    r.patch({"turbo_mode": "file", "turbo_lora": str(lora)})
+    body = r.patch({"turbo_mode": "auto"})
+    assert not body["fields"]["turbo_lora"]["visible"] and body["values"]["turbo_lora"] == str(lora)
+    body = apply_recipe(r, {"model_preset": "Krea-2-Raw", "lora_rank": 24})
+    assert body["values"]["turbo_lora"] == str(lora) and body["values"]["job_name"] == "keep_me"
+    assert body["values"]["lora_rank"] == 24 and "turbo_lora" in owners(body)
+
+
+def test_a_refused_use_changes_nothing(webui):
+    """[P2] Use of a key without a recommendation: 409 no_offer, and nothing changed: not the GPU rows the Guide
+    holds, not its recommendations, not the rev."""
+    from rulztrainer.app import draft
+
+    r = Replay(webui, "one_24")
+    r.patch({"datasets": [{"path": "datasets/alice"}]})
+    r.set_up("character")
+    before = r.body
+    recs = dict(r.d.guide.recs)
+    r.fixture = "one_8"  # (the machine's rows changed since)
+    with pytest.raises(draft.GuideRefused) as e:
+        r.d.guide_use_checked(r.d.id, r.d.rev, ["steps", "job_name"])
+    assert e.value.code == "no_offer" and e.value.keys == ["job_name"]
+    after = r.body
+    assert after["rev"] == before["rev"] and after["guide"]["gpus"] == before["guide"]["gpus"]
+    assert after["values"] == before["values"] and r.d.guide.recs == recs
+    # a Use that is taken reads the new rows inside its one change
+    body = r.use(["steps"])
+    assert body["guide"]["gpus"][0]["total"] == 8192.0

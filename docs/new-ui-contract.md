@@ -1349,7 +1349,7 @@ Every body carries `{"id", "rev"}` (409 `rev` with the draft when it moved on); 
 | --- | --- |
 | `POST /api/v1/draft/guide/setup` `{"goal", "focus"?}` | Not set up: the classic first set-up for the goal (keeps a form that has the Identity preset), then the focus (character only). Set up: the goal's recommended setup over the keys it writes, whoever set them (as the classic Reset), then the focus. One Undo ("Set up: <goal>"). |
 | `POST /api/v1/draft/guide/focus` `{"focus"}` | The focus's settings. 409 `not_set_up` before the set-up, 409 `goal` when the goal is not a character. One Undo. |
-| `POST /api/v1/draft/guide/use` `{"keys": [...]}` | Each key's recommendation, one Undo for the batch ("Use: ..."). 409 `no_offer` with `"keys"` when a key has no recommendation now (nothing changes). |
+| `POST /api/v1/draft/guide/use` `{"keys": [...]}` | Each key's recommendation, one Undo for the batch ("Use: ..."). 409 `no_offer` with `"keys"` when a key has no recommendation now: checked before anything changes, so nothing does (not the GPU rows the Guide holds, not its recommendations). |
 | `POST /api/v1/draft/guide/extras` `{"yes"}` | The Extras page's answer; No switches every extra off, whoever set it. One Undo. |
 | `POST /api/v1/draft/guide/refresh` | The GPU rows and the scan read again (no Undo); the page calls it when it opens Guided. |
 
@@ -1371,16 +1371,21 @@ The built-in three are the goals (`character`, `style`, `object`): applying one 
 
 - **The file name** comes from the name: lower case, every run of other characters a `-`, at most 64 characters,
   matching `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`. A built-in id and the names Windows keeps for devices (`con`,
-  `nul`, `com1` ...) are refused; a name has at most 120 characters.
+  `nul`, `com1` ...) are refused; a name has at most 120 characters. A name that looks like an access token or key
+  is refused (400 `bad_request`, the name not repeated), and a file whose name does is listed as unreadable.
 - **What a recipe holds**: the draft's values that differ from a fresh draft's on this machine, without the run-bound
   keys (job, output folder, datasets, trigger word, references, holdout, resume, the model link, the race and merge
   rows, every file and folder setting, the sample start/end/reference pictures, the soup / noise / EMA files, the
   experiment), the one-off switches (`soup_run`, `noise_run`), a model given by path (a Hugging Face repo id is kept)
   and any text that looks like a token. The Civitai token is never in a recipe.
-- **Applying one** starts from a fresh draft with the current run-bound values, then sets the recipe's values as a
-  PATCH sets them (a value refused is left out and named in `notices`, as is a key this version lacks). The recipe's
-  values are the owner's; the run-bound keys stay whose they were; every other key is the app's. The Guide's record
-  stays (goal, focus, set-up). One Undo.
+- **Applying one** starts from a fresh draft (set up for the draft's goal and focus on the recipe's model when the
+  draft is set up, so every other key gets the app's value with the set-up in), then sets the run-bound values and
+  the recipe's values as a PATCH sets them (a recipe value refused is left out and named in `notices`, as is a key
+  this version lacks). The run-bound values then come over exactly as they were, whatever the new form's rules say
+  (a hidden or greyed-out box keeps its value). The recipe's values are the owner's; the run-bound keys stay whose
+  they were; every other key is the app's. The Guide's record stays (goal, focus, set-up); the family values'
+  record is decided as after a Load: kept for the family values the new draft still holds and that are the app's
+  (a recipe value over one is not given back), when it fits the new form's family. One Undo.
 
 | Route | Does |
 | --- | --- |
