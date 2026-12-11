@@ -208,6 +208,19 @@ class RenderHelpers:
         if sample_model and not Path(sample_model).expanduser().exists():
             raise Refused(f"The sampling model was not found: {sample_model}")
         cmd = helper_command(iid, indices, self.status_file(iid), sample_model, quant, models_dir)
+        from . import modelstore  # the helper loads models from models_dir: no deletion of them beside its start
+
+        try:
+            guard = modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT)
+            guard.__enter__()
+        except modelstore.CleanupBusy as e:
+            raise Refused(f"The helper did not start: {e}") from e
+        try:
+            return self._start_locked(iid, cmd, picked, indices)
+        finally:
+            guard.__exit__(None, None, None)
+
+    def _start_locked(self, iid: str, cmd: list[str], picked: dict, indices: list[int]) -> list[str]:
         # one lock from the checks to the registration (Popen is quick), so two starts at once cannot both pass them
         with self._lock:
             if self._alive(self._procs.get(iid)):
