@@ -236,7 +236,7 @@ def assert_app_values(d, body: dict) -> None:
     """No key that is the app's holds a value other than the app's (Draft._reset_value: Alpha's is Rank's)."""
     from rulztrainer.app import draft
 
-    wrong = [k for k, f in body["fields"].items() if not f["yours"]
+    wrong = [k for k, f in body["fields"].items() if not f["yours"] and k not in draft.RUN_AS_KEYS
              and not draft.rows_same(body["values"][k], draft.json_safe(d._reset_value(k)[1]))]
     assert wrong == []
 
@@ -328,7 +328,8 @@ def test_from_classic_of_a_page_with_a_loaded_config(run, drafts):
     assert state["base"] == json.loads(json.dumps(rec["state"]["base"]))
     assert state["form"] == {k: v for k, v in rec["state"]["form"].items()}
     body = d.get()
-    assert all(f["yours"] for k, f in body["fields"].items() if k != "lora_alpha")
+    from rulztrainer.app.draft import RUN_AS_KEYS  # (the draft's own keys: never the loaded config's)
+    assert all(f["yours"] for k, f in body["fields"].items() if k != "lora_alpha" and k not in RUN_AS_KEYS)
     direct = new(rec["gpus"])  # (D: whose each value is as a direct Load of the same file gives it)
     direct.replace(config=webui.config_from_dict(rec["state"]["base"])[0], source="file", name="for_classic.yaml")
     assert yours(body) == yours(direct.get()) == d.rule_4()
