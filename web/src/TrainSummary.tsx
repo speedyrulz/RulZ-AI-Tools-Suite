@@ -5,7 +5,8 @@ import * as I from './icons'
 import { navigate } from './nav'
 import { runHref, RUNS_HREF } from './route'
 import { toast } from './toast'
-import { draftStore, runAction, type SummaryState } from './trainData'
+import { draftStore, runAction, type EstimatesState, type SummaryState } from './trainData'
+import { setCount } from './TrainRunAs'
 import { ItemView } from './TrainControls'
 import { useTrain } from './trainCtx'
 import { showNoiseCheck } from './guideModel'
@@ -133,18 +134,59 @@ function Changes({ s }: { s: Summary }) {
   )
 }
 
-export function Buttons({ g, a, later, noise }: { g: Gate; a: Actions; later?: string; noise?: boolean }) {
+/** "Start" or, for a set of several seeds, "Start 3 runs". */
+const runsText = (word: string, n: number) => (n >= 2 ? `${word} ${n} runs` : word)
+
+const LEVEL_MARK = { ok: I.Check, warn: I.Warn, unknown: I.Help } as const
+const LEVEL_SAY = { ok: 'Fits', warn: 'Warning', unknown: 'Unknown' } as const
+const LINES = [['vram', 'VRAM'], ['time', 'Time'], ['disk', 'Disk']] as const
+
+/** Rough VRAM / Time / Disk lines from GET /draft/estimates. They never block typing or Start. */
+function Estimates({ st }: { st: EstimatesState | undefined }) {
+  if (!st || (!st.data && !st.failed)) return null
+  return (
+    <section className="sp-sec" aria-label="Estimates" data-loading={st.loading || undefined}>
+      <h3 className="sp-h">Estimates</h3>
+      {st.failed ? (
+        <p className="sp-note sp-est__off">Estimates unavailable</p>
+      ) : st.data && (
+        <>
+          <ul className="sp-est">
+            {LINES.map(([k, label]) => {
+              const e = st.data![k]
+              const Mark = LEVEL_MARK[e.level] ?? I.Help
+              return (
+                <li key={k} className={`sp-est__l sp-est__l--${e.level}`} data-est={k} data-level={e.level}>
+                  <Mark className="rz-icon sp-est__m" aria-hidden />
+                  <span className="sp-est__t">
+                    <b>{label}</b>
+                    <span className="rz-sr"> ({LEVEL_SAY[e.level] ?? 'Unknown'})</span>
+                    {' '}{e.text}
+                    {e.basis && <small className="sp-issue__blocks sp-est__basis">{e.basis}</small>}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+          <p className="sp-note sp-est__rough">Rough guesses from past runs on this PC.</p>
+        </>
+      )}
+    </section>
+  )
+}
+
+export function Buttons({ g, a, later, noise, runs = 0 }: { g: Gate; a: Actions; later?: string; noise?: boolean; runs?: number }) {
   const sameWhy = g.startWhy === g.queueWhy
   return (
     <div className="sp-btns">
       {a.refusal && <p className="sp-refusal" role="alert"><I.Error className="rz-icon" aria-hidden />{a.refusal}</p>}
       <button type="button" className="rz-btn rz-btn--primary rz-btn--lg sp-start" disabled={!g.startCan || a.busy != null} onClick={a.start}>
-        <I.Play className="rz-icon" aria-hidden />{a.busy === 'start' ? 'Starting...' : 'Start'}
+        <I.Play className="rz-icon" aria-hidden />{a.busy === 'start' ? 'Starting...' : runsText('Start', runs)}
       </button>
       {!g.startCan && g.startWhy && <p className="sp-why">{g.startWhy}</p>}
       <div className="sp-pair">
         <button type="button" className="rz-btn rz-btn--secondary sp-queue" disabled={!g.queueCan || a.busy != null} onClick={a.queue}>
-          <I.ListPlus className="rz-icon" aria-hidden />{a.busy === 'queue' ? 'Adding...' : 'Add to queue'}
+          <I.ListPlus className="rz-icon" aria-hidden />{a.busy === 'queue' ? 'Adding...' : runs >= 2 ? `Queue ${runs} runs` : 'Add to queue'}
         </button>
         <ConfigMenu />
       </div>
@@ -188,6 +230,7 @@ export function SummaryPanel({ st, a }: { st: SummaryState; a: Actions }) {
             </dl>
           </section>
         )}
+        <Estimates st={ctx.estimates} />
         {s && (s.notes.steps || s.notes.race || s.notes.noise) && (
           <section className="sp-sec" aria-label="Notes">
             {[s.notes.steps, s.notes.race, s.notes.noise].filter(Boolean).map((n, i) => <p key={i} className="sp-note">{n}</p>)}
@@ -202,7 +245,7 @@ export function SummaryPanel({ st, a }: { st: SummaryState; a: Actions }) {
         {s && <Changes s={s} />}
         {!s && st.unsupported && <p className="sp-note">This server has no summary yet; only the settings' own problems are listed.</p>}
       </div>
-      <div className="sp-foot"><Buttons g={g} a={a} later={s?.later} noise={showNoiseCheck(ctx.draft)} /></div>
+      <div className="sp-foot"><Buttons g={g} a={a} later={s?.later} noise={showNoiseCheck(ctx.draft)} runs={setCount(ctx.draft)} /></div>
     </div>
   )
 }
@@ -257,7 +300,7 @@ export function SummaryBar({ st, a, onOpen, btn }: { st: SummaryState; a: Action
         <I.ChevronUp className="rz-icon" aria-hidden />
       </button>
       <button type="button" className="rz-btn rz-btn--primary rz-btn--lg tp-bar__start" disabled={!g.startCan || a.busy != null} onClick={a.start}>
-        <I.Play className="rz-icon" aria-hidden />{a.busy === 'start' ? 'Starting' : 'Start'}
+        <I.Play className="rz-icon" aria-hidden />{a.busy === 'start' ? 'Starting' : runsText('Start', setCount(ctx.draft))}
       </button>
     </div>
   )

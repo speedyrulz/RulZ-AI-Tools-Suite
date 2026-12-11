@@ -147,7 +147,7 @@ function SaveDialog({ onClose }: { onClose: () => void }) {
     const r = await configCalls.save(path.trim(), again)
     setBusy(false)
     if (r.ok) {
-      showNote({ tone: 'ok', message: r.data.message, lines: [], lists: [] })
+      showNote({ tone: r.data.notice ? 'warn' : 'ok', message: r.data.message, lines: r.data.notice ? [r.data.notice] : [], lists: [] })
       onClose()
       return
     }

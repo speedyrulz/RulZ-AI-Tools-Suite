@@ -373,3 +373,25 @@
   .gv-overlay.rz-overlay { align-items: flex-end; padding: 0; }
   .gv-overlay.rz-overlay .gv-what.rz-dialog { width: 100%; max-width: none; max-height: 85vh; border-radius: var(--radius-xl) var(--radius-xl) 0 0; border-bottom: 0; }
 }
+
+/* ---------- release 3b: Run as (several seeds) and the estimate lines ---------- */
+.ra { align-items: stretch; }
+.ra__seg { align-self: flex-start; }
+.ra__hint { margin: 0; }
+.ra__runs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); font-size: 12.5px; color: var(--muted); }
+.ra__runs li { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
+.ra__runs .rz-icon { width: var(--icon-sm); height: var(--icon-sm); color: var(--faint); flex: none; }
+.ra__more { color: var(--faint); }
+.sp-est { list-style: none; margin: 0 0 var(--space-1\.5); padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.sp-est__l { display: flex; align-items: flex-start; gap: var(--space-2); font-size: 12.5px; line-height: 17px; color: var(--text); overflow-wrap: anywhere; }
+.sp-est__m { flex: none; margin-top: 1px; width: var(--icon-sm); height: var(--icon-sm); color: var(--faint); }
+.sp-est__l--ok .sp-est__m { color: var(--ok); }
+.sp-est__l--warn { color: var(--warn-text); }
+.sp-est__l--warn .sp-est__m { color: var(--warn); }
+.sp-est__t { min-width: 0; }
+.sp-est__off { color: var(--faint); }
+.sp-est__rough { color: var(--faint); font: var(--text-caption); }
+.sp-sec[data-loading] .sp-est { opacity: .8; }
+@media (max-width: 699.98px) {
+  .ra__seg { align-self: stretch; }
+}

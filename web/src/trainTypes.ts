@@ -215,6 +215,34 @@ export interface Draft {
   /** Release 3a: the Guide's state and its recommendations. */
   guide?: GuideState
   offers?: Offer[]
+  /** Release 3b: one run or several seeds (a side value of the draft, not a setting), and the runs a Start would make. */
+  run_as?: RunAs
+  run_set?: RunSet
+}
+
+export interface RunAs {
+  mode: 'one' | 'seeds'
+  seeds: string
+}
+
+export interface RunSet {
+  count: number
+  runs: { seed: number; job: string }[]
+}
+
+/** One line of `GET /draft/estimates`. */
+export interface EstimateLine {
+  text: string
+  level: 'ok' | 'warn' | 'unknown'
+  basis: string
+}
+
+export interface Estimates {
+  id: string
+  rev: number
+  vram: EstimateLine
+  time: EstimateLine
+  disk: EstimateLine
 }
 
 export interface Skipped {

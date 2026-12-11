@@ -1,5 +1,5 @@
 // Small hand-made fixtures of the version 2 shapes (docs/new-ui-contract.md, phase 3 release 2), for the tests.
-import type { Draft, GuideCatalog, GuideState, Offer, RecipeList, Schema, SchemaSetting, Summary, TrainOptions } from './trainTypes'
+import type { Draft, Estimates, GuideCatalog, GuideState, Offer, RecipeList, RunSet, Schema, SchemaSetting, Summary, TrainOptions } from './trainTypes'
 
 let n = 0
 export function setting(over: Partial<SchemaSetting> & { key: string }): SchemaSetting {
@@ -224,4 +224,24 @@ export const optionsFixture: TrainOptions = {
   dataset_kinds: ['auto', 'person', 'thing', 'style'],
   race: { groups: [{ name: 'LR & optimizer', keys: ['learning_rate', 'optimizer'] }, { name: 'Seed', keys: ['seed'] }] },
   merge_experts: [{ value: 'both', label: 'Both experts' }, { value: 'high', label: 'High-noise expert' }, { value: 'low', label: 'Low-noise expert' }]
+}
+
+// ---------------------------------------------------------------- release 3b: run sets and estimates
+
+/** The server's run set for a seeds text of the form "a-b" or "a, b, c" (a tiny parser, enough for the fixtures). */
+export function runSetFixture(text: string, job = 'elena'): RunSet {
+  const range = /^(\d+)-(\d+)$/.exec(text.trim())
+  const seeds = range ? Array.from({ length: Number(range[2]) - Number(range[1]) + 1 }, (_, i) => Number(range[1]) + i) : text.split(',').map((x) => Number(x.trim())).filter((x) => Number.isFinite(x) && x >= 0 && x.toString() !== 'NaN')
+  return { count: seeds.length, runs: seeds.map((seed) => ({ seed, job: `${job}_s${seed}` })) }
+}
+
+export function estimatesFixture(over: Partial<Estimates> = {}): Estimates {
+  return {
+    id: '9f2c41d07ab35e61',
+    rev: 12,
+    vram: { text: 'Fits in 32 GB (about 24 GB used)', level: 'ok', basis: 'Your run elena_v3 on cuda:0' },
+    time: { text: 'About 2 h to 2 h 30 min', level: 'warn', basis: '3 finished runs like this one' },
+    disk: { text: 'No finished run like this one to measure', level: 'unknown', basis: 'Needs a finished run with the same settings' },
+    ...over
+  }
 }
