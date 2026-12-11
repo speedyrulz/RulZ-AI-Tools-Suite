@@ -598,8 +598,10 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
         if st["config"] is None:
             why = estimates.line(st["invalid"], "unknown", "")
             return reply({**base, "vram": why, "time": why, "disk": why})
+        index = None
         try:
-            records = ui.resolver.history_index().records
+            index = ui.resolver.history_index()  # (the same object while the history files are unchanged)
+            records = index.records
         except Exception:  # noqa: BLE001 - no history: the lines say no run is like this one
             records = []
         try:
@@ -607,7 +609,7 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
         except Exception:  # noqa: BLE001
             rows = []
         got = estimator.estimate(st["config"], st["run_as"], records=records, job_dir_of=hooks.history_job_dir,
-                                 gpu_rows=rows)
+                                 gpu_rows=rows, history_key=index)
         return reply({**base, **got})
 
     # ---- release 3a: the Guided view (the Guide over the draft) and recipes

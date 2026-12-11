@@ -1155,11 +1155,21 @@ def _run_set_refusal(variants, check, first_starts: bool) -> str | None:
     return None
 
 
-def _drop_entries(ids: list[str]) -> None:
+def _drop_entries(ids: list[str], names: list[str]) -> str:
+    """Takes the run set's queued runs back out. "" when done; else a sentence saying plainly that they could not be
+    taken out and that the queue was paused (best effort, under the locks held) so they do not start later."""
     try:
         QUEUE.remove_many(ids)
-    except Exception as e:  # noqa: BLE001 - the original refusal is the answer; the queue's own page shows the rest
+        return ""
+    except Exception as e:  # noqa: BLE001 - say it: the runs would start later from an unpaused queue
         print(f"[queue] run set: could not take back {len(ids)} queued runs: {_broke(e)}", flush=True)
+        try:
+            QUEUE.set_paused(True)
+            tail = "The queue is paused so they do not start; remove them on the Queue page, then resume it."
+        except Exception:  # noqa: BLE001
+            tail = "The queue could NOT be paused either: remove them on the Queue page now."
+        return (f" {len(ids)} queued run{'s' if len(ids) != 1 else ''} ({', '.join(names)}) could not be taken back "
+                f"out of the queue ({_broke(e)}). {tail}")
 
 
 def start_run_set(cfg: TrainConfig, seeds_text: str, *, check=None, starter=None) -> dict:
@@ -1199,14 +1209,17 @@ def _start_run_set_locked(cfg: TrainConfig, seeds_text: str, check, starter) -> 
     rest = variants[1:]
     entries = QUEUE.add_many([(one.to_dict(), one.arch_name()) for _, _, one in rest], front=True)
     ids = [e["id"] for e in entries]
+    rest_names = [n for _, n, _ in rest]
     try:
         done = starter(variants[0][2])
-    except Exception:
-        _drop_entries(ids)
+    except Exception as e:
+        left = _drop_entries(ids, rest_names)
+        if left:
+            raise RuntimeError(f"{_broke(e)}.{left}") from e
         raise
     if not done.get("ok"):
-        _drop_entries(ids)
-        return {**refused, "message": done.get("message") or "Not started."}
+        left = _drop_entries(ids, rest_names)
+        return {**refused, "message": (done.get("message") or "Not started.") + left}
     try:  # (the first run is going: what fails from here on only leaves the sentence shorter)
         paused = bool(QUEUE.snapshot()["paused"])
     except Exception:  # noqa: BLE001

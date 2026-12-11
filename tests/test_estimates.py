@@ -124,3 +124,73 @@ def test_estimate_never_raises():
     bad_records = [{"config_all": copy.deepcopy(cfg.to_dict()), "clock": {"rows": "nope"}, "arch": cfg.arch_name()}, {}]
     shape_ok(E.estimate(cfg, {"mode": "seeds", "seeds": "banana"}, records=bad_records, gpu_rows=GPU,
                         free_bytes=lambda p: 1 / 0))
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def own_measured_record(tmp_path, monkeypatch):
+    """The measured-run record is a temporary (empty) file: never the install's own."""
+    from rulztrainer import measured
+
+    monkeypatch.setattr(measured, "RECORD_FILE", tmp_path / "_vram_measured.json")
+
+
+def test_a_failed_run_is_not_used_for_time_but_stopped_and_finished_are():
+    cfg = cfg_of()
+    for state, used in (("failed", False), ("error", False), ("stopped", True), ("finished", True), ("done", True)):
+        rec = record(cfg, job="r")
+        rec["state"] = state
+        level = E.estimate(cfg, None, records=[rec], gpu_rows=GPU)["time"]["level"]
+        assert (level == "ok") is used, state
+
+
+def test_a_second_identical_request_reads_no_run_folder(tmp_path):
+    cfg = cfg_of(steps=100, save_every=50, sample_every=0, save_state=False, output_dir=str(tmp_path))
+    done = tmp_path / "old_run"
+    done.mkdir()
+    (done / "status.json").write_text("{}", encoding="utf-8")
+    (done / "old_run_000050.safetensors").write_bytes(b"x" * 1000)
+    rec = record(cfg, job="old_run")
+    calls = []
+
+    def resolver(r, rs):
+        calls.append(r["id"])
+        return done
+
+    est, key = E.Estimator(), object()
+    kw = dict(records=[rec], job_dir_of=resolver, gpu_rows=GPU, free_bytes=lambda p: (10 * E.GIB, "T:"),
+              history_key=key)
+    first = est.estimate(cfg, None, **kw)
+    second = est.estimate(cfg, None, **kw)
+    assert first == second and calls == ["old_run"]
+    # a changed status.json is read again; so is a changed history (a new key)
+    (done / "status.json").write_text('{"a": 1}', encoding="utf-8")
+    import os
+    st = (done / "status.json").stat()
+    os.utime(done / "status.json", ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    est.estimate(cfg, None, **kw)
+    assert calls == ["old_run", "old_run"]
+    est.estimate(cfg, None, **{**kw, "history_key": object()})
+    assert calls == ["old_run"] * 3
+    # without a key nothing is kept
+    est.estimate(cfg, None, **{**kw, "history_key": None})
+    est.estimate(cfg, None, **{**kw, "history_key": None})
+    assert len(calls) == 5
+
+
+def test_the_measured_record_is_read_again_only_when_it_changed(tmp_path, monkeypatch):
+    from rulztrainer import measured
+
+    loads = []
+    real = measured.load
+    monkeypatch.setattr(measured, "load", lambda *a, **k: loads.append(1) or real(*a, **k))
+    measured.RECORD_FILE.write_text("[]", encoding="utf-8")
+    est = E.Estimator()
+    est.measured()
+    est.measured()
+    assert len(loads) == 1
+    measured.RECORD_FILE.write_text("[ ]  ", encoding="utf-8")  # (another size)
+    est.measured()
+    assert len(loads) == 2
