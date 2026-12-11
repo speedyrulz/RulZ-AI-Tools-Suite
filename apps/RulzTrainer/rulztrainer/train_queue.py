@@ -56,8 +56,11 @@ class QueueLock:
     """Re-entrant across this process's threads and exclusive across processes. A run started while it is held does
     not inherit it: Python's files aren't passed on to child processes."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, strict: bool = False):
+        """strict: __enter__ raises OSError when the cross-process lock was not really taken (the queue's default
+        proceeds without it; the votes file does not)."""
         self.path = path
+        self.strict = strict
         self.threads = threading.RLock()
         self.depth = 0
         self.file = None
@@ -71,7 +74,16 @@ class QueueLock:
                 self.file = open(self.path, "a+b")  # noqa: SIM115
                 _lock_file(self.file)
             except OSError:  # a read-only folder and the like: the queue's own writes will say so
+                if self.file is not None:
+                    try:
+                        self.file.close()
+                    except OSError:
+                        pass
                 self.file = None
+                if self.strict:
+                    self.depth -= 1
+                    self.threads.release()
+                    raise
         return self
 
     def __exit__(self, *exc):
