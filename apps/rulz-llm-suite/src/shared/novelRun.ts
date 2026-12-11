@@ -167,6 +167,12 @@ export interface RunContext {
   templateOverhead: number
   /** The model's own Writing prompt, added after the built-in system prompt. */
   promptExtra?: string
+  /**
+   * S3 guided scene jobs only (guided-writing-design.md 11.4): the task text to use instead of taskText(action), and
+   * the action whose system text to use instead of `action`'s. Swapped before fitting, so the task is counted. The
+   * desktop and the phone never set it; unset, the request is exactly what it was.
+   */
+  guided?: { task: string; system: NovelAction }
 }
 
 export interface CandidateInfo {
@@ -422,7 +428,7 @@ export async function buildRequest(ctx: RunContext, count: CountFn, estimated: {
   const { before, selected, after } = splitAt(ctx)
 
   // --- text parts
-  const systemStr = withPromptExtra(systemText(action, ctx.style, project.povTense), ctx.promptExtra)
+  const systemStr = withPromptExtra(systemText(ctx.guided ? ctx.guided.system : action, ctx.style, project.povTense), ctx.promptExtra)
   const facts = ctx.facts ?? []
   // Update state: what held before the scene (with ids) and what is already recorded at it, so a re-run does not repeat it.
   let stateBeforeText = ''
@@ -434,15 +440,17 @@ export async function buildRequest(ctx: RunContext, count: CountFn, estimated: {
     const rec = factsAtScene(facts, scene.id)
     recordedText = [...rec.added.map((f) => factLine(f, bible)), ...rec.ended.map((f) => `${factLine(f, bible)} (ended here)`)].join('\n')
   }
-  const taskStr = taskText(action, {
-    variant: ctx.variant,
-    note: ctx.note,
-    selection: selected || undefined,
-    targetWords: targetWordsFor(action, scene?.targetWords ?? null, project.budget.replyTokens),
-    count: ctx.count,
-    stateBeforeText,
-    recordedText
-  })
+  const taskStr = ctx.guided
+    ? ctx.guided.task
+    : taskText(action, {
+        variant: ctx.variant,
+        note: ctx.note,
+        selection: selected || undefined,
+        targetWords: targetWordsFor(action, scene?.targetWords ?? null, project.budget.replyTokens),
+        count: ctx.count,
+        stateBeforeText,
+        recordedText
+      })
   let sceneStr = ''
   if (action === 'outlineChapters') sceneStr = [chapterOverview(outline), entryIdList(bible)].filter(Boolean).join('\n\n')
   else if (action === 'outlineScenes' && chapter) sceneStr = chapterText(chapter, outline, bible)

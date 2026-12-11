@@ -3,7 +3,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+// Disk-heavy: under the full suite's load on Windows the 5 s default is not enough.
+vi.setConfig({ testTimeout: 30_000 })
 import { GUIDED_STALE_MESSAGE, type GuidedChange } from '../src/shared/guided'
 import { checkSetupPatch, GuidedStaleError, GuidedStore, NOT_GUIDED_MESSAGE } from '../src/main/guided/store'
 

@@ -2,9 +2,16 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+  checkSetupPatch,
+  cleanSetup,
   DEFAULT_GUIDED_SETUP,
+  guidedAutoQuestions,
+  guidedDraftMethod,
   GUIDED_FORMAT,
   GUIDED_PHONE_UPDATE_MESSAGE,
+  GUIDED_SCENE_CHANNELS,
+  GUIDED_SCENE_FOLDER_FIRST,
+  GUIDED_SCENE_FOLDER_IN_REQUEST,
   guidedChecklist,
   isGuidedRefusal,
   parseGuidedStory,
@@ -13,8 +20,10 @@ import {
   type GuidedDocRef,
   type GuidedStory
 } from '@shared/guided'
-import type { BibleEntry, BibleKind, NovelProjectState } from '@shared/novel'
-import { defaultProject } from '@shared/novelPrompts'
+import type { BibleEntry, BibleKind, NovelOutline, NovelProjectState } from '@shared/novel'
+import { defaultProject, systemText } from '@shared/novelPrompts'
+import { buildRequest, type RunContext } from '@shared/novelRun'
+import { PHONE_EVENTS, PHONE_INVOKE } from '@shared/phone'
 
 function entry(id: string, kind: BibleKind, body = 'text'): BibleEntry {
   return { id, name: id, kind, aliases: [], triggers: [], priority: 50, always: false, body, problems: [] }
@@ -101,9 +110,56 @@ describe('channels and messages', () => {
         'guided:planJobs',
         'guided:applyProposal',
         'guided:dropProposal',
-        'guided:clearCheck'
+        'guided:clearCheck',
+        // S3 (11.3)
+        'guided:scenes',
+        'guided:scene',
+        'guided:versionText',
+        'guided:sceneJob',
+        'guided:sceneJobs',
+        'guided:writeScene',
+        'guided:savePlan',
+        'guided:saveVersion',
+        'guided:selectVersion',
+        'guided:decideChange',
+        'guided:importFile',
+        'guided:backToPlan',
+        'guided:approve',
+        'guided:stopContinuity',
+        'guided:undoItem',
+        'guided:editItem',
+        'guided:replyText'
       ].sort()
     )
+    expect(new Set(PHONE_GUIDED_CHANNELS).size).toBe(PHONE_GUIDED_CHANNELS.length)
+    for (const c of PHONE_GUIDED_CHANNELS) expect(PHONE_INVOKE.has(c), c).toBe(true)
+  })
+
+  it('S3: sorts the scene channels into the folder-first and folder-in-request sets', () => {
+    expect([...GUIDED_SCENE_FOLDER_FIRST].sort()).toEqual(['guided:replyText', 'guided:scene', 'guided:sceneJobs', 'guided:scenes', 'guided:versionText'])
+    expect([...GUIDED_SCENE_FOLDER_IN_REQUEST].sort()).toEqual(
+      [
+        'guided:sceneJob',
+        'guided:writeScene',
+        'guided:savePlan',
+        'guided:saveVersion',
+        'guided:selectVersion',
+        'guided:decideChange',
+        'guided:importFile',
+        'guided:backToPlan',
+        'guided:approve',
+        'guided:stopContinuity',
+        'guided:undoItem',
+        'guided:editItem'
+      ].sort()
+    )
+    // Together they are every scene channel, once.
+    expect([...GUIDED_SCENE_FOLDER_FIRST, ...GUIDED_SCENE_FOLDER_IN_REQUEST].sort()).toEqual([...GUIDED_SCENE_CHANNELS].sort())
+  })
+
+  it('S3: sends the two scene events to phones', () => {
+    for (const e of ['guided:sceneJob', 'guided:sceneChanged']) expect(PHONE_EVENTS.has(e), e).toBe(true)
+    for (const e of ['guided:job', 'guided:changed', 'guided:planJob', 'guided:planChanged', 'novel:changed', 'writing:job']) expect(PHONE_EVENTS.has(e), e).toBe(true)
   })
 
   it('recognises the refusals of an older computer', () => {
@@ -115,15 +171,118 @@ describe('channels and messages', () => {
     expect(GUIDED_PHONE_UPDATE_MESSAGE).toBe('Update RulZ LLM Suite on the computer to use guided writing from the phone.')
   })
 
-  it('shares only phone-safe imports (guided.ts and guidedTemplates.ts)', () => {
-    const allowed = new Set(['./novel', './adventure', './novelText', './novelOutline', './novelState', './guided', './guidedPlan'])
-    for (const file of ['guided.ts', 'guidedTemplates.ts']) {
+  it('shares only phone-safe imports (guided.ts, guidedTemplates.ts and guidedScene.ts)', () => {
+    const allowed = new Set(['./novel', './adventure', './novelText', './novelOutline', './novelState', './guided', './guidedPlan', './guidedScene'])
+    for (const file of ['guided.ts', 'guidedTemplates.ts', 'guidedScene.ts']) {
       const src = readFileSync(resolve(__dirname, '../src/shared', file), 'utf8')
       const specs = [...src.matchAll(/^\s*(?:import|export)\b[^'"\n]*?from\s+['"]([^'"]+)['"]/gm)].map((m) => m[1])
       for (const s of specs) expect(allowed.has(s), `${file} imports ${s}`).toBe(true)
       expect(src).not.toMatch(/node:/)
       expect(src).not.toMatch(/\.\/(types|frontMatter|cloud)'/)
     }
+  })
+})
+
+describe('S3: setup keys autoQuestions and draftMethod', () => {
+  it('leaves a file without them byte for byte as it was', () => {
+    const r = parseGuidedStory(serializeGuidedStory(STORY))
+    if (!('story' in r)) throw new Error('expected a story')
+    expect('autoQuestions' in r.story.setup).toBe(false)
+    expect('draftMethod' in r.story.setup).toBe(false)
+    expect(guidedAutoQuestions(r.story.setup)).toBe(true)
+    expect(guidedDraftMethod(r.story.setup)).toBe('beats')
+  })
+
+  it('keeps good values and reads wrong ones as null', () => {
+    const good = parseGuidedStory(JSON.stringify({ ...STORY, setup: { ...STORY.setup, autoQuestions: false, draftMethod: 'whole' } }))
+    if (!('story' in good)) throw new Error('expected a story')
+    expect(good.story.setup).toMatchObject({ autoQuestions: false, draftMethod: 'whole' })
+    expect(guidedAutoQuestions(good.story.setup)).toBe(false)
+    expect(guidedDraftMethod(good.story.setup)).toBe('whole')
+    const again = JSON.parse(serializeGuidedStory(good.story)).setup
+    expect(again).toMatchObject({ autoQuestions: false, draftMethod: 'whole' })
+    const bad = parseGuidedStory(JSON.stringify({ ...STORY, setup: { ...STORY.setup, autoQuestions: 'yes', draftMethod: 'fast' } }))
+    if (!('story' in bad)) throw new Error('expected a story')
+    expect(bad.story.setup).toMatchObject({ autoQuestions: null, draftMethod: null })
+    expect(guidedAutoQuestions(bad.story.setup)).toBe(true)
+    expect(guidedDraftMethod(bad.story.setup)).toBe('beats')
+    expect(cleanSetup({ autoQuestions: null, draftMethod: null })).toMatchObject({ autoQuestions: null, draftMethod: null })
+  })
+
+  it('checkSetupPatch accepts the new keys and refuses wrong values and unknown keys', () => {
+    expect(checkSetupPatch({ autoQuestions: false, draftMethod: 'whole' })).toEqual({ autoQuestions: false, draftMethod: 'whole' })
+    expect(checkSetupPatch({ autoQuestions: null, draftMethod: null })).toEqual({ autoQuestions: null, draftMethod: null })
+    expect(checkSetupPatch({ autoQuestions: true, draftMethod: 'beats', length: 'short', chapters: 4 })).toEqual({ autoQuestions: true, draftMethod: 'beats', length: 'short', chapters: 4 })
+    expect(() => checkSetupPatch({ autoQuestions: 'on' })).toThrow('Automatic questions')
+    expect(() => checkSetupPatch({ draftMethod: 'fast' })).toThrow('draft method')
+    expect(() => checkSetupPatch({ chapters: 0 })).toThrow('Chapters must be')
+    expect(() => checkSetupPatch({ fancy: 1 })).toThrow('"fancy" is not a guided story setting.')
+    expect(() => checkSetupPatch(null)).toThrow('missing')
+    expect(checkSetupPatch({ planning: 'full', continuityModelId: '  ' })).toEqual({ planning: 'full', continuityModelId: null })
+  })
+})
+
+describe('S3: RunContext.guided (novelRun.ts)', () => {
+  const outline: NovelOutline = {
+    format: 1,
+    chapters: [
+      {
+        id: 'c1',
+        title: 'One',
+        act: '',
+        summary: '',
+        summaryOf: '',
+        scenes: [
+          { id: 's1', title: 'Ferry', file: 's1.md', beats: 'Mara crosses.', summary: 'Mara crosses.', summaryOf: '', status: 'draft', pov: 'mara', present: [], sticky: [], targetWords: null },
+          { id: 's2', title: 'Dock', file: 's2.md', beats: 'They land.', summary: '', summaryOf: '', status: 'beats', pov: 'mara', present: [], sticky: [], targetWords: 1200 }
+        ]
+      }
+    ]
+  }
+  const ctx = (over: Partial<RunContext> = {}): RunContext => ({
+    action: 'draftScene',
+    project: defaultProject('Test'),
+    style: 'Plain.',
+    outline,
+    bible: [entry('mara', 'character', 'Mara keeps the light.')],
+    sceneId: 's2',
+    sceneHashes: {},
+    text: '',
+    cursor: 0,
+    selection: null,
+    note: '',
+    previousText: 'The ferry bumped the dock.',
+    contextLength: 8192,
+    templateOverhead: 20,
+    ...over
+  })
+  const count = async (t: string): Promise<number> => Math.ceil(t.length / 4)
+
+  it('builds the same request when guided is not set (absent or undefined)', async () => {
+    const a = await buildRequest(ctx(), count)
+    const b = await buildRequest(ctx({ guided: undefined }), count)
+    expect(JSON.stringify(b)).toBe(JSON.stringify(a))
+    // Unset, the system text is still the action's own (the renderer-novel tests pin the rest of the request).
+    expect(a.input.system.text).toBe(systemText('draftScene', 'Plain.', defaultProject('Test').povTense))
+    for (const action of ['continue', 'summarizeScene', 'updateState'] as const) {
+      const x = await buildRequest(ctx({ action }), count)
+      const y = await buildRequest(ctx({ action, guided: undefined }), count)
+      expect(JSON.stringify(y)).toBe(JSON.stringify(x))
+    }
+  })
+
+  it('uses the guided task and the system text of the named action, and counts the task before fitting', async () => {
+    const plain = await buildRequest(ctx(), count)
+    const task = 'Ask the author up to 5 questions about this scene.'
+    const g = await buildRequest(ctx({ guided: { task, system: 'summarizeScene' } }), count)
+    expect(g.input.task.text).toBe(task)
+    expect(g.input.task.tokens).toBe(await count(task))
+    expect(g.input.task.text).not.toBe(plain.input.task.text)
+    const sys = await buildRequest(ctx({ action: 'summarizeScene' }), count)
+    expect(g.input.system.text).toBe(sys.input.system.text)
+    // The rest of the request (scene card, previous text) is the draftScene request's.
+    expect(g.input.scene.text).toBe(plain.input.scene.text)
+    expect(g.input.action).toBe('draftScene')
   })
 })
 

@@ -7,7 +7,7 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'nod
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   PHONE_GUIDED_CHANNELS,
   type GuidedApplyResult,
@@ -29,6 +29,9 @@ import { novelPhoneHandlers } from '../src/main/phone/novelHandlers'
 import { PhoneHandlers } from '../src/main/phone/registry'
 import { storeAdapter } from '../src/main/writing/adapters'
 import type { WritingChat } from '../src/main/writing/runs'
+
+// Real files and many store steps per test: under the full suite's load these take longer than the 5 s default.
+vi.setConfig({ testTimeout: 30_000 })
 
 const dirs: string[] = []
 afterEach(() => {

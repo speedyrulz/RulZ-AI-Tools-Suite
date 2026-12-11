@@ -1,14 +1,32 @@
 import { ArrowRight, Circle, CircleCheck, PenLine } from 'lucide-react'
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { readiness } from '@shared/guidedPlan'
 import { START_BLOCKED_TEXT, canStartWriting, pendingText } from '../../../lib/guidedPlanView'
+import { locationLabel, sceneLocation } from '../../../lib/guidedSceneView'
 import { useGuided } from '../../../stores/guided'
 import { useGuidedPlan } from '../../../stores/guidedPlan'
+import { useGuidedScene } from '../../../stores/guidedScene'
 import { useNovel } from '../../../stores/novel'
 import { Button } from '../../ui'
 import { PlanJobPanel } from './ChapterGuide'
 import { JobStrip } from './JobStrip'
 import { StoryCheck } from './StoryCheck'
+
+/** Which scene Start writing opens: "Chapter 2, Scene 1: Title". */
+export function NextSceneLine() {
+  const next = useGuidedScene((s) => s.list?.next ?? null)
+  const outline = useNovel((s) => s.state?.outline ?? null)
+  const loc = next ? sceneLocation(outline, next.sceneId) : null
+  if (!next || !loc) return null
+  return (
+    <p className="text-[13px] text-body">
+      Next scene: {locationLabel(loc)}, {loc.title}.{' '}
+      <button type="button" className="text-link hover:underline" onClick={() => useGuided.getState().openScene(next.sceneId)}>
+        Open it
+      </button>
+    </p>
+  )
+}
 
 /** Ready to write: what is still missing (no AI), the optional Story check, and Start writing. */
 export function ReadyToWrite() {
@@ -57,6 +75,7 @@ export function ReadyToWrite() {
           </Button>
           {!canStart && <span className="text-[13px] text-faint">{START_BLOCKED_TEXT}</span>}
         </div>
+        <NextSceneLine />
         <JobStrip />
         <PlanJobPanel />
         <StoryCheck />
@@ -65,20 +84,32 @@ export function ReadyToWrite() {
   )
 }
 
-/** What Start writing opens until the scene loop exists (S3). */
+/** What Start writing opens: the scene loop of the next scene (the first one that is not approved). */
 export function WritePane() {
   const state = useNovel((s) => s.state)
   const story = useGuided((s) => s.story)
   const docs = useGuided((s) => s.docs)
   const plan = useGuided((s) => s.plan)
+  const list = useGuidedScene((s) => s.list)
+  const listError = useGuidedScene((s) => s.listError)
   const start = useMemo(() => (state && story ? readiness({ state, docs, story, plan }).start : null), [state, docs, story, plan])
+  const next = list?.next ?? null
+  useEffect(() => {
+    if (next) useGuided.getState().openScene(next.sceneId)
+  }, [next])
   return (
     <div className="mx-auto flex h-full max-w-xl flex-col items-start justify-center gap-4 px-6 py-10">
       <h2 className="font-[family-name:var(--font-display)] text-lg font-semibold">Write</h2>
-      <p className="text-[13px] text-muted">Scene-by-scene writing comes in the next update. Until then, write in the Editor.</p>
-      <Button variant="primary" onClick={() => void useGuided.getState().openInEditor(start?.sceneId ?? null)}>
-        Open in the Editor <ArrowRight size={16} aria-hidden />
-      </Button>
+      {!list && !listError && <p className="text-[13px] text-muted">Finding the next scene.</p>}
+      {listError && <p role="alert" className="text-[13px] text-danger-text">{listError}</p>}
+      {list && !next && list.finished && <p className="text-[13px] text-muted">Every scene of the planned chapters is approved. Plan the next chapter in the Chapter guide, or read the story in the Editor.</p>}
+      {list && !next && !list.finished && <p className="text-[13px] text-muted">The next scene cannot be chosen: a scene&apos;s guided file is damaged. Open the Chapter guide to find it, or write in the Editor.</p>}
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={() => useGuided.getState().openChapters()}>Chapter guide</Button>
+        <Button variant="primary" onClick={() => void useGuided.getState().openInEditor(start?.sceneId ?? null)}>
+          Open in the Editor <ArrowRight size={16} aria-hidden />
+        </Button>
+      </div>
     </div>
   )
 }

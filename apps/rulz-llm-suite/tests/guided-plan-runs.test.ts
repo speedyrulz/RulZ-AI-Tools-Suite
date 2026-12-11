@@ -6,7 +6,9 @@
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+// Disk-heavy: under the full suite's load on Windows the 5 s default is not enough.
+vi.setConfig({ testTimeout: 30_000 })
 import type { GuidedJob, GuidedPlanJob, GuidedSetup } from '../src/shared/guided'
 import { chaptersBudget, scenesBudget } from '../src/shared/guidedPlanPrompts'
 import type { ChatRequest, StreamEvent } from '../src/shared/types'

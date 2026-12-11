@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { dirtyDrafts, useGuided } from '../../../stores/guided'
 import { editedCardLabels } from '../../../stores/guidedPlan'
+import { useGuidedScene } from '../../../stores/guidedScene'
 import { ConfirmDialog } from '../common'
 
 /**
@@ -10,12 +11,14 @@ import { ConfirmDialog } from '../common'
 export function useLeaveGuard(): { guard: (action: () => void) => () => void; dialog: ReactNode } {
   const [pending, setPending] = useState<(() => void) | null>(null)
   const guard = (action: () => void) => (): void => {
-    if (dirtyDrafts(useGuided.getState().drafts).length > 0 || editedCardLabels().length > 0) setPending(() => action)
+    if (dirtyDrafts(useGuided.getState().drafts).length > 0 || editedCardLabels().length > 0 || useGuidedScene.getState().unsentLabels().length > 0) setPending(() => action)
     else action()
   }
   const unsaved = dirtyDrafts(useGuided.getState().drafts)
   const cards = editedCardLabels()
+  const unsent = useGuidedScene.getState().unsentLabels()
   const names = [
+    ...unsent,
     ...unsaved.map((d) => d.form.name.trim() || d.saved.name.trim() || (d.template === 'overview' ? 'Story overview' : d.template === 'style' ? 'Writing style' : 'New entry')),
     ...cards
   ]

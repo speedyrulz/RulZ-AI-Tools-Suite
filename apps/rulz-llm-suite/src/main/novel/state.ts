@@ -178,6 +178,23 @@ function normalised(raw: unknown): StateFact | string {
   }
 }
 
+/**
+ * S3 `expect` of an edit or remove (docs/guided-writing-design.md 11.5): every field it names must equal the fact's
+ * (null and a missing `about` / `until` are the same). Returns the refusal, or null when it holds or is absent.
+ */
+function expectHolds(fact: StateFact, expect: unknown): string | null {
+  if (expect === undefined) return null
+  if (!isObject(expect)) return 'The expected fact is not valid.'
+  const cur = fact as unknown as Record<string, unknown>
+  for (const [k, v] of Object.entries(expect)) {
+    if (v === undefined) continue
+    if (!(FIELDS as readonly string[]).includes(k)) return 'The expected fact is not valid.'
+    const now = cur[k] ?? null
+    if ((v ?? null) !== now) return 'That fact was changed since.'
+  }
+  return null
+}
+
 export interface ApplyResult {
   items: StateItem[]
   /** The file as it is after the ops (a reset makes it valid again). */
@@ -244,6 +261,8 @@ export function applyStateOps(parsed: ParsedState, ops: unknown[], ctx: OpContex
       case 'edit': {
         const it = findFact(op.factId)
         if (!it?.fact) return reject('That fact no longer exists.')
+        const held = expectHolds(it.fact, (raw as Record<string, unknown>).expect)
+        if (held) return reject(held)
         if (!isObject(op.changes)) return reject('There is nothing to change.')
         const changes = op.changes as Record<string, unknown>
         const cur = it.fact as unknown as Record<string, unknown>
@@ -268,7 +287,9 @@ export function applyStateOps(parsed: ParsedState, ops: unknown[], ctx: OpContex
       }
       case 'remove': {
         const it = findFact(op.factId)
-        if (!it) return reject('That fact no longer exists.')
+        if (!it?.fact) return reject('That fact no longer exists.')
+        const held = expectHolds(it.fact, (raw as Record<string, unknown>).expect)
+        if (held) return reject(held)
         items = items.filter((i) => i !== it)
         applied++
         return

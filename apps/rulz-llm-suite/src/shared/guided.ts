@@ -1,12 +1,24 @@
 // Guided writing: the contract shared by the main process, the desktop window and Writer for Android.
 // Design: docs/guided-writing-design.md (sections 4 to 7, and 10 for S2). Pure; the phone copies this file with its
 // sync-shared script, so it may import only type-only from ./novel and files the phone already syncs (./novelOutline,
-// ./guidedPlan), never types.ts, frontMatter.ts or a Node-only module.
+// ./guidedPlan, and type-only ./guidedScene for S3, section 11), never types.ts, frontMatter.ts or a Node-only module.
 // guided.ts and guidedPlan.ts import each other (the checklist's Write item needs readiness()); both use the other's
 // values only inside functions, never at module top level, so either can be loaded first.
 import type { BibleEntry, BibleKind, NovelProjectState, NovelScene, SceneField } from './novel'
 import { isBlankChapter } from './novelOutline'
 import { chapterPlanState, readiness } from './guidedPlan'
+// S3: the scene loop's types (guidedScene.ts imports only types from this file, so the cycle is type-only).
+import type {
+  GuidedItemEdit,
+  GuidedOutlineShown,
+  GuidedSceneConflictCause,
+  GuidedSceneJob,
+  GuidedSceneJobRequest,
+  GuidedSceneList,
+  GuidedScenePlan,
+  GuidedSceneSummary,
+  GuidedSceneView
+} from './guidedScene'
 
 // ---------------------------------------------------------------------------------------------
 // Story file (<project>/.rulz/guided/guided.json)
@@ -29,6 +41,26 @@ export interface GuidedSetup {
   scenesPerChapter: number | null
   /** Whole number, 300-10,000; null = the length's default. */
   wordsPerScene: number | null
+  /**
+   * S3: start the next scene's questions by itself after an Approve. null (or missing) = on. Missing in a file stays
+   * missing when it is written again (an S2 file keeps its exact text); read it with guidedAutoQuestions().
+   */
+  autoQuestions?: boolean | null
+  /** S3: how a scene is drafted. null (or missing) = 'beats'. Read it with guidedDraftMethod(). */
+  draftMethod?: GuidedDraftMethod | null
+}
+
+/** S3: beat by beat (the default) or one request for the whole scene (guided-writing-design.md 11.4). */
+export type GuidedDraftMethod = 'beats' | 'whole'
+
+/** S3: whether the next scene's questions start by themselves (null or missing = on). */
+export function guidedAutoQuestions(setup: Pick<GuidedSetup, 'autoQuestions'>): boolean {
+  return setup.autoQuestions !== false
+}
+
+/** S3: the draft method (null, missing or unknown = 'beats'). */
+export function guidedDraftMethod(setup: Pick<GuidedSetup, 'draftMethod'>): GuidedDraftMethod {
+  return setup.draftMethod === 'whole' ? 'whole' : 'beats'
 }
 
 export type GuidedSizeKey = 'chapters' | 'scenesPerChapter' | 'wordsPerScene'
@@ -91,6 +123,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /**
  * The setup as read from guided.json: a wrong planning or length is defaulted, and a story-size key that is missing,
  * null or not a whole number in range reads as null (the length's default). Never throws. Unknown keys are kept.
+ * S3: autoQuestions and draftMethod read as null when wrong; when missing they stay missing (meaning null), so a file
+ * without them is written back unchanged.
  */
 export function cleanSetup(raw: unknown): GuidedSetup & Record<string, unknown> {
   const o = isRecord(raw) ? raw : {}
@@ -102,8 +136,50 @@ export function cleanSetup(raw: unknown): GuidedSetup & Record<string, unknown> 
     continuityModelId: model,
     chapters: inSizeRange('chapters', o.chapters) ? o.chapters : null,
     scenesPerChapter: inSizeRange('scenesPerChapter', o.scenesPerChapter) ? o.scenesPerChapter : null,
-    wordsPerScene: inSizeRange('wordsPerScene', o.wordsPerScene) ? o.wordsPerScene : null
+    wordsPerScene: inSizeRange('wordsPerScene', o.wordsPerScene) ? o.wordsPerScene : null,
+    ...('autoQuestions' in o ? { autoQuestions: typeof o.autoQuestions === 'boolean' ? o.autoQuestions : null } : {}),
+    ...('draftMethod' in o ? { draftMethod: o.draftMethod === 'beats' || o.draftMethod === 'whole' ? o.draftMethod : null } : {})
   }
+}
+
+const SETUP_PLANNING: readonly GuidedPlanning[] = ['chapters', 'full']
+const SETUP_LENGTHS: readonly GuidedLength[] = ['short', 'novella', 'novel']
+
+/**
+ * Checks a setup patch from a client: only the known keys (planning, length, continuityModelId, the S2 story-size
+ * numbers and the S3 autoQuestions and draftMethod), each with an allowed value. Throws with a sentence (a wrong value
+ * is refused, never quietly replaced by the default or clamped). The pure copy of main's guided/store.ts
+ * checkSetupPatch, with the S3 keys (guided-writing-design.md 11.1, Migration).
+ */
+export function checkSetupPatch(raw: unknown): Partial<GuidedSetup> {
+  if (!isRecord(raw)) throw new Error('The guided story settings are missing.')
+  const out: Partial<GuidedSetup> = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined) continue
+    if (key === 'planning') {
+      if (!SETUP_PLANNING.includes(value as GuidedPlanning)) throw new Error('The planning style must be "chapters" or "full".')
+      out.planning = value as GuidedPlanning
+    } else if (key === 'length') {
+      if (!SETUP_LENGTHS.includes(value as GuidedLength)) throw new Error('The story length must be "short", "novella" or "novel".')
+      out.length = value as GuidedLength
+    } else if (key === 'continuityModelId') {
+      if (value !== null && (typeof value !== 'string' || value.length > 500)) throw new Error('The continuity model must be a model id or none.')
+      out.continuityModelId = typeof value === 'string' && value.trim() ? value : null
+    } else if ((GUIDED_SIZE_KEYS as readonly string[]).includes(key)) {
+      const problem = guidedSizeProblem(key as GuidedSizeKey, value)
+      if (problem) throw new Error(problem)
+      out[key as GuidedSizeKey] = value as number | null
+    } else if (key === 'autoQuestions') {
+      if (value !== null && typeof value !== 'boolean') throw new Error('Automatic questions must be on, off or the default.')
+      out.autoQuestions = value as boolean | null
+    } else if (key === 'draftMethod') {
+      if (value !== null && value !== 'beats' && value !== 'whole') throw new Error('The draft method must be "beats" or "whole".')
+      out.draftMethod = value as GuidedDraftMethod | null
+    } else {
+      throw new Error(`"${key}" is not a guided story setting.`)
+    }
+  }
+  return out
 }
 
 /** Reads guided.json. A file that does not parse is reported (never reset); a missing or wrong setup is defaulted. */
@@ -342,6 +418,11 @@ export interface GuidedChange {
   folder: string
   /** null when the project is no longer a guided story. */
   story: GuidedStory | null
+  /**
+   * S3 (11.6): 'scenes' = a continuity Undo or Edit changed saved details other scenes may have used; `story` is then
+   * the current story, unchanged. Missing = 'story' (an S1/S2 computer never sends it).
+   */
+  kind?: 'story' | 'scenes'
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -585,6 +666,75 @@ export interface GuidedIpcInvoke {
   'guided:dropProposal': (folder: string, proposalId: string) => void
   /** S2: forgets the last Story check. */
   'guided:clearCheck': (folder: string) => void
+
+  // ---- S3: the scene loop (section 11.3). guided:abort and guided:dismiss take scene job ids too (ids are unique
+  // across all guided jobs).
+  'guided:scenes': (folder: string) => GuidedSceneList
+  'guided:scene': (folder: string, sceneId: string) => GuidedSceneView
+  /** A version's text; `from` = only the text after that offset (catch-up while streaming). */
+  'guided:versionText': (
+    folder: string,
+    sceneId: string,
+    versionId: string,
+    from?: number
+  ) => { text: string; from: number; length: number; live: boolean; textHash: string | null }
+  'guided:sceneJob': (req: GuidedSceneJobRequest) => GuidedSceneResult
+  'guided:sceneJobs': (folder: string) => GuidedSceneJob[]
+  /**
+   * S3 (11.5 "Show the full reply"): a kept raw reply, replies/<replyId>.txt of the scene (the record's `replies`
+   * names them). Read-only; `cut` = the reply was longer than 2 MB and was cut where it was kept.
+   */
+  'guided:replyText': (folder: string, sceneId: string, replyId: string) => { text: string; cut: boolean }
+  /** Saves the plan to the outline, then starts the draft. `shown`: the outline fields the screen showed. */
+  'guided:writeScene': (req: { folder: string; sceneId: string; planId: string; shown: GuidedOutlineShown }) => GuidedSceneResult
+  'guided:savePlan': (req: { folder: string; sceneId: string; basePlanId: string; plan: GuidedScenePlan }) => GuidedSceneResult
+  'guided:saveVersion': (req: { folder: string; sceneId: string; baseVersionId: string; text: string }) => GuidedSceneResult
+  'guided:selectVersion': (req: { folder: string; sceneId: string; versionId: string }) => GuidedSceneResult
+  /** Accept some of a change's edits (indexes into edits); [] = reject it all. */
+  'guided:decideChange': (req: { folder: string; sceneId: string; changeId: string; accepted: number[] }) => GuidedSceneResult
+  'guided:importFile': (req: { folder: string; sceneId: string; fileHash: string }) => GuidedSceneResult
+  /** Change the plan (review → plan). */
+  'guided:backToPlan': (req: { folder: string; sceneId: string; versionId: string | null }) => GuidedSceneResult
+  'guided:approve': (req: { folder: string; sceneId: string; versionId: string; textHash: string; force?: boolean }) => GuidedSceneResult
+  /** Continuity is blocked or damaged (11.5): stop the rest; saved items stay. */
+  'guided:stopContinuity': (req: { folder: string; sceneId: string; approvalId: string }) => GuidedSceneResult
+  'guided:undoItem': (req: { folder: string; sceneId: string; approvalId: string; itemId: string; itemRev: number }) => GuidedSceneResult
+  'guided:editItem': (req: {
+    folder: string
+    sceneId: string
+    approvalId: string
+    itemId: string
+    itemRev: number
+    value: GuidedItemEdit
+  }) => GuidedSceneResult
+}
+
+/** S3: the result of every changing scene call (11.3). */
+export type GuidedSceneResult =
+  | { ok: true; view: GuidedSceneView; job: GuidedSceneJob | null; warnings: string[] }
+  | { ok: false; reason: 'stale'; message: string; view: GuidedSceneView }
+  /** The gate, another job on this scene, or the project is busy; nothing was stored. */
+  | { ok: false; reason: 'busy'; message: string }
+  | { ok: false; reason: 'gone'; message: string }
+  | { ok: false; reason: 'damaged'; message: string }
+  | {
+      ok: false
+      reason: 'conflict'
+      cause: GuidedSceneConflictCause
+      message: string
+      view: GuidedSceneView
+      /** cause 'file': the scene file now. */
+      disk?: { hash: string; words: number; text: string }
+      /** Approve: "Use this version" (force) is possible (cause 'file' only). */
+      canForce: boolean
+    }
+  | { ok: false; reason: 'error'; error: string }
+
+/** S3 event `guided:sceneChanged`; summary null = the scene's guided folder is gone. */
+export interface GuidedSceneChange {
+  folder: string
+  sceneId: string
+  summary: GuidedSceneSummary | null
 }
 
 export interface GuidedIpcEvents {
@@ -594,7 +744,40 @@ export interface GuidedIpcEvents {
   'guided:planJob': GuidedPlanJob
   /** S2. */
   'guided:planChanged': GuidedPlanChange
+  /** S3. */
+  'guided:sceneJob': GuidedSceneJob
+  /** S3. */
+  'guided:sceneChanged': GuidedSceneChange
 }
+
+/** S3: the scene-loop channels (11.3). */
+export const GUIDED_SCENE_CHANNELS = [
+  'guided:scenes',
+  'guided:scene',
+  'guided:versionText',
+  'guided:sceneJob',
+  'guided:sceneJobs',
+  'guided:writeScene',
+  'guided:savePlan',
+  'guided:saveVersion',
+  'guided:selectVersion',
+  'guided:decideChange',
+  'guided:importFile',
+  'guided:backToPlan',
+  'guided:approve',
+  'guided:stopContinuity',
+  'guided:undoItem',
+  'guided:editItem',
+  'guided:replyText'
+] as const satisfies readonly (keyof GuidedIpcInvoke)[]
+
+/** S3 channels whose first argument is the project folder (the phone registry's folder-first set). */
+export const GUIDED_SCENE_FOLDER_FIRST = ['guided:scenes', 'guided:scene', 'guided:versionText', 'guided:sceneJobs', 'guided:replyText'] as const satisfies readonly (typeof GUIDED_SCENE_CHANNELS)[number][]
+
+/** S3 channels whose first argument is a request object with a `folder` (the registry's FOLDER_IN_REQUEST). */
+export const GUIDED_SCENE_FOLDER_IN_REQUEST = GUIDED_SCENE_CHANNELS.filter(
+  (c) => !(GUIDED_SCENE_FOLDER_FIRST as readonly string[]).includes(c)
+) as readonly Exclude<(typeof GUIDED_SCENE_CHANNELS)[number], (typeof GUIDED_SCENE_FOLDER_FIRST)[number]>[]
 
 /** The channels a phone may call (all of them; the folder is checked against the projects the phone opened). */
 export const PHONE_GUIDED_CHANNELS = [
@@ -610,7 +793,8 @@ export const PHONE_GUIDED_CHANNELS = [
   'guided:planJobs',
   'guided:applyProposal',
   'guided:dropProposal',
-  'guided:clearCheck'
+  'guided:clearCheck',
+  ...GUIDED_SCENE_CHANNELS
 ] as const satisfies readonly (keyof GuidedIpcInvoke)[]
 
 export const GUIDED_PHONE_UPDATE_MESSAGE = 'Update RulZ LLM Suite on the computer to use guided writing from the phone.'

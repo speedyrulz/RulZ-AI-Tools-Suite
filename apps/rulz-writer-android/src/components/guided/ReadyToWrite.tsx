@@ -1,10 +1,13 @@
 import { Check, Circle, Sparkles } from 'lucide-react'
 import { useMemo } from 'react'
+import { GUIDED_PHONE_UPDATE_MESSAGE } from '@shared/guided'
 import { readiness } from '@shared/guidedPlan'
 import { checkRequest, findingLabel, pendingMessage, PLAN_UPDATE_MESSAGE, START_BLOCKED_MESSAGE } from '../../lib/guidedPlan'
+import { nextOf, sceneWhere } from '../../lib/guidedScene'
 import { cn } from '../../lib/format'
 import { useGuided } from '../../stores/guided'
 import { planBusy, useGuidedPlan } from '../../stores/guidedPlan'
+import { useGuidedScene } from '../../stores/guidedScene'
 import { useProject } from '../../stores/project'
 import { useUi } from '../../stores/ui'
 import { Badge, Button } from '../ui'
@@ -33,10 +36,25 @@ export function ReadyScreen() {
   const check = plan?.check ?? null
   const canCheck = supported && !damaged && !busy && !!folder
 
+  // S3: the scene loop. A 0.53.0 computer refuses its channels: then S2's Start writing stays (design 11.8).
+  const scenesSupported = useGuidedScene((s) => s.supported)
+  const scenesLoaded = useGuidedScene((s) => s.listLoaded)
+  const list = useGuidedScene((s) => s.list)
+  const openScene = useGuidedScene((s) => s.open)
+  const loop = scenesLoaded && scenesSupported && list !== null
+  const next = useMemo(() => nextOf(state, list), [state, list])
+  const target = next?.sceneId ?? ready.start?.sceneId ?? null
+  const nextLabel = target ? sceneWhere(state.outline, target) : null
+  const nextDamaged = !next && !!list && Object.values(list.scenes).some((s) => s.damaged)
+
   const startWriting = (): void => {
     if (!ready.ready || !ready.start) return
     setScene(ready.start.sceneId)
     setTab('write')
+  }
+  const startScene = (): void => {
+    if (!ready.ready || !target) return
+    void openScene(target)
   }
 
   return (
@@ -114,9 +132,25 @@ export function ReadyScreen() {
         </div>
       </div>
       <div className="space-y-2 border-t border-border px-4 py-3">
-        <Button variant="primary" className="w-full" disabled={!ready.ready || !ready.start} onClick={startWriting}>
-          Start writing
-        </Button>
+        {loop ? (
+          <>
+            {nextLabel && <p className="text-center text-[14px] text-muted">Next: {nextLabel}</p>}
+            {nextDamaged && <p className="text-center text-[12.5px] text-warn">A scene's guided file is damaged. Open it from the chapter guide.</p>}
+            <Button variant="primary" className="w-full" disabled={!ready.ready || !target} onClick={startScene}>
+              Start this scene
+            </Button>
+            <Button className="w-full" variant="ghost" disabled={!ready.ready || !ready.start} onClick={startWriting}>
+              Write in the Editor instead
+            </Button>
+          </>
+        ) : (
+          <>
+            {scenesLoaded && !scenesSupported && <p className="text-center text-[12.5px] text-faint">{GUIDED_PHONE_UPDATE_MESSAGE}</p>}
+            <Button variant="primary" className="w-full" disabled={!ready.ready || !ready.start} onClick={startWriting}>
+              Start writing
+            </Button>
+          </>
+        )}
         {!ready.ready && <p className="text-center text-[12.5px] text-faint">{START_BLOCKED_MESSAGE}</p>}
       </div>
     </div>

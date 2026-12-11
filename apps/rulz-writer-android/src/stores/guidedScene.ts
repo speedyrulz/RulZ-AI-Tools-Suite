@@ -1,0 +1,877 @@
+import { toast } from 'sonner'
+import { create } from 'zustand'
+import { findScene } from '@shared/novelOutline'
+import { GUIDED_PHONE_UPDATE_MESSAGE, type GuidedSceneChange, type GuidedSceneResult } from '@shared/guided'
+import {
+  GUIDED_SCENE_STALE_MESSAGE,
+  planToBeats,
+  sceneActions,
+  type GuidedOutlineShown,
+  type GuidedSceneJob,
+  type GuidedSceneJobRequest,
+  type GuidedSceneList,
+  type GuidedScenePlan,
+  type GuidedSceneView
+} from '@shared/guidedScene'
+import {
+  activeRound,
+  askKey,
+  buildAnswers,
+  catchUpText,
+  draftKey,
+  draftPrefix,
+  isHere,
+  isSceneJobLive,
+  itemNoOp,
+  itemEdit,
+  itemOwnerId,
+  newerSummary,
+  outlineShown,
+  ownerNow,
+  rangeOffsets,
+  sameFolder,
+  sceneError,
+  settleDrafts,
+  streamStep,
+  viewNotOlder,
+  type AskKind,
+  type DraftField,
+  type LiveText,
+  type NotSent,
+  type ParagraphRange,
+  type SceneDraft
+} from '../lib/guidedScene'
+import { link } from '../lib/remote'
+import { useProject } from './project'
+
+/** An Approve that found the scene file changed (or unsaved edits on the computer): both values, and the author chooses. */
+export interface ApproveConflict {
+  cause: 'file' | 'journal'
+  message: string
+  versionId: string
+  textHash: string
+  canForce: boolean
+  disk: { hash: string; words: number; text: string } | null
+}
+
+/** Write this scene found the scene's plan fields changed elsewhere: both values, and the author chooses. */
+export interface OutlineConflict {
+  planId: string
+  message: string
+  /** What the outline holds now. */
+  theirs: GuidedOutlineShown
+  /** What the plan would write. */
+  mine: string
+}
+
+interface Sent {
+  key: string
+  text: string
+  youDecide: boolean
+}
+
+interface SceneStore {
+  folder: string | null
+  /** False once the computer refused a scene channel (0.53.0 or older): the loop shows the update line (11.8). */
+  supported: boolean
+  list: GuidedSceneList | null
+  listLoaded: boolean
+  openId: string | null
+  view: GuidedSceneView | null
+  viewLoading: boolean
+  loadError: string
+  jobs: Record<string, GuidedSceneJob>
+  ownJobs: string[]
+  /** What each submitted round was asked for (a later Retry), in memory. */
+  asked: Record<string, AskKind>
+  /** Finished version texts (written once, so they can be kept). */
+  texts: Record<string, string>
+  /** The text of the version being drafted, as it streams. */
+  live: LiveText | null
+  busy: boolean
+  drafts: Record<string, SceneDraft>
+  notSent: NotSent[]
+  selection: ParagraphRange
+  raw: { title: string; text: string; cut?: boolean } | null
+  changeOpen: boolean
+  versionsOpen: boolean
+  approveConflict: ApproveConflict | null
+  outlineConflict: OutlineConflict | null
+  /** Ended jobs the author has dismissed from the strip. */
+  hidden: string[]
+
+  reset: () => void
+  loadList: (folder: string) => Promise<void>
+  /** After a reconnect or when the tab is shown again: list, jobs, the open scene and its stream. */
+  catchUp: () => Promise<void>
+  open: (sceneId: string) => Promise<void>
+  close: () => void
+  loadView: () => Promise<void>
+  loadText: (versionId: string) => Promise<string | null>
+  job: (job: GuidedSceneJob) => void
+  changed: (change: GuidedSceneChange) => void
+
+  setDraft: (field: DraftField, index: number, text: string, extra?: { youDecide?: boolean; label?: string; ownerId?: string }) => void
+  removeDraft: (field: DraftField, index?: number) => void
+  keepMine: (field: DraftField, index?: number) => void
+  useTheirs: (field: DraftField) => void
+  dismissNotSent: (id: string) => void
+  setSelection: (sel: ParagraphRange) => void
+  setRaw: (raw: { title: string; text: string; cut?: boolean } | null) => void
+  /** Show the full kept reply of a continuity step (guided:replyText). */
+  showReply: (replyId: string, title: string) => Promise<boolean>
+  setChangeOpen: (open: boolean) => void
+  setVersionsOpen: (open: boolean) => void
+  dismissJob: (id: string) => void
+  clearApproveConflict: () => void
+  clearOutlineConflict: () => void
+
+  startQuestions: () => Promise<boolean>
+  skipQuestions: () => Promise<boolean>
+  reviewFile: () => Promise<boolean>
+  submit: (next: 'more' | 'plan', asNew?: boolean) => Promise<boolean>
+  retryAsk: (kind: AskKind) => Promise<boolean>
+  redo: () => Promise<boolean>
+  askMoreQuestions: () => Promise<boolean>
+  changePlan: (note: string) => Promise<boolean>
+  savePlan: (plan: GuidedScenePlan) => Promise<boolean>
+  writeScene: (shown?: GuidedOutlineShown) => Promise<boolean>
+  stop: () => Promise<void>
+  approve: (force?: boolean) => Promise<boolean>
+  saveVersion: (text: string) => Promise<boolean>
+  selectVersion: (versionId: string) => Promise<boolean>
+  askForChanges: (scope: 'whole' | 'part', note: string) => Promise<boolean>
+  decide: (accepted: number[]) => Promise<boolean>
+  writeAgain: (note: string) => Promise<boolean>
+  backToPlan: () => Promise<boolean>
+  retryContinuity: () => Promise<boolean>
+  stopContinuity: () => Promise<boolean>
+  undoItem: (itemId: string) => Promise<boolean>
+  editItem: (itemId: string, text: string) => Promise<boolean>
+}
+
+const FRESH = {
+  folder: null as string | null,
+  supported: true,
+  list: null as GuidedSceneList | null,
+  listLoaded: false,
+  openId: null as string | null,
+  view: null as GuidedSceneView | null,
+  viewLoading: false,
+  loadError: '',
+  jobs: {} as Record<string, GuidedSceneJob>,
+  ownJobs: [] as string[],
+  asked: {} as Record<string, AskKind>,
+  texts: {} as Record<string, string>,
+  live: null as LiveText | null,
+  busy: false,
+  selection: null as ParagraphRange,
+  raw: null as { title: string; text: string; cut?: boolean } | null,
+  changeOpen: false,
+  versionsOpen: false,
+  approveConflict: null as ApproveConflict | null,
+  outlineConflict: null as OutlineConflict | null,
+  hidden: [] as string[]
+}
+
+const clamp = (s: string, n: number): string => s.trim().slice(0, n)
+const NOTE_MAX = 4000
+
+export const useGuidedScene = create<SceneStore>((set, get) => {
+  // Counters that make a late answer harmless: an answer applies only when nothing newer was asked since.
+  let listSeq = 0
+  let viewSeq = 0
+  let textSeq = 0
+  let replySeq = 0
+  let catching = ''
+  const dismissed = new Set<string>()
+
+  const here = (folder: string, sceneId: string): boolean => isHere({ folder: get().folder, sceneId: get().openId }, folder, sceneId)
+  const sameProject = (folder: string): boolean => get().folder !== null && sameFolder(get().folder!, folder)
+
+  const failed = (e: unknown): string => {
+    const message = sceneError(e)
+    if (message === GUIDED_PHONE_UPDATE_MESSAGE) set({ supported: false })
+    toast.error(message)
+    return message
+  }
+
+  const shownJob = (): GuidedSceneJob | null => {
+    const { jobs, folder, openId, view } = get()
+    if (!folder || !openId) return null
+    const live = Object.values(jobs).filter((j) => j.sceneId === openId && sameFolder(j.folder, folder) && isSceneJobLive(j)).sort((a, b) => b.startedAt - a.startedAt)[0]
+    return live ?? (view?.job && isSceneJobLive(view.job) ? view.job : null)
+  }
+
+  const refreshList = async (): Promise<void> => {
+    const folder = get().folder
+    if (folder) await get().loadList(folder)
+  }
+
+  /** Takes a fresh view of the open scene: only when it is this scene and not older than the one shown. */
+  const applyView = (view: GuidedSceneView): boolean => {
+    if (!here(view.folder, view.sceneId)) return false
+    if (!viewNotOlder(get().view, view)) return false
+    const prefix = draftPrefix(get().folder!, view.sceneId)
+    const settled = settleDrafts(get().drafts, view, prefix)
+    const changedVersion = get().view?.index?.activeVersion !== view.index?.activeVersion
+    set((s) => ({
+      view,
+      drafts: settled.drafts,
+      notSent: [...s.notSent, ...settled.notSent],
+      selection: changedVersion ? null : s.selection,
+      changeOpen: view.change ? s.changeOpen : false
+    }))
+    void ensureTexts()
+    return true
+  }
+
+  const ensureTexts = async (): Promise<void> => {
+    const view = get().view
+    if (!view?.index) return
+    const ids = new Set<string>()
+    if (view.index.activeVersion) ids.add(view.index.activeVersion)
+    const live = shownJob()
+    if (live?.kind === 'draft' && live.versionId && !get().live) ids.add(live.versionId)
+    for (const id of ids) void get().loadText(id)
+  }
+
+  /** Stream chunks that arrived while a catch-up was waiting for the computer; merged by offset after its answer. */
+  let buffered: { versionId: string; from: number; text: string }[] = []
+
+  const followStream = async (job: GuidedSceneJob): Promise<void> => {
+    const s = job.stream
+    if (!s || job.kind !== 'draft') return
+    // A catch-up is under way for this version: its answer replaces the held text, so the chunk waits for it.
+    if (catching === s.versionId) {
+      buffered.push({ versionId: s.versionId, from: s.from, text: s.text })
+      return
+    }
+    const step = streamStep(get().live, s)
+    if (step.kind === 'append') set({ live: { versionId: s.versionId, text: step.text } })
+    else if (step.kind === 'gap') await catchUpStream(job.folder, job.sceneId, s.versionId, s)
+  }
+
+  /**
+   * guided:versionText(from): what came while an event was missed (a reload, a reconnect), joined to what is held.
+   * Chunks that arrive during the wait are buffered and merged by offset: overlap dropped, the rest appended; only a
+   * real gap asks again.
+   */
+  const catchUpStream = async (folder: string, sceneId: string, versionId: string, first: { from: number; text: string } | null): Promise<void> => {
+    if (catching === versionId) return
+    catching = versionId
+    buffered = first ? [{ versionId, from: first.from, text: first.text }] : []
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const held = get().live?.versionId === versionId ? get().live!.text : ''
+        const got = await link.invoke('guided:versionText', folder, sceneId, versionId, attempt === 0 ? held.length : 0)
+        if (!here(folder, sceneId)) return
+        const joined = catchUpText(attempt === 0 ? held : '', got)
+        if (joined === null) continue
+        let text = joined
+        let gap = false
+        const chunks = buffered.filter((c) => c.versionId === versionId).sort((x, y) => x.from - y.from)
+        buffered = []
+        for (const c of chunks) {
+          const step = streamStep({ versionId, text }, c)
+          if (step.kind === 'append') text = step.text
+          else if (step.kind === 'gap') gap = true
+        }
+        set({ live: { versionId, text } })
+        if (!got.live && !gap) set((s) => ({ texts: { ...s.texts, [versionId]: text } }))
+        if (!gap) return
+        // A chunk starts beyond what is known: ask again from the start.
+      }
+    } catch (e) {
+      // The next event or the end of the job brings the text; nothing is lost on the computer.
+      void e
+    } finally {
+      catching = ''
+      buffered = []
+    }
+  }
+  const consume = (sent: Sent[]): void => {
+    set((s) => {
+      const drafts = { ...s.drafts }
+      for (const x of sent) {
+        const d = drafts[x.key]
+        // Text typed while the request was on its way stays (it is not what was sent).
+        if (d && d.text === x.text && d.youDecide === x.youDecide) delete drafts[x.key]
+      }
+      return { drafts }
+    })
+  }
+
+  const sentOf = (folder: string, sceneId: string, fields: [DraftField, number][]): Sent[] => {
+    const out: Sent[] = []
+    for (const [field, index] of fields) {
+      const key = draftKey(folder, sceneId, field, index)
+      const d = get().drafts[key]
+      if (d) out.push({ key, text: d.text, youDecide: d.youDecide })
+    }
+    return out
+  }
+
+  /**
+   * Every changing call goes through here: the screen's ids go in `build`, the answer is dropped when the author has left
+   * the scene or the project, a stale or conflicting answer brings its fresh view in under whatever was typed, and what was
+   * sent is taken out of the typed texts only after the computer said yes.
+   */
+  const call = async (
+    build: (view: GuidedSceneView) => Promise<GuidedSceneResult> | null,
+    opts: { sent?: Sent[]; onConflict?: (res: Extract<GuidedSceneResult, { reason: 'conflict' }>) => void | Promise<void> } = {}
+  ): Promise<boolean> => {
+    const { folder, openId, view } = get()
+    if (!folder || !openId || !view || get().busy) return false
+    const promise = build(view)
+    if (!promise) return false
+    set({ busy: true })
+    try {
+      const res = await promise
+      if (!here(folder, openId)) {
+        // Late: the author left. Only the scene's row may change.
+        if (res.ok && sameProject(folder)) void refreshList()
+        return false
+      }
+      if (res.ok) {
+        consume(opts.sent ?? [])
+        applyView(res.view)
+        if (res.job) {
+          set((s) => ({ ownJobs: s.ownJobs.includes(res.job!.id) ? s.ownJobs : [...s.ownJobs, res.job!.id] }))
+          get().job(res.job)
+        }
+        for (const w of new Set(res.warnings)) toast.warning(w)
+        void refreshList()
+        return true
+      }
+      if (res.reason === 'stale') {
+        applyView(res.view)
+        toast.error(res.message || GUIDED_SCENE_STALE_MESSAGE)
+        return false
+      }
+      if (res.reason === 'conflict') {
+        applyView(res.view)
+        if (opts.onConflict) await opts.onConflict(res)
+        else toast.error(res.message)
+        return false
+      }
+      if (res.reason === 'gone') {
+        toast.error(res.message)
+        get().close()
+        void refreshList()
+        useProject.getState().reopen().catch(() => undefined)
+        return false
+      }
+      if (res.reason === 'damaged') {
+        toast.error(res.message)
+        void get().loadView()
+        return false
+      }
+      toast.error(res.reason === 'error' ? res.error : res.message)
+      // The answers may have been stored before the job could not start: read the scene again.
+      void get().loadView()
+      return false
+    } catch (e) {
+      failed(e)
+      return false
+    } finally {
+      set({ busy: false })
+    }
+  }
+
+  const sceneJob = (req: GuidedSceneJobRequest, sent?: Sent[]): Promise<boolean> => call(() => link.invoke('guided:sceneJob', req), { sent })
+
+  const ref = (view: GuidedSceneView): { folder: string; sceneId: string } => ({ folder: get().folder!, sceneId: view.sceneId })
+
+  const allowed = (view: GuidedSceneView, action: ReturnType<typeof sceneActions>[number]): boolean => sceneActions(view, shownJob()).includes(action)
+
+  return {
+    ...FRESH,
+    drafts: {},
+    notSent: [],
+
+    reset: () => {
+      listSeq++
+      viewSeq++
+      textSeq++
+      dismissed.clear()
+      catching = ''
+      // Typed texts are kept (they are keyed by project and scene): leaving a project must not lose them.
+      set({ ...FRESH })
+    },
+
+    loadList: async (folder) => {
+      // Another project: everything of the old one goes (typed texts of the old project are kept only by the old store state).
+      if (get().folder !== null && !sameFolder(get().folder!, folder)) get().reset()
+      const mine = ++listSeq
+      set({ folder })
+      try {
+        const [list, jobs] = await Promise.all([link.invoke('guided:scenes', folder), link.invoke('guided:sceneJobs', folder).catch(() => [] as GuidedSceneJob[])])
+        if (mine !== listSeq || !sameProject(folder)) return
+        set({ list, listLoaded: true, supported: true })
+        for (const j of jobs) get().job(j)
+      } catch (e) {
+        if (mine !== listSeq || !sameProject(folder)) return
+        const message = sceneError(e)
+        // A 0.53.0 computer refuses the channel: the loop shows the update line and S1/S2 keep working (11.8).
+        if (message === GUIDED_PHONE_UPDATE_MESSAGE) set({ supported: false, listLoaded: true })
+        else set({ listLoaded: true })
+      }
+    },
+
+    catchUp: async () => {
+      const folder = get().folder
+      if (!folder) return
+      await get().loadList(folder)
+      if (get().openId) {
+        await get().loadView()
+        const live = shownJob()
+        if (live?.kind === 'draft' && live.versionId) await catchUpStream(folder, get().openId!, live.versionId, null)
+      }
+    },
+
+    open: async (sceneId) => {
+      if (!get().folder) return
+      viewSeq++
+      textSeq++
+      set({ openId: sceneId, view: null, viewLoading: true, loadError: '', texts: {}, live: null, selection: null, raw: null, changeOpen: false, versionsOpen: false, approveConflict: null, outlineConflict: null })
+      await get().loadView()
+    },
+
+    close: () => {
+      viewSeq++
+      set({ openId: null, view: null, viewLoading: false, live: null, selection: null, raw: null, changeOpen: false, versionsOpen: false, approveConflict: null, outlineConflict: null })
+    },
+
+    loadView: async () => {
+      const { folder, openId } = get()
+      if (!folder || !openId) return
+      const mine = ++viewSeq
+      try {
+        const view = await link.invoke('guided:scene', folder, openId)
+        if (mine !== viewSeq || !here(folder, openId)) return
+        set({ loadError: '' })
+        applyView(view)
+        // A scene that is drafting: read the text so far first, then follow the events (11.3).
+        const live = shownJob() ?? (view.job && isSceneJobLive(view.job) ? view.job : null)
+        if (live?.kind === 'draft' && live.versionId) {
+          set((s) => ({ jobs: { ...s.jobs, [live.id]: live } }))
+          void catchUpStream(folder, openId, live.versionId, null)
+        }
+      } catch (e) {
+        if (mine !== viewSeq || !here(folder, openId)) return
+        const message = sceneError(e)
+        if (message === GUIDED_PHONE_UPDATE_MESSAGE) set({ supported: false })
+        set({ loadError: message })
+      } finally {
+        if (mine === viewSeq) set({ viewLoading: false })
+      }
+    },
+
+    loadText: async (versionId) => {
+      const cached = get().texts[versionId]
+      if (cached !== undefined) return cached
+      const { folder, openId } = get()
+      if (!folder || !openId) return null
+      const mine = ++textSeq
+      try {
+        const r = await link.invoke('guided:versionText', folder, openId, versionId, 0)
+        if (!here(folder, openId)) return null
+        if (r.live) {
+          // Still being written: the stream owns it.
+          if (!get().live || get().live!.versionId !== versionId || get().live!.text.length < r.text.length) set({ live: { versionId, text: r.text } })
+          return r.text
+        }
+        set((s) => ({ texts: { ...s.texts, [versionId]: r.text }, live: s.live?.versionId === versionId ? null : s.live }))
+        void mine
+        return r.text
+      } catch {
+        return null
+      }
+    },
+
+    job: (job) => {
+      const folder = get().folder
+      if (!folder || !sameFolder(folder, job.folder)) return
+      const openHere = get().openId === job.sceneId
+      const own = get().ownJobs.includes(job.id)
+      if (!openHere && !own) return
+      set((s) => ({ jobs: { ...s.jobs, [job.id]: job } }))
+      if (openHere && isSceneJobLive(job)) void followStream(job)
+      if (!isSceneJobLive(job) && !dismissed.has(job.id)) {
+        dismissed.add(job.id)
+        if (own) for (const w of new Set(job.warnings)) toast.warning(w)
+        if (openHere) {
+          // The result is in the scene's files: read the scene again, then the text.
+          void get().loadView().then(() => {
+            if (job.kind === 'change' && job.result?.changeId && own && job.status === 'done') set({ changeOpen: true })
+            const live = get().live
+            if (live && !shownJob() && live.versionId !== get().view?.index?.activeVersion) set({ live: null })
+          })
+        }
+        void refreshList()
+        if (own) void link.invoke('guided:dismiss', job.id).catch(() => undefined)
+      }
+    },
+
+    changed: (change) => {
+      const folder = get().folder
+      if (!folder || !sameFolder(folder, change.folder)) return
+      const list = get().list
+      if (list) {
+        if (change.summary === null) {
+          const { [change.sceneId]: _gone, ...rest } = list.scenes
+          set({ list: { ...list, scenes: rest } })
+        } else if (newerSummary(list.scenes[change.sceneId], change.summary)) {
+          set({ list: { ...list, scenes: { ...list.scenes, [change.sceneId]: change.summary } } })
+        }
+      }
+      if (get().openId !== change.sceneId) return
+      if (change.summary === null) {
+        toast.error('This scene is no longer in the story.')
+        get().close()
+        return
+      }
+      // An event older than what is shown is dropped; a newer one is read again (the view is the truth).
+      const have = get().view
+      const rev = have?.index?.rev ?? -1
+      const crev = have?.continuity?.rev ?? -1
+      const fileChanged = !!have?.index?.approved && have.file.hash !== have.index.approved.fileHash
+      const approvedNow = !!have?.index?.approved
+      if (!have || change.summary.rev > rev || change.summary.continuityRev > crev || (approvedNow && change.summary.changedSinceApproval !== fileChanged)) void get().loadView()
+    },
+
+    setDraft: (field, index, text, extra = {}) => {
+      const { folder, openId, view } = get()
+      if (!folder || !openId || !view) return
+      const key = draftKey(folder, openId, field, index)
+      const had = get().drafts[key]
+      const owner = had?.ownerId ?? extra.ownerId ?? ownerNow(view, field) ?? ''
+      const label = had?.label ?? extra.label ?? field
+      set((s) => ({
+        drafts: { ...s.drafts, [key]: { field, index, ownerId: owner, text, youDecide: extra.youDecide ?? had?.youDecide ?? false, conflict: had?.conflict ?? false, label } }
+      }))
+    },
+
+    removeDraft: (field, index = 0) => {
+      const { folder, openId } = get()
+      if (!folder || !openId) return
+      const key = draftKey(folder, openId, field, index)
+      set((s) => {
+        const { [key]: _gone, ...rest } = s.drafts
+        return { drafts: rest }
+      })
+    },
+
+    // Keep mine: the box moves onto the fresh ids; the author then presses the button again.
+    keepMine: (field, index = 0) => {
+      const { folder, openId, view } = get()
+      if (!folder || !openId || !view) return
+      const key = draftKey(folder, openId, field, index)
+      const d = get().drafts[key]
+      if (!d) return
+      let owner = ownerNow(view, field) ?? d.ownerId
+      if (field === 'itemEdit' && view.continuity) {
+        // An item is found by its id; its owner is the approval, the id and the rev it has now.
+        const item = view.continuity.items.find((i) => i.id === d.ownerId.split(':')[1])
+        if (item) owner = itemOwnerId(view.continuity, item)
+      }
+      set((s) => ({ drafts: { ...s.drafts, [key]: { ...d, ownerId: owner, conflict: false } } }))
+    },
+
+    // Use theirs: the box (all boxes of the same kind of text) goes back to what the other screen has.
+    useTheirs: (field) => {
+      const { folder, openId } = get()
+      if (!folder || !openId) return
+      const group: DraftField[] = field === 'answer' || field === 'extra' ? ['answer', 'extra'] : [field]
+      const prefix = draftPrefix(folder, openId)
+      set((s) => ({ drafts: Object.fromEntries(Object.entries(s.drafts).filter(([k, d]) => !(k.startsWith(prefix) && group.includes(d.field)))) }))
+    },
+
+    dismissNotSent: (id) => set((s) => ({ notSent: s.notSent.filter((n) => n.id !== id) })),
+    setSelection: (selection) => set({ selection }),
+    setRaw: (raw) => set({ raw }),
+    setChangeOpen: (changeOpen) => set({ changeOpen }),
+    setVersionsOpen: (versionsOpen) => set({ versionsOpen }),
+    dismissJob: (id) => set((s) => ({ hidden: [...s.hidden, id] })),
+    clearApproveConflict: () => set({ approveConflict: null }),
+    clearOutlineConflict: () => set({ outlineConflict: null }),
+
+    // ---------------------------------------------------------------------------------------------
+    // The loop
+    // ---------------------------------------------------------------------------------------------
+
+    startQuestions: () =>
+      call((v) => (allowed(v, 'startQuestions') ? link.invoke('guided:sceneJob', { ...ref(v), kind: 'questions', mode: 'first' }) : null)),
+
+    skipQuestions: () => call((v) => (allowed(v, 'skipQuestions') ? link.invoke('guided:sceneJob', { ...ref(v), kind: 'plan', mode: 'skip' }) : null)),
+
+    reviewFile: () => call((v) => (allowed(v, 'reviewFileText') ? link.invoke('guided:importFile', { ...ref(v), fileHash: v.file.hash }) : null)),
+
+    submit: async (next, asNew = false) => {
+      const view = get().view
+      const folder = get().folder
+      const round = activeRound(view)
+      if (!view || !folder || !round) return false
+      if (!allowed(view, asNew ? 'useMyAnswers' : next === 'more' ? 'askMore' : 'showPlan')) return false
+      const n = round.questions.length
+      const fields: [DraftField, number][] = [...Array.from({ length: n }, (_, i) => ['answer', i] as [DraftField, number]), ['extra', 0]]
+      const sent = sentOf(folder, view.sceneId, fields)
+      const answers = buildAnswers(round, (i) => get().drafts[draftKey(folder, view.sceneId, 'answer', i)])
+      const extra = clamp(get().drafts[draftKey(folder, view.sceneId, 'extra', 0)]?.text ?? '', NOTE_MAX)
+      const submit = { roundId: round.id, answers, extra, ...(asNew ? { asNewRound: true } : {}) }
+      set((s) => ({ asked: { ...s.asked, [askKey(folder, view.sceneId, round.id)]: next === 'more' ? 'questions' : 'plan' } }))
+      return sceneJob(next === 'more' ? { ...ref(view), kind: 'questions', mode: 'more', submit } : { ...ref(view), kind: 'plan', mode: 'answers', submit }, sent)
+    },
+
+    retryAsk: (kind) =>
+      call((v) => {
+        const round = activeRound(v)
+        if (!round || !allowed(v, 'retry')) return null
+        return link.invoke('guided:sceneJob', kind === 'questions' ? { ...ref(v), kind: 'questions', mode: 'retry', roundId: round.id } : { ...ref(v), kind: 'plan', mode: 'retry', roundId: round.id, basePlanId: v.index?.activePlan ?? null })
+      }),
+
+    redo: () =>
+      call((v) => {
+        if (!allowed(v, 'redo')) return null
+        if (v.index?.step === 'plan' && v.index.activePlan) {
+          return link.invoke('guided:sceneJob', { ...ref(v), kind: 'plan', mode: 'redo', roundId: activeRound(v)?.id ?? null, basePlanId: v.index.activePlan })
+        }
+        const round = activeRound(v)
+        return round ? link.invoke('guided:sceneJob', { ...ref(v), kind: 'questions', mode: 'redo', roundId: round.id }) : null
+      }),
+
+    // From the plan step: `questions` / `more` on the last round's answers as a new round. `first` is only for a scene
+    // with no round yet (after Skip), and the computer refuses it as stale otherwise.
+    askMoreQuestions: () =>
+      call((v) => {
+        if (!allowed(v, 'askMoreQuestions')) return null
+        const last = v.rounds[v.rounds.length - 1]
+        if (!last) return link.invoke('guided:sceneJob', { ...ref(v), kind: 'questions', mode: 'first' })
+        return link.invoke('guided:sceneJob', { ...ref(v), kind: 'questions', mode: 'more', submit: { roundId: last.id, answers: last.answers ?? last.questions.map(() => ({ kind: 'blank' as const })), extra: last.extra, asNewRound: true } })
+      }),
+
+    showReply: async (replyId, title) => {
+      const { folder, openId } = get()
+      if (!folder || !openId) return false
+      const mySeq = ++replySeq
+      try {
+        const res = await link.invoke('guided:replyText', folder, openId, replyId)
+        if (mySeq !== replySeq || get().folder !== folder || get().openId !== openId) return false
+        set({ raw: { title, text: res.text, cut: res.cut } })
+        return true
+      } catch (e) {
+        if (mySeq === replySeq) toast.error(sceneError(e))
+        return false
+      }
+    },
+
+    changePlan: async (note) => {
+      const { folder, openId } = get()
+      if (!folder || !openId) return false
+      const sent = sentOf(folder, openId, [['planNote', 0]])
+      return call(
+        (v) => {
+          const base = v.index?.activePlan
+          const d = get().drafts[draftKey(folder, openId, 'planNote', 0)]
+          if (!base || !allowed(v, 'changePlan') || d?.conflict) return null
+          return link.invoke('guided:sceneJob', { ...ref(v), kind: 'plan', mode: 'change', basePlanId: d?.ownerId || base, note: clamp(note, NOTE_MAX) })
+        },
+        { sent }
+      )
+    },
+
+    savePlan: async (plan) => {
+      const { folder, openId } = get()
+      if (!folder || !openId) return false
+      const sent = sentOf(folder, openId, [['planEdit', 0]])
+      return call(
+        (v) => {
+          const d = get().drafts[draftKey(folder, openId, 'planEdit', 0)]
+          const base = d?.ownerId || v.index?.activePlan
+          if (!base || !allowed(v, 'savePlan') || d?.conflict) return null
+          return link.invoke('guided:savePlan', { ...ref(v), basePlanId: base, plan })
+        },
+        { sent }
+      )
+    },
+
+    writeScene: (shownOverride) =>
+      call(
+        (v) => {
+          const planId = v.index?.activePlan
+          const found = findScene(useProject.getState().state?.outline ?? { format: 1, chapters: [] }, v.sceneId)
+          if (!planId || !found || !allowed(v, 'writeScene')) return null
+          return link.invoke('guided:writeScene', { ...ref(v), planId, shown: shownOverride ?? outlineShown(found.scene) })
+        },
+        {
+          onConflict: async (res) => {
+            if (res.cause !== 'outline') {
+              toast.error(res.message)
+              return
+            }
+            // Both values: what the plan would write, and what the outline holds now (read again from the computer).
+            await useProject.getState().reopen()
+            const view = get().view
+            const found = view ? findScene(useProject.getState().state?.outline ?? { format: 1, chapters: [] }, view.sceneId) : null
+            const plan = get().view?.plan
+            if (!view || !found || !plan || !view.index?.activePlan) {
+              toast.error(res.message)
+              return
+            }
+            set({ outlineConflict: { planId: view.index.activePlan, message: res.message, theirs: outlineShown(found.scene), mine: planToBeats(plan.plan) } })
+          }
+        }
+      ),
+
+    stop: async () => {
+      const job = shownJob()
+      if (!job) return
+      try {
+        await link.invoke('guided:abort', job.id)
+      } catch (e) {
+        failed(e)
+      }
+    },
+
+    approve: (force = false) =>
+      call(
+        (v) => {
+          const id = v.index?.activeVersion
+          const meta = v.index?.versions.find((x) => x.id === id)
+          if (!id || !meta || !allowed(v, 'approve')) return null
+          return link.invoke('guided:approve', { ...ref(v), versionId: id, textHash: meta.textHash, ...(force ? { force: true } : {}) })
+        },
+        {
+          onConflict: (res) => {
+            if (res.cause === 'file' || res.cause === 'journal') {
+              const v = get().view
+              const id = v?.index?.activeVersion ?? ''
+              const meta = v?.index?.versions.find((x) => x.id === id)
+              set({ approveConflict: { cause: res.cause, message: res.message, versionId: id, textHash: meta?.textHash ?? '', canForce: res.canForce && res.cause === 'file', disk: res.disk ?? null } })
+              return
+            }
+            toast.error(res.message)
+          }
+        }
+      ),
+
+    saveVersion: async (text) => {
+      const { folder, openId } = get()
+      if (!folder || !openId) return false
+      const sent = sentOf(folder, openId, [['versionEdit', 0]])
+      return call(
+        (v) => {
+          const d = get().drafts[draftKey(folder, openId, 'versionEdit', 0)]
+          const base = d?.ownerId || v.index?.activeVersion
+          if (!base || !allowed(v, 'saveVersion') || d?.conflict) return null
+          return link.invoke('guided:saveVersion', { ...ref(v), baseVersionId: base, text })
+        },
+        { sent }
+      )
+    },
+
+    selectVersion: (versionId) => call((v) => (allowed(v, 'selectVersion') ? link.invoke('guided:selectVersion', { ...ref(v), versionId }) : null)),
+
+    askForChanges: async (scope, note) => {
+      const { folder, openId } = get()
+      if (!folder || !openId) return false
+      const sent = sentOf(folder, openId, [['changeNote', 0]])
+      const text = get().view?.index?.activeVersion ? get().texts[get().view!.index!.activeVersion!] : undefined
+      return call(
+        (v) => {
+          const id = v.index?.activeVersion
+          const meta = v.index?.versions.find((x) => x.id === id)
+          const d = get().drafts[draftKey(folder, openId, 'changeNote', 0)]
+          if (!id || !meta || !allowed(v, 'askForChanges') || d?.conflict || note.trim() === '') return null
+          if (scope === 'whole') return link.invoke('guided:sceneJob', { ...ref(v), kind: 'change', versionId: id, textHash: meta.textHash, scope: 'whole', note: clamp(note, NOTE_MAX) })
+          const range = text !== undefined ? rangeOffsets(text, get().selection) : null
+          if (!range) return null
+          return link.invoke('guided:sceneJob', { ...ref(v), kind: 'change', versionId: id, textHash: meta.textHash, scope: 'part', note: clamp(note, NOTE_MAX), range })
+        },
+        { sent }
+      )
+    },
+
+    decide: (accepted) =>
+      call((v) => {
+        const change = v.change
+        if (!change || !allowed(v, 'decideChange')) return null
+        return link.invoke('guided:decideChange', { ...ref(v), changeId: change.id, accepted })
+      }).then((ok) => {
+        if (ok) set({ changeOpen: false })
+        return ok
+      }),
+
+    writeAgain: async (note) => {
+      const { folder, openId } = get()
+      if (!folder || !openId) return false
+      const sent = sentOf(folder, openId, [['againNote', 0]])
+      return call(
+        (v) => {
+          const planId = v.index?.planSaved?.planId
+          const d = get().drafts[draftKey(folder, openId, 'againNote', 0)]
+          if (!planId || !allowed(v, 'writeAgain') || d?.conflict) return null
+          return link.invoke('guided:sceneJob', { ...ref(v), kind: 'draft', planId, again: { note: clamp(note, NOTE_MAX) } })
+        },
+        { sent }
+      )
+    },
+
+    backToPlan: () =>
+      call((v) => (allowed(v, 'backToPlan') ? link.invoke('guided:backToPlan', { ...ref(v), versionId: v.index?.activeVersion ?? null }) : null)),
+
+    retryContinuity: () =>
+      call((v) => {
+        const a = v.index?.approved
+        return a && allowed(v, 'retryContinuity') ? link.invoke('guided:sceneJob', { ...ref(v), kind: 'continuity', approvalId: a.id }) : null
+      }),
+
+    stopContinuity: () =>
+      call((v) => {
+        const a = v.index?.approved
+        return a && allowed(v, 'stopContinuity') ? link.invoke('guided:stopContinuity', { ...ref(v), approvalId: a.id }) : null
+      }),
+
+    undoItem: (itemId) =>
+      call((v) => {
+        const record = v.continuity
+        const item = record?.items.find((i) => i.id === itemId)
+        if (!record || !item || !allowed(v, 'undoItem')) return null
+        const noop = itemNoOp(item, 'undo')
+        if (noop) {
+          toast.error(noop)
+          return null
+        }
+        return link.invoke('guided:undoItem', { ...ref(v), approvalId: record.approvalId, itemId, itemRev: item.rev })
+      }),
+
+    editItem: async (itemId, text) => {
+      const { folder, openId, view } = get()
+      if (!folder || !openId || !view) return false
+      const index = view.continuity?.items.findIndex((i) => i.id === itemId) ?? -1
+      const sent = sentOf(folder, openId, [['itemEdit', index]])
+      return call(
+        (v) => {
+          const record = v.continuity
+          const item = record?.items.find((i) => i.id === itemId)
+          const d = get().drafts[draftKey(folder, openId, 'itemEdit', index)]
+          if (!record || !item || !allowed(v, 'editItem') || d?.conflict) return null
+          const noop = itemNoOp(item, 'edit', text)
+          if (noop) {
+            toast.error(noop)
+            return null
+          }
+          return link.invoke('guided:editItem', { ...ref(v), approvalId: record.approvalId, itemId, itemRev: item.rev, value: itemEdit(item, text) })
+        },
+        { sent }
+      )
+    }
+  }
+})
+
+/** Events from the computer: a scene job moved, or a scene's summary changed. A 0.53.0 computer never sends them. */
+export function listenForGuidedSceneChanges(): void {
+  link.on('guided:sceneJob', (job) => useGuidedScene.getState().job(job))
+  link.on('guided:sceneChanged', (change) => useGuidedScene.getState().changed(change))
+}

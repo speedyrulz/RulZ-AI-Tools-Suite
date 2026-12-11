@@ -41,7 +41,15 @@ import { findChapter, isBlankChapter, isBlankScene, newId } from '@shared/novelO
 import { parseOutlineChapters, parseOutlineScenes, resolveEntryRef } from '@shared/novelPrompts'
 import { collectSummaries, entryIdList, scenePath, seedsFor, type GenInput, type GenResult } from '@shared/novelRun'
 import type { WritingStore } from '../writing/runs'
-import { bibleFileTexts, NOT_GUIDED_MESSAGE, type GuidedStore } from './store'
+import { bibleFileTexts, guidedWorkOf, NOT_GUIDED_MESSAGE, type GuidedStore } from './store'
+
+/**
+ * S3 (docs/guided-writing-design.md 11.1): the scenes with guided work, read from disk (no queue). `drafted` locks a
+ * chapter as written text does; `started` keeps a scene out of the blank and replace sets.
+ */
+function workOf(folder: string, st: Pick<NovelProjectState, 'outline'>): Promise<{ started: Set<string>; drafted: Set<string> }> {
+  return guidedWorkOf(folder, st.outline.chapters.flatMap((c) => c.scenes.map((x) => x.id)))
+}
 
 /** Thrown when the user stopped (or dismissed) the job. */
 export class JobStopped extends Error {}
@@ -134,8 +142,8 @@ export function checkPlanJobRequest(raw: unknown): PlanJobRequest {
 const sceneWords = (words: Record<string, number>, s: { file: string }): number => words[`manuscript/${s.file}`] ?? 0
 
 /** The chapters Plan all remaining plans, in outline order: not blank, nothing written, not planned, no list waiting. */
-export function planAllTargets(st: Pick<NovelProjectState, 'outline' | 'words'>, plan: GuidedPlanFile): string[] {
-  return st.outline.chapters.filter((c) => chapterPlanState(c, st.words) === 'unplanned' && !hasPendingScenes(plan, c.id)).map((c) => c.id)
+export function planAllTargets(st: Pick<NovelProjectState, 'outline' | 'words'>, plan: GuidedPlanFile, drafted?: ReadonlySet<string>): string[] {
+  return st.outline.chapters.filter((c) => chapterPlanState(c, st.words, drafted) === 'unplanned' && !hasPendingScenes(plan, c.id)).map((c) => c.id)
 }
 
 const writtenSentence = (n: number, what: string): string => `Chapter ${n} already has written scenes; ${what} in the Editor.`
@@ -165,10 +173,11 @@ export async function preparePlanJob(store: PlanNovelStore, guided: PlanGuidedSt
   if (!p.plan) throw new Error(`${p.damaged} Planning is not possible until it is fixed.`)
   const size = storySize(g.story.setup)
   const out: PlanStart = { req, story: g.story, count: 0, targets: [], chapterId: null }
+  const work = await workOf(st.folder, st)
   if (req.kind === 'redoChapter' || req.kind === 'planScenes') {
     const found = findChapter(st.outline, req.chapterId)
     if (!found) throw new Error('That chapter is no longer in the outline.')
-    if (chapterPlanState(found.chapter, st.words) === 'written') {
+    if (chapterPlanState(found.chapter, st.words, work.drafted) === 'written') {
       throw new Error(writtenSentence(found.chapterIndex + 1, req.kind === 'planScenes' ? 'plan the rest' : 'change it'))
     }
     out.chapterId = req.chapterId
@@ -178,7 +187,7 @@ export async function preparePlanJob(store: PlanNovelStore, guided: PlanGuidedSt
   if (req.kind === 'planAll') {
     if (g.story.setup.planning !== 'full') throw new Error('Plan all remaining is for stories planned with everything up front.')
     out.count = size.scenesPerChapter
-    out.targets = planAllTargets(st, p.plan)
+    out.targets = planAllTargets(st, p.plan, work.drafted)
     if (out.targets.length === 0) throw new Error('Every chapter already has a scene list, is written, or has a list waiting for approval.')
   }
   return out
@@ -308,7 +317,8 @@ export async function runPlanJob(ctx: PlanCtx, start: PlanStart): Promise<PlanOu
 
 async function planChapters(ctx: PlanCtx, folder: string, count: number, note: string): Promise<PlanOutcome> {
   const { st, s } = await session(ctx, folder)
-  const existing = st.outline.chapters.filter((c) => !isBlankChapter(c, st.words))
+  const { started } = await workOf(folder, st)
+  const existing = st.outline.chapters.filter((c) => !isBlankChapter(c, st.words, started))
   const overview = st.bible.find((e) => e.id === GUIDED_OVERVIEW_ID)
   const endingValue = overview ? (bodyToForm(overview.body, 'overview').values.ending ?? '') : ''
   const build = (context: string): PlanPrompt =>
@@ -347,7 +357,9 @@ async function redoChapter(ctx: PlanCtx, folder: string, chapterId: string, note
   const { st, s } = await session(ctx, folder)
   const found = findChapter(st.outline, chapterId)
   if (!found) return { status: 'error', error: 'That chapter is no longer in the outline.', text: '' }
-  if (chapterPlanState(found.chapter, st.words) === 'written') return { status: 'error', error: writtenSentence(found.chapterIndex + 1, 'change it'), text: '' }
+  if (chapterPlanState(found.chapter, st.words, (await workOf(folder, st)).drafted) === 'written') {
+    return { status: 'error', error: writtenSentence(found.chapterIndex + 1, 'change it'), text: '' }
+  }
   const c = found.chapter
   const n = found.chapterIndex + 1
   const guide = chapterGuideText(st.outline, st.words, { mark: { chapterId, text: '(write this one again)' } })
@@ -433,7 +445,8 @@ async function planScenes(ctx: PlanCtx, s: Session, folder: string, chapterId: s
   if (!found) return { ok: false, error: 'That chapter is no longer in the outline.', raw: '' }
   const chapter: NovelChapter = found.chapter
   const index = found.chapterIndex
-  if (chapterPlanState(chapter, st.words) === 'written') return { ok: false, error: writtenSentence(index + 1, 'plan the rest'), raw: '' }
+  const work = await workOf(folder, st)
+  if (chapterPlanState(chapter, st.words, work.drafted) === 'written') return { ok: false, error: writtenSentence(index + 1, 'plan the rest'), raw: '' }
   const pr = await ctx.guided.readPlan(folder)
   if (!pr.plan) throw new Error(`${pr.damaged} Planning is not possible until it is fixed.`)
   const earlier = new Set(st.outline.chapters.slice(0, index).map((c) => c.id))
@@ -466,7 +479,8 @@ async function planScenes(ctx: PlanCtx, s: Session, folder: string, chapterId: s
     ...resolveNames(st.bible, x.pov, x.present),
     targetWords: wordsPerScene
   }))
-  const replaced = chapter.scenes.filter((x) => !isBlankScene(x, sceneWords(st.words, x)) && sceneWords(st.words, x) === 0)
+  // S3: a scene with guided work (answers, a version or an approval) is never offered for replacing.
+  const replaced = chapter.scenes.filter((x) => !work.started.has(x.id) && !isBlankScene(x, sceneWords(st.words, x)) && sceneWords(st.words, x) === 0)
   const proposal: GuidedScenesProposal = {
     ...base(ctx, s, note),
     kind: 'scenes',
@@ -517,7 +531,7 @@ async function planAll(ctx: PlanCtx, folder: string, start: PlanStart, note: str
     const now = await ctx.store.projectState(folder)
     const pr = await ctx.guided.readPlan(folder)
     if (!pr.plan) throw new Error(`${pr.damaged} Planning stopped.`)
-    if (!planAllTargets(now, pr.plan).includes(chapterId)) continue
+    if (!planAllTargets(now, pr.plan, (await workOf(folder, now)).drafted).includes(chapterId)) continue
     let r: Asked
     try {
       r = await planScenes(ctx, s, folder, chapterId, start.count, note, start.story)

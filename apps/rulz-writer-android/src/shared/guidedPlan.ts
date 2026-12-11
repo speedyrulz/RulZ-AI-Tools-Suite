@@ -83,9 +83,11 @@ export function chapterKey(chapter: Pick<NovelChapter, 'title' | 'act' | 'summar
 /**
  * The first matching row wins: written (a scene has words), blank (a placeholder, novelOutline.ts isBlankChapter),
  * planned (every scene has beats and none is blank), unplanned. `words` is NovelProjectState.words.
+ * S3 (guided-writing-design.md 11.1): a scene in `drafted` (its guided folder holds a version or an approval) counts as
+ * written too, so the chapter is locked. Submitted answers alone never lock a chapter.
  */
-export function chapterPlanState(chapter: NovelChapter, words: Record<string, number>): GuidedChapterState {
-  if (chapter.scenes.some((s) => sceneWords(s, words) > 0)) return 'written'
+export function chapterPlanState(chapter: NovelChapter, words: Record<string, number>, drafted?: ReadonlySet<string>): GuidedChapterState {
+  if (chapter.scenes.some((s) => sceneWords(s, words) > 0 || drafted?.has(s.id) === true)) return 'written'
   if (isBlankChapter(chapter, words)) return 'blank'
   if (chapter.scenes.length > 0 && chapter.scenes.every((s) => s.beats.trim() !== '' && !isBlankScene(s, sceneWords(s, words)))) {
     return 'planned'
@@ -325,6 +327,14 @@ export interface PlanApplyOps {
   replace: string[]
 }
 
+/**
+ * S3: the refusal of an Accept whose replace (or force) set holds a scene with guided work (11.1). `sceneIndex` is the
+ * scene's 0-based place in its chapter.
+ */
+export function guidedReplaceRefusal(sceneIndex: number): string {
+  return `Scene ${sceneIndex + 1} has answered guided questions, so it is not replaced. Delete it in the chapter guide first, or reject the list.`
+}
+
 function tooLong(text: string, max: number, what: string): void {
   if (text.length > max) throw new Error(`${what} is longer than ${max.toLocaleString('en-US')} characters.`)
 }
@@ -351,8 +361,14 @@ function checkKeys(given: string[], allowed: string[], what: string): void {
  *   then removeBlankScene for the chapter's blank scenes. Expect the chapter's scene ids = basis.sceneIds and each
  *   replaced scene's outline fields as planned (replaceBasis; as they are in `outline` now when it is missing). With `force`: the scene ids as they are now, and
  *   every unwritten non-blank scene that is not one of the request's own keys is replaced.
+ *
+ * S3 `started` (guided-writing-design.md 11.1: scenes with a version, a submitted round or an approval): such a scene
+ * is never blank (no removeBlankScene / removeBlankChapter for it, so a blank-looking placeholder with answers is
+ * kept), and a scene list whose replace set (or force set) holds one is refused with guidedReplaceRefusal().
+ * S3 `drafted` (a version or an approval): reaches the chapter lock, so a scene list for a chapter with a drafted scene
+ * is refused as written (chapterPlanState's third argument). Optional: an S2 caller passes neither set.
  */
-export function planApplyOps(input: PlanApplyInput): PlanApplyOps {
+export function planApplyOps(input: PlanApplyInput, started?: ReadonlySet<string>, drafted?: ReadonlySet<string>): PlanApplyOps {
   const { outline, words, proposal, request } = input
   if (request.proposalId !== proposal.id || request.kind !== proposal.kind) throw new Error('The request does not match this proposal.')
   const L = GUIDED_PLAN_LIMITS
@@ -372,7 +388,7 @@ export function planApplyOps(input: PlanApplyInput): PlanApplyOps {
       ops.push({ op: 'setChapter', chapterId: c.key, field: 'act', value: c.act })
       ops.push({ op: 'setChapter', chapterId: c.key, field: 'summary', value: c.summary })
     }
-    for (const c of outline.chapters) if (isBlankChapter(c, words)) ops.push({ op: 'removeBlankChapter', chapterId: c.id })
+    for (const c of outline.chapters) if (isBlankChapter(c, words, started)) ops.push({ op: 'removeBlankChapter', chapterId: c.id })
     return { ops, expect: [], replace: [] }
   }
 
@@ -404,10 +420,11 @@ export function planApplyOps(input: PlanApplyInput): PlanApplyOps {
     const found = findChapter(outline, proposal.chapterId)
     if (!found) throw new OutlineConflictError('The chapter of this scene list is no longer in the outline.')
     const chapter = found.chapter
-    if (chapterPlanState(chapter, words) === 'written') {
+    if (chapterPlanState(chapter, words, drafted) === 'written') {
       throw new Error(`Chapter ${found.chapterIndex + 1} already has written scenes; plan the rest in the Editor.`)
     }
-    const blank = chapter.scenes.filter((s) => isBlankScene(s, sceneWords(s, words)))
+    // S3: a scene with guided work is never blank (kept, not removed).
+    const blank = chapter.scenes.filter((s) => !started?.has(s.id) && isBlankScene(s, sceneWords(s, words)))
     const blankIds = new Set(blank.map((s) => s.id))
     // With force, the request's own keys never go to the trash: after a retry whose outline write already landed,
     // the scenes this Accept added are in the chapter too.
@@ -415,6 +432,10 @@ export function planApplyOps(input: PlanApplyInput): PlanApplyOps {
     const replace = request.force
       ? chapter.scenes.filter((s) => !blankIds.has(s.id) && !ownKeys.has(s.id) && sceneWords(s, words) === 0).map((s) => s.id)
       : proposal.replace
+    if (started) {
+      const hit = chapter.scenes.findIndex((s) => started.has(s.id) && replace.includes(s.id))
+      if (hit >= 0) throw new Error(guidedReplaceRefusal(hit))
+    }
     const expect: OutlineExpect[] = [
       { chapterScenes: chapter.id, sceneIds: request.force ? chapter.scenes.map((s) => s.id) : [...proposal.basis.sceneIds] }
     ]

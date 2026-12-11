@@ -195,8 +195,9 @@ export type StateFactStatus = 'ok' | 'detached' | 'inverted'
 export type StateOp =
   | { op: 'add'; fact: StateFact }
   | { op: 'end'; factId: string; until: string }
-  | { op: 'edit'; factId: string; changes: Partial<Omit<StateFact, 'id'>> }
-  | { op: 'remove'; factId: string }
+  /** S3 `expect`: the fact's fields must equal it, else the op is rejected with "That fact was changed since." */
+  | { op: 'edit'; factId: string; changes: Partial<Omit<StateFact, 'id'>>; expect?: Partial<Omit<StateFact, 'id'>> }
+  | { op: 'remove'; factId: string; expect?: Partial<Omit<StateFact, 'id'>> }
   | { op: 'removeInvalid'; index: number; hash: string }
   | { op: 'reset' }
 
@@ -249,13 +250,43 @@ export interface NovelSaveRequest {
   force?: boolean
   /** Take a history snapshot before writing (Accept, Restore, Keep mine). */
   snapshot?: boolean
+  /**
+   * S3 (guided Approve): refuse with { ok: false, reason: 'journal' } when the file has an unsaved-edit journal whose
+   * text differs from the disk text. Checked in the save's own file step.
+   */
+  refuseIfJournal?: boolean
 }
 
 export type NovelSaveResult =
   | { ok: true; hash: string }
   | { ok: false; reason: 'conflict'; diskHash: string; diskText: string }
   | { ok: false; reason: 'readOnly' | 'blocked' }
+  /** S3: only with refuseIfJournal. Nothing was written. */
+  | { ok: false; reason: 'journal' }
   | { ok: false; reason: 'error'; error: string }
+
+/**
+ * S3: the guard of a guided deleteEntry (Undo of a new entry). The entry's byte hash must be `hash`, and an unsaved
+ * journal of the entry refuses it. The trash manifest records `trashId` as its `opId`.
+ */
+export interface DeleteEntryGuard {
+  hash: string
+  trashId: string
+}
+
+/** S3: what findTrashOp found for an opId: the manifest's state and the trash copy of the moved entry. */
+export interface NovelTrashOp {
+  /** The trash folder's own id (its time-stamp name). */
+  id: string
+  opId: string
+  /** 'moving' while (or if a crash left it) the files are being moved; 'final' once the manifest is complete. */
+  status: 'moving' | 'final'
+  /** The byte hash of the moved file's trash copy; null when the copy is not there. */
+  copyHash: string | null
+}
+
+/** S3: a guarded deleteEntry whose entry is absent does not throw; it reports what the trash holds for the op. */
+export type DeleteEntryGuardedResult = { absent: false; state: NovelProjectState } | { absent: true; op: NovelTrashOp | null }
 
 export interface NovelHistoryItem {
   /** Compact stamp as used in the file name, e.g. "20261122T101500". */
@@ -305,6 +336,12 @@ export type OutlineExpect =
   | { chapter: string; field: ChapterField; value: unknown }
   /** The chapter's scene ids are exactly these, in this order. */
   | { chapterScenes: string; sceneIds: string[] }
+  /**
+   * S3: the scene file's byte hash (NovelTextFile.hash) is `hash`. `file` is the path relative to the project
+   * ("manuscript/01-x.md"). Checked by the store, which holds that file's lock and reads its bytes inside the patch;
+   * novelOutline.ts checkOutlineExpect only validates its shape.
+   */
+  | { file: string; hash: string }
 
 export type ProjectPatch = Partial<Pick<NovelProject, 'title' | 'modelId' | 'sampling' | 'adapters' | 'budget' | 'povTense' | 'recording'>>
 

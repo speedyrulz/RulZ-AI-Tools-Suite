@@ -62,8 +62,10 @@ export type GuidedPane =
   | { kind: 'chapters' }
   /** S2: Ready to write. */
   | { kind: 'ready' }
-  /** S2: what Start writing opens until the scene loop exists (S3). */
+  /** What Start writing opens: the scene loop of the next scene (S3). */
   | { kind: 'write' }
+  /** S3: the scene loop of one scene. */
+  | { kind: 'scene'; sceneId: string }
   | null
 
 export interface DraftMessage {
@@ -159,6 +161,8 @@ interface GuidedState {
   openChapters: () => void
   openReady: () => void
   openWrite: () => void
+  /** S3: opens the scene loop of a scene (a scene row of the chapter guide, Start this scene). */
+  openScene: (sceneId: string) => void
   /** Leaves guided view for the Editor on a scene (Open in the Editor). */
   openInEditor: (sceneId: string | null) => Promise<void>
   /** Shows a wizard field: opens the form and asks it to focus the field. */
@@ -599,6 +603,12 @@ export const useGuided = create<GuidedState>((set, get) => {
     openWrite: () => {
       const before = paneKey()
       set({ pane: { kind: 'write' } })
+      dropIfClean(before)
+    },
+
+    openScene: (sceneId) => {
+      const before = paneKey()
+      set({ pane: { kind: 'scene', sceneId } })
       dropIfClean(before)
     },
 

@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from 'react'
 import type { NovelChapter, NovelScene } from '@shared/novel'
 import { cn, formatNumber } from '../../../lib/format'
 import { sceneWords, removeText, STATE_LABELS, type ChapterRowInfo } from '../../../lib/guidedPlanView'
+import { isDrafted, sceneMark } from '../../../lib/guidedSceneView'
 import { activeJobOf, activePlanJobOf, useGuided } from '../../../stores/guided'
+import { useGuidedScene } from '../../../stores/guidedScene'
 import { useGuidedPlan } from '../../../stores/guidedPlan'
 import { useNovel } from '../../../stores/novel'
 import { Badge, Button, DropdownMenu, Field, IconButton, NumberInput, Select, type MenuItem } from '../../ui'
@@ -37,7 +39,9 @@ function SceneBlock({
   const presentChoice = useChoiceCommit<string[]>(scene.present, (mine, was) => useNovel.getState().setScene(scene.id, 'present', mine, { was }))
   const targetChoice = useChoiceCommit<number | null>(scene.targetWords, (mine, was) => useNovel.getState().setScene(scene.id, 'targetWords', mine, { was }))
   const last = chapter.scenes.length <= 1
-  const move = (dir: -1 | 1): void => {
+  const summary = useGuidedScene((s) => s.list?.scenes[scene.id])
+  const mark = sceneMark(summary)
+  const move =(dir: -1 | 1): void => {
     void store.patch([{ op: 'moveScene', sceneId: scene.id, toChapterId: chapter.id, index: index + dir }])
   }
   const ref = useRef<HTMLLIElement>(null)
@@ -54,6 +58,10 @@ function SceneBlock({
           <span className="min-w-0 flex-1 truncate">{scene.title}</span>
           {words > 0 && <span className="shrink-0 text-[11px] text-faint tabular-nums">{formatNumber(words)} words</span>}
         </button>
+        <Badge tone={mark.tone}>{mark.label}</Badge>
+        <Button size="sm" variant="ghost" aria-label={`Open scene ${index + 1} in the scene loop`} onClick={() => useGuided.getState().openScene(scene.id)}>
+          {summary?.started ? 'Open' : 'Start'}
+        </Button>
         <IconButton size="sm" label="Move scene up" disabled={index === 0} onClick={() => move(-1)}>
           <ArrowUp size={14} />
         </IconButton>
@@ -115,8 +123,13 @@ type Removing = { kind: 'chapter' | 'scene'; id: string; label: string; words: n
 
 /** A chapter of the guide: title, act, state, its waiting plans, and (opened) its synopsis and scenes. */
 export function ChapterRow({ info, total }: { info: ChapterRowInfo; total: number }) {
-  const { chapter, index, state, words, pending, redo, canRedo, canPlanScenes, lockedReason } = info
+  const { chapter, index, state, words, pending, redo, lockedReason: planLock } = info
   const wordsMap = useNovel((s) => s.state?.words)
+  // A chapter with a drafted scene keeps its plan: Redo and Plan scenes are off (S3 tells chapterPlanState what S2 could not).
+  const drafted = useGuidedScene((s) => chapter.scenes.some((sc) => isDrafted(s.list?.scenes[sc.id])))
+  const canRedo = info.canRedo && !drafted
+  const canPlanScenes = info.canPlanScenes && !drafted
+  const lockedReason = drafted && !planLock ? 'A scene of this chapter was drafted, so its plan is kept as it is.' : planLock
   const blocked = useNovel((s) => !!s.state?.blocked)
   const busy = useGuided((s) => activeJobOf(s.jobs, s.folder) !== null || activePlanJobOf(s.planJobs, s.folder) !== null)
   const planDamaged = useGuided((s) => !!s.planDamaged)

@@ -53,7 +53,7 @@ export function Checklist() {
   const current = activeTemplate()
   const isActive = (item: GuidedChecklistItem): boolean => {
     if (item.id === 'chapterGuide') return pane?.kind === 'chapters'
-    if (item.id === 'write') return pane?.kind === 'ready' || pane?.kind === 'write'
+    if (item.id === 'write') return pane?.kind === 'ready' || pane?.kind === 'write' || pane?.kind === 'scene'
     return current === item.template
   }
   return (
