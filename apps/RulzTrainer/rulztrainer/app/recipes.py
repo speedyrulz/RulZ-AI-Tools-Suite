@@ -47,7 +47,7 @@ ONE_OFF = frozenset({"soup_run", "noise_run"})
 # a model by repo id is a setting; a model by path is the owner's file
 REPO_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 PATH_OR_REPO = ("model_path", "sample_model_path")
-TOKEN_RE = re.compile(r"\bhf_[A-Za-z0-9]{20,}\b|\b[0-9a-f]{32}\b")
+TOKEN_RE = re.compile(r"\bhf_[A-Za-z0-9]{20,}\b|\b[0-9a-fA-F]{32}\b")
 
 
 class RecipeError(ValueError):
@@ -78,6 +78,8 @@ def slug_of(name: str) -> str:
     """The file name a recipe name gives (the module's rules); RecipeError when it gives none that may be used."""
     if not isinstance(name, str) or not name.strip():
         raise RecipeError("bad_request", "Give the recipe a name.")
+    if looks_like_token(name):  # (a key pasted into the wrong box: never written, never echoed back)
+        raise RecipeError("bad_request", "That name looks like an access token or key: pick another name.")
     if len(name) > NAME_MAX:
         raise RecipeError("bad_request", f"A recipe name has at most {NAME_MAX} characters.")
     slug = re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")[:SLUG_MAX].strip("-")
@@ -136,7 +138,7 @@ def read(slug: str) -> dict:
     except (OSError, yaml.YAMLError, UnicodeDecodeError) as e:
         raise RecipeError("bad_request", f"The recipe {slug} could not be read: {e}") from e
     if not isinstance(data, dict) or data.get("version") != VERSION or not isinstance(data.get("settings"), dict) \
-            or not isinstance(data.get("name"), str):
+            or not isinstance(data.get("name"), str) or looks_like_token(data.get("name")):
         raise RecipeError("bad_request", f"{p.name} is not a recipe of this version.")
     return {"id": slug, "name": data["name"], "created": str(data.get("created") or ""),
             "settings": {str(k): v for k, v in data["settings"].items()}}

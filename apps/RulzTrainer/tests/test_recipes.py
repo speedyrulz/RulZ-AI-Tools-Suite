@@ -18,7 +18,7 @@ from test_app_train_routes import Train  # noqa: E402
 from rulztrainer import modellink  # noqa: E402
 from rulztrainer.app import recipes, security  # noqa: E402
 
-SENTINEL = "Zq9RecipeSentinelTok3n_ABCDEFGHIJ"
+SENTINEL = "9f3c1a7e5b2d4c6a8e0f1b3d5c7a9e2f"  # (shaped as a Civitai key: 32 hex digits)
 
 
 @pytest.fixture
@@ -188,6 +188,14 @@ def test_settings_leave_out_run_bound_one_off_paths_and_tokens():
     assert out == {"lora_rank": 16, "sample_model_path": "black-forest-labs/FLUX.2"}
 
 
+def test_a_file_whose_name_looks_like_a_token_is_not_listed_by_name(train, home):
+    (home / "recipes").mkdir(parents=True)
+    (home / "recipes" / "x.yaml").write_text(yaml.safe_dump(
+        {"version": 1, "name": SENTINEL, "created": "", "settings": {}}), encoding="utf-8")
+    out = train.client.get("/api/v1/recipes")
+    assert out.json()["unreadable"] == ["x.yaml"] and SENTINEL not in out.text
+
+
 # ---------------------------------------------------------------- the owner's Civitai token
 def test_the_civitai_token_never_reaches_a_recipe_or_the_draft(train, home, tmp_path, monkeypatch):
     token_file = tmp_path / "token_home" / "civitai_token.json"
@@ -202,6 +210,12 @@ def test_the_civitai_token_never_reaches_a_recipe_or_the_draft(train, home, tmp_
     answers.append(apply(train, "tok").json())
     answers.append(train.client.get("/api/v1/recipes").json())
     answers.append(train.client.get("/api/v1/schema").json())
+    # a token pasted as the recipe's name: refused, not written, not echoed (the save, the list)
+    for name in (SENTINEL, f"my {SENTINEL} run", "hf_" + "A" * 30):
+        r = save(train, name)
+        assert r.status_code == 400 and r.json()["error"] == "bad_request" and name not in r.text
+        answers.append(r.json())
+    answers.append(train.client.get("/api/v1/recipes").json())
     for a in answers:
         assert SENTINEL not in json.dumps(a)
     for p in (home / "recipes").iterdir():
