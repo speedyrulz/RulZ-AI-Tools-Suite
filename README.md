@@ -157,7 +157,13 @@ Saving the config also writes `<name>.runset.json` beside it, so Load brings the
 that file). The summary also shows three rough **Estimates**: whether the run fits this PC's GPU (from your own measured
 runs; the model-size table alone never says it fits), how long it takes (a range from your earlier runs with the same
 model, GPU and settings) and how much disk it needs against the free space. Each says what it is based on, and says
-unknown when no earlier run is like this one. Compare, Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
+unknown when no earlier run is like this one. Since 4.96.0 **Continue** (Runs, and a run's ... menu) also
+works for a run trained on this PC whose folder still holds a saved training state (`save_state` on): Train gets
+that run's settings, resuming from its newest complete state, with its job name and output folder; Undo puts the
+page back and nothing starts. The note says the step it carries on from, that the final LoRA and the checkpoints
+of the steps it reaches again are replaced (older logs are kept as segment files), and when Steps must be raised
+because the run already reached them. Fine-tunes and races keep no training states, so they get no Continue.
+Compare, Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
 exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
 (comma-separated). Its rules for developers are in [docs/new-ui-contract.md](docs/new-ui-contract.md).
