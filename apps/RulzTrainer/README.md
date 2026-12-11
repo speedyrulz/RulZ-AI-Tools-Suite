@@ -1333,8 +1333,12 @@ matches the same seed in ComfyUI more closely. Fizgig measured 22 dB (PSNR) agai
 it; no such measurement has been made here yet. `scripts/check_int8_attention.py` renders once with and once without
 it and, given a ComfyUI render of the same seed, prints the PSNR of each: run it before turning the setting on.
 
-- Needs the optional package `comfy-kitchen` (`pip install comfy-kitchen`, version 0.2.42 has Windows and Linux CUDA
-  wheels) and an NVIDIA GPU of compute capability 7.5 or newer. Without them the log says so once and samples use
+- Needs the optional package `comfy-kitchen` (version 0.2.42 and later have Windows and Linux CUDA wheels) and an
+  NVIDIA GPU of compute capability 7.5 or newer. Since 4.91.0 `install.sh` installs it (`comfy-kitchen>=0.2.42,<0.3`)
+  as a separate step after the requirements, so vast.ai rentals have it: new ones at provisioning, running ones at
+  their next Update (the changed `install.sh` reruns the install). A failure there only prints a warning;
+  `RULZ_NO_COMFY_KITCHEN=1` skips the step. It does not depend on torch, so the image's torch stays. On Windows,
+  `install.bat` does not install it: `venv\Scripts\pip install comfy-kitchen`. Without them the log says so once and samples use
   normal attention; the run never fails because of it. A kernel error while rendering also drops back to normal
   attention for the rest of the process, with one warning.
 - Training is unchanged. Only the render path switches it on, for the length of one sample, on the block attention
