@@ -22,7 +22,8 @@ Per step it keeps:
 - datasets: the picker's rows [path, use, kind] (when they changed);
 - wizard: adv, goal, focus, set_up, extras_yes, family, model_auto_family, model_auto_applied, model_auto_prev, stale
   (model_auto_stale), kind_set (the rows' paths), focus_stash, smi (each GPU's GB), gpus (torch's), data (the scan's
-  images / median / outliers, or null);
+  images / median / outliers, or null), and kind_prev ({row path: the Kind it held before the Wizard wrote one}) while
+  it has any;
 - recs: the recommendation map {key: [value, reason]}, and rows: each shown recommendation row's text ("Recommended:
   X. ..." when the value differs, the reason alone when it is the recommended one), both as changes against the step
   before ("<gone>": no longer there); row_faults: rows whose Use button does not match their text;
@@ -142,6 +143,10 @@ class Guide(WL.Run):
             "focus_stash": plain(wiz.focus_stash), "smi": [g["total"] / 1024 for g in wiz.smi], "gpus": list(wiz.gpus),
             "data": None if data is None else {"images": data.get("images"), "median_mp": data.get("median_mp"),
                                                "outliers": data.get("outliers")}}
+        kind_prev = getattr(wiz, "kind_prev", None)
+        if kind_prev:  # (stage 1b: what the Kinds the Wizard wrote held before; only while it has any)
+            out["wizard"]["kind_prev"] = {picker.rows[k]["path"] if k in picker.rows else k: v
+                                          for k, v in sorted(kind_prev.items())}
         out["recs"] = {k: [plain(v), reason] for k, (v, reason) in wiz.recs.items()}
         rows, faults = {}, []
         for key, row, icon, label, btn in wiz.rec_rows:
@@ -480,7 +485,7 @@ class Guide(WL.Run):
         out = await self.page()
         out.append(await self.set("trigger_word", "zxq woman"))
         out.append(await self.set_up())
-        # (isolation is recommended, but has no row and so no Use button on the classic page: recorded, not clicked)
+        # (isolation's row is on the Extras page since stage 1b: counted here, clicked in isolation_row)
         out[-1]["use_rows"] = {k: len(self.use_buttons(k)) for k in ("isolation", "crop_augment", "steps")}
         out.append(await self.set("crop_augment", "none"))
         out.append(await self.use("crop_augment"))
@@ -558,6 +563,100 @@ class Guide(WL.Run):
             out.append(await self.review_buttons(f"review rendered ({preset})"))
         return out
 
+    # ---- stage 1b: the four faults the recording found, fixed
+    async def s_kinds_hand(self) -> list:
+        """Fault 1: bob's Kind set to thing by hand, alice's left on auto; character -> style -> character -> object
+        -> character. alice follows the goal and gets auto back; bob's thing is never written over."""
+        out = await self.page(datasets=DATASETS[:2])
+        out.append(await self.kind(DATASETS[1], "thing"))
+        out.append(await self.set_up())
+        for goal in ("style", "character", "object", "character"):
+            out.append(await self.goal(goal))
+        return out
+
+    async def s_kinds_changed(self) -> list:
+        """Fault 1: a Kind the Wizard wrote, changed by hand afterwards (alice style -> person on the style goal), is
+        the user's own: it stays on character and on object."""
+        out = await self.page(datasets=DATASETS[:2])
+        out.append(await self.set_up())
+        out.append(await self.goal("style"))
+        out.append(await self.kind(DATASETS[0], "person"))
+        out.append(await self.goal("character"))
+        out.append(await self.goal("object"))
+        return out
+
+    async def s_reset_moss_hand(self) -> list:
+        """Fault 2: the set-up on Krea 2, MOSS-Image picked, a family key typed by hand, Reset, then Krea 2 picked:
+        the plain value comes back, not the hand one Reset had replaced."""
+        out = await self.page(preset=KREA)
+        out.append(await self.set_up())
+        out.append(await self.pick(MOSS))
+        out.append(await self.set("weight_decay", 0.05))
+        out.append(await self.reset())
+        out.append(await self.pick(KREA))
+        return out
+
+    async def s_isolation_row(self) -> list:
+        """Fault 3: the isolation suggestion's row on the Extras page, without a trigger word (off: nothing to
+        isolate; the row reads as already matching) and with one (on, with Use), and its Use. The set-up never turns
+        it on by itself."""
+        out = await self.page()
+        out.append(await self.set_up())
+        out[-1]["use_rows"] = {"isolation": len(self.use_buttons("isolation"))}
+        out.append(await self.set("trigger_word", "zxq woman"))
+        out.append(await self.use("isolation"))
+        out.append(await self.set("trigger_word", ""))
+        return out
+
+    def plain_config(self, **fields):
+        """A config without the Identity preset, of the form's model and datasets (as load_between's)."""
+        f = self.rec.form
+        return self.config(**{**{k: v for k, v in f.to_config().to_dict().items()
+                                 if k in ("model_path", "model_source", "model_arch", "datasets")},
+                              "job_name": "loaded", **fields})
+
+    async def s_focus_load(self) -> list:
+        """Fault 4: face only picked, then a config without the Identity preset loaded: the starting focus (face
+        focus); a config whose probes prompt for the face alone: face only; a plain one opened with an Undo
+        (load_with_undo): face focus; its Undo (a roll-back, not a load): the face-only config's again."""
+        out = await self.page()
+        out.append(await self.set_up())
+        out.append(await self.act("focus face_only", lambda: self.wizard().set_focus("face_only")))
+        f = self.rec.form
+        plain_cfg = self.plain_config(learning_rate=3e-4)
+        out.append(await self.act("a config without the preset loaded", lambda: f.from_config(plain_cfg)))
+        face_cfg = self.plain_config(probe_every=50, probe_face_prompt="headshot photo of zxq woman",
+                                     probe_body_prompt="", face_refs=[], body_refs=[])
+        out.append(await self.act("a config without the preset, face probes only, loaded",
+                                  lambda: f.from_config(face_cfg)))
+        held = {}
+        out.append(await self.act("a config without the preset opened (with an Undo)",
+                                  lambda: held.update(undo=f.load_with_undo(plain_cfg))))
+        out.append(await self.act("its Undo", lambda: held["undo"]()))
+        return out
+
+    async def s_focus_kept(self) -> list:
+        """Fault 4's other side: a focus picked by hand on a form without the Identity preset stays through refreshes
+        (typing, a scan, new GPU rows)."""
+        out = await self.page()
+        out.append(await self.set_up())
+        out.append(await self.set("preset_toggle", False))
+        out.append(await self.act("focus face_only", lambda: self.wizard().set_focus("face_only")))
+        out.append(await self.set("steps", 1234))
+        out.append(await self.scan("big"))
+        out.append(await self.gpus("two_16"))
+        return out
+
+    async def s_focus_preset_off(self) -> list:
+        """Fault 4 and the Identity preset's switch: face only picked under the preset, then the switch off (it puts
+        the settings from before the preset back in a load scope): the focus is read again for that form (the
+        starting focus: the face-only settings are gone with the recipe)."""
+        out = await self.page()
+        out.append(await self.set_up())
+        out.append(await self.act("focus face_only", lambda: self.wizard().set_focus("face_only")))
+        out.append(await self.set("preset_toggle", False))
+        return out
+
     def scenarios(self) -> dict:
         s = {f"focus_{f}": (lambda f=f: self.s_focus(f)) for f in FOCUSES}
         s.update({f"goal_{g}": (lambda g=g: self.s_goal(g)) for g in ("style", "object")})
@@ -587,7 +686,12 @@ class Guide(WL.Run):
             "identity_before_setup": self.s_identity_before,
             "identity_then_style": lambda: self.s_identity_other_goal("style"),
             "identity_then_object": lambda: self.s_identity_other_goal("object"),
-            "review_actions": self.s_review_actions})
+            "review_actions": self.s_review_actions,
+            # stage 1b
+            "kinds_hand_thing": self.s_kinds_hand, "kinds_changed_by_hand": self.s_kinds_changed,
+            "reset_moss_hand_value": self.s_reset_moss_hand, "isolation_row": self.s_isolation_row,
+            "focus_after_load": self.s_focus_load, "focus_kept_without_preset": self.s_focus_kept,
+            "focus_preset_off": self.s_focus_preset_off})
         return s
 
     async def run(self) -> dict:

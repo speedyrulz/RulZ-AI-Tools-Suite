@@ -102,6 +102,16 @@ def character_focus(cfg: TrainConfig) -> str:
     return "face_focus" if cfg.face_weight > cfg.body_weight else "body_focus"
 
 
+def loaded_focus(cfg: TrainConfig) -> str:
+    """The focus for a config loaded without the Identity preset: character_focus when its likeness probes are on and
+    prompt for the face or the body (probe_every above 0 and a probe prompt), else the Wizard's starting focus (face
+    focus). Without probes character_focus says nothing: it reads every config whose body probe prompt is empty (the
+    default) as face only."""
+    if int(cfg.probe_every or 0) > 0 and (cfg.probe_face_prompt.strip() or cfg.probe_body_prompt.strip()):
+        return character_focus(cfg)
+    return "face_focus"
+
+
 # Frozen DiT weights by family and quantization, in GB (what block swap moves into system RAM), and the memory a step
 # needs besides them (activations, the LoRA, the VAE, the CUDA context).
 MODEL_GB = {"moss_image": {"bf16": 10.0, "int8": 5.5, "nvfp4": 3.0}, "krea2": {"bf16": 25.0, "int8": 13.5, "nvfp4": 8.0},
@@ -1327,6 +1337,25 @@ def _same(current, rec) -> bool:
     return current == rec
 
 
+def _cell(row: dict, name: str):
+    """A dataset picker row's field: the page's rows hold widgets (.value), the rules engine's stand-in plain values."""
+    cell = row[name]
+    return cell.value if hasattr(cell, "value") else cell
+
+
+def _set_cell(picker, row: dict, name: str, value) -> None:
+    """Set a picker row's field as a person's edit of it would: a widget's value (its change handler tells the picker),
+    or the stand-in's plain value and then the picker's changed()."""
+    cell = row[name]
+    if hasattr(cell, "value"):
+        cell.value = value
+        return
+    row[name] = value
+    changed = getattr(picker, "changed", None)
+    if callable(changed):
+        changed()
+
+
 def _show(widget, value) -> str:
     """A recommended value the way the user sees it (the option label of a select, on/off, megapixels)."""
     options = getattr(widget, "options", None)
@@ -1780,9 +1809,10 @@ class Guide:
     the visibility, the review) and keeps the old method names, so a call or a patch of webui.Wizard's methods still
     reaches every call the Guide makes. A plain Guide(w, f, ...) runs the same logic over plain controls.
 
-    Its state (not the form's): goal, focus, focus_stash, kind_set, set_up, extras_yes (once answered), family,
-    model_auto_family / applied / prev / loads, holding_family and following_source (while set), recs, smi (the GPU
-    rows) and data (the dataset scan)."""
+    Its state (not the form's): goal, focus, focus_loads, focus_stash, kind_set and kind_prev, set_up, extras_yes
+    (once answered), family, model_auto_family / applied / prev / loads / plain_prev, holding_family and
+    following_source (while set), recs, smi (the GPU rows) and data (the dataset scan). Of these the page saves set_up,
+    goal, the family values' record (model_auto_state) and the Kinds' record (kind_state) for a reload."""
 
     # what decides the family (to_config's model_path, transformer_file and model_arch, which arch_name() reads):
     # the model choice, the Custom path, the single-file box, and the loaded model type (explicit_arch)
@@ -1801,8 +1831,13 @@ class Guide:
         if on_refresh is not None:
             self.on_refresh = on_refresh
         self.goal = "character"  # a key of WIZARD_GOALS (the Start page's choice; recommendations and review read it)
-        self.kind_set: set[str] = set()  # dataset rows whose Kind this wizard set for the goal (given back on Character)
+        # dataset rows whose Kind this wizard set for the goal, by row key: the Kind it wrote there; and what each of
+        # them held before the wizard first changed it (given back on Character while the row still holds the
+        # wizard's Kind; a Kind changed since is the user's own and leaves the record)
+        self.kind_set: dict[str, str] = {}
+        self.kind_prev: dict[str, str] = {}
         self.focus = "face_focus"  # a key of CHARACTER_FOCUS; follows the form (character_focus)
+        self.focus_loads = getattr(f, "loads", 0)  # Form.loads when the focus last followed a load (-1: after_load)
         self.focus_stash: dict = {}  # references and probe prompts from before a face only / body only pick
         self.smi: list[dict] = []  # nvidia-smi rows (memory per GPU)
         self.data: dict | None = None  # last dataset scan
@@ -1813,6 +1848,10 @@ class Guide:
         self.model_auto_applied: dict[str, object] = {}  # those values by key (the "off" of an extra that holds one)
         self.model_auto_prev: dict[str, object] = {}  # the values they displaced, given back on leaving the family
         self.model_auto_loads = 0  # Form.loads when they were put there (a later load makes them the config's own)
+        # a forced set-up (Reset, a goal change after the set-up) cleared the record: the family values it puts in
+        # next give back the plain values (MODEL_AUTO_OFF), not what Reset itself wrote over
+        self.model_auto_plain_prev = False
+        self.put_log: list[str] | None = None  # while set, put() appends each key it wrote
 
     # ------------------------------------------------------------ seams (the classic page's defaults)
 
@@ -1850,6 +1889,9 @@ class Guide:
         if self.may_write(key):
             self.w[key].value = value
             self.wrote(key)
+            log = getattr(self, "put_log", None)
+            if log is not None:
+                log.append(key)
 
     # ------------------------------------------------------------ the goal and the focus
 
@@ -1878,14 +1920,33 @@ class Guide:
             self.on_refresh(cfg)
 
     def read_focus(self) -> TrainConfig | None:
-        """refresh's first step: the form's config (None while a field is mid-edit) and the focus it is on."""
+        """refresh's first step: the form's config (None while a field is mid-edit) and the focus it is on: with the
+        Identity preset, read from the config (character_focus); without it, the focus picked stays, except after a
+        load or a roll-back (Form.loads changed, or after_load's mark), where a focus from before it does not belong to
+        the config now in the form: loaded_focus (the starting focus unless the config's probes say otherwise). Never
+        while the load is under way (its values are not all in yet, the preset's switch last)."""
         try:
             cfg = self.f.to_config()
         except (TypeError, ValueError):
             return None  # a field is mid-edit (e.g. an empty number); keep the last recommendations
+        loads = getattr(self.f, "loads", 0)
         if cfg.preset == "identity":
             self.focus = character_focus(cfg)
+        elif getattr(self, "focus_loads", loads) != loads and not self.f.in_load():
+            self.focus = loaded_focus(cfg)
+        if not self.f.in_load():
+            self.focus_loads = loads
         return cfg
+
+    def after_load(self):
+        """The end of a load or of a roll-back's restore (Form.load_scope's end listener: the owner appends it to
+        form.load_end_listeners; the Identity preset's switch and Undo end one too, without counting in Form.loads):
+        what came in is the config's own. The family values' stale mark (the next refresh notes the family and
+        applies nothing) and the focus's (the next refresh reads it for the form as it is now), then a refresh.
+        webui.Wizard.after_load does the same with its page's model conditions between."""
+        self.model_auto_loads = -1
+        self.focus_loads = -1
+        self.refresh()
 
     def take_recommendations(self, cfg: TrainConfig) -> TrainConfig | None:
         """refresh's step after the family: the recommendations, and the family values when the family changed (they
@@ -1934,6 +1995,9 @@ class Guide:
         # the family values go on again below, for the model now picked; the preset's load is the wizard's own
         self.model_auto_family, self.model_auto_applied, self.model_auto_prev = "", {}, {}
         self.model_auto_loads = getattr(self.f, "loads", 0)
+        # Reset (forced) puts the recommended setup back: a value of the family's keys it writes over is not one to
+        # give back on leaving the family, the plain one is
+        self.model_auto_plain_prev = force
         self.set_up = True
         # the family's values wait until the basics are in: a bound control's refresh would otherwise put them in
         # half-way and the basics loop write over them (Ideogram 4's learning rate: 1e-4 in the box, 1e-5 recorded)
@@ -1987,24 +2051,55 @@ class Guide:
                 self.put(key, list(value) if isinstance(value, list) else value)
 
     def apply_kind(self):
-        """Style or object: each picked dataset's Kind is style or thing (one left on auto, or on the other goal's kind;
-        a Kind you chose yourself stays). Character: the Kinds this wizard set go back to auto. (The write policy is
-        asked for "datasets".)"""
+        """Style or object: each picked dataset's Kind is style or thing, where it is auto or a Kind this wizard wrote
+        there and the row still holds (a Kind you chose yourself, even style or thing, is never written over).
+        Character: those rows get back what they held before the wizard first changed them. A row whose Kind changed
+        since the wizard wrote it is yours and leaves the record. (The write policy is asked for "datasets"; a refused
+        write records nothing.) It runs again inside its own writes (the picker's tick listener), so each record is
+        made before its write and the write tolerates it being gone afterwards."""
         if not self.set_up:
             return
+        picker = self.w["datasets"]
+        rows = picker.rows
+        for key in list(self.kind_set):  # a row gone, or changed by someone else since: not the wizard's any more
+            if key not in rows or _cell(rows[key], "kind") != self.kind_set[key]:
+                self.kind_set.pop(key, None)
+                self.kind_prev.pop(key, None)
         want = GOAL_KIND.get(self.goal)
-        for key, row in self.w["datasets"].rows.items():
-            kind = row["kind"]
+        for key, row in list(rows.items()):
+            kind = _cell(row, "kind")
+            ours = key in self.kind_set
             if want is None:
-                if key in self.kind_set and kind.value in GOAL_KIND.values() and self.may_write("datasets"):
-                    kind.value = "auto"
+                if ours and self.may_write("datasets"):
+                    back = self.kind_prev.get(key, "auto")
+                    self.kind_set.pop(key, None)
+                    self.kind_prev.pop(key, None)
+                    _set_cell(picker, row, "kind", back)
                     self.wrote("datasets")
-                self.kind_set.discard(key)
-            elif row["use"].value and (kind.value == "auto" or kind.value in GOAL_KIND.values()):
+            elif _cell(row, "use") and (kind == "auto" or ours) and kind != want:
                 if self.may_write("datasets"):
-                    kind.value = want
+                    prev = self.kind_prev.get(key, kind) if ours else kind
+                    self.kind_set[key], self.kind_prev[key] = want, prev
+                    _set_cell(picker, row, "kind", want)
                     self.wrote("datasets")
-                self.kind_set.add(key)
+
+    def kind_state(self) -> dict | None:
+        """The Kinds' record for the page's saved state ("wizard_kinds"): {"set": {row key: the Kind written},
+        "prev": {row key: the Kind before}}; None when there is none."""
+        if not self.kind_set:
+            return None
+        return {"set": dict(self.kind_set), "prev": {k: v for k, v in self.kind_prev.items() if k in self.kind_set}}
+
+    def restore_kinds(self, saved) -> None:
+        """A reload (restore_page): the Kinds' record as saved, when well-formed (plain text by text; prev within set);
+        anything else (none saved, a file of an older version or a draft's): no record, so every Kind in the form
+        counts as the user's own. A row that no longer holds the recorded Kind leaves it at the next apply_kind."""
+        ok = (isinstance(saved, dict) and isinstance(saved.get("set"), dict) and isinstance(saved.get("prev"), dict)
+              and all(isinstance(k, str) and isinstance(v, str) for d in (saved["set"], saved["prev"])
+                      for k, v in d.items())
+              and set(saved["prev"]) <= set(saved["set"]))
+        self.kind_set = dict(saved["set"]) if ok else {}
+        self.kind_prev = dict(saved["prev"]) if ok else {}
 
     def set_goal(self, goal: str):
         """The Start page's choice. Before the set-up has run only the choice changes (the set-up applies it when you
@@ -2031,6 +2126,7 @@ class Guide:
             if (self.w[key].value or "").strip():  # what the user has, kept for when the focus needs it again
                 self.focus_stash[key] = self.w[key].value
         self.focus = focus
+        self.focus_loads = getattr(self.f, "loads", 0)  # picked after any load: the next refresh keeps it
         self.apply_focus()
         self.refresh()
 
@@ -2151,6 +2247,7 @@ class Guide:
         if self.model_auto_stale():
             self.model_auto_family, self.model_auto_applied, self.model_auto_prev = self.family, {}, {}
             self.model_auto_loads = getattr(self.f, "loads", 0)
+            self.model_auto_plain_prev = False  # the loaded values are the config's own
         if self.family == self.model_auto_family:
             return
         for key, value in list(self.model_auto_applied.items()):
@@ -2158,13 +2255,25 @@ class Guide:
                 self.put(key, self.model_auto_prev.get(key, MODEL_AUTO_OFF[key]))
         self.model_auto_applied, self.model_auto_prev = {}, {}
         self.model_auto_family = self.family  # first, so the refreshes below do not come back here
+        plain = getattr(self, "model_auto_plain_prev", False)
+        self.model_auto_plain_prev = False
         self.refresh()
         keys = [k for k in MODEL_WIZARD_AUTO.get(self.family, ()) if k in self.recs]
-        # what each displaced (unknown when it already held the family's value, as after Reset: the plain default)
-        prev = {k: MODEL_AUTO_OFF[k] if _same(self.w[k].value, self.recs[k][0]) else self.w[k].value for k in keys}
-        self.apply(keys)
-        self.model_auto_applied = {k: self.recs[k][0] for k in keys}
-        self.model_auto_prev = prev
+        # what each displaced (unknown when it already held the family's value, as after Reset: the plain default;
+        # after a forced set-up the plain default too: the value there is one Reset wrote over)
+        prev = {k: MODEL_AUTO_OFF[k] if plain or _same(self.w[k].value, self.recs[k][0]) else self.w[k].value
+                for k in keys}
+        written, was = [], getattr(self, "put_log", None)
+        self.put_log = written
+        try:
+            self.apply(keys)
+        finally:
+            self.put_log = was
+            if was is not None:
+                was.extend(written)
+        # only the keys it wrote (a key the write policy refused stays the form's own: nothing to give back)
+        self.model_auto_applied = {k: self.recs[k][0] for k in keys if k in written}
+        self.model_auto_prev = {k: v for k, v in prev.items() if k in written}
 
     # ------------------------------------------------------------ the experimental extras
 

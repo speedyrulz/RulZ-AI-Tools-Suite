@@ -150,3 +150,56 @@ def test_a_loaded_identity_config_keeps_its_values_until_reset(golden):
     s = states(golden, "identity_before_setup")
     assert s["set-up"]["values"]["lora_rank"] == 24  # the form's own: set-up applies nothing
     assert s["Reset (the Wizard's)"]["values"]["lora_rank"] == 32  # Reset (force) applies the basics
+
+
+# ---- stage 1b: the four faults, fixed
+def kinds_after(golden: dict, name: str) -> dict:
+    """{step label: {path: Kind}} for a scenario (the datasets section is kept when it changed)."""
+    out, now = {}, {}
+    for step in golden["scenarios"][name]:
+        for path, _use, kind in step.get("datasets") or []:
+            now[path] = kind
+        out[step["step"]] = dict(now)
+    return out
+
+
+def test_fault1_a_hand_set_kind_is_never_written_over(golden):
+    steps = golden["scenarios"]["kinds_hand_thing"]
+    labels = [s["step"] for s in steps]
+    assert labels[-4:] == ["goal style", "goal character", "goal object", "goal character"]
+    seen = [kinds_after(golden, "kinds_hand_thing")[label] for label in labels[-4:]]
+    assert [k["datasets/bob"] for k in seen] == ["thing"] * 4
+    assert [k["datasets/alice"] for k in seen] == ["style", "auto", "thing", "auto"]
+    changed = kinds_after(golden, "kinds_changed_by_hand")
+    assert changed["goal character"]["datasets/alice"] == "person" == changed["goal object"]["datasets/alice"]
+
+
+def test_fault2_after_reset_leaving_moss_gives_back_the_plain_value(golden):
+    s = states(golden, "reset_moss_hand_value")
+    assert s["weight_decay=0.05 (typed)"]["values"]["weight_decay"] == 0.05
+    assert s["Reset (the Wizard's)"]["wizard"]["model_auto_prev"]["weight_decay"] == 0.01
+    assert golden["scenarios"]["reset_moss_hand_value"][-1]["step"] == "model Krea-2-Raw"
+    assert s["model Krea-2-Raw"]["values"]["weight_decay"] == 0.01  # TrainConfig's, not the hand 0.05
+
+
+def test_fault3_the_isolation_suggestion_has_a_row_and_use(golden):
+    s = states(golden, "isolation_row")
+    steps = golden["scenarios"]["isolation_row"]
+    assert steps[-4]["use_rows"] == {"isolation": 1}
+    assert s["set-up"]["values"]["isolation"] is False  # an offer: the set-up never turns it on
+    assert s['trigger_word="zxq woman" (typed)']["rows"]["isolation"].startswith("Recommended: on.")
+    assert s["Use isolation"]["values"]["isolation"] is True
+    assert not s["Use isolation"]["rows"]["isolation"].startswith("Recommended:")
+
+
+def test_fault4_a_load_without_the_preset_does_not_keep_an_earlier_focus(golden):
+    s = states(golden, "focus_after_load")
+    assert s["focus face_only"]["wizard"]["focus"] == "face_only"
+    assert s["a config without the preset loaded"]["wizard"]["focus"] == "face_focus"
+    assert s["a config without the preset, face probes only, loaded"]["wizard"]["focus"] == "face_only"
+    kept = golden["scenarios"]["focus_kept_without_preset"]
+    i = [step["step"] for step in kept].index("focus face_only")
+    assert [step["wizard"]["focus"] for step in kept[i:]] == ["face_only"] * (len(kept) - i)
+    off = golden["scenarios"]["focus_preset_off"]
+    assert [step["wizard"]["focus"] for step in off[-2:]] == ["face_only", "face_focus"]
+    assert off[-1]["step"] == "preset_toggle=false (typed)"
