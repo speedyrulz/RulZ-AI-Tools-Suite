@@ -11,12 +11,19 @@ import {
   type LoraInfo,
   type ParamKey,
   type PreviewFrame,
+  type PromptSet,
   type RecipeCheck,
   type RecipeParam,
   type RecipeSummary,
   type ServerConfig,
   type ServerStatus,
-  type StudioSettings
+  type StudioSettings,
+  type CheckpointGroup,
+  type TestAxis,
+  type TestRun,
+  type TestSpec,
+  type TestStatus,
+  TEST_MAX_CELLS
 } from '@shared/types'
 
 // A complete fake StudioApi with made-up data. Used by the tests, and installed by main.tsx when the page opens in a
@@ -193,6 +200,13 @@ export const FAKE_LORAS: LoraInfo[] = [
   { file: 'misc/example_unknown.safetensors', familySource: 'unknown', adapter: 'unknown', triggers: [], triggerSource: 'none', sizeBytes: 90_000_000 }
 ]
 
+/** Saved steps of two training runs and one of unknown family, for the Test page's checkpoint compare. */
+const CHECKPOINT_LORAS: LoraInfo[] = [
+  ...[500, 1000, 1500, 2000].map((n): LoraInfo => ({ file: `krea2/example-run-a_${String(n).padStart(6, '0')}.safetensors`, family: 'krea2', familySource: 'notes', adapter: 'lora', triggers: ['examplerun'], triggerSource: 'studio', sizeBytes: 150_000_000 })),
+  ...[800, 1600, 2400].map((n): LoraInfo => ({ file: `qwen21/example-run-b_${String(n).padStart(6, '0')}.safetensors`, family: 'qwen-image-2.1', familySource: 'notes', adapter: 'lora', triggers: [], triggerSource: 'none', sizeBytes: 220_000_000 })),
+  ...[100, 200].map((n): LoraInfo => ({ file: `misc/example-run-c_${String(n).padStart(4, '0')}.safetensors`, familySource: 'unknown', adapter: 'unknown', triggers: [], triggerSource: 'none', sizeBytes: 90_000_000 }))
+]
+
 const FILES: Record<string, string[]> = {
   diffusion_models: [
     'krea2/example-krea2-turbo-int8.safetensors',
@@ -329,6 +343,10 @@ export interface FakeState {
   queries: LibraryQuery[]
   trashed: string[]
   calls: string[]
+  tests: TestStatus[]
+  promptSets: PromptSet[]
+  /** Grid pictures saved by tests.saveGrid, by test id. */
+  savedGrids: Record<string, Uint8Array>
 }
 
 export interface FakeControls {
@@ -341,6 +359,9 @@ export interface FakeControls {
   emitLibraryAdded(items: LibraryItem[]): void
   /** Moves the first running job to done (adding a picture), or starts the next queued one. Returns the new item. */
   advance(): LibraryItem | null
+  /** Moves the first unfinished test cell on (queued -> running -> done, adding its picture). Returns true when something moved. */
+  advanceTests(): boolean
+  emitTests(): void
   /** Calls advance() every ms until the returned stop function runs. */
   startAuto(ms: number): () => void
 }
@@ -356,10 +377,86 @@ function matches(item: LibraryItem, q: LibraryQuery): boolean {
   if (q.lora && !item.settings.loras.some((l) => l.file.toLowerCase().includes(q.lora!.toLowerCase()))) return false
   if (q.model && !Object.values(item.settings.models).some((m) => m.toLowerCase().includes(q.model!.toLowerCase()))) return false
   if (q.tag && !item.tags.includes(q.tag)) return false
+  if (q.kind && item.kind !== q.kind) return false
+  if (q.testId && item.testId !== q.testId) return false
   if (q.minRating !== undefined && item.rating < q.minRating) return false
   if (q.from !== undefined && item.createdAt < q.from) return false
   if (q.to !== undefined && item.createdAt > q.to) return false
   return true
+}
+
+// ---------------------------------------------------------------------------------------------
+// LoRA tests: labels and counts the way the real main process makes them (roughly)
+// ---------------------------------------------------------------------------------------------
+function stepOrName(file: string): string {
+  const m = /_(\d+)\.safetensors$/i.exec(file)
+  if (m) return `step ${Number(m[1])}`
+  const name = file.slice(file.lastIndexOf('/') + 1)
+  return name.replace(/\.safetensors$/i, '')
+}
+
+function axisLabels(a: TestAxis): string[] {
+  switch (a.kind) {
+    case 'loraStrength':
+      return a.values.map(String)
+    case 'loraFile':
+      return a.files.map((f) => (f === '' ? 'no LoRA' : stepOrName(f)))
+    case 'variant':
+      return [...a.variantIds]
+    case 'steps':
+      return a.values.map((v) => `${v} steps`)
+    case 'guidance':
+      return a.values.map((v) => `guidance ${v}`)
+    case 'sampler':
+      return [...a.values]
+    case 'seed':
+      return a.values.map((v) => `seed ${v}`)
+    case 'promptReplace':
+      return a.replacements.map((r) => (r === '' ? '(removed)' : r))
+  }
+}
+
+function previewSpec(spec: TestSpec, recipes: RecipeSummary[]): { cells: number; cols: string[]; rows: string[] } {
+  const recipe = recipes.find((r) => r.id === spec.base.recipeId)
+  if (!recipe) throw new Error(`The recipe ${spec.base.recipeId} is not installed.`)
+  const check = (a: TestAxis, name: string): void => {
+    if ((a.kind === 'loraStrength' || a.kind === 'loraFile') && (a.loraIndex < 0 || a.loraIndex >= spec.base.loras.length)) {
+      throw new Error(`The base settings have no LoRA number ${a.loraIndex + 1}.`)
+    }
+    if (axisLabels(a).length === 0) throw new Error(`The ${name} has no values.`)
+    if (a.kind === 'variant') for (const id of a.variantIds) if (!recipe.variants.some((v) => v.id === id)) throw new Error(`The recipe has no variant ${id}.`)
+  }
+  check(spec.x, 'columns')
+  if (spec.y) check(spec.y, 'rows')
+  if (spec.seeds.length < 1 || spec.seeds.length > 16) throw new Error('Use between 1 and 16 seeds.')
+  const cols = axisLabels(spec.x)
+  const yLabels = spec.y ? axisLabels(spec.y) : [null]
+  const prompts = spec.prompts && spec.prompts.length > 0 ? spec.prompts : [null]
+  const seedVaries = spec.x.kind === 'seed' || spec.y?.kind === 'seed'
+  const seeds = seedVaries ? [spec.base.values.seed ?? 0] : spec.seeds
+  const rows: string[] = []
+  for (const yl of yLabels)
+    for (const p of prompts)
+      for (const sd of seeds) {
+        const parts: string[] = []
+        if (yl !== null) parts.push(yl)
+        if (p !== null) parts.push(p.length > 40 ? `${p.slice(0, 39)}...` : p)
+        if (seeds.length > 1) parts.push(`seed ${sd}`)
+        rows.push(parts.join(' \u00b7 '))
+      }
+  return { cells: cols.length * rows.length, cols, rows }
+}
+
+function pngSize(png: Uint8Array): { width: number; height: number } | null {
+  if (png.length < 24) return null
+  const dv = new DataView(png.buffer, png.byteOffset, png.byteLength)
+  return { width: dv.getUint32(16), height: dv.getUint32(20) }
+}
+
+const isFinishedCell = (c: TestStatus['cells'][number]): boolean => ['done', 'failed', 'cancelled', 'gone'].includes(c.state)
+
+function refreshNeedsGrid(t: TestStatus): void {
+  t.needsGrid = !t.run.gridItemId && t.cells.length > 0 && t.cells.every(isFinishedCell) && t.cells.some((c) => c.state === 'done')
 }
 
 export function createFakeStudio(): FakeStudio {
@@ -380,13 +477,25 @@ export function createFakeStudio(): FakeStudio {
     submitted: [],
     queries: [],
     trashed: [],
-    calls: []
+    calls: [],
+    tests: [],
+    promptSets: [
+      {
+        id: 'ps-1',
+        name: 'Portraits',
+        prompts: ['portrait of a sailor, soft window light', 'a woman reading in a train carriage, warm light', 'close-up of an old fisherman laughing']
+      }
+    ],
+    savedGrids: {}
   }
+  state.loras.push(...structuredClone(CHECKPOINT_LORAS))
 
   const jobsCbs = new Set<Listener<Job[]>>()
   const previewCbs = new Set<Listener<PreviewFrame>>()
   const serverCbs = new Set<Listener<ServerStatus[]>>()
   const addedCbs = new Set<Listener<LibraryItem[]>>()
+  const testsCbs = new Set<Listener<TestStatus[]>>()
+  const gridUrls = new Map<string, string>()
   let counter = 100
 
   const call = (name: string): void => {
@@ -395,6 +504,7 @@ export function createFakeStudio(): FakeStudio {
   const emitJobs = (): void => jobsCbs.forEach((cb) => cb(structuredClone(state.jobs)))
   const emitServers = (): void => serverCbs.forEach((cb) => cb(structuredClone(state.statuses)))
   const emitAdded = (items: LibraryItem[]): void => addedCbs.forEach((cb) => cb(structuredClone(items)))
+  const emitTests = (): void => testsCbs.forEach((cb) => cb(structuredClone(state.tests)))
   const itemOrThrow = (id: string): LibraryItem => {
     const item = state.items.find((i) => i.id === id)
     if (!item) throw new Error(`No picture ${id}`)
@@ -436,6 +546,40 @@ export function createFakeStudio(): FakeStudio {
       emitJobs()
     }
     return null
+  }
+
+  function advanceTests(): boolean {
+    for (const t of state.tests) {
+      const running = t.cells.findIndex((c) => c.state === 'running')
+      if (running >= 0) {
+        const cell = t.run.cells[running]
+        const recipe = state.recipes.find((r) => r.id === t.run.spec.base.recipeId) ?? state.recipes[0]
+        const server = state.servers[running % state.servers.length]
+        counter++
+        const item = makeItem(counter, recipe, server, String(t.run.spec.base.values.prompt ?? ''), {
+          id: `${cell.jobId}-1`,
+          jobId: cell.jobId,
+          batchId: t.run.id,
+          testId: t.run.id,
+          settings: structuredClone(t.run.spec.base),
+          createdAt: Date.now(),
+          tags: [`test:${t.run.spec.name}`]
+        })
+        state.items.unshift(item)
+        t.cells[running] = { state: 'done', itemId: item.id }
+        refreshNeedsGrid(t)
+        emitTests()
+        emitAdded([item])
+        return true
+      }
+      const queued = t.cells.findIndex((c) => c.state === 'queued')
+      if (queued >= 0) {
+        t.cells[queued] = { state: 'running' }
+        emitTests()
+        return true
+      }
+    }
+    return false
   }
 
   const api: StudioApi = {
@@ -586,6 +730,15 @@ export function createFakeStudio(): FakeStudio {
         call(`library.reveal:${id}`)
       },
       mediaUrl(id, thumb) {
+        const saved = state.items.find((i) => i.id === id)?.kind === 'grid' ? state.savedGrids[id.replace(/-1$/, '')] : undefined
+        if (saved && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          let url = gridUrls.get(id)
+          if (!url) {
+            url = URL.createObjectURL(new Blob([saved as BlobPart], { type: 'image/png' }))
+            gridUrls.set(id, url)
+          }
+          return url
+        }
         const item = state.items.find((i) => i.id === id)
         const w = item?.width ?? 1024
         const h = item?.height ?? 1024
@@ -612,6 +765,99 @@ export function createFakeStudio(): FakeStudio {
       },
       async openInComfy(id) {
         call(`handoff.openInComfy:${id}`)
+      }
+    },
+    tests: {
+      async run(spec) {
+        const p = previewSpec(spec, state.recipes)
+        if (p.cells > TEST_MAX_CELLS) throw new Error(`That would make ${p.cells} pictures. The most is ${TEST_MAX_CELLS}.`)
+        counter++
+        const id = `20261210-140000-t${counter}`
+        const cells: TestRun['cells'] = []
+        for (let row = 0; row < p.rows.length; row++)
+          for (let col = 0; col < p.cols.length; col++) cells.push({ col, row, jobId: `${id}-${row * p.cols.length + col}` })
+        const run: TestRun = { id, createdAt: Date.now(), spec: structuredClone(spec), cols: p.cols, rows: p.rows, cells }
+        const status: TestStatus = { run, cells: cells.map(() => ({ state: 'queued' as const })), needsGrid: false }
+        state.tests.unshift(status)
+        emitTests()
+        return structuredClone(status)
+      },
+      async preview(spec) {
+        return previewSpec(spec, state.recipes)
+      },
+      async list() {
+        return structuredClone(state.tests)
+      },
+      async saveGrid(testId, png) {
+        const t = state.tests.find((x) => x.run.id === testId)
+        if (!t) throw new Error(`No test ${testId}`)
+        if (t.run.gridItemId) throw new Error('This test already has a grid picture')
+        if (png.length < 8 || png[0] !== 0x89 || png[1] !== 0x50 || png[2] !== 0x4e || png[3] !== 0x47) throw new Error('The grid picture is not a PNG')
+        const size = pngSize(png)
+        const recipe = state.recipes.find((r) => r.id === t.run.spec.base.recipeId) ?? state.recipes[0]
+        const item = makeItem(1, recipe, state.servers[0], t.run.spec.name, {
+          id: `${testId}-1`,
+          kind: 'grid',
+          testId,
+          jobId: testId,
+          batchId: testId,
+          promptId: '',
+          settings: structuredClone(t.run.spec.base),
+          width: size?.width ?? 1024,
+          height: size?.height ?? 1024,
+          createdAt: Date.now(),
+          tags: [`test:${t.run.spec.name}`],
+          rating: 0,
+          apiPrompt: {}
+        })
+        state.items.unshift(item)
+        state.savedGrids[testId] = png
+        t.run.gridItemId = item.id
+        refreshNeedsGrid(t)
+        emitTests()
+        emitAdded([item])
+        return item.id
+      },
+      async cancel(testId) {
+        const t = state.tests.find((x) => x.run.id === testId)
+        if (!t) return
+        t.cells = t.cells.map((c) => (c.state === 'queued' || c.state === 'running' || c.state === 'waiting' ? { state: 'cancelled' as const } : c))
+        refreshNeedsGrid(t)
+        emitTests()
+      },
+      async remove(testId) {
+        state.tests = state.tests.filter((x) => x.run.id !== testId)
+        emitTests()
+      },
+      async checkpointGroups() {
+        const byStem = new Map<string, { file: string; step: number }[]>()
+        for (const l of state.loras) {
+          const m = /^(.*)_(\d{3,})\.safetensors$/i.exec(l.file)
+          if (!m) continue
+          const list = byStem.get(m[1]) ?? []
+          list.push({ file: l.file, step: Number(m[2]) })
+          byStem.set(m[1], list)
+        }
+        const groups: CheckpointGroup[] = []
+        for (const [stem, files] of byStem) if (files.length >= 2) groups.push({ stem, files: files.sort((a, b) => a.step - b.step) })
+        return groups
+      }
+    },
+    promptSets: {
+      async list() {
+        return structuredClone(state.promptSets)
+      },
+      async save(set) {
+        if (!set.name.trim()) throw new Error('Give the set a name.')
+        if (set.prompts.length < 1 || set.prompts.length > 50) throw new Error('A set holds 1 to 50 prompts.')
+        const at = set.id ? state.promptSets.findIndex((p) => p.id === set.id) : -1
+        if (at >= 0) state.promptSets[at] = { id: set.id!, name: set.name.trim(), prompts: [...set.prompts] }
+        else state.promptSets.push({ id: `ps-${++counter}`, name: set.name.trim(), prompts: [...set.prompts] })
+        return structuredClone(state.promptSets)
+      },
+      async remove(id) {
+        state.promptSets = state.promptSets.filter((p) => p.id !== id)
+        return structuredClone(state.promptSets)
       }
     },
     settings: {
@@ -652,6 +898,10 @@ export function createFakeStudio(): FakeStudio {
       libraryAdded(cb) {
         addedCbs.add(cb)
         return () => addedCbs.delete(cb)
+      },
+      tests(cb) {
+        testsCbs.add(cb)
+        return () => testsCbs.delete(cb)
       }
     }
   }
@@ -673,8 +923,11 @@ export function createFakeStudio(): FakeStudio {
     emitServers,
     emitLibraryAdded: emitAdded,
     advance,
+    advanceTests,
+    emitTests,
     startAuto(ms) {
       const t = setInterval(() => {
+        advanceTests()
         const running = state.jobs.find((j) => j.state === 'running')
         if (running?.progress && running.progress.value < running.progress.max - 4) {
           running.progress = { ...running.progress, value: running.progress.value + 4 }

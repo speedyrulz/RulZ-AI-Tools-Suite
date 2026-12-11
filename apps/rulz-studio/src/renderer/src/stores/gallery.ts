@@ -22,6 +22,8 @@ interface GalleryState {
   loadMore: () => Promise<void>
   setFilters: (patch: Partial<GalleryFilters>) => void
   clearFilters: () => void
+  /** Shows the pictures of one test (and its grid): the Gallery page with that filter. */
+  showTest: (testId: string) => void
   loadTags: () => Promise<void>
   click: (id: string, mods: { ctrl: boolean; shift: boolean }) => void
   clearSelection: () => void
@@ -94,6 +96,12 @@ export const useGallery = create<GalleryState>()((set, get) => {
     },
     clearFilters: () => {
       set({ filters: { ...EMPTY_FILTERS }, selected: [], anchor: null })
+      void get().load()
+    },
+
+    showTest: (testId) => {
+      set({ filters: { ...EMPTY_FILTERS, testId }, selected: [], anchor: null, detailId: null, detail: null })
+      useApp.getState().setPage('gallery')
       void get().load()
     },
 

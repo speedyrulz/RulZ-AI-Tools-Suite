@@ -1,0 +1,80 @@
+import { Wand2 } from 'lucide-react'
+import { splitFile } from '../../lib/format'
+import { findVariant } from '../../lib/create'
+import { useCatalog } from '../../stores/catalog'
+import { useTests } from '../../stores/tests'
+import { Button, Card } from '../ui'
+
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="grid grid-cols-[110px_1fr] gap-3 py-1 text-[13px]">
+      <dt className="text-faint">{label}</dt>
+      <dd className="min-w-0 break-words text-body">{children}</dd>
+    </div>
+  )
+}
+
+/** The settings every picture of the test starts from, in short. */
+export function BasePanel() {
+  const base = useTests((s) => s.base)
+  const source = useTests((s) => s.baseSource)
+  const take = useTests((s) => s.takeFromCreate)
+  const recipe = useCatalog((s) => s.recipes.find((r) => r.id === base?.recipeId))
+  const prompt = typeof base?.values.prompt === 'string' ? base.values.prompt : ''
+
+  return (
+    <Card
+      title="Base settings"
+      description="Every picture of the test starts from these. Each column and row changes something."
+      actions={
+        <Button size="sm" onClick={() => take()}>
+          <Wand2 size={14} />
+          Take settings from Create
+        </Button>
+      }
+    >
+      {!base ? (
+        <p className="text-[13px] text-muted">
+          No settings yet. Set up a picture on the Create page and press Take settings from Create, or open a picture in the Gallery and press Test these
+          settings.
+        </p>
+      ) : (
+        <>
+          <dl className="divide-y divide-border">
+            <Row label="Recipe">
+              {recipe ? `${recipe.label} (${findVariant(recipe, base.variantId).label})` : <span className="text-warn-text">{base.recipeId} is not installed</span>}
+            </Row>
+            <Row label="Models">
+              <ul className="space-y-0.5">
+                {Object.entries(base.models).map(([slot, file]) => (
+                  <li key={slot} title={file}>
+                    <span className="text-faint">{slot}: </span>
+                    {splitFile(file).name}
+                  </li>
+                ))}
+              </ul>
+            </Row>
+            <Row label="LoRAs">
+              {base.loras.length === 0 ? (
+                <span className="text-faint">None</span>
+              ) : (
+                <ul className="space-y-0.5">
+                  {base.loras.map((l, i) => (
+                    <li key={`${l.file}-${i}`} title={l.file}>
+                      {splitFile(l.file).name} <span className="text-faint tabular-nums">at {l.strength}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Row>
+            <Row label="Prompt">{prompt ? (prompt.length > 160 ? `${prompt.slice(0, 160)}...` : prompt) : <span className="text-faint">Empty</span>}</Row>
+            <Row label="Seed">
+              <span className="font-mono tabular-nums">{String(base.values.seed ?? '-')}</span>
+            </Row>
+          </dl>
+          {source && <p className="mt-2 text-xs text-faint">Taken from {source}.</p>}
+        </>
+      )}
+    </Card>
+  )
+}

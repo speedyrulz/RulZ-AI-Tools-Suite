@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { isAllowedExternal, isTrustedSender, isTrustedUrl } from '../src/main/trust'
+import { isAllowedExternal, isTrustedSender, isTrustedUrl, mediaCorsOrigin } from '../src/main/trust'
 
 const index = process.platform === 'win32' ? 'C:\\app\\out\\renderer\\index.html' : '/app/out/renderer/index.html'
 const prod = { indexHtml: index }
@@ -46,5 +46,30 @@ describe('external addresses', () => {
     expect(isAllowedExternal('http://github.com/speedyrulz/x', servers)).toBe(false)
     expect(isAllowedExternal('https://github.com@evil.example/speedyrulz/', servers)).toBe(false)
     expect(isAllowedExternal('file:///C:/x.exe', servers)).toBe(false)
+  })
+})
+
+describe('who may read studio-media pictures', () => {
+  it('in a built app only the file: page, whose Origin is the string null', () => {
+    expect(mediaCorsOrigin('null', prod)).toBe('null')
+    expect(mediaCorsOrigin('http://localhost:5173', prod)).toBeUndefined()
+    expect(mediaCorsOrigin('https://evil.example', prod)).toBeUndefined()
+    expect(mediaCorsOrigin('file://', prod)).toBeUndefined()
+  })
+
+  it('in dev only the dev server origin, echoed back', () => {
+    expect(mediaCorsOrigin('http://localhost:5173', dev)).toBe('http://localhost:5173')
+    expect(mediaCorsOrigin('null', dev)).toBeUndefined()
+    expect(mediaCorsOrigin('http://localhost:5173.evil.example', dev)).toBeUndefined()
+    expect(mediaCorsOrigin('http://localhost:5174', dev)).toBeUndefined()
+  })
+
+  it('sends nothing for a request without an Origin, and never a wildcard', () => {
+    for (const page of [prod, dev]) {
+      expect(mediaCorsOrigin(null, page)).toBeUndefined()
+      expect(mediaCorsOrigin(undefined, page)).toBeUndefined()
+      expect(mediaCorsOrigin('', page)).toBeUndefined()
+      expect(mediaCorsOrigin('*', page)).toBeUndefined()
+    }
   })
 })

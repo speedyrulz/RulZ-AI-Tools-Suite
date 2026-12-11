@@ -3,8 +3,10 @@
 import type {
   ApiGraph,
   BatchRequest,
+  CheckpointGroup,
   HandoffTargets,
   Job,
+  JobListRequest,
   JobSettings,
   LibraryItem,
   LibraryPage,
@@ -12,11 +14,15 @@ import type {
   LoraInfo,
   OtherJob,
   PreviewFrame,
+  PromptSet,
   Recipe,
   RecipeCheck,
   ServerConfig,
   ServerStatus,
-  StudioSettings
+  StudioSettings,
+  TestRun,
+  TestSpec,
+  TestStatus
 } from '@shared/types'
 
 // ---------------------------------------------------------------------------------------------
@@ -158,6 +164,10 @@ export interface Library {
   /** Writes <libraryDir>/Library/YYYY-MM-DD/HHMMSS_<recipeId>_<seed>[_n].<ext> + .json, indexes it. Idempotent per
    *  (jobId, outputIndex): a second call returns the existing item. */
   add(r: NewResult): Promise<LibraryItem>
+  /** Files a test's grid picture: <libraryDir>/Library/YYYY-MM-DD/HHMMSS_test_<safe name>.png + .json (the sidecar
+   *  also holds `test: TestRun`), kind 'grid', id '<run.id>-1', tags ['test', 'grid']. Refuses a second grid for the
+   *  same test and bytes that are not a PNG. Rebuild restores grid items from their sidecars. */
+  addGrid(r: { run: TestRun; png: Uint8Array; width: number; height: number; server: LibraryItem['server'] }): Promise<LibraryItem>
   /** Any output of the job filed, or (with outputIndex) that one output. */
   has(jobId: string, outputIndex?: number): boolean
   query(q: LibraryQuery): LibraryPage
@@ -177,7 +187,8 @@ export interface Library {
 // Feed rule: a server gets Studio's next job only while it has no Studio job pending (one running + at most one
 // pending each). RAM rule before any job that would load a model the server does not hold: ramFreeGiB must be
 // >= need + settings.ramMarginGiB, where need = sum of the job's model file sizes (deps.fileSize, GiB) or, when any
-// size is unknown, variant.ramGiB; else the job waits with a reason. VRAM rule likewise with variant.vramMiB.
+// size is unknown, variant.ramGiB; else the job waits with a reason. Free VRAM never makes a job wait (ComfyUI's
+// dynamic VRAM keeps the last models on the card until the next job asks; seen live 2026-12-10).
 // "Holds" is Studio's own record (heldModelKey). It is set only when a Studio prompt finished successfully there,
 // and it is believed only when proven just before dispatch: the server's latest history entry is that prompt and
 // its queue holds nothing but Studio jobs with the same models. It is cleared on a failed or interrupted run, on a
@@ -218,6 +229,9 @@ export interface Scheduler {
    *  flight; after it no job state changes. Close the library only after it resolves. */
   stop(): Promise<void>
   submit(req: BatchRequest): { batchId: string; jobIds: string[] }
+  /** One batch of jobs with their own settings (test cells), in the given order; seeds exactly as given; each job
+   *  carries req.testId and req.tags. Throws on 0 or more than TEST_MAX_CELLS jobs. */
+  submitJobs(req: JobListRequest): { batchId: string; jobIds: string[] }
   list(): Job[]
   others(): OtherJob[]
   status(): ServerStatus[]
@@ -252,4 +266,38 @@ export interface Handoff {
   imageTournament(ids: string[]): Promise<void>
   imageGrid(ids: string[]): Promise<void>
   openInComfy(item: LibraryItem, serverUrl: string): Promise<void>
+}
+
+// ---------------------------------------------------------------------------------------------
+// src/main/tests/*  -> export function createTestService(deps: TestServiceDeps): TestService  (M2)
+// expand.ts is pure (no Electron, no I/O): TestSpec -> cells with final JobSettings and labels. Cell order is
+// row-major; rows = y values x prompts x seeds (outer to inner), columns = x values. Tests and prompt sets are kept
+// in <appDataDir>/tests.json and <appDataDir>/prompt-sets.json (atomic writes, like jobs.json).
+// ---------------------------------------------------------------------------------------------
+export interface TestServiceDeps {
+  appDataDir: string
+  recipes: RecipeService
+  scheduler: Scheduler
+  library: Library
+  /** The LoRA list of a server (online, or the first online one). */
+  loras: (serverId?: string) => Promise<LoraInfo[]>
+  onTests: (tests: TestStatus[]) => void
+  now?: () => number
+  random?: () => number
+}
+
+export interface TestService {
+  /** Reads the LoRA list of the test's server first (trigger words, the rulz-combined check), so it is async. */
+  run(spec: TestSpec): Promise<TestStatus>
+  preview(spec: TestSpec): { cells: number; cols: string[]; rows: string[] }
+  list(): TestStatus[]
+  saveGrid(testId: string, png: Uint8Array): Promise<string>
+  cancel(testId: string): Promise<void>
+  remove(testId: string): void
+  checkpointGroups(serverId?: string): Promise<CheckpointGroup[]>
+  promptSets(): PromptSet[]
+  savePromptSet(set: Omit<PromptSet, 'id'> & { id?: string }): PromptSet[]
+  removePromptSet(id: string): PromptSet[]
+  /** Called by index.ts whenever the scheduler's jobs or the library change; recomputes and emits onTests. */
+  refresh(): void
 }

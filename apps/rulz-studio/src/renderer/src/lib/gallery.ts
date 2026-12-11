@@ -13,6 +13,10 @@ export interface GalleryFilters {
   lora: string
   model: string
   tag: string
+  /** Only the labelled grid pictures of LoRA tests. */
+  gridsOnly: boolean
+  /** Only the pictures (and the grid) of this test; '' for all. */
+  testId: string
   minRating: number
   /** yyyy-mm-dd from a date input, local time; '' for open. */
   from: string
@@ -26,6 +30,8 @@ export const EMPTY_FILTERS: GalleryFilters = {
   lora: '',
   model: '',
   tag: '',
+  gridsOnly: false,
+  testId: '',
   minRating: 0,
   from: '',
   to: '',
@@ -55,6 +61,8 @@ export function filtersToQuery(f: GalleryFilters, offset = 0, limit = PAGE_SIZE)
   if (f.lora.trim()) q.lora = f.lora.trim()
   if (f.model.trim()) q.model = f.model.trim()
   if (f.tag) q.tag = f.tag
+  if (f.gridsOnly) q.kind = 'grid'
+  if (f.testId) q.testId = f.testId
   if (f.minRating > 0) q.minRating = f.minRating
   const from = startOfDay(f.from)
   if (from !== undefined) q.from = from

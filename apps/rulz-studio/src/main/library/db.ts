@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { LibraryItem, LibraryPage, LibraryQuery } from '@shared/types'
 
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 const DEFAULT_LIMIT = 200
 
 const SCHEMA = `
@@ -21,10 +21,13 @@ CREATE TABLE items (
   models_lc TEXT NOT NULL,
   rating INTEGER NOT NULL,
   sidecar TEXT NOT NULL,
-  json TEXT NOT NULL
+  json TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'image',
+  test_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX idx_items_created ON items(created_at);
 CREATE INDEX idx_items_job ON items(job_id);
+CREATE INDEX idx_items_test ON items(test_id);
 CREATE TABLE tags (
   id TEXT NOT NULL,
   tag TEXT NOT NULL,
@@ -33,6 +36,9 @@ CREATE TABLE tags (
 );
 CREATE INDEX idx_tags_lc ON tags(tag_lc);
 `
+
+/** A row here means the index was made empty and has not yet been filled from a readable library folder. */
+const PENDING_SCAN = `CREATE TABLE IF NOT EXISTS scan_pending (x INTEGER NOT NULL); INSERT INTO scan_pending (x) VALUES (1);`
 
 type Row = Record<string, unknown>
 
@@ -49,6 +55,7 @@ function openChecked(path: string): DatabaseSync {
     if (!check || Object.values(check)[0] !== 'ok') throw new Error('damaged')
     db.prepare('SELECT count(*) AS c FROM items').get()
     db.prepare('SELECT count(*) AS c FROM tags').get()
+    db.prepare('SELECT kind, test_id FROM items LIMIT 1').get()
     return db
   } catch (e) {
     db.close()
@@ -70,7 +77,9 @@ function itemRow(item: LibraryItem): unknown[] {
     Object.values(s.models).join('\n').toLowerCase(),
     item.rating,
     item.sidecar,
-    JSON.stringify(item)
+    JSON.stringify(item),
+    item.kind === 'grid' ? 'grid' : 'image',
+    item.testId ?? ''
   ]
 }
 
@@ -81,7 +90,8 @@ function likeEscape(s: string): string {
 export class LibraryIndex {
   private constructor(
     private db: DatabaseSync,
-    /** true when the file was missing, damaged or of another version, so it is empty and must be rebuilt. */
+    /** true when the index is empty and must be rebuilt from the settings files: the file was missing, damaged or of
+     *  another version, and no rebuild from a readable library folder has finished since (see markScanned). */
     readonly fresh: boolean
   ) {}
 
@@ -89,7 +99,8 @@ export class LibraryIndex {
     mkdirSync(dirname(path), { recursive: true })
     if (existsSync(path)) {
       try {
-        return new LibraryIndex(openChecked(path), false)
+        const db = openChecked(path)
+        return new LibraryIndex(db, LibraryIndex.pendingScan(db))
       } catch {
         // fall through: start a new index
       }
@@ -98,7 +109,23 @@ export class LibraryIndex {
     const db = new DatabaseSync(path)
     db.exec(SCHEMA)
     db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(SCHEMA_VERSION)
+    db.exec(PENDING_SCAN)
     return new LibraryIndex(db, true)
+  }
+
+  private static pendingScan(db: DatabaseSync): boolean {
+    const t = db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'scan_pending'").get()
+    if (t === undefined) return false
+    return db.prepare('SELECT 1 AS x FROM scan_pending LIMIT 1').get() !== undefined
+  }
+
+  /** Called once the index has been filled from a readable library folder: from now on it counts as current. */
+  markScanned(): void {
+    try {
+      this.db.exec('DELETE FROM scan_pending')
+    } catch {
+      // an index made before this table existed has nothing to clear
+    }
   }
 
   close(): void {
@@ -124,7 +151,7 @@ export class LibraryIndex {
     this.db
       .prepare(
         `INSERT OR REPLACE INTO items (id, job_id, batch_id, created_at, family, recipe_id, prompt_lc, loras_lc,
-          models_lc, rating, sidecar, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          models_lc, rating, sidecar, json, kind, test_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(...(itemRow(item) as never[]))
     this.db.prepare('DELETE FROM tags WHERE id = ?').run(item.id)
@@ -189,6 +216,14 @@ export class LibraryIndex {
     if (q.tag?.trim()) {
       where.push('id IN (SELECT id FROM tags WHERE tag_lc = ?)')
       args.push(q.tag.trim().toLowerCase())
+    }
+    if (q.kind === 'image' || q.kind === 'grid') {
+      where.push('kind = ?')
+      args.push(q.kind)
+    }
+    if (q.testId) {
+      where.push('test_id = ?')
+      args.push(q.testId)
     }
     if (q.minRating !== undefined && q.minRating > 0) {
       where.push('rating >= ?')

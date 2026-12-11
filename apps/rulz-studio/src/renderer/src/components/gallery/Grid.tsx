@@ -4,6 +4,7 @@ import { api } from '../../lib/api'
 import { cn } from '../../lib/format'
 import { itemTitle } from '../../lib/gallery'
 import { useGallery } from '../../stores/gallery'
+import { Badge } from '../ui'
 
 export function Grid() {
   const items = useGallery((s) => s.items)
@@ -42,6 +43,11 @@ export function Grid() {
                 )}
               >
                 <img src={api().library.mediaUrl(item.id, true)} alt="" loading="lazy" className="size-full object-contain" />
+                {item.kind === 'grid' && (
+                  <span className="absolute top-2 right-2">
+                    <Badge tone="accent">Grid</Badge>
+                  </span>
+                )}
                 {isSelected && (
                   <span className="absolute top-2 left-2 flex size-5 items-center justify-center rounded-full bg-accent text-accent-fg">
                     <Check size={12} />

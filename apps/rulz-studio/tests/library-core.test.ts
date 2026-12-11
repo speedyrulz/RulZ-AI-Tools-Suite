@@ -383,7 +383,8 @@ describe('library query', () => {
     expect(p.items.length).toBe(200)
     expect(p.total).toBe(205)
     expect(lib.query({ limit: 500 }).items.length).toBe(205)
-  })
+    // 205 real file writes: ~2.7 s alone, over the default 5 s when the whole suite runs in parallel
+  }, 30_000)
 })
 
 describe('library trash and thumbnails', () => {

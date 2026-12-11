@@ -3,6 +3,7 @@
 // `studio:event.<name>`. The orchestrator owns this file.
 import type {
   BatchRequest,
+  CheckpointGroup,
   GpuChoice,
   HandoffTargets,
   Job,
@@ -12,11 +13,14 @@ import type {
   LoraInfo,
   OtherJob,
   PreviewFrame,
+  PromptSet,
   RecipeCheck,
   RecipeSummary,
   ServerConfig,
   ServerStatus,
-  StudioSettings
+  StudioSettings,
+  TestSpec,
+  TestStatus
 } from './types'
 
 export interface StudioApi {
@@ -72,6 +76,29 @@ export interface StudioApi {
     /** Opens the item's server page in the browser and shows the picture in Explorer to drop on it. */
     openInComfy(id: string): Promise<void>
   }
+  tests: {
+    /** Checks, expands and queues a test (at most TEST_MAX_CELLS pictures; the page asks above TEST_CONFIRM_CELLS).
+     *  Throws with a plain message when the spec is invalid (unknown LoRA index, variant, empty axis...). */
+    run(spec: TestSpec): Promise<TestStatus>
+    /** How many pictures a spec makes, and its labels, without queueing anything. */
+    preview(spec: TestSpec): Promise<{ cells: number; cols: string[]; rows: string[] }>
+    list(): Promise<TestStatus[]> // newest first
+    /** Saves the grid picture the page drew (PNG bytes) as the test's gallery item; returns its item id.
+     *  Refused when the test already has a grid or the bytes are not a PNG. */
+    saveGrid(testId: string, png: Uint8Array): Promise<string>
+    /** Cancels the test's unfinished cells. */
+    cancel(testId: string): Promise<void>
+    /** Forgets the test (its pictures stay in the gallery). */
+    remove(testId: string): Promise<void>
+    /** LoRA files grouped as saved steps of one run (groups of 2 or more), from the server's LoRA list. */
+    checkpointGroups(serverId?: string): Promise<CheckpointGroup[]>
+  }
+  promptSets: {
+    list(): Promise<PromptSet[]>
+    /** Adds (no id or unknown id) or replaces a set; returns the list. */
+    save(set: Omit<PromptSet, 'id'> & { id?: string }): Promise<PromptSet[]>
+    remove(id: string): Promise<PromptSet[]>
+  }
   settings: {
     get(): Promise<StudioSettings>
     set(patch: Partial<StudioSettings>): Promise<StudioSettings>
@@ -86,6 +113,8 @@ export interface StudioApi {
     preview(cb: (frame: PreviewFrame) => void): () => void
     servers(cb: (status: ServerStatus[]) => void): () => void
     libraryAdded(cb: (items: LibraryItem[]) => void): () => void
+    /** Full list after any change (a cell finished, a grid saved, a test removed). */
+    tests(cb: (tests: TestStatus[]) => void): () => void
   }
 }
 

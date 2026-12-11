@@ -5,11 +5,14 @@ import { useCreate } from './create'
 import { useGallery } from './gallery'
 import { useJobs } from './jobs'
 import { useServers } from './servers'
+import { useTests } from './tests'
 
 /** Loads everything the pages start from. Create comes last: it reads the settings and the recipes. */
 export async function bootStores(): Promise<void> {
   await Promise.all([useApp.getState().init(), useServers.getState().load(), useCatalog.getState().load(), useJobs.getState().load()])
   await useCreate.getState().init()
+  // After the recipes: a finished test without a grid picture is drawn as soon as its list arrives.
+  await useTests.getState().load()
 }
 
 /** Subscribes to the main process's events once; returns the unsubscribe function. */
@@ -22,6 +25,7 @@ export function startEvents(): () => void {
       useServers.getState().setStatuses(statuses)
       useCreate.getState().scheduleCheck()
     }),
+    on.tests((tests) => useTests.getState().setTests(tests)),
     on.libraryAdded((items) => {
       useCreate.getState().onLibraryAdded(items)
       useGallery.getState().onLibraryAdded(items)

@@ -7,6 +7,7 @@ import type { Scheduler, Library } from './contracts'
 import { createLibrary } from './library'
 import { createRecipes } from './recipes'
 import { createScheduler } from './scheduler'
+import { createTestService, type TestServiceImpl } from './tests'
 import { createFileSize } from './integrations/wslFiles'
 import { createHandoff } from './integrations/handoff'
 import { createLoraCatalog } from './integrations/loras'
@@ -16,13 +17,13 @@ import { createModelService } from './models'
 import { createServerRegistry, detectWsl } from './servers'
 import { loadSettings } from './settings'
 import { makeThumbnail } from './thumbnails'
-import { indexHtmlPath, isAllowedExternal, isTrustedSender, isTrustedUrl, type SenderEventLike, type TrustedPage } from './trust'
+import { indexHtmlPath, isAllowedExternal, isTrustedSender, isTrustedUrl, mediaCorsOrigin, type SenderEventLike, type TrustedPage } from './trust'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 // Must be registered before the app is ready.
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'studio-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
+  { scheme: 'studio-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }
 ])
 
 const primary = app.requestSingleInstanceLock()
@@ -152,7 +153,15 @@ function registerMediaScheme(lib: Library): void {
       if (params.length > 0 && !thumb) return notFound()
       const path = thumb ? await lib.thumbnailPath(itemId) : lib.filePath(itemId)
       if (!path || !existsSync(path)) return notFound()
-      return await net.fetch(pathToFileURL(path).toString())
+      const res = await net.fetch(pathToFileURL(path).toString())
+      // the Test page draws gallery pictures onto a canvas and exports it: the pictures must not taint it, so the
+      // app's own page (and no other) may read them
+      const headers = new Headers(res.headers)
+      headers.delete('Access-Control-Allow-Origin')
+      const allow = mediaCorsOrigin(request.headers.get('Origin'), trustedPage())
+      if (allow) headers.set('Access-Control-Allow-Origin', allow)
+      headers.append('Vary', 'Origin')
+      return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
     } catch {
       return notFound()
     }
@@ -178,7 +187,11 @@ async function main(): Promise<void> {
     appDataDir: userData,
     getSettings: settings.get,
     trash: (p) => shell.trashItem(p),
-    makeThumbnail
+    makeThumbnail,
+    recipeInfo: (recipeId) => {
+      const r = recipes.get(recipeId)
+      return r ? { family: r.family, label: r.label } : undefined
+    }
   })
   const lib = library
   const loras = createLoraCatalog({ appDataDir: userData, modelLibraryIndexPath: modelLibraryIndexPath(appData) })
@@ -193,6 +206,7 @@ async function main(): Promise<void> {
     localAppData: process.env.LOCALAPPDATA
   })
 
+  let tests: TestServiceImpl | undefined
   const sched = createScheduler({
     appDataDir: userData,
     servers: () => servers.handles(),
@@ -201,10 +215,16 @@ async function main(): Promise<void> {
     loraInfo: (file) => loras.get(file),
     getSettings: settings.get,
     fileSize: createFileSize(),
-    onJobs: (jobs) => send('jobs', jobs),
+    onJobs: (jobs) => {
+      send('jobs', jobs)
+      tests?.refresh()
+    },
     onPreview: (frame) => send('preview', frame),
     onServers: (status) => send('servers', status),
-    onLibraryAdded: (items) => send('libraryAdded', items)
+    onLibraryAdded: (items) => {
+      send('libraryAdded', items)
+      tests?.libraryChanged(items.map((i) => i.testId).filter((t): t is string => !!t))
+    }
   })
   scheduler = sched
 
@@ -215,13 +235,40 @@ async function main(): Promise<void> {
     isOnline: (id) => sched.status().some((s) => s.id === id && s.online)
   })
 
+  tests = createTestService({
+    appDataDir: userData,
+    recipes,
+    scheduler: sched,
+    library: lib,
+    loras: (serverId) => models.loras(serverId),
+    onTests: (list) => send('tests', list),
+    onLibraryAdded: (items) => send('libraryAdded', items)
+  })
+  const testService = tests
+  // a picture trashed in the Gallery, or a rebuild, changes what the tests see in the library
+  const ipcLibrary: Library = {
+    ...lib,
+    async trash(ids) {
+      const testIds = ids.map((id) => lib.get(id)?.testId).filter((t): t is string => !!t)
+      const r = await lib.trash(ids)
+      testService.libraryChanged(testIds)
+      return r
+    },
+    async rebuild() {
+      const r = await lib.rebuild()
+      testService.libraryChanged()
+      return r
+    }
+  }
+
   const handlers = createHandlers({
     servers,
     scheduler: sched,
+    tests: testService,
     recipes,
     models,
     loras,
-    library: lib,
+    library: ipcLibrary,
     handoff,
     settings,
     version: app.getVersion(),

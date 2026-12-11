@@ -30,6 +30,19 @@ export function isTrustedUrl(url: string, page: TrustedPage): boolean {
   return u.pathname.toLowerCase() === want.pathname.toLowerCase() && u.host === want.host
 }
 
+/** The value for Access-Control-Allow-Origin on a studio-media: answer, or undefined for none. Only the app's own
+ *  page may read the pictures (the Test page draws them onto a canvas): in dev that is the dev server's origin, in a
+ *  built app the page is a file: page, whose request Origin is the string 'null'. Any other origin gets no header. */
+export function mediaCorsOrigin(requestOrigin: string | null | undefined, page: TrustedPage): string | undefined {
+  if (!requestOrigin) return undefined
+  if (page.devUrl) {
+    const dev = parse(page.devUrl)
+    return dev && (dev.protocol === 'http:' || dev.protocol === 'https:') && requestOrigin === dev.origin ? requestOrigin : undefined
+  }
+  // the built app's page is a file: page and sends Origin null; the app loads no other file: or sandboxed pages
+  return requestOrigin === 'null' ? 'null' : undefined
+}
+
 export function indexHtmlPath(dirname: string): string {
   return join(dirname, '../renderer/index.html')
 }

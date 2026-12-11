@@ -8,6 +8,7 @@ import { bootStores } from '@renderer/stores/events'
 import { resetGalleryModule, useGallery } from '@renderer/stores/gallery'
 import { useJobs } from '@renderer/stores/jobs'
 import { useServers } from '@renderer/stores/servers'
+import { resetTestsModule, useTests } from '@renderer/stores/tests'
 
 export interface Harness {
   fake: FakeStudio
@@ -19,6 +20,7 @@ export interface Harness {
 export async function boot(): Promise<Harness> {
   resetCreateModule()
   resetGalleryModule()
+  resetTestsModule()
   const fake = createFakeStudio()
   setApi(fake)
   const errors: string[] = []
@@ -30,6 +32,7 @@ export async function boot(): Promise<Harness> {
   useJobs.setState(useJobs.getInitialState(), true)
   useCreate.setState(useCreate.getInitialState(), true)
   useGallery.setState(useGallery.getInitialState(), true)
+  useTests.setState(useTests.getInitialState(), true)
   await bootStores()
   // Folder lists load without being awaited by init.
   await Promise.resolve()
@@ -40,5 +43,6 @@ export async function boot(): Promise<Harness> {
 export function teardown(): void {
   resetCreateModule()
   resetGalleryModule()
+  resetTestsModule()
   setApi(null)
 }

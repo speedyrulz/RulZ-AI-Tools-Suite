@@ -3,7 +3,7 @@ import { create } from 'zustand'
 import { api } from '../lib/api'
 import { guard } from '../lib/notify'
 
-export type Page = 'create' | 'queue' | 'gallery' | 'settings'
+export type Page = 'create' | 'test' | 'queue' | 'gallery' | 'settings'
 
 interface AppState {
   page: Page

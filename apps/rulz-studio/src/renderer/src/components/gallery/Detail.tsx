@@ -3,9 +3,11 @@ import {
   ChevronRight,
   Dices,
   ExternalLink,
+  FlaskConical,
   FolderOpen,
   Images,
   Layers,
+  LayoutGrid,
   Send,
   Star,
   Trash2,
@@ -20,6 +22,7 @@ import { guard } from '../../lib/notify'
 import { useApp } from '../../stores/app'
 import { useCreate } from '../../stores/create'
 import { useGallery } from '../../stores/gallery'
+import { useTests } from '../../stores/tests'
 import { Badge, Button, ConfirmDialog, Dialog, Input, Spinner, Tooltip } from '../ui'
 import type { LibraryItem } from '@shared/types'
 
@@ -143,8 +146,42 @@ function Settings({ item }: { item: LibraryItem }) {
   )
 }
 
+/** What a grid picture is: the test it belongs to, its size, and ways to its pictures. */
+export function GridInfo({ item }: { item: LibraryItem }) {
+  const test = useTests((s) => s.tests.find((t) => t.run.id === item.testId))
+  const showTest = useGallery((s) => s.showTest)
+  const showInTestPage = useTests((s) => s.showInTestPage)
+  const testId = item.testId ?? item.batchId
+  // the grid's own copy of the test keeps the labels after the test is removed from the Test page
+  const run = test?.run ?? item.test
+  return (
+    <div className="space-y-2 rounded-lg border border-border bg-panel-2 p-3">
+      <div className="flex items-center gap-2 text-[13px] font-medium">
+        <LayoutGrid size={16} />
+        {run ? run.spec.name : 'LoRA test grid'}
+      </div>
+      <p className="text-xs text-muted tabular-nums">
+        {run ? `${run.cols.length} columns x ${run.rows.length} rows, ${run.cells.length} pictures` : ''}
+        {!test && (run ? ' · removed from the Test page; its pictures and this grid are kept.' : 'This test was removed from the Test page, but its pictures and this grid are kept.')}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" onClick={() => showTest(testId)}>
+          <Images size={14} />
+          Show pictures
+        </Button>
+        <Button size="sm" disabled={!test} onClick={() => showInTestPage(testId)}>
+          <FlaskConical size={14} />
+          Open in Test page
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) {
   const targets = useApp((s) => s.targets)
+  const openWithItem = useTests((s) => s.openWithItem)
+  const isGrid = item.kind === 'grid'
   const applyItem = useCreate((s) => s.applyItem)
   const sameNew = useCreate((s) => s.sameWithNewSeed)
   const variations = useCreate((s) => s.variations)
@@ -172,13 +209,21 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
           <Wand2 size={16} />
           Use these settings
         </Button>
-        <Button onClick={() => void sameNew(item)}>
-          <Dices size={16} />
-          Same with a new seed
-        </Button>
-        <Button onClick={() => void variations(item)}>
-          <Layers size={16} />
-          Variations
+        {!isGrid && (
+          <Button onClick={() => void sameNew(item)}>
+            <Dices size={16} />
+            Same with a new seed
+          </Button>
+        )}
+        {!isGrid && (
+          <Button onClick={() => void variations(item)}>
+            <Layers size={16} />
+            Variations
+          </Button>
+        )}
+        <Button onClick={() => openWithItem(item)}>
+          <FlaskConical size={16} />
+          Test these settings
         </Button>
       </div>
       <div className="flex flex-wrap gap-2">
@@ -266,6 +311,7 @@ export function DetailDialog() {
           </div>
           <div className="min-w-0 space-y-5">
             <RatingStars value={item.rating} onChange={(n) => void setRating(item.id, n)} />
+            {item.kind === 'grid' && <GridInfo item={item} />}
             <TagEditor item={item} />
             <Actions item={item} onClose={close} />
             <Settings item={item} />
