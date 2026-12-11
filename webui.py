@@ -222,8 +222,8 @@ def download_files(cfg: TrainConfig) -> str:
     try:
         with modelstore.activity("a model download from the WebUI"):
             return _download_files(cfg)
-    except modelstore.CleanupBusy:
-        return f"Download not started: {modelstore.BUSY_MESSAGE}"
+    except modelstore.CleanupBusy as e:
+        return f"Download not started: {e}"
 
 
 def _download_files(cfg: TrainConfig) -> str:
@@ -707,10 +707,10 @@ def start_training(cfg: TrainConfig, defer: bool = False) -> str:
     try:
         with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT), JOB.start_lock:
             return _start_training(cfg, defer=defer)
-    except modelstore.CleanupBusy:
+    except modelstore.CleanupBusy as e:
         if defer:
-            raise StartDeferred(modelstore.BUSY_MESSAGE) from None
-        return f"Not started: {modelstore.BUSY_MESSAGE}"
+            raise StartDeferred(str(e)) from None
+        return f"Not started: {e}"
 
 
 def start_training_result(cfg: TrainConfig) -> dict:
@@ -721,8 +721,8 @@ def start_training_result(cfg: TrainConfig) -> dict:
     try:
         guard = modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT)
         guard.__enter__()  # (before the start lock: the order every holder of both takes)
-    except modelstore.CleanupBusy:
-        return {"ok": False, "message": f"Not started: {modelstore.BUSY_MESSAGE}", "job_dir": None}
+    except modelstore.CleanupBusy as e:
+        return {"ok": False, "message": f"Not started: {e}", "job_dir": None}
     try:
         with JOB.start_lock:
             before = JOB.proc
@@ -843,10 +843,10 @@ def _start_run(cfg: TrainConfig, recovery_note: str | None = None, defer: bool =
     try:
         with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT):
             return _start_run_checked(cfg, recovery_note)
-    except modelstore.CleanupBusy:
+    except modelstore.CleanupBusy as e:
         if defer:
-            raise StartDeferred(modelstore.BUSY_MESSAGE) from None
-        return {"ok": False, "message": f"Not started: {modelstore.BUSY_MESSAGE}", "job_dir": None}
+            raise StartDeferred(str(e)) from None
+        return {"ok": False, "message": f"Not started: {e}", "job_dir": None}
 
 
 def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None) -> dict:
@@ -1057,8 +1057,8 @@ def queue_add_result(cfg: TrainConfig) -> dict:
     try:
         with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT):
             return _queue_add_locked(cfg)
-    except modelstore.CleanupBusy:
-        return {"ok": False, "message": f"Not queued: {modelstore.BUSY_MESSAGE}", "entry": None}
+    except modelstore.CleanupBusy as e:
+        return {"ok": False, "message": f"Not queued: {e}", "entry": None}
 
 
 def _queue_add_locked(cfg: TrainConfig) -> dict:
@@ -1726,8 +1726,8 @@ def download_model(model_path: str, arch: str | None = None) -> str:
     try:
         with modelstore.activity("a model download from the WebUI"):
             return _download_model(model_path, arch)
-    except modelstore.CleanupBusy:
-        return f"Failed: {modelstore.BUSY_MESSAGE}"
+    except modelstore.CleanupBusy as e:
+        return f"Failed: {e}"
 
 
 def _download_model(model_path: str, arch: str | None = None) -> str:
@@ -16179,8 +16179,8 @@ def lt_start(spec: dict, held: dict[str, str], base: Path | None = None, launch=
     try:  # a deletion of downloaded models (a rental) must not run beside a test's start; its lock comes first
         with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT), JOB.start_lock:
             return _lt_start_checked(spec, held, base, launch, held_fn)
-    except modelstore.CleanupBusy:
-        return None, f"Not started: {modelstore.BUSY_MESSAGE}"
+    except modelstore.CleanupBusy as e:
+        return None, f"Not started: {e}"
 
 
 def _lt_start_checked(spec: dict, held: dict[str, str], base: Path, launch, held_fn) -> tuple[str | None, str]:
@@ -17049,8 +17049,8 @@ def it_start(path, lambdas, top_k, threshold, lowrank: bool, device: str, held: 
         with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT), JOB.start_lock:
             return _it_start_checked(path, lambdas, top_k, threshold, lowrank, device, held, root, launch, now,
                                      held_fn)
-    except modelstore.CleanupBusy:
-        return None, f"Not started: {modelstore.BUSY_MESSAGE}"
+    except modelstore.CleanupBusy as e:
+        return None, f"Not started: {e}"
 
 
 def _it_start_checked(path, lambdas, top_k, threshold, lowrank, device, held, root, launch, now,
@@ -18596,7 +18596,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             ui.notify(str(e), type="warning")
             return
         if target != "fleet":
-            done = queue_again_here(picked, state["runs"], seeds_text, experiment)
+            done = await run.io_bound(queue_again_here, picked, state["runs"], seeds_text, experiment)
             refused = done["refused"]
             ui.notify(done["message"], type="warning" if refused else "positive", multi_line=True,
                       timeout=12000 if refused else 5000)
@@ -22015,11 +22015,11 @@ def build_page(local: bool = True):
             ui.notify(emptied_notice(cfg, f.emptied), type="warning", multi_line=True)
         return cfg
 
-    def queue_job() -> bool:
+    async def queue_job() -> bool:
         cfg = form_config()
         if cfg is None:
             return False
-        ok, status_msg.text = queue_run(cfg)
+        ok, status_msg.text = await run.io_bound(queue_run, cfg)  # (off the event loop: it may wait for a lock)
         ui.notify(status_msg.text, type="positive" if ok else "warning")
         return ok
 
@@ -22043,7 +22043,7 @@ def build_page(local: bool = True):
             dlg.delete()
             if not go:
                 return False
-        status_msg.text = start_training(cfg)
+        status_msg.text = await run.io_bound(start_training, cfg)  # (off the event loop: it may wait for a lock)
         started = status_msg.text.startswith("Started")
         ui.notify(status_msg.text, type="positive" if started else "warning")
         if started:

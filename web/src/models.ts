@@ -24,6 +24,8 @@ export interface Checklist {
   entries: ModelEntry[]
   ticked_bytes: number
   ask_on_model_change: boolean
+  /** The server's Train draft could not be turned into settings: nothing can be ticked. */
+  draft_unreadable?: boolean
 }
 
 export interface DeleteResult {

@@ -618,10 +618,50 @@ def test_a_start_waits_for_another_start_without_calling_it_a_deletion(store):
     assert held.wait(5)
     threading.Timer(1.5, release.set).start()
     t0 = time.monotonic()
-    with ms.start_guard(wait=0.3, lock_file=lock):  # past its 0.3 s: no deletion runs, so it goes on waiting
+    with ms.start_guard(wait=0.3, lock_file=lock, patient=True):  # an automatic start: no deletion, so it waits on
         waited = time.monotonic() - t0
     t.join(5)
     assert waited >= 1.0
+
+
+def test_an_interactive_start_waits_only_its_wait_and_says_why(store):
+    lock = store["lock"]
+    held, release = threading.Event(), threading.Event()
+
+    def other_start():
+        with ms.start_guard(wait=0, lock_file=lock):
+            held.set()
+            release.wait(10)
+
+    t = threading.Thread(target=other_start)
+    t.start()
+    assert held.wait(5)
+    t0 = time.monotonic()
+    with pytest.raises(ms.CleanupBusy) as busy:
+        with ms.start_guard(wait=0.3, lock_file=lock):
+            pass
+    assert time.monotonic() - t0 < 2
+    assert str(busy.value) == ms.START_BUSY_MESSAGE  # no deletion runs: never "being deleted"
+    with pytest.raises(ms.CleanupBusy) as busy:
+        with ms.activity("x", wait=0.3, lock_file=lock, root=store["root"]):
+            pass
+    assert str(busy.value) == ms.START_BUSY_MESSAGE
+    release.set()
+    t.join(5)
+    with ms.cleanup_lock(lock_file=lock):  # a deletion: now the start says so
+        done = []
+
+        def try_start():
+            try:
+                with ms.start_guard(wait=0.2, lock_file=lock):
+                    done.append("started")
+            except ms.CleanupBusy as e:
+                done.append(str(e))
+
+        t = threading.Thread(target=try_start)
+        t.start()
+        t.join(5)
+    assert done == [ms.BUSY_MESSAGE]
 
 
 def test_an_activity_refuses_deletions_while_it_lasts_and_waits_for_one(store):

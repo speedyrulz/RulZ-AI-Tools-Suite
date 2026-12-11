@@ -85,6 +85,7 @@ DELETE_WAIT = 30.0  # a deletion waits this long for starts (and the queue's tic
 ACTIVITY_NAME = Path("output") / "_model_activity"  # in-process downloads that hold models: one file each
 AUTO_WAIT = 600.0  # an automatic start (agent) waits up to this long
 BUSY_MESSAGE = "Models are being deleted to free disk; try again in a moment."
+START_BUSY_MESSAGE = "The trainer is busy starting another run; try again in a moment."
 
 WEIGHT_SUFFIXES = (".safetensors", ".gguf", ".bin", ".pt", ".ckpt", ".pth")
 PARTIAL_SUFFIXES = (".part", ".incomplete", ".fpart", ".fmap")
@@ -114,7 +115,13 @@ FILE_EXT_RE = re.compile(r"\.(safetensors|gguf|bin|pt|pth|ckpt|json|txt|yaml|yml
 
 
 class CleanupBusy(Exception):
-    """The cleanup lock was not free in time: a deletion (or a start, for the cleaner) holds it."""
+    """The cleanup lock was not free in time: a deletion (or a start, for the cleaner) holds it. Raised by start_guard
+    and activity, its text says which (busy_message): show str(e)."""
+
+
+def busy_message(lock_file=None) -> str:
+    """What a refused start says: BUSY_MESSAGE only while a deletion really runs, else START_BUSY_MESSAGE."""
+    return BUSY_MESSAGE if cleanup_running(lock_file) else START_BUSY_MESSAGE
 
 
 # ---------------------------------------------------------------- entries
@@ -866,7 +873,7 @@ def _start_hold(lock_file, wait: float):
         except CleanupBusy:
             waited = time.monotonic() - begun
             if (cleanup_running(lock_file) and waited >= wait) or waited >= max(float(wait), AUTO_WAIT):
-                raise
+                raise CleanupBusy(busy_message(lock_file)) from None
             if wait <= 0:
                 time.sleep(0.1)  # (a try that does not wait: do not spin)
     try:
@@ -875,14 +882,30 @@ def _start_hold(lock_file, wait: float):
         ctx.__exit__(None, None, None)
 
 
-def start_guard(*, wait: float = INTERACTIVE_WAIT, lock_file=None):
+@contextlib.contextmanager
+def _bounded_hold(lock_file, wait: float):
+    """An interactive hold: never waits past `wait` (a click on the WebUI's event loop must not hang), then
+    CleanupBusy with busy_message's text."""
+    try:
+        ctx = _hold(lock_file, wait)
+        ctx.__enter__()
+    except CleanupBusy:
+        raise CleanupBusy(busy_message(lock_file)) from None
+    try:
+        yield
+    finally:
+        ctx.__exit__(None, None, None)
+
+
+def start_guard(*, wait: float = INTERACTIVE_WAIT, lock_file=None, patient: bool = False):
     """Hold around a start's "check + announce" (the job / state file written, the process started): a cleanup then
-    sees the start, or the start waits for the cleanup to end. CleanupBusy after `wait` seconds of a deletion running
-    (a start or the queue's tick holding the lock is waited for longer: _start_hold). Off a rental (on_rental) no
-    deletion can ever run: nothing is held at all."""
+    sees the start, or the start waits for the cleanup to end. CleanupBusy (its text: busy_message) after `wait`
+    seconds. patient=True (automatic starts off the event loop: the agent): a start or the queue's tick holding the
+    lock is waited for longer (_start_hold, up to AUTO_WAIT). Off a rental (on_rental) no deletion can ever run:
+    nothing is held at all."""
     if not on_rental():
         return contextlib.nullcontext()
-    return _start_hold(lock_file, wait)
+    return _start_hold(lock_file, wait) if patient else _bounded_hold(lock_file, wait)
 
 
 def cleanup_running(lock_file=None) -> bool:
@@ -913,7 +936,7 @@ _activity_lock = threading.Lock()
 
 
 @contextlib.contextmanager
-def activity(what: str, *, wait: float = INTERACTIVE_WAIT, lock_file=None, root=None):
+def activity(what: str, *, wait: float = INTERACTIVE_WAIT, lock_file=None, root=None, patient: bool = False):
     """Mark work in this process that holds or writes models (a download the WebUI runs itself): it starts under the
     lock (CleanupBusy while a deletion runs, after `wait`), and while it lasts a file in output/_model_activity says
     so; global_busy then refuses every deletion. A file left by a crash names a dead pid and is ignored."""
@@ -925,7 +948,7 @@ def activity(what: str, *, wait: float = INTERACTIVE_WAIT, lock_file=None, root=
         _activity_count[0] += 1
         n = _activity_count[0]
     path = folder / f"{os.getpid()}-{threading.get_ident()}-{n}.json"
-    with _start_hold(lock_file, wait):
+    with (_start_hold(lock_file, wait) if patient else _bounded_hold(lock_file, wait)):
         _write_json(path, {"pid": os.getpid(), "create_time": _create_time(os.getpid()), "what": str(what),
                            "started": time.time()})
     try:

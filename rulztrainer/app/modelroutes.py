@@ -57,12 +57,38 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             raise ApiError(409, "stale", "The settings changed; try again.")
         return [out]
 
+    def server_config():
+        """(the server's current draft as a TrainConfig, unreadable): whatever revision it is at, so a client that
+        sends no draft, an old one, or none at all cannot delete the model the Train page is set to. (None, False)
+        when there is no draft at all; (None, True) when it exists but its config cannot be built."""
+        try:
+            d = ui.draft()
+        except Exception:  # noqa: BLE001 - no draft at all
+            return None, False
+        for _ in range(3):  # (a change between reading the rev and the config: read again)
+            try:
+                status, out = d.config_checked(d.id, d.rev)
+            except Exception:  # noqa: BLE001
+                return None, True
+            if status == 200:
+                return out, False
+        return None, True
+
     def plain(configs: list) -> dict:
+        ask = modelstore.load_settings(settings_path())["ask_on_model_change"]
         if not rental():
             return {"on_rental": False, "busy": [], "unresolved": [], "entries": [], "ticked_bytes": 0,
-                    "ask_on_model_change": modelstore.load_settings(settings_path())["ask_on_model_change"]}
-        out = modelstore.checklist(configs, models_dir(), vast=vast)
-        out["ask_on_model_change"] = modelstore.load_settings(settings_path())["ask_on_model_change"]
+                    "ask_on_model_change": ask, "draft_unreadable": False}
+        mine, unreadable = server_config()
+        out = modelstore.checklist(configs or ([mine] if mine is not None else []), models_dir(), vast=vast)
+        out["ask_on_model_change"] = ask
+        out["draft_unreadable"] = unreadable
+        if unreadable:  # (nothing can be ticked without knowing what the Train page needs)
+            out["ticked_bytes"] = 0
+            for e in out["entries"]:
+                e["selectable"] = False
+                e["ticked"] = False
+                e["status"] = e["status"] or "your Train settings could not be read"
         return out
 
     @api.get("/models/downloaded")
@@ -99,6 +125,11 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         if not manual and not has_draft:
             raise ApiError(400, "bad_request", 'Name the draft ({"id", "rev"}) the new pick is on, or send "manual": true.')
         configs = configs_of({k: v for k, v in body.items() if k not in ("ids", "manual")}, set())
+        mine, unreadable = server_config()
+        if unreadable:
+            raise ApiError(409, "refused", "Your Train settings could not be read, so nothing was deleted.")
+        if mine is not None and not configs:  # (a client draft that matched is this same draft)
+            configs = [mine]
         result = modelstore.delete(ids, models_dir(), None, configs, vast=vast)
         return reply(result.to_dict())
 

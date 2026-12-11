@@ -139,12 +139,16 @@ export function ModelCleanupHost() {
  * When the draft's settings cannot be read the plain list is shown with `unread` set: nothing is ticked then.
  */
 async function read(): Promise<{ list: Checklist; draft: { id: string; rev: number } | null; unread: boolean }> {
-  await draftStore.settle().catch(() => false)
+  const sent = await draftStore.settle().catch(() => false) // (false: a change of the Train page was not sent)
   const d = draftStore.current()
-  if (!d) return { list: relabelOwn(await fetchList()), draft: null, unread: false }
+  if (!d) {
+    const l = await fetchList()
+    return { list: relabelOwn(l), draft: null, unread: !sent || !!l.draft_unreadable }
+  }
   const draft = { id: d.id, rev: d.rev }
   try {
-    return { list: relabelOwn(await fetchChecklist(draft)), draft, unread: false }
+    const l = await fetchChecklist(draft)
+    return { list: relabelOwn(l), draft, unread: !sent || !!l.draft_unreadable }
   } catch (e) {
     if (!(e instanceof ApiError) || (e.status !== 400 && e.status !== 409)) throw e
     return { list: relabelOwn(await fetchList()), draft: null, unread: true }
@@ -154,7 +158,6 @@ async function read(): Promise<{ list: Checklist; draft: { id: string; rev: numb
 /** The Settings page's "Downloaded models" card (rental only): the same rows with a total, Delete ticked and Refresh. */
 export function ModelsCard() {
   const [list, setList] = useState<Checklist | null>(null)
-  const [draft, setDraft] = useState<{ id: string; rev: number } | null>(null) // the Train draft the list protects
   const [unread, setUnread] = useState(false)
   const [ticks, setTicks] = useState<Set<string>>(new Set())
   const [error, setError] = useState('')
@@ -163,7 +166,7 @@ export function ModelsCard() {
   const [result, setResult] = useState<{ r: DeleteResult; labels: Record<string, string> } | null>(null)
   const load = useCallback(() => {
     setBusy(true)
-    read().then((r) => { setList(r.list); setDraft(r.draft); setUnread(r.unread); setTicks(r.unread ? new Set() : initialTicks(r.list)); setError('') }, (e: unknown) => setError(errText(e))).finally(() => setBusy(false))
+    read().then((r) => { setList(r.list); setUnread(r.unread); setTicks(r.unread ? new Set() : initialTicks(r.list)); setError('') }, (e: unknown) => setError(errText(e))).finally(() => setBusy(false))
   }, [])
   useEffect(() => { load() }, [load])
   if (!list) return error ? <section className="st-card md-card" id="downloaded-models" aria-label="Downloaded models"><p className="st-err" role="alert"><I.Error className="rz-icon" aria-hidden />{error}</p></section> : null
@@ -184,13 +187,16 @@ export function ModelsCard() {
     setBusy(true)
     const labels = labelsOf(list)
     try {
-      const r = await deleteModels(ids, draft ?? undefined, true)
+      // the Train draft as it is now (the server protects its model whatever is sent; a draft that cannot be sent: no deletion)
+      if (!(await draftStore.settle().catch(() => false))) throw new ApiError(409, 'refused', DRAFT_UNREAD)
+      const d = draftStore.current()
+      const r = await deleteModels(ids, d ? { id: d.id, rev: d.rev } : undefined, true)
       setResult({ r, labels })
       if (r.deleted.length) refreshMachine()
     } catch (e) {
       setResult({ r: { freed_bytes: 0, deleted: [], refused: [], failed: [], error: errText(e), unresolved: [] }, labels })
     }
-    read().then((r) => { setList(r.list); setDraft(r.draft); setUnread(r.unread); setTicks(r.unread ? new Set() : initialTicks(r.list)) }, () => undefined).finally(() => setBusy(false))
+    read().then((r) => { setList(r.list); setUnread(r.unread); setTicks(r.unread ? new Set() : initialTicks(r.list)) }, () => undefined).finally(() => setBusy(false))
   }
   return (
     <section className="st-card md-card" id="downloaded-models" aria-label="Downloaded models">

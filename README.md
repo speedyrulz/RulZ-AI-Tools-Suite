@@ -428,7 +428,9 @@ While a run, a LoRA test or a probe is going, nothing is deleted. When the train
 queued run needs, nothing can be ticked. *Don't ask again* turns the question off. The same list, with *Ask
 when I change models* to turn it back on, is on the Monitor (*Downloaded models*) and in the new UI's Settings
 (the drive icon beside the disk chip opens it); there the model set on the Train page is kept. A sent file
-cannot be downloaded again, so it is never ticked for you. The home PC never shows any of this.
+cannot be downloaded again, so it is never ticked for you. The home PC never shows any of this. Runs still
+waiting in your PC's Fleet queue are not known to the instance until they are sent, so their models are not
+kept for them.
 
 **CPU quota.** A vast.ai container can show every CPU of its host while its quota is smaller (24 CPUs shown, 11.5
 allowed). PyTorch starts one thread per CPU it sees, and with too many threads its work on the CPU crawls: embedding
