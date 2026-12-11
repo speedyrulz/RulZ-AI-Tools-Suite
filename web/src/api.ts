@@ -38,6 +38,16 @@ export async function sendJson<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', p
   return body as T
 }
 
+/** A DELETE that is sent even while the page closes (keepalive) and never throws: for ending a server-side session
+ * when its view goes away. Best effort: the server also drops idle sessions on its own. */
+export function endQuietly(path: string): void {
+  try {
+    void fetch(path, { method: 'DELETE', headers: { 'X-RulZ-Token': readToken() }, cache: 'no-store', keepalive: true }).catch(() => undefined)
+  } catch {
+    // nothing to do: the session times out on the server
+  }
+}
+
 /** A run id in a path: encoded as one segment ("history:x" -> "history%3Ax"). */
 export function runPath(id: string, rest = ''): string {
   return `/api/v1/runs/${encodeURIComponent(id)}${rest}`

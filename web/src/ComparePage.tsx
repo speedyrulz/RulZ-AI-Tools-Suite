@@ -8,7 +8,9 @@ import {
   addEntry, compareAddress, defaultStep, DASH_SVG, DASH_WORDS, Entry, isRaceAnswer, lastStep, MAX_RUNS, neighbourStep, parseRuns, probeSteps,
   REFUSE_RACE, removeEntry, sliderMax, slotLook, StepRun
 } from './compareModel'
+import { BlindChooser, BlindView, Started } from './BlindCompare'
 import { PickPanel } from './ComparePick'
+import { YourVotes } from './YourVotes'
 import { PictureGrid, PicRun } from './ComparePictures'
 import { readSmooth } from './ChartsView'
 import { groupInt } from './format'
@@ -96,6 +98,10 @@ export function ComparePage() {
   const scale = useScale(active.map((e) => e.id), scaleOn, liveSignature(slices, active.map((e) => e.id)))
   const [userStep, setUserStep] = useState<number | null>(null)
   const [pick, setPick] = useState<string | null>(null)
+  // Blind compare: the chooser, then the blind view; Your votes is read again when a session closes
+  const [blind, setBlind] = useState<'choose' | Started | null>(null)
+  const [votesOpen, setVotesOpen] = useState(true)
+  const [votesVersion, setVotesVersion] = useState(0)
 
   const runs = useMemo(() => active.map((e) => {
     const s = slices[e.id]
@@ -163,6 +169,9 @@ export function ComparePage() {
           <option value="">{full ? `At most ${MAX_RUNS} runs` : 'Add run'}</option>
           {addable.map((r) => <option key={r.id} value={r.id} disabled={!!r.race}>{(r.label || r.name || r.job)}{r.race ? ` (${REFUSE_RACE})` : ''}</option>)}
         </select>
+        <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={!active.length} title="Vote on two sides' probe pictures with the names hidden" onClick={() => setBlind('choose')}>
+          <I.EyeOff className="rz-icon" aria-hidden />Blind compare
+        </button>
       </div>
       {listFailed && (
         <p className="cp-banner" role="alert">
@@ -175,6 +184,7 @@ export function ComparePage() {
       {entries.length === 0 && (
         <div className="cp-body">
           <div className="rp-empty rp-empty--page"><I.GitCompare className="rz-icon" aria-hidden /><span>Tick two or more runs on Runs, or add runs here.</span></div>
+          <YourVotes runs={[]} version={votesVersion} onChanged={() => setVotesVersion((n) => n + 1)} open={votesOpen} onOpen={setVotesOpen} />
         </div>
       )}
 
@@ -206,7 +216,21 @@ export function ComparePage() {
           ))}
 
           <PictureGrid runs={picRuns} step={step} phone={phone} onPick={setPick} />
+          <YourVotes runs={active.map((e) => ({ id: e.id, slot: e.slot, recordId: typeof slices[e.id]?.answer?.record?.id === 'string' ? (slices[e.id]!.answer!.record!.id as string) : null }))}
+            version={votesVersion} onChanged={() => setVotesVersion((n) => n + 1)} open={votesOpen} onOpen={setVotesOpen} />
         </div>
+      )}
+      {blind === 'choose' && (
+        <BlindChooser runs={active.map((e) => ({ id: e.id, name: nameOf(e.id) }))} step={step} onClose={() => setBlind(null)} onStart={(a) => setBlind(a)} />
+      )}
+      {blind && blind !== 'choose' && (
+        <BlindView key={blind.session} start={blind}
+          onClose={() => { setBlind(null); setVotesVersion((n) => n + 1) }}
+          onAgain={() => { setBlind('choose'); setVotesVersion((n) => n + 1) }}
+          onShowVotes={() => {
+            setBlind(null); setVotesOpen(true); setVotesVersion((n) => n + 1)
+            window.setTimeout(() => document.getElementById('cp-votes')?.scrollIntoView({ block: 'start' }), 50)
+          }} />
       )}
       {pickRun && <PickPanel id={pickRun.id} name={pickRun.name} look={slotLook(pickRun.slot)} answer={pickRun.answer} step={step} onClose={() => setPick(null)} />}
     </div>
