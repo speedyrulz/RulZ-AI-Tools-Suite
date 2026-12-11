@@ -98,6 +98,14 @@ class Hooks:
     civitai_token_clear: Callable[[bool], tuple] | None = None  # webui.clear_civitai_token_action(remote)
     # ---- phase 3 release 3a (the Guide's photo scan): webui.datasets_summary(paths, control_dirs) -> dict | None
     datasets_summary: Callable[..., dict | None] | None = None
+    # ---- phase 3 release 3b (Train: several seeds as one run set; time, disk and memory estimates)
+    # webui.run_set_names(config dict, seeds text) -> [{"seed", "job"}]: the run set's job names as they would be taken now
+    run_set_names: Callable[[dict, str], list[dict]] | None = None
+    # webui.start_run_set(cfg, seeds text, check=blocking) -> {"ok", "message", "job_dir", "entries", "notice"?}: the
+    # whole set checked, the other runs queued at the front, the first started; nothing is kept when any step fails
+    start_run_set: Callable[..., dict] | None = None
+    # webui.queue_run_set(cfg, seeds text, check=blocking) -> {"ok", "message", "entries"}: every run queued, in order
+    queue_run_set: Callable[..., dict] | None = None
     # (kind "load" | "save", the file's resolved path) -> a refusal text or None; draft/load and draft/save ask it
     # before they read or write a typed path. None (production: the classic page and the real new UI): no such check.
     # scripts/demo_runs.py sets one that keeps every file inside its own folder.

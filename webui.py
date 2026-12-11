@@ -54,8 +54,9 @@ from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
 from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_small_mp as element_boost_too_small_mp
 # the new UI's server side (rulztrainer/app): the job state both UIs share, the Fleet, the is-this-PC check
-from rulztrainer.app import configfiles, fleet as app_fleet, jobs as job_state
+from rulztrainer.app import configfiles, fleet as app_fleet, jobs as job_state, seeds as run_seeds
 from rulztrainer.app.jobs import JOB
+from rulztrainer.app.seeds import parse_again_seeds  # (moved to the NiceGUI-free module: the new UI's run sets use it)
 from rulztrainer.app.security import PROXY_HEADERS, is_local_viewer
 # the classic form's Model rules and the tables they read, shared with the headless form (the new UI's settings draft)
 from rulztrainer.app import rules as form_rules
@@ -1094,6 +1095,164 @@ def _queue_add_locked(cfg: TrainConfig) -> dict:
         else:
             message = f"Queued '{cfg.job_name}' (#{n}): it starts when the runs before it are done."
     return {"ok": True, "message": message, "entry": entry}
+
+
+# ---------------------------------------------------------------- the new UI's run sets (release 3b: several seeds)
+
+def run_set_plan(base: str, own_seed: int, output_dir, resume_state, seeds_text: str, busy) -> list[tuple[int, str]]:
+    """[(seed, job name)] of a run set: the seeds the text means (seeds.resolve_seeds), each named <job>_s<seed> through
+    free_job_name against `busy` (the names running or waiting) and the names this set claimed before it. Raises
+    ValueError for a seeds text that is not one."""
+    claimed = set(busy)
+    out = []
+    for seed in run_seeds.resolve_seeds(own_seed, seeds_text):
+        name = free_job_name(run_seeds.variant_name(base, seed), claimed, output_dir, resume_state)
+        claimed.add(name)
+        out.append((seed, name))
+    return out
+
+
+def run_set_names(config: dict, seeds_text: str) -> list[dict]:
+    """The run set's runs as the draft shows them: [{"seed", "job"}] (the names as they would be taken now)."""
+    plan = run_set_plan(str(config.get("job_name") or ""), run_seeds.own_seed(config),
+                        config.get("output_dir") or TrainConfig.output_dir, str(config.get("resume_state") or ""),
+                        seeds_text, busy_job_names())
+    return [{"seed": seed, "job": name} for seed, name in plan]
+
+
+def run_set_variants(cfg: TrainConfig, seeds_text: str, busy) -> list[tuple[int, str, TrainConfig]]:
+    """[(seed, job name, config)] of a run set made from `cfg`: its seed and job name changed, and `experiment` the
+    job name when the config has none (the runs group on Previous Runs; an experiment and arm the owner set stay).
+    Raises ValueError for a seeds text that is not one."""
+    import copy
+
+    tag = (cfg.experiment or "").strip() or cfg.job_name[:EXPERIMENT_NAME_MAX]
+    out = []
+    for seed, name in run_set_plan(cfg.job_name, cfg.seed, cfg.output_dir, cfg.resume_state, seeds_text, busy):
+        one = copy.deepcopy(cfg)
+        one.seed, one.job_name = seed, name
+        if not (one.experiment or "").strip():
+            one.experiment = tag
+        out.append((seed, name, one))
+    return out
+
+
+def _run_set_refusal(variants, check, first_starts: bool) -> str | None:
+    """The first refusal of any run of the set, naming its seed: validated_config, then `check` (blocking): its Start
+    list for the first run when `first_starts`, its Add to queue list for every other run. None when all pass."""
+    for i, (seed, name, one) in enumerate(variants):
+        who = f"Seed {seed} ({name})"
+        try:
+            validated_config(one)
+            found = check(one)
+        except (TypeError, ValueError) as e:
+            return f"{who}: A setting is invalid: {e}"
+        except Exception as e:  # noqa: BLE001 - a check that broke stops the set
+            return f"{who}: {_broke(e)}"
+        listed = found["start"] if first_starts and i == 0 else found["queue"]
+        if listed:
+            return f"{who}: {listed[0]}"
+    return None
+
+
+def _drop_entries(ids: list[str]) -> None:
+    try:
+        QUEUE.remove_many(ids)
+    except Exception as e:  # noqa: BLE001 - the original refusal is the answer; the queue's own page shows the rest
+        print(f"[queue] run set: could not take back {len(ids)} queued runs: {_broke(e)}", flush=True)
+
+
+def start_run_set(cfg: TrainConfig, seeds_text: str, *, check=None, starter=None) -> dict:
+    """The new UI's Start with several seeds: {"ok", "message", "job_dir", "entries": [the queue entries of the other
+    runs]} (+ "notice" as start_training_result has it). Under the model cleanup lock, the start lock and the queue's
+    lock (the order every holder takes): every run of the set is named against the running and queued names (each
+    claimed name added), then validated_config and `check` (blocking; a test or the demo passes its own) on EVERY run: one
+    refusal refuses the whole set with nothing written. The other runs are written at the FRONT of the queue (one
+    locked write, in order, so the set runs together), then the first starts with `starter` (start_training_result: the
+    same code path as Start); when that refuses or raises, the queued runs are taken out again. The queue's tick
+    cannot start anything while both locks are held. Raises what the start raises."""
+    check = check or blocking
+    starter = starter or start_training_result
+    try:
+        guard = modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT)
+        guard.__enter__()  # (before the start lock: the order every holder of both takes)
+    except modelstore.CleanupBusy as e:
+        return {"ok": False, "message": f"Not started: {e}", "job_dir": None, "entries": []}
+    try:
+        with JOB.start_lock:
+            reattach_job()
+            with QUEUE.lock:
+                return _start_run_set_locked(cfg, seeds_text, check, starter)
+    finally:
+        guard.__exit__(None, None, None)
+
+
+def _start_run_set_locked(cfg: TrainConfig, seeds_text: str, check, starter) -> dict:
+    refused = {"ok": False, "job_dir": None, "entries": []}
+    try:
+        variants = run_set_variants(cfg, seeds_text, taken_job_names())
+    except ValueError as e:
+        return {**refused, "message": f"Not started: {e}"}
+    why = _run_set_refusal(variants, check, True)
+    if why:
+        return {**refused, "message": why}
+    rest = variants[1:]
+    entries = QUEUE.add_many([(one.to_dict(), one.arch_name()) for _, _, one in rest], front=True)
+    ids = [e["id"] for e in entries]
+    try:
+        done = starter(variants[0][2])
+    except Exception:
+        _drop_entries(ids)
+        raise
+    if not done.get("ok"):
+        _drop_entries(ids)
+        return {**refused, "message": done.get("message") or "Not started."}
+    try:  # (the first run is going: what fails from here on only leaves the sentence shorter)
+        paused = bool(QUEUE.snapshot()["paused"])
+    except Exception:  # noqa: BLE001
+        paused = False
+    message = (f"{done['message']} {len(rest)} more queued to follow: {', '.join(n for _, n, _ in rest)}."
+               + (" The queue is paused: they wait until it is resumed." if paused else ""))
+    return {**done, "message": message, "entries": entries}
+
+
+def queue_run_set(cfg: TrainConfig, seeds_text: str, *, check=None) -> dict:
+    """The new UI's Add to queue with several seeds: {"ok", "message", "entries": [every run's queue entry, in order]}.
+    As start_run_set (the same locks and the same all-or-nothing checks, each run on blocking's Add to queue list),
+    then all the runs are appended in one locked write."""
+    check = check or blocking
+    try:
+        guard = modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT)
+        guard.__enter__()
+    except modelstore.CleanupBusy as e:
+        return {"ok": False, "message": f"Not queued: {e}", "entries": []}
+    try:
+        with JOB.start_lock:
+            reattach_job()
+            with QUEUE.lock:
+                refused = {"ok": False, "entries": []}
+                try:
+                    variants = run_set_variants(cfg, seeds_text, taken_job_names())
+                except ValueError as e:
+                    return {**refused, "message": f"Not queued: {e}"}
+                why = _run_set_refusal(variants, check, False)
+                if why:
+                    return {**refused, "message": why}
+                entries = QUEUE.add_many([(one.to_dict(), one.arch_name()) for _, _, one in variants])
+                try:  # (written: what fails from here on only leaves the sentence shorter)
+                    paused, running = bool(QUEUE.snapshot()["paused"]), _running()
+                except Exception:  # noqa: BLE001
+                    paused, running = False, True
+    finally:
+        guard.__exit__(None, None, None)
+    names = ", ".join(n for _, n, _ in variants)
+    if paused:
+        tail = " The queue is paused: they wait until it is resumed."
+    elif running:
+        tail = " They start one after another when the runs before them are done."
+    else:
+        tail = " Nothing is running, so the first starts in a moment."
+    return {"ok": True, "message": f"Queued {len(variants)} runs: {names}.{tail}", "entries": entries}
 
 
 # ---------------------------------------------------------------- the new UI's Train page: what blocks, the summary
@@ -6475,28 +6634,6 @@ def ask_continue(record: dict, train_form=None, goto=None) -> None:
         with ui.row().classes("w-full justify-end"):
             ui.button("Cancel", color=None, on_click=dlg.close).props("flat dense no-caps")
     dlg.open()
-
-
-def parse_again_seeds(text: str) -> tuple[str, list[int]]:
-    """The Seeds box of Queue again: ("same", []) when empty, ("step", [n]) for "+n" (each run's own seed plus n),
-    else ("list", seeds) for "1-4" or "1, 3, 7" (race.parse_seeds). Raises ValueError with the reason."""
-    word = (text or "").strip()
-    if not word:
-        return "same", []
-    m = re.fullmatch(r"\+\s*(\d+)", word)
-    if m:
-        return "step", [int(m.group(1))]
-    from rulztrainer import race
-
-    try:
-        seeds = race.parse_seeds(word)
-    except ValueError as e:
-        if "seed range" in str(e):
-            raise
-        raise ValueError(f"'{word}' is not a seed list: use 1-4, 1, 3, 7 or +1, or leave it empty.") from e
-    if not seeds:
-        raise ValueError("No seeds in that box.")
-    return "list", seeds
 
 
 def again_variants(job: str, config: dict, seeds_text: str) -> list[tuple[str, dict]]:
@@ -26353,6 +26490,10 @@ def new_ui_hooks():
                  start_run=lambda cfg: when_valid(start_training_result, cfg),
                  queue_add=lambda cfg: when_valid(queue_add_result, cfg),
                  emptied_notice=lambda cfg, emptied: emptied_notice(cfg, emptied),
+                 # ---- phase 3 release 3b (several seeds as one run set)
+                 run_set_names=lambda config, text: run_set_names(config, text),
+                 start_run_set=lambda cfg, text, check=None: start_run_set(cfg, text, check=check),
+                 queue_run_set=lambda cfg, text, check=None: queue_run_set(cfg, text, check=check),
                  # ---- phase 3 release 2, stage 3c (Run again, Continue and Queue again from a run)
                  run_again=lambda rec, runs: run_again_config(rec, runs),
                  continue_config=lambda rec: continue_here_config(rec),

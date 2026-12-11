@@ -141,6 +141,32 @@ class TrainQueue:
             self._write(data)
         return entry
 
+    def add_many(self, runs: list[tuple[dict, str]], front: bool = False) -> list[dict]:
+        """Queue several runs in one locked write ([(config, label)], in order: the new UI's run sets). front: they go
+        before the runs already waiting (still in the order given), else after them. Returns the entries, in order;
+        nothing is written when the write fails (it raises)."""
+        entries = [{"id": uuid.uuid4().hex[:10], "job": config.get("job_name", ""), "label": label,
+                    "added": time.time(), "config": config} for config, label in runs]
+        if not entries:
+            return []
+        with self.lock:
+            data = self._read()
+            data["waiting"] = entries + data["waiting"] if front else data["waiting"] + entries
+            self._write(data)
+        return entries
+
+    def remove_many(self, entry_ids) -> int:
+        """Take these entries out of the waiting runs in one locked write; how many were there."""
+        ids = set(entry_ids)
+        with self.lock:
+            data = self._read()
+            keep = [e for e in data["waiting"] if e["id"] not in ids]
+            gone = len(data["waiting"]) - len(keep)
+            if gone:
+                data["waiting"] = keep
+                self._write(data)
+            return gone
+
     def remove(self, entry_id: str) -> bool:
         with self.lock:
             data = self._read()

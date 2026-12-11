@@ -45,6 +45,7 @@ from rulztrainer import capabilities
 
 from . import guide as G
 from . import rules
+from . import seeds as S
 
 VERSION = 2
 MAX_BODY = 256 * 1024  # the largest PATCH body read
@@ -472,8 +473,13 @@ class Draft:
 
     def __init__(self, factory: Callable[..., Any], path=None, log: Callable[[str], None] | None = None,
                  gpus: Callable[[], list[str]] | None = None, link_clash: Callable[[str, str], str] | None = None,
-                 gpu_stats: Callable[[], list] | None = None, scan: Callable[..., dict | None] | None = None):
+                 gpu_stats: Callable[[], list] | None = None, scan: Callable[..., dict | None] | None = None,
+                 run_names: Callable[[dict, str], list[dict]] | None = None):
         self.factory = factory
+        # release 3b: the draft's side value `run_as` ({"mode": "one" | "seeds", "seeds": text}: not a setting, never in
+        # the config) and the hook that names a run set's runs (Hooks.run_set_names; None: <job>_s<seed>)
+        self._run_as: dict = dict(S.ONE)
+        self.run_names = run_names
         # the Guide's inputs that are not settings (release 3a): this machine's GPU rows (Hooks.gpu_stats, nvidia-smi
         # through webui.gpu_stats_cached) and the dataset scan (webui.datasets_summary(paths, control_dirs)), both read
         # outside the draft's lock and kept in memory only (never in the file, Undo or a roll-back); None: no rows /
@@ -763,7 +769,8 @@ class Draft:
             raise ValueError(bad)
         return {"id": ident, "rev": rev, "form": data["form"], "origins": origins, "base": data.get("base"),
                 "base_source": data.get("base_source"), "engine": data["engine"], "kept": kept,
-                "guide": data.get("guide")}  # (absent before 4.88.0: not set up; guide_record reads any shape)
+                "guide": data.get("guide"),  # (absent before 4.88.0: not set up; guide_record reads any shape)
+                "run_as": data.get("run_as")}  # (absent before release 3b: one run; clean_run_as reads any shape)
 
     def _set_aside(self, reason: str) -> None:
         bad = self.path.with_name(self.path.name + ".bad")
@@ -866,6 +873,7 @@ class Draft:
         self.form = form
         self._values = {}
         self._app_cache = {}
+        self._run_as = S.clean_run_as(data.get("run_as")) if data is not None else dict(S.ONE)
         if data is not None:
             self.id = data["id"] or new_id()
             self.rev = data["rev"]
@@ -906,7 +914,7 @@ class Draft:
             kept["picks"] = {member: sorted(getattr(picker, attr)) for member, attr in PICK_MEMBERS.items()}
         return json_safe({"form": values, "origins": sorted(self._origins), "base": self.form.base_state(),
                           "base_source": self._base_source, "engine": engine, "kept": kept,
-                          "guide": self._guide_state()})
+                          "guide": self._guide_state(), "run_as": dict(self._run_as)})
 
     def _save(self, state: dict) -> str | None:
         """Write the file whole or not at all; the reason when it could not be written."""
@@ -1073,7 +1081,8 @@ class Draft:
         guide, offers = self._guide_answer(getattr(self, "_cfg_read", None), shown)
         body = {"version": VERSION, "id": self.id, "rev": self.rev, "values": json_safe(values), "fields": fields,
                 "config": config, "issues": [], "base": json_safe(self._base_source), "undo": undo,
-                "guide": guide, "offers": offers, "notices": list(self._notices), "errors": list(self._errors)}
+                "guide": guide, "offers": offers, "notices": list(self._notices), "errors": list(self._errors),
+                "run_as": dict(self._run_as), "run_set": {"count": 0, "runs": []}}
         return body, pending
 
     def _guide_answer(self, cfg, shown: Callable[[str], bool]) -> tuple[dict, list]:
@@ -1139,6 +1148,8 @@ class Draft:
 
     def _finish(self, body: dict, pending) -> dict:
         body["issues"] = self._issues(pending)
+        # (after the lock: the names read the queue; never raises)
+        body["run_set"] = S.run_set_view(body.get("config"), body.get("run_as") or S.ONE, self.run_names)
         return body
 
     def get(self) -> dict:
@@ -1685,9 +1696,12 @@ class Draft:
         return self._finish(body, pending)
 
     def _replace(self, *, config=None, state: dict | None = None, origins=None, source: str | None = None,
-                 name: str = "", what: str = "", by_value: bool = False) -> tuple[dict, Any]:
+                 name: str = "", what: str = "", by_value: bool = False, run_as=None,
+                 run_as_notice: str = "") -> tuple[dict, Any]:
         """replace() under the lock: (the answer without its issues, what _finish works them out from). With
-        `by_value` (and no `origins`), whose each value is comes from _by_value instead of rule 4."""
+        `by_value` (and no `origins`), whose each value is comes from _by_value instead of rule 4. `run_as`: the run
+        set the replacement leaves (a Load's run-set file); None: one run (every replacement but a recipe's, which
+        passes the draft's own, ends with one), `run_as_notice` a notice for the answer."""
         with self._request():
             if config is None and state is None:
                 raise ValueError("replace() needs a config or a state")
@@ -1695,6 +1709,8 @@ class Draft:
             undo = {"state": before, "rev": self.rev, "what": what}
             self.generation += 1  # (a replacement from a config does not go through _load)
             if config is None:
+                if run_as is not None:
+                    state = {**state, "run_as": run_as}
                 self._load({"kept": {}, "base": None, "base_source": None, "engine": {}, "guide": None, **state,
                             "origins": state.get("origins") or []}, fallback=False)  # (raises: nothing changed)
             try:
@@ -1703,6 +1719,7 @@ class Draft:
                     self.form.rules.settle()
                     self._kept = {}
                     self._app_cache = {}
+                    self._run_as = S.clean_run_as(run_as)
                 if origins is not None:
                     self._origins = set(origins)
                 elif by_value:
@@ -1724,6 +1741,8 @@ class Draft:
                 self._errors.append(f"The draft could not be saved: {failed}")
                 self.log(f"[new ui] the settings draft could not be saved: {failed}")
             self._undo = undo
+            if run_as_notice:
+                self._notify(run_as_notice, type="warning")
             return self._body()
 
     # ---- the stage 3 routes: a whole-draft request asked with {"id", "rev"}
@@ -1855,6 +1874,44 @@ class Draft:
 
         return self._checked(ident, rev, inner, answer=False)
 
+    def run_set_config_checked(self, ident, rev) -> tuple[int, Any]:
+        """run_config_checked with the run set the draft holds, read in the same hold of the lock: (200, (the config,
+        the emptied boxes, run_as)) or (409, the rev answer). Raises what to_config raises."""
+        def inner():
+            cfg = self.form.to_config()
+            return cfg, list(getattr(self.form, "emptied", None) or []), dict(self._run_as)
+
+        return self._checked(ident, rev, inner, answer=False)
+
+    def config_run_as_checked(self, ident, rev) -> tuple[int, Any]:
+        """config_checked with the run set: (200, (the config, run_as)) or (409, the rev answer). Save writes the
+        config's run-set file from it."""
+        return self._checked(ident, rev, lambda: (self.form.to_config(), dict(self._run_as)), answer=False)
+
+    def set_run_as_checked(self, ident, rev, mode: str, seeds: str) -> tuple[int, dict]:
+        """POST /draft/run-as: the run set (mode "one" | "seeds" and the seeds text, as given) when (ident, rev) is the
+        draft's: (200, the draft) or (409, the rev answer). A change is a new rev, saved, and part of every whole copy
+        (so a later Undo puts it back); the same value changes nothing. The text is checked by the route."""
+        def inner():
+            before = self._state()
+            self._run_as = S.clean_run_as({"mode": mode, "seeds": seeds})
+            self._commit(before)
+            return self._body()
+
+        return self._checked(ident, rev, inner)
+
+    def estimate_state(self) -> dict:
+        """What the estimates are worked out from, in one hold of the lock: {"id", "rev", "config": a TrainConfig or
+        None, "invalid": to_config's refusal text or "", "run_as"}."""
+        with self._request():
+            out: dict = {"id": self.id, "rev": self.rev, "config": None, "invalid": "", "run_as": dict(self._run_as)}
+            try:
+                out["config"] = self.form.to_config()
+            except Exception as e:  # noqa: BLE001 - the page says what the classic Start would
+                text = str(e) if isinstance(e, (TypeError, ValueError)) else f"{type(e).__name__}: {e}"
+                out["invalid"] = f"A setting is invalid: {text}"
+            return out
+
     def noise_config_checked(self, ident, rev) -> tuple[int, Any]:
         """The noise check's one-off Start (plan A9): (200, (the config with the noise check on, the emptied boxes))
         when (ident, rev) is the draft's, else (409, the rev answer). The config is read with noise_run switched on
@@ -1942,7 +1999,9 @@ class Draft:
                           if g.set_up and family else None)
             state["guide"] = {**self._guide_state(), "model_auto": model_auto}
             unknown = sorted(k for k in settings if k not in known)
-            body, pending = self._replace(state=state, origins=origins, source="recipe", name=name, what=what)
+            # (a recipe is settings: the run set is not one, so it stays as it is)
+            body, pending = self._replace(state=state, origins=origins, source="recipe", name=name, what=what,
+                                          run_as=dict(self._run_as))
             if skipped or unknown:
                 text = "; ".join([f"{k} ({why})" for k, why in skipped.items() if k in mine]
                                  + [f"{k} (not a setting of this version)" for k in unknown])
@@ -2139,7 +2198,7 @@ class Draft:
         from the app's (app_values), in the page's order, without keys hidden or greyed out now: [{"key", "label",
         "value", "app"}]}."""
         with self._request():
-            out: dict = {"id": self.id, "rev": self.rev, "config": None, "invalid": ""}
+            out: dict = {"id": self.id, "rev": self.rev, "config": None, "invalid": "", "run_as": dict(self._run_as)}
             try:
                 out["config"] = self.form.to_config()
             except Exception as e:  # noqa: BLE001 - what the classic page refuses on Start: the summary says it
@@ -2190,7 +2249,7 @@ class Draft:
                 self._notices[:], self._errors[:] = notices, errors
             engine = {k: v for k, v in form.rules.page_state().items() if k != "advanced"}
             return json_safe({"form": form.snapshot(), "origins": [], "base": form.base_state(), "base_source": None,
-                              "engine": engine, "kept": {}, "guide": empty_guide()})
+                              "engine": engine, "kept": {}, "guide": empty_guide(), "run_as": dict(S.ONE)})
 
     def config(self):
         """The draft's settings as a TrainConfig (Form.to_config, under the lock); raises what to_config raises."""
