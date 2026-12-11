@@ -11470,9 +11470,9 @@ def h3image_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: l
     r["timestep_sampling"] = ("reference", "only the 6 noise levels the model samples at, picked evenly, each "
                                            "through its own output head, as ai-toolkit trains MiniMax-H3-Image (the "
                                            "other choices train at noise levels its sampling never uses)")
-    if not cfg.finetune:
-        r["adapter_mode"] = ("auto", "ostris' MiniMax-H3-Image training adapter (what ai-toolkit trains it with): the "
-                                     "model is step- and guidance-distilled, and a LoRA trained on it bare may drift")
+    r["adapter_mode"] = ("auto", "ostris' MiniMax-H3-Image training adapter (what ai-toolkit trains it with): the "
+                                 "model is step- and guidance-distilled, and a LoRA trained on it bare may drift"
+                         + ("; a fine-tune keeps it on too, as Fizgig fine-tunes this model" if cfg.finetune else ""))
     r["sample_steps"] = (6, "MiniMax-H3-Image's own 6-step schedule (one output head per step)")
     r["sample_cfg"] = (1.0, "MiniMax-H3-Image is guidance-distilled: no CFG")
     # community reports (banodoco Discord), not measured here: the model is tuned for 16 MP and renders badly at 1 MP
@@ -11500,9 +11500,9 @@ def ph3_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: list[
     r["text_encoder_device"] = ("auto", "the small Qwen3-VL-4B fits one card")
     r["timestep_sampling"] = ("reference", "H3's own: one uniform base time per step on the shift-12 curve, as "
                                            "ai-toolkit trains P-H3-Image")
-    if not cfg.finetune:
-        r["adapter_mode"] = ("auto", "ostris' P-H3-Image training adapter (what ai-toolkit trains it with): the model "
-                                     "is step- and guidance-distilled, and a LoRA trained on it bare drifts")
+    r["adapter_mode"] = ("auto", "ostris' P-H3-Image training adapter (what ai-toolkit trains it with): the model "
+                                 "is step- and guidance-distilled, and a LoRA trained on it bare drifts"
+                         + ("; a fine-tune keeps it on too, as on the other H3 models" if cfg.finetune else ""))
     r["sample_steps"] = (8, "P-H3-Image's own 8-step sigma grid (it is distilled for 8 steps)")
     r["sample_cfg"] = (1.0, "P-H3-Image is guidance-distilled: no CFG")
     if character:
