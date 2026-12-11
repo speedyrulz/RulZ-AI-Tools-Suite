@@ -252,6 +252,9 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
                 S.parse_again_seeds(run_as.get("seeds") or "")
             except ValueError:
                 note = "The seeds text does not parse, so no run-set file was written."
+                if configfiles.run_set_path(path).is_file():
+                    note += (f" The run-set file already beside it ({configfiles.run_set_path(path).name}) was left as"
+                             " it is: Load brings back its seeds.")
         if not note:
             note = configfiles.write_run_set(path, run_as)
         if note:
