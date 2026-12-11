@@ -11043,8 +11043,10 @@ class Wizard(Guide):
         """The end of a load or of a roll-back's restore (Form.load_scope's end listener): what came in is the
         config's own. The stale mark (as set_up_identity's for a loaded identity config) makes the next refresh that
         succeeds note the family as followed and apply nothing; no family is written here (to_config may raise on
-        the form as it is)."""
+        the form as it is). The focus follows it too (focus_loads: a roll-back does not count as a load in Form.loads):
+        the next refresh that succeeds reads it for the form as it is now (Guide.read_focus)."""
         self.model_auto_loads = -1
+        self.focus_loads = -1
         self.update_model_visibility()
         self.refresh()
 
@@ -12117,6 +12119,8 @@ class Wizard(Guide):
                             ui.label(EVIDENCE[ex["evidence"]][0]).classes(f"rz-evidence {ex['evidence']}") \
                                 .tooltip(EVIDENCE[ex["evidence"]][1])
                         ui.label(ex["short"]).classes("rz-hint")
+                        if ex["key"] == "isolation":  # the Guide's suggestion for it, an offer with Use (never applied
+                            self.rec_row("isolation")  # by the set-up: not in WIZARD_AUTO nor an Apply bar)
                     with ui.row().classes("w-full items-center gap-2 no-wrap"):
                         with ui.element("div").classes("flex-1 min-w-0"):
                             self.experiment_control(ex)
@@ -24562,9 +24566,11 @@ def build_page(local: bool = True):
         prodigyplus holds while it locks their boxes, what the model rules set by themselves) and the page's own state
         around it."""
         engine = f.rules.page_state()
+        kinds = wizard.kind_state()  # (only while the Wizard has set a dataset's Kind: a file without it reads as none)
         return {"form": f.snapshot(form_state.get("form")), "base": f.base_state(), "advanced": engine["advanced"],
                 "wizard_set_up": wizard.set_up, "wizard_goal": wizard.goal,
-                "wizard_model_auto": wizard.model_auto_state(), "preset_note": preset_note.text,
+                "wizard_model_auto": wizard.model_auto_state(), **({"wizard_kinds": kinds} if kinds else {}),
+                "preset_note": preset_note.text,
                 "preset_snapshot": engine["preset_snapshot"], "prodigyplus_held": engine["prodigyplus_held"],
                 "save_path_typed": engine["save_path_typed"], "last_save_path": engine["last_save_path"],
                 **{k: engine[k] for k in ("hf_source_by_family", "turbo_none_by_family", "explicit_arch")}}
@@ -24580,6 +24586,9 @@ def build_page(local: bool = True):
         # its family values' bookkeeping, decided before any refresh can apply them over the restored values (the
         # form's model fields and loaded type are back, so the family is final here)
         wizard.restore_model_auto(state.get("wizard_model_auto"))
+        # the dataset Kinds it set for a style or an object, and what they held before (none saved: every Kind is the
+        # user's own)
+        wizard.restore_kinds(state.get("wizard_kinds"))
         wizard.restore_goal(state.get("wizard_goal"))  # the Start page's choice (a state saved before it: character)
         preset_note.text = str(state.get("preset_note") or "")
         # switching the identity preset off still brings back the settings before it, and leaving prodigyplus the values
