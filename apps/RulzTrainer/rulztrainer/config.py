@@ -492,8 +492,10 @@ ARCH_TRAINING_ADAPTER: dict[str, dict] = {
     # one per base: the fl2va file on FL2VA, the ref2va file ("ref2va_file") on Ref2VA, as Fizgig picks them since
     # 9.7.0 (it dropped circlestone-labs' image adapter, rank 64, 0.62 GB, FL2VA only, which RulZ AI Trainer used before
     # 3.15.0 on both bases; still usable as a path)
+    # since 4.89.0 a full fine-tune keeps it on too ("finetune"): Fizgig's H3 adapter is a fixed option, on for LoRA and
+    # fine-tune runs alike
     "minimax_h3": {"repo": "ostris/minimax_h3_training_adapter", "file": "minimax_h3_training_adapter_v3.safetensors",
-                   "ref2va_file": "minimax_h3_ref2va_training_adapter_v3.safetensors"},
+                   "ref2va_file": "minimax_h3_ref2va_training_adapter_v3.safetensors", "finetune": True},
 }
 
 
@@ -971,8 +973,8 @@ ARCH_TRAINING_ADAPTER["ideogram46"] = {"repo": "ShootTheSound/Fizgig-Ideogram-4.
 
 def training_adapter_in_finetune(family: str, cfg=None) -> bool:
     """Whether a full fine-tune of this family keeps its training adapter (auto or a file) on, as Fizgig trains them:
-    Ideogram 4.6, Qwen-Image 2.1 and Z-Image Turbo (cfg: the config, whose variant decides Z-Image; Base, or no
-    config, gives False);
+    Ideogram 4.6, MiniMax H3, Qwen-Image 2.1 and Z-Image Turbo (cfg: the config, whose variant decides Z-Image; Base,
+    or no config, gives False);
     every other family's fine-tune trains without one."""
     if not ARCH_TRAINING_ADAPTER.get(family, {}).get("finetune"):
         return False
