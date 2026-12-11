@@ -11645,10 +11645,10 @@ def h3_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: list[d
     r["timestep_sampling"] = ("reference", "H3's own: one uniform base time per step, the video sigma on the shift-12 "
                                            "curve (the audio sigma follows on shift 3), as the released schedulers "
                                            "and musubi-tuner train")
-    if not cfg.finetune:
-        r["adapter_mode"] = ("auto", "ostris' v3 training adapter for the base you train (FL2VA or Ref2VA): H3 is "
-                                     "CFG-distilled, and musubi-tuner "
-                                     "saw one-frame LoRAs trained without an adapter break up within about 50 steps")
+    r["adapter_mode"] = ("auto", "ostris' v3 training adapter for the base you train (FL2VA or Ref2VA): H3 is "
+                                 "CFG-distilled, and musubi-tuner "
+                                 "saw one-frame LoRAs trained without an adapter break up within about 50 steps"
+                         + ("; a fine-tune keeps it on too, as Fizgig does" if cfg.finetune else ""))
     if cfg.turbo_lora != "auto":
         r["sample_steps"] = (30, "musubi-tuner's one-frame example (H3's pipeline: 49 evaluations)")
         r["sample_cfg"] = (1.0, "H3 is guidance-distilled: no CFG")
