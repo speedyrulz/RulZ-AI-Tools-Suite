@@ -137,6 +137,11 @@ export interface TaskOptions {
   targetWords?: number | null
   /** Outline actions: how many chapters or scenes. Alternatives for prose actions are not in the prompt. */
   count?: number
+  /**
+   * outlineScenes, guided writing 0.58.0 (guided-writing-design.md 13): a scene range with min < max replaces the
+   * count's first sentence ("Plan between 3 and 6 scenes ..."); min = max (or none) leaves the text as it is.
+   */
+  sceneRange?: { min: number; max: number }
   /** updateState: the state before the scene, one fact per line with its id, e.g. "[f1a2b3] Mara Venn - location: the lighthouse". */
   stateBeforeText?: string
   /** updateState: facts already added or ended at this scene, same format. */
@@ -200,7 +205,9 @@ export function taskText(action: NovelAction, opts: TaskOptions): string {
       break
     case 'outlineScenes':
       task =
-        `Outline ${count ? `${count} scenes` : 'the scenes'} for this chapter. ` +
+        (opts.sceneRange && opts.sceneRange.min < opts.sceneRange.max
+          ? `Plan between ${opts.sceneRange.min} and ${opts.sceneRange.max} scenes for this chapter: choose the number that best suits its synopsis and events. `
+          : `Outline ${count ? `${count} scenes` : 'the scenes'} for this chapter. `) +
         'Give each scene a title and beats (two to five sentences of what happens). ' +
         'For pov and present use the ids of the bible entries listed in the prompt (the text after "id:"); ' +
         'use null for pov when no entry fits. ' +

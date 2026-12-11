@@ -9,9 +9,12 @@ import {
   GUIDED_OVERVIEW_ID,
   GUIDED_PLAN_FORMAT,
   GUIDED_PLAN_LIMITS,
+  GUIDED_SCENE_RANGE_MESSAGE,
   GUIDED_SIZE_LIMITS,
   guidedEntryLists,
   hasFirstChapter,
+  isSceneRange,
+  sceneRangeOf,
   type GuidedApplyRequest,
   type GuidedChaptersProposal,
   type GuidedChapterText,
@@ -22,6 +25,7 @@ import {
   type GuidedProposal,
   type GuidedRedoProposal,
   type GuidedReplaceBasis,
+  type GuidedSceneRange,
   type GuidedScenesProposal,
   type GuidedSetup,
   type GuidedSizeKey,
@@ -36,30 +40,104 @@ import { bodyToForm, cleanValue } from './guidedTemplates'
 
 export interface GuidedStorySize {
   chapters: number
+  /** The story's scenes per chapter as one number: the min of `sceneRange` (what callers before 0.58.0 use). */
   scenesPerChapter: number
   wordsPerScene: number
+  /** 0.58.0 (13): the story's default scene range per chapter; min = max for an exact count (every length preset). */
+  sceneRange: GuidedSceneRange
 }
 
-const LENGTH_DEFAULTS: Record<GuidedLength, GuidedStorySize> = {
+const LENGTH_DEFAULTS: Record<GuidedLength, Omit<GuidedStorySize, 'sceneRange'>> = {
   short: { chapters: 3, scenesPerChapter: 2, wordsPerScene: 1800 },
   novella: { chapters: 8, scenesPerChapter: 3, wordsPerScene: 2250 },
   novel: { chapters: 20, scenesPerChapter: 2, wordsPerScene: 3750 }
 }
 
-/** The three numbers per story length. An unknown length reads as 'novel' (DEFAULT_GUIDED_SETUP's). */
+/**
+ * The numbers per story length. An unknown length reads as 'novel' (DEFAULT_GUIDED_SETUP's). The presets' scene ranges
+ * are exact (short 2-2, novella 3-3, novel 2-2), so a project that follows its length plans as before 0.58.0.
+ */
 export function lengthDefaults(length: GuidedLength): GuidedStorySize {
-  return { ...(LENGTH_DEFAULTS[length] ?? LENGTH_DEFAULTS.novel) }
+  const d = LENGTH_DEFAULTS[length] ?? LENGTH_DEFAULTS.novel
+  return { ...d, sceneRange: { min: d.scenesPerChapter, max: d.scenesPerChapter } }
 }
 
-/** Each number from the setup, or the length's default when it is null, missing or not a whole number in range. */
-export function storySize(setup: Pick<GuidedSetup, 'length'> & Partial<Pick<GuidedSetup, GuidedSizeKey>>): GuidedStorySize {
+/**
+ * The scene range the author set for the story, or null when it follows the length's default (13): a valid stored
+ * `sceneRange` (min < max) wins; else a valid `scenesPerChapter` n is n-n; else null. Wrong values read as absent.
+ */
+export function storedSceneRange(setup: Partial<Pick<GuidedSetup, 'scenesPerChapter' | 'sceneRange'>>): GuidedSceneRange | null {
+  if (isSceneRange(setup.sceneRange, true)) return sceneRangeOf(setup.sceneRange)
+  const n = setup.scenesPerChapter
+  return isSceneRange({ min: n, max: n }) ? { min: n as number, max: n as number } : null
+}
+
+/**
+ * Each number from the setup, or the length's default when it is null, missing or not a whole number in range.
+ * 0.58.0: `sceneRange` is storedSceneRange(setup) or the length's exact default, and `scenesPerChapter` is its min.
+ */
+export function storySize(setup: Pick<GuidedSetup, 'length'> & Partial<Pick<GuidedSetup, GuidedSizeKey | 'sceneRange'>>): GuidedStorySize {
   const d = lengthDefaults(setup.length)
   const pick = (key: GuidedSizeKey): number => {
     const v = setup[key]
     const [min, max] = GUIDED_SIZE_LIMITS[key]
     return typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : d[key]
   }
-  return { chapters: pick('chapters'), scenesPerChapter: pick('scenesPerChapter'), wordsPerScene: pick('wordsPerScene') }
+  const sceneRange = storedSceneRange(setup) ?? d.sceneRange
+  return { chapters: pick('chapters'), scenesPerChapter: sceneRange.min, wordsPerScene: pick('wordsPerScene'), sceneRange }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 0.58.0: scene ranges per chapter (13), for the screens of the desktop and the phone
+// ---------------------------------------------------------------------------------------------
+
+/** A chapter's own scene range from plan.json (`chapterScenes`), or null when it has none (or a wrong one). */
+export function chapterOwnRange(plan: Pick<GuidedPlanFile, 'chapterScenes'> | null | undefined, chapterId: string): GuidedSceneRange | null {
+  const r = plan?.chapterScenes && Object.prototype.hasOwnProperty.call(plan.chapterScenes, chapterId) ? plan.chapterScenes[chapterId] : undefined
+  return isSceneRange(r) ? sceneRangeOf(r) : null
+}
+
+/**
+ * The range a chapter's scenes are planned with when the request names none: its own (plan.json chapterScenes), else
+ * the story's (storySize(setup).sceneRange). `own` = the chapter has its own; false = it uses the story's default.
+ */
+export function chapterSceneRange(
+  plan: Pick<GuidedPlanFile, 'chapterScenes'> | null | undefined,
+  setup: Pick<GuidedSetup, 'length'> & Partial<Pick<GuidedSetup, GuidedSizeKey | 'sceneRange'>>,
+  chapterId: string
+): { range: GuidedSceneRange; own: boolean } {
+  const own = chapterOwnRange(plan, chapterId)
+  return own ? { range: own, own: true } : { range: storySize(setup).sceneRange, own: false }
+}
+
+/** "3-6", or "4" for an exact count. */
+export function sceneRangeText(range: GuidedSceneRange): string {
+  return range.min === range.max ? String(range.min) : `${range.min}-${range.max}`
+}
+
+/** The chapter guide's label: "Scenes 3-6", or "Scenes 4" for an exact count. */
+export function sceneRangeLabel(range: GuidedSceneRange): string {
+  return `Scenes ${sceneRangeText(range)}`
+}
+
+/**
+ * Reads a From / To pair of number fields (story size, a chapter's range, the Plan scenes dialog): both empty = null
+ * (the default: the length's for the story, the story's for a chapter); one filled = that exact count; both filled =
+ * that range. A field that is not a whole number 1-12, or From above To, gives GUIDED_SCENE_RANGE_MESSAGE. Never
+ * clamped. The result is what to send (setup patch `sceneRange`, guided:setChapterScenes `range`).
+ */
+export function sceneRangeFromFields(from: string, to: string): { range: GuidedSceneRange | null } | { problem: string } {
+  const read = (t: string): number | null | undefined => {
+    const s = t.trim()
+    if (s === '') return null
+    return /^\d+$/.test(s) ? Number(s) : undefined
+  }
+  const a = read(from)
+  const b = read(to)
+  if (a === undefined || b === undefined) return { problem: GUIDED_SCENE_RANGE_MESSAGE }
+  if (a === null && b === null) return { range: null }
+  const range = { min: a ?? (b as number), max: b ?? (a as number) }
+  return isSceneRange(range) ? { range } : { problem: GUIDED_SCENE_RANGE_MESSAGE }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -166,7 +244,7 @@ export function parsePlanFile(text: string): { plan: GuidedPlanFile } | { damage
   const scenes = (Array.isArray(json.scenes) ? json.scenes : [])
     .filter((p): p is Record<string, unknown> => looksLike(p, 'scenes') && typeof p.chapterId === 'string' && Array.isArray(p.scenes))
     .map(
-      (p) =>
+      ({ range, ...p }) =>
         ({
           ...p,
           replace: strings(p.replace),
@@ -179,11 +257,26 @@ export function parsePlanFile(text: string): { plan: GuidedPlanFile } | { damage
               }
             : {}),
           usedPending: strings(p.usedPending),
-          staleBasis: typeof p.staleBasis === 'string' ? p.staleBasis : null
+          staleBasis: typeof p.staleBasis === 'string' ? p.staleBasis : null,
+          // 0.58.0 (13): a wrong range is left out (Try again then falls back to the list's length).
+          ...(isSceneRange(range) ? { range: sceneRangeOf(range) } : {})
         }) as unknown as GuidedScenesProposal
     )
   const check = isRecord(json.check) && typeof json.check.id === 'string' && Array.isArray(json.check.findings) ? (json.check as unknown as GuidedStoryCheck) : null
-  return { plan: { ...json, format, rev, chapters, redo, scenes, check } }
+  const { chapterScenes: rawRanges, ...others } = json
+  const chapterScenes = cleanChapterScenes(rawRanges)
+  return { plan: { ...others, format, rev, chapters, redo, scenes, check, ...(chapterScenes ? { chapterScenes } : {}) } }
+}
+
+/**
+ * 0.58.0 (13): plan.json `chapterScenes` read: only entries whose value is a range (min <= max, 1-12) are kept;
+ * undefined when the key is missing, not an object or has no valid entry (the key is then left out of the plan).
+ */
+function cleanChapterScenes(raw: unknown): Record<string, GuidedSceneRange> | undefined {
+  if (!isRecord(raw)) return undefined
+  const out: Record<string, GuidedSceneRange> = {}
+  for (const [id, r] of Object.entries(raw)) if (id !== '' && isSceneRange(r)) out[id] = sceneRangeOf(r)
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 /** The file text: format, rev, chapters, redo, scenes, check first, then the other keys in their order. LF, trailing newline. */
@@ -287,6 +380,8 @@ export function removeProposals(
  * Leaves out proposals that are already applied (as if accepted) and proposals for chapters that no longer exist (as
  * if rejected: the lists planned on them get `staleBasis`). A scene list counts as applied only once its `replace`
  * scenes are gone too (replaceUnfinished). Returns the same object when nothing is left out.
+ * 0.58.0 (13): also leaves out the `chapterScenes` entries of chapters no longer in the outline (the key itself when
+ * none is left); the store writes that with the next plan change.
  */
 export function prunePlan(plan: GuidedPlanFile, outline: NovelOutline): GuidedPlanFile {
   const removals: { id: string; how: 'accepted' | 'rejected' }[] = []
@@ -300,7 +395,16 @@ export function prunePlan(plan: GuidedPlanFile, outline: NovelOutline): GuidedPl
     // Applied but with replaced scenes still in the outline: kept, so Accept can finish moving them to the trash.
     else if (isApplied(p, outline) && !replaceUnfinished(p, outline)) removals.push({ id: p.id, how: 'accepted' })
   }
-  return removals.length === 0 ? plan : removeProposals(plan, removals, outline)
+  const pruned = removals.length === 0 ? plan : removeProposals(plan, removals, outline)
+  const ranges = pruned.chapterScenes
+  if (!ranges) return pruned
+  const gone = Object.keys(ranges).filter((id) => !findChapter(outline, id))
+  if (gone.length === 0) return pruned
+  const kept: Record<string, GuidedSceneRange> = {}
+  for (const [id, r] of Object.entries(ranges)) if (!gone.includes(id)) kept[id] = r
+  const { chapterScenes: _old, ...rest } = pruned
+  void _old
+  return Object.keys(kept).length > 0 ? { ...rest, chapterScenes: kept } : (rest as GuidedPlanFile)
 }
 
 // ---------------------------------------------------------------------------------------------

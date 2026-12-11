@@ -1,6 +1,6 @@
 import { toast } from 'sonner'
 import { create } from 'zustand'
-import type { GuidedGetResult, GuidedPlanChange, GuidedPlanFile, GuidedPlanJob, GuidedPlanJobRequest, GuidedPlannedChapter, GuidedPlannedScene } from '@shared/guided'
+import type { GuidedGetResult, GuidedPlanChange, GuidedPlanFile, GuidedPlanJob, GuidedPlanJobRequest, GuidedPlannedChapter, GuidedPlannedScene, GuidedSceneRange } from '@shared/guided'
 import {
   applyRequest,
   findProposal,
@@ -26,6 +26,8 @@ interface GuidedPlanStore {
   folder: string | null
   /** False when the computer is too old to plan chapters (guided:get has no plan keys, or a plan channel was refused). */
   supported: boolean
+  /** 0.58.0: the computer knows scene ranges (guided:get `sceneRanges`). False = an older computer: no new keys or channel are sent to it. */
+  sceneRanges: boolean
   plan: GuidedPlanFile | null
   /** plan.json does not parse: planning, Accept and Reject are off; the outline still works. */
   damaged: string | null
@@ -61,11 +63,14 @@ interface GuidedPlanStore {
   accept: (proposalId: string, force?: boolean) => Promise<boolean>
   reject: (proposalId: string) => Promise<void>
   clearCheck: () => Promise<void>
+  /** A chapter's own scene range (null = the story's default again). False when it was not saved (older computer, refusal). */
+  setChapterScenes: (chapterId: string, range: GuidedSceneRange | null) => Promise<boolean>
 }
 
 const FRESH = {
   folder: null,
   supported: true,
+  sceneRanges: false,
   plan: null,
   damaged: null,
   jobs: {},
@@ -125,6 +130,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
         ...(same ? {} : { ...FRESH }),
         folder,
         supported: !planUnsupported(got),
+        sceneRanges: got.sceneRanges === true,
         plan,
         damaged: got.planDamaged ?? null,
         edits: keepKnown(same ? s.edits : {}, plan),
@@ -274,6 +280,24 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
         await get().refreshPlan()
       } catch (e) {
         failed(e)
+      }
+    },
+
+    setChapterScenes: async (chapterId, range) => {
+      const folder = get().folder
+      if (!folder || !get().sceneRanges) return false
+      try {
+        const res = await link.invoke('guided:setChapterScenes', { folder, chapterId, range })
+        if (!mine(folder)) return false
+        // A newer guided:planChanged may have arrived while this was on its way: an older plan is not installed.
+        const have = get().plan
+        if (!have || res.plan.rev >= have.rev) get().setPlan({ folder, plan: res.plan, damaged: null })
+        return true
+      } catch (e) {
+        failed(e)
+        // The chapter may be gone: read the plan and outline again.
+        void get().refreshPlan()
+        return false
       }
     },
 

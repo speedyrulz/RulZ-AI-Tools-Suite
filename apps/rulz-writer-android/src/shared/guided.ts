@@ -43,6 +43,13 @@ export interface GuidedSetup {
   /** Whole number, 300-10,000; null = the length's default. */
   wordsPerScene: number | null
   /**
+   * 0.58.0: the story's default scene range per chapter (guided-writing-design.md 13). Stored only when min < max, and
+   * then `scenesPerChapter` holds its min (what an older reader uses); an exact count lives in `scenesPerChapter` alone.
+   * Missing in a file stays missing; a wrong value (or min >= max) reads as null, which means "no range". Read the
+   * story's range with guidedPlan.ts storySize(setup).sceneRange; write it with the setup patch key `sceneRange`.
+   */
+  sceneRange?: GuidedSceneRange | null
+  /**
    * S3: start the next scene's questions by itself after an Approve. null (or missing) = on. Missing in a file stays
    * missing when it is written again (an S2 file keeps its exact text); read it with guidedAutoQuestions().
    */
@@ -139,6 +146,78 @@ export function guidedSizeProblem(key: GuidedSizeKey, value: unknown): string | 
   return `${GUIDED_SIZE_LABELS[key]} must be a whole number from ${min.toLocaleString('en-US')} to ${max.toLocaleString('en-US')}.`
 }
 
+// ---------------------------------------------------------------------------------------------
+// 0.58.0: scene ranges per chapter (guided-writing-design.md 13)
+// ---------------------------------------------------------------------------------------------
+
+/** A number of scenes per chapter, min to max inclusive (whole numbers within GUIDED_SIZE_LIMITS.scenesPerChapter). */
+export interface GuidedSceneRange {
+  min: number
+  max: number
+}
+
+/** The refusal of a range (setup patch, chapter range, plan request) that is not two whole numbers 1-12, min <= max. */
+export const GUIDED_SCENE_RANGE_MESSAGE = 'Scenes per chapter must be whole numbers from 1 to 12, the first no larger than the second.'
+/** The refusal of a setup patch or a Plan scenes request that carries both the old single number and a range. */
+export const GUIDED_SCENE_BOTH_MESSAGE = 'Scenes per chapter can be set as one number or as a range, not both.'
+/** guided:setChapterScenes (and planning) for a chapter that was removed meanwhile. */
+export const GUIDED_CHAPTER_GONE_MESSAGE = 'That chapter is no longer in the outline.'
+
+/**
+ * Whether `value` is a scene range: an object whose min and max are whole numbers within
+ * GUIDED_SIZE_LIMITS.scenesPerChapter with min <= max (min = max means "exactly n"). `strict` asks for min < max, the
+ * rule of a range stored in the setup (an exact count is stored as scenesPerChapter there).
+ */
+export function isSceneRange(value: unknown, strict = false): value is GuidedSceneRange {
+  if (!isRecord(value)) return false
+  const { min, max } = value
+  return inSizeRange('scenesPerChapter', min) && inSizeRange('scenesPerChapter', max) && (strict ? min < max : min <= max)
+}
+
+/** A clean copy (only min and max) of a value isSceneRange accepted. */
+export const sceneRangeOf = (r: GuidedSceneRange): GuidedSceneRange => ({ min: r.min, max: r.max })
+
+/** Why a scene range (or null) cannot be saved, as a sentence; null when it can. Never clamped. */
+export function guidedSceneRangeProblem(value: unknown): string | null {
+  return value === null || isSceneRange(value) ? null : GUIDED_SCENE_RANGE_MESSAGE
+}
+
+/**
+ * Applies a checked setup patch (checkSetupPatch's result) to a setup, keeping the two scene keys in step (13): a patch
+ * that touches `sceneRange` or `scenesPerChapter` rewrites both. A range with min < max is stored with
+ * `scenesPerChapter` = its min; min = max (or the old single number n) stores `scenesPerChapter` = n and removes
+ * `sceneRange`; null (either key) clears both (the length's default). Other keys are merged as they are. Pure; the
+ * result is a new object (unknown keys of `setup` kept, in their order).
+ */
+export function applySetupPatch<T extends GuidedSetup>(setup: T, patch: Partial<GuidedSetup>): T {
+  const next: T = { ...setup }
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined || key === 'sceneRange' || key === 'scenesPerChapter') continue
+    ;(next as Record<string, unknown>)[key] = value
+  }
+  const range: GuidedSceneRange | null | undefined =
+    patch.sceneRange !== undefined
+      ? patch.sceneRange
+      : patch.scenesPerChapter !== undefined
+        ? patch.scenesPerChapter === null
+          ? null
+          : { min: patch.scenesPerChapter, max: patch.scenesPerChapter }
+        : undefined
+  if (range === undefined) return next
+  const rec = next as Record<string, unknown>
+  if (range === null) {
+    next.scenesPerChapter = null
+    delete rec.sceneRange
+  } else if (range.min < range.max) {
+    next.scenesPerChapter = range.min
+    rec.sceneRange = sceneRangeOf(range)
+  } else {
+    next.scenesPerChapter = range.min
+    delete rec.sceneRange
+  }
+  return next
+}
+
 export const DEFAULT_GUIDED_SETUP: GuidedSetup = {
   planning: 'chapters',
   length: 'novel',
@@ -168,7 +247,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * The setup as read from guided.json: a wrong planning or length is defaulted, and a story-size key that is missing,
  * null or not a whole number in range reads as null (the length's default). Never throws. Unknown keys are kept.
  * S3: autoQuestions and draftMethod read as null when wrong; when missing they stay missing (meaning null), so a file
- * without them is written back unchanged.
+ * without them is written back unchanged. 0.58.0: sceneRange the same way (null when it is not a range with min < max).
  */
 export function cleanSetup(raw: unknown): GuidedSetup & Record<string, unknown> {
   const o = isRecord(raw) ? raw : {}
@@ -181,6 +260,8 @@ export function cleanSetup(raw: unknown): GuidedSetup & Record<string, unknown> 
     chapters: inSizeRange('chapters', o.chapters) ? o.chapters : null,
     scenesPerChapter: inSizeRange('scenesPerChapter', o.scenesPerChapter) ? o.scenesPerChapter : null,
     wordsPerScene: inSizeRange('wordsPerScene', o.wordsPerScene) ? o.wordsPerScene : null,
+    // 0.58.0 (13): the same rule as the S3 keys; a stored range needs min < max.
+    ...('sceneRange' in o ? { sceneRange: isSceneRange(o.sceneRange, true) ? sceneRangeOf(o.sceneRange) : null } : {}),
     ...('autoQuestions' in o ? { autoQuestions: typeof o.autoQuestions === 'boolean' ? o.autoQuestions : null } : {}),
     ...('draftMethod' in o ? { draftMethod: o.draftMethod === 'beats' || o.draftMethod === 'whole' ? o.draftMethod : null } : {}),
     // S4 (12.1): the same rule as the S3 keys.
@@ -199,9 +280,13 @@ const SETUP_LENGTHS: readonly GuidedLength[] = ['short', 'novella', 'novel']
  * numbers and the S3 autoQuestions and draftMethod), each with an allowed value. Throws with a sentence (a wrong value
  * is refused, never quietly replaced by the default or clamped). The pure copy of main's guided/store.ts
  * checkSetupPatch, with the S3 keys (guided-writing-design.md 11.1, Migration).
+ * 0.58.0 (13): `sceneRange` is null or a range (min <= max, min = max allowed: it means an exact count); a patch with
+ * both `sceneRange` and `scenesPerChapter` is refused. This only checks: applySetupPatch keeps the two keys in step, so
+ * a checked patch can be checked again (saveDoc does) without tripping the "not both" rule.
  */
 export function checkSetupPatch(raw: unknown): Partial<GuidedSetup> {
   if (!isRecord(raw)) throw new Error('The guided story settings are missing.')
+  if (raw.sceneRange !== undefined && raw.scenesPerChapter !== undefined) throw new Error(GUIDED_SCENE_BOTH_MESSAGE)
   const out: Partial<GuidedSetup> = {}
   for (const [key, value] of Object.entries(raw)) {
     if (value === undefined) continue
@@ -218,6 +303,10 @@ export function checkSetupPatch(raw: unknown): Partial<GuidedSetup> {
       const problem = guidedSizeProblem(key as GuidedSizeKey, value)
       if (problem) throw new Error(problem)
       out[key as GuidedSizeKey] = value as number | null
+    } else if (key === 'sceneRange') {
+      const problem = guidedSceneRangeProblem(value)
+      if (problem) throw new Error(problem)
+      out.sceneRange = value === null ? null : sceneRangeOf(value as GuidedSceneRange)
     } else if (key === 'autoQuestions') {
       if (value !== null && typeof value !== 'boolean') throw new Error('Automatic questions must be on, off or the default.')
       out.autoQuestions = value as boolean | null
@@ -434,8 +523,12 @@ export interface GuidedSaveDocRequest {
   name?: string
   /** Overview and style: project.json keys. */
   projectPatch?: { title?: string; povTense?: string }
-  /** Overview: guided.json keys (S2: also the three story-size keys, each null or a whole number in range). */
-  setupPatch?: Partial<Pick<GuidedSetup, 'length' | 'planning' | GuidedSizeKey>>
+  /**
+   * Overview: guided.json keys (S2: also the three story-size keys, each null or a whole number in range). 0.58.0:
+   * also `sceneRange` (null or a range, min <= max); never together with `scenesPerChapter` (refused). A client that
+   * saw `sceneRanges` in guided:get sends only `sceneRange`; an older client sends only `scenesPerChapter`.
+   */
+  setupPatch?: Partial<Pick<GuidedSetup, 'length' | 'planning' | GuidedSizeKey | 'sceneRange'>>
 }
 
 export type GuidedSaveDocResult =
@@ -473,6 +566,12 @@ export interface GuidedGetResult {
   plan: GuidedPlanFile | null
   /** S2: set when plan.json does not parse or has a newer format (never reset or written then). */
   planDamaged: string | null
+  /**
+   * 0.58.0 (13): the computer knows scene ranges (the setup key `sceneRange`, plan.json `chapterScenes`, the
+   * `range` of a Plan scenes request and guided:setChapterScenes). Missing = an older computer: a phone then shows
+   * the single number, sends `count`, offers no chapter ranges and never sends the new keys or channel.
+   */
+  sceneRanges?: true
 }
 
 /** Event `guided:changed`. */
@@ -517,6 +616,13 @@ export interface GuidedPlanFile {
   check: GuidedStoryCheck | null
   /** Reserved for S3: synopses kept when continuity replaces them with a recap (chapter id → synopsis). */
   synopses?: Record<string, string>
+  /**
+   * 0.58.0 (13): a chapter's own scene range (chapter id → range, min <= max; min = max = exactly n), set with
+   * guided:setChapterScenes. A chapter without an entry uses the story's range (storySize(setup).sceneRange); read it
+   * with guidedPlan.ts chapterSceneRange(). Invalid entries read as absent; entries of chapters no longer in the
+   * outline are left out by prunePlan. Missing when no chapter has one.
+   */
+  chapterScenes?: Record<string, GuidedSceneRange>
   [unknownKey: string]: unknown
 }
 
@@ -611,6 +717,11 @@ export interface GuidedScenesProposal extends GuidedProposalBase {
   usedPending: string[]
   /** Set by main, e.g. "Chapter 2's scene list it was planned on was not kept."; null = fine. */
   staleBasis: string | null
+  /**
+   * 0.58.0 (13): the scene range the list was planned with (min = max for an exact count), so Try again sends it as
+   * the request's `range`. Missing in a proposal made before 0.58.0 (Try again then uses the list's length as `count`).
+   */
+  range?: GuidedSceneRange
 }
 
 export type GuidedProposal = GuidedChaptersProposal | GuidedRedoProposal | GuidedScenesProposal
@@ -652,8 +763,14 @@ export type GuidedPlanJobRequest =
   | { kind: 'planChapters'; folder: string; count: number; note: string }
   /** note required. */
   | { kind: 'redoChapter'; folder: string; chapterId: string; note: string }
-  /** count 1-12 (storySize().scenesPerChapter by default). */
-  | { kind: 'planScenes'; folder: string; chapterId: string; count: number; note: string }
+  /**
+   * count 1-12: an exact count for this run (what clients before 0.58.0 send). 0.58.0 (13): `range` (min <= max, 1-12)
+   * for this run instead; never both (refused with GUIDED_SCENE_BOTH_MESSAGE). With neither, the chapter's own range
+   * (plan.json chapterScenes) or else the story's (storySize().sceneRange) is used, read when the job starts. A run's
+   * range is not saved; guided:setChapterScenes keeps one for the chapter.
+   */
+  | { kind: 'planScenes'; folder: string; chapterId: string; note: string; count?: number; range?: GuidedSceneRange }
+  /** Each chapter uses its own range or the story's, read when the job starts. */
   | { kind: 'planAll'; folder: string; note: string }
   | { kind: 'storyCheck'; folder: string }
 
@@ -694,6 +811,23 @@ export type GuidedApplyResult =
   | { ok: false; reason: 'conflict'; message: string; canForce: boolean }
   | { ok: false; reason: 'error'; error: string }
 
+/**
+ * 0.58.0 (13): guided:setChapterScenes. `range` null = the chapter uses the story's range again (its entry is removed).
+ * Refused (thrown, with a sentence) for a range that is not min <= max within 1-12 (GUIDED_SCENE_RANGE_MESSAGE), a
+ * chapter no longer in the outline (GUIDED_CHAPTER_GONE_MESSAGE), a damaged plan.json or a project that is not a guided
+ * story. Last write wins (no compare-and-set).
+ */
+export interface GuidedSetChapterScenesRequest {
+  folder: string
+  chapterId: string
+  range: GuidedSceneRange | null
+}
+
+/** The plan after the change, pruned as guided:get sends it. guided:planChanged goes out too when the file changed. */
+export interface GuidedSetChapterScenesResult {
+  plan: GuidedPlanFile
+}
+
 /** Event `guided:planChanged`. */
 export interface GuidedPlanChange {
   folder: string
@@ -728,6 +862,8 @@ export interface GuidedIpcInvoke {
   'guided:dropProposal': (folder: string, proposalId: string) => void
   /** S2: forgets the last Story check. */
   'guided:clearCheck': (folder: string) => void
+  /** 0.58.0 (13): sets or clears one chapter's own scene range in plan.json (rev + 1, guided:planChanged). */
+  'guided:setChapterScenes': (req: GuidedSetChapterScenesRequest) => GuidedSetChapterScenesResult
 
   // ---- S3: the scene loop (section 11.3). guided:abort and guided:dismiss take scene job ids too (ids are unique
   // across all guided jobs).
@@ -983,6 +1119,8 @@ export const PHONE_GUIDED_CHANNELS = [
   'guided:applyProposal',
   'guided:dropProposal',
   'guided:clearCheck',
+  // 0.58.0 (13): a request object with a `folder` (the registry's FOLDER_IN_REQUEST).
+  'guided:setChapterScenes',
   ...GUIDED_SCENE_CHANNELS
 ] as const satisfies readonly (keyof GuidedIpcInvoke)[]
 

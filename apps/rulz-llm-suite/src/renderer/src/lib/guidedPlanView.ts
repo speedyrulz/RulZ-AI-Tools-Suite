@@ -15,12 +15,24 @@ import {
   type GuidedPlannedScene,
   type GuidedProposal,
   type GuidedRedoProposal,
+  type GuidedSceneRange,
   type GuidedScenesProposal,
   type GuidedSetup,
   type GuidedTemplateId
 } from '@shared/guided'
-import { chapterKey, chapterPlanState, storySize, type GuidedChapterState, type GuidedReadiness } from '@shared/guidedPlan'
+import {
+  chapterKey,
+  chapterPlanState,
+  chapterSceneRange,
+  sceneRangeFromFields,
+  sceneRangeLabel,
+  sceneRangeText,
+  storySize,
+  type GuidedChapterState,
+  type GuidedReadiness
+} from '@shared/guidedPlan'
 import { isBlankChapter } from '@shared/novelOutline'
+import type { GuidedSceneText } from './guidedForm'
 
 // ---------------------------------------------------------------------------------------------
 // Card edits (10.4): the edits live on the screen until Accept; plan.json keeps the proposal as the model wrote it
@@ -255,27 +267,49 @@ export const PLAN_COUNT_LIMITS = { chapters: [1, 100], scenes: [1, 12] } as cons
 
 /**
  * The numbers a Plan dialog starts with. Plan chapters: the story size's chapters, or what is still missing when there are
- * chapters already (at least 1). Plan scenes and Plan all remaining: the story size's scenes per chapter. The author may
- * change a number for that one run; it is not saved to the setup.
+ * chapters already (at least 1). Plan scenes: the chapter's scene range (its own, else the story's), and Plan all remaining:
+ * the story's; `count` is that range's min. The author may change a number for that one run; it is not saved to the setup.
+ * `plan` is plan.json (the chapters' own ranges); without it a chapter reads as using the story's.
  */
-export function dialogPrefill(dialog: PlanDialog, setup: GuidedSetup, outline: NovelOutline, words: Record<string, number>): { count: number } {
+export function dialogPrefill(
+  dialog: PlanDialog,
+  setup: GuidedSetup,
+  outline: NovelOutline,
+  words: Record<string, number>,
+  plan: Pick<GuidedPlanFile, 'chapterScenes'> | null = null
+): { count: number; range?: GuidedSceneRange } {
   const size = storySize(setup)
   if (dialog.kind === 'chapters') {
     const have = outline.chapters.filter((c) => !isBlankChapter(c, words)).length
     return { count: Math.max(1, Math.min(PLAN_COUNT_LIMITS.chapters[1], have > 0 ? size.chapters - have : size.chapters)) }
   }
-  return { count: size.scenesPerChapter }
+  const range = dialog.kind === 'scenes' && dialog.chapterId ? chapterSceneRange(plan, setup, dialog.chapterId).range : size.sceneRange
+  return { count: range.min, range }
 }
 
-/** A sentence when the dialog cannot start yet, else null. */
-export function dialogProblem(dialog: PlanDialog, count: number | null, note: string): string | null {
+/** The whole number a count field's text means, or null when it is empty or not one (never clamped). */
+export function countFromText(text: string): number | null {
+  const t = text.trim()
+  return /^\d+$/.test(t) ? Number(t) : null
+}
+
+/**
+ * A sentence when the dialog cannot start yet, else null. `value` is the typed count (Plan chapters; null = not a whole
+ * number) or, for Plan scenes, the From / To text. The number is never clamped: out of range gives the sentence.
+ */
+export function dialogProblem(dialog: PlanDialog, value: number | null | GuidedSceneText, note: string): string | null {
   const tooLong = note.length > GUIDED_PLAN_LIMITS.note ? `The note is longer than ${GUIDED_PLAN_LIMITS.note.toLocaleString('en-US')} characters.` : null
   if (dialog.kind === 'redo') return note.trim() === '' ? 'Say what to change about this chapter.' : tooLong
   if (dialog.kind === 'all') return tooLong
-  const [min, max] = dialog.kind === 'chapters' ? PLAN_COUNT_LIMITS.chapters : PLAN_COUNT_LIMITS.scenes
+  if (dialog.kind === 'scenes') {
+    const r = typeof value === 'object' && value !== null ? sceneRangeFromFields(value.from, value.to) : sceneRangeFromFields(value === null ? 'x' : String(value), '')
+    if ('problem' in r) return r.problem
+    return tooLong
+  }
+  const [min, max] = PLAN_COUNT_LIMITS.chapters
+  const count = typeof value === 'object' ? null : value
   if (count === null || !Number.isInteger(count) || count < min || count > max) return `The number must be a whole number from ${min} to ${max}.`
-  if (note.length > GUIDED_PLAN_LIMITS.note) return `The note is longer than ${GUIDED_PLAN_LIMITS.note.toLocaleString('en-US')} characters.`
-  return null
+  return tooLong
 }
 
 /**
@@ -290,14 +324,40 @@ export function retryRequestOf(job: GuidedPlanJob, known: GuidedPlanJobRequest |
   return null
 }
 
-/** The planning job a dialog starts. Plan all remaining takes its numbers from the story size on the PC. */
-export function dialogRequest(folder: string, dialog: PlanDialog, count: number, note: string): GuidedPlanJobRequest | null {
+/**
+ * The planning job a dialog starts. Plan all remaining takes its numbers from the story size on the PC. `value` is the
+ * chapter count (Plan chapters) or, for Plan scenes, the range for this run: this client sends `range`, never `count`
+ * (a plain number is the exact range n to n); null sends neither, so the PC uses the chapter's or the story's range.
+ */
+export function dialogRequest(folder: string, dialog: PlanDialog, value: number | GuidedSceneRange | null, note: string): GuidedPlanJobRequest | null {
   const n = note.trim()
-  if (dialog.kind === 'chapters') return { kind: 'planChapters', folder, count, note: n }
+  if (dialog.kind === 'chapters') return typeof value === 'number' ? { kind: 'planChapters', folder, count: value, note: n } : null
   if (dialog.kind === 'all') return { kind: 'planAll', folder, note: n }
   if (!dialog.chapterId) return null
-  if (dialog.kind === 'scenes') return { kind: 'planScenes', folder, chapterId: dialog.chapterId, count, note: n }
+  if (dialog.kind === 'scenes') {
+    const range = typeof value === 'number' ? { min: value, max: value } : value
+    return { kind: 'planScenes', folder, chapterId: dialog.chapterId, note: n, ...(range ? { range: { min: range.min, max: range.max } } : {}) }
+  }
   return { kind: 'redoChapter', folder, chapterId: dialog.chapterId, note: n }
+}
+
+/** What the Plan all remaining dialog says about the scenes: each chapter uses its own range, else the story's. */
+export function planAllScenesText(setup: GuidedSetup | null | undefined): string {
+  const story = setup ? sceneRangeText(storySize(setup).sceneRange) : null
+  return `Each chapter uses its own scene range, or the story's${story ? ` (${story} scenes)` : ''} when it has none.`
+}
+
+/** The chapter row's scenes setting: "Scenes 3-6", marked as the story's when the chapter has no entry of its own. */
+export function chapterScenesLine(plan: Pick<GuidedPlanFile, 'chapterScenes'> | null | undefined, setup: GuidedSetup | null | undefined, chapterId: string): { text: string; own: boolean } | null {
+  // No plan (missing or damaged): a chapter's own range may sit in the unreadable file, so say nothing.
+  if (!setup || !plan) return null
+  const { range, own } = chapterSceneRange(plan, setup, chapterId)
+  return { text: own ? sceneRangeLabel(range) : `${sceneRangeLabel(range)} (story default)`, own }
+}
+
+/** The hint of the chapter's Scenes per chapter form: the range the chapter uses when it has none of its own. */
+export function chapterScenesStoryRange(setup: GuidedSetup | null | undefined): GuidedSceneRange | null {
+  return setup ? storySize(setup).sceneRange : null
 }
 
 export const DIALOG_TITLES: Record<PlanDialogKind, string> = {
@@ -307,10 +367,16 @@ export const DIALOG_TITLES: Record<PlanDialogKind, string> = {
   redo: 'Redo this chapter'
 }
 
-/** Try again repeats the job with the same note and about the same count (the count is not stored with the proposal). */
+/**
+ * Try again repeats the job with the same note and about the same count (the count is not stored with a chapter list).
+ * A scene list that records the range it was asked with repeats that `range`; an older one (no `range`) sends `count`.
+ */
 export function tryAgainRequest(folder: string, p: GuidedProposal): GuidedPlanJobRequest {
   if (p.kind === 'chapters') return { kind: 'planChapters', folder, count: Math.max(1, Math.min(PLAN_COUNT_LIMITS.chapters[1], p.chapters.length)), note: p.note }
-  if (p.kind === 'scenes') return { kind: 'planScenes', folder, chapterId: p.chapterId, count: Math.max(1, Math.min(PLAN_COUNT_LIMITS.scenes[1], p.scenes.length)), note: p.note }
+  if (p.kind === 'scenes') {
+    if (p.range) return { kind: 'planScenes', folder, chapterId: p.chapterId, range: { min: p.range.min, max: p.range.max }, note: p.note }
+    return { kind: 'planScenes', folder, chapterId: p.chapterId, count: Math.max(1, Math.min(PLAN_COUNT_LIMITS.scenes[1], p.scenes.length)), note: p.note }
+  }
   return { kind: 'redoChapter', folder, chapterId: p.chapterId, note: p.note }
 }
 

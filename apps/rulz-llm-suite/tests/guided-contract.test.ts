@@ -120,6 +120,8 @@ describe('channels and messages', () => {
         'guided:applyProposal',
         'guided:dropProposal',
         'guided:clearCheck',
+        // 0.58.0 (13)
+        'guided:setChapterScenes',
         // S3 (11.3)
         'guided:scenes',
         'guided:scene',

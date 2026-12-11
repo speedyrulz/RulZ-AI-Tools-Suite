@@ -688,8 +688,9 @@ export interface GuidedSetup {
   continuityModelId: string | null
   /** S2. null or missing = the length's default. */
   chapters: number | null // whole number, 1-100 (1-40 before 0.57.0)
-  scenesPerChapter: number | null // whole number, 1-12
+  scenesPerChapter: number | null // whole number, 1-12 (0.58.0: the min of sceneRange when one is stored)
   wordsPerScene: number | null // whole number, 300-10,000
+  sceneRange?: { min: number; max: number } | null // 0.58.0, section 13: stored only when min < max
 }
 
 export const GUIDED_SIZE_LIMITS = {
@@ -726,10 +727,14 @@ export function storySize(setup: GuidedSetup): { chapters: number; scenesPerChap
   - The form refuses a value outside the limits before Save and names the limits.
   - On the desktop, the logic lives in `lib/guidedForm.ts`; on the phone, in `src/lib/guidedForm.ts`. The engine's
     `checkSaveDocRequest` allows the three keys in `setupPatch` for the overview only.
+- **0.58.0.** Scenes per chapter became a range (From and To), for the story and for each chapter; see section 13.
+  `storySize()` also returns `sceneRange` (its `scenesPerChapter` is the range's min), and the length presets are
+  exact ranges (2-2, 3-3, 2-2), so a story that never set a range plans exactly as described here.
 - **Use.**
   - Plan chapters sends `count = storySize().chapters`; Plan scenes and Plan all remaining send
     `count = storySize().scenesPerChapter`. The Plan dialogs show these numbers prefilled and may change them for
     that one run (`count` stays a request field, 1-40 and 1-12); the dialog's change is not saved to the setup.
+    (0.58.0: Plan scenes may send `range` instead, and with neither the PC uses the chapter's range or the story's.)
   - `targetWords` on Accept is `storySize().wordsPerScene`, read on the PC at Accept time. A scene's target can still
     be changed per scene afterwards.
   - Ready to write and the checklist do not depend on the numbers.
@@ -4137,3 +4142,106 @@ jobs' registry, `sceneRuns.live`). The job that allocated ids appends and confir
 id with no live job belongs to a dead job (a crash, or an earlier app run). A live job's ids are never swept: the
 approval then retries as above. Swept requests count as never recorded (no outcome, no final, not in the choice's
 rejected list).
+
+## 13. 0.58.0: scene ranges per chapter
+
+Scenes per chapter is a range (for example 3 to 6) instead of one number, for the story and, if the author wants,
+for each chapter. The model picks the number of scenes within the range that suits the chapter. A story that never
+set a range behaves exactly as before: a stored `scenesPerChapter: n` is the range n to n, and the length presets
+are exact (short 2-2, novella 3-3, novel 2-2).
+
+### 13.1 Data
+
+- **guided.json** (`setup`, format stays 1). New optional key `sceneRange: { min, max }`, stored **only when
+  min < max**; then `scenesPerChapter` holds its min, which is what an older reader uses. An exact count is stored in
+  `scenesPerChapter` alone. `cleanSetup` follows the S3 rule: missing stays missing; a value that is not two whole
+  numbers 1-12 with min < max reads as `null` (no range).
+- **Reading the story's range** (`storySize(setup).sceneRange`, `storedSceneRange(setup)`): a valid `sceneRange`
+  wins; else a valid `scenesPerChapter` n gives n-n; else the length's exact preset. `storySize().scenesPerChapter`
+  stays and is the range's min.
+- **plan.json**, top-level optional `chapterScenes: Record<chapterId, { min, max }>` (min <= max, whole numbers 1-12;
+  min = max means exactly n). A chapter without an entry uses the story's range. Invalid entries read as absent; the
+  key is left out when no entry is left. `prunePlan` leaves out the entries of chapters no longer in the outline (in
+  memory for `guided:get`, and written with the next plan write; there is no deletion hook).
+- **Scene list proposals** gain `range: { min, max }`, the range they were planned with (min = max for an exact
+  count), so Try again repeats it. A proposal from before 0.58.0 has none; Try again then sends the list's length as
+  `count`, as before.
+
+### 13.2 Setup patch rules
+
+`checkSetupPatch` (shared, also main's) accepts the new key `sceneRange: { min, max } | null` (min <= max). A client
+that saw `sceneRanges` in `guided:get` sends only `sceneRange` (`null` = the length's default); an older client sends
+only `scenesPerChapter`. A patch with both is refused: "Scenes per chapter can be set as one number or as a range, not
+both." A bad pair is refused with "Scenes per chapter must be whole numbers from 1 to 12, the first no larger than the
+second." (the single number keeps its own sentence). Any patch that touches either key rewrites both
+(`applySetupPatch`, used by `guided:start`, `guided:setSetup` and the overview's `guided:saveDoc`):
+
+| Patch | `scenesPerChapter` | `sceneRange` |
+| --- | --- | --- |
+| `sceneRange` min < max | min | `{ min, max }` |
+| `sceneRange` min = max = n | n | removed |
+| `scenesPerChapter` n (an older client) | n | removed (an older client turns a range into an exact count, as intended) |
+| `sceneRange: null` or `scenesPerChapter: null` | null | removed (the length's default) |
+
+The two keys are compared by value, so sending the same range again writes nothing.
+
+### 13.3 API
+
+- `guided:get` result gains `sceneRanges: true`. A phone shows ranges only when it is there; an older computer
+  sends no flag, and the phone then keeps its old controls and shows the update message where a range would be set.
+- **New channel** `guided:setChapterScenes`, window and phone (`PHONE_GUIDED_CHANNELS`; the phone registry checks the
+  request's `folder`, like `guided:planJob`):
+
+  ```ts
+  'guided:setChapterScenes': (req: { folder: string; chapterId: string; range: { min: number; max: number } | null }) => { plan: GuidedPlanFile }
+  ```
+
+  `range` null removes the chapter's entry (back to the story's range). Refused with a sentence for a bad range (the
+  pair sentence above), a chapter no longer in the outline ("That chapter is no longer in the outline."), a damaged
+  plan.json or a project that is not a guided story. It writes through the serialized plan update (rev + 1,
+  `guided:planChanged`) and writes nothing when the entry already is the one asked for. Last write wins (no
+  compare-and-set). The result is the plan pruned as `guided:get` sends it.
+- **Plan scenes request** (`guided:planJob`, kind `planScenes`) gains optional `range: { min, max }`; `count` is still
+  accepted (older clients) and is an exact count for that run. Both together are refused (the "not both" sentence).
+  At job start the PC takes, in order: the request's `range`; its `count` n as n-n; the chapter's `chapterScenes`
+  entry; the story's range. The run's range is not saved (`guided:setChapterScenes` keeps one for the chapter).
+- **Plan all remaining** keeps its request shape. Each target chapter uses its own entry or the story's range, all
+  read when the job starts (a change during the job applies to the next job).
+- Shared helpers for the screens (`src/shared/guidedPlan.ts`): `chapterSceneRange(plan, setup, chapterId)` (`{ range,
+  own }`), `chapterOwnRange(plan, chapterId)`, `sceneRangeText` ("3-6" or "4"), `sceneRangeLabel` ("Scenes 3-6"),
+  `sceneRangeFromFields(from, to)` (both empty = null, one filled = that exact count, both = the range, else the pair
+  sentence). In `src/shared/guided.ts`: `GuidedSceneRange`, `isSceneRange`, `guidedSceneRangeProblem`,
+  `applySetupPatch`, `GUIDED_SCENE_RANGE_MESSAGE`, `GUIDED_SCENE_BOTH_MESSAGE`, `GUIDED_CHAPTER_GONE_MESSAGE`,
+  `GuidedSetChapterScenesRequest` and `GuidedSetChapterScenesResult`.
+
+### 13.4 Planning
+
+- **min = max**: the request is exactly the one before 0.58.0: the same task text ("Outline n scenes ..."), the shared
+  `OUTLINE_SCENES_SCHEMA`, `scenesBudget(n)`, and the old cut at 12 scenes. Exact plans do not change.
+- **min < max**: the task text starts "Plan between {min} and {max} scenes for this chapter: choose the number that
+  best suits its synopsis and events." and goes on with the rest of the outlineScenes text, which states no count
+  (`taskText` option `sceneRange`, read only by `outlineScenes`; the Editor never passes it). The schema is a copy per
+  request (`scenesRangeSchema`) with `minItems: min, maxItems: max` on the scenes array; the shared schema is never
+  changed. The budget is `scenesBudget(max)`.
+- **After parsing (min < max)**: more than max keeps the first max, with the warning "The model wrote N scenes; the
+  first {max} were kept."; fewer than min keeps them, with "The model wrote N scenes, fewer than the {min} asked
+  for." Neither fails the job. A reply with no scenes at all still fails, as before (the shared scenes parser needs at
+  least one, and an empty list would leave nothing to accept).
+
+### 13.5 Old and new versions together
+
+| Combination | What happens |
+| --- | --- |
+| Older phone (Writer 0.6.0-0.9.0), new desktop | It shows `scenesPerChapter` (the range's min). Editing it sets an exact count and drops the range; picking a length sends `null`, which drops it too. An overview save that leaves the number alone sends no scenes key, so the range stays. Its Plan scenes `count` is exact for that run. Its Plan all uses each chapter's range. It cannot see or set chapter ranges. |
+| New phone, older desktop | No `sceneRanges` flag: the phone keeps the old single-number controls and shows the update message where a range would be set. |
+| Older desktop opening a new project | It uses `scenesPerChapter` (the min), ignores `chapterScenes`, and keeps both keys (unknown keys are kept). If it edits `scenesPerChapter` under a stored range, the two keys disagree and the new desktop reads the range (it wins); the author sets the range again. |
+
+### 13.6 Tests
+
+`tests/guided-scene-ranges.test.ts`: `storySize` precedence and old files; the patch rules (range, exact, null, old
+key, both refused, bad values, the pair sentence); `cleanSetup`; plan.json read and write of `chapterScenes` (bad
+entries dropped, pruned for gone chapters); `guided:setChapterScenes` (set, clear, same again, gone chapter, the
+event, the phone's folder check); the request resolution (range, count, chapter entry, story; both refused) and Plan
+all's per-chapter ranges taken at start; the prompt text, the per-request schema in the request body
+(`buildRequestBody`) and the budget by max; the fewer/more warnings; the proposal's `range` and Try again with it.
+The desktop and phone screens are tested by their own suites.

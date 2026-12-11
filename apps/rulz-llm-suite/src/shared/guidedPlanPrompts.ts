@@ -5,7 +5,7 @@
 // The prompts reuse what S0 ran: systemText('outlineChapters' | 'outlineScenes', ...) and the taskText wording, the
 // OUTLINE_*_SCHEMA schemas and the parseOutline* parsers, with guided lines added around them.
 import { z } from 'zod'
-import { GUIDED_OVERVIEW_ID, GUIDED_PLAN_LIMITS, type GuidedDocRef, type GuidedOpenTarget, type GuidedScenesProposal } from './guided'
+import { GUIDED_OVERVIEW_ID, GUIDED_PLAN_LIMITS, type GuidedDocRef, type GuidedOpenTarget, type GuidedSceneRange, type GuidedScenesProposal } from './guided'
 import type { ContextPart } from './guidedPrompts'
 import { splitEnding, templateOfKind } from './guidedTemplates'
 import type { BibleEntry, NovelChapter, NovelOutline } from './novel'
@@ -307,8 +307,28 @@ export function redoChapterPrompt(input: Common & { guide: string; chapterNumber
   }
 }
 
-/** Plan scenes for one chapter. `guide` has this chapter marked; `entryIds` is entryIdList(bible). */
-export function planScenesPrompt(input: Common & { guide: string; chapterNumber: number; chapterTitle: string; entryIds: string; count: number }): PlanPrompt {
+/**
+ * 0.58.0 (guided-writing-design.md 13): OUTLINE_SCENES_SCHEMA with this run's min and max number of scenes. A copy
+ * made per request; the shared schema (the Editor's) is never changed.
+ */
+export function scenesRangeSchema(range: GuidedSceneRange) {
+  const scenes = OUTLINE_SCENES_SCHEMA.properties.scenes
+  return {
+    ...OUTLINE_SCENES_SCHEMA,
+    properties: { ...OUTLINE_SCENES_SCHEMA.properties, scenes: { ...scenes, minItems: range.min, maxItems: range.max } }
+  }
+}
+
+/**
+ * Plan scenes for one chapter. `guide` has this chapter marked; `entryIds` is entryIdList(bible). `count` n is the range
+ * n-n. An exact range (min = max) gives the prompt, schema and budget of before 0.58.0; min < max (13) asks for
+ * "between min and max" scenes, sends scenesRangeSchema(range) and budgets for max.
+ */
+export function planScenesPrompt(
+  input: Common & { guide: string; chapterNumber: number; chapterTitle: string; entryIds: string } & ({ count: number; range?: undefined } | { range: GuidedSceneRange; count?: undefined })
+): PlanPrompt {
+  const range = input.range ?? { min: input.count as number, max: input.count as number }
+  const exact = range.min >= range.max
   return {
     system: systemText('outlineScenes', input.style, input.povTense),
     user: join(
@@ -316,10 +336,10 @@ export function planScenesPrompt(input: Common & { guide: string; chapterNumber:
       `## Chapter guide\n${input.guide}`,
       input.entryIds,
       `Plan only chapter ${input.chapterNumber}: ${input.chapterTitle.trim()}. Later chapters are listed so you do not use their events.`,
-      taskText('outlineScenes', { count: input.count, note: input.note })
+      exact ? taskText('outlineScenes', { count: range.min, note: input.note }) : taskText('outlineScenes', { sceneRange: range, note: input.note })
     ),
-    schema: OUTLINE_SCENES_SCHEMA,
-    maxTokens: scenesBudget(input.count)
+    schema: exact ? OUTLINE_SCENES_SCHEMA : scenesRangeSchema(range),
+    maxTokens: scenesBudget(exact ? range.min : range.max)
   }
 }
 

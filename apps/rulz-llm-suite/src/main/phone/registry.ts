@@ -42,6 +42,8 @@ const FOLDER_ARG = new Set<string>([
 /** Channels whose first argument is a request object with a `folder`. */
 const FOLDER_IN_REQUEST = new Set<string>([
   'novel:saveFile', 'writing:run', 'guided:saveDoc', 'guided:assist', 'guided:planJob', 'guided:applyProposal',
+  // 0.58.0 (13): a chapter's own scene range.
+  'guided:setChapterScenes',
   // S3 (11.3): every other scene channel (writeScene, approve, ...).
   ...GUIDED_SCENE_FOLDER_IN_REQUEST
 ])

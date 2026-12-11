@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
 import type { BibleEntry } from '@shared/novel'
 import type { GuidedChaptersProposal, GuidedPlannedChapter, GuidedPlannedScene, GuidedRedoProposal, GuidedScenesProposal } from '@shared/guided'
-import { moveItem, missingNames, patchItem, removeItem, repeatRequest, sceneListNotes, togglePresent, characterOptions, writtenNote, type ChapterInfo } from '../../lib/guidedPlan'
+import { moveItem, missingNames, patchItem, removeItem, repeatRequest, sceneListNotes, scenesRetryRequest, togglePresent, characterOptions, writtenNote, type ChapterInfo } from '../../lib/guidedPlan'
 import { useGuided } from '../../stores/guided'
 import { planBusy, useGuidedPlan } from '../../stores/guidedPlan'
 import { useProject } from '../../stores/project'
@@ -41,7 +41,8 @@ function TryAgain({ proposal }: { proposal: GuidedChaptersProposal | GuidedRedoP
   const folder = useGuided((s) => s.folder)
   const busy = useGuidedPlan(planBusy)
   const start = useGuidedPlan((s) => s.start)
-  const req = folder ? repeatRequest(folder, proposal) : null
+  const sceneRanges = useGuidedPlan((s) => s.sceneRanges)
+  const req = folder ? repeatRequest(folder, proposal, sceneRanges) : null
   return (
     <Button disabled={busy || !req} onClick={() => req && void start(req)}>
       Try again
@@ -210,6 +211,7 @@ export function ScenesProposalCard({ proposal, info }: { proposal: GuidedScenesP
   const notes = outline ? sceneListNotes(proposal, outline) : { replaces: null, changed: false, stale: null }
   const written = info.state === 'written'
   const folder = useGuided((s) => s.folder)
+  const sceneRanges = useGuidedPlan((s) => s.sceneRanges)
 
   return (
     <CardShell title={`Planned scenes (${list.length})`} note={notes.replaces ?? undefined}>
@@ -220,7 +222,7 @@ export function ScenesProposalCard({ proposal, info }: { proposal: GuidedScenesP
           <p className="text-[12.5px] text-warn">{notes.stale}</p>
           <Button
             disabled={busy || !folder}
-            onClick={() => folder && void start({ kind: 'planScenes', folder, chapterId: proposal.chapterId, count: Math.max(1, list.length), note: proposal.note })}
+            onClick={() => folder && void start(scenesRetryRequest(folder, proposal, sceneRanges, list.length))}
           >
             Plan again
           </Button>

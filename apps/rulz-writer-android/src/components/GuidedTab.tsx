@@ -3,7 +3,8 @@ import { useEffect, useMemo, useState } from 'react'
 import type { GuidedJob, GuidedLength, GuidedPlanning, GuidedSizeKey, GuidedTemplateId } from '@shared/guided'
 import { GUIDED_PHONE_UPDATE_MESSAGE, GUIDED_SIZE_KEYS, GUIDED_SIZE_LABELS, GUIDED_SIZE_LIMITS, guidedChecklist, type GuidedChecklistItem } from '@shared/guided'
 import { GUIDED_TEMPLATES, type GuidedEndingChoice, type GuidedField } from '@shared/guidedTemplates'
-import { emptyFieldIds, endingParts, endingValue, isFormDirty, LONG_SCENE_NOTE, longScenes, sizeShown } from '../lib/guidedForm'
+import { emptyFieldIds, endingParts, endingValue, isFormDirty, LONG_SCENE_NOTE, longScenes, sceneProblem, sceneShown, sizeShown } from '../lib/guidedForm'
+import { lengthDefaults } from '@shared/guidedPlan'
 import { cn } from '../lib/format'
 import { isJobRunning, useGuided } from '../stores/guided'
 import { PLAN_UPDATE_MESSAGE } from '../lib/guidedPlan'
@@ -464,6 +465,8 @@ function OverviewBottom() {
   const setLength = useGuided((s) => s.setLength)
   const setSize = useGuided((s) => s.setSize)
   const defaultSize = useGuided((s) => s.useDefaultSize)
+  const setScene = useGuided((s) => s.setScene)
+  const defaultScenes = useGuided((s) => s.useDefaultScenes)
   return (
     <>
       {form.setup && (
@@ -478,7 +481,51 @@ function OverviewBottom() {
             </Select>
             {!planSupported && <p className="text-[12px] text-faint">{PLAN_UPDATE_MESSAGE}</p>}
             {planSupported && <p className="text-[12px] text-faint">Picking a length fills in the three numbers below. You can change any of them.</p>}
-            {(planSupported ? GUIDED_SIZE_KEYS : []).map((key: GuidedSizeKey) => (
+            {(planSupported ? GUIDED_SIZE_KEYS : []).map((key: GuidedSizeKey) =>
+              key === 'scenesPerChapter' && form.sceneRanges ? (
+                <div key={key} className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <label className="min-w-0 flex-1 text-[14px]" htmlFor="size-scenes-from">
+                      {GUIDED_SIZE_LABELS[key]}
+                      <span className="block text-[12px] text-faint">
+                        {GUIDED_SIZE_LIMITS[key][0]} to {GUIDED_SIZE_LIMITS[key][1]}. Leave both empty for the story length’s number. One number means exactly that many.
+                      </span>
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label className="text-[12.5px] text-faint" htmlFor="size-scenes-from">
+                      From
+                    </label>
+                    <Input
+                      id="size-scenes-from"
+                      className="w-20 text-right"
+                      type="text"
+                      inputMode="numeric"
+                      placeholder={String(lengthDefaults(form.setup!.length).sceneRange.min)}
+                      value={sceneShown(form).from}
+                      onChange={(e) => setScene('from', e.target.value)}
+                    />
+                    <label className="text-[12.5px] text-faint" htmlFor="size-scenes-to">
+                      To
+                    </label>
+                    <Input
+                      id="size-scenes-to"
+                      className="w-20 text-right"
+                      type="text"
+                      inputMode="numeric"
+                      placeholder={String(lengthDefaults(form.setup!.length).sceneRange.max)}
+                      value={sceneShown(form).to}
+                      onChange={(e) => setScene('to', e.target.value)}
+                    />
+                    {form.setup!.sceneRange !== null && (
+                      <Button size="sm" variant="ghost" onClick={defaultScenes}>
+                        Use default
+                      </Button>
+                    )}
+                  </div>
+                  {sceneProblem(form) && <p className="text-[12.5px] text-warn">{sceneProblem(form)}</p>}
+                </div>
+              ) : (
               <div key={key} className="flex items-center gap-2">
                 <label className="min-w-0 flex-1 text-[14px]" htmlFor={`size-${key}`}>
                   {GUIDED_SIZE_LABELS[key]}
@@ -493,7 +540,9 @@ function OverviewBottom() {
                   </Button>
                 )}
               </div>
-            ))}
+              )
+            )}
+            {!form.sceneRanges && planSupported && <p className="text-[12px] text-faint">{GUIDED_PHONE_UPDATE_MESSAGE}</p>}
             {longScenes(form) && <p className="text-[12.5px] text-warn">{LONG_SCENE_NOTE}</p>}
           </Row>
           <Row label="Planning style" hint="Can be changed until the first scene is written.">
