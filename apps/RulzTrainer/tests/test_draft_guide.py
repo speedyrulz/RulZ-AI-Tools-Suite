@@ -269,13 +269,6 @@ PRE_SETUP_SNAPSHOT = {"resolutions": [[0.25, 0.5, 1.0], [1.0]], "steps": [4000, 
 # (the Identity preset's switch off puts back what the form held when the set-up switched it on: on the classic page
 # that already held the scan's steps and resolutions, which the recorder lands before its set-up; the draft takes a
 # scan's values only once set up (plan A7), so its snapshot holds the fresh values)
-LEAVE_IDEOGRAM4 = {"sample_cfg": [7.0, 1.0], "sample_steps": [20, 8]}
-# OPEN DIFFERENCE, not by design (reported): leaving Ideogram 4 for Krea 2, the engine's family switch
-# (rules.follow_family_targets -> follow_sample_defaults) moves the preview steps / CFG from Ideogram 4's full 20 / 7
-# to Krea 2's turbo 8 / 1 on the draft, as a draft that never used the Guide does too; the recorded classic page
-# keeps 20 / 7. Running the Guide's model handler before the engine's switch made these rows match but broke
-# switch_moss_to_ideogram4 step 7; a no-apply refresh first (webui.Wizard.follow_model_source) changed nothing.
-# Pinned here so a fix shows up as a change of this table.
 EXPECTED: dict[str, dict] = {
     "focus_kept_without_preset": {
         "5 preset_toggle=false (typed)": PRE_SETUP_SNAPSHOT,
@@ -296,12 +289,8 @@ EXPECTED: dict[str, dict] = {
                                                  "weight_decay": [0.0001, 0.02]}},
     # the typed Rank was refused by the PATCH (hidden for LoKr: held aside above), so Alpha has no new Rank to follow
     "reset_after_edits": {"5 hand edits": {"lora_alpha": [64.0, 32.0]}},
-    "switch_ideogram4": {"7 model Krea-2-Raw": LEAVE_IDEOGRAM4},
-    "switch_ideogram4_typed": {"8 model Krea-2-Raw": LEAVE_IDEOGRAM4},
-    "switch_moss_to_ideogram4": {"8 model Krea-2-Raw": LEAVE_IDEOGRAM4},
     # A2: typed back to the Guide's own value, the key is still the owner's: no give-back on leaving the family
-    "switch_ideogram4_same_value_typed": {"9 model Krea-2-Raw": {"optimizer": ["adamw8bit", "automagic3"],
-                                                                **LEAVE_IDEOGRAM4}},
+    "switch_ideogram4_same_value_typed": {"9 model Krea-2-Raw": {"optimizer": ["adamw8bit", "automagic3"]}},
     "switch_moss_same_value_typed": {"9 model Krea-2-Raw": {"weight_decay": [0.01, 0.0001]}},
 }
 
