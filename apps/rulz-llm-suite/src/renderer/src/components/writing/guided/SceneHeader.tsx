@@ -4,9 +4,9 @@ import { isLiveSceneJob } from '@shared/guidedScene'
 import { cn } from '../../../lib/format'
 import { STEP_MARKS, currentStep, locationLabel, sceneJobLabel, sceneLocation } from '../../../lib/guidedSceneView'
 import { useGuided } from '../../../stores/guided'
-import { useGuidedScene } from '../../../stores/guidedScene'
+import { useGuidedScene, useSceneCan } from '../../../stores/guidedScene'
 import { useNovel } from '../../../stores/novel'
-import { Button } from '../../ui'
+import { Badge, Button } from '../../ui'
 
 /** The running job (with Stop), or a job that failed (its error, its reply, Dismiss). */
 function SceneJobStrip() {
@@ -72,6 +72,10 @@ export function SceneHeader({ sceneId }: { sceneId: string }) {
   const loc = sceneLocation(outline, sceneId)
   const step = currentStep(view)
   const at = step ? STEP_MARKS.findIndex((m) => m.step === step) : -1
+  const can = useSceneCan()
+  const calling = useGuidedScene((s) => s.calling)
+  // S4 (12.9): a reopened scene is at Review; the mark says so, and Cancel reopen puts the approval back.
+  const reopened = !!view?.index?.reopened
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -90,6 +94,16 @@ export function SceneHeader({ sceneId }: { sceneId: string }) {
             {i < STEP_MARKS.length - 1 && <ChevronRight size={12} className="text-faint" aria-hidden />}
           </li>
         ))}
+        {reopened && (
+          <li className="ml-2 flex items-center gap-2">
+            <Badge tone="warn">Reopened</Badge>
+            {can.cancelReopen && (
+              <Button size="sm" variant="ghost" disabled={calling > 0} onClick={() => void useGuidedScene.getState().cancelReopen()}>
+                Cancel reopen
+              </Button>
+            )}
+          </li>
+        )}
       </ol>
       <SceneJobStrip />
     </div>

@@ -1,9 +1,11 @@
 import { useState } from 'react'
-import { paragraphCount, partLabel, partRange, toLf } from '../../../lib/guidedSceneView'
+import { GUIDED_FIX_NOT_FOUND_HINT, fixNoteId, fixPlan, paragraphCount, partLabel, partRange, reopenedLine, textToLfOffset, toLf, type CheckFindingRow } from '../../../lib/guidedSceneView'
 import { useGuidedScene, useSceneCan } from '../../../stores/guidedScene'
+import { revealInEditor } from '../../../stores/novel'
 import { Button } from '../../ui'
 import { CodeEditor } from '../CodeEditor'
 import { ChangeReview } from './ChangeReview'
+import { CheckPanel } from './CheckPanel'
 import { Section, TypedArea, TypedNotice } from './SceneParts'
 import { VersionsPanel } from './VersionsPanel'
 
@@ -51,6 +53,8 @@ export function ReviewStep() {
   const can = useSceneCan()
   const [selection, setSelection] = useState<{ from: number; to: number } | null>(null)
   const [asking, setAsking] = useState<'whole' | 'part' | null>(null)
+  // A Fix being prepared: the finding, and the paragraphs its quote sits in (null: the quote was not found).
+  const [fix, setFix] = useState<{ versionId: string; key: string; part: { from: number; to: number; first: number; last: number } | null } | null>(null)
   const store = useGuidedScene.getState()
   const ix = view?.index
   const id = ix?.activeVersion ?? null
@@ -63,11 +67,39 @@ export function ReviewStep() {
   const shown = editing ? edit.text : toLf(text.text)
   const part = ready && !editing ? partRange(text.text, selection && selection.from !== selection.to ? selection : null) : null
   const words = text.text.trim() ? text.text.trim().split(/\s+/).length : 0
+  const editorPath = `guided-version:${id}:${editing ? 'edit' : 'read'}`
+  const hasCheck = !!ix.check
+  const reopened = reopenedLine(ix)
+  // Open: the quote is selected and scrolled to in the Review text (offsets: the version text's, the editor counts LF).
+  const openFinding = (range: { from: number; to: number }): void => {
+    if (!ready || editing) return
+    revealInEditor(editorPath, textToLfOffset(text.text, range.from), textToLfOffset(text.text, range.to))
+  }
+  const beginFix = (row: CheckFindingRow): void => {
+    if (!ready || editing) return
+    const noteId = fixNoteId(id, row.key)
+    const plan = fixPlan(text.text, row.finding, store.typed('fixNote', noteId))
+    // The suggestion is the note; what the author typed before stays and the suggestion follows it.
+    store.setTyped('fixNote', noteId, plan.note)
+    setAsking(null)
+    setFix({ versionId: id, key: row.key, part: plan.part })
+  }
+  const cancelFix = (): void => {
+    if (fix) store.useTheirs('fixNote', fixNoteId(fix.versionId, fix.key))
+    setFix(null)
+  }
+  const fixing = fix && fix.versionId === id ? fix : null
   return (
     <div className="space-y-4">
+      {reopened && (
+        <p role="status" className="rounded-xl border border-warn/30 bg-warn/10 px-3 py-2 text-[13px] text-warn-text">
+          {reopened}
+        </p>
+      )}
       <Section title={approved ? 'Approved text' : 'Review the text'} hint={ready ? `${words.toLocaleString('en-US')} ${words === 1 ? 'word' : 'words'}, ${paragraphCount(text.text)} paragraphs` : 'Reading the text.'}>
         <CodeEditor
-          path={`guided-version:${id}:${editing ? 'edit' : 'read'}`}
+          path={editorPath}
+          register
           text={shown}
           readOnly={!editing}
           prose
@@ -109,6 +141,11 @@ export function ReviewStep() {
                 Write it again
               </Button>
             )}
+            {can.check && (
+              <Button disabled={off || !ready} onClick={() => void store.checkScene()}>
+                {hasCheck ? 'Check again' : 'Check'}
+              </Button>
+            )}
             {can.backToPlan && (
               <Button variant="ghost" disabled={off} onClick={() => void store.backToPlan()}>
                 Back to the plan
@@ -116,10 +153,66 @@ export function ReviewStep() {
             )}
           </div>
         )}
-        {asking && !editing && !approved && <AskPanel mode={asking} part={part} disabled={off} onDone={() => setAsking(null)} />}
+        {asking && !editing && !approved && !fixing && <AskPanel mode={asking} part={part} disabled={off} onDone={() => setAsking(null)} />}
+        {fixing && !editing && !approved && <FixPanel versionId={fixing.versionId} findingKey={fixing.key} found={fixing.part} selected={part} disabled={off} onDone={() => setFix(null)} onCancel={cancelFix} />}
       </Section>
+      {!approved && <CheckPanel text={ready ? text.text : null} canFix={!editing && ready} onOpen={openFinding} onFix={beginFix} fixing={fixing?.key ?? null} />}
       {view.change && <ChangeReview change={view.change} />}
       <VersionsPanel />
+    </div>
+  )
+}
+
+/**
+ * Fix (12.6): the paragraphs of the finding's quote and the suggestion as the note, which the author may change. It sends a part
+ * change with the finding's key. A quote that was not found asks the author to select a paragraph instead.
+ */
+function FixPanel({
+  versionId,
+  findingKey,
+  found,
+  selected,
+  disabled,
+  onDone,
+  onCancel
+}: {
+  versionId: string
+  findingKey: string
+  found: { from: number; to: number; first: number; last: number } | null
+  selected: { from: number; to: number; first: number; last: number } | null
+  disabled: boolean
+  onDone: () => void
+  onCancel: () => void
+}) {
+  useGuidedScene((s) => s.tick)
+  const can = useSceneCan()
+  const store = useGuidedScene.getState()
+  const id = fixNoteId(versionId, findingKey)
+  const note = store.typed('fixNote', id)
+  const part = found ?? selected
+  return (
+    <div className="space-y-2 rounded-lg border border-border p-3">
+      <p className="text-[13px] font-medium">Fix this finding</p>
+      <p className="text-xs text-faint">{found ? `Only ${partLabel(found).toLowerCase()} will change.` : part ? `${GUIDED_FIX_NOT_FOUND_HINT} Only the selected part will change (${partLabel(part)}).` : GUIDED_FIX_NOT_FOUND_HINT}</p>
+      <TypedArea kind="fixNote" id={id} label="What should change?" placeholder="What should change?" />
+      <div className="flex gap-2">
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={disabled || !can.fix || note.trim() === '' || !part}
+          onClick={() =>
+            void store.askFix(versionId, findingKey, 'part', part ? { from: part.from, to: part.to } : undefined).then(() => {
+              // Sent: the panel closes. Refused or stale: the note stays here with Keep mine / Use theirs.
+              if (!useGuidedScene.getState().typedState('fixNote', id).dirty) onDone()
+            })
+          }
+        >
+          Ask for this change
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
     </div>
   )
 }

@@ -31,8 +31,13 @@ import {
   parseSceneIndex,
   parseScenePlanFile,
   parseTrackedChange,
+  indexFormatFor,
+  parseSnapshotName,
+  parseSupersededRecord,
+  recordFormatFor,
   sceneFolderPath,
   serializeSceneJson,
+  snapshotName,
   utf8Length,
   validGuidedId,
   validSceneId,
@@ -40,9 +45,11 @@ import {
   type GuidedRound,
   type GuidedSceneIndex,
   type GuidedScenePlanFile,
+  type GuidedSupersededRecord,
   type GuidedTrackedChange
 } from '@shared/guidedScene'
 import type { NovelOutline } from '@shared/novel'
+import { parseTrainingFile, serializeTrainingFile, type GuidedTrainingFile } from './trainingEntries'
 import { assertAppPath, decodeBytes, readBytes, realInside, sha256, writeBytesAtomic } from '../novel/files'
 import type { GuidedSceneRef } from '../novel/store'
 
@@ -385,6 +392,8 @@ export interface SceneDisk {
   damagedParts: string[]
   /** Labels of the damaged parts, by id (guidedDamagedPartLabel). */
   damagedLabels: Record<string, string>
+  /** S4: the file names in continuity-old/ that are snapshot names (snapshotRole tells published from the rest). */
+  snapshots: string[]
 }
 
 /** Reads a scene folder. Never writes; a damaged part is named, never thrown. */
@@ -403,9 +412,11 @@ export async function readSceneDisk(root: string, sceneId: string): Promise<Scen
     parts: [],
     mdVersions: [],
     damagedParts: [],
-    damagedLabels: {}
+    damagedLabels: {},
+    snapshots: []
   }
   const dir = sceneDir(root, sceneId)
+  out.snapshots = (await namesIn(root, join(dir, 'continuity-old'))).filter((n) => parseSnapshotName(n) !== null).sort()
   const bad = (id: string, kind: 'round' | 'plan' | 'version' | 'change'): void => {
     if (!out.damagedParts.includes(id)) out.damagedParts.push(id)
     out.damagedLabels[id] = guidedDamagedPartLabel(kind)
@@ -484,6 +495,36 @@ export async function readVersionFile(root: string, sceneId: string, versionId: 
   const part = await readBytes(root, join(dir, `${versionId}.part`))
   if (part) return { text: decodeBytes(part).text, part: true }
   return null
+}
+
+/**
+ * S4: one superseded record, continuity-old/<oldId>--<newId>.json (12.1). null when the file is not there; damaged =
+ * why it cannot be read. Read only: no lock, no write.
+ */
+export async function readSnapshotFile(root: string, sceneId: string, oldId: string, newId: string): Promise<{ record: GuidedSupersededRecord | null; damaged: string | null }> {
+  const name = snapshotName(oldId, newId)
+  let text: string | null
+  try {
+    text = await readText(root, join(sceneDir(root, sceneId), 'continuity-old', name))
+  } catch (e) {
+    return { record: null, damaged: errText(e) }
+  }
+  if (text === null) return { record: null, damaged: null }
+  const p = parseSupersededRecord(text, oldId, newId)
+  return 'record' in p ? { record: p.record, damaged: null } : { record: null, damaged: p.damaged }
+}
+
+/** S4: training.json of a scene (12.8): the file, or null when absent; damaged = why it cannot be read. */
+export async function readTrainingFile(root: string, sceneId: string): Promise<{ file: GuidedTrainingFile | null; damaged: string | null }> {
+  let text: string | null
+  try {
+    text = await readText(root, join(sceneDir(root, sceneId), 'training.json'))
+  } catch (e) {
+    return { file: null, damaged: errText(e) }
+  }
+  if (text === null) return { file: null, damaged: null }
+  const p = parseTrainingFile(text, sceneId)
+  return 'file' in p ? { file: p.file, damaged: null } : { file: null, damaged: p.damaged }
 }
 
 /**
@@ -578,11 +619,13 @@ export class SceneTx {
   }
 
   /** The scene file's bytes now (readBytes, no lock): byte hash ('' = no file) and LF text. */
-  async sceneFile(): Promise<{ hash: string; text: string; exists: boolean }> {
+  async sceneFile(): Promise<{ hash: string; text: string; exists: boolean; readOnly?: boolean }> {
     const path = join(this.root, 'manuscript', this.ref.file)
     if (!(await realInside(this.root, path))) throw new Error('That path leads outside the project through a link, so it is not used.')
     const bytes = await readBytes(this.root, path)
-    return { hash: fileHashOf(bytes), text: bytes ? decodeBytes(bytes).text : '', exists: !!bytes }
+    const d = bytes ? decodeBytes(bytes) : null
+    // readOnly (S4): the bytes are not valid UTF-8 (Reopen and Update continuity refuse such a file).
+    return { hash: fileHashOf(bytes), text: d ? d.text : '', exists: !!bytes, ...(d?.readOnly ? { readOnly: true } : {}) }
   }
 
   private async write(rel: string, text: string): Promise<void> {
@@ -597,7 +640,11 @@ export class SceneTx {
   /** Writes index.json with rev + 1 (the given index's rev is the one read). Refused when over 256 KB. */
   async writeIndex(index: GuidedSceneIndex): Promise<GuidedSceneIndex> {
     if (index.sceneId !== this.ref.sceneId) throw new Error('The scene index is for another scene.')
-    const next: GuidedSceneIndex = { ...index, rev: index.rev + 1 }
+    // S4 (12.1): the format follows the fields in this very write; S4 fields that are empty are left out, so an index
+    // with none of them is written as S3 writes it.
+    const next: GuidedSceneIndex = { ...index, format: indexFormatFor(index), rev: index.rev + 1 }
+    if (next.reopened == null) delete next.reopened
+    if (Array.isArray(next.earlier) && next.earlier.length === 0) delete next.earlier
     const text = serializeSceneJson(next)
     if (utf8Length(text) > GUIDED_SCENE_LIMITS.indexBytes) throw new Error("This scene's guided file would be larger than 256 KB, so it was not saved.")
     await this.write('index.json', text)
@@ -718,10 +765,40 @@ export class SceneTx {
 
   /** continuity.json with rev + 1 (the given record's rev is the one read; a new record starts at 0). Over 4 MB refused. */
   async writeContinuity(record: GuidedContinuityRecord): Promise<GuidedContinuityRecord> {
-    const next: GuidedContinuityRecord = { ...record, rev: record.rev + 1 }
+    const next: GuidedContinuityRecord = { ...record, format: recordFormatFor(record), rev: record.rev + 1 }
     const text = serializeSceneJson(next)
     if (utf8Length(text) > GUIDED_SCENE_LIMITS.continuityBytes) throw new Error('The continuity record would be larger than 4 MB, so it was not saved.')
     await this.write('continuity.json', text)
+    return next
+  }
+
+  /**
+   * S4 step 3.0 (12.4): the provisional snapshot continuity-old/<approvalId>--<supersededBy>.json, written (again) from
+   * the current record. Never called once the index names it (published snapshots are never rewritten).
+   */
+  async writeSnapshot(rec: GuidedSupersededRecord): Promise<string> {
+    const name = snapshotName(rec.approvalId, rec.supersededBy)
+    const text = serializeSceneJson(rec)
+    if (utf8Length(text) > GUIDED_SCENE_LIMITS.continuityBytes) throw new Error('The continuity record would be larger than 4 MB, so it was not saved.')
+    await this.write(`continuity-old/${name}`, text)
+    return name
+  }
+
+  /** S4: removes one continuity-old/ file (a provisional or leftover snapshot, or a pruned one). */
+  async removeSnapshot(name: string): Promise<void> {
+    if (!parseSnapshotName(name)) throw new Error('That is not a snapshot name.')
+    await this.remove(`continuity-old/${name}`)
+  }
+
+  /** S4: training.json (12.8) as read now. */
+  readTraining(): Promise<{ file: GuidedTrainingFile | null; damaged: string | null }> {
+    return readTrainingFile(this.root, this.ref.sceneId)
+  }
+
+  /** S4: training.json with rev + 1 (the given file's rev is the one read; a new file starts at 0). */
+  async writeTraining(file: GuidedTrainingFile): Promise<GuidedTrainingFile> {
+    const next: GuidedTrainingFile = { ...file, sceneId: this.ref.sceneId, rev: file.rev + 1 }
+    await this.write('training.json', serializeTrainingFile(next))
     return next
   }
 

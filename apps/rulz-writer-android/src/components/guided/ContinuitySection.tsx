@@ -1,8 +1,28 @@
 import { useMemo } from 'react'
-import { GUIDED_CONTINUITY_DAMAGED_MESSAGE, GUIDED_CONTINUITY_STOPPED_NOTE, continuityBlockedMessage, continuityCounts, continuityStatusOf, type GuidedContinuityItem, type GuidedEntryValue } from '@shared/guidedScene'
+import { GUIDED_PHONE_UPDATE_MESSAGE } from '@shared/guided'
 import {
-  ITEM_STATUS_LABEL,
+  GUIDED_CARRY_MISSING_NOTE,
+  GUIDED_CONTINUITY_DAMAGED_MESSAGE,
+  GUIDED_CONTINUITY_STOPPED_NOTE,
+  GUIDED_REPLACED_LABEL,
+  continuityBlockedMessage,
+  continuityCounts,
+  continuityStatusOf,
+  guidedReplacedByLine,
+  type GuidedContinuityItem,
+  type GuidedContinuityRecord
+} from '@shared/guidedScene'
+import {
+  earlierKey,
+  continuityGroups,
   draftKey,
+  earlierOf,
+  earlierStatusLabel,
+  entryLine,
+  itemValueLine,
+  replacedBy,
+  statusLabel,
+  writtenBeforeOf,
   finishedOf,
   itemCanEdit,
   itemCanUndo,
@@ -15,7 +35,8 @@ import {
 import { useGuided } from '../../stores/guided'
 import { useGuidedScene } from '../../stores/guidedScene'
 import { useProject } from '../../stores/project'
-import { Badge, Button } from '../ui'
+import { Badge, Button, Sheet } from '../ui'
+import { StoryFinishedSection } from './StoryFinishedSection'
 import { Card, ConflictNote, DraftArea, Line, useOpenInEditor, useScene } from './SceneSheet'
 
 /** The approved step: "Saved for continuity" with each item's Undo and Edit, then the next scene. */
@@ -26,13 +47,18 @@ export function ContinuitySection() {
   const record = view.continuity
   const status = continuityStatusOf(ix, record)
   const changedSince = !!ix.approved && view.file.hash !== ix.approved.fileHash
+  const s4 = useGuidedScene((s) => s.s4)
+  const reopen = useGuidedScene((s) => s.reopen)
+  const updateContinuity = useGuidedScene((s) => s.updateContinuity)
+  const openEarlier = useGuidedScene((s) => s.openEarlier)
+  const openScene = useGuidedScene((s) => s.open)
+  const earlier = earlierOf(view)
+  const sceneRow = useGuidedScene((s) => s.list?.scenes[s.openId ?? ''])
+  const before = view.writtenBefore ?? sceneRow?.writtenBefore ?? writtenBeforeOf(view)
   const retry = useGuidedScene((s) => s.retryContinuity)
   const stopContinuity = useGuidedScene((s) => s.stopContinuity)
-  const setRaw = useGuidedScene((s) => s.setRaw)
-  const showReply = useGuidedScene((s) => s.showReply)
   const openInEditor = useOpenInEditor()
   const counts = record ? continuityCounts(record) : null
-  const steps = useMemo(() => (record ? itemsByStep(record) : []), [record])
 
   return (
     <div className="space-y-4">
@@ -45,12 +71,38 @@ export function ContinuitySection() {
         {changedSince && (
           <>
             <Line tone="warn">The scene file was changed after you approved it. What was saved for continuity is from the approved text.</Line>
+            {can('updateContinuity') && (
+              <>
+                <Button className="w-full" variant="primary" onClick={() => void updateContinuity()}>
+                  Update continuity
+                </Button>
+                <Line tone="faint">Uses the text in the scene file now as the approved text, and runs continuity again with Undo.</Line>
+              </>
+            )}
             <Button size="sm" onClick={openInEditor}>
               Open in the Editor
             </Button>
           </>
         )}
+        {can('reopen') && (
+          <>
+            <Button className="w-full" onClick={() => void reopen()}>
+              Reopen
+            </Button>
+            <Line tone="faint">Continuity runs again when you approve it again.</Line>
+          </>
+        )}
+        {!s4 && <Line tone="faint">{GUIDED_PHONE_UPDATE_MESSAGE}</Line>}
       </Card>
+
+      {before.map((b) => (
+        <Card key={b.sceneId + b.label}>
+          <Line tone="faint">{b.label}</Line>
+          <Button size="sm" variant="ghost" onClick={() => void openScene(b.sceneId)}>
+            Open that scene
+          </Button>
+        </Card>
+      ))}
 
       <Card>
         <h2 className="text-[15px] font-medium">Saved for continuity</h2>
@@ -96,33 +148,7 @@ export function ContinuitySection() {
         {status === 'ended' && <Line>{GUIDED_CONTINUITY_STOPPED_NOTE}. What was saved stays.</Line>}
       </Card>
 
-      {record &&
-        status !== 'damaged' &&
-        steps
-          .filter((s) => s.items.length > 0 || record.steps[s.step] === 'failed')
-          .map((s) => (
-            <Card key={s.step}>
-              <div className="flex items-center gap-2">
-                <h3 className="min-w-0 flex-1 text-[14.5px] font-medium">{s.title}</h3>
-                <span className="text-[12.5px] text-faint">{s.state}</span>
-              </div>
-              {s.items.map(({ item, index }) => (
-                <Item key={item.id} item={item} index={index} approvalId={record.approvalId} />
-              ))}
-              {record.failures
-                .filter((f) => f.step === s.step)
-                .map((f, i) => (
-                  <div key={i} className="space-y-1.5">
-                    <Line tone="danger">{f.error}</Line>
-                    {(f.raw || record.replies?.[f.step]) && (
-                      <Button size="sm" onClick={() => (record.replies?.[f.step] ? void showReply(record.replies[f.step]!, 'The reply') : setRaw({ title: 'The reply', text: f.raw }))}>
-                        Show the reply
-                      </Button>
-                    )}
-                  </div>
-                ))}
-            </Card>
-          ))}
+      {record && status !== 'damaged' && <ContinuityItems record={record} />}
       {record && record.notes.length > 0 && (
         <Card>
           {record.notes.map((n) => (
@@ -133,12 +159,26 @@ export function ContinuitySection() {
         </Card>
       )}
 
+      {earlier.length > 0 && (
+        <Card>
+          <p className="text-[15px] font-medium">Earlier approvals</p>
+          {earlier.map((e) => (
+            <div key={e.approvalId} className="flex items-center gap-2">
+              <p className="min-w-0 flex-1 text-[13.5px] text-muted">{new Date(e.at).toLocaleString()}</p>
+              <Button size="sm" variant="ghost" onClick={() => void openEarlier(e.approvalId)}>
+                Show
+              </Button>
+            </div>
+          ))}
+        </Card>
+      )}
+
       <NextScene />
     </div>
   )
 }
 
-function Item({ item, index, approvalId }: { item: GuidedContinuityItem; index: number; approvalId: string }) {
+function Item({ item, index, record }: { item: GuidedContinuityItem; index: number; record: GuidedContinuityRecord }) {
   const ctx = useScene()!
   const { can } = ctx
   const folder = useGuidedScene((s) => s.folder) ?? ''
@@ -149,18 +189,19 @@ function Item({ item, index, approvalId }: { item: GuidedContinuityItem; index: 
   const undo = useGuidedScene((s) => s.undoItem)
   const edit = useGuidedScene((s) => s.editItem)
   const tone = item.status === 'saved' || item.status === 'edited' ? 'ok' : item.status === 'notSaved' || item.status === 'skipped' || item.status === 'abandoned' ? 'warn' : 'neutral'
-  const owner = itemOwnerId({ approvalId }, item)
+  const owner = itemOwnerId(record, item)
+  const old = replacedBy(record, item)
 
   return (
     <div className="space-y-2 border-t border-border pt-2">
       <div className="flex items-start gap-2">
         <p className="min-w-0 flex-1 text-[14.5px]">{item.label}</p>
-        <Badge tone={tone}>{ITEM_STATUS_LABEL[item.status]}</Badge>
+        <Badge tone={tone}>{statusLabel(item.status)}</Badge>
       </div>
       {item.reason && <Line tone="faint">{item.reason}</Line>}
-      {item.kind === 'entry' && entryOf(item) && (
-        <Line tone="faint">{entryOf(item)}</Line>
-      )}
+      {entryLine(item) && <Line tone="faint">{entryLine(item)}</Line>}
+      {old && <Line tone="faint">Replaces: {itemValueLine(old)}</Line>}
+      {item.status === 'replaced' && <Line tone="faint">{GUIDED_REPLACED_LABEL}</Line>}
       {item.pending && <Line tone="faint">An Undo or Edit of this item was interrupted; it is settled when the scene is opened again.</Line>}
       {editing ? (
         <div className="space-y-2">
@@ -185,7 +226,7 @@ function Item({ item, index, approvalId }: { item: GuidedContinuityItem; index: 
             )}
             {itemCanUndo(item) && (
               <Button size="sm" variant="ghost" disabled={!can('undoItem')} onClick={() => void undo(item.id)}>
-                Undo
+                {item.replaces ? 'Undo (back to the earlier value)' : 'Undo'}
               </Button>
             )}
           </div>
@@ -193,6 +234,99 @@ function Item({ item, index, approvalId }: { item: GuidedContinuityItem; index: 
       )}
       {item.kind === 'entry' && itemCanUndo(item) && <Line tone="faint">A new entry is edited in the story bible.</Line>}
     </div>
+  )
+}
+
+/** The record's items: This run, Kept from the earlier approval, Replaced (folded). Also shown on a reopened scene's review. */
+export function ContinuityItems({ record }: { record: GuidedContinuityRecord }) {
+  const setRaw = useGuidedScene((s) => s.setRaw)
+  const showReply = useGuidedScene((s) => s.showReply)
+  const groups = useMemo(() => continuityGroups(record), [record])
+  const hasChain = groups.kept.length > 0 || groups.replaced.length > 0
+  const runIds = useMemo(() => new Set(groups.run.map((x) => x.item.id)), [groups])
+  const steps = useMemo(() => itemsByStep(record), [record])
+  return (
+    <>
+      {steps
+        .map((s) => ({ ...s, items: s.items.filter((x) => runIds.has(x.item.id)) }))
+        .filter((s) => s.items.length > 0 || record.steps[s.step] === 'failed')
+        .map((s) => (
+          <Card key={s.step}>
+            <div className="flex items-center gap-2">
+              <h3 className="min-w-0 flex-1 text-[14.5px] font-medium">{hasChain ? `This run: ${s.title}` : s.title}</h3>
+              <span className="text-[12.5px] text-faint">{s.state}</span>
+            </div>
+            {s.items.map(({ item, index }) => (
+              <Item key={item.id} item={item} index={index} record={record} />
+            ))}
+            {record.failures
+              .filter((f) => f.step === s.step)
+              .map((f, i) => (
+                <div key={i} className="space-y-1.5">
+                  <Line tone="danger">{f.error}</Line>
+                  {(f.raw || record.replies?.[f.step]) && (
+                    <Button size="sm" onClick={() => (record.replies?.[f.step] ? void showReply(record.replies[f.step]!, 'The reply') : setRaw({ title: 'The reply', text: f.raw }))}>
+                      Show the reply
+                    </Button>
+                  )}
+                </div>
+              ))}
+          </Card>
+        ))}
+      {groups.kept.length > 0 && (
+        <Card>
+          <h3 className="text-[14.5px] font-medium">Kept from the earlier approval</h3>
+          {groups.kept.map(({ item, index }) => (
+            <Item key={item.id} item={item} index={index} record={record} />
+          ))}
+        </Card>
+      )}
+      {groups.replaced.length > 0 && (
+        <Card>
+          <details>
+            <summary className="cursor-pointer text-[14.5px] font-medium">Replaced ({groups.replaced.length})</summary>
+            <div className="mt-2 space-y-2">
+              {groups.replaced.map(({ item, index }) => (
+                <Item key={item.id} item={item} index={index} record={record} />
+              ))}
+            </div>
+          </details>
+        </Card>
+      )}
+    </>
+  )
+}
+
+/** Earlier approvals: one superseded record at a time, read-only (12.5). */
+export function EarlierSheet() {
+  const open = useGuidedScene((s) => s.earlierOpen)
+  const openEarlier = useGuidedScene((s) => s.openEarlier)
+  const folder = useGuidedScene((s) => s.folder) ?? ''
+  const sceneId = useGuidedScene((s) => s.openId) ?? ''
+  const view = useGuidedScene((s) => s.view)
+  const record = useGuidedScene((s) => (s.earlierOpen ? s.superseded[earlierKey(folder, sceneId, s.earlierOpen)] : undefined))
+  const entry = earlierOf(view).find((e) => e.approvalId === open)
+  return (
+    <Sheet open={open !== null && !!entry} onOpenChange={(o) => !o && void openEarlier(null)} full title="Earlier approval" description={entry ? new Date(entry.at).toLocaleString() : undefined}>
+      <div className="mx-auto max-w-lg space-y-3 px-4 pb-6">
+        {entry && !entry.hasRecord && <Line tone="faint">{GUIDED_CARRY_MISSING_NOTE}</Line>}
+        {entry?.hasRecord && !record && <Line>Loading…</Line>}
+        {record?.damaged && <Line tone="warn">{record.damaged}</Line>}
+        {record?.record && (
+          <>
+            <Line tone="faint">{guidedReplacedByLine(new Date(record.record.supersededAt).toLocaleString())}</Line>
+            {record.record.items.map((item) => (
+              <div key={item.id} className="space-y-1 border-t border-border pt-2">
+                <p className="text-[14.5px]">{item.label}</p>
+                <Line tone="faint">{earlierStatusLabel(item.status)}</Line>
+                {entryLine(item) && <Line tone="faint">{entryLine(item)}</Line>}
+              </div>
+            ))}
+            {record.record.items.length === 0 && <Line>Nothing was saved for this approval.</Line>}
+          </>
+        )}
+      </div>
+    </Sheet>
   )
 }
 
@@ -217,7 +351,7 @@ function NextScene() {
       </Card>
     )
   }
-  if (finished) return null
+  if (finished) return <StoryFinishedSection />
   return (
     <Card>
       <Line>Plan the next chapter in the chapter guide to go on.</Line>
@@ -232,11 +366,4 @@ function NextScene() {
       </Button>
     </Card>
   )
-}
-
-/** A new entry's name, kind and description from fter (a GuidedEntryValue, also on a not-saved row). */
-function entryOf(item: GuidedContinuityItem): string | null {
-  const a = item.after as Partial<GuidedEntryValue> | null
-  if (!a || typeof a.name !== 'string') return null
-  return [a.name, a.kind ? `(${a.kind})` : '', a.description ? `: ${a.description}` : ''].join(' ').replace(' :', ':')
 }

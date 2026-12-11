@@ -282,7 +282,7 @@ export class RecordJoin {
 
   /** Outcome: the first wins. Viewed: merged. Final: the last wins. Requests are ignored here. */
   add(line: RecordLine): void {
-    if (line.type === 'request') return
+    if (line.type === 'request' || line.type === 'choice') return
     let m = this.metas.get(line.id)
     if (!m) {
       m = { outcome: null, viewed: new Set(), final: null }

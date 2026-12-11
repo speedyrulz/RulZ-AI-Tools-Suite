@@ -1,6 +1,7 @@
 import { Copy, TriangleAlert, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { type TypedKind } from '../../../lib/guidedSceneView'
+import { useGuided } from '../../../stores/guided'
 import { useGuidedScene } from '../../../stores/guidedScene'
 import { Button, IconButton, Textarea } from '../../ui'
 
@@ -57,11 +58,17 @@ const TONE = {
 /** The sentence a call that did not go through left (stale, busy, an error). */
 export function SceneBanner() {
   const banner = useGuidedScene((s) => s.banner)
+  const open = useGuidedScene((s) => s.open)
   if (!banner) return null
   return (
     <div role={banner.tone === 'danger' ? 'alert' : 'status'} className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-[13px] ${TONE[banner.tone]}`}>
       <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden />
       <span className="min-w-0 flex-1">{banner.text}</span>
+      {banner.action === 'openInEditor' && open && (
+        <Button size="sm" onClick={() => void useGuided.getState().openInEditor(open.sceneId)}>
+          Open in the Editor
+        </Button>
+      )}
       <IconButton size="sm" label="Dismiss" className="-my-1 size-7" onClick={() => useGuidedScene.getState().dismissBanner()}>
         <X size={14} />
       </IconButton>

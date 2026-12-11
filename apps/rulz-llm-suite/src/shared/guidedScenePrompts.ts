@@ -363,8 +363,15 @@ export function parseChange(raw: string, paragraphCount: number): Checked<Change
 export const GUIDED_DECLINED = {
   questions: 'The model declined to write the questions. Try again, change the plan, or use another model.',
   plan: 'The model declined to write the plan. Try again, change your answers, or use another model.',
-  change: 'The model declined to make the change. Try again, change the note, or use another model.'
+  change: 'The model declined to make the change. Try again, change the note, or use another model.',
+  /** S4 (12.6). */
+  check: 'The model declined to check the scene. Try again, or use another model.'
 } as const
+
+/** S4 (12.11): the questions job's reply budget for n questions per round: 1536 + 256 × max(0, n - 5). */
+export function qaReplyTokens(questionsPerRound: number): number {
+  return 1536 + 256 * Math.max(0, questionsPerRound - 5)
+}
 
 export const GUIDED_UNUSABLE = 'The reply could not be used.'
 export const GUIDED_CUT_OFF = 'The reply was cut off before it was complete. Try again, or give the model a longer context.'

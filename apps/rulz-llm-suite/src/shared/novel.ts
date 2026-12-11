@@ -504,6 +504,31 @@ export interface RecordRequestLine {
   /** Exactly as sent. */
   messages: RecordMessage[]
   alts: RecordAlt[]
+  /** S4 guided writing (guided-writing-design.md 12.8): which scene, version, plan and beat the request wrote. */
+  guided?: RecordGuidedRef
+}
+
+/** S4: a guided request's place (12.8); variant is 'guided'. beat: 1-based, null for a whole-scene draft; changeId: a
+ * change request. */
+export interface RecordGuidedRef {
+  sceneId: string
+  versionId: string | null
+  planId: string | null
+  beat: number | null
+  changeId: string | null
+}
+
+/** S4 (12.8): the version an approval chose over the others of its scene. Written once per recorded approval. */
+export interface RecordChoiceLine {
+  format: 1
+  type: 'choice'
+  /** 16 lowercase hex characters (approving.record.choiceId). */
+  id: string
+  at: string
+  sceneId: string
+  approvalId: string
+  chosenVersionId: string
+  rejectedVersionIds: string[]
 }
 
 /** Prose: the alternatives the user displayed (the first active one included). Written with the outcome. */
@@ -553,7 +578,7 @@ export interface RecordFinalLine {
   reason: RecordFinalReason
 }
 
-export type RecordLine = RecordRequestLine | RecordViewedLine | RecordOutcomeLine | RecordFinalLine
+export type RecordLine = RecordRequestLine | RecordViewedLine | RecordOutcomeLine | RecordFinalLine | RecordChoiceLine
 
 export interface RecordsInfo {
   files: number
@@ -563,6 +588,9 @@ export interface RecordsInfo {
 export interface RecordsExportOptions {
   /** Pairs of (final text, accepted text). Off by default. */
   editPairs: boolean
+  /** S4 (12.8): guided preference pairs; missing = 'strict'. 'samePlan' = "Pair versions written from the same plan,
+   * even with a different note". */
+  guidedPairs?: 'strict' | 'samePlan'
 }
 
 export interface RecordsExportResult {

@@ -8,7 +8,9 @@
 // in a GuidedStore scene step that checks Stop first, so a stopped job stores nothing (a draft keeps its text).
 // A job stays live (guided:sceneJob, versionText, the busy mark) until everything it writes is written.
 import { join, resolve } from 'node:path'
-import { guidedAutoQuestions, guidedDraftMethod, type GuidedSceneResult, type GuidedSetup } from '@shared/guided'
+import { guidedAutoQuestions, guidedDraftMethod, guidedQuestionsPerRound, guidedSkipQuestions, type GuidedSceneResult, type GuidedSetup } from '@shared/guided'
+import { findingKey } from '@shared/novelChecks'
+import { CHECK_SCHEMA, parseCheckReplyResult } from '@shared/novelPrompts'
 import { storySize } from '@shared/guidedPlan'
 import { looksLikeRefusal } from '@shared/guidedPlanPrompts'
 import {
@@ -33,6 +35,7 @@ import {
   widenToParagraphs,
   type GuidedAnswer,
   type GuidedBasisItem,
+  type GuidedCheck,
   type GuidedRound,
   type GuidedSceneIndex,
   type GuidedSceneJob,
@@ -55,6 +58,7 @@ import {
   PLAN_SCHEMA,
   QA_SCHEMA,
   qaMoreTask,
+  qaReplyTokens,
   qaTask
 } from '@shared/guidedScenePrompts'
 import { modePromptExtra, type ModelModeDefaults } from '@shared/modes'
@@ -70,7 +74,7 @@ import type {
   StateOp
 } from '@shared/novel'
 import { findScene } from '@shared/novelOutline'
-import { finishText, fitRequest, makeIpcCounter, resolveSceneRefs, scenePath, seedsFor, startGeneration, templateOverheadWith, type FitOutcome, type GenBackend, type GenResult, type RunContext } from '@shared/novelRun'
+import { dedupeFindings, finishText, fitRequest, makeIpcCounter, resolveSceneRefs, scenePath, seedsFor, startGeneration, templateOverheadWith, wholeSceneProblem, type FitOutcome, type GenBackend, type GenResult, type RunContext } from '@shared/novelRun'
 import { stateBefore } from '@shared/novelState'
 import { wordCount } from '@shared/novelText'
 import type { GuidedEntryUndoSettle } from '@shared/guidedScene'
@@ -80,7 +84,7 @@ import { decodeBytes, readBytes, sha256 } from '../novel/files'
 import type { GuidedEntryRequest, GuidedEntryResult, SceneFileGuard } from '../novel/store'
 import type { WritingChat, WritingModels } from '../writing/runs'
 import { runContinuity, type ContinuityEnd } from './continuity'
-import type { GuidedScenes, SceneBusy, StepCtx, StepOutcome } from './scenes'
+import type { GuidedScenes, RecordTried, SceneBusy, StepCtx, StepOutcome } from './scenes'
 import { appendPart, readVersionFile, type GuidedStore } from './store'
 
 const errText = (e: unknown): string => {
@@ -172,15 +176,16 @@ export interface SceneJobRec {
   markEnded: () => void
 }
 
-/** The job a continuity job starts when it ends saved or partial (11.4 `then`). */
-export type NextScene = { kind: 'questions'; sceneId: string }
+/** The job a continuity job starts when it ends saved or partial (11.4 `then`; S4 12.2: the plan with skipQuestions). */
+export type NextScene = { kind: 'questions' | 'plan'; sceneId: string }
 
 /** What a start step hands to the job. */
 type Prep =
+  | { kind: 'check'; versionId: string; text: string; textHash: string }
   | { kind: 'questions'; mode: 'first' | 'more' | 'retry' | 'redo'; replaceRoundId: string | null }
   | { kind: 'plan'; mode: 'answers' | 'retry' | 'redo' | 'skip' | 'change'; note: string; basePlanId: string | null }
   | { kind: 'draft'; versionId: string; planId: string; plan: GuidedScenePlan; again: { note: string } | null; from: 'draft' | 'again' }
-  | { kind: 'change'; scope: 'whole' | 'part'; versionId: string; text: string; textHash: string; note: string; range: { from: number; to: number; first: number; last: number } | null }
+  | { kind: 'change'; scope: 'whole' | 'part'; versionId: string; text: string; textHash: string; note: string; range: { from: number; to: number; first: number; last: number } | null; findingKey?: string }
   | { kind: 'continuity'; approvalId: string; then: NextScene | null }
 
 interface Loaded {
@@ -418,8 +423,26 @@ export class GuidedSceneRuns {
     let before: (() => Promise<void>) | null = null
     try {
       switch (raw.kind) {
-        case 'questions':
-          starter = this.questionsStep(raw)
+        case 'questions': {
+          // S4 (12.2): with skipQuestions on, Start this scene on a fresh scene makes the plan straight away.
+          let skip = false
+          if (raw.mode === 'first') {
+            before = async () => {
+              const setup = await this.setup(folder).catch(() => null)
+              skip = !!setup && guidedSkipQuestions(setup)
+            }
+          }
+          const ask = this.questionsStep(raw)
+          starter = async (c, ready) => {
+            const ix = c.disk.index
+            const fresh = !ix || (ix.step === 'questions' && ix.rounds.length === 0)
+            if (skip && fresh) return this.skipStep(c, ready)
+            return ask(c, ready)
+          }
+          break
+        }
+        case 'check':
+          starter = this.checkStep(raw)
           break
         case 'plan':
           starter = this.planStep(raw)
@@ -459,7 +482,7 @@ export class GuidedSceneRuns {
   }
 
   /** Write this scene, step 2 (11.3): planSaved, step drafting and the .part in one scene step, then the draft job. */
-  startDraft(folder: string, sceneId: string, planId: string, values: { beats: string; pov: string | null; present: string[]; targetWords: number | null }): Promise<GuidedSceneResult> {
+  startDraft(folder: string, sceneId: string, planId: string, values: { beats: string; pov: string | null; present: string[]; targetWords: number | null }, tried?: RecordTried): Promise<GuidedSceneResult> {
     return this.start(folder, sceneId, async (c, ready) => {
       const refused = c.check('writeScene')
       if (refused) return refused
@@ -471,19 +494,19 @@ export class GuidedSceneRuns {
       await c.tx.writeIndex({ ...ix, step: 'drafting', planSaved: { planId, ...values, present: [...values.present] }, fileBase: ix.fileBase ?? c.file.hash })
       ready({ kind: 'draft', versionId, planId, plan: c.disk.plan.plan, again: null, from: 'draft' })
       return { kind: 'ok', warnings: [] }
-    }, null)
+    }, null, tried)
   }
 
   /** Approve step 5 (11.5): the continuity job, with the next scene's questions as `then` when the setup asks for them. */
-  startContinuity(folder: string, sceneId: string, approvalId: string, then: NextScene | null): Promise<GuidedSceneResult> {
-    return this.start(folder, sceneId, (c, ready) => this.continuityStep(c, ready, approvalId, then), null)
+  startContinuity(folder: string, sceneId: string, approvalId: string, then: NextScene | null, tried?: RecordTried): Promise<GuidedSceneResult> {
+    return this.start(folder, sceneId, (c, ready) => this.continuityStep(c, ready, approvalId, then), null, tried)
   }
 
   /**
    * The common start (11.4): busyReason, then the gate (or the gate passed on by the job before), the busy mark, the
    * start step (settle, check, write), then the job runs off the queue. Anything refused gives the gate back.
    */
-  private async start(folder: string, sceneId: string, step: (c: StepCtx, ready: (p: Prep) => void) => Promise<StepOutcome>, inherited: GateHold | null): Promise<GuidedSceneResult> {
+  private async start(folder: string, sceneId: string, step: (c: StepCtx, ready: (p: Prep) => void) => Promise<StepOutcome>, inherited: GateHold | null, tried?: RecordTried): Promise<GuidedSceneResult> {
     if (typeof folder !== 'string' || !folder) return { ok: false, reason: 'error', error: 'The project folder is missing.' }
     if (!validSceneId(sceneId)) return { ok: false, reason: 'error', error: 'The scene is missing.' }
     const root = resolve(folder)
@@ -508,7 +531,7 @@ export class GuidedSceneRuns {
     let prep: Prep | null = null
     let result: GuidedSceneResult
     try {
-      result = await this.d.scenes.step(root, sceneId, (c) => step(c, (p) => (prep = p)))
+      result = await this.d.scenes.step(root, sceneId, (c) => step(c, (p) => (prep = p)), tried)
     } catch (e) {
       result = { ok: false, reason: 'error', error: errText(e) }
     }
@@ -623,15 +646,7 @@ export class GuidedSceneRuns {
       const submit = checkSubmit(raw.submit)
       return (c, ready) => this.submitStep(c, ready, submit, 'plan')
     }
-    if (mode === 'skip') {
-      return async (c, ready) => {
-        const refused = c.check('skipQuestions')
-        if (refused) return refused
-        if (!c.disk.index) await c.tx.writeIndex(newSceneIndex(c.tx.sceneId, 'questions', c.tx.now()))
-        ready({ kind: 'plan', mode: 'skip', note: '', basePlanId: null })
-        return { kind: 'ok', warnings: [] }
-      }
-    }
+    if (mode === 'skip') return (c, ready) => this.skipStep(c, ready)
     if (mode === 'change') {
       if (!validGuidedId('p', raw.basePlanId)) throw new Error('The plan is missing.')
       const note = noteOf(raw.note, true)
@@ -671,6 +686,33 @@ export class GuidedSceneRuns {
       }
     }
     throw new Error('That plan request is not known.')
+  }
+
+  /** Skip questions (11.3): the plan job with no round (also Start this scene with skipQuestions on, and its `then`). */
+  private async skipStep(c: StepCtx, ready: (p: Prep) => void): Promise<StepOutcome> {
+    const refused = c.check('skipQuestions')
+    if (refused) return refused
+    if (!c.disk.index) await c.tx.writeIndex(newSceneIndex(c.tx.sceneId, 'questions', c.tx.now()))
+    ready({ kind: 'plan', mode: 'skip', note: '', basePlanId: null })
+    return { kind: 'ok', warnings: [] }
+  }
+
+  /** Check (12.6): the version under review, by its id and text hash; step review; no job. */
+  private checkStep(raw: Record<string, unknown>): (c: StepCtx, ready: (p: Prep) => void) => Promise<StepOutcome> {
+    if (!validGuidedId('v', raw.versionId) || typeof raw.textHash !== 'string') throw new Error('The version is missing.')
+    const versionId = raw.versionId
+    const textHash = raw.textHash
+    return async (c, ready) => {
+      const refused = c.check('check')
+      if (refused) return refused
+      const ix = c.disk.index as GuidedSceneIndex
+      const meta = ix.versions.find((v) => v.id === versionId)
+      if (!meta || meta.textHash !== textHash || !c.disk.mdVersions.includes(versionId)) return { kind: 'stale' }
+      const v = await readVersionFile(c.tx.root, c.tx.sceneId, versionId)
+      if (!v || v.part || guidedTextHash(v.text) !== textHash) return { kind: 'stale' }
+      ready({ kind: 'check', versionId, text: v.text, textHash })
+      return { kind: 'ok', warnings: [], noop: true }
+    }
   }
 
   /**
@@ -742,6 +784,10 @@ export class GuidedSceneRuns {
     if (scope === 'part' && !(isRecord(range) && Number.isInteger(range.from) && Number.isInteger(range.to))) throw new Error('Select the part to change.')
     const versionId = raw.versionId
     const textHash = raw.textHash
+    // S4 (12.6): a Fix names its finding; kept on the change file ("Fix waiting"). Only a part change carries it.
+    const fk = raw.findingKey
+    if (fk !== undefined && fk !== null && !(typeof fk === 'string' && fk.length > 0 && fk.length <= 64)) throw new Error('The finding is not valid.')
+    const findingKey = scope === 'part' && typeof fk === 'string' ? fk : undefined
     return async (c, ready) => {
       const refused = c.check('askForChanges')
       if (refused) return refused
@@ -759,7 +805,7 @@ export class GuidedSceneRuns {
         wide = widenToParagraphs(v.text, r)
         if (!wide) return { kind: 'error', error: 'Select some text to change.' }
       }
-      ready({ kind: 'change', scope, versionId, text: v.text, textHash, note, range: wide })
+      ready({ kind: 'change', scope, versionId, text: v.text, textHash, note, range: wide, ...(findingKey ? { findingKey } : {}) })
       return { kind: 'ok', warnings: [] }
     }
   }
@@ -801,6 +847,9 @@ export class GuidedSceneRuns {
         this.checkStop(r)
       }
       switch (p.kind) {
+        case 'check':
+          await this.runCheck(r, p)
+          break
         case 'questions':
           await this.runQuestions(r, p)
           break
@@ -903,6 +952,8 @@ export class GuidedSceneRuns {
     void this.d
       .queue(folder, () =>
         this.start(folder, then.sceneId, async (c, ready) => {
+          // S4 (12.2): with skipQuestions, the next scene's plan job (mode skip).
+          if (then.kind === 'plan') return this.skipStep(c, ready)
           const ix = c.disk.index
           const refused = c.check('startQuestions')
           if (refused) return refused
@@ -1111,22 +1162,23 @@ export class GuidedSceneRuns {
   private async runQuestions(r: SceneJobRec, p: Extract<Prep, { kind: 'questions' }>): Promise<void> {
     const l = await this.load(r.job.folder)
     const setup = await this.setup(r.job.folder)
-    void setup
+    // S4 (12.1): questions per round (1-8, default 5) sets the task, the schema, the parser and the reply budget.
+    const n = setup ? guidedQuestionsPerRound(setup) : 5
     const m = await this.model(r, 'project', l.st.project.modelId)
     const disk = await this.d.store.readScene(r.job.folder, r.job.sceneId)
     const submitted = disk.rounds.filter((x) => x.answers !== null)
     const prev = this.previousText(l, r.job.sceneId)
-    const task = p.mode === 'first' || p.mode === 'redo' ? (submitted.length ? qaMoreTask(submitted) : qaTask(5)) : qaMoreTask(submitted)
+    const task = p.mode === 'first' || p.mode === 'redo' ? (submitted.length ? qaMoreTask(submitted, n) : qaTask(n)) : qaMoreTask(submitted, n)
     const { fit, res } = await this.ask(r, l, m, {
       action: 'draftScene',
       system: 'summarizeScene',
       task,
-      replyTokens: GUIDED_REPLY_TOKENS.questions,
-      schema: QA_SCHEMA(5),
+      replyTokens: n === 5 ? GUIDED_REPLY_TOKENS.questions : qaReplyTokens(n),
+      schema: QA_SCHEMA(n),
       over: { previousText: prev.text }
     })
     if (fit.tooBig) throw new Error('The request does not fit in the context. Shorten the style notes, entries or summaries, or load a model with a longer context.')
-    const qa = this.structured(r, res, GUIDED_DECLINED.questions, (raw) => parseQa(raw, 5))
+    const qa = this.structured(r, res, GUIDED_DECLINED.questions, (raw) => parseQa(raw, n))
     const basis = await this.entryHashes(r.job.folder, this.basisOf(l, r.job.sceneId, fit, prev.sceneId))
     const id = newGuidedId('r')
     await this.store(r, async (tx) => {
@@ -1145,6 +1197,38 @@ export class GuidedSceneRuns {
     })
     this.unmark(r)
     this.finish(r, 'done', { result: { roundId: id } })
+  }
+
+  // ---- Check before approve (12.6): the Writing consistency check on the version text
+
+  private async runCheck(r: SceneJobRec, p: Extract<Prep, { kind: 'check' }>): Promise<void> {
+    const l = await this.load(r.job.folder)
+    const m = await this.model(r, 'project', l.st.project.modelId)
+    const { fit, res } = await this.ask(r, l, m, {
+      action: 'checkScene',
+      replyTokens: Math.max(1024, l.st.project.budget.replyTokens),
+      schema: CHECK_SCHEMA,
+      over: { text: p.text, cursor: p.text.length, selection: null, note: '' }
+    })
+    if (fit.tooBig) throw new Error('The request does not fit in the context. Shorten the style notes, entries or summaries, or load a model with a longer context.')
+    const whole = wholeSceneProblem(fit.built)
+    if (whole) throw new Error(whole)
+    const reply = this.structured(r, res, GUIDED_DECLINED.check, parseCheckReplyResult)
+    const cut = (s: string, n: number): string => (s.length > n ? s.slice(0, n) : s)
+    const findings = dedupeFindings(reply.findings)
+      .slice(0, 20)
+      .map((f) => {
+        const g = { ...f, quote: cut(f.quote, 500), problem: cut(f.problem, 1000), conflictsWith: cut(f.conflictsWith, 1000), suggestion: cut(f.suggestion, 1000) }
+        return { ...g, key: findingKey(g) }
+      })
+    await this.store(r, async (tx) => {
+      const d = await tx.read()
+      if (!d.index) throw new Error('The scene index is gone.')
+      const check: GuidedCheck = { id: newGuidedId('c'), versionId: p.versionId, textHash: p.textHash, at: tx.now(), modelId: m.modelId, findings, warnings: [...r.job.warnings] }
+      await tx.writeIndex({ ...d.index, check })
+    })
+    this.unmark(r)
+    this.finish(r, 'done', { result: { versionId: p.versionId } })
   }
 
   private async setup(folder: string): Promise<GuidedSetup | null> {
@@ -1407,7 +1491,7 @@ export class GuidedSceneRuns {
       if (!ix || ix.activeVersion !== p.versionId) throw new Error('The version was changed meanwhile, so the change was not stored.')
       // A new change replaces the waiting one.
       for (const old of d.changeIds) await tx.remove(`changes/${old}.json`)
-      await tx.writeChange({ id, at: tx.now(), jobId: r.job.id, modelId: m.modelId, kind: p.scope, baseVersionId: p.versionId, baseTextHash: p.textHash, note: p.note, edits, warnings: [...r.job.warnings] })
+      await tx.writeChange({ id, at: tx.now(), jobId: r.job.id, modelId: m.modelId, kind: p.scope, baseVersionId: p.versionId, baseTextHash: p.textHash, note: p.note, edits, warnings: [...r.job.warnings], ...(p.findingKey ? { findingKey: p.findingKey } : {}) })
       await tx.writeIndex(ix)
     })
     this.unmark(r)
@@ -1455,21 +1539,33 @@ export class GuidedSceneRuns {
     if (!setup || !guidedAutoQuestions(setup)) return null
     const disk = await this.d.store.readScene(folder, nextSceneId)
     if (disk.index && (disk.index.rounds.length > 0 || disk.index.step !== 'questions')) return null
-    return { kind: 'questions', sceneId: nextSceneId }
+    return { kind: guidedSkipQuestions(setup) ? 'plan' : 'questions', sceneId: nextSceneId }
   }
 
   /**
    * A record left `running` or `recorded` by a crash (11.5 "Replay"): finished without the model, on the queue, while no
    * job owns the scene. Steps still todo or failed wait for Retry continuity.
    */
-  replay(folder: string, sceneId: string, approvalId: string): Promise<void> {
+  replay(folder: string, sceneId: string, approvalId: string, runId: string | null): Promise<void> {
     return this.d.queue(folder, async () => {
       if (this.live(folder, sceneId)) return
+      // Checked again when it runs (S4, 12.4): a call queued before it (Reopen, Update continuity, Approve after
+      // Reopen, Stop) may have reconciled or superseded the record. Only the same approval, still approved, with the
+      // same runId and still an interrupted run is replayed; anything else is left alone.
+      const disk = await this.d.store.readScene(folder, sceneId)
+      const rec = disk.continuityDamaged ? null : disk.continuity
+      const ix = disk.index
+      if (!ix || ix.approving || ix.approved?.id !== approvalId || !rec || rec.approvalId !== approvalId) return
+      // An interrupted run: a runId (the same one), and still running or holding planned items. A record without a
+      // runId was ended (by a reconcile or a stop) and is never replayed.
+      if (runId === null || rec.runId !== runId) return
+      if (!(rec.status === 'running' || rec.items.some((i) => i.status === 'planned'))) return
       await runContinuity({
         folder,
         sceneId,
         approvalId,
-        runId: null,
+        // The interrupted run's own runId: a crash during the replay leaves it, so the next read replays again.
+        runId,
         novel: this.d.novel,
         store: this.d.store,
         announce: () => this.d.scenes.announce(folder, sceneId),

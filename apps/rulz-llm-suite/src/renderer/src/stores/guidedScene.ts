@@ -12,7 +12,21 @@ import { useMemo } from 'react'
 import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { GuidedSceneResult } from '@shared/guided'
-import { planToBeats, type GuidedContinuityItem, type GuidedItemEdit, type GuidedSceneJob, type GuidedSceneJobRequest, type GuidedSceneList, type GuidedSceneSummary, type GuidedSceneView } from '@shared/guidedScene'
+import {
+  checkSceneAction,
+  isLiveSceneJob,
+  planToBeats,
+  sceneActionFacts,
+  type GuidedContinuityItem,
+  type GuidedItemEdit,
+  type GuidedSceneCheckFinding,
+  type GuidedSceneJob,
+  type GuidedSceneJobRequest,
+  type GuidedSceneList,
+  type GuidedSceneSummary,
+  type GuidedSceneView,
+  type GuidedSupersededRecord
+} from '@shared/guidedScene'
 import { errorMessage, invoke, on } from '../lib/api'
 import { DraftCore } from '../lib/draftCore'
 import { sameFolder } from '../lib/guidedForm'
@@ -31,8 +45,11 @@ import {
   outlineShownOf,
   parsePlanForm,
   parseSheet,
+  parseStoredSheet,
   planFormOf,
   planFromForm,
+  fixNoteId,
+  parseFixNoteId,
   resultBanner,
   resultView,
   sceneCan,
@@ -46,6 +63,7 @@ import {
   typedOwnerGone,
   typedReadable,
   typedLabel,
+  updateRefusalView,
   type Banner,
   type CallOutcome,
   type OpenScene,
@@ -65,7 +83,7 @@ export interface Orphan {
 
 /** A conflict that needs the author's choice (Approve's file or journal, Write this scene's outline, an item). */
 export interface SceneConflict {
-  action: 'approve' | 'write' | 'import' | 'item'
+  action: 'approve' | 'write' | 'import' | 'item' | 'update'
   cause: string
   message: string
   /** Approve, cause file: the scene file now. */
@@ -105,6 +123,10 @@ interface GuidedSceneState {
   calling: number
   /** Bumped when a typed box changes, so components read the boxes again. */
   tick: number
+  /** S4: the Check panel lists dismissed findings too (Show dismissed). */
+  showDismissed: boolean
+  /** S4: superseded records read for the Earlier approvals list (by approval id); 'loading' while a read is out. */
+  superseded: Record<string, { record: GuidedSupersededRecord | null; damaged: string | null } | 'loading'>
 
   init: () => Promise<void>
   enter: (folder: string | null) => void
@@ -150,6 +172,19 @@ interface GuidedSceneState {
   clearConflict: () => void
   retryContinuity: () => Promise<void>
   stopContinuity: () => Promise<void>
+  // S4 (12.2, 12.4, 12.6)
+  reopen: () => Promise<void>
+  cancelReopen: () => Promise<void>
+  updateContinuity: () => Promise<void>
+  /** Update continuity from Story finished: the scene is not open, so it reads the scene itself and returns a sentence for the row. */
+  updateSceneContinuity: (sceneId: string) => Promise<Banner | null>
+  checkScene: () => Promise<void>
+  setShowDismissed: (on: boolean) => void
+  dismissFinding: (finding: GuidedSceneCheckFinding, dismissed: boolean) => Promise<void>
+  /** Fix: sends the Fix note box as a part change of the finding's paragraphs (or the author's selection), with the finding's key. */
+  askFix: (versionId: string, key: string, scope: 'whole' | 'part', range?: { from: number; to: number }) => Promise<void>
+  /** Reads one superseded record (Earlier approvals, unfolded); cached while the scene stays open. */
+  loadSuperseded: (approvalId: string) => Promise<void>
   undoItem: (item: GuidedContinuityItem) => Promise<void>
   beginItemEdit: (item: GuidedContinuityItem, initial: unknown) => void
   saveItemEdit: (item: GuidedContinuityItem) => Promise<void>
@@ -265,6 +300,17 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
         const note = text.trim()
         if (!meta || !note) return 'error'
         const req: GuidedSceneJobRequest = { ...ctx, kind: 'change', versionId: id, textHash: meta.textHash, scope: scope.scope, note, ...(scope.scope === 'part' && scope.range ? { range: scope.range } : {}) }
+        set({ lastKind: null })
+        return fresh(() => invoke('guided:sceneJob', req))
+      }
+      case 'fixNote': {
+        // A Fix is a part change with the suggestion as its note, plus the finding's key (12.6).
+        const { versionId, key: findingKey } = parseFixNoteId(id)
+        const meta = ix.versions.find((v) => v.id === versionId)
+        const scope = lastScope.get(key) ?? { scope: 'whole' as const }
+        const note = text.trim()
+        if (!meta || !note) return 'error'
+        const req: GuidedSceneJobRequest = { ...ctx, kind: 'change', versionId, textHash: meta.textHash, scope: scope.scope, note, ...(scope.scope === 'part' && scope.range ? { range: scope.range } : {}), findingKey }
         set({ lastKind: null })
         return fresh(() => invoke('guided:sceneJob', req))
       }
@@ -421,6 +467,8 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
       const banner = resultBanner(res)
       if (banner) setBanner(banner)
       if (res.reason === 'gone' || res.reason === 'damaged') void get().reload()
+      // S4: a refusal may carry warnings too (the old record could not be settled).
+      for (const w of res.warnings ?? []) toast.warning(w)
     }
     void get().loadList()
     return { outcome: outcomeOf(res), res }
@@ -478,7 +526,12 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
     const open = get().open
     const list = get().list
     const act = sceneChangeAction(open, get().view, list?.scenes[c.sceneId], c)
-    if (act.row === 'set' && list && c.summary) set({ list: { ...list, scenes: { ...list.scenes, [c.sceneId]: c.summary } } })
+    if (act.row === 'set' && list && c.summary) {
+      // A single event summary leaves writtenBefore out: the row keeps what the list gave it until the list is read again.
+      const kept = c.summary.writtenBefore === undefined ? list.scenes[c.sceneId]?.writtenBefore : c.summary.writtenBefore
+      const row = kept === undefined ? c.summary : { ...c.summary, writtenBefore: kept }
+      set({ list: { ...list, scenes: { ...list.scenes, [c.sceneId]: row } } })
+    }
     else if (act.row === 'remove' && list) {
       const { [c.sceneId]: _gone, ...rest } = list.scenes
       void _gone
@@ -534,6 +587,8 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
     orphans: [],
     calling: 0,
     tick: 0,
+    showDismissed: false,
+    superseded: {},
 
     init: once(async () => {
       on('guided:sceneJob', onSceneJob)
@@ -568,7 +623,7 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
       refreshTimer = null
       listTimer = null
       keeping.clear()
-      set({ folder, list: null, listError: null, open: null, view: null, loading: false, loadError: null, job: null, elsewhere: null, lastKind: null, text: noVersionText(), texts: {}, banner: null, conflict: null, refusedUndo: {}, orphans: [], calling: 0, tick: 0 })
+      set({ folder, list: null, listError: null, open: null, view: null, loading: false, loadError: null, job: null, elsewhere: null, lastKind: null, text: noVersionText(), texts: {}, banner: null, conflict: null, refusedUndo: {}, orphans: [], calling: 0, tick: 0, showDismissed: false, superseded: {} })
       if (folder) void get().loadList()
     },
 
@@ -593,7 +648,7 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
         return
       }
       const e0 = ++epoch
-      set({ open: { folder, sceneId }, view: null, loading: true, loadError: null, job: null, text: noVersionText(), banner: null, conflict: null, refusedUndo: {} })
+      set({ open: { folder, sceneId }, view: null, loading: true, loadError: null, job: null, text: noVersionText(), banner: null, conflict: null, refusedUndo: {}, showDismissed: false, superseded: {} })
       const ctx = { folder, sceneId }
       try {
         const [view, jobs] = await Promise.all([invoke('guided:scene', folder, sceneId), invoke('guided:sceneJobs', folder).catch(() => [] as GuidedSceneJob[])])
@@ -612,7 +667,7 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
 
     closeScene: () => {
       epoch++
-      set({ open: null, view: null, job: null, text: noVersionText(), banner: null, conflict: null, loading: false, loadError: null })
+      set({ open: null, view: null, job: null, text: noVersionText(), banner: null, conflict: null, loading: false, loadError: null, showDismissed: false, superseded: {} })
     },
 
     reload: async () => {
@@ -686,7 +741,7 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
         if (!(core.dirty && core.draft.trim() !== '')) continue
         const p = parseKey(key)
         const loc = sceneLocation(useNovel.getState().state?.outline ?? null, p.sceneId)
-        if (p.kind === 'answers' && !sheetHasText(parseSheet(core.draft, 5))) continue
+        if (p.kind === 'answers' && !sheetHasText(parseStoredSheet(core.draft))) continue
         out.push(`${typedLabel(p.kind)}${loc ? ` (Chapter ${loc.chapterNo}, Scene ${loc.sceneNo})` : ''}`)
       }
       return out
@@ -882,6 +937,115 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
       const approvalId = get().view?.index?.approved?.id
       if (!open || !approvalId) return
       await callScene(open, () => invoke('guided:stopContinuity', { ...open, approvalId }))
+    },
+
+    reopen: async () => {
+      const open = get().open
+      const view = get().view
+      const approved = view?.index?.approved
+      if (!open || !view || !approved) return
+      // The approval id and the scene file's hash the screen showed: main refuses (stale) when either moved.
+      await callScene(open, () => invoke('guided:reopen', { ...open, approvalId: approved.id, fileHash: view.file.hash }))
+    },
+
+    cancelReopen: async () => {
+      const open = get().open
+      const reopened = get().view?.index?.reopened
+      if (!open || !reopened) return
+      await callScene(open, () => invoke('guided:cancelReopen', { ...open, approvalId: reopened.approval.id }))
+    },
+
+    updateContinuity: async () => {
+      const open = get().open
+      const view = get().view
+      const approved = view?.index?.approved
+      if (!open || !view || !approved) return
+      const { res } = await callScene(open, () => invoke('guided:updateContinuity', { ...open, approvalId: approved.id, fileHash: view.file.hash }))
+      // The refusal is shown once: a real hash conflict by the panel, the rest by the banner with Open in the Editor.
+      const shown = res ? updateRefusalView(res) : null
+      if (res && !res.ok && shown) {
+        set({ banner: shown.banner })
+        if (shown.panel && res.reason === 'conflict') set({ conflict: { action: 'update', cause: res.cause, message: res.message, canForce: false } })
+      }
+    },
+
+    updateSceneContinuity: async (sceneId) => {
+      const folder = get().folder
+      if (!folder) return null
+      const open = get().open
+      // The open scene goes through the normal path (its view, its conflict panel).
+      if (open && open.sceneId === sceneId && sameFolder(open.folder, folder)) {
+        await get().updateContinuity()
+        return null
+      }
+      const e0 = epoch
+      try {
+        // A newer engine puts the approval id and the file's hash on the list row: no extra read. An older one omits them.
+        const row = get().list?.scenes[sceneId]
+        let approvalId: string
+        let fileHash: string
+        if (row && row.step === 'approved' && typeof row.approvalId === 'string' && typeof row.fileHash === 'string') {
+          approvalId = row.approvalId
+          fileHash = row.fileHash
+        } else {
+          const view = await invoke('guided:scene', folder, sceneId)
+          const approved = view.index?.approved
+          if (!approved) return { tone: 'warn', text: 'This scene is not approved any more.' }
+          const check = checkSceneAction(sceneActionFacts(view), 'updateContinuity', isLiveSceneJob(view.job))
+          if (!check.ok) return { tone: 'warn', text: check.message }
+          approvalId = approved.id
+          fileHash = view.file.hash
+        }
+        const res = await invoke('guided:updateContinuity', { folder, sceneId, approvalId, fileHash })
+        if (e0 === epoch) void get().loadList()
+        if (!res.ok) for (const w of res.warnings ?? []) toast.warning(w)
+        return res.ok ? null : resultBanner(res)
+      } catch (e) {
+        return { tone: 'danger', text: errorMessage(e) }
+      }
+    },
+
+    checkScene: () =>
+      send((c, view) => {
+        const ix = view.index
+        const meta = ix?.versions.find((v) => v.id === ix.activeVersion)
+        if (!meta) return null
+        return { ...c, kind: 'check', versionId: meta.id, textHash: meta.textHash }
+      }),
+
+    setShowDismissed: (on) => set({ showDismissed: on }),
+
+    dismissFinding: async (finding, dismissed) => {
+      const open = get().open
+      if (!open) return
+      const ctx = { ...open }
+      // The Editor's Checks tab shares .rulz/checks.json: the novel store saves it and keeps its own list in step.
+      await useNovel.getState().dismissFinding(ctx.sceneId, finding, dismissed)
+      if (still(ctx)) await get().reload()
+    },
+
+    askFix: async (versionId, key, scope, range) => {
+      const o = get().open
+      if (!o) return
+      const id = fixNoteId(versionId, key)
+      lastScope.set(keyOf(o.folder, o.sceneId, 'fixNote', id), { scope, range })
+      await coreFor('fixNote', id)?.flush()
+    },
+
+    loadSuperseded: async (approvalId) => {
+      const open = get().open
+      if (!open || get().superseded[approvalId]) return
+      const ctx = { ...open }
+      set((s) => ({ superseded: { ...s.superseded, [approvalId]: 'loading' } }))
+      let answer: { record: GuidedSupersededRecord | null; damaged: string | null }
+      try {
+        answer = await invoke('guided:supersededRecord', ctx.folder, ctx.sceneId, approvalId)
+      } catch (e) {
+        answer = { record: null, damaged: errorMessage(e) }
+      }
+      // A late answer for a scene that was left is dropped.
+      if (!still(ctx)) return
+      set((s) => ({ superseded: { ...s.superseded, [approvalId]: answer } }))
     },
 
     undoItem: async (item) => {

@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { invoke } from '../../../lib/api'
 import { useGuided } from '../../../stores/guided'
 import { useGuidedScene } from '../../../stores/guidedScene'
+import { useGuidedStory } from '../../../stores/guidedStory'
 import { useNovel } from '../../../stores/novel'
 import { Button } from '../../ui'
 import { ChapterGuide } from './ChapterGuide'
@@ -39,6 +40,7 @@ export function GuidedView() {
   // The scene store follows the open project; its events and list are ready before a scene is opened.
   useEffect(() => {
     void useGuidedScene.getState().init()
+    void useGuidedStory.getState().init()
   }, [])
 
   if (!folder) return null

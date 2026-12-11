@@ -1,10 +1,11 @@
 import { Check } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo } from 'react'
 import { draftKey, inRange, paragraphsOf, tapParagraph, versionLabel } from '../../lib/guidedScene'
 import { cn } from '../../lib/format'
 import { useGuidedScene } from '../../stores/guidedScene'
 import { Badge, Button } from '../ui'
 import { Card, ConflictNote, DraftArea, Line, useScene } from './SceneSheet'
+import { CheckList } from './CheckList'
 import { Row } from './parts'
 
 /** The review step: the active version, the versions, Approve, Edit, Ask for changes, Write it again, Change the plan. */
@@ -29,7 +30,9 @@ export function ReviewSection() {
   const askForChanges = useGuidedScene((s) => s.askForChanges)
   const writeAgain = useGuidedScene((s) => s.writeAgain)
   const backToPlan = useGuidedScene((s) => s.backToPlan)
-  const [picking, setPicking] = useState(false)
+  const picking = useGuidedScene((s) => s.picking)
+  const setPicking = useGuidedScene((s) => s.setPicking)
+  const cancelReopen = useGuidedScene((s) => s.cancelReopen)
 
   const ix = view.index!
   const meta = ix.versions.find((v) => v.id === ix.activeVersion) ?? null
@@ -43,6 +46,17 @@ export function ReviewSection() {
 
   return (
     <div className="space-y-4">
+      {ix.reopened && (
+        <Card>
+          <Line>Reopened from the approval of {new Date(ix.reopened.at).toLocaleString()}. Approve to save it again; continuity then runs again with Undo.</Line>
+          {can('cancelReopen') && (
+            <Button className="w-full" onClick={() => void cancelReopen()}>
+              Cancel reopen
+            </Button>
+          )}
+        </Card>
+      )}
+
       {meta ? (
         <Card>
           <div className="flex flex-wrap items-center gap-2">
@@ -103,6 +117,7 @@ export function ReviewSection() {
               picking ? (
                 <button
                   key={i}
+                  id={`para-${i}`}
                   type="button"
                   aria-pressed={inRange(selection, i)}
                   className={cn('block w-full rounded-lg px-2 py-1.5 text-left whitespace-pre-wrap', inRange(selection, i) ? 'bg-accent-soft ring-1 ring-accent/60' : 'active:bg-hover')}
@@ -122,7 +137,8 @@ export function ReviewSection() {
         </>
       )}
 
-      {/* Check before approve is S4: its button goes here. */}
+      <CheckList />
+
       {(can('approve') || can('saveVersion')) && (
         <div className="space-y-2">
           {can('approve') && (

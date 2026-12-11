@@ -561,6 +561,14 @@ export function registerEditor(path: string, handle: EditorHandle | null): void 
   else editors.delete(path)
 }
 
+/** Selects a range of a registered editor and scrolls it into view (guided writing: Open on a Check finding). false = no such editor. */
+export function revealInEditor(path: string, from: number, to: number): boolean {
+  const handle = editors.get(path)
+  if (!handle) return false
+  handle.reveal(from, to)
+  return true
+}
+
 function clearTimer(map: Map<string, ReturnType<typeof setTimeout>>, path: string): void {
   const t = map.get(path)
   if (t) clearTimeout(t)

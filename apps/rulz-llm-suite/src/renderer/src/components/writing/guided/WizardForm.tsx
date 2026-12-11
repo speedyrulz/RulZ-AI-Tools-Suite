@@ -18,6 +18,7 @@ import { activeJobOf, activePlanJobOf, useGuided, type GuidedDraft } from '../..
 import { useNovel } from '../../../stores/novel'
 import { Button, Field, Input, Select, Textarea } from '../../ui'
 import { JobStrip } from './JobStrip'
+import { StorySettings } from './StorySettings'
 
 const LIST_LABEL = { character: 'Characters', place: 'Places', world: 'World and rules', group: 'Groups', item: 'Important items' } as const
 
@@ -344,6 +345,7 @@ export function WizardForm({ draftKey }: { draftKey: string }) {
                   ))}
                 </Select>
               </Field>
+              {storyRev !== null && <StorySettings locked={locked} />}
               {d.target.kind === 'new' && storyRev === null && <p className="text-xs text-faint">Story length and planning style are saved with the guided story.</p>}
             </section>
           )}

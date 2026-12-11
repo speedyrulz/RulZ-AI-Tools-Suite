@@ -32,6 +32,7 @@ import {
   type NovelSaveResult,
   type NovelScene,
   type NovelStatePatchResult,
+  type NovelStateFile,
   type NovelTextFile,
   type NovelTrashItem,
   type OutlineExpect,
@@ -100,6 +101,11 @@ export interface GuidedSceneRef {
   /** The scene's file name in manuscript/ (as the outline has it). */
   file: string
   scene: NovelScene
+  /**
+   * S4 (12.4 Reconcile): the outline and state.json as this step holds them (read fresh under the project chain, so
+   * no outline or state write can land until the step ends). A copy.
+   */
+  novel?: () => { outline: NovelOutline; state: NovelStateFile }
 }
 
 /** S3 `{ file, hash }` guard of a guided store write (OutlineExpect file, statePatch, createGuidedEntry). */
@@ -752,7 +758,14 @@ export class NovelStore {
       if (p.blocked) throw new Error(`${p.blocked} The project is read-only until that file is fixed.`)
       const f = findScene(p.outline, sceneId)
       if (!f) throw new SceneGoneError()
-      return fn({ folder: p.folder, sceneId, chapterId: f.chapter.id, file: f.scene.file, scene: structuredClone(f.scene) })
+      return fn({
+        folder: p.folder,
+        sceneId,
+        chapterId: f.chapter.id,
+        file: f.scene.file,
+        scene: structuredClone(f.scene),
+        novel: () => ({ outline: structuredClone(p.outline), state: structuredClone(stateFileOf(p.stateDoc, p.stateProblem, p.stateCanReset)) })
+      })
     })
   }
 
@@ -1732,6 +1745,17 @@ export class NovelStore {
     } finally {
       p.records.delete(run)
     }
+  }
+
+  /**
+   * S4 (guided writing 12.8): whether Recording is on for a project, by the same tests as recordsLive. 'off': the
+   * project's switch is off. 'unavailable': not open, blocked, records being deleted or closing. Reads memory only.
+   */
+  recordingState(folder: string): 'on' | 'off' | 'unavailable' {
+    const p = typeof folder === 'string' ? this.projects.get(projectKey(folder)) : undefined
+    if (!p || p.blocked || p.recordsOff || p.recordHold) return 'unavailable'
+    if (p.project.recording === false) return 'off'
+    return this.recordsLive(p) ? 'on' : 'unavailable'
   }
 
   /** Appends one line to today's records file. False when it was not written; never throws for I/O. */

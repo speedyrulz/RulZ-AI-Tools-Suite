@@ -5,20 +5,27 @@
 // ./guided and ./novel, and ./novelOutline. guided.ts imports types from this file and this file imports types from
 // guided.ts: type-only both ways, so neither needs the other at load time.
 import type { GuidedJobStatus } from './guided'
-import type { BibleKind, NovelOutline, StateFact, StateKind } from './novel'
+import type { BibleKind, CheckFinding, NovelOutline, StateFact, StateKind, UpdateStateChange } from './novel'
 import { isBlankChapter } from './novelOutline'
 
 // ---------------------------------------------------------------------------------------------
 // Format, ids, limits (11.1)
 // ---------------------------------------------------------------------------------------------
 
-export const GUIDED_SCENE_FORMAT = 1
+/**
+ * The newest format the parsers read (S4, 12.1). Main writes 2 only where indexFormatFor / recordFormatFor say so;
+ * every other file is still written as GUIDED_SCENE_BASE_FORMAT, byte for byte as S3 wrote it.
+ */
+export const GUIDED_SCENE_FORMAT = 2
+
+/** The format S3 wrote, and S4 still writes for any file without an S4-only field. */
+export const GUIDED_SCENE_BASE_FORMAT = 1
 
 /** An outline scene id that may get a guided folder. */
 export const GUIDED_SCENE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 
-/** r round (and kept continuity reply), p plan, v version, x tracked change, k continuity item, a approval. */
-export type GuidedIdPrefix = 'r' | 'p' | 'v' | 'x' | 'k' | 'a'
+/** r round (and kept continuity reply), p plan, v version, x tracked change, k continuity item, a approval, c check (S4). */
+export type GuidedIdPrefix = 'r' | 'p' | 'v' | 'x' | 'k' | 'a' | 'c'
 
 const GUIDED_ID = /^[a-z]-[a-z0-9]{10}$/
 const ID_ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz'
@@ -50,7 +57,8 @@ export const GUIDED_SCENE_LIMITS = {
   /** Answer, "Anything else", change note: characters each. */
   answer: 4000,
   note: 4000,
-  questions: 5,
+  /** S4: questions per round go up to 8 (questionsPerRound, 12.1); S3's default stays 5. */
+  questions: 8,
   beatsMin: 3,
   beatsMax: 7,
   beatChars: 1000,
@@ -73,12 +81,50 @@ export const GUIDED_SCENE_LIMITS = {
   overflowRows: 200,
   replyFileBytes: 2 * 1024 * 1024,
   replyFiles: 10,
-  damagedBackups: 5
+  damagedBackups: 5,
+  /** S4 (12.5 "Size"): the carried part of a rerun record, and the live items a rerun may carry. */
+  carryBytes: 2.5 * 1024 * 1024,
+  carryLiveItems: 600,
+  /** S4 (12.1): published superseded records kept per scene. */
+  snapshots: 10
 } as const
 
-/** The guided-folder paths restoreFiles accepts (`from` and the matching `inner`), 11.1 "Trash rules". */
+/** The guided-folder paths restoreFiles accepts (`from` and the matching `inner`), 11.1 "Trash rules"; S4 adds
+ * continuity-old/<oldId>--<newId>.json and training.json (12.1). */
 export const GUIDED_TRASH_PATH =
-  /^\.rulz\/guided\/scenes\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/(index\.json|continuity\.json|continuity\.damaged-[0-9]{8}T[0-9]{9}\.json|replies\/r-[a-z0-9]{10}\.txt|(rounds|plans|changes)\/[a-z]-[a-z0-9]{10}\.json|versions\/v-[a-z0-9]{10}\.(md|part))$/
+  /^\.rulz\/guided\/scenes\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/(index\.json|continuity\.json|training\.json|continuity\.damaged-[0-9]{8}T[0-9]{9}\.json|continuity-old\/a-[a-z0-9]{10}--a-[a-z0-9]{10}\.json|replies\/r-[a-z0-9]{10}\.txt|(rounds|plans|changes)\/[a-z]-[a-z0-9]{10}\.json|versions\/v-[a-z0-9]{10}\.(md|part))$/
+
+const SNAPSHOT_NAME = /^(a-[a-z0-9]{10})--(a-[a-z0-9]{10})\.json$/
+
+/** S4 (12.1): the file name of a superseded record in continuity-old/: the approval it belonged to, then the one that
+ * replaced it. Throws for ids that are not approval ids (no path is ever built from an unchecked id). */
+export function snapshotName(oldId: string, newId: string): string {
+  if (!validGuidedId('a', oldId) || !validGuidedId('a', newId)) throw new Error('Not an approval id.')
+  return `${oldId}--${newId}.json`
+}
+
+/** S4: the two ids of a continuity-old/ file name, or null when it is not one. */
+export function parseSnapshotName(name: string): { oldId: string; newId: string } | null {
+  const m = SNAPSHOT_NAME.exec(name)
+  return m ? { oldId: m[1], newId: m[2] } : null
+}
+
+/**
+ * S4 (12.1): how a continuity-old/ file counts. 'published': an `earlier` entry names it (its id and supersededBy,
+ * with snapshot true). 'provisional': the snapshot of the intent still set (approving.previous--approving.approvalId).
+ * 'leftover': anything else, removed once the intent is settled and never read as history.
+ */
+export function snapshotRole(
+  name: string,
+  index: Pick<GuidedSceneIndex, 'approving' | 'earlier'>
+): 'published' | 'provisional' | 'leftover' {
+  const ids = parseSnapshotName(name)
+  if (!ids) return 'leftover'
+  if ((index.earlier ?? []).some((e) => e.snapshot && e.id === ids.oldId && e.supersededBy === ids.newId)) return 'published'
+  const a = index.approving
+  if (a && a.previous === ids.oldId && a.approvalId === ids.newId) return 'provisional'
+  return 'leftover'
+}
 
 /** The project-relative folder of a scene's guided files (forward slashes). Check the id with validSceneId first. */
 export function sceneFolderPath(sceneId: string): string {
@@ -163,6 +209,47 @@ export const GUIDED_SUMMARY_SKIPPED_REASON = "The scene's summary was changed me
 export const GUIDED_FACT_CHANGED_REASON = 'That fact was changed since.'
 export const GUIDED_SETTLE_DISPLAY_NOTE = 'The value matches; it may have been set outside guided writing'
 export const GUIDED_SETTLE_CHANGED_REASON = 'Changed outside guided writing since; nothing was undone'
+
+// S4 (section 12)
+export const GUIDED_REOPENED_MESSAGE = 'This scene is reopened. Approve it, or cancel the reopen, first.'
+export const GUIDED_APPROVING_MESSAGE = 'An approval of this scene is being saved. Try again in a moment.'
+/** S4 (12.4): the one sentence for a scene file that does not decode as UTF-8 (Import, Approve, Reopen, Update). */
+export const GUIDED_SCENE_NOT_UTF8_MESSAGE = 'The scene file is not valid UTF-8, so it was not changed.'
+/** S4 (12.4): the old record could not be settled before an approval that supersedes it; nothing was written. */
+export function guidedOldRecordUnsettledMessage(reason: string): string {
+  return `Continuity for this scene could not be finished: ${reason.trim().replace(/[.!?]+$/, '')}. Try again.`
+}
+export const GUIDED_UPDATE_EMPTY_MESSAGE = 'The scene file is empty, so there is no text to approve. Reopen the scene to approve a version again.'
+export const GUIDED_CARRY_MISSING_NOTE = 'The earlier continuity record was missing or damaged, so its items cannot be undone from here.'
+export const GUIDED_SUMMARY_OUTSIDE_REASON = "The scene's summary was changed outside guided writing; it was kept."
+export const GUIDED_CHAPTER_SUMMARY_OUTSIDE_REASON = "The chapter's summary was changed outside guided writing; it was kept."
+export const GUIDED_FACT_OUTSIDE_REASON = 'This fact was changed outside guided writing; it was kept.'
+export const GUIDED_FACT_MEANWHILE_REASON = 'This fact was changed meanwhile.'
+export const GUIDED_REPLACED_LABEL = 'Replaced by the new text'
+export const GUIDED_SUPERSEDED_PLANNED_LABEL = 'Not saved (replaced by a later approval)'
+export const GUIDED_CHECK_OTHER_VERSION_MESSAGE = 'This check was made for another version.'
+export const GUIDED_QUOTE_NOT_FOUND = 'Not found in the text'
+
+/** 12.4 "Size check": the refusal (conflict cause 'size'). */
+export function guidedCarryTooLongMessage(items: number): string {
+  return `This scene's continuity list is too long to run again (${items.toLocaleString('en-US')} items). Undo items you no longer need in the continuity panel, then try again.`
+}
+/** 12.5 "Size": replaced items dropped from the chain. */
+export function guidedOlderValuesNote(count: number): string {
+  return `Older values of ${count} ${count === 1 ? 'item is' : 'items are'} no longer listed.`
+}
+/** 12.2: the line on a later scene approved before an earlier one was approved again. */
+export function guidedWrittenBeforeLine(label: string): string {
+  return `Written before ${label} was approved again.`
+}
+/** 12.4 / 12.8: an approval whose recording entry could not be written (recording never blocks an approval). */
+export function guidedNotRecordedWarning(reason: string): string {
+  return `This approval was not recorded for training: ${reason}`
+}
+/** 12.5: an earlier record in the panel. */
+export function guidedReplacedByLine(at: string): string {
+  return `Replaced by the approval of ${at}`
+}
 
 export function guidedEntryChangedMessage(name: string): string {
   return `${name}'s entry was changed since. Open it to edit or delete it.`
@@ -266,17 +353,84 @@ export interface GuidedSceneIndex {
    */
   fileBase: string | null
   /** Set before the manuscript write of an Approve, cleared after it (11.5). Carries the new approval's id. */
-  approving: { approvalId: string; versionId: string; textHash: string; baseHash: string; at: string } | null
+  approving: GuidedApproving | null
   approved: GuidedApproval | null
-  /** Kept as written by a newer app (S4 adds `check` here); S3 neither reads nor drops unknown keys. */
+  /** S4: set by Reopen, cleared by Approve or Cancel reopen (12.2). The step is 'review' while it is set ('drafting'
+   * while Write it again runs; Back to plan is refused). */
+  reopened?: { approval: GuidedApproval; at: string } | null
+  /** S4: earlier approvals of this scene, oldest first; pushed in the write that marks the approval replacing it. */
+  earlier?: GuidedEarlierApproval[]
+  /** S4: the last check of a version under review (12.6). */
+  check?: GuidedCheck | null
+  /** Kept as written by a newer app; S3 neither reads nor drops unknown keys. */
   [unknownKey: string]: unknown
+}
+
+/** The intent of an Approve (11.5); S4 adds kind, previous and record (12.1, 12.4). */
+export interface GuidedApproving {
+  approvalId: string
+  versionId: string
+  textHash: string
+  baseHash: string
+  at: string
+  /** S4: 'update' = Update continuity (no manuscript write). Missing = 'approve'. */
+  kind?: 'approve' | 'update'
+  /** S4: the approval this one replaces (Approve after Reopen, Update continuity). Missing = a first approval. */
+  previous?: string | null
+  /** S4: set only when Recording was on at the intent write (12.8). Missing = nothing is recorded for this approval. */
+  record?: { choiceId: string; at: string } | null
+}
+
+/** S4: an earlier approval; continuity-old/<id>--<supersededBy>.json is its snapshot when `snapshot` is true. */
+export interface GuidedEarlierApproval extends GuidedApproval {
+  supersededBy: string
+  snapshot: boolean
+}
+
+/** S4 (12.3): one finding of a Check, with the key .rulz/checks.json dismisses (findingKey). */
+export interface GuidedSceneCheckFinding extends CheckFinding {
+  key: string
+}
+
+/** S4 (12.3, 12.6): the last check of a version under review, stored in index.json `check`. */
+export interface GuidedCheck {
+  id: string // 'c-' + 10 characters
+  versionId: string
+  textHash: string
+  at: string
+  modelId: string
+  /** At most 20, after dedupeFindings; quote cut to 500 characters, the other fields to 1,000. */
+  findings: GuidedSceneCheckFinding[]
+  warnings: string[]
+}
+
+/** S4: an `approving` that only S4 understands (any of kind, previous, record set). */
+export function isS4Intent(a: GuidedApproving | null | undefined): boolean {
+  return !!a && (a.kind != null || a.previous != null || a.record != null)
+}
+
+/**
+ * S4 (12.1): the format an index is written with: 2 when it holds any S4-only field (reopened, a non-empty earlier,
+ * an approving with kind, previous or record), else 1. Main applies it on every write, so the format changes in the
+ * same atomic write that adds or removes the field. `check` alone does not raise it (S3 keeps it as an unknown key).
+ */
+export function indexFormatFor(index: Pick<GuidedSceneIndex, 'reopened' | 'earlier' | 'approving'>): number {
+  if (index.reopened) return 2
+  if ((index.earlier ?? []).length > 0) return 2
+  if (isS4Intent(index.approving)) return 2
+  return GUIDED_SCENE_BASE_FORMAT
+}
+
+/** S4 (12.1): a continuity.json is format 2 when it is a rerun record, else 1. */
+export function recordFormatFor(record: Pick<GuidedContinuityRecord, 'mode'>): number {
+  return record.mode === 'rerun' ? 2 : GUIDED_SCENE_BASE_FORMAT
 }
 
 /** A new index for a scene's first guided action (step as the action sets it). */
 export function newSceneIndex(sceneId: string, step: GuidedSceneStep, at: string): GuidedSceneIndex {
   if (!validSceneId(sceneId)) throw new Error(GUIDED_SCENE_BAD_ID_MESSAGE)
   return {
-    format: GUIDED_SCENE_FORMAT,
+    format: GUIDED_SCENE_BASE_FORMAT,
     rev: 0,
     sceneId,
     createdAt: at,
@@ -368,6 +522,8 @@ export interface GuidedTrackedChange {
   /** Paragraph replacements; `paragraph` is the 0-based index from paragraphSpans(base). part: one item. */
   edits: { paragraph: number; from: number; to: number; newText: string }[]
   warnings: string[]
+  /** S4 (12.6): the check finding a Fix was sent for ("Fix waiting"); only on a part change. An S3 reader ignores it. */
+  findingKey?: string
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -487,20 +643,27 @@ export type GuidedContinuityStatus = 'waiting' | 'running' | 'saved' | 'partial'
 
 const STORED_CONTINUITY: readonly GuidedContinuityStatus[] = ['waiting', 'running', 'saved', 'partial', 'failed', 'blocked', 'ended']
 
-export type GuidedItemKind = 'summary' | 'entry' | 'stateAdd' | 'stateEnd' | 'chapterSummary'
+export type GuidedItemKind =
+  | 'summary'
+  | 'entry'
+  | 'stateAdd'
+  | 'stateEnd'
+  | 'chapterSummary'
+  | 'stateEdit' // S4: a fact the earlier approval added, changed in place to fit the new text (12.5)
 /**
  * abandoned: recorded, never applied, and dropped by Stop continuity for this scene.
+ * replaced (S4): carried from the earlier approval and replaced by an item of this run; no Undo or Edit.
  * Not the checklist's GuidedItemStatus of guided.ts (a different type with the same name, in another module).
  */
-export type GuidedItemStatus = 'planned' | 'saved' | 'edited' | 'undone' | 'skipped' | 'notSaved' | 'abandoned'
+export type GuidedItemStatus = 'planned' | 'saved' | 'edited' | 'undone' | 'skipped' | 'notSaved' | 'abandoned' | 'replaced'
 export type GuidedStepName = 'summary' | 'entries' | 'state' | 'chapter'
 export type GuidedStepState = 'todo' | 'recorded' | 'done' | 'notSaved' | 'failed' | 'notNeeded'
 
 /** The continuity steps in the order they run (entries before state on purpose, 11.5). */
 export const GUIDED_STEP_ORDER: readonly GuidedStepName[] = ['summary', 'entries', 'state', 'chapter']
 
-const ITEM_KINDS: readonly GuidedItemKind[] = ['summary', 'entry', 'stateAdd', 'stateEnd', 'chapterSummary']
-const ITEM_STATUSES: readonly GuidedItemStatus[] = ['planned', 'saved', 'edited', 'undone', 'skipped', 'notSaved', 'abandoned']
+const ITEM_KINDS: readonly GuidedItemKind[] = ['summary', 'entry', 'stateAdd', 'stateEnd', 'chapterSummary', 'stateEdit']
+const ITEM_STATUSES: readonly GuidedItemStatus[] = ['planned', 'saved', 'edited', 'undone', 'skipped', 'notSaved', 'abandoned', 'replaced']
 const STEP_STATES: readonly GuidedStepState[] = ['todo', 'recorded', 'done', 'notSaved', 'failed', 'notNeeded']
 
 export interface GuidedContinuityItem {
@@ -532,6 +695,12 @@ export interface GuidedContinuityItem {
   savedAt: string | null
   /** An Undo or Edit written down before its store write (11.5 "Undo and Edit"); null when none is open. */
   pending: GuidedPendingOp | null
+  /** S4: carried from this earlier approval's record (kept from the first record it came from). */
+  carriedFrom?: string | null
+  /** S4: the item of this record this one replaces (a carried summary, chapter summary, stateAdd or stateEdit). */
+  replaces?: string | null
+  /** S4, with status 'replaced': the status it goes back to when the replacing item is undone. */
+  replacedFrom?: 'saved' | 'edited' | null
 }
 
 /**
@@ -585,17 +754,29 @@ export interface GuidedContinuityRecord {
    * id, replies/<id>.txt. Added to the design's type; optional so a record without it reads.
    */
   replies?: Partial<Record<GuidedStepName, string>>
+  /** S4: 'rerun' for every approval after the first. Missing = 'first'. */
+  mode?: 'first' | 'rerun'
+  /** S4, rerun only: the superseded record, continuity-old/<approvalId>--<this approval's id>.json. */
+  previous?: { approvalId: string } | null
   [unknownKey: string]: unknown
+}
+
+/** S4: a superseded record as written into continuity-old/ (provisional until its new approval is marked, 12.4). */
+export interface GuidedSupersededRecord extends GuidedContinuityRecord {
+  supersededBy: string
+  supersededAt: string
+  /** The rev of continuity.json it was copied from (diagnosis and tests only). */
+  sourceRev: number
 }
 
 export type GuidedItemEdit =
   | { kind: 'text'; text: string } // summary, chapterSummary
-  | { kind: 'fact'; value?: string; factKind?: StateKind; entity?: string; about?: string | null } // stateAdd
+  | { kind: 'fact'; value?: string; factKind?: StateKind; entity?: string; about?: string | null } // stateAdd, stateEdit (S4)
 
 /** The record Approve writes (step 3.1): waiting, every step todo, no items. */
 export function newContinuityRecord(approvalId: string, versionId: string, fileHash: string): GuidedContinuityRecord {
   return {
-    format: GUIDED_SCENE_FORMAT,
+    format: GUIDED_SCENE_BASE_FORMAT,
     rev: 0,
     approvalId,
     versionId,
@@ -613,14 +794,28 @@ export function newContinuityRecord(approvalId: string, versionId: string, fileH
  * The continuity status a screen shows: null when the scene is not approved; 'damaged' when it is approved but the
  * record is missing, unreadable (pass null) or for another approval (11.5, last replay row); else the record's.
  */
-export function continuityStatusOf(index: Pick<GuidedSceneIndex, 'approved'> | null, record: GuidedContinuityRecord | null): GuidedContinuityStatus | null {
-  if (!index?.approved) return null
-  if (!record || record.approvalId !== index.approved.id) return 'damaged'
+export function continuityStatusOf(
+  index: Pick<GuidedSceneIndex, 'approved'> & Partial<Pick<GuidedSceneIndex, 'reopened'>> | null,
+  record: GuidedContinuityRecord | null
+): GuidedContinuityStatus | null {
+  const owner = recordApprovalId(index)
+  if (owner === null) return null
+  if (!record || record.approvalId !== owner) return 'damaged'
   return record.status
 }
 
-/** The item statuses that mean the item was applied to the story at some point. */
-const APPLIED: readonly GuidedItemStatus[] = ['saved', 'edited', 'undone']
+/**
+ * The approval continuity.json belongs to: approved.id, or (S4, 12.2) reopened.approval.id while the scene is
+ * reopened, so Undo and Edit keep working on that record. null when neither.
+ */
+export function recordApprovalId(index: Pick<GuidedSceneIndex, 'approved'> & Partial<Pick<GuidedSceneIndex, 'reopened'>> | null): string | null {
+  if (index?.approved) return index.approved.id
+  if (index?.reopened) return index.reopened.approval.id
+  return null
+}
+
+/** The item statuses that mean the item was applied to the story at some point (S4: replaced too). */
+const APPLIED: readonly GuidedItemStatus[] = ['saved', 'edited', 'undone', 'replaced']
 
 /** "3 of 7 items were saved": the items applied (saved, edited, undone), and all items of the record. */
 export function continuityCounts(record: Pick<GuidedContinuityRecord, 'items'>): { saved: number; total: number; notSaved: number } {
@@ -728,7 +923,7 @@ export function editedValue(item: Pick<GuidedContinuityItem, 'kind' | 'after'>, 
     const after = (item.after ?? {}) as { summary?: unknown; summaryOf?: unknown }
     return { summary: edit.text, summaryOf: after.summaryOf }
   }
-  if (item.kind === 'stateAdd') {
+  if (item.kind === 'stateAdd' || item.kind === 'stateEdit') {
     if (edit.kind !== 'fact') throw new Error('A tracked fact is edited as a fact.')
     const after = item.after as StateFact
     return {
@@ -835,6 +1030,242 @@ export function settleEntryUndo(seen: GuidedEntryUndoSeen, afterHash: string, na
 }
 
 // ---------------------------------------------------------------------------------------------
+// S4: continuity runs again (12.4, 12.5)
+// ---------------------------------------------------------------------------------------------
+
+/** Live: the item's value is in force and it has its own Undo (saved or edited). */
+export function isLiveItem(item: Pick<GuidedContinuityItem, 'status'>): boolean {
+  return item.status === 'saved' || item.status === 'edited'
+}
+
+/** The status a replaced item goes back to when the item that replaced it is undone (12.5). */
+export function restoreReplaced(item: Pick<GuidedContinuityItem, 'replacedFrom'>): 'saved' | 'edited' {
+  return item.replacedFrom === 'edited' ? 'edited' : 'saved'
+}
+
+export interface GuidedCarryPlan {
+  /** The items the new record starts with (live and kept replaced items), carriedFrom set, pending null. */
+  items: GuidedContinuityItem[]
+  /** UTF-8 bytes and count of the live items alone. */
+  liveBytes: number
+  liveCount: number
+  /** UTF-8 bytes of everything carried. */
+  carriedBytes: number
+  /** Replaced items dropped from the chain (their replacing item's `replaces` becomes null). */
+  dropped: number
+  /** The note for the new record when some were dropped, else null. */
+  note: string | null
+  /** 12.4 "Size check": the live items alone are over 2.5 MB or 600 items; the approval is refused, nothing written. */
+  refused: string | null
+}
+
+const itemBytes = (item: GuidedContinuityItem): number => utf8Length(JSON.stringify(item))
+
+/**
+ * What a rerun record carries from the superseded one (12.5): every saved, edited and replaced item, same id and
+ * values, carriedFrom kept from the first record (else this record's approval), pending null. Live items are never
+ * dropped. Replaced items are trimmed oldest first (by savedAt, then list order) while the carried part is over 2.5 MB,
+ * and a replaced item no kept item replaces any more goes too. When the live items alone pass the limits, `refused`
+ * holds the sentence and the approval is refused before anything is written (12.4).
+ */
+export function carryPlan(record: Pick<GuidedContinuityRecord, 'approvalId' | 'items'>): GuidedCarryPlan {
+  const L = GUIDED_SCENE_LIMITS
+  const carried = record.items
+    .filter((i) => isLiveItem(i) || i.status === 'replaced')
+    .map((i): GuidedContinuityItem => ({ ...i, carriedFrom: i.carriedFrom ?? record.approvalId, pending: null }))
+  const live = carried.filter(isLiveItem)
+  const liveBytes = live.reduce((n, i) => n + itemBytes(i), 0)
+  const liveCount = live.length
+  const refused = liveBytes > L.carryBytes || liveCount > L.carryLiveItems ? guidedCarryTooLongMessage(liveCount) : null
+  const drop = new Set<string>()
+  let total = carried.reduce((n, i) => n + itemBytes(i), 0)
+  const replaced = carried
+    .map((item, pos) => ({ item, pos }))
+    .filter((x) => x.item.status === 'replaced')
+    .sort((a, b) => (a.item.savedAt ?? '').localeCompare(b.item.savedAt ?? '') || a.pos - b.pos)
+  for (const { item } of replaced) {
+    if (total <= L.carryBytes) break
+    drop.add(item.id)
+    total -= itemBytes(item)
+  }
+  // A replaced item that no kept item replaces any more can never come back: drop it too.
+  for (let changed = drop.size > 0; changed; ) {
+    changed = false
+    const referenced = new Set(carried.filter((i) => !drop.has(i.id) && i.replaces).map((i) => i.replaces as string))
+    for (const i of carried) {
+      if (i.status === 'replaced' && !drop.has(i.id) && !referenced.has(i.id)) {
+        drop.add(i.id)
+        changed = true
+      }
+    }
+  }
+  const items = carried
+    .filter((i) => !drop.has(i.id))
+    .map((i) => (i.replaces && drop.has(i.replaces) ? { ...i, replaces: null } : i))
+  const carriedBytes = items.reduce((n, i) => n + itemBytes(i), 0)
+  return { items, liveBytes, liveCount, carriedBytes, dropped: drop.size, note: drop.size > 0 ? guidedOlderValuesNote(drop.size) : null, refused }
+}
+
+/** carryPlan's items (12.5 `carryItems`). */
+export function carryItems(record: Pick<GuidedContinuityRecord, 'approvalId' | 'items'>): GuidedContinuityItem[] {
+  return carryPlan(record).items
+}
+
+/**
+ * The facts a rerun's Update state request lists (12.5 "What the model is shown"), as if the earlier run had not
+ * happened: facts a live carried stateAdd or stateEdit targets are left out, facts a live carried stateEnd ended are
+ * listed with until null. A copy; nothing is written.
+ */
+export function rerunStateFacts(facts: readonly StateFact[], carried: readonly GuidedContinuityItem[]): StateFact[] {
+  const liveFacts = (kinds: GuidedItemKind[]): Set<string> =>
+    new Set(
+      carried
+        .filter((i) => isLiveItem(i) && kinds.includes(i.kind) && i.target.kind === 'fact')
+        .map((i) => (i.target as { factId: string }).factId)
+    )
+  const added = liveFacts(['stateAdd', 'stateEdit'])
+  const ended = liveFacts(['stateEnd'])
+  return facts.filter((f) => !added.has(f.id)).map((f) => (ended.has(f.id) ? { ...f, until: null } : f))
+}
+
+const factKey = (f: { entity: string; kind: string; about: string | null }): string => JSON.stringify([f.entity, f.kind, f.about ?? null])
+const foldValue = (v: string): string => v.trim().toLowerCase()
+
+/** One proposal of a rerun's state reply, matched to the carried items (12.5 table). index = its place in the reply. */
+export type GuidedRerunMatch =
+  /** add, same key, same value: nothing new; the carried item stays. */
+  | { index: number; kind: 'same'; itemId: string }
+  /** add, same key, other value: a stateEdit of the carried fact (before = its after, after = the new value). */
+  | { index: number; kind: 'edit'; itemId: string; factId: string; before: StateFact; after: StateFact }
+  /** add with no carried fact of that key: a new stateAdd (S3). */
+  | { index: number; kind: 'add' }
+  /** end of a fact a live carried stateEnd already ended: nothing new. */
+  | { index: number; kind: 'endSame'; itemId: string }
+  /** end of a fact: a new stateEnd (S3). */
+  | { index: number; kind: 'end' }
+
+/**
+ * matchRerunState (12.5): a fact's key is entity, kind and about. Live carried stateAdd / stateEdit items of a key pair
+ * with the add proposals of that key: equal values (trimmed, case folded) first, then the rest in list order; what is
+ * left over is a new item (proposal) or kept (carried). `kept` = live carried state items no proposal matched.
+ */
+export function matchRerunState(
+  carried: readonly GuidedContinuityItem[],
+  proposed: readonly UpdateStateChange[]
+): { matches: GuidedRerunMatch[]; kept: string[] } {
+  const live = carried.filter((i) => isLiveItem(i) && i.target.kind === 'fact')
+  const facts = live.filter((i) => (i.kind === 'stateAdd' || i.kind === 'stateEdit') && i.after && typeof i.after === 'object')
+  const ends = live.filter((i) => i.kind === 'stateEnd')
+  const used = new Set<string>()
+  const out: (GuidedRerunMatch | null)[] = proposed.map(() => null)
+  const adds = proposed.map((p, index) => ({ p, index })).filter((x) => x.p.op === 'add') as { p: Extract<UpdateStateChange, { op: 'add' }>; index: number }[]
+  // Pass 1: equal values.
+  for (const { p, index } of adds) {
+    const hit = facts.find((i) => !used.has(i.id) && factKey(i.after as StateFact) === factKey(p) && foldValue((i.after as StateFact).value) === foldValue(p.value))
+    if (hit) {
+      used.add(hit.id)
+      out[index] = { index, kind: 'same', itemId: hit.id }
+    }
+  }
+  // Pass 2: the rest of a key, in list order.
+  for (const { p, index } of adds) {
+    if (out[index]) continue
+    const hit = facts.find((i) => !used.has(i.id) && factKey(i.after as StateFact) === factKey(p))
+    if (hit) {
+      used.add(hit.id)
+      const before = hit.after as StateFact
+      out[index] = { index, kind: 'edit', itemId: hit.id, factId: before.id, before, after: { ...before, value: p.value.trim(), about: p.about ?? null } }
+    } else out[index] = { index, kind: 'add' }
+  }
+  proposed.forEach((p, index) => {
+    if (p.op !== 'end') return
+    const hit = ends.find((i) => !used.has(i.id) && (i.target as { factId: string }).factId === p.factId)
+    if (hit) {
+      used.add(hit.id)
+      out[index] = { index, kind: 'endSame', itemId: hit.id }
+    } else out[index] = { index, kind: 'end' }
+  })
+  const kept = live.filter((i) => (i.kind === 'stateAdd' || i.kind === 'stateEdit' || i.kind === 'stateEnd') && !used.has(i.id)).map((i) => i.id)
+  return { matches: out as GuidedRerunMatch[], kept }
+}
+
+/**
+ * Whether a rerun writes the chapter summary (12.5 table): every scene of the chapter approved and unchanged, and
+ * this scene is the chapter's last, or the chapter already has a summary.
+ */
+export function rerunChapterNeeded(f: { allApprovedUnchanged: boolean; isLastScene: boolean; chapterHasSummary: boolean }): boolean {
+  return f.allApprovedUnchanged && (f.isLastScene || f.chapterHasSummary)
+}
+
+/**
+ * Whether a new summary / chapter summary item is recorded skipped (12.5 "Outside-edit rule at Record time"): a live
+ * carried item exists and the value read fresh is not its recorded `after`.
+ */
+export function summaryChangedOutside(carried: Pick<GuidedContinuityItem, 'status' | 'after'> | null | undefined, fresh: unknown): boolean {
+  return !!carried && isLiveItem(carried) && !sameValue(carried.after, fresh)
+}
+
+/** What main read for the replay of an approval intent (12.4 "Replay of a new approval"). */
+export interface GuidedApprovalSeen {
+  approving: GuidedApproving
+  /** continuity.json's approvalId when it is readable, else null. */
+  recordApprovalId: string | null
+  /** The scene file's byte hash now ('' when missing). */
+  fileHash: string
+  /** The file's decoded text equals the version text. */
+  fileIsVersion: boolean
+}
+
+export type GuidedApprovalSettle =
+  /** A first approval: S3's table (11.5) with write 1b before any row that marks it approved (when record is set). */
+  | { settle: 's3' }
+  /** The record of this approval exists: do 1b (when record) and 3.2 with the record's fileHash. */
+  | { settle: 'mark' }
+  /** Do 3.0, 3.1, 1b (when record) and 3.2; fileHash = approving.baseHash (update) or the file's hash (approve). */
+  | { settle: 'finish'; fileHash: string }
+  /** Clear the intent (12.4 "Clearing an intent"); the scene stays on its old approval or reopened. */
+  | { settle: 'clear'; stays: 'approved' | 'reopened'; conflict: 'file' | null }
+
+/** settleNewApproval (12.4): the S4 replay rows, first match wins. */
+export function settleNewApproval(seen: GuidedApprovalSeen): GuidedApprovalSettle {
+  const a = seen.approving
+  const update = a.kind === 'update'
+  if (!update && a.previous == null) return { settle: 's3' }
+  if (seen.recordApprovalId === a.approvalId) return { settle: 'mark' }
+  if (update) {
+    if (seen.fileHash === a.baseHash) return { settle: 'finish', fileHash: a.baseHash }
+    return { settle: 'clear', stays: 'approved', conflict: null }
+  }
+  if (seen.fileIsVersion) return { settle: 'finish', fileHash: seen.fileHash }
+  if (seen.fileHash === a.baseHash) return { settle: 'clear', stays: 'reopened', conflict: null }
+  return { settle: 'clear', stays: 'reopened', conflict: 'file' }
+}
+
+/**
+ * The "Written before ... was approved again" lines (12.2), worked out on read: for every scene with earlier
+ * approvals, each approved scene after it in outline order whose approval is older than that scene's gets a line.
+ * Labels are "Chapter N, Scene M" by outline position (1-based).
+ */
+export function writtenBefore(
+  outline: NovelOutline,
+  scenes: Record<string, { approvedAt: string | null; reapproved: boolean }>
+): Record<string, { sceneId: string; label: string }[]> {
+  const order: { sceneId: string; label: string }[] = []
+  outline.chapters.forEach((c, ci) => c.scenes.forEach((s, si) => order.push({ sceneId: s.id, label: `Chapter ${ci + 1}, Scene ${si + 1}` })))
+  const out: Record<string, { sceneId: string; label: string }[]> = {}
+  order.forEach((earlier, pos) => {
+    const e = scenes[earlier.sceneId]
+    if (!e?.reapproved || !e.approvedAt) return
+    for (const later of order.slice(pos + 1)) {
+      const l = scenes[later.sceneId]
+      if (!l?.approvedAt || l.approvedAt >= e.approvedAt) continue
+      ;(out[later.sceneId] ??= []).push({ sceneId: earlier.sceneId, label: guidedWrittenBeforeLine(earlier.label) })
+    }
+  })
+  return out
+}
+
+// ---------------------------------------------------------------------------------------------
 // What the screens read (11.3)
 // ---------------------------------------------------------------------------------------------
 
@@ -858,6 +1289,18 @@ export interface GuidedSceneSummary {
   /** index.json rev and continuity.json rev: a screen ignores an event older than what it has. */
   rev: number
   continuityRev: number
+  /** S4: the scene is reopened (step review, not approved). Missing from an S3 computer = false. */
+  reopened?: boolean
+  /** S4: the id of the approval in force (approved.id), or of reopened.approval while reopened; null when none. The id
+   * Reopen, Update continuity, Undo and Edit name. Missing from an S3 computer. */
+  approvalId?: string | null
+  /** S4: the scene file's byte hash now ('' = no file), the fileHash Reopen and Update continuity send. */
+  fileHash?: string
+  /** S4: the scene has earlier approvals (approved again after a Reopen or Update continuity). */
+  reapproved?: boolean
+  /** S4: the "Written before ... was approved again" lines (12.2). Filled by guided:scenes (the list); a single
+   * guided:sceneChanged summary leaves it out (the screen keeps what the list gave it, or reads the scene). */
+  writtenBefore?: { sceneId: string; label: string }[]
 }
 
 export interface GuidedSceneList {
@@ -887,6 +1330,12 @@ export interface GuidedSceneView {
   /** The scene file now: byte hash, words, and whether the desktop has unsaved edits for it (journal). */
   file: { hash: string; words: number; journal: boolean }
   job: GuidedSceneJob | null
+  /** S4 (worked out on read, never stored; missing from an S3 computer): this scene's dismissed finding keys. */
+  dismissed?: string[]
+  /** S4: the "Written before ... was approved again" lines (12.2, writtenBefore). */
+  writtenBefore?: { sceneId: string; label: string }[]
+  /** S4: superseded approvals, newest first; records are read one at a time with guided:supersededRecord. */
+  earlier?: { approvalId: string; at: string; versionId: string; hasRecord: boolean }[]
 }
 
 /** `{ beats, pov, present, targetWords }` of the scene as the screen showed it (Write this scene's compare-and-set). */
@@ -901,7 +1350,7 @@ export interface GuidedOutlineShown {
 // Jobs (11.3)
 // ---------------------------------------------------------------------------------------------
 
-export type GuidedSceneJobKind = 'questions' | 'plan' | 'draft' | 'change' | 'continuity' // S4 adds 'check'
+export type GuidedSceneJobKind = 'questions' | 'plan' | 'draft' | 'change' | 'continuity' | 'check' // check: S4 (12.6)
 
 /** Answers of the active round, sent with the request that leaves the Q&A step. */
 export interface GuidedSubmit {
@@ -949,9 +1398,13 @@ export type GuidedSceneJobRequest =
       note: string
       /** part: one contiguous range, offsets in the version text. */
       range?: { from: number; to: number }
+      /** S4 (12.6): Fix of a check finding; stored on the change file. An S3 computer ignores it. */
+      findingKey?: string
     })
   /** Retry continuity and Save continuity now (Approve starts the first run itself). */
   | (GuidedSceneRef & { kind: 'continuity'; approvalId: string })
+  /** S4 (12.6): Check before approve. */
+  | (GuidedSceneRef & { kind: 'check'; versionId: string; textHash: string })
 
 /** Separate from GuidedJob and GuidedPlanJob, so an S1 or S2 phone never receives one. */
 export interface GuidedSceneJob {
@@ -992,6 +1445,7 @@ export type GuidedSceneConflictCause =
   | 'journal' // the desktop has unsaved edits of the scene file
   | 'changed' // a continuity item's target changed since it was saved (Undo, Edit)
   | 'blocked' // continuity is blocked: the approved scene changed (11.5); the screen offers Stop continuity
+  | 'size' // S4: the continuity list is too long to run again (12.4, "Size check"); the message names the count
 
 // ---------------------------------------------------------------------------------------------
 // The scene loop as a state machine (11.2)
@@ -1022,6 +1476,13 @@ export type GuidedSceneAction =
   | 'stopContinuity'
   | 'undoItem'
   | 'editItem'
+  // S4 (12.2)
+  | 'reopen'
+  | 'cancelReopen'
+  | 'updateContinuity'
+  | 'check'
+  | 'fix'
+  | 'dismiss'
 
 /** Every action, in the order screens list them. */
 export const GUIDED_SCENE_ACTIONS: readonly GuidedSceneAction[] = [
@@ -1048,7 +1509,13 @@ export const GUIDED_SCENE_ACTIONS: readonly GuidedSceneAction[] = [
   'retryContinuity',
   'stopContinuity',
   'undoItem',
-  'editItem'
+  'editItem',
+  'reopen',
+  'cancelReopen',
+  'updateContinuity',
+  'check',
+  'fix',
+  'dismiss'
 ]
 
 /**
@@ -1067,23 +1534,32 @@ export interface GuidedSceneFacts {
   continuity: GuidedContinuityStatus | null
   /** Saved items the active round or plan was built on changed (11.6); only a hint, used by sceneActions for redo. */
   staleBasis: boolean
+  /** S4: the scene file's byte hash differs from approved.fileHash now (Changed since approval, Update continuity). */
+  fileChanged?: boolean
+  /** S4: the desktop has unsaved edits of the scene file (Update continuity's journal conflict). */
+  journal?: boolean
+  /** S4: carryPlan(record).refused when main worked it out (Approve of a reopened scene, Update continuity). */
+  carryRefused?: string | null
 }
 
 export function sceneActionFacts(view: GuidedSceneView): GuidedSceneFacts {
+  const approved = view.index?.approved
   return {
     index: view.index,
     damaged: view.damaged,
     fileWords: view.file.words,
     pendingChange: view.change !== null,
     continuity: continuityStatusOf(view.index, view.continuity),
-    staleBasis: view.staleBasis.length > 0
+    staleBasis: view.staleBasis.length > 0,
+    // journal is left to main (as carryRefused): the button stays and main answers with the journal conflict.
+    fileChanged: !!approved && view.file.hash !== approved.fileHash
   }
 }
 
 export type GuidedActionCheck =
   | { ok: true; noop: boolean }
   | { ok: false; reason: 'busy' | 'stale' | 'damaged'; message: string }
-  | { ok: false; reason: 'conflict'; cause: 'blocked'; message: string }
+  | { ok: false; reason: 'conflict'; cause: 'blocked' | 'journal' | 'size'; message: string }
 
 /** The step table of 11.2 (the "From" and step parts of "Checked"); ids and hashes are main's own checks. */
 function stepAllows(f: GuidedSceneFacts, action: GuidedSceneAction): boolean {
@@ -1127,14 +1603,28 @@ function stepAllows(f: GuidedSceneFacts, action: GuidedSceneAction): boolean {
     case 'writeAgain':
       return step === 'review' && ix?.planSaved != null
     case 'backToPlan':
-      return step === 'review'
+      // S4: a reopened scene stays at review until it is approved or the reopen is cancelled (12.2).
+      return step === 'review' && !ix?.reopened
+    case 'reopen':
+      return step === 'approved' && ix?.approved != null && !ix.approving
+    case 'cancelReopen':
+      return step === 'review' && ix?.reopened != null
+    case 'updateContinuity':
+      return step === 'approved' && ix?.approved != null && f.fileChanged === true && f.fileWords > 0
+    case 'check':
+      return step === 'review' && ix?.activeVersion != null && !ix.approving
+    case 'fix':
+      return step === 'review' && ix?.activeVersion != null && !ix.approved && !ix.approving && sceneCheckOf(ix) !== null
+    case 'dismiss':
+      return step === 'review' && sceneCheckOf(ix) !== null
     case 'retryContinuity':
       return step === 'approved' && (f.continuity === 'waiting' || f.continuity === 'failed' || f.continuity === 'partial' || f.continuity === 'saved' || f.continuity === 'ended')
     case 'stopContinuity':
       return step === 'approved' && (f.continuity === 'blocked' || f.continuity === 'damaged' || f.continuity === 'failed' || f.continuity === 'partial')
     case 'undoItem':
     case 'editItem':
-      return step === 'approved' && f.continuity !== null && f.continuity !== 'damaged'
+      // S4: also while reopened, on the record of reopened.approval (12.2).
+      return (step === 'approved' || (step === 'review' && ix?.reopened != null)) && f.continuity !== null && f.continuity !== 'damaged'
   }
 }
 
@@ -1152,6 +1642,26 @@ export function checkSceneAction(f: GuidedSceneFacts, action: GuidedSceneAction,
   if (f.damaged !== null) return { ok: false, reason: 'damaged', message: f.damaged }
   if (action === 'stop') return liveJob ? { ok: true, noop: false } : { ok: false, reason: 'stale', message: GUIDED_SCENE_STALE_MESSAGE }
   if (liveJob) return { ok: false, reason: 'busy', message: GUIDED_SCENE_BUSY_MESSAGE }
+  // S4 (12.2): an approval being saved refuses Undo, Edit, Cancel reopen, Reopen and Update continuity.
+  if (f.index?.approving && (action === 'undoItem' || action === 'editItem' || action === 'cancelReopen' || action === 'reopen' || action === 'updateContinuity')) {
+    return { ok: false, reason: 'busy', message: GUIDED_APPROVING_MESSAGE }
+  }
+  if (f.index?.reopened && (action === 'retryContinuity' || action === 'stopContinuity')) {
+    return { ok: false, reason: 'stale', message: GUIDED_REOPENED_MESSAGE }
+  }
+  if (f.continuity === 'running' && (action === 'reopen' || action === 'updateContinuity' || ((action === 'undoItem' || action === 'editItem') && f.index?.reopened))) {
+    return { ok: false, reason: 'busy', message: GUIDED_SCENE_BUSY_MESSAGE }
+  }
+  if (action === 'updateContinuity' && f.index?.step === 'approved' && f.fileChanged && f.fileWords === 0) {
+    return { ok: false, reason: 'stale', message: GUIDED_UPDATE_EMPTY_MESSAGE }
+  }
+  if (action === 'updateContinuity' && stepAllows(f, action)) {
+    if (f.journal) return { ok: false, reason: 'conflict', cause: 'journal', message: GUIDED_APPROVE_JOURNAL_MESSAGE }
+    if (f.carryRefused) return { ok: false, reason: 'conflict', cause: 'size', message: f.carryRefused }
+  }
+  if (action === 'approve' && f.index?.reopened && f.carryRefused && stepAllows(f, action)) {
+    return { ok: false, reason: 'conflict', cause: 'size', message: f.carryRefused }
+  }
   if (f.index?.step === 'approved') {
     if (action === 'retryContinuity' || action === 'undoItem' || action === 'editItem') {
       if (f.continuity === 'running') return { ok: false, reason: 'busy', message: GUIDED_SCENE_BUSY_MESSAGE }
@@ -1513,14 +2023,33 @@ export function parseSceneIndex(text: string, sceneId?: string): Parsed<'index',
     need(isStrOrNull(j.fileBase), 'The scene index has a bad "fileBase".')
     const a = j.approving
     need(
-      a === null || (isRecord(a) && validGuidedId('a', a.approvalId) && validGuidedId('v', a.versionId) && isStr(a.textHash) && isStr(a.baseHash) && isStr(a.at)),
+      a === null ||
+        (isRecord(a) &&
+          validGuidedId('a', a.approvalId) &&
+          validGuidedId('v', a.versionId) &&
+          isStr(a.textHash) &&
+          isStr(a.baseHash) &&
+          isStr(a.at) &&
+          // S4 (12.1), optional
+          (a.kind === undefined || a.kind === null || a.kind === 'approve' || a.kind === 'update') &&
+          (a.previous === undefined || a.previous === null || validGuidedId('a', a.previous)) &&
+          (a.record === undefined || a.record === null || (isRecord(a.record) && /^[0-9a-f]{16}$/.test(String(a.record.choiceId)) && isStr(a.record.at)))),
       'The scene index has a bad "approving".'
     )
     const ap = j.approved
+    need(ap === null || validApproval(ap), 'The scene index has a bad "approved".')
+    // S4 (12.1), all optional.
+    const ro = j.reopened
+    need(ro === undefined || ro === null || (isRecord(ro) && validApproval(ro.approval) && isStr(ro.at)), 'The scene index has a bad "reopened".')
+    // A reopened scene is at review, or drafting while Write it again runs (it comes back to review).
+    need(ro === undefined || ro === null || ((j.step === 'review' || j.step === 'drafting') && ap === null), 'The scene index has a bad "reopened".')
     need(
-      ap === null || (isRecord(ap) && validGuidedId('a', ap.id) && validGuidedId('v', ap.versionId) && isStr(ap.textHash) && isStr(ap.fileHash) && isStr(ap.at)),
-      'The scene index has a bad "approved".'
+      j.earlier === undefined ||
+        (Array.isArray(j.earlier) && j.earlier.every((e) => validApproval(e) && validGuidedId('a', (e as Record<string, unknown>).supersededBy) && typeof (e as Record<string, unknown>).snapshot === 'boolean')),
+      'The scene index has a bad "earlier".'
     )
+    // `check` is not checked here: S3 kept it as an unknown key, so a value that is not a GuidedCheck is kept as written
+    // and read as no check (sceneCheckOf), never as a damaged scene.
     return j as GuidedSceneIndex
   })
 }
@@ -1600,6 +2129,8 @@ export function parseTrackedChange(text: string, id?: string): Parsed<'change', 
     )
     need(j.kind !== 'part' || (j.edits as unknown[]).length === 1, 'A change of a selected part has one edit.')
     need(isStrList(j.warnings), 'The change file has bad warnings.')
+    // S4: a bad findingKey is dropped (the change itself is fine), never a reason to call the file damaged.
+    if (j.findingKey !== undefined && !(isStr(j.findingKey) && j.findingKey.length > 0 && j.findingKey.length <= 64)) delete j.findingKey
     return j as unknown as GuidedTrackedChange
   })
 }
@@ -1656,9 +2187,18 @@ export function parseContinuity(text: string, approvalId?: string): Parsed<'reco
         'before' in i &&
         'after' in i &&
         isStrOrNull(i.savedAt) &&
-        validPending(i.pending)
+        validPending(i.pending) &&
+        // S4 (12.1), optional
+        (i.carriedFrom === undefined || i.carriedFrom === null || validGuidedId('a', i.carriedFrom)) &&
+        (i.replaces === undefined || i.replaces === null || validGuidedId('k', i.replaces)) &&
+        (i.replacedFrom === undefined || i.replacedFrom === null || i.replacedFrom === 'saved' || i.replacedFrom === 'edited')
       need(ok, 'The continuity record has a bad item.')
     }
+    need(j.mode === undefined || j.mode === 'first' || j.mode === 'rerun', 'The continuity record has a bad "mode".')
+    need(
+      j.previous === undefined || j.previous === null || (isRecord(j.previous) && validGuidedId('a', j.previous.approvalId)),
+      'The continuity record has a bad "previous".'
+    )
     need(isStrList(j.notes), 'The continuity record has bad notes.')
     need(
       Array.isArray(j.failures) && j.failures.every((f) => isRecord(f) && GUIDED_STEP_ORDER.includes(f.step as GuidedStepName) && isStr(f.error) && isStr(f.raw)),
@@ -1672,4 +2212,44 @@ export function parseContinuity(text: string, approvalId?: string): Parsed<'reco
     )
     return j as GuidedContinuityRecord
   })
+}
+
+/**
+ * S4: reads continuity-old/<oldId>--<newId>.json (a superseded record): parseContinuity's checks for the old approval,
+ * plus supersededBy (the new approval), supersededAt and sourceRev.
+ */
+export function parseSupersededRecord(text: string, oldId?: string, newId?: string): Parsed<'record', GuidedSupersededRecord> {
+  const r = parseContinuity(text, oldId)
+  if ('damaged' in r) return r
+  return parsed('record', () => {
+    const j = r.record as Record<string, unknown>
+    need(validGuidedId('a', j.supersededBy) && (newId === undefined || j.supersededBy === newId), 'The earlier continuity record is for another approval.')
+    need(isStr(j.supersededAt) && isNat(j.sourceRev), 'The earlier continuity record is missing a field.')
+    return j as GuidedSupersededRecord
+  })
+}
+
+function validApproval(ap: unknown): boolean {
+  return isRecord(ap) && validGuidedId('a', ap.id) && validGuidedId('v', ap.versionId) && isStr(ap.textHash) && isStr(ap.fileHash) && isStr(ap.at)
+}
+
+/** S4 (12.6): the index's check when it is a valid GuidedCheck, else null (a bad value is kept in the file, unused). */
+export function sceneCheckOf(index: Pick<GuidedSceneIndex, 'check'> | null | undefined): GuidedCheck | null {
+  return index && validCheck(index.check) ? (index.check as GuidedCheck) : null
+}
+
+function validCheck(c: unknown): boolean {
+  return (
+    isRecord(c) &&
+    validGuidedId('c', c.id) &&
+    validGuidedId('v', c.versionId) &&
+    isStr(c.textHash) &&
+    isStr(c.at) &&
+    isStr(c.modelId) &&
+    Array.isArray(c.findings) &&
+    c.findings.every(
+      (f) => isRecord(f) && isStr(f.type) && isStr(f.quote) && isStr(f.problem) && isStr(f.conflictsWith) && isStr(f.suggestion) && isStr(f.key)
+    ) &&
+    isStrList(c.warnings)
+  )
 }

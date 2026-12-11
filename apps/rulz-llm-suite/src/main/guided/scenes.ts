@@ -54,12 +54,29 @@ import {
   type GuidedVersionMeta
 } from '@shared/guidedScene'
 import {
+  carryPlan,
+  GUIDED_CARRY_MISSING_NOTE,
   GUIDED_FACT_CHANGED_REASON,
   GUIDED_SUMMARY_CHANGED_MESSAGE,
+  GUIDED_UPDATE_EMPTY_MESSAGE,
+  GUIDED_SCENE_NOT_UTF8_MESSAGE,
+  guidedOldRecordUnsettledMessage,
   guidedEntryChangedMessage,
+  guidedNotRecordedWarning,
   isNoOpItemChange,
+  isS4Intent,
   pendingOpFor,
+  recordApprovalId,
+  restoreReplaced,
+  settleNewApproval,
   settlePendingOp,
+  snapshotName,
+  snapshotRole,
+  writtenBefore,
+  type GuidedApproval,
+  type GuidedApproving,
+  type GuidedEarlierApproval,
+  type GuidedSupersededRecord,
   type GuidedContinuityItem,
   type GuidedEntryUndoSettle,
   type GuidedEntryValue,
@@ -80,9 +97,11 @@ import type {
 } from '@shared/novel'
 import { findScene, OutlineConflictError } from '@shared/novelOutline'
 import { wordCount } from '@shared/novelText'
-import { decodeBytes, readBytes, sha256 } from '../novel/files'
+import { decodeBytes, readBytes, serialized, sha256 } from '../novel/files'
 import { readJournal } from '../novel/journal'
-import { fileHashOf, readSceneDisk, readVersionFile, type GuidedStore, type SceneDisk, type SceneTx } from './store'
+import { reconcilePlanned } from './continuity'
+import { fileHashOf, readSceneDisk, readSnapshotFile, readVersionFile, type GuidedStore, type SceneDisk, type SceneTx } from './store'
+import { applyRecordTry, DISABLED_RECORDER, entryFor1b, GUIDED_RECORD_FAILED_WARNING, namedApprovals, newApprovalRecord, type GuidedRecorder } from './trainingEntries'
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const lf = (t: string): string => t.replace(/\r\n?/g, '\n')
@@ -132,6 +151,12 @@ export type ApprovePoint =
   | 'afterRecord'
   | 'afterApproved'
   | 'versionIndexed'
+  /** S4 (12.4): after step 3.0 (the provisional snapshot), after write 1b (training.json), after a Reopen or Update
+   * continuity staged its .part (before the index write), after the pruning index write (before the file removal). */
+  | 'afterSnapshot'
+  | 'after1b'
+  | 'partStaged'
+  | 'pruneIndexed'
 
 export interface GuidedScenesDeps {
   novel: ScenesNovel
@@ -149,14 +174,30 @@ export interface GuidedScenesDeps {
   items?: ItemsNovel
   /** Phase 2: guided:changed kind 'scenes' after an Undo or Edit (GuidedStore.announceScenes). */
   announceScenes?: (folder: string) => Promise<void>
+  /** S4 (12.8): the recorder of approvals' training lines. Missing = DISABLED_RECORDER (Recording off for guided). */
+  recorder?: GuidedRecorder
+  /** S4 (12.8): NovelStore.recordingState, read just before an approval's intent write (never inside a step). */
+  recordingState?: (folder: string) => 'on' | 'off' | 'unavailable'
 }
+
+/** The job continuity starts after it ends saved or partial (11.4, 12.2): the next scene's questions or plan. */
+export type ThenJob = { kind: 'questions' | 'plan'; sceneId: string }
 
 /** What the scene loop asks of the scene jobs (sceneRuns.ts). */
 export interface SceneJobsHook {
-  startDraft(folder: string, sceneId: string, planId: string, values: GuidedOutlineShown): Promise<GuidedSceneResult>
-  startContinuity(folder: string, sceneId: string, approvalId: string, then: { kind: 'questions'; sceneId: string } | null): Promise<GuidedSceneResult>
-  thenFor(folder: string, nextSceneId: string | null): Promise<{ kind: 'questions'; sceneId: string } | null>
-  replay(folder: string, sceneId: string, approvalId: string): Promise<void>
+  startDraft(folder: string, sceneId: string, planId: string, values: GuidedOutlineShown, tried?: RecordTried): Promise<GuidedSceneResult>
+  /** `tried`: the calling action's recording tries (12.8), passed on to the start step. */
+  startContinuity(folder: string, sceneId: string, approvalId: string, then: ThenJob | null, tried?: RecordTried): Promise<GuidedSceneResult>
+  thenFor(folder: string, nextSceneId: string | null): Promise<ThenJob | null>
+  /** `runId`: the record's runId when the replay was queued; it must still be the same when the replay runs. */
+  replay(folder: string, sceneId: string, approvalId: string, runId: string | null): Promise<void>
+}
+
+/** S4 (12.5): an undone item's `replaces` comes back to the status it had before it was replaced. */
+function restoreAfterUndo(items: GuidedContinuityItem[], undone: GuidedContinuityItem): GuidedContinuityItem[] {
+  const rid = undone.replaces
+  if (!rid) return items
+  return items.map((i) => (i.id === rid && i.status === 'replaced' ? { ...i, status: restoreReplaced(i), replacedFrom: null } : i))
 }
 
 /** The NovelStore calls Undo and Edit make (11.5), each its own step. */
@@ -179,12 +220,18 @@ type Outcome =
 export interface StepCtx {
   tx: SceneTx
   disk: SceneDisk
-  file: { hash: string; text: string; exists: boolean }
+  file: { hash: string; text: string; exists: boolean; readOnly?: boolean }
   live: GuidedSceneJob | null
   /** checkSceneAction on these facts: null when allowed, else the refusal. */
   check(action: GuidedSceneAction): Outcome | null
 }
 
+/**
+ * S4 (12.8): the approval ids whose pending recording one top-level action has already tried. Each action makes a
+ * fresh set and passes it through its own steps (settle, step 6, the continuity start), so one action spends at most
+ * one of an entry's tries; the next action tries again.
+ */
+export type RecordTried = Set<string>
 const isGone = (e: unknown): boolean => e instanceof Error && (e.name === 'SceneGoneError' || e.message === GUIDED_SCENE_GONE_MESSAGE)
 
 /** A version's meta from the index, when it is listed and its .md file is there (not a damaged part). */
@@ -255,6 +302,8 @@ export function outlineValuesOf(plan: GuidedScenePlan): GuidedOutlineShown {
 export class GuidedScenes {
   /** Scenes whose first-read settle is waiting on the queue (one at a time per scene). */
   private readonly settling = new Set<string>()
+  /** Read-triggered replays started in this app run (folder, scene, runId); a changing call by the author clears its scene's. */
+  private readonly replayTried = new Set<string>()
 
   /** Times come from the GuidedStore's clock (SceneTx.now). */
   constructor(private readonly d: GuidedScenesDeps) {}
@@ -266,6 +315,20 @@ export class GuidedScenes {
 
   private crash(point: ApprovePoint): void {
     this.d.crashPoint?.(point)
+  }
+
+  private get recorder(): GuidedRecorder {
+    return this.d.recorder ?? DISABLED_RECORDER
+  }
+
+  /** The recording decision of an approval (12.8), read just before its intent write: only an enabled recorder and 'on'. */
+  private recordingOn(folder: string): boolean {
+    if (!this.recorder.enabled) return false
+    try {
+      return this.d.recordingState?.(folder) === 'on'
+    } catch {
+      return false
+    }
   }
 
   /**
@@ -294,8 +357,8 @@ export class GuidedScenes {
   }
 
   /** A changing scene step for the scene jobs' start steps (settle, check, write; 11.2). */
-  step(folder: string, sceneId: string, fn: (c: StepCtx) => Promise<Outcome>): Promise<GuidedSceneResult> {
-    return this.change(folder, sceneId, fn)
+  step(folder: string, sceneId: string, fn: (c: StepCtx) => Promise<Outcome>, tried?: RecordTried): Promise<GuidedSceneResult> {
+    return this.change(folder, sceneId, fn, undefined, tried, true)
   }
 
   // -------------------------------------------------------------------------------------------
@@ -306,6 +369,7 @@ export class GuidedScenes {
   async list(folder: string): Promise<GuidedSceneList> {
     const st = await this.d.novel.projectState(folder)
     const scenes: Record<string, GuidedSceneSummary> = {}
+    const seen: Record<string, { approvedAt: string | null; reapproved: boolean }> = {}
     for (const c of st.outline.chapters) {
       for (const s of c.scenes) {
         if (!validSceneId(s.id)) continue
@@ -313,8 +377,12 @@ export class GuidedScenes {
         const disk = await this.d.store.readScene(st.folder, s.id)
         const bytes = await readBytes(st.folder, join(st.folder, 'manuscript', s.file)).catch(() => null)
         scenes[s.id] = this.summary(disk, fileHashOf(bytes), this.live(st.folder, s.id))
+        if (disk.index?.approved) seen[s.id] = { approvedAt: disk.index.approved.at, reapproved: (disk.index.earlier ?? []).length > 0 }
       }
     }
+    // S4 (12.2): the "Written before" lines, worked out on read from the summaries just read.
+    const lines = writtenBefore(st.outline, seen)
+    for (const [id, l] of Object.entries(lines)) if (scenes[id]) scenes[id] = { ...scenes[id], writtenBefore: l }
     return { scenes, next: nextScene(st.outline, st.words, scenes), finished: storyFinished(st.outline, st.words, scenes) }
   }
 
@@ -347,7 +415,12 @@ export class GuidedScenes {
       changedSinceApproval: !!ix?.approved && fileHash !== ix.approved.fileHash,
       continuity: continuityStatusOf(ix, record),
       rev: disk.index?.rev ?? 0,
-      continuityRev: disk.continuity?.rev ?? 0
+      continuityRev: disk.continuity?.rev ?? 0,
+      // S4 (12.3); continuityStatusOf above reads the record of reopened.approval while reopened (recordApprovalId).
+      ...(ix?.reopened ? { reopened: true } : {}),
+      approvalId: ix ? recordApprovalId(ix) : null,
+      fileHash,
+      ...((ix?.earlier ?? []).length > 0 ? { reapproved: true } : {})
     }
   }
 
@@ -358,6 +431,8 @@ export class GuidedScenes {
   private shownIndex(disk: SceneDisk, live: GuidedSceneJob | null, partTexts?: Map<string, string>): GuidedSceneIndex | null {
     const ix = disk.index
     if (!ix || live) return ix
+    // An approved scene never drafts (S4, 12.4): a .part there is a Reopen or Update continuity cut short, not a draft.
+    if (ix.approved) return ix
     if (disk.parts.length === 0 && ix.step !== 'drafting') return ix
     const out: GuidedSceneIndex = { ...ix, versions: [...ix.versions] }
     let finished = false
@@ -411,10 +486,33 @@ export class GuidedScenes {
       damagedParts: disk.damagedParts,
       staleBasis: basis.length > 0 ? staleBasis(basis, await this.basisNow(st, basis)) : [],
       file: { hash: fileHashOf(bytes), words: wordCount(text), journal: !!journal && lf(journal.text) !== text },
-      job: live
+      job: live,
+      // S4 (12.3), worked out on read.
+      dismissed: [...(st.dismissed?.[sceneId] ?? [])],
+      writtenBefore: index?.approved ? await this.writtenBeforeOf(st, sceneId) : [],
+      earlier: [...(index?.earlier ?? [])].reverse().map((e) => ({
+        approvalId: e.id,
+        at: e.at,
+        versionId: e.versionId,
+        hasRecord: e.snapshot && disk.snapshots.includes(snapshotName(e.id, e.supersededBy))
+      }))
     }
     if (schedule) this.scheduleSettle(root, sceneId, disk, live)
     return view
+  }
+
+  /** The "Written before ... was approved again" lines of one approved scene (12.2): the scenes before it are read. */
+  private async writtenBeforeOf(st: NovelProjectState, sceneId: string): Promise<{ sceneId: string; label: string }[]> {
+    const all = st.outline.chapters.flatMap((c) => c.scenes)
+    const at = all.findIndex((s) => s.id === sceneId)
+    const seen: Record<string, { approvedAt: string | null; reapproved: boolean }> = {}
+    for (const s of all.slice(0, at + 1)) {
+      if (!validSceneId(s.id)) continue
+      const disk = await this.d.store.readScene(st.folder, s.id).catch(() => null)
+      const ix = disk?.index
+      if (ix?.approved) seen[s.id] = { approvedAt: ix.approved.at, reapproved: (ix.earlier ?? []).length > 0 }
+    }
+    return writtenBefore(st.outline, seen)[sceneId] ?? []
   }
 
   /** The basis of the active round (Q&A) or the active plan (11.6). */
@@ -463,18 +561,46 @@ export class GuidedScenes {
     // Phase 2: a continuity record whose run was interrupted is replayed (no model), and open Undo/Edit ops settle.
     const rec = disk.continuityDamaged ? null : disk.continuity
     const ap = disk.index?.approved
+    // The record's approval: approved, or reopened.approval while reopened (12.2), for the item settles.
+    const recId = disk.index ? recordApprovalId(disk.index) : null
     if (!disk.index?.approving && rec && ap && rec.approvalId === ap.id) {
       const jobs = this.d.jobs?.() ?? null
-      if (jobs && (rec.status === 'running' || (rec.runId !== null && rec.items.some((i) => i.status === 'planned')))) {
-        void jobs.replay(folder, sceneId, ap.id).catch((e) => console.warn('Guided: continuity replay failed:', e))
+      // An interrupted run has a runId; a record without one was ended (a reconcile, a stop) and is not replayed.
+      if (jobs && rec.runId !== null && (rec.status === 'running' || rec.items.some((i) => i.status === 'planned'))) {
+        // Once per app run for this scene and runId, so a replay that keeps failing is not started on every read;
+        // the author's next changing call on the scene allows it again.
+        const key = `${folder}\u0000${sceneId}\u0000${rec.runId ?? ''}`
+        if (!this.replayTried.has(key)) {
+          this.replayTried.add(key)
+          void jobs.replay(folder, sceneId, ap.id, rec.runId).catch((e) => console.warn('Guided: continuity replay failed:', e))
+        }
       }
+      // A record left running with no runId (written by an older app's replay that crashed) cannot be replayed: it
+      // is ended as the reconcile ends a crashed run (planned items checked against the novel, nothing applied,
+      // status from its steps), so Retry, Stop, Reopen and Update continuity work on it again. Once per app run.
+      if (rec.status === 'running' && rec.runId === null) {
+        const key = `${folder}\u0000${sceneId}\u0000finish`
+        if (!this.replayTried.has(key)) {
+          this.replayTried.add(key)
+          const apId = ap.id
+          void this.d
+            .queue(folder, async () => {
+              if (this.live(folder, sceneId)) return
+              await reconcilePlanned({ folder, sceneId, approvalId: apId, store: this.d.store }, { finishRun: true })
+              await this.announce(folder, sceneId)
+            })
+            .catch((e) => console.warn('Guided: ending a stuck continuity run failed:', e))
+        }
+      }
+    }
+    if (!disk.index?.approving && rec && recId && rec.approvalId === recId) {
       for (const it of rec.items) {
         if (!it.pending) continue
         const key = `${folder}\u0000${sceneId}\u0000${it.id}`
         if (this.settling.has(key)) continue
         this.settling.add(key)
         void this.d
-          .queue(folder, () => this.settleItem(folder, sceneId, ap.id, it.id))
+          .queue(folder, () => this.settleItem(folder, sceneId, recId, it.id))
           .catch((e) => {
             if (!isGone(e)) console.warn('Guided: settling an item failed:', e)
           })
@@ -509,39 +635,147 @@ export class GuidedScenes {
     if (!ix || disk.damaged || !ix.approving) return false
     const a = ix.approving
     const record = disk.continuityDamaged ? null : disk.continuity
+    // Update continuity stopped between its listing write and the rename: finish the rename first, so the approval
+    // this settle may finalize never names a version that is still a .part (also on a read-triggered settle).
+    if (a.kind === 'update' && disk.parts.includes(a.versionId) && !disk.mdVersions.includes(a.versionId) && ix.versions.some((x) => x.id === a.versionId)) {
+      await tx.finishPart(a.versionId)
+    }
+    const v = await readVersionFile(tx.root, tx.sceneId, a.versionId)
+    const file = await tx.sceneFile()
+    // S4 intents (Approve after Reopen, Update continuity): 12.4's rows, first match wins.
+    if (a.kind === 'update' || a.previous != null) {
+      const s = settleNewApproval({ approving: a, recordApprovalId: record?.approvalId ?? null, fileHash: file.hash, fileIsVersion: !!v && !v.part && file.exists && file.text === v.text })
+      if (s.settle === 'mark') await this.markApproved(tx, ix, a, (record as GuidedContinuityRecord).fileHash, disk.snapshots.includes(snapshotName(a.previous as string, a.approvalId)))
+      else if (s.settle === 'finish') await this.finishApproval(tx, disk, ix, a, s.fileHash)
+      else await this.clearIntent(tx, disk)
+      return true
+    }
+    // S3's rows (11.5) for a first approval; write 1b comes first in every row that marks it (when `record` is set).
     // Row 1: the record of this approval exists (crash between step 3's two writes).
     if (record && record.approvalId === a.approvalId) {
-      await this.markApproved(tx, ix, a, record.fileHash)
+      await this.markApproved(tx, ix, a, record.fileHash, false)
       return true
     }
     // Row 2: the manuscript holds the version text (crash after the manuscript write).
-    const v = await readVersionFile(tx.root, tx.sceneId, a.versionId)
-    const file = await tx.sceneFile()
     if (v && !v.part && file.exists && file.text === v.text) {
-      await this.writeRecord(tx, disk, a.approvalId, a.versionId, file.hash)
-      await this.markApproved(tx, ix, a, file.hash)
+      await this.finishApproval(tx, disk, ix, a, file.hash)
       return true
     }
     // Rows 3 and 4: before the manuscript write, or the file was changed elsewhere: back to Review.
-    await tx.writeIndex({ ...ix, approving: null })
+    if (isS4Intent(a)) await this.clearIntent(tx, disk)
+    else await tx.writeIndex({ ...ix, approving: null })
     return true
   }
 
-  /** Approve step 3.1: the record of the new approval (any earlier approval's record is replaced only here). */
-  private async writeRecord(tx: SceneTx, disk: SceneDisk, approvalId: string, versionId: string, fileHash: string): Promise<GuidedContinuityRecord> {
+  /**
+   * Approve step 3 (11.5, 12.4): 3.0 the provisional snapshot (an approval that replaces another), 3.1 the new record
+   * (a rerun record carries the old one's live and replaced items), then 1b and 3.2 (markApproved). Returns warnings.
+   */
+  private async finishApproval(tx: SceneTx, disk: SceneDisk, ix: GuidedSceneIndex, a: GuidedApproving, fileHash: string): Promise<string[]> {
+    const prev = a.previous ?? null
+    const old = disk.continuityDamaged ? null : disk.continuity
     // The rev goes on from the record it replaces, so a screen never drops the new record's event as older.
-    const rec = { ...newContinuityRecord(approvalId, versionId, fileHash), rev: disk.continuity?.rev ?? 0 }
-    return tx.writeContinuity(rec)
+    const base: GuidedContinuityRecord = { ...newContinuityRecord(a.approvalId, a.versionId, fileHash), rev: disk.continuity?.rev ?? 0 }
+    if (prev === null) {
+      // A first approval: S3's step 3.1, byte for byte (any earlier record is replaced only here).
+      await tx.writeContinuity(base)
+      this.crash('afterRecord')
+      return this.markApproved(tx, ix, a, fileHash, false)
+    }
+    // 3.0: written again from continuity.json while it still belongs to `previous` (it cannot change meanwhile).
+    let snapshot: GuidedSupersededRecord | null = null
+    if (old && old.approvalId === prev) {
+      snapshot = { ...old, supersededBy: a.approvalId, supersededAt: tx.now(), sourceRev: old.rev }
+      await tx.writeSnapshot(snapshot)
+      this.crash('afterSnapshot')
+    } else if (disk.continuityDamaged) {
+      await tx.setDamagedContinuityAside()
+    }
+    // 3.1: the rerun record, its items carried from this intent's snapshot (or nothing, with the note).
+    const plan = snapshot ? carryPlan(snapshot) : null
+    const notes = plan ? (plan.note ? [plan.note] : []) : [GUIDED_CARRY_MISSING_NOTE]
+    await tx.writeContinuity({ ...base, mode: 'rerun', previous: { approvalId: prev }, items: plan ? plan.items : [], notes })
+    this.crash('afterRecord')
+    return this.markApproved(tx, ix, a, fileHash, snapshot !== null)
   }
 
-  /** Approve step 3.2. */
-  private async markApproved(tx: SceneTx, ix: GuidedSceneIndex, a: NonNullable<GuidedSceneIndex['approving']>, fileHash: string): Promise<void> {
-    await tx.writeIndex({
-      ...ix,
-      step: 'approved',
-      approved: { id: a.approvalId, versionId: a.versionId, textHash: a.textHash, fileHash, at: tx.now() },
-      approving: null
-    })
+  /**
+   * Write 1b (only when the intent has a `record`), then 3.2: approved, `earlier` gains the approval this one replaces
+   * (an S4 intent), reopened and approving cleared; then the pruning of published snapshots past 10. A 1b that cannot
+   * write never blocks the approval (12.4): it is finalized without the entry and the warning is returned.
+   */
+  private async markApproved(tx: SceneTx, ix: GuidedSceneIndex, a: GuidedApproving, fileHash: string, snapshot: boolean): Promise<string[]> {
+    const warnings: string[] = []
+    if (a.record) {
+      try {
+        const t = await tx.readTraining()
+        if (t.damaged) throw new Error(t.damaged)
+        const next = entryFor1b(t.file, a, tx.sceneId)
+        if (next) await tx.writeTraining(next)
+      } catch (e) {
+        const why = errText(e).trim()
+        warnings.push(guidedNotRecordedWarning(/[.!?]$/.test(why) ? why : `${why}.`))
+      }
+      this.crash('after1b')
+    }
+    const approved: GuidedApproval = { id: a.approvalId, versionId: a.versionId, textHash: a.textHash, fileHash, at: tx.now() }
+    if (a.previous == null && a.kind !== 'update') {
+      // A first approval: S3's step 3.2 (no S4 field is added).
+      await tx.writeIndex({ ...ix, step: 'approved', approved, approving: null })
+      return warnings
+    }
+    const replaced = a.kind === 'update' ? ix.approved : (ix.reopened?.approval ?? null)
+    const earlier: GuidedEarlierApproval[] = [...(ix.earlier ?? [])]
+    if (replaced && replaced.id === a.previous && !earlier.some((e) => e.id === replaced.id)) earlier.push({ ...replaced, supersededBy: a.approvalId, snapshot })
+    let next = await tx.writeIndex({ ...ix, step: 'approved', approved, approving: null, reopened: null, earlier })
+    // Pruning (12.4): at most 10 published snapshots; the index first, then the file.
+    const published = (next.earlier ?? []).filter((e) => e.snapshot)
+    for (const old of published.slice(0, Math.max(0, published.length - GUIDED_SCENE_LIMITS.snapshots))) {
+      next = await tx.writeIndex({ ...next, earlier: (next.earlier ?? []).map((e) => (e === old || (e.id === old.id && e.supersededBy === old.supersededBy) ? { ...e, snapshot: false } : e)) })
+      this.crash('pruneIndexed')
+      await tx.removeSnapshot(snapshotName(old.id, old.supersededBy))
+    }
+    return warnings
+  }
+
+  /**
+   * Clearing an intent (12.4): this intent's provisional snapshot removed, its training.json entry dropped, then the
+   * index written without `approving`. A crash between leaves only files no index names (removed later).
+   */
+  private async clearIntent(tx: SceneTx, disk: SceneDisk): Promise<void> {
+    const ix = disk.index as GuidedSceneIndex
+    const a = ix.approving
+    if (!a) return
+    if (a.previous && disk.snapshots.includes(snapshotName(a.previous, a.approvalId))) await tx.removeSnapshot(snapshotName(a.previous, a.approvalId))
+    if (a.record) {
+      const t = await tx.readTraining().catch(() => null)
+      if (t?.file && t.file.approvals[a.approvalId]) {
+        const approvals = { ...t.file.approvals }
+        delete approvals[a.approvalId]
+        await tx.writeTraining({ ...t.file, approvals })
+      }
+    }
+    await tx.writeIndex({ ...ix, approving: null })
+  }
+
+  /** Snapshots no index names (12.1): removed once no intent is set. True when it removed one. */
+  private async settleSnapshots(tx: SceneTx, disk: SceneDisk): Promise<boolean> {
+    let ix = disk.index
+    if (!ix || disk.damaged || ix.approving) return false
+    let wrote = false
+    // A stop after 3.2 and before the pruning: resume it (index first; the files become leftovers removed below).
+    const published = (ix.earlier ?? []).filter((e) => e.snapshot)
+    if (published.length > GUIDED_SCENE_LIMITS.snapshots) {
+      const drop = new Set(published.slice(0, published.length - GUIDED_SCENE_LIMITS.snapshots))
+      ix = await tx.writeIndex({ ...ix, earlier: (ix.earlier ?? []).map((e) => (drop.has(e) ? { ...e, snapshot: false } : e)) })
+      wrote = true
+    }
+    for (const name of disk.snapshots) {
+      if (snapshotRole(name, ix) !== 'leftover') continue
+      await tx.removeSnapshot(name)
+      wrote = true
+    }
+    return wrote
   }
 
   /**
@@ -551,6 +785,16 @@ export class GuidedScenes {
   private async settleParts(tx: SceneTx, disk: SceneDisk): Promise<boolean> {
     let ix = disk.index
     if (!ix || disk.damaged) return false
+    if (ix.approved) {
+      // S4 (12.4): an approved scene never drafts. A listed .part is an Update continuity cut before its rename (the
+      // rename finishes it, the step stays); an unlisted one is a Reopen or Update continuity that did not finish.
+      if (disk.parts.length === 0) return false
+      for (const id of disk.parts) {
+        if (disk.mdVersions.includes(id) || !ix.versions.some((v) => v.id === id)) await tx.remove(`versions/${id}.part`)
+        else await tx.finishPart(id)
+      }
+      return true
+    }
     if (disk.parts.length === 0 && ix.step !== 'drafting') return false
     ix = { ...ix, versions: [...ix.versions] }
     let fileBase = ix.fileBase
@@ -597,8 +841,16 @@ export class GuidedScenes {
    * approval in flight between its steps: it is not a leftover, so it is not settled here (the whole Approve runs on
    * the ipc queue, so no other call or first-read settle runs between its steps).
    */
-  private async change(folder: string, sceneId: string, fn: (c: StepCtx) => Promise<Outcome>, ownApproval?: string): Promise<GuidedSceneResult> {
+  private async change(folder: string, sceneId: string, fn: (c: StepCtx) => Promise<Outcome>, ownApproval?: string, tried?: RecordTried, byJob = false): Promise<GuidedSceneResult> {
     if (!validSceneId(sceneId)) return { ok: false, reason: 'error', error: GUIDED_SCENE_BAD_ID_MESSAGE }
+    if (!byJob) {
+      const prefix = `${folder}\u0000${sceneId}\u0000`
+      for (const k of this.replayTried) if (k.startsWith(prefix)) this.replayTried.delete(k)
+    }
+    // S4 (12.8): with an enabled recorder, the leftover intent is settled and pending recordings are tried before the
+    // call's own step (the recorder is called between steps, never inside one). Not enabled: nothing changes. A call
+    // given no `tried` is an action of its own.
+    if (ownApproval === undefined && this.recorder.enabled) await this.settleRecordings(folder, sceneId, false, tried ?? new Set()).catch(() => undefined)
     let wrote = false
     let outcome: Outcome
     try {
@@ -609,9 +861,21 @@ export class GuidedScenes {
           const own = ownApproval !== undefined && first.index?.approving?.approvalId === ownApproval
           if (!own && (await this.settleApproving(tx, first))) wrote = true
           if (await this.settleParts(tx, wrote ? await tx.read() : first)) wrote = true
+          if (await this.settleSnapshots(tx, await tx.read())) wrote = true
         }
         const disk = await tx.read()
         const file = await tx.sceneFile()
+        // S4 facts (12.2): Changed since approval, the Editor's unsaved edits of the file, and the size check.
+        const ap = disk.index?.approved ?? null
+        const fileChanged = !!ap && file.hash !== ap.fileHash
+        let journal = false
+        if (fileChanged) {
+          const j = await readJournal(tx.root, `manuscript/${tx.ref.file}`).catch(() => null)
+          journal = !!j && lf(j.text) !== file.text
+        }
+        const rec = disk.continuityDamaged ? null : disk.continuity
+        const recId = disk.index ? recordApprovalId(disk.index) : null
+        const carryRefused = (disk.index?.reopened || fileChanged) && rec && rec.approvalId === recId ? carryPlan(rec).refused : null
         const ctx: StepCtx = {
           tx,
           disk,
@@ -625,7 +889,10 @@ export class GuidedScenes {
                 fileWords: wordCount(file.text),
                 pendingChange: disk.change !== null,
                 continuity: continuityStatusOf(disk.index, disk.continuityDamaged ? null : disk.continuity),
-                staleBasis: false
+                staleBasis: false,
+                fileChanged,
+                journal,
+                carryRefused
               },
               action,
               !!live
@@ -778,6 +1045,7 @@ export class GuidedScenes {
       if (file.hash !== fileHash) {
         return { kind: 'conflict', cause: 'file', message: 'The scene file was changed since it was shown.', disk: { hash: file.hash, words: wordCount(file.text), text: file.text }, canForce: false }
       }
+      if (file.readOnly) return { kind: 'error', error: GUIDED_SCENE_NOT_UTF8_MESSAGE }
       if (wordCount(file.text) === 0) return { kind: 'error', error: 'The scene file has no text.' }
       if (file.text.length > GUIDED_SCENE_LIMITS.versionChars) return { kind: 'error', error: 'A version can hold at most 200,000 characters.' }
       const base = ix ?? newSceneIndex(sceneId, 'review', tx.now())
@@ -819,6 +1087,7 @@ export class GuidedScenes {
       return { ok: false, reason: 'error', error: 'What the screen showed is missing.' }
     }
     let values = null as GuidedOutlineShown | null
+    const tried: RecordTried = new Set()
     const first = await this.change(folder, sceneId, async ({ disk, check }) => {
       const refused = check('writeScene')
       if (refused) return refused
@@ -826,7 +1095,7 @@ export class GuidedScenes {
       if (planId !== ix.activePlan || !disk.plan || disk.plan.id !== planId) return { kind: 'stale' }
       values = outlineValuesOf(disk.plan.plan)
       return { kind: 'ok', warnings: [], noop: true }
-    })
+    }, undefined, tried)
     if (!first.ok || values === null) return first
     const v = values as GuidedOutlineShown
     const st = await this.d.novel.projectState(folder)
@@ -856,12 +1125,26 @@ export class GuidedScenes {
     const jobs = this.d.jobs?.() ?? null
     if (!jobs) return this.result(folder, sceneId, { kind: 'ok', warnings: ['The plan was saved to the outline.'] })
     const stored: GuidedOutlineShown = { beats: v.beats, pov: v.pov !== null && bible.has(v.pov) ? v.pov : null, present: v.present.filter((id) => bible.has(id)), targetWords: v.targetWords }
-    return jobs.startDraft(folder, sceneId, planId as string, stored)
+    return jobs.startDraft(folder, sceneId, planId as string, stored, tried)
   }
 
-  /** Approve (11.5, steps 1 to 4). Ends with continuity `waiting`; phase 1 starts no job. */
+  /**
+   * Approve (11.5, steps 1 to 5; 12.4 for a reopened scene). A reopened scene's old record is settled first, then the
+   * size check; the intent carries `previous` and, when Recording is on, `record`.
+   */
   async approve(folder: string, sceneId: string, versionId: unknown, textHash: unknown, force: boolean): Promise<GuidedSceneResult> {
     if (!validGuidedId('v', versionId) || typeof textHash !== 'string') return { ok: false, reason: 'error', error: 'The version to approve is missing.' }
+    // ---- 0. a reopened scene: the old record settles before anything of the approval (12.4).
+    const pre = await this.d.store.readScene(folder, sceneId).catch(() => null)
+    const tried: RecordTried = new Set()
+    let oldWarnings: string[] = []
+    if (pre?.index?.reopened) {
+      const s = await this.settleOldRecord(folder, sceneId, tried)
+      if (s.refused) return s.refused
+      oldWarnings = s.warnings
+    }
+    const ret = (r: GuidedSceneResult): GuidedSceneResult => this.withWarnings(r, oldWarnings)
+    const recordOn = this.recordingOn(folder)
     // ---- 1. record the intent
     let intent = null as { approvalId: string; text: string; baseHash: string; file: string } | null
     const first = await this.change(folder, sceneId, async ({ tx, disk, check }) => {
@@ -879,11 +1162,21 @@ export class GuidedScenes {
       this.crash('beforeApproving')
       const approvalId = newGuidedId('a')
       const baseHash = (ix as GuidedSceneIndex).fileBase ?? ''
-      await tx.writeIndex({ ...(ix as GuidedSceneIndex), approving: { approvalId, versionId, textHash, baseHash, at: tx.now() } })
+      const at = tx.now()
+      const approving: GuidedApproving = {
+        approvalId,
+        versionId,
+        textHash,
+        baseHash,
+        at,
+        ...(ix?.reopened ? { previous: ix.reopened.approval.id } : {}),
+        ...(recordOn ? { record: newApprovalRecord(at) } : {})
+      }
+      await tx.writeIndex({ ...(ix as GuidedSceneIndex), approving })
       intent = { approvalId, text: v.text, baseHash, file: tx.ref.file }
       return { kind: 'ok', warnings: [] }
-    })
-    if (!first.ok || intent === null) return first
+    }, undefined, tried)
+    if (!first.ok || intent === null) return ret(first)
     const it = intent as { approvalId: string; text: string; baseHash: string; file: string }
     this.crash('afterApproving')
     // ---- 2. the manuscript (saveFile's own file step)
@@ -900,7 +1193,7 @@ export class GuidedScenes {
     else if (saved.reason === 'conflict') {
       fail = { kind: 'conflict', cause: 'file', message: GUIDED_APPROVE_FILE_MESSAGE, disk: { hash: saved.diskHash, words: wordCount(saved.diskText), text: saved.diskText }, canForce: true }
     } else if (saved.reason === 'journal') fail = { kind: 'conflict', cause: 'journal', message: GUIDED_APPROVE_JOURNAL_MESSAGE, canForce: false }
-    else if (saved.reason === 'readOnly') fail = { kind: 'error', error: 'The scene file is not valid UTF-8, so it was not changed.' }
+    else if (saved.reason === 'readOnly') fail = { kind: 'error', error: GUIDED_SCENE_NOT_UTF8_MESSAGE }
     else if (saved.reason === 'blocked') fail = { kind: 'error', error: 'The project is read-only, so the scene was not approved.' }
     else fail = { kind: 'error', error: 'error' in saved ? saved.error : 'The scene file was not saved.' }
     if (fail || fileHash === null) {
@@ -908,30 +1201,35 @@ export class GuidedScenes {
       const cleared = await this.change(folder, sceneId, async ({ tx, disk }) => {
         const ix = disk.index
         if (ix?.approving?.approvalId === it.approvalId) {
-          await tx.writeIndex({ ...ix, approving: null })
+          if (isS4Intent(ix.approving)) await this.clearIntent(tx, disk)
+          else await tx.writeIndex({ ...ix, approving: null })
           return { kind: 'ok', warnings: [] }
         }
         return { kind: 'ok', warnings: [], noop: true }
       }, it.approvalId)
-      if (!cleared.ok && cleared.reason === 'gone') return cleared
-      return this.result(folder, sceneId, fail ?? { kind: 'error', error: 'The scene file was not saved.' })
+      if (!cleared.ok && cleared.reason === 'gone') return ret(cleared)
+      return ret(await this.result(folder, sceneId, fail ?? { kind: 'error', error: 'The scene file was not saved.' }))
     }
     const hash: string = fileHash
     this.crash('afterManuscript')
-    // ---- 3. mark it approved: the record, then the index (one scene step)
+    // ---- 3. mark it approved: (snapshot), the record, (1b), then the index (one scene step)
+    let warnings: string[] = []
     const third = await this.change(folder, sceneId, async ({ tx, disk }) => {
       const ix = disk.index
       if (ix?.approved?.id === it.approvalId) return { kind: 'ok', warnings: [], noop: true }
       if (!ix || ix.approving?.approvalId !== it.approvalId) return { kind: 'stale' }
-      await this.writeRecord(tx, disk, it.approvalId, ix.approving.versionId, hash)
-      this.crash('afterRecord')
-      await this.markApproved(tx, ix, ix.approving, hash)
+      warnings = await this.finishApproval(tx, disk, ix, ix.approving, hash)
       return { kind: 'ok', warnings: [] }
     }, it.approvalId)
-    if (!third.ok) return third
+    if (!third.ok) return ret(third)
     this.crash('afterApproved')
+    return this.afterApproved(folder, sceneId, it.approvalId, [...oldWarnings, ...warnings], tried)
+  }
+
+  /** Approve steps 4 to 6 (11.5, 12.4): the scene's status, the continuity job (with `then`), the recording. */
+  private async afterApproved(folder: string, sceneId: string, approvalId: string, warnings0: string[], tried: RecordTried): Promise<GuidedSceneResult> {
+    const warnings = [...warnings0]
     // ---- 4. the scene's status (a failure is only a warning)
-    const warnings: string[] = []
     try {
       const st = await this.d.novel.projectState(folder)
       const f = findScene(st.outline, sceneId)
@@ -941,8 +1239,10 @@ export class GuidedScenes {
     } catch (e) {
       warnings.push(`The scene's status was not changed: ${errText(e)}`)
     }
-    // ---- 5. continuity: the job starts (its run is not awaited), with the next scene's questions as `then` when the
-    // setup asks for them. A job that cannot start now leaves the record `waiting` (Save continuity now).
+    // ---- 6. (between steps) the recording of this approval, when it has an entry.
+    if (this.recorder.enabled) warnings.push(...(await this.settleRecordings(folder, sceneId, false, tried).catch(() => [])))
+    // ---- 5. continuity: the job starts (its run is not awaited), with the next scene's questions or plan as `then`
+    // when the setup asks for them. A job that cannot start now leaves the record `waiting` (Save continuity now).
     const jobs = this.d.jobs?.() ?? null
     if (jobs) {
       // The next scene as the screens show it (nextScene: the first scene not approved, blank chapters skipped, none
@@ -955,11 +1255,253 @@ export class GuidedScenes {
         next = null
       }
       const then = await jobs.thenFor(folder, next).catch(() => null)
-      const started = await jobs.startContinuity(folder, sceneId, it.approvalId, then)
+      const started = await jobs.startContinuity(folder, sceneId, approvalId, then, tried)
       if (started.ok) return { ...started, warnings: [...warnings, ...started.warnings] }
       warnings.push(`Continuity did not start: ${'message' in started ? started.message : started.error} Use Save continuity now.`)
     }
     return this.result(folder, sceneId, { kind: 'ok', warnings })
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // S4: Reopen, Cancel reopen, Update continuity (12.4) and the settles before them
+  // -------------------------------------------------------------------------------------------
+
+  /**
+   * The old record's settle (12.4), in its own steps before an approval that supersedes it: the leftover intent, the
+   * pending recordings (one try each, then failed), every open Undo / Edit op, then the reconcile of its planned
+   * items against the novel (nothing is applied), whatever the record's status or runId. A record whose run is no
+   * live job ends there (runId null). With a live job nothing is done: the call's own check answers busy.
+   * Only a failed read or write refuses (busy, nothing of the approval written). Returns the refusal, or null.
+   */
+  private async settleOldRecord(folder: string, sceneId: string, tried: RecordTried): Promise<{ refused: GuidedSceneResult | null; warnings: string[] }> {
+    const warnings: string[] = []
+    const refuse = (why: string): { refused: GuidedSceneResult; warnings: string[] } => ({ refused: this.withWarnings({ ok: false, reason: 'busy', message: guidedOldRecordUnsettledMessage(why) }, warnings), warnings })
+    try {
+      if (this.live(folder, sceneId)) return { refused: null, warnings } // the call's own check answers busy
+      // The leftover intent first (its own step).
+      await this.d.store.scene(folder, sceneId, async (tx) => {
+        if (this.live(folder, sceneId)) return false
+        return this.settleApproving(tx, await tx.read())
+      })
+      if (this.recorder.enabled) warnings.push(...(await this.settleRecordings(folder, sceneId, true, tried).catch(() => [] as string[])))
+      // 1. the open ops, 2. read again, 3. reconcile, 4. read again, 5. decide.
+      const disk = await this.d.store.readScene(folder, sceneId)
+      const ix = disk.index
+      const recId = ix ? recordApprovalId(ix) : null
+      const rec = disk.continuityDamaged ? null : disk.continuity
+      if (!ix || !rec || !recId || rec.approvalId !== recId) return { refused: null, warnings }
+      for (const item of rec.items) if (item.pending) await this.settleItem(folder, sceneId, recId, item.id)
+      if (this.live(folder, sceneId)) return { refused: null, warnings }
+      await reconcilePlanned({ folder, sceneId, approvalId: recId, store: this.d.store }, { finishRun: true })
+      // Decide: the record must hold no open op (the settle always concludes; one left means a write failed). Its
+      // status and runId are not read: a blocked, stopped, failed or crashed record is superseded alike, its planned
+      // items proven not applied (12.5 never applies them).
+      const after = await this.d.store.readScene(folder, sceneId)
+      const rec2 = after.continuityDamaged ? null : after.continuity
+      if (rec2 && rec2.approvalId === recId && rec2.items.some((i) => i.pending)) return refuse('an Undo or Edit is still open')
+      return { refused: null, warnings }
+    } catch (e) {
+      if (isGone(e)) return { refused: this.withWarnings({ ok: false, reason: 'gone', message: GUIDED_SCENE_GONE_MESSAGE }, warnings), warnings }
+      return refuse(errText(e).trim() || 'a file could not be read or written')
+    }
+  }
+
+  /** Adds the old record's settle warnings to a call's result, refused or not (a refused result's `warnings`). */
+  private withWarnings(r: GuidedSceneResult, warnings: string[]): GuidedSceneResult {
+    if (warnings.length === 0) return r
+    const own = r.warnings ?? []
+    return { ...r, warnings: [...warnings, ...own.filter((w) => !warnings.includes(w))] }
+  }
+
+  /**
+   * The pending recording entries of a scene (12.8), each tried once with the recorder between steps. `supersede`:
+   * the try before a Reopen, Update continuity or Approve after Reopen (one that still fails becomes failed). An entry
+   * whose approval the index does not name belongs to a cleared intent and is dropped. Returns warnings.
+   */
+  private async settleRecordings(folder: string, sceneId: string, supersede: boolean, tried: RecordTried): Promise<string[]> {
+    if (!this.recorder.enabled) return []
+    const warnings: string[] = []
+    // The leftover intent first, so an approval it finishes gets its entry before the tries.
+    await this.d.store.scene(folder, sceneId, async (tx) => {
+      if (this.live(folder, sceneId)) return false
+      return this.settleApproving(tx, await tx.read())
+    })
+    const disk = await this.d.store.readScene(folder, sceneId)
+    const ix = disk.index
+    if (!ix || disk.damaged) return warnings
+    const named = namedApprovals(ix)
+    const t0 = await this.d.store.scene(folder, sceneId, async (tx) => {
+      const t = await tx.readTraining()
+      if (!t.file) return null
+      const cur = (await tx.read()).index
+      if (!cur || cur.approving) return t.file
+      const keep = namedApprovals(cur)
+      const dropped = Object.keys(t.file.approvals).filter((id) => !keep.has(id))
+      if (dropped.length === 0) return t.file
+      const approvals = { ...t.file.approvals }
+      for (const id of dropped) delete approvals[id]
+      return tx.writeTraining({ ...t.file, approvals })
+    })
+    if (!t0) return warnings
+    for (const [approvalId, entry] of Object.entries(t0.approvals)) {
+      if (entry.state !== 'pending' || !named.has(approvalId)) continue
+      // One try per action: the calls one action makes (step 6, then the continuity start's own step) do not each
+      // spend one of the entry's three tries. The supersede try always runs, once per action.
+      if (supersede ? tried.has(`supersede:${approvalId}`) : tried.has(approvalId)) continue
+      tried.add(approvalId)
+      if (supersede) tried.add(`supersede:${approvalId}`)
+      let result: 'done' | 'off' | 'retry'
+      try {
+        result = await this.recorder.writeApproval({ folder, sceneId, approvalId, entry })
+      } catch {
+        result = 'retry'
+      }
+      await this.d.store.scene(folder, sceneId, async (tx) => {
+        const t = await tx.readTraining()
+        const cur = t.file?.approvals[approvalId]
+        if (!t.file || !cur || cur.state !== 'pending' || cur.choiceId !== entry.choiceId) return
+        const r = applyRecordTry(cur, result, supersede)
+        if (r.warn && !warnings.includes(GUIDED_RECORD_FAILED_WARNING)) warnings.push(GUIDED_RECORD_FAILED_WARNING)
+        await tx.writeTraining({ ...t.file, approvals: { ...t.file.approvals, [approvalId]: r.entry } })
+      })
+    }
+    return warnings
+  }
+
+  /** Reopen (12.4): back to Review on the approved version, or on the file's text as a new version when it changed. */
+  async reopen(folder: string, sceneId: string, approvalId: unknown, fileHash: unknown): Promise<GuidedSceneResult> {
+    if (!validGuidedId('a', approvalId) || typeof fileHash !== 'string') return { ok: false, reason: 'error', error: 'The approval is missing.' }
+    const tried: RecordTried = new Set()
+    const settled = await this.settleOldRecord(folder, sceneId, tried)
+    if (settled.refused) return settled.refused
+    const r = await this.change(folder, sceneId, async ({ tx, disk, file, check }) => {
+      const refused = check('reopen')
+      if (refused) return refused
+      const ix = disk.index as GuidedSceneIndex
+      const ap = ix.approved
+      if (!ap || ap.id !== approvalId || file.hash !== fileHash) return { kind: 'stale' }
+      if (file.readOnly) return { kind: 'error', error: GUIDED_SCENE_NOT_UTF8_MESSAGE }
+      const now = tx.now()
+      const base: GuidedSceneIndex = { ...ix, reopened: { approval: ap, at: now }, approved: null, step: 'review', activeVersion: ap.versionId, fileBase: ap.fileHash }
+      if (file.hash === ap.fileHash) {
+        await tx.writeIndex(base)
+        return { kind: 'ok', warnings: [] }
+      }
+      // A missing or empty file: nothing to keep; Approve writes the approved text back.
+      if (!file.exists || file.text.trim() === '') {
+        await tx.writeIndex({ ...base, fileBase: file.hash })
+        return { kind: 'ok', warnings: [] }
+      }
+      if (file.readOnly) return { kind: 'error', error: GUIDED_SCENE_NOT_UTF8_MESSAGE }
+      if (file.text.length > GUIDED_SCENE_LIMITS.versionChars) return { kind: 'error', error: 'A version can hold at most 200,000 characters.' }
+      if (ix.versions.length >= GUIDED_SCENE_LIMITS.versions) return { kind: 'error', error: GUIDED_SCENE_VERSIONS_FULL_MESSAGE }
+      const id = newGuidedId('v')
+      await tx.stagePart(id, file.text)
+      this.crash('partStaged')
+      const meta = versionMeta(id, 'file', file.text, now)
+      await this.listThenRename(tx, { ...base, versions: [...ix.versions, meta], activeVersion: id, fileBase: file.hash }, id)
+      return { kind: 'ok', warnings: [] }
+    }, undefined, tried)
+    return this.withWarnings(r, settled.warnings)
+  }
+
+  /** Cancel reopen (12.4): the approval comes back as it was; versions made meanwhile stay. */
+  cancelReopen(folder: string, sceneId: string, approvalId: unknown): Promise<GuidedSceneResult> {
+    if (!validGuidedId('a', approvalId)) return Promise.resolve({ ok: false, reason: 'error', error: 'The approval is missing.' })
+    return this.change(folder, sceneId, async ({ tx, disk, check }) => {
+      const ix = disk.index
+      const refused = check('cancelReopen')
+      if (refused) return refused
+      if (!ix?.reopened || ix.reopened.approval.id !== approvalId) return { kind: 'stale' }
+      await tx.writeIndex({ ...ix, approved: ix.reopened.approval, reopened: null, step: 'approved' })
+      return { kind: 'ok', warnings: [] }
+    })
+  }
+
+  /**
+   * Update continuity (12.4): the changed file becomes a version with the intent `kind: 'update'` (one step), then
+   * 3.0, 3.1, 1b and 3.2 with fileHash = the file's hash, then the rerun job. No manuscript write.
+   */
+  async updateContinuity(folder: string, sceneId: string, approvalId: unknown, fileHash: unknown): Promise<GuidedSceneResult> {
+    if (!validGuidedId('a', approvalId) || typeof fileHash !== 'string') return { ok: false, reason: 'error', error: 'The approval is missing.' }
+    const tried: RecordTried = new Set()
+    const settled = await this.settleOldRecord(folder, sceneId, tried)
+    if (settled.refused) return settled.refused
+    const recordOn = this.recordingOn(folder)
+    let newId: string | null = null
+    const first = await this.change(folder, sceneId, async ({ tx, disk, file, check }) => {
+      const ix = disk.index as GuidedSceneIndex | null
+      const ap = ix?.approved
+      if (!ix || !ap || ap.id !== approvalId || file.hash !== fileHash || file.hash === ap.fileHash) {
+        const refused = check('updateContinuity')
+        return refused && refused.kind !== 'stale' ? refused : { kind: 'stale' }
+      }
+      if (!file.exists || file.text.trim() === '') return { kind: 'stale', message: GUIDED_UPDATE_EMPTY_MESSAGE }
+      const refused = check('updateContinuity')
+      if (refused) return refused
+      if (file.readOnly) return { kind: 'error', error: GUIDED_SCENE_NOT_UTF8_MESSAGE }
+      if (file.text.length > GUIDED_SCENE_LIMITS.versionChars) return { kind: 'error', error: 'A version can hold at most 200,000 characters.' }
+      if (ix.versions.length >= GUIDED_SCENE_LIMITS.versions) return { kind: 'error', error: GUIDED_SCENE_VERSIONS_FULL_MESSAGE }
+      const id = newGuidedId('v')
+      const at = tx.now()
+      await tx.stagePart(id, file.text)
+      this.crash('partStaged')
+      const a: GuidedApproving = {
+        approvalId: newGuidedId('a'),
+        versionId: id,
+        textHash: guidedTextHash(file.text),
+        baseHash: file.hash,
+        at,
+        kind: 'update',
+        previous: ap.id,
+        ...(recordOn ? { record: newApprovalRecord(at) } : {})
+      }
+      const meta = versionMeta(id, 'file', file.text, at)
+      await this.listThenRename(tx, { ...ix, versions: [...ix.versions, meta], activeVersion: id, approving: a }, id)
+      newId = a.approvalId
+      return { kind: 'ok', warnings: [] }
+    }, undefined, tried)
+    if (!first.ok || newId === null) return this.withWarnings(first, settled.warnings)
+    const nid = newId as string
+    this.crash('afterApproving')
+    let warnings: string[] = []
+    const third = await this.change(folder, sceneId, async ({ tx, disk }) => {
+      const ix = disk.index
+      if (ix?.approved?.id === nid) return { kind: 'ok', warnings: [], noop: true }
+      if (!ix || ix.approving?.approvalId !== nid) return { kind: 'stale' }
+      const a = ix.approving
+      // The file is read again in this step, holding the scene file's own lock (the key NovelStore.saveFile and every
+      // other in-app manuscript write take; the project chain first, then the file lock, as withFileLocks' rules
+      // say). So an in-app save is ordered against this step: before it, the read sees it; after it, the scene shows
+      // Changed since approval. Changed since step 1: the update is cleared as the replay's row says (its version
+      // stays) and the call answers stale (12.4). An outside program's write between this read and the 3.2 write
+      // cannot be locked out: the approval then names the old hash, the scene shows Changed since approval, and
+      // Update continuity is offered again.
+      return serialized(join(tx.root, 'manuscript', tx.ref.file), async (): Promise<Outcome> => {
+        const file = await tx.sceneFile()
+        if (file.hash !== a.baseHash) {
+          await this.clearIntent(tx, disk)
+          return { kind: 'stale', message: 'The scene file was changed again while continuity was being updated. Look at it and try again.' }
+        }
+        warnings = await this.finishApproval(tx, disk, ix, a, a.baseHash)
+        return { kind: 'ok', warnings: [] }
+      })
+    }, nid)
+    if (!third.ok) return this.withWarnings(third, settled.warnings)
+    this.crash('afterApproved')
+    return this.afterApproved(folder, sceneId, nid, [...settled.warnings, ...warnings], tried)
+  }
+
+  /** guided:supersededRecord (12.3): one superseded record, found only through `earlier`. Read only. */
+  async supersededRecord(folder: string, sceneId: string, approvalId: unknown): Promise<{ record: GuidedSupersededRecord | null; damaged: string | null }> {
+    if (!validSceneId(sceneId)) throw new Error(GUIDED_SCENE_BAD_ID_MESSAGE)
+    if (!validGuidedId('a', approvalId)) throw new Error('The approval is missing.')
+    const st = await this.d.novel.projectState(folder)
+    if (!findScene(st.outline, sceneId)) throw new Error(GUIDED_SCENE_GONE_MESSAGE)
+    const disk = await this.d.store.readScene(st.folder, sceneId)
+    const e = disk.index?.earlier?.find((x) => x.id === approvalId)
+    if (!e || !e.snapshot) return { record: null, damaged: null }
+    return readSnapshotFile(st.folder, sceneId, e.id, e.supersededBy)
   }
 
   /**
@@ -967,7 +1509,17 @@ export class GuidedScenes {
    * another approval) is first set aside as continuity.damaged-<time>.json (at most 5 kept) and replaced by an `ended`
    * record with no items; otherwise planned items become abandoned, steps not done become notSaved, status ended.
    */
-  stopContinuity(folder: string, sceneId: string, approvalId: unknown): Promise<GuidedSceneResult> {
+  async stopContinuity(folder: string, sceneId: string, approvalId: unknown): Promise<GuidedSceneResult> {
+    // The planned items it abandons are reconciled first (12.4): one already in the novel is marked saved, keeping
+    // its Undo, never abandoned.
+    if (validSceneId(sceneId) && validGuidedId('a', approvalId) && !this.live(folder, sceneId)) {
+      try {
+        await reconcilePlanned({ folder, sceneId, approvalId, store: this.d.store })
+      } catch (e) {
+        if (isGone(e)) return { ok: false, reason: 'gone', message: GUIDED_SCENE_GONE_MESSAGE }
+        return { ok: false, reason: 'error', error: errText(e) }
+      }
+    }
     return this.change(folder, sceneId, async ({ tx, disk, check }) => {
       const refused = check('stopContinuity')
       if (refused) return refused
@@ -1034,14 +1586,16 @@ export class GuidedScenes {
     if (before?.continuity?.items.some((i) => i.id === itemId && i.pending)) {
       await this.settleItem(folder, sceneId, approvalId, itemId)
     }
-    // ---- 1. write the op down
+    // ---- 1. write the op down (one action: its two steps share one set of recording tries, 12.8)
+    const tried: RecordTried = new Set()
     let pending = null as { item: GuidedContinuityItem; op: GuidedPendingOp } | null
     const first = await this.change(folder, sceneId, async ({ tx, disk, check }) => {
       const refused = check(op === 'undo' ? 'undoItem' : 'editItem')
       if (refused) return refused
       const ix = disk.index as GuidedSceneIndex
       const rec = disk.continuityDamaged ? null : disk.continuity
-      if (!ix.approved || ix.approved.id !== approvalId || !rec || rec.approvalId !== approvalId) return { kind: 'stale' }
+      // The record's approval: approved, or reopened.approval while reopened (12.2); never a superseded record.
+      if (recordApprovalId(ix) !== approvalId || !rec || rec.approvalId !== approvalId) return { kind: 'stale' }
       const item = rec.items.find((i) => i.id === itemId)
       if (!item || item.rev !== itemRev || item.pending) return { kind: 'stale' }
       if (item.status !== 'saved' && item.status !== 'edited') return { kind: 'error', error: op === 'undo' ? 'This item cannot be undone.' : 'This item cannot be edited.' }
@@ -1057,7 +1611,7 @@ export class GuidedScenes {
       await tx.writeContinuity({ ...rec, items: rec.items.map((i) => (i.id === item.id ? { ...i, pending: p } : i)) })
       pending = { item, op: p }
       return { kind: 'ok', warnings: [] }
-    })
+    }, undefined, tried)
     if (!first.ok || pending === null) return first
     const { item, op: p } = pending as { item: GuidedContinuityItem; op: GuidedPendingOp }
     // ---- 2. the store write, compare-and-set on the item's after
@@ -1081,9 +1635,11 @@ export class GuidedScenes {
       else if (entrySettle && entrySettle.settle === 'changedOutside') next = { ...cur, pending: null, reason: entrySettle.reason }
       else if (entrySettle && entrySettle.settle !== 'ran' && entrySettle.settle !== 'finalize') next = { ...cur, pending: null }
       else next = { ...cur, status: op === 'undo' ? 'undone' : 'edited', after: op === 'edit' ? p.expectAfter : cur.after, rev: cur.rev + 1, reason: null, pending: null }
-      await tx.writeContinuity({ ...rec, items: rec.items.map((i) => (i.id === item.id ? next : i)) })
+      // An undone replacing item revives the item it replaced (12.5), in this same write.
+      const items = rec.items.map((i) => (i.id === item.id ? next : i))
+      await tx.writeContinuity({ ...rec, items: next.status === 'undone' ? restoreAfterUndo(items, next) : items })
       return { kind: 'ok', warnings: [] }
-    })
+    }, undefined, tried)
     await this.d.announceScenes?.(folder).catch(() => undefined)
     if (refusedMessage !== null) return this.result(folder, sceneId, { kind: 'conflict', cause: 'changed', message: refusedMessage, canForce: false })
     if (entrySettle?.settle === 'changedOutside') return this.result(folder, sceneId, { kind: 'conflict', cause: 'changed', message: entrySettle.reason, canForce: false })
@@ -1131,11 +1687,17 @@ export class GuidedScenes {
         throw e
       }
     }
-    if (item.kind === 'stateAdd' || item.kind === 'stateEnd') {
+    if (item.kind === 'stateAdd' || item.kind === 'stateEnd' || item.kind === 'stateEdit') {
       const factId = (item.target as { factId: string }).factId
       let ops: StateOp[]
       if (item.kind === 'stateEnd') ops = [{ op: 'edit', factId, changes: { until: null }, expect: { until: sceneId } }]
-      else {
+      else if (item.kind === 'stateEdit' && p.op === 'undo') {
+        // S4 (12.5): back to the earlier run's value, compare-and-set on `after` (no id in expect or changes).
+        const { id: _a, ...expect } = p.expectBefore as StateFact
+        void _a
+        const back = p.expectAfter as StateFact
+        ops = [{ op: 'edit', factId, changes: { value: back.value, about: back.about }, expect }]
+      } else {
         const { id: _a, ...expect } = p.expectBefore as StateFact
         void _a
         if (p.op === 'undo') ops = [{ op: 'remove', factId, expect }]
@@ -1214,7 +1776,10 @@ export class GuidedScenes {
       const r = d.continuityDamaged ? null : d.continuity
       const cur = r?.items.find((i) => i.id === itemId)
       if (!r || !cur?.pending || cur.pending.at !== p.at) return false
-      await tx.writeContinuity({ ...r, items: r.items.map((i) => (i.id === itemId ? next(cur) : i)) })
+      const closed = next(cur)
+      const items = r.items.map((i) => (i.id === itemId ? closed : i))
+      // A settled Undo of a replacing item revives the item it replaced, in the same write (12.5).
+      await tx.writeContinuity({ ...r, items: closed.status === 'undone' && cur.status !== 'undone' ? restoreAfterUndo(items, closed) : items })
       return true
     })
     if (wrote) {

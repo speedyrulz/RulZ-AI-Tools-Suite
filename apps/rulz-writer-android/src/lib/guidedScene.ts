@@ -1,16 +1,38 @@
 import type { NovelOutline, NovelProjectState, NovelScene, StateFact } from '@shared/novel'
 import { findScene } from '@shared/novelOutline'
-import { GUIDED_PHONE_UPDATE_MESSAGE, isGuidedRefusal } from '@shared/guided'
+import {
+  GUIDED_BOOK_AUTHOR_MAX,
+  GUIDED_BOOK_AUTHOR_MESSAGE,
+  GUIDED_BOOK_LANGUAGE_MESSAGE,
+  GUIDED_LANGUAGE_TAG,
+  GUIDED_PHONE_UPDATE_MESSAGE,
+  GUIDED_QUESTIONS_PER_ROUND,
+  guidedAutoQuestions,
+  guidedDraftMethod,
+  guidedQuestionsPerRound,
+  guidedSkipQuestions,
+  isGuidedRefusal,
+  type GuidedBookPreview,
+  type GuidedBookShown,
+  type GuidedDraftMethod,
+  type GuidedSetup,
+  type GuidedStory
+} from '@shared/guided'
+import { locateQuote } from '@shared/novelChecks'
 import {
   GUIDED_SCENE_LIMITS,
+  GUIDED_SUPERSEDED_PLANNED_LABEL,
   isNoOpItemChange,
   nextScene,
   paragraphSpans,
+  sceneCheckOf,
   storyFinished,
   validSceneId,
   type GuidedAnswer,
   type GuidedContinuityItem,
   type GuidedContinuityRecord,
+  type GuidedCheck,
+  type GuidedSceneCheckFinding,
   type GuidedItemEdit,
   type GuidedOutlineShown,
   type GuidedRound,
@@ -58,7 +80,9 @@ export function stepMark(s: GuidedSceneSummary | undefined): StepMark {
   if (!s || s.step === 'none') return s?.damaged ? { label: 'Damaged', tone: 'danger' } : { label: 'Not started', tone: 'neutral' }
   if (s.damaged) return { label: 'Damaged', tone: 'danger' }
   if (s.step === 'approved') return s.changedSinceApproval ? { label: 'Changed since approval', tone: 'warn' } : { label: 'Approved', tone: 'ok' }
-  return { label: STEP_LABEL[s.step], tone: s.step === 'drafting' ? 'accent' : 'neutral' }
+  // S4: a reopened scene is at review; its mark says so. A step this phone does not know shows as its name.
+  if (s.reopened) return { label: 'Reopened', tone: 'warn' }
+  return { label: (STEP_LABEL as Record<string, string>)[s.step] ?? String(s.step), tone: s.step === 'drafting' ? 'accent' : 'neutral' }
 }
 
 /** A line about the continuity of an approved scene's row, or null when it needs no mention. */
@@ -160,6 +184,11 @@ export function sceneJobTitle(job: GuidedSceneJob): string {
       return 'Working on the changes…'
     case 'continuity':
       return 'Saving for continuity…'
+    case 'check':
+      return 'Checking the scene…'
+    default:
+      // A kind this phone does not know (a newer computer): a plain line, never an empty strip.
+      return 'Working…'
   }
 }
 
@@ -207,7 +236,7 @@ export function catchUpText(held: string, got: { text: string; from: number }): 
 // Typed text that is never lost (design 11.7 "Typed text"; the phone's version of the computer's DraftCore)
 // ---------------------------------------------------------------------------------------------
 
-export type DraftField = 'answer' | 'extra' | 'planNote' | 'planEdit' | 'changeNote' | 'againNote' | 'versionEdit' | 'itemEdit'
+export type DraftField = 'answer' | 'extra' | 'planNote' | 'planEdit' | 'changeNote' | 'againNote' | 'versionEdit' | 'itemEdit' | 'fixNote' | 'bookAuthor' | 'bookLanguage' | 'settingsDraft'
 
 /**
  * What the author typed, with the id of the round, plan, version or item it was typed for. `conflict` is set when what it
@@ -232,6 +261,22 @@ export interface NotSent {
 }
 
 export const draftKey = (folder: string, sceneId: string, field: DraftField, index = 0): string => `${folder.replace(/\\/g, '/').toLowerCase()}|${sceneId}|${field}|${index}`
+/** The book sheet's typed author and language belong to the project, not to a scene: the scene part of the key is empty. */
+export const bookDraftKey = (folder: string, field: 'bookAuthor' | 'bookLanguage'): string => draftKey(folder, '', field, 0)
+/** The unsaved scene settings of the story (JSON of SettingsDraft), kept per project. */
+export const settingsDraftKey = (folder: string): string => draftKey(folder, '', 'settingsDraft', 0)
+export interface SettingsDraft extends SceneSettings {
+  /** The questions-per-round box as typed. */
+  count: string
+}
+export const draftOfSettings = (text: string): SettingsDraft | null => {
+  try {
+    const v = JSON.parse(text) as SettingsDraft
+    return typeof v === 'object' && v !== null && typeof v.count === 'string' ? v : null
+  } catch {
+    return null
+  }
+}
 export const draftPrefix = (folder: string, sceneId: string): string => `${folder.replace(/\\/g, '/').toLowerCase()}|${sceneId}|`
 
 /** A round the author (or another screen) has answered. */
@@ -256,9 +301,15 @@ export function ownerNow(view: GuidedSceneView, field: DraftField): string | nul
     case 'planEdit':
       return ix.step === 'plan' ? ix.activePlan : null
     case 'changeNote':
+    case 'fixNote':
     case 'againNote':
     case 'versionEdit':
       return ix.step === 'review' ? ix.activeVersion : null
+    case 'bookAuthor':
+    case 'bookLanguage':
+    case 'settingsDraft':
+      // Project-level (no scene): never settled with a scene view.
+      return null
     case 'itemEdit':
       // Items are found by id (ownerNowForItem), not by place in the list.
       return null
@@ -535,7 +586,7 @@ export const STEP_TITLE: Record<GuidedStepName, string> = {
   chapter: 'Chapter summary'
 }
 
-const STEP_OF_KIND: Record<GuidedContinuityItem['kind'], GuidedStepName> = { summary: 'summary', entry: 'entries', stateAdd: 'state', stateEnd: 'state', chapterSummary: 'chapter' }
+const STEP_OF_KIND: Record<GuidedContinuityItem['kind'], GuidedStepName> = { summary: 'summary', entry: 'entries', stateAdd: 'state', stateEdit: 'state', stateEnd: 'state', chapterSummary: 'chapter' }
 
 export function itemsByStep(record: GuidedContinuityRecord): { step: GuidedStepName; title: string; state: string; items: { item: GuidedContinuityItem; index: number }[] }[] {
   const STATE: Record<string, string> = { todo: 'Not run yet', recorded: 'Recorded', done: 'Done', notSaved: 'Not saved', failed: 'Failed', notNeeded: 'Not needed' }
@@ -548,6 +599,7 @@ export function itemsByStep(record: GuidedContinuityRecord): { step: GuidedStepN
 }
 
 export const ITEM_STATUS_LABEL: Record<GuidedContinuityItem['status'], string> = {
+  replaced: 'Replaced by the new text',
   planned: 'Waiting to be saved',
   saved: 'Saved',
   edited: 'Saved (edited)',
@@ -560,17 +612,20 @@ export const ITEM_STATUS_LABEL: Record<GuidedContinuityItem['status'], string> =
 /** Undo and Edit are for items that were applied and not undone. */
 export const itemCanUndo = (item: Pick<GuidedContinuityItem, 'status'>): boolean => item.status === 'saved' || item.status === 'edited'
 /** An entry is edited in its wizard, a ended fact can only be undone: only summaries and tracked facts have Edit. */
-export const itemCanEdit = (item: Pick<GuidedContinuityItem, 'status' | 'kind'>): boolean => itemCanUndo(item) && (item.kind === 'summary' || item.kind === 'chapterSummary' || item.kind === 'stateAdd')
+export const itemCanEdit = (item: Pick<GuidedContinuityItem, 'status' | 'kind'>): boolean => itemCanUndo(item) && (item.kind === 'summary' || item.kind === 'chapterSummary' || item.kind === 'stateAdd' || item.kind === 'stateEdit')
+
+/** A status label that never throws: a status a newer computer sends and this phone does not know shows as itself. */
+export const statusLabel = (status: string): string => (ITEM_STATUS_LABEL as Record<string, string>)[status] ?? status
 
 /** The text an Edit starts from. */
 export function itemEditText(item: Pick<GuidedContinuityItem, 'kind' | 'after'>): string {
   if (item.kind === 'summary' || item.kind === 'chapterSummary') return String((item.after as { summary?: unknown } | null)?.summary ?? '')
-  if (item.kind === 'stateAdd') return String((item.after as Partial<StateFact> | null)?.value ?? '')
+  if (item.kind === 'stateAdd' || item.kind === 'stateEdit') return String((item.after as Partial<StateFact> | null)?.value ?? '')
   return ''
 }
 
 export function itemEdit(item: Pick<GuidedContinuityItem, 'kind'>, text: string): GuidedItemEdit {
-  return item.kind === 'stateAdd' ? { kind: 'fact', value: text } : { kind: 'text', text }
+  return item.kind === 'stateAdd' || item.kind === 'stateEdit' ? { kind: 'fact', value: text } : { kind: 'text', text }
 }
 
 /** The computer's own no-op refusal, asked before anything is sent ("Nothing to change."), or null. */
@@ -593,3 +648,196 @@ export function sceneUsable(sceneId: string): boolean {
 /** What a later Retry asks for after an answer was sent (kept in memory; unknown after a restart: both buttons are offered). */
 export type AskKind = 'questions' | 'plan'
 export const askKey = (folder: string, sceneId: string, roundId: string): string => `${draftPrefix(folder, sceneId)}ask:${roundId}`
+
+// ---------------------------------------------------------------------------------------------
+// S4 (design 12): Check before approve
+// ---------------------------------------------------------------------------------------------
+
+export const CHECK_UPDATE_NOTE = 'Check needs a newer RulZ LLM Suite on the computer.'
+
+/** The last check of the scene when it is a valid one (a bad value in the file reads as none). */
+export const checkOf = (view: GuidedSceneView | null): GuidedCheck | null => (view?.index ? sceneCheckOf(view.index) : null)
+
+/** The check was made for the version under review, with the text it has now. */
+export function checkIsCurrent(view: GuidedSceneView | null): boolean {
+  const check = checkOf(view)
+  const ix = view?.index
+  if (!check || !ix || !ix.activeVersion) return false
+  const meta = ix.versions.find((v) => v.id === ix.activeVersion)
+  return check.versionId === ix.activeVersion && !!meta && meta.textHash === check.textHash
+}
+
+export interface ShownFinding {
+  finding: GuidedSceneCheckFinding
+  dismissed: boolean
+}
+
+/** The findings of the check; dismissed ones only when asked (a view from a 0.54.0 computer has no `dismissed`: none). */
+export function checkFindings(view: GuidedSceneView | null, showDismissed: boolean): ShownFinding[] {
+  const check = checkOf(view)
+  if (!check) return []
+  const dismissed = new Set(view?.dismissed ?? [])
+  return check.findings.map((finding) => ({ finding, dismissed: dismissed.has(finding.key) })).filter((x) => showDismissed || !x.dismissed)
+}
+
+export const dismissedCount = (view: GuidedSceneView | null): number => checkFindings(view, true).filter((x) => x.dismissed).length
+
+/** The paragraphs that hold the quote (a range widened to whole paragraphs), or null when it is not found in the text. */
+export function findingParagraphs(text: string, quote: string): { first: number; last: number } | null {
+  const at = locateQuote(text, quote)
+  if (!at) return null
+  const spans = paragraphSpans(text)
+  let first = -1
+  let last = -1
+  spans.forEach((s, i) => {
+    if (at.from < s.to && at.to > s.from) {
+      if (first < 0) first = i
+      last = i
+    }
+  })
+  return first < 0 ? null : { first, last }
+}
+
+/** The note a Fix starts with: the finding's suggestion, else its problem (the author can change it before sending). */
+export const fixNote = (f: Pick<GuidedSceneCheckFinding, 'suggestion' | 'problem'>): string => (f.suggestion.trim() || f.problem.trim()).slice(0, GUIDED_SCENE_LIMITS.note)
+
+export const fixDraftKeyIndex = (view: GuidedSceneView, key: string): number => (checkOf(view)?.findings.findIndex((f) => f.key === key) ?? -1)
+
+// ---------------------------------------------------------------------------------------------
+// S4: the continuity groups (This run, Kept from the earlier approval, Replaced) and earlier approvals
+// ---------------------------------------------------------------------------------------------
+
+export interface ContinuityEntry {
+  item: GuidedContinuityItem
+  index: number
+}
+
+/**
+ * The record's items in the three groups of 12.9. A record with no carried items (an S3 record) has only "This run", so
+ * its panel looks as before.
+ */
+export function continuityGroups(record: GuidedContinuityRecord): { run: ContinuityEntry[]; kept: ContinuityEntry[]; replaced: ContinuityEntry[] } {
+  const out = { run: [] as ContinuityEntry[], kept: [] as ContinuityEntry[], replaced: [] as ContinuityEntry[] }
+  record.items.forEach((item, index) => {
+    if (item.status === 'replaced') out.replaced.push({ item, index })
+    else if (item.carriedFrom) out.kept.push({ item, index })
+    else out.run.push({ item, index })
+  })
+  return out
+}
+
+/** The value an item holds, as one line (what "Replaces: ..." shows). */
+export function itemValueLine(item: Pick<GuidedContinuityItem, 'kind' | 'after' | 'label'>): string {
+  const a = item.after as Record<string, unknown> | null
+  if (!a || typeof a !== 'object') return item.label
+  if ((item.kind === 'summary' || item.kind === 'chapterSummary') && typeof a.summary === 'string') return a.summary
+  if ((item.kind === 'stateAdd' || item.kind === 'stateEdit') && typeof a.value === 'string') return a.value
+  if (item.kind === 'entry' && typeof a.name === 'string') return a.name
+  return item.label
+}
+
+/** The item a replacing item replaces ("Replaces: <the old value>"), or null. */
+export function replacedBy(record: GuidedContinuityRecord, item: Pick<GuidedContinuityItem, 'replaces'>): GuidedContinuityItem | null {
+  return item.replaces ? (record.items.find((i) => i.id === item.replaces) ?? null) : null
+}
+
+/** What an entry row's `after` holds (GuidedEntryValue): "Oskar (character): a ferryman". */
+export function entryLine(item: Pick<GuidedContinuityItem, 'kind' | 'after'>): string | null {
+  const a = item.after as { name?: unknown; kind?: unknown; description?: unknown } | null
+  if (item.kind !== 'entry' || !a || typeof a.name !== 'string') return null
+  const kind = typeof a.kind === 'string' ? ` (${a.kind})` : ''
+  const desc = typeof a.description === 'string' && a.description ? `: ${a.description}` : ''
+  return `${a.name}${kind}${desc}`
+}
+
+export const earlierKey = (folder: string, sceneId: string, approvalId: string): string => `${draftPrefix(folder, sceneId)}earlier:${approvalId}`
+export const earlierOf = (view: GuidedSceneView | null): NonNullable<GuidedSceneView['earlier']> => view?.earlier ?? []
+export const writtenBeforeOf = (view: GuidedSceneView | null): NonNullable<GuidedSceneView['writtenBefore']> => view?.writtenBefore ?? []
+
+/** An earlier record's item as it was; a `planned` one shows as "Not saved (replaced by a later approval)". */
+export function earlierStatusLabel(status: string): string {
+  return status === 'planned' ? GUIDED_SUPERSEDED_PLANNED_LABEL : statusLabel(status)
+}
+
+// ---------------------------------------------------------------------------------------------
+// S4: Story finished and the book (12.7 "Phone")
+// ---------------------------------------------------------------------------------------------
+
+/** The most the share sheet gets: Android's share text and the phone link both stop well above this. */
+export const BOOK_SHARE_LIMIT = 300_000
+
+export function bookTooLongMessage(chars: number): string {
+  return `The book is too long to share from the phone (${chars.toLocaleString('en-US')} characters). Save it on the computer instead.`
+}
+
+/** What the screen showed when Export was pressed: every scene's approval id and file hash. */
+export function bookShown(preview: GuidedBookPreview): GuidedBookShown {
+  const out: GuidedBookShown = {}
+  for (const c of preview.chapters) for (const s of c.scenes) out[s.sceneId] = { approvalId: s.approvalId, fileHash: s.fileHash }
+  return out
+}
+
+/** Scenes whose text is not the approved one: changed in the Editor, or the approved text cannot be read. */
+export function bookAsk(preview: GuidedBookPreview): { changed: string[]; unreadable: string[] } {
+  const all = preview.chapters.flatMap((c) => c.scenes)
+  return { changed: all.filter((s) => s.source === 'changed').map((s) => s.label), unreadable: all.filter((s) => s.source === 'unreadable').map((s) => s.label) }
+}
+
+export function bookAskLine(ask: { changed: string[]; unreadable: string[] }): string | null {
+  const n = ask.changed.length
+  return n === 0 ? null : `${n} ${n === 1 ? 'scene was' : 'scenes were'} changed in the Editor after approval: ${ask.changed.join('; ')}.`
+}
+
+export const BOOK_LANGUAGES: readonly { tag: string; label: string }[] = [
+  { tag: 'en', label: 'English' },
+  { tag: 'de', label: 'German' },
+  { tag: 'fr', label: 'French' },
+  { tag: 'es', label: 'Spanish' },
+  { tag: 'it', label: 'Italian' },
+  { tag: 'pt', label: 'Portuguese' },
+  { tag: 'nl', label: 'Dutch' },
+  { tag: 'sv', label: 'Swedish' },
+  { tag: 'pl', label: 'Polish' },
+  { tag: 'ru', label: 'Russian' }
+]
+
+/** The author and language the dialog sends, checked like the settings keys (12.1), or the sentence that says what is wrong. */
+export function bookFields(author: string, language: string): { author: string | null; language: string } | { problem: string } {
+  const a = author.trim()
+  if (/[\r\n]/.test(author) || a.length > GUIDED_BOOK_AUTHOR_MAX) return { problem: GUIDED_BOOK_AUTHOR_MESSAGE }
+  const l = language.trim()
+  if (!GUIDED_LANGUAGE_TAG.test(l)) return { problem: GUIDED_BOOK_LANGUAGE_MESSAGE }
+  return { author: a === '' ? null : a, language: l }
+}
+
+// ---------------------------------------------------------------------------------------------
+// S4: the story settings sheet
+// ---------------------------------------------------------------------------------------------
+
+export interface SceneSettings {
+  autoQuestions: boolean
+  skipQuestions: boolean
+  questionsPerRound: number
+  draftMethod: GuidedDraftMethod
+}
+
+export const settingsOfStory = (story: Pick<GuidedStory, 'setup'>): SceneSettings => ({
+  autoQuestions: guidedAutoQuestions(story.setup),
+  skipQuestions: guidedSkipQuestions(story.setup),
+  questionsPerRound: guidedQuestionsPerRound(story.setup),
+  draftMethod: guidedDraftMethod(story.setup)
+})
+
+/** Only the keys that changed. After an older computer refused a new key, only the S3 keys are sent (12.10). */
+export function settingsPatch(before: SceneSettings, now: SceneSettings, s4: boolean): Partial<GuidedSetup> {
+  const patch: Partial<GuidedSetup> = {}
+  if (now.autoQuestions !== before.autoQuestions) patch.autoQuestions = now.autoQuestions
+  if (now.draftMethod !== before.draftMethod) patch.draftMethod = now.draftMethod
+  if (s4) {
+    if (now.skipQuestions !== before.skipQuestions) patch.skipQuestions = now.skipQuestions
+    if (now.questionsPerRound !== before.questionsPerRound) patch.questionsPerRound = now.questionsPerRound
+  }
+  return patch
+}
+
+export const validQuestionsCount = (n: number): boolean => Number.isInteger(n) && n >= GUIDED_QUESTIONS_PER_ROUND.min && n <= GUIDED_QUESTIONS_PER_ROUND.max
