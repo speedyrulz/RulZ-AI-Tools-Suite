@@ -74,6 +74,9 @@ class RunLister:
         # fleet key -> (when looked at, its downloaded training state is complete, its record file's stamp, when the
         # state was checked, the newest state folder, that folder's stamp): _can_continue
         self._pulled: dict = {}
+        # (record id, folder) -> (when looked at, may be continued, the run can continue at all, when the state was read,
+        # the record's `updated`, job folder stamp, newest state folder, its stamp): _can_continue_local
+        self._local: dict = {}
         self._errors: dict = {}  # (id, updated) -> the error line
         self._cfg: dict = {}  # (file, mtime) -> config.yaml's keys
         self._queue_rows: dict = {}  # entry id -> (model, adapter)
@@ -267,21 +270,79 @@ class RunLister:
             self._pulled[key] = (now, ok, stamp, checked, folder, folder_stamp)
         return ok
 
-    def actions(self, rec: dict | None, folder=None) -> dict:
+    def busy_names(self) -> set:
+        """The job names a running or waiting run uses (webui.busy_job_names), {} when unknown."""
+        try:
+            return set(self.hooks.busy_job_names()) if self.hooks.busy_job_names is not None else set()
+        except Exception:  # noqa: BLE001
+            return set()
+
+    def _can_continue_local(self, rec: dict, folder) -> bool:
+        """Continue for a run trained on this PC (webui.local_continue): its job folder holds a complete saved training
+        state. Kept like _can_continue: after HOLD_SECONDS only the job folder's and the highest-numbered state
+        folder's change times are looked at (a state_* folder added, a file added to or removed from the newest one,
+        even an incomplete one whose last file has not arrived), and the state read again when either changed, the
+        record was written again, or after STATE_SECONDS (the backstop). A run that cannot continue (no whole
+        settings, network path, another folder, fine-tune, race) is looked at again only after STATE_SECONDS and
+        touches no folder. Continue itself checks again (webui.continue_local_config)."""
+        now = time.monotonic()
+        key = (str(rec.get("id")), str(folder))
+        with self._lock:
+            kept = self._local.get(key)
+        if kept is not None and now - kept[0] < HOLD_SECONDS:
+            return kept[1]
+        stamp = rec.get("updated")
+        if kept is not None and kept[4] == stamp and now - kept[3] < STATE_SECONDS:
+            if not kept[2]:  # (cannot continue: nothing on disk is looked at)
+                with self._lock:
+                    self._local[key] = (now, False, False, kept[3], stamp, None, kept[6], None)
+                return False
+            folder_stamp, top_stamp = self._folder_stamp(str(folder)), self._folder_stamp(kept[6])
+            if kept[5] == folder_stamp and kept[7] == top_stamp:
+                with self._lock:
+                    self._local[key] = (now, kept[1], True, kept[3], stamp, folder_stamp, kept[6], top_stamp)
+                return kept[1]
+        try:
+            newest, top, eligible = self.hooks.local_continue(rec, folder)
+        except Exception:  # noqa: BLE001
+            newest, top, eligible = None, None, False
+        top = str(top) if top is not None else None
+        folder_stamp = self._folder_stamp(str(folder)) if eligible else None  # (before the check: a change during it
+        top_stamp = self._folder_stamp(top) if eligible else None  # is seen next time)
+        ok = newest is not None
+        with self._lock:
+            if len(self._local) > 1000:
+                self._local.clear()
+            self._local[key] = (now, ok, bool(eligible), now, stamp, folder_stamp, top, top_stamp)
+        return ok
+
+    def actions(self, rec: dict | None, folder=None, live: bool = False, busy=None) -> dict:
         """{"again", "continue", "queue_again"} of a Previous Runs record (folder: its job folder while it still holds
         the run, else None): Run again when it has settings (webui.record_config: config_all, the folder's
         config.yaml, else the kept subset), Queue again when they are all recorded (config_all or the folder's
         config.yaml), Continue for a vast.ai run whose downloaded training state on this PC is complete (not on an
-        instance). No record: nothing (a job folder Previous Runs does not list, a queue entry)."""
+        instance), and for a run trained here (or on the instance this is) whose job folder holds a complete saved
+        training state (_can_continue_local), unless that run is live (`live`) or its job name is running or waiting
+        (busy: those names, webui.busy_job_names when None). No record: nothing (a job folder Previous Runs does not
+        list, a queue entry)."""
         if not isinstance(rec, dict):
             return {"again": False, "continue": False, "queue_again": False}
         full = rec.get("config_all")
         whole = (isinstance(full, dict) and bool(full)) or (folder is not None and bool(self._config_yaml(folder)))
         subset = rec.get("config")
         src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-        key = str(src.get("key") or "") if src.get("kind") == "vast" else ""
-        return {"again": whole or (isinstance(subset, dict) and bool(subset)),
-                "continue": bool(key) and self._can_continue(key), "queue_again": whole}
+        vast = src.get("kind") == "vast"
+        key = str(src.get("key") or "") if vast else ""
+        if key:
+            can = self._can_continue(key)
+        elif vast or folder is None or live or self.hooks.local_continue is None:
+            can = False
+        else:
+            names = self.busy_names() if busy is None else busy
+            job = str(rec.get("job") or "")
+            can = not (job and any(os.path.normcase(job) == os.path.normcase(str(n)) for n in names)) \
+                and self._can_continue_local(rec, folder)
+        return {"again": whole or (isinstance(subset, dict) and bool(subset)), "continue": can, "queue_again": whole}
 
     def run_actions(self, run) -> dict:
         """actions() of any run (GET /runs/{id}): a record's (a `local:` run with one too), a fleet run's Continue,
@@ -289,12 +350,12 @@ class RunLister:
         if run.kind == "fleet":
             return {"again": False, "continue": self.state_complete(run.fleet_record()), "queue_again": False}
         if run.kind in ("history", "local") and run.record is not None:
-            return self.actions(run.record, run.disk_folder())
+            return self.actions(run.record, run.disk_folder(), live=run.live())
         return self.actions(None)
 
     # -- rows
 
-    def record_row(self, rec: dict, live_id: str | None, adapters: dict, costs: dict, held: dict) -> dict:
+    def record_row(self, rec: dict, live_id: str | None, adapters: dict, costs: dict, held: dict, busy=None) -> dict:
         cfg = rec.get("config") if isinstance(rec.get("config"), dict) else {}
         probes = rec.get("probes") if isinstance(rec.get("probes"), dict) else {}
         comb = probes.get("combined") or []
@@ -318,7 +379,9 @@ class RunLister:
                 "started": _num(rec.get("started")), "updated": _num(rec.get("updated")),
                 "error": self._failed_line(rec) if state == "failed" else None,
                 "experiment": {"name": exp, "arm": arm} if exp or arm else None,
-                "files": rec.get("id") in held, "actions": self.actions(rec, held.get(rec.get("id")))}
+                "files": rec.get("id") in held,
+                "actions": self.actions(rec, held.get(rec.get("id")), live=f"history:{rec.get('id')}" == live_id,
+                                        busy=busy)}
 
     def local_row(self, folder: Path, live_folder, alive: bool) -> dict | None:
         status = jobs.read_status(folder)
@@ -373,7 +436,8 @@ class RunLister:
             except Exception:  # noqa: BLE001
                 costs = {}
         held = self._held_ids(index.records)
-        rows = [self.record_row(r, live_id, adapters, costs, held) for r in index.records if r.get("id")]
+        busy = self.busy_names()  # (once for the list: Continue is not offered for a run that is running or waiting)
+        rows = [self.record_row(r, live_id, adapters, costs, held, busy) for r in index.records if r.get("id")]
         seen = {r["id"] for r in rows}
         folders: dict[str, Path] = dict(res.scan())
         if live_folder is not None:
