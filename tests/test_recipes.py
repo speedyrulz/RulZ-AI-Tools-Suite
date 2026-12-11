@@ -188,12 +188,33 @@ def test_settings_leave_out_run_bound_one_off_paths_and_tokens():
     assert out == {"lora_rank": 16, "sample_model_path": "black-forest-labs/FLUX.2"}
 
 
-def test_a_file_whose_name_looks_like_a_token_is_not_listed_by_name(train, home):
+def test_a_recipe_whose_name_field_looks_like_a_token_is_unreadable(train, home):
     (home / "recipes").mkdir(parents=True)
     (home / "recipes" / "x.yaml").write_text(yaml.safe_dump(
         {"version": 1, "name": SENTINEL, "created": "", "settings": {}}), encoding="utf-8")
     out = train.client.get("/api/v1/recipes")
     assert out.json()["unreadable"] == ["x.yaml"] and SENTINEL not in out.text
+
+
+def test_a_file_whose_file_name_looks_like_a_token_is_never_named(train, home):
+    """A hand-placed <32 hex>.yaml (a valid recipe inside): the list shows it as recipes.KEY_NAMED, never its name;
+    apply and delete with that id are refused without repeating it, and the file stays."""
+    (home / "recipes").mkdir(parents=True)
+    f = home / "recipes" / f"{SENTINEL}.yaml"
+    f.write_text(yaml.safe_dump({"version": 1, "name": "Fine", "created": "", "settings": {"lora_rank": 8}}),
+                 encoding="utf-8")
+    out = train.client.get("/api/v1/recipes")
+    assert out.json()["unreadable"] == [recipes.KEY_NAMED] and SENTINEL not in out.text
+    assert all(r["id"] != SENTINEL for r in out.json()["recipes"])
+    rev = train.ui.draft().rev
+    r = apply(train, SENTINEL)
+    assert r.status_code == 400 and r.json()["error"] == "bad_request" and SENTINEL not in r.text
+    assert train.ui.draft().rev == rev
+    r = delete(train, SENTINEL)
+    assert r.status_code == 400 and SENTINEL not in r.text and f.is_file()
+    with pytest.raises(recipes.RecipeError) as e:
+        recipes.read(SENTINEL)
+    assert SENTINEL not in e.value.message
 
 
 # ---------------------------------------------------------------- the owner's Civitai token

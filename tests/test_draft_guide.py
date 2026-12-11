@@ -535,6 +535,42 @@ def test_the_schema_has_the_guides_catalog():
             "control", "options", "off", "sub"} == set(iso)
 
 
+# ---------------------------------------------------------------- second review of release 3a
+def test_a_patch_of_a_rows_fields_does_not_scan_again(webui):
+    """The scan (Hooks.datasets_summary: lists the folders, opens up to 300 image headers) runs on a PATCH only when
+    the ticked folders change, as the classic page rescans only on a tick: typing in a row's Repeats does not."""
+    from rulztrainer.app import draft
+
+    calls = []
+
+    def scan(paths):
+        calls.append(list(paths))
+        return summary(list(paths), "small")
+
+    d = draft.Draft(lambda **kw: webui.headless_form(**kw), None, log=lambda _l: None, gpus=lambda: ["cuda:0"],
+                    gpu_stats=lambda: GPUS["one_24"], scan=scan)
+
+    def patch(rows):
+        status, body = d.patch({"id": d.id, "rev": d.rev, "set": {"datasets": rows}})
+        assert status == 200, body
+        return body
+
+    patch([{"path": "datasets/alice"}])
+    assert len(calls) == 1
+    patch([{"path": "datasets/alice", "repeats": 3}])
+    patch([{"path": "datasets/alice", "repeats": 4, "weight": 0.5}])
+    if os.name == "nt":
+        patch([{"path": "datasets\\ALICE", "repeats": 4}])  # (the same folder, spelled as Windows reads it)
+    assert len(calls) == 1
+    body = patch([{"path": "datasets/alice"}, {"path": "datasets/bob"}])
+    assert len(calls) == 2 and sorted(calls[-1]) == ["datasets/alice", "datasets/bob"]
+    assert body["guide"]["scan"]["images"] == 40
+    patch([{"path": "datasets/alice"}, {"path": "datasets/bob", "repeats": 2}])
+    assert len(calls) == 2
+    patch([{"path": "datasets/bob"}])  # (a folder unticked: a new scan)
+    assert len(calls) == 3
+
+
 # ---------------------------------------------------------------- review fixes (Codex review of 625293e5)
 def apply_recipe(r, settings: dict) -> dict:
     from rulztrainer.app import recipes, schema

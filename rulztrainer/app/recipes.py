@@ -47,6 +47,7 @@ ONE_OFF = frozenset({"soup_run", "noise_run"})
 # a model by repo id is a setting; a model by path is the owner's file
 REPO_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 PATH_OR_REPO = ("model_path", "sample_model_path")
+KEY_NAMED = "(a file whose name looks like a key)"  # what listing() shows for such a file, never its name
 TOKEN_RE = re.compile(r"\bhf_[A-Za-z0-9]{20,}\b|\b[0-9a-fA-F]{32}\b")
 
 
@@ -90,6 +91,8 @@ def slug_of(name: str) -> str:
 def check_slug(slug: str) -> None:
     if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
         raise RecipeError("bad_request", "A recipe name needs a letter or a digit (a-z, 0-9).")
+    if looks_like_token(slug):  # (a file named after a key: never read, written, deleted or echoed)
+        raise RecipeError("bad_request", "That recipe id looks like an access token or key.")
     if slug in BUILTIN:
         raise RecipeError("builtin", f"{slug} is a built-in recipe: pick another name.")
     if slug in DEVICE_NAMES:  # (con.yaml is a device on Windows too)
@@ -146,12 +149,16 @@ def read(slug: str) -> dict:
 
 def listing() -> dict:
     """{"recipes": built-in first, then the owner's by name ({"id", "name", "created", "builtin": false, "count"}),
-    "unreadable": [file names that are not recipes]}."""
+    "unreadable": [file names that are not recipes]}. A file whose name looks like an access token or key is never
+    named: it is listed as KEY_NAMED, once for each such file."""
     own, bad = [], []
     folder = recipes_dir()
     if folder.is_dir():
         for p in sorted(folder.glob("*.yaml")):
             slug = p.stem
+            if looks_like_token(p.name):
+                bad.append(KEY_NAMED)
+                continue
             try:
                 r = read(slug)
             except RecipeError:
