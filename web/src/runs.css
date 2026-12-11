@@ -397,3 +397,19 @@
   .rp-back { min-width: var(--control-lg); min-height: var(--control-lg); }
   .rp-seg .rz-chip { min-width: var(--control-lg); height: var(--control-lg); justify-content: center; }
 }
+
+/* ---------- Downloaded models (rental): the list and the "Free disk space?" dialog ---------- */
+.md-card { grid-column: 1 / -1; }
+.md-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.md-row { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); min-width: 0; }
+.md-row:first-child { border-top: 0; }
+.md-row--off { opacity: .55; }
+.md-label { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
+.md-name { overflow-wrap: anywhere; }
+.md-note { font-size: 12.5px; }
+.md-size { flex: none; font-size: 13px; }
+.md-total { margin: 0; font-size: 13px; color: var(--muted); }
+.md-foot { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.md-result { display: flex; flex-direction: column; gap: var(--space-1); }
+.md-freed { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.rz-dialog .md-list { margin-bottom: var(--space-2); }

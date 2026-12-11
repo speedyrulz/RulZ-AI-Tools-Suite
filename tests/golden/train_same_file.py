@@ -16,6 +16,7 @@ does at once); the classic Save before the reload is recorded too (`before_reloa
 
 python train_same_file.py <out.json> [case,case]"""
 import asyncio
+import inspect
 import json
 import re
 import sys
@@ -191,6 +192,8 @@ class Run(CF.Run):
         self.rec.notices.seen.clear()
         with self.rec.client:
             queued = wiz.enqueue()
+            if inspect.isawaitable(queued):  # (queue_job runs its start check off the event loop since 4.90.0)
+                queued = await queued
         out["queue_ok"] = bool(queued)
         out["queue_notices"] = [list(n) for n in self.rec.notices.seen]
         out["queue"] = self.queued_yaml(queue)

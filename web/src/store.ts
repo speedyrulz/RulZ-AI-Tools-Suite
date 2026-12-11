@@ -160,6 +160,14 @@ export function startData(): void {
   client.start()
 }
 
+/** Read the machine chip's numbers now (after a deletion freed disk) instead of waiting for the next live push. */
+export function refreshMachine(): void {
+  fetch('/api/v1/state', { headers: { 'X-RulZ-Token': readToken() }, cache: 'no-store' })
+    .then(async (r) => (r.ok ? ((await r.json()) as AppState) : null))
+    .then((s) => { if (s && snap.state) set({ state: applyEvent(snap.state, 'machine', { machine: s.machine, credit: s.credit }) }) })
+    .catch(() => undefined)
+}
+
 /** The app state held now (null before the first read): the live `current` topic's last value. */
 export function currentState(): AppState | null {
   return snap.state
