@@ -279,6 +279,28 @@ describe('scheduler: input uploads', () => {
     expect(f.log.uploads.length).toBe(4)
   })
 
+  it('a POST 4xx drops only that job\'s inputs from the cache: other cached pictures stay, the epoch is not bumped', async () => {
+    const { inputs, image, mask } = await setup({ servers: [{ name: 'fast' }] })
+    const other = (await inputs.add(makePng(64, 48, 3), 'image')).ref
+    const f = h!.fakes[0]
+    await h!.scheduler.start()
+    // 'other' + mask cached first
+    await runToDone(f, h!.submit({ settings: edit(other, mask) }).jobIds[0])
+    expect(f.log.uploads.length).toBe(2)
+    // job A (image + mask): uploads the image, then its POST is refused
+    f.rejectNext = new ComfyHttpError('bad', 400, { error: { message: 'Invalid image file' } })
+    const a = h!.submit({ settings: edit(image, mask) }).jobIds[0]
+    await waitState(a, 'failed')
+    expect(f.log.uploads.length).toBe(3)
+    // a job on the other picture still uses the cache for it (a full forget would upload it again) ...
+    const before = f.log.uploads.length
+    await runToDone(f, h!.submit({ settings: edit(other, other) }).jobIds[0])
+    expect(f.log.uploads.length).toBe(before)
+    // ... while A's own picture and mask are uploaded again by the next job that uses them
+    await runToDone(f, h!.submit({ settings: edit(image, mask) }).jobIds[0])
+    expect(f.log.uploads.slice(before).map((u) => u.name)).toEqual([`${sha(image)}.png`, `${sha(mask)}.png`])
+  })
+
   it('a slow upload does not hold back other servers, and times out back to waiting', async () => {
     const { image, mask } = await setup({ servers: [{ name: 'fast' }, { name: 'slow' }], uploadTimeoutMs: 300, uploadRetryMs: 60_000 })
     const [fast, slow] = h!.fakes

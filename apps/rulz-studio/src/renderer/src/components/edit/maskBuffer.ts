@@ -9,6 +9,8 @@ export class MaskBuffer {
   readonly width: number
   readonly height: number
   readonly data: Uint8Array
+  /** Goes up on every change of the paint (stamp, undo, invert, clear, load): a snapshot can tell the mask moved on. */
+  version = 0
   private undoStack: Op[] = []
   private stroke: number[] | null = null
 
@@ -55,6 +57,7 @@ export class MaskBuffer {
         const i = row + x
         if (this.data[i] !== value) {
           this.data[i] = value
+          this.version++
           this.stroke?.push(i)
         }
       }
@@ -74,6 +77,7 @@ export class MaskBuffer {
 
   invert(): void {
     for (let i = 0; i < this.data.length; i++) this.data[i] = 255 - this.data[i]
+    this.version++
     this.push({ kind: 'invert' })
   }
 
@@ -83,6 +87,7 @@ export class MaskBuffer {
       painted.push(i)
       this.data[i] = 0
     }
+    this.version++
     if (painted.length > 0) this.push({ kind: 'flip', indices: painted })
   }
 
@@ -90,6 +95,7 @@ export class MaskBuffer {
   undo(): boolean {
     const op = this.undoStack.pop()
     if (!op) return false
+    this.version++
     if (op.kind === 'invert') {
       for (let i = 0; i < this.data.length; i++) this.data[i] = 255 - this.data[i]
     } else {
@@ -102,6 +108,7 @@ export class MaskBuffer {
   load(values: ArrayLike<number>): void {
     if (values.length !== this.data.length) throw new Error('The mask has another size than the picture')
     for (let i = 0; i < values.length; i++) this.data[i] = values[i] >= 128 ? 255 : 0
+    this.version++
     this.undoStack = []
   }
 

@@ -36,7 +36,7 @@ export interface IpcDeps {
   tests: TestService
   handoff: Handoff
   /** M3: the input store (edit pictures and masks). */
-  inputs: InputStore
+  inputs: InputStore & { libraryChanged?: () => void }
   settings: SettingsStore
   version: string
   /** Opens a folder dialog; null when cancelled. */
@@ -207,10 +207,12 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
       if (!dir) return d.settings.get()
       const before = d.settings.get().libraryDir
       const next = d.settings.set({ libraryDir: text(dir, 'The folder', 1000) })
+      d.inputs.libraryChanged?.() // starts copying the stored edit pictures to the new folder now
       try {
         await d.library.rebuild() // the index follows the folder
       } catch (e) {
         d.settings.set({ libraryDir: before })
+        d.inputs.libraryChanged?.()
         await d.library.rebuild().catch(() => undefined)
         throw new Error(`The folder could not be read, so the old one is kept: ${e instanceof Error ? e.message : String(e)}`)
       }

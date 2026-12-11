@@ -23,7 +23,8 @@ function makeDeps() {
     inputs: {
       add: spy('in.add', Promise.resolve({ ref: 'input:x' })),
       addFile: spy('in.addFile', Promise.resolve({ ref: 'input:y' })),
-      info: spy('in.info', null)
+      info: spy('in.info', null),
+      libraryChanged: spy('in.changed')
     },
     settings: { get: () => ({ theme: 'dark' }), set: spy('set', {}) },
     version: '0.1.0',
@@ -99,6 +100,7 @@ describe('ipc validation', () => {
     await h['settings.chooseLibraryDir']()
     expect(calls.set[1]).toEqual([{ libraryDir: 'D:/new' }])
     expect(calls.rebuild).toHaveLength(1)
+    expect(calls['in.changed']).toHaveLength(1) // the copy of stored inputs starts when the folder is saved
   })
 
   it('goes back to the old library folder when the rebuild fails', async () => {

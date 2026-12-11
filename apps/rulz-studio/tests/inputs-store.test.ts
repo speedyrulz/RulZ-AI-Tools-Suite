@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync, existsSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -130,6 +130,63 @@ describe('input store', () => {
     await s.whenCopied()
     expect(errors).toEqual([])
     expect(readdirSync(join(libraryDir, 'Inputs'))).toHaveLength(2)
+  })
+
+  it('does not use a new folder that has the picture but not yet its description', async () => {
+    const s = store()
+    const a = await s.add(png(30, 20, 1), 'mask')
+    const old = libraryDir
+    libraryDir = join(root, 'new')
+    mkdirSync(join(libraryDir, 'Inputs'), { recursive: true })
+    copyFileSync(join(old, 'Inputs', `${a.ref.slice(6)}.png`), join(libraryDir, 'Inputs', `${a.ref.slice(6)}.png`))
+    expect(s.info(a.ref)).toMatchObject({ kind: 'mask', width: 30, height: 20 })
+    expect(s.path(a.ref)).toBe(join(old, 'Inputs', `${a.ref.slice(6)}.png`))
+    await s.whenCopied()
+    expect(s.path(a.ref)).toBe(join(libraryDir, 'Inputs', `${a.ref.slice(6)}.png`))
+    expect(s.info(a.ref)).toMatchObject({ kind: 'mask' })
+  })
+
+  it('starts the copy when told, without another store call', async () => {
+    const s = store()
+    const a = await s.add(png(9, 9), 'image')
+    libraryDir = join(root, 'new')
+    s.libraryChanged()
+    await s.whenCopied()
+    expect(existsSync(join(libraryDir, 'Inputs', `${a.ref.slice(6)}.json`))).toBe(true)
+  })
+
+  it('remembers earlier folders across a restart, resumes the copy and then forgets them', async () => {
+    const appData = join(root, 'appdata')
+    const make = () =>
+      createInputStore({ getSettings: () => ({ libraryDir }) as StudioSettings, decodeImage: fakeDecode, toPng: () => null, appDataDir: appData })
+    const s1 = make()
+    const a = await s1.add(png(30, 20, 5), 'image')
+    const old = libraryDir
+    libraryDir = join(root, 'new')
+    s1.libraryChanged() // the app quits before the copy ran: nothing awaited
+    expect(JSON.parse(readFileSync(join(appData, 'inputs-folders.json'), 'utf8')).folders).toEqual([old])
+    const s2 = make() // the next start
+    expect(s2.info(a.ref)).toMatchObject({ width: 30, height: 20 })
+    await s2.whenCopied()
+    expect(s2.path(a.ref)).toBe(join(libraryDir, 'Inputs', `${a.ref.slice(6)}.png`))
+    expect(JSON.parse(readFileSync(join(appData, 'inputs-folders.json'), 'utf8')).folders).toEqual([])
+  })
+
+  it('keeps an earlier folder in the list while its copy failed', async () => {
+    const appData = join(root, 'appdata')
+    const errors: string[] = []
+    const s = createInputStore({
+      getSettings: () => ({ libraryDir }) as StudioSettings, decodeImage: fakeDecode, toPng: () => null, appDataDir: appData, onCopyError: (m) => errors.push(m)
+    })
+    const a = await s.add(png(8, 8), 'image')
+    const old = libraryDir
+    writeFileSync(join(root, 'file'), 'x')
+    libraryDir = join(root, 'file', 'sub') // cannot be created: a file is in the way
+    s.libraryChanged()
+    await s.whenCopied()
+    expect(errors.length).toBeGreaterThan(0)
+    expect(JSON.parse(readFileSync(join(appData, 'inputs-folders.json'), 'utf8')).folders).toEqual([old])
+    expect(s.info(a.ref)).toMatchObject({ width: 8 })
   })
 
   it('converts a JPEG file with toPng and stores a PNG file as it is', async () => {

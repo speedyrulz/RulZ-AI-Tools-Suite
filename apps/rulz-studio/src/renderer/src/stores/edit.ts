@@ -439,6 +439,7 @@ export const useEdit = create<EditState>()((set, get) => {
       const snap = {
         source: s.source,
         mask: s.mask,
+        maskVersion: s.mask?.version ?? 0,
         tab: s.tab,
         recipeId: s.recipeId,
         variantId: s.variantId,
@@ -454,7 +455,7 @@ export const useEdit = create<EditState>()((set, get) => {
       }
       const unchanged = (): boolean => {
         const c = get()
-        return c.source?.ref === snap.source.ref && c.source === snap.source && c.tab === snap.tab && c.recipeId === snap.recipeId && c.variantId === snap.variantId && c.mask === snap.mask
+        return c.source?.ref === snap.source.ref && c.source === snap.source && c.tab === snap.tab && c.recipeId === snap.recipeId && c.variantId === snap.variantId && c.mask === snap.mask && (c.mask?.version ?? 0) === snap.maskVersion
       }
       // Fails early (before any upload) when the size cannot be made.
       const early = buildEditRequest({ ...snap, recipe, maskRef: snap.tab === 'inpaint' ? 'input:' + '0'.repeat(64) : null, sourceItemId: snap.source.itemId ?? undefined })

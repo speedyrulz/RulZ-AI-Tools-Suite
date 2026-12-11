@@ -49,6 +49,7 @@ export function MaskPainter() {
   const mask = useEdit((s) => s.mask)
   const pendingMask = useEdit((s) => s.pendingMask)
   const markMask = useEdit((s) => s.markMask)
+  const submitting = useEdit((s) => s.submitting)
   const [tool, setTool] = useState<Tool>('brush')
   const [brush, setBrush] = useState(24)
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null)
@@ -96,12 +97,12 @@ export function MaskPainter() {
   }, [pendingMask, mask, markMask, redraw])
 
   const undo = useCallback(() => {
-    if (!mask) return
+    if (!mask || submitting) return
     mask.undo()
     setCanUndo(mask.canUndo)
     markMask()
     redraw()
-  }, [mask, markMask, redraw])
+  }, [mask, markMask, redraw, submitting])
 
   // Ctrl+Z, except while a text box has the keys.
   useEffect(() => {
@@ -131,7 +132,7 @@ export function MaskPainter() {
   const radius = brush / 2
 
   const down = (e: ReactPointerEvent<HTMLCanvasElement>): void => {
-    if (e.button !== 0) return
+    if (e.button !== 0 || submitting) return
     const p = toSource(e)
     if (!p) return
     e.currentTarget.setPointerCapture(e.pointerId)
@@ -143,7 +144,7 @@ export function MaskPainter() {
   const move = (e: ReactPointerEvent<HTMLCanvasElement>): void => {
     const rect = e.currentTarget.getBoundingClientRect()
     setCursor({ x: e.clientX - rect.left, y: e.clientY - rect.top })
-    if (!last.current) return
+    if (!last.current || submitting) return
     const p = toSource(e)
     if (!p) return
     mask.line(last.current.x, last.current.y, p.x, p.y, radius, tool === 'eraser')
@@ -188,12 +189,13 @@ export function MaskPainter() {
           <span className="w-14 text-xs text-faint tabular-nums">{brush} px</span>
         </label>
         <div className="ml-auto flex gap-2">
-          <Button size="sm" disabled={!canUndo} onClick={undo}>
+          <Button size="sm" disabled={!canUndo || submitting} onClick={undo}>
             <Undo2 size={14} />
             Undo
           </Button>
           <Button
             size="sm"
+            disabled={submitting}
             onClick={() => {
               mask.invert()
               setCanUndo(mask.canUndo)
@@ -206,6 +208,7 @@ export function MaskPainter() {
           </Button>
           <Button
             size="sm"
+            disabled={submitting}
             onClick={() => {
               mask.clear()
               setCanUndo(mask.canUndo)

@@ -35,6 +35,7 @@ let scheduler: Scheduler | undefined
 let library: Library | undefined
 let quitting = false
 let serverUrls: () => string[] = () => []
+let inputStore: { whenCopied(): Promise<void> } | undefined
 
 const trustedPage = (): TrustedPage => ({
   devUrl: isDev ? process.env.ELECTRON_RENDERER_URL : undefined,
@@ -218,6 +219,7 @@ async function main(): Promise<void> {
   })
 
   const inputs = createInputStore({
+    appDataDir: userData,
     getSettings: settings.get,
     decodeImage: (bytes) => {
       const img = nativeImage.createFromBuffer(Buffer.from(bytes))
@@ -232,6 +234,7 @@ async function main(): Promise<void> {
   })
 
   let tests: TestServiceImpl | undefined
+  inputStore = inputs
   const sched = createScheduler({
     appDataDir: userData,
     servers: () => servers.handles(),
@@ -352,7 +355,10 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   if (quitting) return
   quitting = true
-  const stopped = scheduler ? scheduler.stop() : Promise.resolve()
+  const stopped = (scheduler ? scheduler.stop() : Promise.resolve()).then(() =>
+    // an unfinished copy of stored edit pictures is resumed at the next start
+    inputStore ? Promise.race([inputStore.whenCopied(), new Promise<void>((r) => setTimeout(r, 5000))]) : undefined
+  )
   void stopped
     .catch((e) => console.error('RulZ Studio: scheduler stop failed:', e))
     .finally(() => {

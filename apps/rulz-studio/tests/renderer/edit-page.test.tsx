@@ -303,6 +303,33 @@ describe('starting an edit', () => {
     expect(edit().submitting).toBe(false)
   })
 
+  it('sends nothing when the mask is painted on while it is being saved', async () => {
+    edit().setSource(info('first'))
+    edit().setTab('inpaint')
+    const m = edit().mask!
+    m.beginStroke()
+    m.stamp(100, 100, 20, false)
+    m.endStroke()
+    edit().markMask()
+    let release: () => void = () => undefined
+    setMaskExporter(async () => {
+      await new Promise<void>((res) => (release = res))
+      const png = new Uint8Array(33)
+      const dv = new DataView(png.buffer)
+      dv.setUint32(16, 1000)
+      dv.setUint32(20, 800)
+      return png
+    })
+    const run = edit().start()
+    await vi.waitFor(() => expect(typeof release).toBe('function'))
+    m.beginStroke()
+    m.stamp(400, 400, 20, false)
+    m.endStroke()
+    release()
+    expect(await run).toBe(false)
+    expect(h.fake.fake.state.submitted).toHaveLength(0)
+  })
+
   it('refuses a picture too long and thin for the recipe before sending', async () => {
     edit().setSource(info('thin', 8192, 16))
     edit().ensureRecipe()

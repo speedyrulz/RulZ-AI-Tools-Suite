@@ -1,9 +1,9 @@
 // The input store: pictures and masks an edit reads, kept as '<libraryDir>/Inputs/<sha256>.png' (+ '<sha256>.json').
 // Content-addressed, outside 'Library/' (the gallery index never sees it), and never deleted by Studio.
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { INPUT_MAX_SIDE, INPUT_REF_RE, type InputInfo, type InputRef, type StudioSettings } from '@shared/types'
 import type { InputStore } from './contracts'
 
@@ -18,9 +18,16 @@ export interface InputStoreOptions {
   toPng: (bytes: Uint8Array) => Uint8Array | null
   /** Told about a failed copy to a new library folder (default: console.error). */
   onCopyError?: (message: string) => void
+  /** Folder for 'inputs-folders.json' (earlier library folders). Without it the list lives in memory only. */
+  appDataDir?: string
 }
 
-export type CopyingInputStore = InputStore & { /** Resolves when the copies started so far are done (never rejects). */ whenCopied(): Promise<void> }
+export type CopyingInputStore = InputStore & {
+  /** Resolves when the copies started so far are done (never rejects). */
+  whenCopied(): Promise<void>
+  /** Call right after the library folder setting changed: starts the copy now. */
+  libraryChanged(): void
+}
 
 function isPng(b: Uint8Array): boolean {
   return b.length >= 8 && PNG_SIGNATURE.every((v, i) => b[i] === v)
@@ -44,36 +51,89 @@ export function inputRefFromMediaUrl(url: URL): InputRef | null {
 }
 
 export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
-  // Library folders used earlier in this run, newest first. When the folder changes, the old Inputs are copied (never
-  // moved) to the new one in the background, and until a file has been copied it is still found in the old folder.
+  // Library folders used earlier, newest first. When the folder changes, the old Inputs are copied (never moved) to the
+  // new one in the background; until a picture has been copied it is still found in the old folder. The list is kept in
+  // '<appDataDir>/inputs-folders.json', so a restart before the copy finished still finds the files and resumes the
+  // copy; a folder leaves the list once a copy from it completed with nothing missing.
   let seen = opts.getSettings().libraryDir
-  const previous: string[] = []
+  let previous: string[] = []
   let copying: Promise<void> = Promise.resolve()
+  const listFile = opts.appDataDir ? join(opts.appDataDir, 'inputs-folders.json') : null
 
-  const copyInputs = async (from: string, to: string): Promise<void> => {
+  const saveList = (): void => {
+    if (!listFile) return
+    const tmp = `${listFile}.${randomBytes(6).toString('hex')}.tmp`
     try {
-      const names = (await readdir(from)).filter((n) => /^[0-9a-f]{64}\.(png|json)$/.test(n))
-      await mkdir(to, { recursive: true })
-      // pictures before their descriptions, so a description is never there without its picture
-      for (const n of names.sort((a, b) => (a.endsWith('.png') ? 0 : 1) - (b.endsWith('.png') ? 0 : 1))) {
-        const dest = join(to, n)
-        if (existsSync(dest)) continue
-        const tmp = `${dest}.${randomBytes(6).toString('hex')}.tmp`
-        try {
-          await copyFile(join(from, n), tmp)
-          await rename(tmp, dest)
-        } catch (e) {
-          await rm(tmp, { force: true }).catch(() => undefined)
-          throw e
-        }
-      }
+      mkdirSync(dirname(listFile), { recursive: true })
+      writeFileSync(tmp, JSON.stringify({ folders: previous }), 'utf8')
+      renameSync(tmp, listFile)
     } catch (e) {
-      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return // nothing stored there
-      const msg = `Stored pictures could not be copied to the new library folder: ${e instanceof Error ? e.message : String(e)}`
-      if (opts.onCopyError) opts.onCopyError(msg)
-      else console.error(msg)
+      try {
+        rmSync(tmp, { force: true })
+      } catch {
+        /* nothing to clean */
+      }
+      report(`The list of earlier library folders could not be saved: ${e instanceof Error ? e.message : String(e)}`)
     }
   }
+  function report(msg: string): void {
+    if (opts.onCopyError) opts.onCopyError(msg)
+    else console.error(msg)
+  }
+
+  /** Copies each picture with its description as a pair (picture first, so a description never lacks its picture),
+   *  skipping pairs already there. True when nothing is left to copy. */
+  const copyInputs = async (from: string, to: string): Promise<boolean> => {
+    const put = async (src: string, dest: string): Promise<void> => {
+      if (existsSync(dest)) return
+      const tmp = `${dest}.${randomBytes(6).toString('hex')}.tmp`
+      try {
+        await copyFile(src, tmp)
+        await rename(tmp, dest)
+      } catch (e) {
+        await rm(tmp, { force: true }).catch(() => undefined)
+        throw e
+      }
+    }
+    try {
+      const names = new Set(await readdir(from))
+      await mkdir(to, { recursive: true })
+      for (const n of names) {
+        const m = /^([0-9a-f]{64})\.png$/.exec(n)
+        if (!m) continue
+        await put(join(from, n), join(to, n))
+        if (names.has(`${m[1]}.json`)) await put(join(from, `${m[1]}.json`), join(to, `${m[1]}.json`))
+      }
+      return true
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return true // nothing stored there
+      report(`Stored pictures could not be copied to the new library folder: ${e instanceof Error ? e.message : String(e)}`)
+      return false
+    }
+  }
+
+  const scheduleCopy = (oldLibrary: string): void => {
+    copying = copying.then(async () => {
+      const cur = seen
+      if (oldLibrary === cur) return
+      const ok = await copyInputs(join(oldLibrary, 'Inputs'), join(cur, 'Inputs'))
+      // only drop the folder if the library did not move again meanwhile and everything arrived
+      if (ok && cur === seen) {
+        previous = previous.filter((d) => d !== oldLibrary)
+        saveList()
+      }
+    })
+  }
+
+  try {
+    if (listFile && existsSync(listFile)) {
+      const j = JSON.parse(readFileSync(listFile, 'utf8')) as { folders?: unknown }
+      if (Array.isArray(j.folders)) previous = j.folders.filter((d): d is string => typeof d === 'string' && d !== '' && d !== seen)
+    }
+  } catch {
+    /* an unreadable list is the same as none */
+  }
+  for (const d of [...previous]) scheduleCopy(d)
 
   /** Notices a changed library folder. Called at the start of every operation. */
   const follow = (): string => {
@@ -81,11 +141,10 @@ export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
     if (cur !== seen) {
       const old = seen
       seen = cur
-      const at = previous.indexOf(cur)
-      if (at >= 0) previous.splice(at, 1)
-      if (!previous.includes(old)) previous.unshift(old)
-      const [from, to] = [join(old, 'Inputs'), join(cur, 'Inputs')]
-      copying = copying.then(() => copyInputs(from, to))
+      previous = previous.filter((d) => d !== cur && d !== old)
+      previous.unshift(old)
+      saveList()
+      for (const d of [...previous]) scheduleCopy(d)
     }
     return join(cur, 'Inputs')
   }
@@ -96,13 +155,14 @@ export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
     json: join(dir(), `${stem}.json`)
   })
 
-  /** Where a stored picture is now: the current folder, else an earlier one the copy has not left yet. */
+  /** Where a stored picture is now: the current folder when it has the picture and its description, else an earlier
+   *  folder that has both (the copy has not reached it yet). */
   const locate = (stem: string): { png: string; json: string } => {
     const cur = filePaths(stem)
-    if (existsSync(cur.png)) return cur
+    if (existsSync(cur.png) && existsSync(cur.json)) return cur
     for (const d of previous) {
       const p = { png: join(d, 'Inputs', `${stem}.png`), json: join(d, 'Inputs', `${stem}.json`) }
-      if (existsSync(p.png)) return p
+      if (existsSync(p.png) && existsSync(p.json)) return p
     }
     return cur
   }
@@ -142,6 +202,7 @@ export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
 
   const store: CopyingInputStore = {
     whenCopied: () => copying,
+    libraryChanged: () => void follow(),
 
     async add(png, kind) {
       if (kind !== 'image' && kind !== 'mask') throw new Error('The input kind must be image or mask.')

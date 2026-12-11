@@ -1306,8 +1306,10 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         // a definite no: nothing was queued
         unconfirmed.delete(job.id)
         for (const st of stops.filter((x) => x.jobId === job.id && x.promptId === promptId)) stops.splice(stops.indexOf(st), 1)
-        // the refusal may be about an input the server no longer has (its input folder cleaned): upload again next time
-        if ((built.inputs ?? []).length > 0) forgetUploads(rt.handle.config.id)
+        // the refusal may be about an input the server no longer has (its input folder cleaned): this job's inputs
+        // are uploaded again next time. Only its own hashes go (no epoch bump), so other uploads are not disturbed.
+        const mine = uploaded.get(rt.handle.config.id)
+        for (const ref of built.inputs ?? []) mine?.delete(ref.slice('input:'.length))
         if (!TERMINAL.has(job.state)) finish(job, 'failed', describeComfyError(e))
         writeNow()
         return
