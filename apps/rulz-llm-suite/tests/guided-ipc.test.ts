@@ -89,7 +89,7 @@ const ok = (r: GuidedSaveDocResult): Extract<GuidedSaveDocResult, { ok: true }> 
 describe('guided:start, guided:get, guided:setSetup', () => {
   it('makes a project a guided story, lists the entries that name a wizard, and refuses a stale rev', async () => {
     const t = await setup()
-    expect(await t.call<GuidedGetResult>('guided:get', t.folder)).toEqual({ story: null, damaged: null, docs: [], plan: null, planDamaged: null })
+    expect(await t.call<GuidedGetResult>('guided:get', t.folder)).toEqual({ story: null, damaged: null, docs: [], plan: null, planDamaged: null, sceneRanges: true })
     const story = await t.call<GuidedStory>('guided:start', t.folder, { planning: 'full', length: 'short', continuityModelId: null })
     expect(story.rev).toBe(1)
     t.write('bible/vault.md', '---\nname: Vault\nkind: other\ntemplate: item\n---\nOld.\n')

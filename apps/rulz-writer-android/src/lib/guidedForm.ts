@@ -1,6 +1,6 @@
-import type { GuidedAssistRequest, GuidedExtraBlock, GuidedLength, GuidedPlanning, GuidedSaveDocRequest, GuidedSaveTarget, GuidedSizeKey, GuidedStory, GuidedTemplateId, GuidedValues } from '@shared/guided'
+import type { GuidedAssistRequest, GuidedExtraBlock, GuidedLength, GuidedPlanning, GuidedSaveDocRequest, GuidedSaveTarget, GuidedSceneRange, GuidedSizeKey, GuidedStory, GuidedTemplateId, GuidedValues } from '@shared/guided'
 import { GUIDED_OVERVIEW_ID, GUIDED_SIZE_KEYS, guidedSizeProblem } from '@shared/guided'
-import { lengthDefaults } from '@shared/guidedPlan'
+import { lengthDefaults, sceneRangeFromFields, storedSceneRange } from '@shared/guidedPlan'
 import { bodyToForm, cleanValue, emptyValues, GUIDED_TEMPLATES, joinEnding, splitEnding, SUMMARY_FIELD_ID, type GuidedEndingChoice } from '@shared/guidedTemplates'
 
 // The wizard form on the phone: the pure part (reading a file into a form, what changed, the save request). The
@@ -17,7 +17,23 @@ export function fileBody(fileText: string): string {
 
 export type ProjectFields = { title: string; povTense: string }
 /** The story setup the overview form edits. The three size numbers are null while they follow the story length. */
-export type SetupFields = { length: GuidedLength; planning: GuidedPlanning; chapters: number | null; scenesPerChapter: number | null; wordsPerScene: number | null }
+export type SetupFields = {
+  length: GuidedLength
+  planning: GuidedPlanning
+  chapters: number | null
+  scenesPerChapter: number | null
+  wordsPerScene: number | null
+  /** 0.58.0: the story's own scene range per chapter (an exact count is n-n); null follows the length. Used only when the computer has `sceneRanges`. */
+  sceneRange: GuidedSceneRange | null
+}
+
+/** The From / To texts of a scene range: an exact count fills From only; null leaves both empty. */
+export function sceneFieldsOf(range: GuidedSceneRange | null): { from: string; to: string } {
+  if (!range) return { from: '', to: '' }
+  return range.min === range.max ? { from: String(range.min), to: '' } : { from: String(range.min), to: String(range.max) }
+}
+
+export const sameRange = (a: GuidedSceneRange | null, b: GuidedSceneRange | null): boolean => (a === null || b === null ? a === b : a.min === b.min && a.max === b.max)
 
 export interface GuidedForm {
   /** Names this opened form (kept when a new entry becomes an entry), so answers and suggestions find their own form. */
@@ -43,6 +59,10 @@ export interface GuidedForm {
   setupBefore: SetupFields | null
   /** Story size fields whose text is not a whole number (yet): the text as typed, refused at Save. */
   sizeText: Partial<Record<GuidedSizeKey, string>>
+  /** The computer knows scene ranges (guided:get `sceneRanges`): Scenes per chapter is a From / To pair, saved as `sceneRange`. */
+  sceneRanges: boolean
+  /** The From / To text as typed; missing = as the setup's range shows it. */
+  sceneText?: { from: string; to: string }
   rev: number | null
   readOnly: boolean
 }
@@ -62,7 +82,8 @@ export function setupOf(story: GuidedStory | null): SetupFields | null {
         planning: story.setup.planning,
         chapters: story.setup.chapters ?? null,
         scenesPerChapter: story.setup.scenesPerChapter ?? null,
-        wordsPerScene: story.setup.wordsPerScene ?? null
+        wordsPerScene: story.setup.wordsPerScene ?? null,
+        sceneRange: storedSceneRange(story.setup)
       }
     : null
 }
@@ -75,6 +96,8 @@ export interface FormSource {
   file: { text: string; hash: string; readOnly: boolean } | null
   project: ProjectFields
   story: GuidedStory | null
+  /** The computer has `sceneRanges` (from guided:get); missing = an older computer. */
+  sceneRanges?: boolean
 }
 
 /** Opens a form over a file (or an empty one for a new entry). */
@@ -98,6 +121,7 @@ export function openForm(src: FormSource): GuidedForm {
     setup,
     setupBefore: setup ? { ...setup } : null,
     sizeText: {},
+    sceneRanges: src.sceneRanges === true,
     rev: setup && src.story ? src.story.rev : null,
     readOnly: src.file?.readOnly ?? false
   }
@@ -113,13 +137,17 @@ export function styleProjectPov(form: GuidedForm): string | null {
 }
 
 /** Whether the setup the form holds differs from the one it was based on (typed size text that is not a number counts). */
-export function setupDirty(form: Pick<GuidedForm, 'setup' | 'setupBefore' | 'sizeText'>): boolean {
+export function setupDirty(form: Pick<GuidedForm, 'setup' | 'setupBefore' | 'sizeText' | 'sceneRanges' | 'sceneText'>): boolean {
   if (!form.setup || !form.setupBefore) return false
   if (Object.keys(form.sizeText).length > 0) return true
   const a = form.setup
   const b = form.setupBefore
-  return a.length !== b.length || a.planning !== b.planning || GUIDED_SIZE_KEYS.some((k) => a[k] !== b[k])
+  if (form.sceneRanges && (sceneProblem(form) !== null || !sameRange(a.sceneRange, b.sceneRange))) return true
+  return a.length !== b.length || a.planning !== b.planning || sizeKeysOf(form).some((k) => a[k] !== b[k])
 }
+
+/** The size numbers saved one by one: with scene ranges the scenes per chapter are the From / To pair instead. */
+export const sizeKeysOf = (form: Pick<GuidedForm, 'sceneRanges'>): GuidedSizeKey[] => GUIDED_SIZE_KEYS.filter((k) => !(form.sceneRanges && k === 'scenesPerChapter'))
 
 export function isFormDirty(form: GuidedForm): boolean {
   if (form.name.trim() !== form.nameBefore.trim()) return true
@@ -187,13 +215,46 @@ export function useDefaultSize(form: GuidedForm, key: GuidedSizeKey): GuidedForm
 /** Picking a length fills all three numbers with that length's defaults and saves them as null. */
 export function pickLength(form: GuidedForm, length: GuidedLength): GuidedForm {
   if (!form.setup) return form
-  return { ...form, setup: { ...form.setup, length, chapters: null, scenesPerChapter: null, wordsPerScene: null }, sizeText: {} }
+  const { sceneText: _typed, ...rest } = form
+  return { ...rest, setup: { ...form.setup, length, chapters: null, scenesPerChapter: null, wordsPerScene: null, sceneRange: null }, sizeText: {} }
+}
+
+/** What the From / To fields show: the text being typed, else the setup's range. */
+export function sceneShown(form: Pick<GuidedForm, 'setup' | 'sceneText'>): { from: string; to: string } {
+  return form.sceneText ?? sceneFieldsOf(form.setup?.sceneRange ?? null)
+}
+
+/** The sentence under the From / To pair when the text is not a valid pair, else null. Both empty is valid (the length's default). */
+export function sceneProblem(form: Pick<GuidedForm, 'sceneRanges' | 'sceneText'>): string | null {
+  if (!form.sceneRanges || !form.sceneText) return null
+  const r = sceneRangeFromFields(form.sceneText.from, form.sceneText.to)
+  return 'problem' in r ? r.problem : null
+}
+
+/** A typed From or To. A valid pair becomes the setup's range (null when both are empty); an invalid one is kept as text and refused at Save. */
+export function setSceneText(form: GuidedForm, field: 'from' | 'to', text: string): GuidedForm {
+  if (!form.setup) return form
+  const sceneText = { ...sceneShown(form), [field]: text }
+  const r = sceneRangeFromFields(sceneText.from, sceneText.to)
+  return { ...form, sceneText, setup: 'range' in r ? { ...form.setup, sceneRange: r.range } : form.setup }
+}
+
+/** Use default: the story follows the story length's scenes per chapter again (saved as null). */
+export function useDefaultScenes(form: GuidedForm): GuidedForm {
+  if (!form.setup) return form
+  const { sceneText: _typed, ...rest } = form
+  return { ...rest, setup: { ...form.setup, sceneRange: null } }
 }
 
 /** The sentence that refuses a size number before Save (it names the limits), or null. */
-export function sizeRefusal(form: Pick<GuidedForm, 'template' | 'setup' | 'sizeText'>): string | null {
+export function sizeRefusal(form: Pick<GuidedForm, 'template' | 'setup' | 'sizeText' | 'sceneRanges' | 'sceneText'>): string | null {
   if (form.template !== 'overview' || !form.setup) return null
   for (const key of GUIDED_SIZE_KEYS) {
+    if (form.sceneRanges && key === 'scenesPerChapter') {
+      const problem = sceneProblem(form)
+      if (problem) return problem
+      continue
+    }
     if (form.sizeText[key] !== undefined) return guidedSizeProblem(key, form.sizeText[key])
     const problem = guidedSizeProblem(key, form.setup[key])
     if (problem) return problem
@@ -232,7 +293,9 @@ export function buildSaveRequest(folder: string, form: GuidedForm): GuidedSaveDo
     const patch: NonNullable<GuidedSaveDocRequest['setupPatch']> = {}
     if (form.setup.length !== form.setupBefore.length) patch.length = form.setup.length
     if (form.setup.planning !== form.setupBefore.planning) patch.planning = form.setup.planning
-    for (const key of GUIDED_SIZE_KEYS) if (form.setup[key] !== form.setupBefore[key]) patch[key] = form.setup[key]
+    for (const key of sizeKeysOf(form)) if (form.setup[key] !== form.setupBefore[key]) patch[key] = form.setup[key]
+    // A computer with scene ranges gets only `sceneRange` for this field, never `scenesPerChapter` with it.
+    if (form.sceneRanges && !sameRange(form.setup.sceneRange, form.setupBefore.sceneRange)) patch.sceneRange = form.setup.sceneRange
     if (Object.keys(patch).length > 0) {
       req.setupPatch = patch
       req.rev = form.rev

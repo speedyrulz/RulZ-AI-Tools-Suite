@@ -372,9 +372,10 @@ describe('phone chapter guide: jobs', () => {
   })
 
   it('the Plan sheets start at the story size', async () => {
-    expect(plan.planDefaults(story())).toEqual({ chapters: 20, scenesPerChapter: 2, wordsPerScene: 3750 })
-    expect(plan.planDefaults(story({ length: 'short' }))).toEqual({ chapters: 3, scenesPerChapter: 2, wordsPerScene: 1800 })
-    expect(plan.planDefaults(story({ length: 'novella', chapters: 12 }))).toEqual({ chapters: 12, scenesPerChapter: 3, wordsPerScene: 2250 })
+    // Desktop 0.58.0's storySize() also gives the story's scene range (exact for every length preset).
+    expect(plan.planDefaults(story())).toEqual({ chapters: 20, scenesPerChapter: 2, wordsPerScene: 3750, sceneRange: { min: 2, max: 2 } })
+    expect(plan.planDefaults(story({ length: 'short' }))).toEqual({ chapters: 3, scenesPerChapter: 2, wordsPerScene: 1800, sceneRange: { min: 2, max: 2 } })
+    expect(plan.planDefaults(story({ length: 'novella', chapters: 12 }))).toEqual({ chapters: 12, scenesPerChapter: 3, wordsPerScene: 2250, sceneRange: { min: 3, max: 3 } })
     expect(plan.planDefaults(null).chapters).toBe(20)
   })
 })

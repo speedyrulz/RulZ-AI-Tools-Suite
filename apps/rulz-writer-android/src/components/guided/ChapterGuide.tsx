@@ -3,11 +3,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import type { NovelScene } from '@shared/novel'
 import { findScene } from '@shared/novelOutline'
-import type { GuidedChapterState } from '@shared/guidedPlan'
+import { sceneRangeLabel, type chapterSceneRange, type GuidedChapterState } from '@shared/guidedPlan'
+import { sceneFieldsOf } from '../../lib/guidedForm'
 import {
   canPlanScenes,
   canRedo,
   chapterInfos,
+  chapterRangeView,
   PLAN_UPDATE_MESSAGE,
   planDefaults,
   remainingChapters,
@@ -25,6 +27,7 @@ import { useGuidedScene } from '../../stores/guidedScene'
 import { useProject } from '../../stores/project'
 import { useUi } from '../../stores/ui'
 import { Badge, Button, IconButton, Sheet } from '../ui'
+import { ChapterScenesSheet } from './ChapterScenesSheet'
 import { ChapterEditSheet, SceneEditSheet } from './EditSheets'
 import { JobStrip } from './JobStrip'
 import { Header } from './parts'
@@ -60,6 +63,15 @@ export function ChapterGuideScreen() {
   const remaining = remainingChapters(infos)
   const size = planDefaults(story)
   const planning = supported && !damaged
+  const sceneRanges = useGuidedPlan((s) => s.sceneRanges)
+  const [scenesFor, setScenesFor] = useState<string | null>(null)
+  /** A chapter's scene range: its own, else the story's; null on a computer without scene ranges. */
+  const rangeOf = (chapterId: string): ReturnType<typeof chapterSceneRange> | null => chapterRangeView(sceneRanges, plan, damaged, story, chapterId)
+  /** The Plan scenes sheet for a chapter: From / To start at its range (this run only); an older computer gets the count. */
+  const scenesAsk = (chapterId: string, chapterTitle: string): PlanAsk => {
+    const r = rangeOf(chapterId)
+    return { kind: 'scenes', chapterId, chapterTitle, count: size.scenesPerChapter, ...(r ? sceneFieldsOf(r.range) : {}), note: '' }
+  }
   const noChapters = infos.every((i) => i.state === 'blank')
   // S3: an approved scene whose continuity is blocked, failed or only partly saved holds nothing back; it shows as a line with a link (11.7).
   const sceneList = useGuidedScene((s) => s.list)
@@ -93,7 +105,7 @@ export function ChapterGuideScreen() {
       setOpen((s) => new Set(s).add(intent.chapterId!))
       const info = infos.find((i) => i.chapter.id === intent.chapterId)
       if (intent.action === 'planScenes' && info && canPlanScenes(info) && planning) {
-        setAsk({ kind: 'scenes', chapterId: info.chapter.id, chapterTitle: info.chapter.title, count: size.scenesPerChapter, note: '' })
+        setAsk(scenesAsk(info.chapter.id, info.chapter.title))
       }
     }
     if (intent.action === 'planChapters' && planning) setAsk({ kind: 'chapters', count: size.chapters, note: '' })
@@ -169,6 +181,7 @@ export function ChapterGuideScreen() {
             <ChapterCard
               key={info.chapter.id}
               info={info}
+              scenes={rangeOf(info.chapter.id)}
               count={infos.length}
               expanded={open.has(info.chapter.id)}
               onToggle={() => toggle(info.chapter.id)}
@@ -184,6 +197,7 @@ export function ChapterGuideScreen() {
       </div>
 
       <PlanSheet ask={ask} setAsk={setAsk} />
+      {scenesFor && <ChapterScenesSheet key={scenesFor} chapterId={scenesFor} title={infos.find((i) => i.chapter.id === scenesFor)?.chapter.title ?? ''} onClose={() => setScenesFor(null)} />}
       {editChapter && <ChapterEditSheet key={editChapter} chapterId={editChapter} onClose={() => setEditChapter(null)} />}
       {editScene && <SceneEditSheet key={editScene} sceneId={editScene} onClose={() => setEditScene(null)} />}
 
@@ -206,10 +220,15 @@ export function ChapterGuideScreen() {
               </Button>
               <Button
                 disabled={!planning || busy || !canPlanScenes(menuChapter)}
-                onClick={() => (setMenu(null), setAsk({ kind: 'scenes', chapterId: menuChapter.chapter.id, chapterTitle: menuChapter.chapter.title, count: size.scenesPerChapter, note: '' }))}
+                onClick={() => (setMenu(null), setAsk(scenesAsk(menuChapter.chapter.id, menuChapter.chapter.title)))}
               >
                 <Sparkles size={16} /> {menuChapter.state === 'planned' ? 'Plan scenes again' : 'Plan scenes'}
               </Button>
+              {sceneRanges && menuChapter.state !== 'written' && (
+                <Button disabled={!planning} onClick={() => (setMenu(null), setScenesFor(menuChapter.chapter.id))}>
+                  Scenes per chapter...
+                </Button>
+              )}
               <Button
                 disabled={!planning || busy || !canRedo(menuChapter)}
                 onClick={() => (setMenu(null), setAsk({ kind: 'redo', chapterId: menuChapter.chapter.id, chapterTitle: menuChapter.chapter.title, note: '' }))}
@@ -271,6 +290,7 @@ export function ChapterGuideScreen() {
 
 function ChapterCard({
   info,
+  scenes,
   count,
   expanded,
   onToggle,
@@ -282,6 +302,8 @@ function ChapterCard({
   words
 }: {
   info: ChapterInfo
+  /** The chapter's scene range (own or the story's); null on a computer without scene ranges. */
+  scenes: { range: { min: number; max: number }; own: boolean } | null
   count: number
   expanded: boolean
   onToggle: () => void
@@ -322,6 +344,7 @@ function ChapterCard({
               {info.pending && <Badge tone="accent">List waiting</Badge>}
               {info.redo && <Badge tone="accent">New version waiting</Badge>}
             </span>
+            {scenes && <span className="mt-1 block text-[12.5px] text-faint">{`${sceneRangeLabel(scenes.range)}${scenes.own ? '' : ' (story default)'}`}</span>}
           </span>
         </button>
         <IconButton label={`Options for ${title}`} onClick={onMenu}>

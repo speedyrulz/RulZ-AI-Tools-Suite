@@ -6,11 +6,15 @@
 import { isAbsolute, resolve } from 'node:path'
 import { parseEntry } from '@shared/frontMatter'
 import {
+  GUIDED_CHAPTER_GONE_MESSAGE,
   GUIDED_OVERVIEW_ID,
   GUIDED_PLAN_LIMITS,
+  GUIDED_SCENE_RANGE_MESSAGE,
   GUIDED_SIZE_KEYS,
   GUIDED_STALE_MESSAGE,
   isGuidedTemplateId,
+  isSceneRange,
+  sceneRangeOf,
   type GuidedApplyRequest,
   type GuidedApplyResult,
   type GuidedBookResult,
@@ -27,7 +31,10 @@ import {
   type GuidedSaveDocResult,
   type GuidedSaveTarget,
   type GuidedSceneChange,
+  type GuidedSceneRange,
   type GuidedSceneResult,
+  type GuidedSetChapterScenesRequest,
+  type GuidedSetChapterScenesResult,
   type GuidedSetup,
   type GuidedStory,
   type GuidedTemplateId,
@@ -154,6 +161,15 @@ function folderArg(v: unknown): string {
   return v
 }
 
+/** 0.58.0 (docs/guided-writing-design.md 13): checks a guided:setChapterScenes request (window or phone). */
+export function checkChapterScenesRequest(raw: unknown): GuidedSetChapterScenesRequest {
+  if (!isRecord(raw)) throw new Error('The request is missing.')
+  const folder = folderArg(raw.folder)
+  if (typeof raw.chapterId !== 'string' || !raw.chapterId || raw.chapterId.length > 200) throw new Error('The chapter is missing.')
+  if (raw.range !== null && !isSceneRange(raw.range)) throw new Error(GUIDED_SCENE_RANGE_MESSAGE)
+  return { folder, chapterId: raw.chapterId, range: raw.range === null ? null : sceneRangeOf(raw.range) }
+}
+
 function valuesArg(raw: unknown, what: string): GuidedValues {
   if (raw === undefined || raw === null) return {}
   if (!isRecord(raw)) throw new Error(`${what} must be a list of fields.`)
@@ -236,6 +252,8 @@ export function checkSaveDocRequest(raw: unknown): GuidedSaveDocRequest {
     if (s.length !== undefined) patch.length = s.length
     if (s.planning !== undefined) patch.planning = s.planning
     for (const key of GUIDED_SIZE_KEYS) if (s[key] !== undefined) patch[key] = s[key]
+    // 0.58.0 (13): checkSetupPatch refused a patch with both this and scenesPerChapter.
+    if (s.sceneRange !== undefined) patch.sceneRange = s.sceneRange
     if (Object.keys(patch).length > 0) {
       if (req.rev === undefined) throw new Error('The save does not say which version of the guided story it is based on.')
       req.setupPatch = patch
@@ -547,7 +565,8 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
       plan = p.plan ? prunePlan(p.plan, st.outline) : null
       planDamaged = p.damaged
     }
-    return { story: g.story, damaged: g.damaged, docs, plan, planDamaged }
+    // sceneRanges (0.58.0, 13): this computer knows scene ranges; a phone checks it before showing them.
+    return { story: g.story, damaged: g.damaged, docs, plan, planDamaged, sceneRanges: true }
   }
 
   /** Accept, steps 1-6 of docs/guided-writing-design.md 10.2 (on the project's queue, as the caller's origin). */
@@ -717,6 +736,28 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
   const clearCheck = async (folder: string): Promise<void> => {
     const st = await writable(folder)
     await store.updatePlan(st.folder, st.outline, (plan) => (plan.check ? { plan: { ...plan, check: null }, result: undefined } : { plan: null, result: undefined }))
+  }
+
+  /**
+   * 0.58.0 (docs/guided-writing-design.md 13): sets (or with null clears) a chapter's own scene range in plan.json.
+   * The chapter must be in the outline; last write wins. Writes nothing when the range is already the one asked for.
+   */
+  const setChapterScenes = async (req: GuidedSetChapterScenesRequest): Promise<GuidedSetChapterScenesResult> => {
+    const st = await writable(req.folder)
+    if (!findChapter(st.outline, req.chapterId)) throw new Error(GUIDED_CHAPTER_GONE_MESSAGE)
+    const out = await store.updatePlan(st.folder, st.outline, (plan) => {
+      const old: GuidedSceneRange | undefined = plan.chapterScenes?.[req.chapterId]
+      if (req.range === null ? old === undefined : old !== undefined && old.min === req.range.min && old.max === req.range.max) {
+        return { plan: null, result: undefined }
+      }
+      const ranges: Record<string, GuidedSceneRange> = { ...(plan.chapterScenes ?? {}) }
+      if (req.range === null) delete ranges[req.chapterId]
+      else ranges[req.chapterId] = req.range
+      const { chapterScenes: _old, ...rest } = plan
+      void _old
+      return { plan: Object.keys(ranges).length > 0 ? { ...rest, chapterScenes: ranges } : (rest as GuidedPlanFile), result: undefined }
+    })
+    return { plan: prunePlan(out.plan, st.outline) }
   }
 
   /** All checks, before anything is written. */
@@ -942,6 +983,11 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
     },
     'guided:dropProposal': async (owner, folder, proposalId) => serial(folderArg(folder), () => runAs(origin(owner), () => dropProposal(folderArg(folder), proposalId))),
     'guided:clearCheck': async (owner, folder) => serial(folderArg(folder), () => runAs(origin(owner), () => clearCheck(folderArg(folder)))),
+    // ---- 0.58.0 (docs/guided-writing-design.md 13)
+    'guided:setChapterScenes': async (owner, raw) => {
+      const req = checkChapterScenesRequest(raw)
+      return serial(req.folder, () => runAs(origin(owner), () => setChapterScenes(req)))
+    },
     // ---- S3 (docs/guided-writing-design.md 11.3)
     // Reads write nothing and take no queue (11.2); every changing call runs on the per-project queue, as the caller.
     'guided:scenes': async (_owner, folder) => scenes.list(folderArg(folder)),

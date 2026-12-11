@@ -10,6 +10,9 @@ import {
   isDirty,
   longSceneNote,
   needsName,
+  sceneHints,
+  scenesAreOwn,
+  scenesProblem,
   shownSize,
   sizeProblem
 } from '../../../lib/guidedForm'
@@ -302,6 +305,55 @@ export function WizardForm({ draftKey }: { draftKey: string }) {
               <div className="space-y-1.5" role="group" aria-label="Story size">
                 <div className="grid grid-cols-3 gap-3">
                   {GUIDED_SIZE_KEYS.map((key) => {
+                    if (key === 'scenesPerChapter') {
+                      const problem = scenesProblem(d.form)
+                      const hints = sceneHints(d.form.length)
+                      const [min, max] = GUIDED_SIZE_LIMITS.scenesPerChapter
+                      const own = scenesAreOwn(d.form)
+                      const hintId = `${d.key}-size-scenes-hint`
+                      return (
+                        <div key={key} className="space-y-1" role="group" aria-label={GUIDED_SIZE_LABELS[key]}>
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-[13px]">{GUIDED_SIZE_LABELS[key]}</span>
+                            {own && (
+                              <button type="button" className="text-[11px] text-link hover:underline disabled:opacity-45" disabled={locked} onClick={() => store.resetScenes(d.key)}>
+                                Use default
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Input
+                              id={`${d.key}-size-scenes-from`}
+                              aria-label="Scenes per chapter, from"
+                              inputMode="numeric"
+                              className="tabular-nums"
+                              value={d.form.scenes.from}
+                              placeholder={`From ${hints.from}`}
+                              disabled={locked}
+                              aria-invalid={problem ? true : undefined}
+                              aria-describedby={hintId}
+                              onChange={(e) => store.setScenes(d.key, 'from', e.target.value)}
+                            />
+                            <span className="text-[11px] text-faint">to</span>
+                            <Input
+                              id={`${d.key}-size-scenes-to`}
+                              aria-label="Scenes per chapter, to"
+                              inputMode="numeric"
+                              className="tabular-nums"
+                              value={d.form.scenes.to}
+                              placeholder={`To ${hints.to}`}
+                              disabled={locked}
+                              aria-invalid={problem ? true : undefined}
+                              aria-describedby={hintId}
+                              onChange={(e) => store.setScenes(d.key, 'to', e.target.value)}
+                            />
+                          </div>
+                          <div id={hintId} className={cn('text-[11px]', problem ? 'text-danger-text' : 'text-faint')}>
+                            {problem ?? `${min} to ${max}${own ? '. One number is an exact count.' : ', from the length'}`}
+                          </div>
+                        </div>
+                      )
+                    }
                     const problem = sizeProblem(d.form, key)
                     const own = d.form.size[key] !== null
                     const [min, max] = GUIDED_SIZE_LIMITS[key]

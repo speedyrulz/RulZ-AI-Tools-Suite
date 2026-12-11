@@ -5,6 +5,9 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_GUIDED_SETUP,
+  GUIDED_CHAPTER_GONE_MESSAGE,
+  GUIDED_SCENE_RANGE_MESSAGE,
+  applySetupPatch,
   type GuidedApplyRequest,
   type GuidedApplyResult,
   type GuidedChaptersProposal,
@@ -15,10 +18,11 @@ import {
   type GuidedRedoProposal,
   type GuidedSaveDocRequest,
   type GuidedScenesProposal,
+  type GuidedSetChapterScenesRequest,
   type GuidedSetup,
   type GuidedStory
 } from '../src/shared/guided'
-import { emptyPlan, readiness, storySize } from '../src/shared/guidedPlan'
+import { emptyPlan, readiness, sceneRangeFromFields, storySize } from '../src/shared/guidedPlan'
 import type { NovelChapter, NovelProjectState, NovelScene } from '../src/shared/novel'
 
 const invokeMock = vi.fn(async (_channel: string, ..._args: unknown[]) => undefined as unknown)
@@ -65,11 +69,20 @@ import {
   formFromFile,
   isDirty,
   longSceneNote,
+  type GuidedForm,
   refusedValue,
+  sceneHints,
+  sceneTextOf,
+  sceneTextOfRange,
+  scenesAreOwn,
+  scenesProblem,
+  scenesValue,
   shownSize,
   sizeProblem,
+  useSceneDefault,
   useSizeDefault,
   withLength,
+  withSceneText,
   withSizeText,
   withFieldText,
   itemCaption,
@@ -81,6 +94,8 @@ import {
   applyRequest,
   chapterRows,
   canStartWriting,
+  chapterScenesLine,
+  countFromText,
   dialogPrefill,
   dialogProblem,
   dialogRequest,
@@ -91,6 +106,7 @@ import {
   missingNames,
   moveCard,
   pendingText,
+  planAllScenesText,
   planJobLabel,
   remainingToPlan,
   removeCard,
@@ -386,9 +402,24 @@ describe('the Plan dialogs', () => {
     expect(dialogPrefill(d, setup({ length: 'novel' }), outline, {})).toEqual({ count: 20 })
     expect(dialogPrefill(d, setup({ length: 'novel', chapters: 12 }), outline, {})).toEqual({ count: 12 })
     const scenes = { kind: 'scenes', chapterId: 'c1' } as const
-    expect(dialogPrefill(scenes, setup({ length: 'novella' }), outline, {})).toEqual({ count: 3 })
-    expect(dialogPrefill(scenes, setup({ length: 'novella', scenesPerChapter: 5 }), outline, {})).toEqual({ count: 5 })
-    expect(dialogPrefill({ kind: 'all', chapterId: null }, setup({ length: 'short' }), outline, {})).toEqual({ count: 2 })
+    expect(dialogPrefill(scenes, setup({ length: 'novella' }), outline, {})).toEqual({ count: 3, range: { min: 3, max: 3 } })
+    expect(dialogPrefill(scenes, setup({ length: 'novella', scenesPerChapter: 5 }), outline, {})).toEqual({ count: 5, range: { min: 5, max: 5 } })
+    expect(dialogPrefill({ kind: 'all', chapterId: null }, setup({ length: 'short' }), outline, {})).toEqual({ count: 2, range: { min: 2, max: 2 } })
+  })
+
+  it('Plan scenes starts from the chapter range: its own, else the story range', () => {
+    const scenes = { kind: 'scenes', chapterId: 'c1' } as const
+    const story = setup({ length: 'novella', scenesPerChapter: 3, sceneRange: { min: 3, max: 6 } })
+    expect(dialogPrefill(scenes, story, outline, {})).toEqual({ count: 3, range: { min: 3, max: 6 } })
+    const plan = { chapterScenes: { c1: { min: 2, max: 4 } } }
+    expect(dialogPrefill(scenes, story, outline, {}, plan)).toEqual({ count: 2, range: { min: 2, max: 4 } })
+    // another chapter has no entry: the story's range; Plan all remaining always shows the story's
+    expect(dialogPrefill({ kind: 'scenes', chapterId: 'c2' }, story, outline, {}, plan)).toEqual({ count: 3, range: { min: 3, max: 6 } })
+    expect(dialogPrefill({ kind: 'all', chapterId: null }, story, outline, {}, plan)).toEqual({ count: 3, range: { min: 3, max: 6 } })
+    // the dialog shows an exact count in From alone
+    expect(sceneTextOfRange({ min: 2, max: 4 })).toEqual({ from: '2', to: '4' })
+    expect(sceneTextOfRange({ min: 4, max: 4 })).toEqual({ from: '4', to: '' })
+    expect(sceneTextOfRange(null)).toEqual({ from: '', to: '' })
   })
 
   it('Plan chapters asks for the chapters still missing when some exist (at least one)', () => {
@@ -399,21 +430,84 @@ describe('the Plan dialogs', () => {
 
   it('build the planning request from the number and the note; redo needs a note', () => {
     expect(dialogRequest(FOLDER, { kind: 'chapters', chapterId: null }, 6, ' darker ')).toEqual({ kind: 'planChapters', folder: FOLDER, count: 6, note: 'darker' })
-    expect(dialogRequest(FOLDER, { kind: 'scenes', chapterId: 'c2' }, 4, '')).toEqual({ kind: 'planScenes', folder: FOLDER, chapterId: 'c2', count: 4, note: '' })
     expect(dialogRequest(FOLDER, { kind: 'all', chapterId: null }, 2, 'x')).toEqual({ kind: 'planAll', folder: FOLDER, note: 'x' })
     expect(dialogRequest(FOLDER, { kind: 'redo', chapterId: 'c2' }, 1, 'sharper')).toEqual({ kind: 'redoChapter', folder: FOLDER, chapterId: 'c2', note: 'sharper' })
-    expect(dialogRequest(FOLDER, { kind: 'scenes', chapterId: null }, 4, '')).toBeNull()
+    expect(dialogRequest(FOLDER, { kind: 'scenes', chapterId: null }, { min: 2, max: 4 }, '')).toBeNull()
     expect(dialogProblem({ kind: 'redo', chapterId: 'c2' }, null, '  ')).toMatch(/what to change/i)
     expect(dialogProblem({ kind: 'redo', chapterId: 'c2' }, null, 'sharper')).toBeNull()
     expect(dialogProblem({ kind: 'chapters', chapterId: null }, 101, '')).toMatch(/1 to 100/)
-    expect(dialogProblem({ kind: 'scenes', chapterId: 'c2' }, 13, '')).toMatch(/1 to 12/)
-    expect(dialogProblem({ kind: 'scenes', chapterId: 'c2' }, 12, '')).toBeNull()
+    expect(dialogProblem({ kind: 'chapters', chapterId: null }, null, '')).toMatch(/1 to 100/)
+  })
+
+  it('Plan scenes sends the range for this run, never a count; empty fields send neither', () => {
+    const d = { kind: 'scenes', chapterId: 'c2' } as const
+    expect(dialogRequest(FOLDER, d, { min: 3, max: 6 }, ' note ')).toEqual({ kind: 'planScenes', folder: FOLDER, chapterId: 'c2', range: { min: 3, max: 6 }, note: 'note' })
+    expect(dialogRequest(FOLDER, d, { min: 4, max: 4 }, '')).toEqual({ kind: 'planScenes', folder: FOLDER, chapterId: 'c2', range: { min: 4, max: 4 }, note: '' })
+    expect(dialogRequest(FOLDER, d, 4, '')).toEqual({ kind: 'planScenes', folder: FOLDER, chapterId: 'c2', range: { min: 4, max: 4 }, note: '' })
+    const none = dialogRequest(FOLDER, d, null, '')
+    expect(none).toEqual({ kind: 'planScenes', folder: FOLDER, chapterId: 'c2', note: '' })
+    expect(none).not.toHaveProperty('count')
+    expect(none).not.toHaveProperty('range')
+    expect(dialogRequest(FOLDER, d, { min: 3, max: 6 }, '')).not.toHaveProperty('count')
+  })
+
+  it('shows the sentence for a number out of range, in both dialogs, so Plan stays off', () => {
+    const chapters = { kind: 'chapters', chapterId: null } as const
+    const scenes = { kind: 'scenes', chapterId: 'c2' } as const
+    // the text of the Plan chapters field: a typed 101 or 0 or "abc" is not clamped, it is refused with the limits
+    expect(countFromText('101')).toBe(101)
+    expect(countFromText(' 8 ')).toBe(8)
+    expect(countFromText('')).toBeNull()
+    expect(countFromText('2.5')).toBeNull()
+    expect(countFromText('abc')).toBeNull()
+    expect(dialogProblem(chapters, countFromText('101'), '')).toBe('The number must be a whole number from 1 to 100.')
+    expect(dialogProblem(chapters, countFromText('0'), '')).toBe('The number must be a whole number from 1 to 100.')
+    expect(dialogProblem(chapters, countFromText('abc'), '')).toBe('The number must be a whole number from 1 to 100.')
+    expect(dialogProblem(chapters, countFromText('100'), '')).toBeNull()
+    expect(dialogProblem(chapters, countFromText('100'), 'x'.repeat(2001))).toMatch(/longer than 2,000/)
+    // Plan scenes: the From / To pair, with the pair's sentence
+    for (const [from, to] of [['13', ''], ['0', '3'], ['5', '3'], ['2', '13'], ['a', ''], ['', 'x'], ['2.5', '']] as const) {
+      expect(dialogProblem(scenes, { from, to }, '')).toBe(GUIDED_SCENE_RANGE_MESSAGE)
+    }
+    expect(dialogProblem(scenes, { from: '2', to: '12' }, '')).toBeNull()
+    expect(dialogProblem(scenes, { from: '12', to: '' }, '')).toBeNull()
+    expect(dialogProblem(scenes, { from: '', to: '' }, '')).toBeNull()
+    expect(dialogProblem(scenes, { from: '3', to: '6' }, 'x'.repeat(2001))).toMatch(/longer than 2,000/)
   })
 
   it('Try again repeats the job with the same note', () => {
     expect(tryAgainRequest(FOLDER, { ...chaptersProposal(), note: 'grim' })).toEqual({ kind: 'planChapters', folder: FOLDER, count: 3, note: 'grim' })
-    expect(tryAgainRequest(FOLDER, scenesProposal({ note: 'short' }))).toEqual({ kind: 'planScenes', folder: FOLDER, chapterId: 'c2', count: 2, note: 'short' })
     expect(tryAgainRequest(FOLDER, { ...redoProposal(), note: 'warmer' })).toEqual({ kind: 'redoChapter', folder: FOLDER, chapterId: 'c2', note: 'warmer' })
+  })
+
+  it('Try again on a scene list repeats the range it was asked with, or the count of an older list', () => {
+    const withRange = tryAgainRequest(FOLDER, scenesProposal({ note: 'short', range: { min: 3, max: 6 } }))
+    expect(withRange).toEqual({ kind: 'planScenes', folder: FOLDER, chapterId: 'c2', range: { min: 3, max: 6 }, note: 'short' })
+    expect(withRange).not.toHaveProperty('count')
+    const older = tryAgainRequest(FOLDER, scenesProposal({ note: 'short' }))
+    expect(older).toEqual({ kind: 'planScenes', folder: FOLDER, chapterId: 'c2', count: 2, note: 'short' })
+    expect(older).not.toHaveProperty('range')
+  })
+
+  it('Plan all remaining says each chapter uses its own range or the story\'s', () => {
+    expect(planAllScenesText(setup({ length: 'novella', scenesPerChapter: 3, sceneRange: { min: 3, max: 6 } }))).toBe("Each chapter uses its own scene range, or the story's (3-6 scenes) when it has none.")
+    expect(planAllScenesText(setup({ length: 'novella' }))).toBe("Each chapter uses its own scene range, or the story's (3 scenes) when it has none.")
+    expect(planAllScenesText(null)).toBe("Each chapter uses its own scene range, or the story's when it has none.")
+  })
+
+  it('the chapter row shows its scenes setting, marked when it is the story default', () => {
+    const story = setup({ length: 'novella', scenesPerChapter: 3, sceneRange: { min: 3, max: 6 } })
+    const plan = { chapterScenes: { c1: { min: 2, max: 4 }, c3: { min: 5, max: 5 } } }
+    expect(chapterScenesLine(plan, story, 'c1')).toEqual({ text: 'Scenes 2-4', own: true })
+    expect(chapterScenesLine(plan, story, 'c3')).toEqual({ text: 'Scenes 5', own: true })
+    expect(chapterScenesLine(plan, story, 'c2')).toEqual({ text: 'Scenes 3-6 (story default)', own: false })
+    // no plan (missing or damaged): the own range may be in the unreadable file, so no line at all
+    expect(chapterScenesLine(null, setup({ length: 'short' }), 'c2')).toBeNull()
+    expect(chapterScenesLine(undefined, story, 'c1')).toBeNull()
+    expect(chapterScenesLine({}, setup({ length: 'short' }), 'c2')).toEqual({ text: 'Scenes 2 (story default)', own: false })
+    expect(chapterScenesLine(plan, null, 'c1')).toBeNull()
+    // a wrong entry reads as none
+    expect(chapterScenesLine({ chapterScenes: { c1: { min: 9, max: 2 } } }, story, 'c1')).toEqual({ text: 'Scenes 3-6 (story default)', own: false })
   })
 })
 
@@ -450,22 +544,106 @@ describe('story size in the overview form', () => {
   it('an S1 story shows the length defaults', () => {
     const s1 = { planning: 'chapters', length: 'novella', continuityModelId: null } as unknown as GuidedSetup
     const f = overviewForm(s1)
-    expect([shownSize(f, 'chapters'), shownSize(f, 'scenesPerChapter'), shownSize(f, 'wordsPerScene')]).toEqual(['8', '3', '2250'])
+    expect([shownSize(f, 'chapters'), shownSize(f, 'wordsPerScene')]).toEqual(['8', '2250'])
+    // scenes per chapter: both fields empty, the placeholders show the length's default
+    expect(f.scenes).toEqual({ from: '', to: '' })
+    expect(sceneHints('novella')).toEqual({ from: '3', to: '3' })
+    expect(scenesAreOwn(f)).toBe(false)
     expect(isDirty('overview', f, cloneForm(f))).toBe(false)
   })
 
   it('shows the author numbers when set', () => {
     const f = overviewForm({ ...DEFAULT_GUIDED_SETUP, length: 'short', chapters: 5, wordsPerScene: 900 })
-    expect([shownSize(f, 'chapters'), shownSize(f, 'scenesPerChapter'), shownSize(f, 'wordsPerScene')]).toEqual(['5', '2', '900'])
+    expect([shownSize(f, 'chapters'), shownSize(f, 'wordsPerScene')]).toEqual(['5', '900'])
+    expect(f.scenes).toEqual({ from: '', to: '' })
   })
 
-  it('picking a length fills the three numbers with its defaults and saves them as null', () => {
+  it('picking a length fills the numbers with its defaults and saves them as null', () => {
     const saved = overviewForm({ ...DEFAULT_GUIDED_SETUP, length: 'novel', chapters: 12, scenesPerChapter: 4, wordsPerScene: 900 })
     const picked = withLength(cloneForm(saved), 'short')
-    expect([shownSize(picked, 'chapters'), shownSize(picked, 'scenesPerChapter'), shownSize(picked, 'wordsPerScene')]).toEqual(['3', '2', '1800'])
+    expect([shownSize(picked, 'chapters'), shownSize(picked, 'wordsPerScene')]).toEqual(['3', '1800'])
+    expect(picked.scenes).toEqual({ from: '', to: '' })
     const req = buildSaveRequest({ folder: FOLDER, template: 'overview', target: { kind: 'entry', id: 'story-overview' }, form: picked, saved, baseHash: 'h', rev: 3 })
-    expect(req.setupPatch).toEqual({ length: 'short', chapters: null, scenesPerChapter: null, wordsPerScene: null })
+    expect(req.setupPatch).toEqual({ length: 'short', chapters: null, sceneRange: null, wordsPerScene: null })
+    expect(req.setupPatch).not.toHaveProperty('scenesPerChapter')
     expect(req.rev).toBe(3)
+  })
+
+  describe('scenes per chapter: From and To', () => {
+    const send = (form: GuidedForm, saved: GuidedForm) =>
+      buildSaveRequest({ folder: FOLDER, template: 'overview', target: { kind: 'entry', id: 'story-overview' }, form, saved, baseHash: 'h', rev: 3 })
+
+    it('reads a stored range into both fields and an exact count into From', () => {
+      expect(overviewForm({ ...DEFAULT_GUIDED_SETUP, scenesPerChapter: 3, sceneRange: { min: 3, max: 6 } }).scenes).toEqual({ from: '3', to: '6' })
+      expect(overviewForm({ ...DEFAULT_GUIDED_SETUP, scenesPerChapter: 4 }).scenes).toEqual({ from: '4', to: '' })
+      // wrong values read as absent, like the engine does
+      expect(overviewForm({ ...DEFAULT_GUIDED_SETUP, scenesPerChapter: 40 }).scenes).toEqual({ from: '', to: '' })
+      expect(sceneTextOf({ scenesPerChapter: 3, sceneRange: { min: 9, max: 2 } })).toEqual({ from: '3', to: '' })
+    })
+
+    it('a range is saved as sceneRange alone, never together with scenesPerChapter', () => {
+      const saved = overviewForm()
+      const edited = withSceneText(withSceneText(cloneForm(saved), 'from', '3'), 'to', '6')
+      expect(isDirty('overview', edited, saved)).toBe(true)
+      expect(send(edited, saved).setupPatch).toEqual({ sceneRange: { min: 3, max: 6 } })
+      expect(send(edited, saved).rev).toBe(3)
+    })
+
+    it('one number is an exact count, saved as the range n to n', () => {
+      const saved = overviewForm()
+      const from = withSceneText(cloneForm(saved), 'from', '4')
+      expect(scenesValue(from)).toEqual({ min: 4, max: 4 })
+      expect(send(from, saved).setupPatch).toEqual({ sceneRange: { min: 4, max: 4 } })
+      const to = withSceneText(cloneForm(saved), 'to', '5')
+      expect(send(to, saved).setupPatch).toEqual({ sceneRange: { min: 5, max: 5 } })
+    })
+
+    it('both empty is the length default, saved as null', () => {
+      const saved = overviewForm({ ...DEFAULT_GUIDED_SETUP, scenesPerChapter: 3, sceneRange: { min: 3, max: 6 } })
+      const back = useSceneDefault(cloneForm(saved))
+      expect(scenesAreOwn(back)).toBe(false)
+      expect(send(back, saved).setupPatch).toEqual({ sceneRange: null })
+    })
+
+    it('is sent only when it changed (typing the same exact count in To is no change)', () => {
+      const saved = overviewForm({ ...DEFAULT_GUIDED_SETUP, scenesPerChapter: 4 })
+      const same = withSceneText(cloneForm(saved), 'to', '4')
+      expect(isDirty('overview', same, saved)).toBe(false)
+      expect(send(same, saved).setupPatch).toBeUndefined()
+      const other = withFieldText(cloneForm(saved), 'premise', 'Mara crosses the river.')
+      expect(send(other, saved).setupPatch).toBeUndefined()
+      const chaptersOnly = withSizeText(cloneForm(saved), 'chapters', '9')
+      expect(send(chaptersOnly, saved).setupPatch).toEqual({ chapters: 9 })
+    })
+
+    it('refuses a pair out of range before Save with the pair sentence, never clamping', () => {
+      const saved = overviewForm()
+      for (const [from, to] of [['13', ''], ['0', ''], ['5', '3'], ['2', '13'], ['a', '3'], ['2.5', ''], ['', 'x']] as const) {
+        const f = withSceneText(withSceneText(cloneForm(saved), 'from', from), 'to', to)
+        expect(scenesProblem(f)).toBe(GUIDED_SCENE_RANGE_MESSAGE)
+        expect(refusedValue('overview', f, saved)).toBe(GUIDED_SCENE_RANGE_MESSAGE)
+      }
+      expect(scenesProblem(withSceneText(cloneForm(saved), 'from', '12'))).toBeNull()
+      expect(refusedValue('overview', withSceneText(withSceneText(cloneForm(saved), 'from', '2'), 'to', '12'), saved)).toBeNull()
+      // a pair left as it was is not judged
+      const wrongSaved = withSceneText(cloneForm(saved), 'from', '99')
+      expect(refusedValue('overview', wrongSaved, wrongSaved)).toBeNull()
+    })
+
+    it('a save that failed after the file keeps the scenes unsaved so Save sends them again', () => {
+      const saved = overviewForm()
+      const sent = withSceneText(withSceneText(cloneForm(saved), 'from', '2'), 'to', '4')
+      const after = afterSave('overview', sent, saved, ['setup'])
+      expect(after.scenes).toEqual({ from: '', to: '' })
+      expect(isDirty('overview', sent, after)).toBe(true)
+      expect(afterSave('overview', sent, saved, []).scenes).toEqual({ from: '2', to: '4' })
+    })
+
+    it('an exact range shown as text reads back to the same range', () => {
+      for (const r of [{ min: 2, max: 2 }, { min: 3, max: 6 }, { min: 1, max: 12 }]) {
+        expect(scenesValue({ scenes: sceneTextOfRange(r) })).toEqual(r)
+      }
+    })
   })
 
   it('an edited number is saved as that number, alone', () => {
@@ -486,11 +664,11 @@ describe('story size in the overview form', () => {
   })
 
   it('Use default goes back to null', () => {
-    const saved = overviewForm({ ...DEFAULT_GUIDED_SETUP, length: 'novella', scenesPerChapter: 5 })
-    const back = useSizeDefault(cloneForm(saved), 'scenesPerChapter')
-    expect(shownSize(back, 'scenesPerChapter')).toBe('3')
+    const saved = overviewForm({ ...DEFAULT_GUIDED_SETUP, length: 'novella', wordsPerScene: 900 })
+    const back = useSizeDefault(cloneForm(saved), 'wordsPerScene')
+    expect(shownSize(back, 'wordsPerScene')).toBe('2250')
     const req = buildSaveRequest({ folder: FOLDER, template: 'overview', target: { kind: 'entry', id: 'story-overview' }, form: back, saved, baseHash: 'h', rev: 4 })
-    expect(req.setupPatch).toEqual({ scenesPerChapter: null })
+    expect(req.setupPatch).toEqual({ wordsPerScene: null })
   })
 
   it('refuses a number outside the limits before Save and names the limits', () => {
@@ -498,7 +676,6 @@ describe('story size in the overview form', () => {
     for (const [key, text, sentence] of [
       ['chapters', '0', 'Chapters must be a whole number from 1 to 100.'],
       ['chapters', '101', 'Chapters must be a whole number from 1 to 100.'],
-      ['scenesPerChapter', '2.5', 'Scenes per chapter must be a whole number from 1 to 12.'],
       ['wordsPerScene', 'lots', 'Words per scene must be a whole number from 300 to 10,000.'],
       ['wordsPerScene', '299', 'Words per scene must be a whole number from 300 to 10,000.'],
       ['wordsPerScene', '', 'Words per scene must be a whole number from 300 to 10,000.']
@@ -545,6 +722,8 @@ let applyAnswers: (GuidedApplyResult | Error)[]
 let applied: GuidedApplyRequest[]
 let planJobRequests: GuidedPlanJobRequest[]
 let saved: GuidedSaveDocRequest[]
+let chapterScenesRequests: GuidedSetChapterScenesRequest[]
+let chapterScenesRefusal: string | null
 
 function route(channel: string, args: unknown[]): unknown {
   switch (channel) {
@@ -565,10 +744,21 @@ function route(channel: string, args: unknown[]): unknown {
       planJobRequests.push(req)
       return job('pj1', 'queued', req.kind)
     }
+    case 'guided:setChapterScenes': {
+      const req = args[0] as GuidedSetChapterScenesRequest
+      chapterScenesRequests.push(req)
+      if (chapterScenesRefusal) throw new Error(chapterScenesRefusal)
+      const rest = { ...(plan?.chapterScenes ?? {}) }
+      if (req.range) rest[req.chapterId] = req.range
+      else delete rest[req.chapterId]
+      plan = { ...(plan as GuidedPlanFile), chapterScenes: rest }
+      return { plan }
+    }
     case 'guided:saveDoc': {
       saved.push(args[0] as GuidedSaveDocRequest)
       const patch = (args[0] as GuidedSaveDocRequest).setupPatch
-      if (patch && story) story = { ...story, rev: 4, setup: { ...story.setup, ...patch } }
+      // The PC keeps scenesPerChapter and sceneRange in step (applySetupPatch is the engine's own rule).
+      if (patch && story) story = { ...story, rev: 4, setup: applySetupPatch(story.setup, patch) }
       return { ok: true, hash: 'h-after', entryId: 'story-overview', rev: 4 }
     }
     case 'novel:readFile': {
@@ -603,6 +793,8 @@ beforeEach(async () => {
   applied = []
   planJobRequests = []
   saved = []
+  chapterScenesRequests = []
+  chapterScenesRefusal = null
   invokeMock.mockImplementation(async (channel: string, ...args: unknown[]) => route(channel, args))
   useNovel.setState({ folder: FOLDER, state: novelState() })
   await useGuided.getState().init()
@@ -732,6 +924,12 @@ describe('Accept, Reject and Try again', () => {
     expect(planJobRequests[0]).toEqual({ kind: 'planScenes', folder: FOLDER, chapterId: 'c2', count: 2, note: 'shorter' })
   })
 
+  it('Try again on a list that recorded its range sends that range', async () => {
+    const p = { ...find().scenes[0], note: 'shorter', range: { min: 2, max: 4 } }
+    await useGuidedPlan.getState().tryAgain(p)
+    expect(planJobRequests[0]).toEqual({ kind: 'planScenes', folder: FOLDER, chapterId: 'c2', range: { min: 2, max: 4 }, note: 'shorter' })
+  })
+
   it('edits of a proposal that is gone from the plan are dropped', async () => {
     const p = find().scenes[0]
     useGuidedPlan.getState().removeCard(p, 0)
@@ -741,14 +939,90 @@ describe('Accept, Reject and Try again', () => {
   })
 })
 
+describe('a chapter\'s own scene range', () => {
+  it('saves through guided:setChapterScenes and the plan follows', async () => {
+    expect(await useGuidedPlan.getState().setChapterScenes('c1', { min: 2, max: 4 })).toBeNull()
+    expect(chapterScenesRequests).toEqual([{ folder: FOLDER, chapterId: 'c1', range: { min: 2, max: 4 } }])
+    expect(useGuided.getState().plan?.chapterScenes).toEqual({ c1: { min: 2, max: 4 } })
+    const setup = useGuided.getState().story!.setup
+    expect(chapterScenesLine(useGuided.getState().plan, setup, 'c1')).toEqual({ text: 'Scenes 2-4', own: true })
+    // the Plan scenes dialog now starts from it
+    const outline = { format: 1, chapters: [] as NovelChapter[] }
+    expect(dialogPrefill({ kind: 'scenes', chapterId: 'c1' }, setup, outline, {}, useGuided.getState().plan)).toEqual({ count: 2, range: { min: 2, max: 4 } })
+  })
+
+  it('Use the story\'s default sends null and removes the entry', async () => {
+    await useGuidedPlan.getState().setChapterScenes('c1', { min: 2, max: 4 })
+    expect(await useGuidedPlan.getState().setChapterScenes('c1', null)).toBeNull()
+    expect(chapterScenesRequests[1]).toEqual({ folder: FOLDER, chapterId: 'c1', range: null })
+    expect(useGuided.getState().plan?.chapterScenes).toEqual({})
+    expect(chapterScenesLine(useGuided.getState().plan, useGuided.getState().story!.setup, 'c1')?.own).toBe(false)
+  })
+
+  it('an answer older than the plan on screen is ignored', async () => {
+    const current = { ...(useGuided.getState().plan as GuidedPlanFile), rev: 7, chapterScenes: { c1: { min: 5, max: 6 } } }
+    useGuided.setState({ plan: current })
+    invokeMock.mockImplementationOnce(async () => ({ plan: { ...current, rev: 6, chapterScenes: { c1: { min: 1, max: 2 } } } }))
+    expect(await useGuidedPlan.getState().setChapterScenes('c1', { min: 1, max: 2 })).toBeNull()
+    expect(useGuided.getState().plan).toBe(current)
+    // an equal or newer answer is installed; so is any answer when there is no plan yet
+    const newer = { ...current, rev: 8 }
+    invokeMock.mockImplementationOnce(async () => ({ plan: newer }))
+    await useGuidedPlan.getState().setChapterScenes('c1', null)
+    expect(useGuided.getState().plan).toBe(newer)
+    useGuided.setState({ plan: null })
+    invokeMock.mockImplementationOnce(async () => ({ plan: current }))
+    await useGuidedPlan.getState().setChapterScenes('c1', null)
+    expect(useGuided.getState().plan).toBe(current)
+  })
+
+  it('returns the refusal sentence and leaves the plan alone', async () => {
+    const before = useGuided.getState().plan
+    chapterScenesRefusal = GUIDED_CHAPTER_GONE_MESSAGE
+    expect(await useGuidedPlan.getState().setChapterScenes('c9', { min: 1, max: 2 })).toBe(GUIDED_CHAPTER_GONE_MESSAGE)
+    expect(useGuided.getState().plan).toBe(before)
+    chapterScenesRefusal = GUIDED_SCENE_RANGE_MESSAGE
+    expect(await useGuidedPlan.getState().setChapterScenes('c1', { min: 5, max: 3 })).toBe(GUIDED_SCENE_RANGE_MESSAGE)
+  })
+
+  it('the chapter menu form reads From and To the way the dialogs do', () => {
+    expect(sceneRangeFromFields('2', '4')).toEqual({ range: { min: 2, max: 4 } })
+    expect(sceneRangeFromFields('', '')).toEqual({ range: null })
+    expect(sceneRangeFromFields('5', '')).toEqual({ range: { min: 5, max: 5 } })
+    expect(sceneRangeFromFields('5', '2')).toEqual({ problem: GUIDED_SCENE_RANGE_MESSAGE })
+  })
+
+  it('written chapters cannot take a range, like the other plan actions', () => {
+    const rows = chapterRows(novelState({ words: { 'manuscript/c1-s1.md': 120 } }).outline, { 'manuscript/c1-s1.md': 120 }, plan)
+    expect(rows[0].canPlanScenes).toBe(false)
+    expect(rows[1].canPlanScenes).toBe(true)
+  })
+})
+
 describe('planning jobs', () => {
-  it('Plan scenes starts from the dialog with the number and note, then closes it', async () => {
+  it('Plan scenes starts from the dialog with the range and note, then closes it', async () => {
     const plans = useGuidedPlan.getState()
     plans.openDialog({ kind: 'scenes', chapterId: 'c2' })
-    expect(await useGuidedPlan.getState().planFromDialog(4, 'one is a chase')).toBe(true)
-    expect(planJobRequests[0]).toEqual({ kind: 'planScenes', folder: FOLDER, chapterId: 'c2', count: 4, note: 'one is a chase' })
+    expect(await useGuidedPlan.getState().planFromDialog({ min: 3, max: 5 }, 'one is a chase')).toBe(true)
+    expect(planJobRequests[0]).toEqual({ kind: 'planScenes', folder: FOLDER, chapterId: 'c2', range: { min: 3, max: 5 }, note: 'one is a chase' })
+    expect(planJobRequests[0]).not.toHaveProperty('count')
     expect(useGuidedPlan.getState().dialog).toBeNull()
     expect(useGuided.getState().planJobs.pj1).toBeDefined()
+  })
+
+  it('Plan scenes with both fields empty sends neither range nor count', async () => {
+    useGuidedPlan.getState().openDialog({ kind: 'scenes', chapterId: 'c2' })
+    expect(await useGuidedPlan.getState().planFromDialog(null, '')).toBe(true)
+    expect(planJobRequests[0]).toEqual({ kind: 'planScenes', folder: FOLDER, chapterId: 'c2', note: '' })
+  })
+
+  it('Plan chapters sends the count, and Plan all remaining sends no number', async () => {
+    useGuidedPlan.getState().openDialog({ kind: 'chapters', chapterId: null })
+    expect(await useGuidedPlan.getState().planFromDialog(12, '')).toBe(true)
+    expect(planJobRequests[0]).toEqual({ kind: 'planChapters', folder: FOLDER, count: 12, note: '' })
+    useGuidedPlan.getState().openDialog({ kind: 'all', chapterId: null })
+    expect(await useGuidedPlan.getState().planFromDialog(null, '')).toBe(true)
+    expect(planJobRequests[1]).toEqual({ kind: 'planAll', folder: FOLDER, note: '' })
   })
 
   it('is refused with the reason while something else uses the model', async () => {
@@ -839,7 +1113,48 @@ describe('story size through the store', () => {
     expect(saved[0].rev).toBe(3)
     const setup = useGuided.getState().story!.setup
     expect(setup).toMatchObject({ chapters: 12, scenesPerChapter: null, wordsPerScene: 2000 })
-    expect(storySize(setup)).toEqual({ chapters: 12, scenesPerChapter: 2, wordsPerScene: 2000 })
+    expect(storySize(setup)).toEqual({ chapters: 12, scenesPerChapter: 2, wordsPerScene: 2000, sceneRange: { min: 2, max: 2 } })
+  })
+
+  it('saves a scene range as sceneRange alone, and the story setup keeps both keys in step', async () => {
+    useGuided.getState().openWizard('overview')
+    await flush()
+    useGuided.getState().setScenes('overview', 'from', '3')
+    useGuided.getState().setScenes('overview', 'to', '6')
+    expect(await useGuided.getState().save('overview')).toBe(true)
+    expect(saved[0].setupPatch).toEqual({ sceneRange: { min: 3, max: 6 } })
+    expect(saved[0].setupPatch).not.toHaveProperty('scenesPerChapter')
+    const setup = useGuided.getState().story!.setup
+    expect(setup).toMatchObject({ scenesPerChapter: 3, sceneRange: { min: 3, max: 6 } })
+    expect(storySize(setup).sceneRange).toEqual({ min: 3, max: 6 })
+    // the form now shows what was saved, so it is not dirty
+    const d = useGuided.getState().drafts.overview
+    expect(isDirty('overview', d.form, d.saved)).toBe(false)
+  })
+
+  it('an exact count is saved as the range n to n and kept as scenesPerChapter', async () => {
+    useGuided.getState().openWizard('overview')
+    await flush()
+    useGuided.getState().setScenes('overview', 'from', '5')
+    expect(await useGuided.getState().save('overview')).toBe(true)
+    expect(saved[0].setupPatch).toEqual({ sceneRange: { min: 5, max: 5 } })
+    const setup = useGuided.getState().story!.setup
+    expect(setup.scenesPerChapter).toBe(5)
+    expect(setup.sceneRange).toBeUndefined()
+    useGuided.getState().resetScenes('overview')
+    expect(useGuided.getState().drafts.overview.form.scenes).toEqual({ from: '', to: '' })
+  })
+
+  it('refuses a scene pair out of range without calling the PC, with the pair sentence', async () => {
+    useGuided.getState().openWizard('overview')
+    await flush()
+    useGuided.getState().setScenes('overview', 'from', '13')
+    expect(await useGuided.getState().save('overview')).toBe(false)
+    expect(saved).toHaveLength(0)
+    expect(useGuided.getState().drafts.overview.message?.text).toBe(GUIDED_SCENE_RANGE_MESSAGE)
+    // typing again clears the sentence
+    useGuided.getState().setScenes('overview', 'from', '3')
+    expect(useGuided.getState().drafts.overview.message).toBeNull()
   })
 
   it('refuses a number out of range without calling the PC', async () => {
@@ -858,7 +1173,8 @@ describe('story size through the store', () => {
     useGuided.getState().setLength('overview', 'short')
     const f = useGuided.getState().drafts.overview.form
     expect(f.length).toBe('short')
-    expect(f.size).toEqual({ chapters: null, scenesPerChapter: null, wordsPerScene: null })
+    expect(f.size).toEqual({ chapters: null, wordsPerScene: null })
+    expect(f.scenes).toEqual({ from: '', to: '' })
     useGuided.getState().setSize('overview', 'chapters', '7')
     useGuided.getState().resetSize('overview', 'chapters')
     expect(useGuided.getState().drafts.overview.form.size.chapters).toBeNull()

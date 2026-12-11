@@ -1,30 +1,36 @@
 import { Sparkles } from 'lucide-react'
 import { useState } from 'react'
-import { storySize } from '@shared/guidedPlan'
-import { DIALOG_TITLES, PLAN_COUNT_LIMITS, dialogPrefill, dialogProblem, type PlanDialog as PlanDialogState } from '../../../lib/guidedPlanView'
+import { sceneRangeFromFields } from '@shared/guidedPlan'
+import { sceneTextOfRange, type GuidedSceneText } from '../../../lib/guidedForm'
+import { DIALOG_TITLES, PLAN_COUNT_LIMITS, countFromText, dialogPrefill, dialogProblem, planAllScenesText, type PlanDialog as PlanDialogState } from '../../../lib/guidedPlanView'
 import { useGuided } from '../../../stores/guided'
 import { useGuidedPlan } from '../../../stores/guidedPlan'
 import { useNovel } from '../../../stores/novel'
-import { Button, Dialog, Field, NumberInput, Textarea } from '../../ui'
+import { Button, Dialog, Field, Input, Textarea } from '../../ui'
 
-const COUNT_LABEL: Record<string, string> = { chapters: 'How many chapters', scenes: 'How many scenes' }
 const GO_LABEL: Record<PlanDialogState['kind'], string> = { chapters: 'Plan chapters', scenes: 'Plan scenes', all: 'Plan all remaining', redo: 'Redo this chapter' }
 
 function Body({ dialog }: { dialog: PlanDialogState }) {
   const setup = useGuided((s) => s.story?.setup)
+  const plan = useGuided((s) => s.plan)
   const outline = useNovel((s) => s.state?.outline)
   const words = useNovel((s) => s.state?.words)
   const at = outline && dialog.chapterId ? outline.chapters.findIndex((c) => c.id === dialog.chapterId) : -1
   const planned = outline && at >= 0 ? { no: at + 1, title: outline.chapters[at].title } : null
   const starting = useGuidedPlan((s) => s.starting)
-  const prefill = setup && outline && words ? dialogPrefill(dialog, setup, outline, words).count : 1
-  const [count, setCount] = useState<number | null>(prefill)
+  const prefill = setup && outline && words ? dialogPrefill(dialog, setup, outline, words, plan) : { count: 1 }
+  // The numbers are typed text, never clamped: a value out of range shows its sentence and Plan stays off until it is fixed.
+  const [countText, setCountText] = useState(String(prefill.count))
+  const [scenes, setScenes] = useState<GuidedSceneText>(() => sceneTextOfRange(prefill.range ?? null))
   const [note, setNote] = useState('')
-  const problem = dialogProblem(dialog, count, note)
-  const perChapter = setup ? storySize(setup).scenesPerChapter : null
+  const count = countFromText(countText)
+  const problem = dialogProblem(dialog, dialog.kind === 'scenes' ? scenes : count, note)
   const go = (): void => {
     if (problem) return
-    void useGuidedPlan.getState().planFromDialog(count ?? prefill, note)
+    if (dialog.kind === 'scenes') {
+      const r = sceneRangeFromFields(scenes.from, scenes.to)
+      void useGuidedPlan.getState().planFromDialog('range' in r ? r.range : null, note)
+    } else void useGuidedPlan.getState().planFromDialog(count ?? prefill.count, note)
   }
   return (
     <>
@@ -32,16 +38,50 @@ function Body({ dialog }: { dialog: PlanDialogState }) {
         {dialog.kind === 'chapters' && <p className="text-[13px] text-muted">The AI plans the whole story from beginning to end, one title, act and synopsis per chapter. Chapters you already have are kept; new ones come after them.</p>}
         {dialog.kind === 'scenes' && <p className="text-[13px] text-muted">The AI plans the scenes of {planned ? `chapter ${planned.no}, ${planned.title}` : 'this chapter'}. If it already has planned scenes, the new list replaces them when you accept it (the old ones go to the project trash).</p>}
         {dialog.kind === 'all' && (
-          <p className="text-[13px] text-muted">
-            The AI plans a scene list for every chapter that has none yet, one chapter at a time, about {perChapter ?? 'a few'} scenes each (from your story size). Each list waits for your answer. You can stop at any time; lists already made stay.
-          </p>
+          <>
+            <p className="text-[13px] text-muted">The AI plans a scene list for every chapter that has none yet, one chapter at a time. Each list waits for your answer. You can stop at any time; lists already made stay.</p>
+            <p className="text-[13px] text-muted">{planAllScenesText(setup)}</p>
+          </>
         )}
         {dialog.kind === 'redo' && <p className="text-[13px] text-muted">The AI writes a new title, act and synopsis for {planned ? `chapter ${planned.no}, ${planned.title}` : 'this chapter'}. Its scenes stay as they are.</p>}
-        {(dialog.kind === 'chapters' || dialog.kind === 'scenes') && (
-          <Field label={COUNT_LABEL[dialog.kind]} hint={`From your story size. ${PLAN_COUNT_LIMITS[dialog.kind][0]} to ${PLAN_COUNT_LIMITS[dialog.kind][1]}. Changing it here is for this run only.`}>
-            <NumberInput className="w-24" value={count} min={PLAN_COUNT_LIMITS[dialog.kind][0]} max={PLAN_COUNT_LIMITS[dialog.kind][1]} step={1} onChange={setCount} />
+        {dialog.kind === 'chapters' && (
+          <Field label="How many chapters" hint={`From your story size. ${PLAN_COUNT_LIMITS.chapters[0]} to ${PLAN_COUNT_LIMITS.chapters[1]}. Changing it here is for this run only.`}>
+            <Input
+              className="w-24 text-right tabular-nums"
+              inputMode="numeric"
+              aria-label="How many chapters"
+              aria-invalid={problem ? true : undefined}
+              value={countText}
+              onChange={(e) => setCountText(e.target.value)}
+            />
           </Field>
         )}
+        {dialog.kind === 'scenes' && (
+          <Field label="How many scenes" hint={`From this chapter's range. ${PLAN_COUNT_LIMITS.scenes[0]} to ${PLAN_COUNT_LIMITS.scenes[1]}. One number is an exact count.`}>
+            <div className="flex items-center gap-2">
+              <Input
+                className="w-24 text-right tabular-nums"
+                inputMode="numeric"
+                aria-label="Scenes, from"
+                placeholder="From"
+                aria-invalid={problem ? true : undefined}
+                value={scenes.from}
+                onChange={(e) => setScenes((s) => ({ ...s, from: e.target.value }))}
+              />
+              <span className="text-[11px] text-faint">to</span>
+              <Input
+                className="w-24 text-right tabular-nums"
+                inputMode="numeric"
+                aria-label="Scenes, to"
+                placeholder="To"
+                aria-invalid={problem ? true : undefined}
+                value={scenes.to}
+                onChange={(e) => setScenes((s) => ({ ...s, to: e.target.value }))}
+              />
+            </div>
+          </Field>
+        )}
+        {dialog.kind === 'scenes' && <p className="text-xs text-faint">A change here is for this run only. To keep a range for this chapter, set it in the chapter&apos;s menu.</p>}
         <Field label={dialog.kind === 'redo' ? 'What should change?' : 'Note (optional)'} hint={dialog.kind === 'redo' ? 'Required' : 'Anything the plan should keep in mind'}>
           <Textarea rows={3} aria-label="Note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={dialog.kind === 'redo' ? 'For example: make it darker and move the betrayal here.' : undefined} />
         </Field>
@@ -59,7 +99,7 @@ function Body({ dialog }: { dialog: PlanDialogState }) {
   )
 }
 
-/** Plan chapters, Plan scenes, Plan all remaining and Redo: the count (prefilled from the story size) and a note. */
+/** Plan chapters, Plan scenes, Plan all remaining and Redo: the numbers (prefilled from the story size and the chapter) and a note. */
 export function PlanDialog() {
   const dialog = useGuidedPlan((s) => s.dialog)
   return (

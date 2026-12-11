@@ -28,11 +28,15 @@ import {
   openForm,
   isFormDirty,
   pickLength,
+  sameRange,
   saveRefusal,
+  sceneProblem,
+  setSceneText,
   setSizeText,
   setupOf,
   styleProjectPov,
   suggestedValues,
+  useDefaultScenes,
   useDefaultSize,
   type GuidedForm
 } from '../lib/guidedForm'
@@ -121,6 +125,9 @@ interface GuidedStore {
   setLength: (length: GuidedLength) => void
   setSize: (key: GuidedSizeKey, text: string) => void
   useDefaultSize: (key: GuidedSizeKey) => void
+  /** 0.58.0: the From / To of Scenes per chapter (only with a computer that has scene ranges). */
+  setScene: (field: 'from' | 'to', text: string) => void
+  useDefaultScenes: () => void
   save: () => Promise<boolean>
   keepMine: () => void
   useDisk: () => void
@@ -184,6 +191,8 @@ export const useGuided = create<GuidedStore>((set, get) => {
   let formSeq = 0
   const dismissed = new Set<string>()
 
+  /** The computer knows scene ranges (0.58.0); an older one keeps the single scenes-per-chapter number. */
+  const sceneRangesNow = (): boolean => useGuidedPlan.getState().sceneRanges
   const folderOf = (): string | null => get().folder ?? useProject.getState().state?.folder ?? null
   const projectFields = (): { title: string; povTense: string } => {
     const p = useProject.getState().state?.project
@@ -359,7 +368,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
       try {
         const file = await link.invoke('novel:readFile', folder, 'style.md')
         if (mine !== formSeq) return false
-        set({ form: openForm({ template: 'style', target: { kind: 'style' }, name: '', file, project: projectFields(), story: get().story }), conflict: null })
+        set({ form: openForm({ template: 'style', target: { kind: 'style' }, name: '', file, project: projectFields(), story: get().story, sceneRanges: sceneRangesNow() }), conflict: null })
         return true
       } catch (e) {
         if (mine === formSeq) {
@@ -384,7 +393,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
         if (mine !== formSeq) return false
         const entry = useProject.getState().state?.bible.find((e) => e.id === id)
         set({
-          form: openForm({ template, target: { kind: 'entry', id, template }, name: entry?.name ?? id, file, project: projectFields(), story: get().story }),
+          form: openForm({ template, target: { kind: 'entry', id, template }, name: entry?.name ?? id, file, project: projectFields(), story: get().story, sceneRanges: sceneRangesNow() }),
           conflict: null
         })
         return true
@@ -402,7 +411,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
     openNew: (template, name = '', summary = '') => {
       formSeq++
       clearShown()
-      const form = openForm({ template, target: { kind: 'new', template, requestId: newRequestId() }, name, file: null, project: projectFields(), story: get().story })
+      const form = openForm({ template, target: { kind: 'new', template, requestId: newRequestId() }, name, file: null, project: projectFields(), story: get().story, sceneRanges: sceneRangesNow() })
       if (summary) form.values = { ...form.values, summary }
       set({ form, screen: 'form', formLoading: false, formError: '', conflict: null, listTemplate: template === 'overview' ? null : get().listTemplate })
     },
@@ -421,12 +430,15 @@ export const useGuided = create<GuidedStore>((set, get) => {
     setLength: (length) => patchForm((f) => pickLength(f, length)),
     setSize: (key, text) => patchForm((f) => setSizeText(f, key, text)),
     useDefaultSize: (key) => patchForm((f) => useDefaultSize(f, key)),
+    setScene: (field, text) => patchForm((f) => setSceneText(f, field, text)),
+    useDefaultScenes: () => patchForm((f) => useDefaultScenes(f)),
 
     save: async () => {
       const form = get().form
       const folder = folderOf()
       if (!form || !folder || get().saving) return false
-      const refusal = saveRefusal(form)
+      // The form chose range mode when it opened; if the link now goes to an older computer, nothing new is sent to it.
+      const refusal = form.sceneRanges && !sceneRangesNow() ? GUIDED_PHONE_UPDATE_MESSAGE : saveRefusal(form)
       if (refusal) {
         set({ formError: refusal })
         toast.error(refusal)
@@ -660,9 +672,14 @@ export const useGuided = create<GuidedStore>((set, get) => {
         // Every key the author has not changed follows the other screen; the keys they changed stay theirs.
         const merged = { ...fresh } as Record<string, unknown>
         for (const key of Object.keys(fresh) as (keyof typeof fresh)[]) {
-          if (!Object.is(f.setup[key], f.setupBefore[key])) merged[key as string] = f.setup[key]
+          // The scene range is an object: compare it by value, so a re-typed equal range is not a change.
+          const unchanged = key === 'sceneRange' ? sameRange(f.setup.sceneRange, f.setupBefore.sceneRange) : Object.is(f.setup[key], f.setupBefore[key])
+          if (!unchanged) merged[key as string] = f.setup[key]
         }
-        return { ...f, rev: story.rev, setupBefore: fresh, setup: merged as unknown as typeof f.setup }
+        // A range typed validly and then left alone by the author follows the other screen: its text is shown from the setup again.
+        const dropText = f.sceneText !== undefined && sameRange(f.setup.sceneRange, f.setupBefore.sceneRange) && sceneProblem(f) === null
+        const { sceneText: _typed, ...rest } = f
+        return { ...(dropText ? rest : f), rev: story.rev, setupBefore: fresh, setup: merged as unknown as typeof f.setup }
       })
     }
   }

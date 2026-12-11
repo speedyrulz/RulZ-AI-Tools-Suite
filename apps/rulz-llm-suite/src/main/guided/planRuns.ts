@@ -4,8 +4,13 @@
 // No Electron imports: tests run it with fakes and no model.
 import { isAbsolute, resolve } from 'node:path'
 import {
+  GUIDED_CHAPTER_GONE_MESSAGE,
   GUIDED_OVERVIEW_ID,
   GUIDED_PLAN_LIMITS,
+  GUIDED_SCENE_BOTH_MESSAGE,
+  GUIDED_SCENE_RANGE_MESSAGE,
+  isSceneRange,
+  sceneRangeOf,
   type GuidedChaptersProposal,
   type GuidedCheckFinding,
   type GuidedDocRef,
@@ -15,11 +20,22 @@ import {
   type GuidedPlannedChapter,
   type GuidedPlannedScene,
   type GuidedRedoProposal,
+  type GuidedSceneRange,
   type GuidedScenesProposal,
   type GuidedStory,
   type GuidedStoryCheck
 } from '@shared/guided'
-import { chapterKey, chapterPlanState, hasPendingScenes, isApplied, newProposalId, removeProposals, replaceBasisOf, storySize } from '@shared/guidedPlan'
+import {
+  chapterKey,
+  chapterPlanState,
+  chapterSceneRange,
+  hasPendingScenes,
+  isApplied,
+  newProposalId,
+  removeProposals,
+  replaceBasisOf,
+  storySize
+} from '@shared/guidedPlan'
 import {
   chapterGuideText,
   earlierListParts,
@@ -57,7 +73,8 @@ export class JobStopped extends Error {}
 export type PlanJobRequest =
   | { kind: 'planChapters'; folder: string; count: number | null; note: string }
   | { kind: 'redoChapter'; folder: string; chapterId: string; note: string }
-  | { kind: 'planScenes'; folder: string; chapterId: string; count: number | null; note: string }
+  /** 0.58.0 (13): `range` and `count` are never both set (refused); both null = the chapter's range or the story's. */
+  | { kind: 'planScenes'; folder: string; chapterId: string; count: number | null; range: GuidedSceneRange | null; note: string }
   | { kind: 'planAll'; folder: string; note: string }
   | { kind: 'storyCheck'; folder: string }
 
@@ -130,8 +147,15 @@ export function checkPlanJobRequest(raw: unknown): PlanJobRequest {
       if (!note.trim()) throw new Error('Say what to change in a note first.')
       return { kind, folder, chapterId: chapterArg(raw.chapterId), note }
     }
-    case 'planScenes':
-      return { kind, folder, chapterId: chapterArg(raw.chapterId), count: countArg(raw.count, L.scenes, 'The number of scenes'), note: noteArg(raw.note) }
+    case 'planScenes': {
+      // 0.58.0 (13): a range for this run, or the old exact count; not both.
+      if (raw.range !== undefined && raw.range !== null && raw.count !== undefined && raw.count !== null) throw new Error(GUIDED_SCENE_BOTH_MESSAGE)
+      const chapterId = chapterArg(raw.chapterId)
+      const count = countArg(raw.count, L.scenes, 'The number of scenes')
+      if (raw.range !== undefined && raw.range !== null && !isSceneRange(raw.range)) throw new Error(GUIDED_SCENE_RANGE_MESSAGE)
+      const range = isSceneRange(raw.range) ? sceneRangeOf(raw.range) : null
+      return { kind, folder, chapterId, count, range, note: noteArg(raw.note) }
+    }
     case 'planAll':
       return { kind, folder, note: noteArg(raw.note) }
     case 'storyCheck':
@@ -151,11 +175,16 @@ const writtenSentence = (n: number, what: string): string => `Chapter ${n} alrea
 export interface PlanStart {
   req: PlanJobRequest
   story: GuidedStory
-  /** planChapters / planScenes: the count to use. */
+  /** planChapters: the count to use. planScenes: the range's min (kept for callers that read one number). */
   count: number
   /** planAll: the chapters to plan. */
   targets: string[]
   chapterId: string | null
+  /**
+   * 0.58.0 (13): the scene range of each chapter to plan (planScenes: its chapter; planAll: every target), read when
+   * the job starts: the request's range, else its count n as n-n, else the chapter's own range, else the story's.
+   */
+  ranges: Record<string, GuidedSceneRange>
 }
 
 /**
@@ -172,23 +201,32 @@ export async function preparePlanJob(store: PlanNovelStore, guided: PlanGuidedSt
   const p = await guided.readPlan(st.folder)
   if (!p.plan) throw new Error(`${p.damaged} Planning is not possible until it is fixed.`)
   const size = storySize(g.story.setup)
-  const out: PlanStart = { req, story: g.story, count: 0, targets: [], chapterId: null }
+  const out: PlanStart = { req, story: g.story, count: 0, targets: [], chapterId: null, ranges: {} }
   const work = await workOf(st.folder, st)
   if (req.kind === 'redoChapter' || req.kind === 'planScenes') {
     const found = findChapter(st.outline, req.chapterId)
-    if (!found) throw new Error('That chapter is no longer in the outline.')
+    if (!found) throw new Error(GUIDED_CHAPTER_GONE_MESSAGE)
     if (chapterPlanState(found.chapter, st.words, work.drafted) === 'written') {
       throw new Error(writtenSentence(found.chapterIndex + 1, req.kind === 'planScenes' ? 'plan the rest' : 'change it'))
     }
     out.chapterId = req.chapterId
   }
+  // 0.58.0 (13): what a chapter uses when the request names nothing: its own range, else the story's.
+  const plan = p.plan
+  const setup = g.story.setup
+  const rangeOf = (chapterId: string): GuidedSceneRange => chapterSceneRange(plan, setup, chapterId).range
   if (req.kind === 'planChapters') out.count = req.count ?? size.chapters
-  if (req.kind === 'planScenes') out.count = req.count ?? size.scenesPerChapter
+  if (req.kind === 'planScenes') {
+    const range = req.range ?? (req.count !== null ? { min: req.count, max: req.count } : rangeOf(req.chapterId))
+    out.ranges[req.chapterId] = range
+    out.count = range.min
+  }
   if (req.kind === 'planAll') {
     if (g.story.setup.planning !== 'full') throw new Error('Plan all remaining is for stories planned with everything up front.')
     out.count = size.scenesPerChapter
     out.targets = planAllTargets(st, p.plan, work.drafted)
     if (out.targets.length === 0) throw new Error('Every chapter already has a scene list, is written, or has a list waiting for approval.')
+    for (const id of out.targets) out.ranges[id] = rangeOf(id)
   }
   return out
 }
@@ -295,6 +333,9 @@ async function store<T>(ctx: PlanCtx, folder: string, change: (plan: GuidedPlanF
 
 export type PlanOutcome = { status: 'done' } | { status: 'error'; error: string; text: string }
 
+/** The range preparePlanJob took for a chapter (start.count as n-n for a start made without one). */
+const rangeFor = (start: PlanStart, chapterId: string): GuidedSceneRange => start.ranges[chapterId] ?? { min: start.count, max: start.count }
+
 export async function runPlanJob(ctx: PlanCtx, start: PlanStart): Promise<PlanOutcome> {
   const { req } = start
   const folder = resolve(req.folder)
@@ -305,7 +346,7 @@ export async function runPlanJob(ctx: PlanCtx, start: PlanStart): Promise<PlanOu
       return redoChapter(ctx, folder, req.chapterId, req.note)
     case 'planScenes': {
       const { s } = await session(ctx, folder)
-      const r = await planScenes(ctx, s, folder, req.chapterId, start.count, req.note, start.story)
+      const r = await planScenes(ctx, s, folder, req.chapterId, rangeFor(start, req.chapterId), req.note, start.story)
       return r.ok ? { status: 'done' } : { status: 'error', error: r.error, text: r.raw }
     }
     case 'planAll':
@@ -436,13 +477,16 @@ async function storySoFar(ctx: PlanCtx, folder: string, st: NovelProjectState, c
  * Plans one chapter's scene list and stores it (it replaces a pending list for that chapter). The basis, the list it
  * replaces and the earlier pending lists are taken from one read at the start. Returns the reply as a failure when it
  * cannot be used (Plan all remaining lists it and goes on).
+ * 0.58.0 (13): `range` min = max plans exactly as before (prompt, schema, budget, the cut at 12); min < max asks for
+ * "between min and max" with a per-request schema, keeps the first max scenes of a longer reply and keeps a shorter
+ * one, each with a warning. The proposal records the range so Try again repeats it.
  */
-async function planScenes(ctx: PlanCtx, s: Session, folder: string, chapterId: string, count: number, note: string, story: GuidedStory): Promise<Asked> {
+async function planScenes(ctx: PlanCtx, s: Session, folder: string, chapterId: string, range: GuidedSceneRange, note: string, story: GuidedStory): Promise<Asked> {
   const st = await ctx.store.projectState(folder)
   ctx.checkStop()
   if (st.blocked) throw new Error(`The project is read-only: ${st.blocked}`)
   const found = findChapter(st.outline, chapterId)
-  if (!found) return { ok: false, error: 'That chapter is no longer in the outline.', raw: '' }
+  if (!found) return { ok: false, error: GUIDED_CHAPTER_GONE_MESSAGE, raw: '' }
   const chapter: NovelChapter = found.chapter
   const index = found.chapterIndex
   const work = await workOf(folder, st)
@@ -459,16 +503,34 @@ async function planScenes(ctx: PlanCtx, s: Session, folder: string, chapterId: s
   }
   const guide = chapterGuideText(st.outline, st.words, { mark: { chapterId, text: '(plan the scenes of this one)' } })
   const entryIds = entryIdList(st.bible)
+  const exact = range.min >= range.max
   const build = (context: string): PlanPrompt =>
-    planScenesPrompt({ style: st.style.text, povTense: st.project.povTense, context, note, guide, chapterNumber: index + 1, chapterTitle: chapter.title, entryIds, count })
+    planScenesPrompt({
+      style: st.style.text,
+      povTense: st.project.povTense,
+      context,
+      note,
+      guide,
+      chapterNumber: index + 1,
+      chapterTitle: chapter.title,
+      entryIds,
+      ...(exact ? { count: range.min } : { range })
+    })
   const asked = await ask(ctx, s, build, parts)
   if (!asked.ok) return asked
   const parsed = parseOutlineScenes(asked.text)
   if (!parsed.ok) return unreadable(asked.text, parsed.error)
   let items = parsed.value.scenes
-  if (items.length > L.scenes) {
-    ctx.warn(`The model planned ${items.length} scenes; the first ${L.scenes} were kept.`)
-    items = items.slice(0, L.scenes)
+  if (exact) {
+    if (items.length > L.scenes) {
+      ctx.warn(`The model planned ${items.length} scenes; the first ${L.scenes} were kept.`)
+      items = items.slice(0, L.scenes)
+    }
+  } else if (items.length > range.max) {
+    ctx.warn(`The model wrote ${items.length} scenes; the first ${range.max} were kept.`)
+    items = items.slice(0, range.max)
+  } else if (items.length < range.min) {
+    ctx.warn(`The model wrote ${items.length} scenes, fewer than the ${range.min} asked for.`)
   }
   const warn = (t: string): void => ctx.warn(t)
   const wordsPerScene = storySize(story.setup).wordsPerScene
@@ -490,7 +552,8 @@ async function planScenes(ctx: PlanCtx, s: Session, folder: string, chapterId: s
     replaceBasis: replaced.map(replaceBasisOf),
     scenes,
     usedPending: lists.usedPending,
-    staleBasis: null
+    staleBasis: null,
+    range: { min: range.min, max: range.max }
   }
   const fresh = await ctx.store.projectState(folder)
   if (!findChapter(fresh.outline, chapterId)) return { ok: false, error: 'The chapter was removed while it was being planned, so the result was not kept.', raw: asked.text }
@@ -534,7 +597,7 @@ async function planAll(ctx: PlanCtx, folder: string, start: PlanStart, note: str
     if (!planAllTargets(now, pr.plan, (await workOf(folder, now)).drafted).includes(chapterId)) continue
     let r: Asked
     try {
-      r = await planScenes(ctx, s, folder, chapterId, start.count, note, start.story)
+      r = await planScenes(ctx, s, folder, chapterId, rangeFor(start, chapterId), note, start.story)
     } catch (e) {
       if (e instanceof JobStopped) throw e
       r = { ok: false, error: errText(e), raw: '' }

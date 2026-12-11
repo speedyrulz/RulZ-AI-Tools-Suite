@@ -1,8 +1,8 @@
-import { ArrowDown, ArrowUp, ChevronRight, Ellipsis, ListTree, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronRight, Ellipsis, Hash, ListTree, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { NovelChapter, NovelScene } from '@shared/novel'
 import { cn, formatNumber } from '../../../lib/format'
-import { sceneWords, removeText, STATE_LABELS, type ChapterRowInfo } from '../../../lib/guidedPlanView'
+import { chapterScenesLine, sceneWords, removeText, STATE_LABELS, type ChapterRowInfo } from '../../../lib/guidedPlanView'
 import { isDrafted, sceneMark } from '../../../lib/guidedSceneView'
 import { activeJobOf, activePlanJobOf, useGuided } from '../../../stores/guided'
 import { useGuidedScene } from '../../../stores/guidedScene'
@@ -10,6 +10,7 @@ import { useGuidedPlan } from '../../../stores/guidedPlan'
 import { useNovel } from '../../../stores/novel'
 import { Badge, Button, DropdownMenu, Field, IconButton, NumberInput, Select, type MenuItem } from '../../ui'
 import { ConfirmDialog, DraftArea, DraftInput, NameDialog, useChoiceCommit } from '../common'
+import { ChapterScenesDialog } from './ChapterScenesDialog'
 import { RedoCard } from './RedoCard'
 import { ScenesProposal } from './ScenesProposal'
 
@@ -142,10 +143,14 @@ export function ChapterRow({ info, total }: { info: ChapterRowInfo; total: numbe
   const [openScenes, setOpenScenes] = useState<Set<string>>(new Set())
   const [removing, setRemoving] = useState<Removing>(null)
   const [adding, setAdding] = useState(false)
+  const [scenesForm, setScenesForm] = useState(false)
   const ref = useRef<HTMLLIElement>(null)
   const focus = useGuidedPlan((s) => s.focus)
   const store = useNovel.getState()
   const plans = useGuidedPlan.getState()
+  const setup = useGuided((s) => s.story?.setup)
+  const plan = useGuided((s) => s.plan)
+  const scenesLine = chapterScenesLine(planDamaged ? null : plan, setup, chapter.id)
 
   // Fix it and Open can point at this chapter (or one of its scenes): open it and scroll it into view.
   useEffect(() => {
@@ -170,6 +175,7 @@ export function ChapterRow({ info, total }: { info: ChapterRowInfo; total: numbe
     'sep',
     { label: 'Redo with a note…', icon: <Pencil size={13} />, disabled: !canRedo || planOff, onSelect: () => plans.openDialog({ kind: 'redo', chapterId: chapter.id }) },
     { label: state === 'planned' ? 'Plan scenes again…' : 'Plan scenes…', icon: <ListTree size={13} />, disabled: !canPlanScenes || planOff, onSelect: () => plans.openDialog({ kind: 'scenes', chapterId: chapter.id }) },
+    { label: 'Scenes per chapter…', icon: <Hash size={13} />, disabled: !canPlanScenes || planDamaged, onSelect: () => setScenesForm(true) },
     { label: 'Add scene…', icon: <Plus size={13} />, disabled: blocked, onSelect: () => setAdding(true) },
     'sep',
     { label: 'Remove chapter…', icon: <Trash2 size={13} />, danger: true, onSelect: () => setRemoving({ kind: 'chapter', id: chapter.id, label: chapter.title, words }) }
@@ -185,6 +191,11 @@ export function ChapterRow({ info, total }: { info: ChapterRowInfo; total: numbe
             <span className="min-w-0 truncate text-[13px] font-medium">{chapter.title}</span>
             {chapter.act && <span className="shrink-0 text-[11px] text-faint">{chapter.act}</span>}
           </button>
+          {scenesLine && (
+            <span className={cn('shrink-0 text-[11px] tabular-nums', scenesLine.own ? 'text-muted' : 'text-faint')} title={scenesLine.own ? "This chapter's own scene range" : "This chapter uses the story's scene range"}>
+              {scenesLine.text}
+            </span>
+          )}
           {pending && <Badge tone="warn">List waiting</Badge>}
           <Badge tone={tone}>{STATE_LABELS[state]}</Badge>
           {words > 0 && <span className="shrink-0 text-[11px] text-faint tabular-nums">{formatNumber(words)} words</span>}
@@ -246,6 +257,7 @@ export function ChapterRow({ info, total }: { info: ChapterRowInfo; total: numbe
       </div>
       {redo && <RedoCard proposal={redo} chapter={chapter} chapterNo={index + 1} />}
       {pending && <ScenesProposal proposal={pending} chapter={chapter} chapterNo={index + 1} />}
+      <ChapterScenesDialog open={scenesForm} onOpenChange={setScenesForm} chapterId={chapter.id} chapterNo={index + 1} title={chapter.title} />
       <NameDialog open={adding} onOpenChange={setAdding} title="Add scene" label="Title" confirm="Add" onSubmit={(title) => void store.addScene(chapter.id, title)} />
       <ConfirmDialog
         open={!!removing}

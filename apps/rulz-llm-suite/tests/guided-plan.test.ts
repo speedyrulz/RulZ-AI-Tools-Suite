@@ -157,15 +157,21 @@ function redoProposal(): GuidedRedoProposal {
 
 describe('story size', () => {
   it('gives the defaults of each length', () => {
-    expect(lengthDefaults('short')).toEqual({ chapters: 3, scenesPerChapter: 2, wordsPerScene: 1800 })
-    expect(lengthDefaults('novella')).toEqual({ chapters: 8, scenesPerChapter: 3, wordsPerScene: 2250 })
-    expect(lengthDefaults('novel')).toEqual({ chapters: 20, scenesPerChapter: 2, wordsPerScene: 3750 })
+    // 0.58.0 (13): each preset's scene range is exact.
+    expect(lengthDefaults('short')).toEqual({ chapters: 3, scenesPerChapter: 2, wordsPerScene: 1800, sceneRange: { min: 2, max: 2 } })
+    expect(lengthDefaults('novella')).toEqual({ chapters: 8, scenesPerChapter: 3, wordsPerScene: 2250, sceneRange: { min: 3, max: 3 } })
+    expect(lengthDefaults('novel')).toEqual({ chapters: 20, scenesPerChapter: 2, wordsPerScene: 3750, sceneRange: { min: 2, max: 2 } })
   })
 
   it('takes each number from the setup, or the default for null, missing or bad values', () => {
     expect(storySize({ ...DEFAULT_GUIDED_SETUP, length: 'short' })).toEqual(lengthDefaults('short'))
     expect(storySize({ length: 'novella' })).toEqual(lengthDefaults('novella'))
-    expect(storySize({ length: 'novel', chapters: 6, scenesPerChapter: null, wordsPerScene: 900 })).toEqual({ chapters: 6, scenesPerChapter: 2, wordsPerScene: 900 })
+    expect(storySize({ length: 'novel', chapters: 6, scenesPerChapter: null, wordsPerScene: 900 })).toEqual({
+      chapters: 6,
+      scenesPerChapter: 2,
+      wordsPerScene: 900,
+      sceneRange: { min: 2, max: 2 }
+    })
     expect(storySize({ length: 'short', chapters: 101, scenesPerChapter: 2.5, wordsPerScene: 299 })).toEqual(lengthDefaults('short'))
   })
 

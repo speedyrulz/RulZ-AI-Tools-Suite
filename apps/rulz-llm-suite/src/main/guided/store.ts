@@ -6,6 +6,7 @@
 import { promises as fs } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
+  applySetupPatch,
   checkSetupPatch,
   DEFAULT_GUIDED_SETUP,
   GUIDED_FORMAT,
@@ -262,7 +263,8 @@ export class GuidedStore {
         format: GUIDED_FORMAT,
         rev: 1,
         createdAt: this.now().toISOString(),
-        setup: { ...DEFAULT_GUIDED_SETUP, ...clean }
+        // 0.58.0 (13): applySetupPatch keeps scenesPerChapter and sceneRange in step.
+        setup: applySetupPatch({ ...DEFAULT_GUIDED_SETUP }, clean)
       }
       await this.writeNow(folder, story)
       return story
@@ -282,8 +284,15 @@ export class GuidedStore {
       if (!now.story) throw new Error(NOT_GUIDED_MESSAGE)
       if (now.story.rev !== rev) throw new GuidedStaleError()
       await check?.(now.story, clean)
-      const setup = { ...now.story.setup, ...clean }
-      const same = (Object.keys(clean) as (keyof GuidedSetup)[]).every((k) => now.story!.setup[k] === setup[k])
+      // 0.58.0 (13): a patch that touches scenesPerChapter or sceneRange rewrites both (applySetupPatch); they are
+      // compared by value, so the same range sent again writes nothing.
+      const setup = applySetupPatch(now.story.setup, clean)
+      const old = now.story.setup
+      const sameScenes = (): boolean =>
+        old.scenesPerChapter === setup.scenesPerChapter && JSON.stringify(old.sceneRange ?? null) === JSON.stringify(setup.sceneRange ?? null)
+      const same = (Object.keys(clean) as (keyof GuidedSetup)[]).every((k) =>
+        k === 'sceneRange' || k === 'scenesPerChapter' ? sameScenes() : old[k] === setup[k]
+      )
       if (same) return now.story
       const next: GuidedStory = { ...now.story, rev: now.story.rev + 1, setup }
       await this.writeNow(folder, next)

@@ -4,7 +4,7 @@
 // sections 10.2 to 10.5.
 import { create } from 'zustand'
 import { toast } from 'sonner'
-import type { GuidedApplyRequest, GuidedOpenTarget, GuidedPlanJob, GuidedPlanJobRequest, GuidedProposal } from '@shared/guided'
+import type { GuidedApplyRequest, GuidedOpenTarget, GuidedPlanJob, GuidedPlanJobRequest, GuidedProposal, GuidedSceneRange } from '@shared/guided'
 import { aiBusyReason } from '../lib/aiBusy'
 import { errorMessage, invoke } from '../lib/api'
 import { sameFolder } from '../lib/guidedForm'
@@ -70,7 +70,10 @@ interface GuidedPlanState {
 
   // jobs
   startJob: (req: GuidedPlanJobRequest) => Promise<boolean>
-  planFromDialog: (count: number, note: string) => Promise<boolean>
+  /** `value`: the chapter count (Plan chapters), the range for this run (Plan scenes; null = the chapter's or the story's), or ignored. */
+  planFromDialog: (value: number | GuidedSceneRange | null, note: string) => Promise<boolean>
+  /** Saves (range) or clears (null: use the story's) a chapter's own scene range. Returns the refusal sentence, or null when it was saved. */
+  setChapterScenes: (chapterId: string, range: GuidedSceneRange | null) => Promise<string | null>
   retryJob: (job: GuidedPlanJob) => Promise<void>
   dismissJob: (job: GuidedPlanJob) => void
   checkStory: () => Promise<void>
@@ -227,15 +230,29 @@ export const useGuidedPlan = create<GuidedPlanState>((set, get) => {
       }
     },
 
-    planFromDialog: async (count, note) => {
+    planFromDialog: async (value, note) => {
       const folder = folderOf()
       const dialog = get().dialog
       if (!folder || !dialog) return false
-      const req = dialogRequest(folder, dialog, count, note)
+      const req = dialogRequest(folder, dialog, value, note)
       if (!req) return false
       const ok = await get().startJob(req)
       if (ok) set({ dialog: null })
       return ok
+    },
+
+    setChapterScenes: async (chapterId, range) => {
+      const folder = folderOf()
+      if (!folder) return 'Open a guided story first.'
+      try {
+        const r = await invoke('guided:setChapterScenes', { folder, chapterId, range })
+        // The plan comes back with the change; guided:planChanged says the same to the other screens.
+        // An answer that arrives after a newer guided:planChanged must not bring an older plan back.
+        if (sameFolder(folder, useGuided.getState().folder)) useGuided.setState((s) => (!s.plan || r.plan.rev >= s.plan.rev ? { plan: r.plan } : {}))
+        return null
+      } catch (e) {
+        return errorMessage(e)
+      }
     },
 
     retryJob: async (job) => {

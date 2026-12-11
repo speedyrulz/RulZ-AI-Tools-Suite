@@ -2,6 +2,7 @@ import type { BibleEntry, NovelChapter, NovelOutline, NovelProjectState } from '
 import { findChapter } from '@shared/novelOutline'
 import {
   GUIDED_PLAN_LIMITS,
+  guidedSizeProblem,
   isGuidedRefusal,
   type GuidedApplyRequest,
   type GuidedChaptersProposal,
@@ -13,11 +14,12 @@ import {
   type GuidedPlannedScene,
   type GuidedProposal,
   type GuidedRedoProposal,
+  type GuidedSceneRange,
   type GuidedScenesProposal,
   type GuidedStory,
   type GuidedTemplateId
 } from '@shared/guided'
-import { chapterKey, chapterPlanState, storySize, type GuidedChapterState, type GuidedStorySize } from '@shared/guidedPlan'
+import { chapterKey, chapterPlanState, chapterSceneRange, sceneRangeFromFields, sceneRangeLabel, storySize, type GuidedChapterState, type GuidedStorySize } from '@shared/guidedPlan'
 import { errorMessage } from './format'
 
 // The pure part of the phone's chapter guide (guided writing S2, design section 10): proposal card edits, the Accept
@@ -253,11 +255,67 @@ export function redoRequest(folder: string, chapterId: string, note: string): Gu
 }
 export const checkRequest = (folder: string): GuidedPlanJobRequest => ({ kind: 'storyCheck', folder })
 
-/** Try again: the same job with the same count and note. */
-export function repeatRequest(folder: string, proposal: GuidedProposal): GuidedPlanJobRequest | null {
+/**
+ * A chapter's scene range for the chapter guide: its own, else the story's. Null (no line) on a computer without scene
+ * ranges, and while the plan is missing or damaged (the chapter's own range may be in the unreadable file).
+ */
+export function chapterRangeView(
+  sceneRanges: boolean,
+  plan: GuidedPlanFile | null,
+  damaged: string | null,
+  story: GuidedStory | null,
+  chapterId: string
+): ReturnType<typeof chapterSceneRange> | null {
+  return sceneRanges && plan !== null && !damaged ? chapterSceneRange(plan, story?.setup ?? { length: 'novel' }, chapterId) : null
+}
+
+/**
+ * The count typed in a Plan sheet: a whole number within the size limits, or the sentence that names them. Never
+ * clamped: a number out of range disables the Plan button instead.
+ */
+export function planCountFromText(key: 'chapters' | 'scenesPerChapter', text: string): { count: number } | { problem: string } {
+  const t = text.trim()
+  const n = /^\d{1,9}$/.test(t) ? Number(t) : null
+  const problem = guidedSizeProblem(key, n === null ? Number.NaN : n)
+  return problem || n === null ? { problem: problem ?? guidedSizeProblem(key, Number.NaN)! } : { count: n }
+}
+
+/** Plan scenes for one run with a range (computers that know `sceneRanges`). The range is sent as it is, never clamped. */
+export function planScenesRangeRequest(folder: string, chapterId: string, range: GuidedSceneRange, note: string): GuidedPlanJobRequest {
+  return { kind: 'planScenes', folder, chapterId, range: { min: range.min, max: range.max }, note: clampNote(note) }
+}
+
+/** Plan scenes with neither count nor range: the computer uses the chapter's own range or the story's. */
+export function planScenesDefaultRequest(folder: string, chapterId: string, note: string): GuidedPlanJobRequest {
+  return { kind: 'planScenes', folder, chapterId, note: clampNote(note) }
+}
+
+/**
+ * Try again / Plan again for a scenes proposal: the range it was asked with when it has one and the computer knows
+ * `sceneRanges`; else today's exact count (the list's length, or `listLength` when the list was edited).
+ */
+export function scenesRetryRequest(folder: string, proposal: GuidedScenesProposal, sceneRanges: boolean, listLength = proposal.scenes.length): GuidedPlanJobRequest {
+  if (sceneRanges && proposal.range) return planScenesRangeRequest(folder, proposal.chapterId, proposal.range, proposal.note)
+  return planScenesRequest(folder, proposal.chapterId, Math.max(1, listLength), proposal.note)
+}
+
+/** Try again: the same job with the same count (or range) and note. */
+export function repeatRequest(folder: string, proposal: GuidedProposal, sceneRanges = false): GuidedPlanJobRequest | null {
   if (proposal.kind === 'chapters') return planChaptersRequest(folder, Math.max(1, proposal.chapters.length), proposal.note)
-  if (proposal.kind === 'scenes') return planScenesRequest(folder, proposal.chapterId, Math.max(1, proposal.scenes.length), proposal.note)
+  if (proposal.kind === 'scenes') return scenesRetryRequest(folder, proposal, sceneRanges)
   return redoRequest(folder, proposal.chapterId, proposal.note)
+}
+
+/** The line under Plan all remaining when the computer knows scene ranges: each chapter's own range, else the story's. */
+export function planAllRangeLine(story: GuidedStory | null): string {
+  return `Each chapter uses its own scene range, or the story's (${sceneRangeLabel(planDefaults(story).sceneRange).toLowerCase()}).`
+}
+
+/** Plan scenes sheet, range mode: what the request carries for the From / To text. Both empty sends neither (chapter's or story's). */
+export function planScenesFromFields(folder: string, chapterId: string, from: string, to: string, note: string): GuidedPlanJobRequest | { problem: string } {
+  const r = sceneRangeFromFields(from, to)
+  if ('problem' in r) return r
+  return r.range ? planScenesRangeRequest(folder, chapterId, r.range, note) : planScenesDefaultRequest(folder, chapterId, note)
 }
 
 /** The numbers the Plan sheets start with: the story size (the sheet may change them for one run). */

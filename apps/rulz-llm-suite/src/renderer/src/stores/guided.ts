@@ -7,6 +7,7 @@ import {
   DEFAULT_GUIDED_SETUP,
   GUIDED_OVERVIEW_ID,
   GUIDED_STALE_MESSAGE,
+  applySetupPatch,
   type GuidedAssistKind,
   type GuidedDocRef,
   type GuidedExtraBlock,
@@ -16,7 +17,6 @@ import {
   type GuidedPlanJob,
   type GuidedSaveDocResult,
   type GuidedSaveTarget,
-  type GuidedSizeKey,
   type GuidedStory,
   type GuidedSuggestCard,
   type GuidedTemplateId
@@ -38,14 +38,20 @@ import {
   newRequestId,
   refusedValue,
   sameFolder,
+  sceneTextOf,
+  scenesValue,
   sizeTextOf,
   sizeValue,
   suggestionsFrom,
+  useSceneDefault,
   useSizeDefault,
   withFieldText,
   withLength,
+  withSceneText,
   withSizeText,
   type GuidedForm,
+  type GuidedFormSizeKey,
+  type GuidedSceneText,
   type ProjectBits
 } from '../lib/guidedForm'
 import { activePlanJob } from '../lib/guidedPlanView'
@@ -178,8 +184,11 @@ interface GuidedState {
   setForm: (key: string, patch: Partial<GuidedForm>) => void
   /** The overview's Story length: picking one fills the three size numbers with its defaults (saved as null). */
   setLength: (key: string, length: GuidedForm['length']) => void
-  setSize: (key: string, size: GuidedSizeKey, text: string) => void
-  resetSize: (key: string, size: GuidedSizeKey) => void
+  setSize: (key: string, size: GuidedFormSizeKey, text: string) => void
+  resetSize: (key: string, size: GuidedFormSizeKey) => void
+  /** Scenes per chapter: the From or To text, and Use default (both empty, saved as null). */
+  setScenes: (key: string, part: keyof GuidedSceneText, text: string) => void
+  resetScenes: (key: string) => void
   save: (key: string) => Promise<boolean>
   resolveConflict: (key: string, how: 'reload' | 'mine') => Promise<void>
 
@@ -657,6 +666,10 @@ export const useGuided = create<GuidedState>((set, get) => {
 
     resetSize: (key, size) => patchDraft(key, (d) => ({ form: useSizeDefault(d.form, size), message: d.message?.tone === 'danger' ? null : d.message })),
 
+    setScenes: (key, part, text) => patchDraft(key, (d) => ({ form: withSceneText(d.form, part, text), message: d.message?.tone === 'danger' ? null : d.message })),
+
+    resetScenes: (key) => patchDraft(key, (d) => ({ form: useSceneDefault(d.form), message: d.message?.tone === 'danger' ? null : d.message })),
+
     save: async (key) => {
       const folder = get().folder
       const d = get().drafts[key]
@@ -718,14 +731,17 @@ export const useGuided = create<GuidedState>((set, get) => {
                   story: {
                     ...s.story,
                     rev,
-                    setup: {
-                      ...s.story.setup,
-                      length: sent.length,
-                      planning: sent.planning,
-                      chapters: sizeValue(sent.size.chapters),
-                      scenesPerChapter: sizeValue(sent.size.scenesPerChapter),
-                      wordsPerScene: sizeValue(sent.size.wordsPerScene)
-                    }
+                    // applySetupPatch keeps scenesPerChapter and sceneRange in step, as the main process does.
+                    setup: applySetupPatch(
+                      {
+                        ...s.story.setup,
+                        length: sent.length,
+                        planning: sent.planning,
+                        chapters: sizeValue(sent.size.chapters),
+                        wordsPerScene: sizeValue(sent.size.wordsPerScene)
+                      },
+                      { sceneRange: scenesValue(sent) }
+                    )
                   }
                 }
               : s
@@ -754,7 +770,7 @@ export const useGuided = create<GuidedState>((set, get) => {
         patchDraft(key, { saving: false, message: { tone: 'warn', text: res.message || GUIDED_STALE_MESSAGE } })
         await get().refresh()
         const fresh = get().story
-        if (fresh) patchDraft(key, (x) => ({ saved: { ...x.saved, length: fresh.setup.length, planning: fresh.setup.planning, size: sizeTextOf(fresh.setup) } }))
+        if (fresh) patchDraft(key, (x) => ({ saved: { ...x.saved, length: fresh.setup.length, planning: fresh.setup.planning, size: sizeTextOf(fresh.setup), scenes: sceneTextOf(fresh.setup) } }))
         return false
       }
       // error: when the file was written first, the form keeps its values and Save retries the rest.
