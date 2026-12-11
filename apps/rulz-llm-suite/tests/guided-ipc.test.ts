@@ -5,7 +5,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+// Disk-heavy: under the full suite's load on Windows the 5 s default is not enough.
+vi.setConfig({ testTimeout: 30_000 })
 import {
   GUIDED_STALE_MESSAGE,
   PHONE_GUIDED_CHANNELS,

@@ -64,7 +64,8 @@ import { ModelGate } from './modelGate'
 import { PHONE_GUIDED_CHANNELS } from '@shared/guided'
 import { guidedHandlers } from './guided/ipc'
 import { GuidedRuns } from './guided/runs'
-import { GuidedStore } from './guided/store'
+import { SceneBusy } from './guided/scenes'
+import { GuidedStore, guidedSceneFiles, guidedWorkOf } from './guided/store'
 import { GateIpc, isCloudTarget, watchGateOwner, type GateOwnerEvents } from './gateIpc'
 import { writeTextAtomic } from './util/jsonFile'
 
@@ -963,6 +964,10 @@ async function main(): Promise<void> {
   handle('bench:delete', (id) => benchStore.delete(id))
 
   // ---- Writing mode ----
+  // S3 (docs/guided-writing-design.md 11.1): the scenes a guided job runs for; deletes of them are refused.
+  const sceneBusy = new SceneBusy()
+  /** Set by guidedHandlers (sceneFileHook): announces an approved scene whose file changed. */
+  let guidedSceneFile: ((folder: string, path: string) => Promise<void>) | null = null
   const novel = new NovelStore({
     rootSetting: () => settings.get().writingRoot,
     documents: () => app.getPath('documents'),
@@ -972,8 +977,17 @@ async function main(): Promise<void> {
     emit: (change, origin) => {
       if (origin !== WINDOW_OWNER) broadcast('novel:changed', change)
       phone.emit('novel:changed', change)
+      // S3 (11.6): an approved scene's file changed: its summary (Changed since approval) goes out as guided:sceneChanged.
+      if ((change.kind === 'text' || change.kind === 'deleted') && change.path.startsWith('manuscript/') && guidedSceneFile) {
+        void guidedSceneFile(change.folder, change.path).catch(() => undefined)
+      }
     },
     appVersion: () => app.getVersion(),
+    // S3: a scene's guided folder goes to the trash with it; started and drafted scenes are never blank. These read
+    // the disk or memory only (no queue: they run inside the store's own chain).
+    guidedFiles: guidedSceneFiles,
+    sceneBusy: (folder, sceneId) => sceneBusy.busy(folder, sceneId),
+    guidedWork: guidedWorkOf,
     // A new project starts with the Writing sampling of the model that would write it (the newest loaded one), when it has
     // some of its own; otherwise with the built-in fiction preset.
     newProjectSampling: () => {
@@ -1128,15 +1142,18 @@ async function main(): Promise<void> {
 
   // ---- Guided writing (docs/guided-writing-design.md, sections 4 to 7): guided.json, saving forms, AI help jobs ----
   const guidedStore = new GuidedStore({
+    // Every guided event goes to the phones that hold its project only (S3, 11.3): the folder is passed along.
     emit: (change) => {
       broadcast('guided:changed', change)
-      phone.emit('guided:changed', change)
+      phone.emit('guided:changed', change, change.folder)
     },
     // S2: plan.json (proposals waiting for approval, the last Story check).
     emitPlan: (change) => {
       broadcast('guided:planChanged', change)
-      phone.emit('guided:planChanged', change)
-    }
+      phone.emit('guided:planChanged', change, change.folder)
+    },
+    // S3: every scene-folder write runs inside the novel store's chain, on a scene that is in the outline.
+    withScene: (folder, sceneId, fn) => novel.withScene(folder, sceneId, fn)
   })
   const guidedRuns = new GuidedRuns({
     store: storeAdapter(novel),
@@ -1148,16 +1165,50 @@ async function main(): Promise<void> {
     holds: (owner, folder) => novel.ownersOf(folder).includes(owner),
     emit: (job) => {
       broadcast('guided:job', job)
-      phone.emit('guided:job', job)
+      phone.emit('guided:job', job, job.folder)
     },
     // S2 planning jobs: their own event, so an S1 listener of guided:job never gets one.
     guided: guidedStore,
     emitPlan: (job) => {
       broadcast('guided:planJob', job)
-      phone.emit('guided:planJob', job)
+      phone.emit('guided:planJob', job, job.folder)
     }
   })
-  const guidedTable = guidedHandlers({ novel, store: guidedStore, runs: guidedRuns })
+  const guidedTable = guidedHandlers({
+    novel,
+    store: guidedStore,
+    runs: guidedRuns,
+    emitScene: (change) => {
+      broadcast('guided:sceneChanged', change)
+      phone.emit('guided:sceneChanged', change, change.folder)
+    },
+    sceneFileHook: (fn) => {
+      guidedSceneFile = fn
+    },
+    // S3 phase 2: the scene jobs (questions, plan, draft, change, continuity) on the same gate as every other job.
+    sceneJobs: {
+      // A job holds its project open (owner job:<id>) for its whole run, as GuidedRuns' jobs do.
+      novel: {
+        hold: async (folder, owner) => void (await novel.openProject(folder, owner)),
+        release: (folder, owner) => novel.closeProject(folder, owner),
+        statePatch: (folder, ops, guard) => novel.statePatch(folder, ops, guard),
+        createGuidedEntry: (folder, req, guard) => novel.createGuidedEntry(folder, req, guard),
+        deleteEntry: (folder, entryId, guard) => novel.deleteEntry(folder, entryId, guard),
+        settleGuidedEntryUndo: (folder, entryId, trashId, afterHash, name) => novel.settleGuidedEntryUndo(folder, entryId, trashId, afterHash, name)
+      },
+      chat: chatAdapter(chat, chatTap),
+      models: modelsAdapter(catalog, instances, { cloudAllowed: (id) => cloud.allowedForApps(id) }),
+      gate: modelGate,
+      busy: sceneBusy,
+      busyReason,
+      holds: (owner, folder) => novel.ownersOf(folder).includes(owner),
+      modeDefaults: (id) => settings.modeDefaults(id),
+      emit: (job) => {
+        broadcast('guided:sceneJob', job)
+        phone.emit('guided:sceneJob', job, job.folder)
+      }
+    }
+  })
   for (const channel of Object.keys(guidedTable) as (keyof typeof guidedTable)[]) {
     handle(channel, ((...args: unknown[]) => guidedTable[channel](WINDOW_OWNER, ...args)) as never)
   }

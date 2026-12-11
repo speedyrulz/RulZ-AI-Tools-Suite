@@ -2,9 +2,24 @@
 // (data safety rule 9). Files keep their relative path inside the stamp folder.
 import { promises as fs } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { NovelChapter, NovelScene, NovelTrashItem } from '@shared/novel'
-import { assertAppPath, cleanRelPath, retryTransient, USER_PATH, writeBytesAtomic } from './files'
+import { GUIDED_TRASH_PATH } from '@shared/guidedScene'
+import type { NovelChapter, NovelScene, NovelTrashItem, NovelTrashOp } from '@shared/novel'
+import { assertAppPath, cleanRelPath, readBytes, retryTransient, sha256, USER_PATH, writeBytesAtomic } from './files'
 import { stampOf } from './history'
+
+/** The prefix of every guided scene path (cleanRelPath's allowRulz for them). */
+export const GUIDED_SCENES_PREFIX = '.rulz/guided/scenes/'
+
+/** A trash `from` path that restoreFiles accepts: a user file, a journal, or a guided scene file (S3). */
+export function restorableFrom(folder: string, from: unknown): string | null {
+  if (typeof from !== 'string') return null
+  try {
+    if (GUIDED_TRASH_PATH.test(from)) return cleanRelPath(folder, from, GUIDED_SCENES_PREFIX)
+    return cleanRelPath(folder, from, '.rulz/unsaved/')
+  } catch {
+    return null
+  }
+}
 
 export type TrashOutline =
   | { kind: 'scene'; chapterId: string; index: number; scene: NovelScene }
@@ -18,6 +33,11 @@ export interface TrashManifest {
   outline?: TrashOutline
   /** 'moving' while the files are being moved (a crash leaves it so); absent once complete. */
   status?: 'moving'
+  /**
+   * S3: the caller's id for this delete (a guided entry Undo's `trashId`, docs/guided-writing-design.md 11.5), so
+   * findTrashOp can tell later whether the delete happened. The folder name stays the time stamp.
+   */
+  opId?: string
 }
 
 export const trashRoot = (folder: string): string => join(folder, '.rulz', 'trash')
@@ -68,7 +88,7 @@ function withRollbackNote(err: unknown, failed: string[]): Error {
  * the ones already moved are put back and the error is thrown, so a delete is all or nothing. Files that do
  * not exist are skipped (a missing scene file can still be deleted from the outline).
  */
-export async function moveToTrash(folder: string, rels: string[], label: string, outline?: TrashOutline, now = new Date()): Promise<TrashManifest> {
+export async function moveToTrash(folder: string, rels: string[], label: string, outline?: TrashOutline, now = new Date(), opts: { opId?: string } = {}): Promise<TrashManifest> {
   const base = stampOf(now)
   let id = base
   for (let n = 2; await exists(folder, join(trashRoot(folder), id)); n++) id = `${base}-${n}`
@@ -87,7 +107,15 @@ export async function moveToTrash(folder: string, rels: string[], label: string,
       const to = `.rulz/trash/${id}/${rel}`
       plan.push({ rel, src, to, dst: join(folder, ...to.split('/')) })
     }
-    const manifest: TrashManifest = { id, deletedAt: now.toISOString(), label, files: plan.map((x) => ({ from: x.rel, to: x.to })), ...(outline ? { outline } : {}) }
+    const manifest: TrashManifest = {
+      id,
+      deletedAt: now.toISOString(),
+      label,
+      files: plan.map((x) => ({ from: x.rel, to: x.to })),
+      ...(outline ? { outline } : {}),
+      // In both manifest writes, the 'moving' one included: a crash mid-move must still be found by its opId.
+      ...(opts.opId ? { opId: opts.opId } : {})
+    }
     // The manifest goes first, so a crash in the middle of the moves leaves an item that can be listed and restored.
     await writeManifest({ ...manifest, status: 'moving' })
     for (const x of plan) {
@@ -161,6 +189,60 @@ export async function listTrash(folder: string): Promise<NovelTrashItem[]> {
   return items.sort((a, b) => (a.deletedAt < b.deletedAt ? 1 : a.deletedAt > b.deletedAt ? -1 : 0))
 }
 
+/**
+ * S3: the trash item whose manifest carries `opId` (a guided entry Undo's trashId), with its status and the hash of
+ * the trash copy of its first file (the deleted entry) when that copy exists. null when no manifest has it.
+ */
+export async function findTrashOp(folder: string, opId: string): Promise<NovelTrashOp | null> {
+  if (typeof opId !== 'string' || !opId) return null
+  await assertAppPath(folder, trashRoot(folder))
+  let dirs: string[]
+  try {
+    dirs = (await fs.readdir(trashRoot(folder), { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name)
+  } catch {
+    return null
+  }
+  for (const id of dirs) {
+    let m: TrashManifest
+    try {
+      m = await readManifest(folder, id)
+    } catch {
+      continue
+    }
+    if (m.opId !== opId) continue
+    let copyHash: string | null = null
+    const first = m.files[0]
+    if (first && typeof first.to === 'string') {
+      try {
+        const to = cleanRelPath(folder, first.to, '.rulz/trash/')
+        if (to.toLowerCase().startsWith(`.rulz/trash/${id}/`.toLowerCase())) {
+          const bytes = await readBytes(folder, join(folder, ...to.split('/')))
+          copyHash = bytes ? sha256(bytes) : null
+        }
+      } catch {
+        copyHash = null
+      }
+    }
+    return { id, opId, status: m.status === 'moving' ? 'moving' : 'final', copyHash }
+  }
+  return null
+}
+
+/**
+ * S3 (the entry Undo proof, docs/guided-writing-design.md 11.5): a manifest left 'moving' by a crash after its files
+ * moved gets the same final write moveToTrash makes (the manifest without `status`). Nothing else changes.
+ */
+export async function finalizeTrashOp(folder: string, id: string): Promise<void> {
+  const m = await readManifest(folder, id)
+  if (m.status !== 'moving') return
+  const { status: _moving, ...done } = m
+  void _moving
+  const path = join(trashRoot(folder), id, 'manifest.json')
+  await assertAppPath(folder, path)
+  const ok = await writeBytesAtomic(folder, path, join(folder, '.rulz', 'tmp'), Buffer.from(JSON.stringify(done, null, 2), 'utf8'))
+  if (!ok) throw new Error('The trash item could not be finished.')
+}
+
 /** Moves the files of a trash item back. Refuses (moving nothing) if any target exists. */
 export async function restoreFiles(folder: string, manifest: TrashManifest): Promise<void> {
   // A manifest is plain JSON on disk: its paths are untrusted. "to" must lie inside this item's own
@@ -170,13 +252,17 @@ export async function restoreFiles(folder: string, manifest: TrashManifest): Pro
     const prefix = `.rulz/trash/${manifest.id}/`.toLowerCase()
     const to = cleanRelPath(folder, f.to, '.rulz/trash/')
     if (!to.toLowerCase().startsWith(prefix)) throw new Error('The trash item is damaged (a file points outside it).')
-    // Inside the item, a second .rulz part is only the exact journal layout .rulz/unsaved/<name>.json.
+    // Inside the item, a second .rulz part is only the exact journal layout .rulz/unsaved/<name>.json, or (S3) a
+    // guided scene file of exactly GUIDED_TRASH_PATH's form whose `from` is the same path.
     const inner = to.slice(prefix.length)
-    if (inner.split('/').some((seg) => seg.toLowerCase() === '.rulz') && !/^\.rulz\/unsaved\/[^/]+\.json$/i.test(inner)) {
+    const guided = GUIDED_TRASH_PATH.test(inner) && f.from === inner
+    if (inner.split('/').some((seg) => seg.toLowerCase() === '.rulz') && !/^\.rulz\/unsaved\/[^/]+\.json$/i.test(inner) && !guided) {
       throw new Error('The trash item is damaged (a file points into the app folder).')
     }
-    const from = cleanRelPath(folder, f.from, '.rulz/unsaved/')
-    if (!USER_PATH.test(from) && !/^\.rulz\/unsaved\/[^/]+\.json$/i.test(from)) throw new Error(`The trash item is damaged ("${f.from}" is not a restorable file).`)
+    const from = guided ? cleanRelPath(folder, f.from, GUIDED_SCENES_PREFIX) : cleanRelPath(folder, f.from, '.rulz/unsaved/')
+    if (!USER_PATH.test(from) && !/^\.rulz\/unsaved\/[^/]+\.json$/i.test(from) && !(guided && GUIDED_TRASH_PATH.test(from))) {
+      throw new Error(`The trash item is damaged ("${f.from}" is not a restorable file).`)
+    }
     return [{ from, to, src: join(folder, ...to.split('/')), dst: join(folder, ...from.split('/')) }]
   })
   // An item left by a crash during the moves lists every planned file; only those that arrived can come back.

@@ -100,13 +100,15 @@ const DEFAULT_CHAPTER_TITLE = /^(chapter \d+|untitled chapter)$/i
 /**
  * A blank chapter: no synopsis (summary) or act, a default title ("Chapter 3", "Untitled chapter") and only blank
  * scenes. `words` is NovelProjectState.words (keys "manuscript/<file>").
+ * S3: a scene in `started` (guided work: a version, a submitted round or an approval; guided-writing-design.md 11.1)
+ * is never blank, so its chapter is not blank either.
  */
-export function isBlankChapter(chapter: NovelChapter, words: Record<string, number>): boolean {
+export function isBlankChapter(chapter: NovelChapter, words: Record<string, number>, started?: ReadonlySet<string>): boolean {
   return (
     chapter.summary.trim() === '' &&
     chapter.act.trim() === '' &&
     DEFAULT_CHAPTER_TITLE.test(chapter.title.trim()) &&
-    chapter.scenes.every((s) => isBlankScene(s, words[wordsKey(s)] ?? 0))
+    chapter.scenes.every((s) => !started?.has(s.id) && isBlankScene(s, words[wordsKey(s)] ?? 0))
   )
 }
 
@@ -173,6 +175,13 @@ export function checkOutlineExpect(outline: NovelOutline, expect: OutlineExpect[
       if (!deepEqual(f.chapter.scenes.map((s) => s.id), x.sceneIds)) {
         throw new OutlineConflictError(`The scenes of the chapter "${f.chapter.title}" changed.`)
       }
+    } else if (typeof x.file === 'string') {
+      // S3 file expectation: only its shape is checked here. The store compares the byte hash itself, holding the
+      // file's lock (guided-writing-design.md 11.5); pure code cannot read the file.
+      if (!/^manuscript\/[^/\\]+$/.test(x.file) || !validSceneFile(x.file.slice('manuscript/'.length))) {
+        throw new Error(`"${x.file}" is not a scene file.`)
+      }
+      if (typeof x.hash !== 'string') throw new Error('A file expectation needs the hash.')
     } else {
       throw new Error('That is not an outline expectation.')
     }

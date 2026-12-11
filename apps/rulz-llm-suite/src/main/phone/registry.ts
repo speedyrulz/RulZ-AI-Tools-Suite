@@ -2,6 +2,7 @@
 // phones. The window's own handlers are not touched; the phone is held to these rules here (design:
 // docs/phone-access-design.md).
 import { isAbsolute, resolve } from 'node:path'
+import { GUIDED_SCENE_FOLDER_FIRST, GUIDED_SCENE_FOLDER_IN_REQUEST } from '@shared/guided'
 import { PHONE_INVOKE, type PhoneInvoke, type PhoneInvokeChannel } from '@shared/phone'
 
 /**
@@ -26,7 +27,7 @@ export interface PhoneGuards {
 }
 
 /** Channels whose first argument is the project folder. */
-const FOLDER_ARG = new Set([
+const FOLDER_ARG = new Set<string>([
   'novel:readFile', 'novel:outlinePatch', 'novel:projectPatch', 'novel:createEntry', 'novel:deleteScene', 'novel:deleteChapter',
   'novel:deleteEntry', 'novel:history', 'novel:readSnapshot', 'novel:trash', 'novel:restoreTrash', 'novel:statePatch',
   'novel:dismissFinding', 'writing:jobs',
@@ -34,10 +35,16 @@ const FOLDER_ARG = new Set([
   // folder: the guided handlers check that the phone holds the job's folder.
   'guided:get', 'guided:start', 'guided:setSetup', 'guided:jobs',
   // S2 (10.2): the planning jobs' list, Reject and Clear.
-  'guided:planJobs', 'guided:dropProposal', 'guided:clearCheck'
+  'guided:planJobs', 'guided:dropProposal', 'guided:clearCheck',
+  // S3 (11.3): the scene list, the scene view, a version's text and the scene jobs.
+  ...GUIDED_SCENE_FOLDER_FIRST
 ])
 /** Channels whose first argument is a request object with a `folder`. */
-const FOLDER_IN_REQUEST = new Set(['novel:saveFile', 'writing:run', 'guided:saveDoc', 'guided:assist', 'guided:planJob', 'guided:applyProposal'])
+const FOLDER_IN_REQUEST = new Set<string>([
+  'novel:saveFile', 'writing:run', 'guided:saveDoc', 'guided:assist', 'guided:planJob', 'guided:applyProposal',
+  // S3 (11.3): every other scene channel (writeScene, approve, ...).
+  ...GUIDED_SCENE_FOLDER_IN_REQUEST
+])
 
 export const REFUSED = 'That is not available from the phone.'
 

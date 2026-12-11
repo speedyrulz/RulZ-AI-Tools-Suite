@@ -182,11 +182,12 @@ export interface ChapterInfo {
 
 export const STATE_LABELS: Record<GuidedChapterState, string> = { written: 'Written', blank: 'Empty', planned: 'Planned', unplanned: 'Not planned' }
 
-export function chapterInfos(state: Pick<NovelProjectState, 'outline' | 'words'>, plan: GuidedPlanFile | null): ChapterInfo[] {
+export function chapterInfos(state: Pick<NovelProjectState, 'outline' | 'words'>, plan: GuidedPlanFile | null, drafted?: ReadonlySet<string>): ChapterInfo[] {
   return state.outline.chapters.map((chapter, index) => ({
     chapter,
     index,
-    state: chapterPlanState(chapter, state.words),
+    // S3: a scene with a version or an approval counts as written for the chapter lock (summary.drafted).
+    state: chapterPlanState(chapter, state.words, drafted),
     pending: plan?.scenes.find((p) => p.chapterId === chapter.id) ?? null,
     redo: plan?.redo.find((p) => p.chapterId === chapter.id) ?? null,
     words: chapter.scenes.reduce((sum, s) => sum + (state.words[`manuscript/${s.file}`] ?? 0), 0)

@@ -16,11 +16,14 @@ import {
   writtenNote,
   type ChapterInfo
 } from '../../lib/guidedPlan'
+import { continuityMark, sceneWhere, stepMark } from '../../lib/guidedScene'
 import { addSceneOps, moveChapterOps, moveSceneOps } from '../../lib/outlineOps'
 import { cn } from '../../lib/format'
 import { useGuided } from '../../stores/guided'
 import { planBusy, useGuidedPlan } from '../../stores/guidedPlan'
+import { useGuidedScene } from '../../stores/guidedScene'
 import { useProject } from '../../stores/project'
+import { useUi } from '../../stores/ui'
 import { Badge, Button, IconButton, Sheet } from '../ui'
 import { ChapterEditSheet, SceneEditSheet } from './EditSheets'
 import { JobStrip } from './JobStrip'
@@ -51,11 +54,28 @@ export function ChapterGuideScreen() {
   const [ask, setAsk] = useState<PlanAsk | null>(null)
   const [editChapter, setEditChapter] = useState<string | null>(null)
   const [editScene, setEditScene] = useState<string | null>(null)
-  const infos = useMemo(() => chapterInfos(state, plan), [state, plan])
+  const draftedList = useGuidedScene((s) => s.list)
+  const drafted = useMemo(() => new Set(Object.values(draftedList?.scenes ?? {}).filter((s) => s.drafted).map((s) => s.sceneId)), [draftedList])
+  const infos = useMemo(() => chapterInfos(state, plan, drafted), [state, plan, drafted])
   const remaining = remainingChapters(infos)
   const size = planDefaults(story)
   const planning = supported && !damaged
   const noChapters = infos.every((i) => i.state === 'blank')
+  // S3: an approved scene whose continuity is blocked, failed or only partly saved holds nothing back; it shows as a line with a link (11.7).
+  const sceneList = useGuidedScene((s) => s.list)
+  const sceneLoop = useGuidedScene((s) => s.supported) && sceneList !== null
+  const openScene = useGuidedScene((s) => s.open)
+  const sceneLines = useMemo(
+    () =>
+      sceneLoop && sceneList
+        ? Object.values(sceneList.scenes).flatMap((s) => {
+            const m = continuityMark(s)
+            const where = sceneWhere(state.outline, s.sceneId)
+            return m && m.tone !== 'neutral' && m.tone !== 'accent' && where ? [{ sceneId: s.sceneId, where, label: m.label }] : []
+          })
+        : [],
+    [sceneLoop, sceneList, state.outline]
+  )
 
   const toggle = (id: string): void =>
     setOpen((s) => {
@@ -127,6 +147,16 @@ export function ChapterGuideScreen() {
             )}
           </div>
           <JobStrip />
+          {sceneLines.map((l) => (
+            <div key={l.sceneId} className="flex items-center gap-2 rounded-xl border border-border bg-panel-2 p-3">
+              <p className="min-w-0 flex-1 text-[14px] text-muted">
+                {l.where}: {l.label.toLowerCase()}
+              </p>
+              <Button size="sm" onClick={() => void openScene(l.sceneId)}>
+                Open
+              </Button>
+            </div>
+          ))}
           {plan?.chapters && <ChaptersProposalCard proposal={plan.chapters} />}
           {noChapters && <p className="py-4 text-center text-[14px] text-faint">No chapters yet. Plan them with the AI, or add them in the Editor.</p>}
           {infos.map((info) => (
@@ -257,6 +287,18 @@ function ChapterCard({
   words: Record<string, number>
 }) {
   const { chapter } = info
+  // S3: step marks and the scene loop (a 0.53.0 computer refuses its channels: no marks, no loop, S2 as it was).
+  const list = useGuidedScene((s) => s.list)
+  const scenesSupported = useGuidedScene((s) => s.supported)
+  const loop = scenesSupported && list !== null
+  const openScene = useGuidedScene((s) => s.open)
+  const setScene = useUi((s) => s.setScene)
+  const setTab = useUi((s) => s.setTab)
+  const onWrite = (id: string): void => void openScene(id)
+  const onEditor = (id: string): void => {
+    setScene(id)
+    setTab('write')
+  }
   const title = chapter.title.trim() || 'Untitled chapter'
   return (
     <section className="space-y-2 rounded-2xl border border-border bg-panel p-1.5" aria-label={`Chapter ${info.index + 1} of ${count}`}>
@@ -285,15 +327,38 @@ function ChapterCard({
           {chapter.scenes.map((scene) => {
             const pov = povName(scene)
             const w = words[`manuscript/${scene.file}`] ?? 0
+            const summary = loop ? list?.scenes[scene.id] : undefined
+            const mark = loop ? stepMark(summary) : null
+            const cont = continuityMark(summary)
             return (
-              <div key={scene.id} id={`scene-${scene.id}`} className="flex items-center rounded-xl">
-                <button className="min-w-0 flex-1 rounded-xl px-3 py-2 text-left active:bg-hover" onClick={() => onScene(scene.id)}>
-                  <span className="block truncate text-[15px]">{scene.title}</span>
-                  <span className="block truncate text-[12.5px] text-faint">{[pov, w > 0 ? `${w.toLocaleString('en-US')} words` : null, scene.beats.trim() ? scene.beats.trim().replace(/\s+/g, ' ') : 'No beats yet'].filter(Boolean).join(' · ')}</span>
-                </button>
-                <IconButton label={`Options for ${scene.title}`} onClick={() => onSceneMenu(scene.id)}>
-                  <Ellipsis size={18} />
-                </IconButton>
+              <div key={scene.id} id={`scene-${scene.id}`} className="rounded-xl">
+                <div className="flex items-center">
+                  <button className="min-w-0 flex-1 rounded-xl px-3 py-2 text-left active:bg-hover" onClick={() => onScene(scene.id)}>
+                    <span className="block truncate text-[15px]">{scene.title}</span>
+                    <span className="block truncate text-[12.5px] text-faint">{[pov, w > 0 ? `${w.toLocaleString('en-US')} words` : null, scene.beats.trim() ? scene.beats.trim().replace(/\s+/g, ' ') : 'No beats yet'].filter(Boolean).join(' · ')}</span>
+                    {mark && (
+                      <span className="mt-1 flex flex-wrap gap-1.5">
+                        <Badge tone={mark.tone}>{mark.label}</Badge>
+                        {cont && <Badge tone={cont.tone}>{cont.label}</Badge>}
+                      </span>
+                    )}
+                  </button>
+                  {loop && (
+                    <Button size="sm" variant="outline" onClick={() => onWrite(scene.id)}>
+                      {summary && summary.step !== 'none' ? 'Open' : 'Write'}
+                    </Button>
+                  )}
+                  <IconButton label={`Options for ${scene.title}`} onClick={() => onSceneMenu(scene.id)}>
+                    <Ellipsis size={18} />
+                  </IconButton>
+                </div>
+                {loop && summary?.changedSinceApproval && (
+                  <div className="px-3 pb-1.5">
+                    <Button size="sm" variant="ghost" onClick={() => onEditor(scene.id)}>
+                      Open in the Editor
+                    </Button>
+                  </div>
+                )}
               </div>
             )
           })}

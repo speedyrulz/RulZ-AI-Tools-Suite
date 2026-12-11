@@ -12,6 +12,7 @@ import { useProject } from '../stores/project'
 import { ChapterGuideScreen } from './guided/ChapterGuide'
 import { Header, Notice, Row } from './guided/parts'
 import { ReadyScreen } from './guided/ReadyToWrite'
+import { SceneSheet } from './guided/SceneSheet'
 import { Badge, Button, Input, Select, Sheet, Spinner, Textarea } from './ui'
 
 const PLURAL: Record<GuidedTemplateId, string> = {
@@ -100,6 +101,8 @@ export function GuidedTab() {
     <div className="h-full">
       {body}
       <AssistSheet />
+      {/* S3: the scene loop opens as a sheet over any screen of the tab (Ready to write, the chapter guide). */}
+      {g.story && <SceneSheet />}
     </div>
   )
 }

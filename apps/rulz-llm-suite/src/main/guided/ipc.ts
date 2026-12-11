@@ -24,6 +24,8 @@ import {
   type GuidedSaveDocRequest,
   type GuidedSaveDocResult,
   type GuidedSaveTarget,
+  type GuidedSceneChange,
+  type GuidedSceneResult,
   type GuidedSetup,
   type GuidedStory,
   type GuidedTemplateId,
@@ -41,13 +43,16 @@ import {
   storySize,
   type PlanApplyOps
 } from '@shared/guidedPlan'
+import { guidedTextHash, type GuidedSceneJob } from '@shared/guidedScene'
 import { bodyToForm, cleanValue, templateOf, templateOfFileText, templateOfKind } from '@shared/guidedTemplates'
 import type { BibleEntry, NovelProject, NovelProjectState, NovelSaveRequest, NovelSaveResult, NovelTextFile, OutlineExpect, OutlineOp, ProjectPatch } from '@shared/novel'
 import { checkOutlineExpect, findChapter, findScene, isOutlineConflict, OutlineConflictError, slugify } from '@shared/novelOutline'
 import { resolveEntryRef } from '@shared/novelPrompts'
 import { ProjectConflictError, runAs, SceneNotBlankError, WINDOW_OWNER } from '../novel/store'
 import type { GuidedRuns } from './runs'
-import { bibleFileTexts, checkSetupPatch, GuidedStaleError, NOT_GUIDED_MESSAGE, type GuidedStore } from './store'
+import { GuidedSceneRuns, type SceneJobNovel, type SceneRunsDeps } from './sceneRuns'
+import { GuidedScenes, type ApprovePoint } from './scenes'
+import { bibleFileTexts, checkSetupPatch, GuidedStaleError, guidedWorkOf, NOT_GUIDED_MESSAGE, readReplyFile, readVersionFile, type GuidedStore } from './store'
 
 export type GuidedHandler = (ownerId: string, ...args: unknown[]) => Promise<unknown>
 
@@ -74,6 +79,35 @@ export interface GuidedHandlerDeps {
   novel: GuidedNovel
   store: GuidedStore
   runs: GuidedRuns
+  /**
+   * S3: the scenes with guided work (11.1). Defaults to reading the scene folders from disk (guidedWorkOf), which
+   * takes no queue.
+   */
+  guidedWork?: (folder: string, sceneIds: string[]) => Promise<GuidedWork>
+  /** S3: guided:sceneChanged to the window and the phones that hold the project. */
+  emitScene?: (change: GuidedSceneChange) => void
+  /** S3 phase 2: the live scene job of a scene. */
+  sceneJob?: (folder: string, sceneId: string) => GuidedSceneJob | null
+  /** Tests only: Approve's crash points (scenes.ts). */
+  crashPoint?: (point: ApprovePoint) => void
+  /**
+   * S3 phase 2: what the scene jobs need (sceneRuns.ts). Absent: the job channels answer "That is not available yet."
+   * and Write this scene stops after the outline step (as in phase 1).
+   */
+  /**
+   * S3 phase 2 (11.6): receives the function index.ts calls for a novel:changed that names a manuscript file; it sends
+   * guided:sceneChanged when that file is an approved scene's (Changed since approval).
+   */
+  sceneFileHook?: (onFile: (folder: string, path: string) => Promise<void>) => void
+  sceneJobs?: Omit<SceneRunsDeps, 'store' | 'scenes' | 'queue' | 'novel'> & {
+    novel: Pick<SceneJobNovel, 'hold' | 'release' | 'statePatch' | 'createGuidedEntry' | 'deleteEntry' | 'settleGuidedEntryUndo'>
+  }
+}
+
+/** S3 (11.1): `drafted` = a version or an approval; `started` = drafted, or a submitted round. */
+export interface GuidedWork {
+  started: Set<string>
+  drafted: Set<string>
 }
 
 const MAX_NAME = 200
@@ -87,6 +121,11 @@ const MAX_SLUG_TRIES = 50
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const keyOf = (folder: string): string => (process.platform === 'win32' ? resolve(folder).toLowerCase() : resolve(folder))
+
+function sceneIdArg(v: unknown): string {
+  if (typeof v !== 'string' || v === '' || v.length > 200) throw new Error('The scene is missing.')
+  return v
+}
 
 function folderArg(v: unknown): string {
   if (typeof v !== 'string' || !isAbsolute(v)) throw new Error('The project folder must be a full path.')
@@ -329,6 +368,9 @@ type Prepared =
 /** One handler per channel (the window and the phone use the same). */
 export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvoke, GuidedHandler> {
   const { novel, store, runs } = d
+  const guidedWork = d.guidedWork ?? guidedWorkOf
+  const workOf = (folder: string, st: NovelProjectState): Promise<GuidedWork> =>
+    guidedWork(folder, st.outline.chapters.flatMap((c) => c.scenes.map((x) => x.id)))
   /**
    * One queue per project for everything that writes guided.json or, from a wizard, project.json (start, setSetup,
    * saveDoc): a retry that races the first call cannot make "name-2", and a setSetup cannot land between saveDoc's rev
@@ -348,6 +390,76 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
   /** A phone's id, or undefined for the window (GuidedRuns checks a phone's hold on the job's folder). */
   const asker = (owner: string): string | undefined => (owner === WINDOW_OWNER ? undefined : owner)
   const origin = (owner: string): string => (owner === WINDOW_OWNER ? GUIDED_WINDOW_ORIGIN : owner)
+
+  // ---- S3: the scene loop (docs/guided-writing-design.md 11.2, 11.3, 11.5)
+  const outlinePatchOf = novel.outlinePatch?.bind(novel)
+  const outlinePatch = (folder: string, ops: OutlineOp[], expect?: OutlineExpect[]): Promise<NovelProjectState> => {
+    if (!outlinePatchOf) throw new Error('Guided scenes are not available.')
+    return outlinePatchOf(folder, ops, expect)
+  }
+  let sceneRuns: GuidedSceneRuns | null = null
+  const sj = d.sceneJobs
+  const scenes = new GuidedScenes({
+    novel: {
+      projectState: (folder) => novel.projectState(folder),
+      saveFile: (req) => novel.saveFile(req),
+      outlinePatch
+    },
+    store,
+    queue: serial,
+    sceneJob: (folder, sceneId) => sceneRuns?.live(folder, sceneId) ?? d.sceneJob?.(folder, sceneId) ?? null,
+    emit: d.emitScene,
+    crashPoint: d.crashPoint,
+    jobs: () => sceneRuns,
+    ...(sj ? { items: sj.novel, announceScenes: (folder: string) => store.announceScenes(folder) } : {})
+  })
+  if (sj) {
+    sceneRuns = new GuidedSceneRuns({
+      ...sj,
+      // Bound one by one: sj.novel may be a class instance, whose methods a spread would drop.
+      novel: {
+        hold: (folder, owner) => sj.novel.hold(folder, owner),
+        release: (folder, owner) => sj.novel.release(folder, owner),
+        statePatch: (folder, ops, guard) => sj.novel.statePatch(folder, ops, guard),
+        createGuidedEntry: (folder, req, guard) => sj.novel.createGuidedEntry(folder, req, guard),
+        deleteEntry: (folder, entryId, guard) => sj.novel.deleteEntry(folder, entryId, guard),
+        settleGuidedEntryUndo: (folder, entryId, trashId, afterHash, name) => sj.novel.settleGuidedEntryUndo(folder, entryId, trashId, afterHash, name),
+        projectState: (folder) => novel.projectState(folder),
+        outlinePatch
+      },
+      store,
+      scenes,
+      queue: serial
+    })
+  }
+  d.sceneFileHook?.(async (folder, path) => {
+    const st = await novel.projectState(folder)
+    for (const c of st.outline.chapters) {
+      for (const s of c.scenes) {
+        if (`manuscript/${s.file}` !== path) continue
+        const disk = await store.readScene(st.folder, s.id).catch(() => null)
+        if (disk?.index?.approved) await scenes.announce(st.folder, s.id)
+        return
+      }
+    }
+  })
+  const jobsOrRefuse = (): GuidedSceneRuns => {
+    if (!sceneRuns) throw new Error('That is not available yet.')
+    return sceneRuns
+  }
+  /** A changing scene call: the request's shape, then the call on the project's queue as the caller's origin. */
+  const sceneCall = async (owner: string, raw: unknown, fn: (r: Record<string, unknown> & { folder: string; sceneId: string }) => Promise<GuidedSceneResult>): Promise<GuidedSceneResult> => {
+    if (!isRecord(raw)) return { ok: false, reason: 'error', error: 'The request is missing.' }
+    let folder: string
+    let sceneId: string
+    try {
+      folder = folderArg(raw.folder)
+      sceneId = sceneIdArg(raw.sceneId)
+    } catch (e) {
+      return { ok: false, reason: 'error', error: errText(e) }
+    }
+    return serial(folder, () => runAs(origin(owner), () => fn({ ...raw, folder, sceneId })))
+  }
 
   const writable = async (folder: string): Promise<NovelProjectState> => {
     const st = await novel.projectState(folder)
@@ -403,17 +515,21 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
     // ---- 2. the edited content: names resolved again against the bible as it is now
     if (req.kind === 'scenes') req = { ...req, scenes: resolveSceneNames(req.scenes, st.bible, warn) }
     const wordsPerScene = storySize(g.story.setup).wordsPerScene
-    const opsFor = (s: NovelProjectState): PlanApplyOps => planApplyOps({ outline: s.outline, words: s.words, proposal, request: req, wordsPerScene })
+    // S3 (11.1): the scenes with guided work, read from disk for the outline each check runs on. `started` keeps a
+    // scene out of the blank and replace sets; `drafted` locks its chapter as written text does.
+    let work: GuidedWork = await workOf(folder, st)
+    const opsFor = (s: NovelProjectState): PlanApplyOps => planApplyOps({ outline: s.outline, words: s.words, proposal, request: req, wordsPerScene }, work.started, work.drafted)
     const written = (s: NovelProjectState): number | null => {
       if (proposal.kind !== 'scenes') return null
       const f = findChapter(s.outline, proposal.chapterId)
-      return f && chapterPlanState(f.chapter, s.words) === 'written' ? f.chapterIndex + 1 : null
+      return f && chapterPlanState(f.chapter, s.words, work.drafted) === 'written' ? f.chapterIndex + 1 : null
     }
     const conflict = async (message: string): Promise<GuidedApplyResult> => {
       // canForce from a fresh read: scene lists only, the chapter still there and unwritten, and not already forced.
       const now = await novel.projectState(folder).catch(() => null)
       const f = now && proposal.kind === 'scenes' ? findChapter(now.outline, proposal.chapterId) : null
-      const canForce = req.kind === 'scenes' && !req.force && !!now && !!f && chapterPlanState(f.chapter, now.words) !== 'written'
+      const nowWork = now ? await workOf(folder, now).catch(() => work) : work
+      const canForce = req.kind === 'scenes' && !req.force && !!now && !!f && chapterPlanState(f.chapter, now.words, nowWork.drafted) !== 'written'
       return { ok: false, reason: 'conflict', message, canForce }
     }
     // ---- 3. an earlier try that already wrote the outline skips the write
@@ -448,6 +564,7 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
         // The expectations hold on fresh data, so a placeholder the patch would remove has text now (saved or
         // unsaved): try once more on fresh data without removing placeholders.
         const fresh = await novel.projectState(folder)
+        work = await workOf(folder, fresh)
         let retry: PlanApplyOps
         try {
           checkOutlineExpect(fresh.outline, built.expect)
@@ -741,8 +858,9 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
       return runs.assist(req)
     },
     'guided:jobs': async (_owner, folder) => runs.list(folderArg(folder)),
-    'guided:abort': async (owner, jobId) => void runs.abort(jobId, asker(owner)),
-    'guided:dismiss': async (owner, jobId) => void runs.dismiss(jobId, asker(owner)),
+    // Scene job ids (S3) are unique across all guided jobs: a scene job is stopped or dismissed here, any other by runs.
+    'guided:abort': async (owner, jobId) => void (sceneRuns?.has(jobId) ? sceneRuns.abort(jobId, asker(owner)) : runs.abort(jobId, asker(owner))),
+    'guided:dismiss': async (owner, jobId) => void (sceneRuns?.has(jobId) ? sceneRuns.dismiss(jobId, asker(owner)) : runs.dismiss(jobId, asker(owner))),
     // ---- S2 (docs/guided-writing-design.md, 10.2)
     'guided:planJob': async (_owner, req) => {
       if (isRecord(req) && typeof req.folder === 'string' && isAbsolute(req.folder)) await novel.projectState(req.folder)
@@ -759,6 +877,65 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
       return serial(req.folder, () => runAs(origin(owner), () => applyProposal(req)))
     },
     'guided:dropProposal': async (owner, folder, proposalId) => serial(folderArg(folder), () => runAs(origin(owner), () => dropProposal(folderArg(folder), proposalId))),
-    'guided:clearCheck': async (owner, folder) => serial(folderArg(folder), () => runAs(origin(owner), () => clearCheck(folderArg(folder))))
+    'guided:clearCheck': async (owner, folder) => serial(folderArg(folder), () => runAs(origin(owner), () => clearCheck(folderArg(folder)))),
+    // ---- S3 (docs/guided-writing-design.md 11.3)
+    // Reads write nothing and take no queue (11.2); every changing call runs on the per-project queue, as the caller.
+    'guided:scenes': async (_owner, folder) => scenes.list(folderArg(folder)),
+    'guided:scene': async (_owner, folder, sceneId) => scenes.view(folderArg(folder), sceneIdArg(sceneId)),
+    'guided:writeScene': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.writeScene(r.folder, r.sceneId, r.planId, r.shown)),
+    'guided:savePlan': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.savePlan(r.folder, r.sceneId, r.basePlanId, r.plan)),
+    'guided:saveVersion': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.saveVersion(r.folder, r.sceneId, r.baseVersionId, r.text)),
+    'guided:selectVersion': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.selectVersion(r.folder, r.sceneId, r.versionId)),
+    'guided:decideChange': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.decideChange(r.folder, r.sceneId, r.changeId, r.accepted)),
+    'guided:importFile': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.importFile(r.folder, r.sceneId, r.fileHash)),
+    'guided:backToPlan': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.backToPlan(r.folder, r.sceneId, r.versionId)),
+    'guided:approve': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.approve(r.folder, r.sceneId, r.versionId, r.textHash, r.force === true)),
+    'guided:stopContinuity': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.stopContinuity(r.folder, r.sceneId, r.approvalId)),
+    // Phase 2 (docs/guided-writing-design.md 11.9): the jobs, streaming catch-up, and Undo and Edit of items.
+    'guided:versionText': async (_owner, folder, sceneId, versionId, from) => {
+      const f = resolve(folderArg(folder))
+      const s = sceneIdArg(sceneId)
+      if (typeof versionId !== 'string' || !/^v-[a-z0-9]{10}$/.test(versionId)) throw new Error('The version is missing.')
+      const start = from === undefined || from === null ? 0 : from
+      if (typeof start !== 'number' || !Number.isInteger(start) || start < 0) throw new Error('The offset is not valid.')
+      await novel.projectState(f)
+      // A draft streaming this version answers from its buffer (live); else the file (.md, or a leftover .part).
+      const live = sceneRuns?.liveText(f, s, versionId) ?? null
+      if (live !== null) return { text: live.slice(Math.min(start, live.length)), from: Math.min(start, live.length), length: live.length, live: true, textHash: null }
+      const v = await readVersionFile(f, s, versionId)
+      if (!v) throw new Error('That version is not there.')
+      const at = Math.min(start, v.text.length)
+      return { text: v.text.slice(at), from: at, length: v.text.length, live: false, textHash: v.part ? null : guidedTextHash(v.text) }
+    },
+    'guided:sceneJob': async (owner, req) => {
+      const jobs = jobsOrRefuse()
+      if (!isRecord(req)) return { ok: false, reason: 'error', error: 'The request is missing.' } satisfies GuidedSceneResult
+      let folder: string
+      try {
+        folder = folderArg(req.folder)
+        sceneIdArg(req.sceneId)
+      } catch (e) {
+        return { ok: false, reason: 'error', error: errText(e) } satisfies GuidedSceneResult
+      }
+      return serial(folder, () => runAs(origin(owner), () => jobs.request({ ...req, folder })))
+    },
+    'guided:sceneJobs': async (_owner, folder) => jobsOrRefuse().list(folderArg(folder)),
+    'guided:replyText': async (_owner, folder, sceneId, replyId) => {
+      const f = resolve(folderArg(folder))
+      const s = sceneIdArg(sceneId)
+      if (typeof replyId !== 'string' || !/^r-[a-z0-9]{10}$/.test(replyId)) throw new Error('The reply is missing.')
+      await novel.projectState(f)
+      const r = await readReplyFile(f, s, replyId)
+      if (!r) throw new Error('That reply is not kept any more.')
+      return r
+    },
+    'guided:undoItem': async (owner, raw) => {
+      jobsOrRefuse()
+      return sceneCall(owner, raw, (r) => scenes.undoItem(r.folder, r.sceneId, r.approvalId, r.itemId, r.itemRev))
+    },
+    'guided:editItem': async (owner, raw) => {
+      jobsOrRefuse()
+      return sceneCall(owner, raw, (r) => scenes.editItem(r.folder, r.sceneId, r.approvalId, r.itemId, r.itemRev, r.value))
+    }
   }
 }

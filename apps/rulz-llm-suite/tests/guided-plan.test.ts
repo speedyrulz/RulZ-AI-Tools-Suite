@@ -6,6 +6,7 @@ import {
   chapterKey,
   chapterPlanState,
   emptyPlan,
+  guidedReplaceRefusal,
   hasPendingScenes,
   isApplied,
   isProposalId,
@@ -40,7 +41,7 @@ import {
   type GuidedScenesProposal,
   type GuidedStory
 } from '@shared/guided'
-import { applyOutlineOps, checkOutlineExpect, isOutlineConflict, OutlineConflictError } from '@shared/novelOutline'
+import { applyOutlineOps, checkOutlineExpect, isBlankChapter, isOutlineConflict, OutlineConflictError } from '@shared/novelOutline'
 import type { BibleEntry, BibleKind, NovelChapter, NovelOutline, NovelProjectState, NovelScene } from '@shared/novel'
 import { PHONE_EVENTS, PHONE_INVOKE } from '@shared/phone'
 
@@ -532,6 +533,71 @@ describe('planApplyOps', () => {
     const e = new OutlineConflictError('The scenes changed.')
     expect(isOutlineConflict(`Error invoking remote method 'novel:outlinePatch': Error: ${e.message}`)).toBe(true)
     expect(isOutlineConflict('Something else')).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------------------------
+// S3: guided work protects a scene (11.1, "drafted" and "started")
+// ---------------------------------------------------------------------------------------------
+
+describe('S3: drafted and started', () => {
+  it('chapterPlanState: a scene with a version locks its chapter; answers only do not', () => {
+    const planned = chapter('c', [scene('a', { beats: 'x' }), scene('b', { beats: 'y' })], { title: 'Ferry' })
+    expect(chapterPlanState(planned, {})).toBe('planned')
+    expect(chapterPlanState(planned, {}, new Set(['b']))).toBe('written')
+    expect(chapterPlanState(planned, {}, new Set())).toBe('planned')
+    // A blank placeholder with a version (drafted) is written too.
+    expect(chapterPlanState(placeholderOutline().chapters[0], {}, new Set(['s-blank']))).toBe('written')
+    // "started" (answers only) is not passed to chapterPlanState: the placeholder stays blank.
+    expect(chapterPlanState(placeholderOutline().chapters[0], {})).toBe('blank')
+  })
+
+  it('isBlankChapter: a scene with guided work is not blank', () => {
+    const c = placeholderOutline().chapters[0]
+    expect(isBlankChapter(c, {})).toBe(true)
+    expect(isBlankChapter(c, {}, new Set(['s-blank']))).toBe(false)
+    expect(isBlankChapter(c, {}, new Set(['other']))).toBe(true)
+  })
+
+  it('planApplyOps scenes: a blank-looking placeholder with answers gets no removeBlankScene op (it is kept)', () => {
+    const o = plannedOutline() // c1: s1 (replaced), s2 (blank)
+    const p = scenesProposal()
+    const req: GuidedApplyRequest = { folder: 'f', proposalId: p.id, kind: 'scenes', scenes: p.scenes }
+    const plain = planApplyOps({ outline: o, words: {}, proposal: p, request: req, wordsPerScene: 1 })
+    expect(plain.ops).toContainEqual({ op: 'removeBlankScene', sceneId: 's2' })
+    const kept = planApplyOps({ outline: o, words: {}, proposal: p, request: req, wordsPerScene: 1 }, new Set(['s2']))
+    expect(kept.ops.some((op) => op.op === 'removeBlankScene')).toBe(false)
+    expect(kept.replace).toEqual(['s1'])
+    // The Accept adds the new scenes after it.
+    const applied = applyOutlineOps(o, kept.ops, []).outline
+    expect(applied.chapters[0].scenes.map((s) => s.id)).toEqual(['s1', 's2', 's-k00001', 's-k00002'])
+  })
+
+  it('planApplyOps scenes: a replace or force set holding a started scene is refused with the 11.1 sentence', () => {
+    const o = plannedOutline()
+    const p = scenesProposal()
+    const req: GuidedApplyRequest = { folder: 'f', proposalId: p.id, kind: 'scenes', scenes: p.scenes }
+    const sentence = 'Scene 1 has answered guided questions, so it is not replaced. Delete it in the chapter guide first, or reject the list.'
+    expect(guidedReplaceRefusal(0)).toBe(sentence)
+    // s1 is in the proposal's replace set.
+    expect(() => planApplyOps({ outline: o, words: {}, proposal: p, request: req, wordsPerScene: 1 }, new Set(['s1']))).toThrow(sentence)
+    // Force: every unwritten non-blank scene that is not the request's own; a started s9 is refused.
+    o.chapters[0].scenes.push(scene('s9', { title: 'Answered', beats: '' }))
+    const forced = { ...req, force: true }
+    expect(() => planApplyOps({ outline: o, words: {}, proposal: p, request: forced, wordsPerScene: 1 }, new Set(['s9']))).toThrow(
+      'Scene 3 has answered guided questions'
+    )
+    // Without the started set (an S2 caller), the old behaviour holds.
+    expect(planApplyOps({ outline: o, words: {}, proposal: p, request: forced, wordsPerScene: 1 }).replace).toEqual(['s1'])
+  })
+
+  it('planApplyOps chapters: a placeholder chapter with guided work is not removed', () => {
+    const o = placeholderOutline()
+    const p = chaptersProposal()
+    const req: GuidedApplyRequest = { folder: 'f', proposalId: p.id, kind: 'chapters', chapters: p.chapters }
+    expect(planApplyOps({ outline: o, words: {}, proposal: p, request: req, wordsPerScene: 1 }).ops).toContainEqual({ op: 'removeBlankChapter', chapterId: 'c-blank' })
+    const kept = planApplyOps({ outline: o, words: {}, proposal: p, request: req, wordsPerScene: 1 }, new Set(['s-blank']))
+    expect(kept.ops.some((op) => op.op === 'removeBlankChapter')).toBe(false)
   })
 })
 

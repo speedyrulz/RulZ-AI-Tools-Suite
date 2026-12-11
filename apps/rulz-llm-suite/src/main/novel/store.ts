@@ -5,9 +5,22 @@ import { promises as fs } from 'node:fs'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { parseEntry, formatEntry } from '@shared/frontMatter'
 import {
+  GUIDED_SCENE_BAD_ID_MESSAGE,
+  GUIDED_SCENE_DELETE_BUSY_MESSAGE,
+  GUIDED_SCENE_GONE_MESSAGE,
+  GUIDED_TRASH_PATH,
+  guidedEntryChangedMessage,
+  settleEntryUndo,
+  validGuidedId,
+  validSceneId,
+  type GuidedEntryUndoSettle
+} from '@shared/guidedScene'
+import {
   NOVEL_FORMAT,
   type BibleEntry,
   type BibleKind,
+  type DeleteEntryGuard,
+  type DeleteEntryGuardedResult,
   type NovelChange,
   type NovelChapter,
   type NovelHistoryItem,
@@ -30,14 +43,14 @@ import {
   type RecordsInfo
 } from '@shared/novel'
 import { scenePositions } from '@shared/novelState'
-import { defaultProject } from '@shared/novelPrompts'
-import { applyOutlineOps, checkOutlineExpect, emptyOutline, validSceneFile, findChapter, findScene, newId, removeChapter, removeScene, reinsert, sceneFileName, slugify } from '@shared/novelOutline'
+import { defaultProject, resolveEntryRef } from '@shared/novelPrompts'
+import { applyOutlineOps, checkOutlineExpect, emptyOutline, OutlineConflictError, validSceneFile, findChapter, findScene, newId, removeChapter, removeScene, reinsert, sceneFileName, slugify } from '@shared/novelOutline'
 import { wordCount } from '@shared/novelText'
 import type { SamplingParams } from '@shared/types'
 import { USER_PATH, assertAppPath, assertNoLinks, cleanRelPath, decodeBytes, drainFolder, encodeText, isInside, NEW_FILE_META, readBytes, realInside, serialized, sha256, writeBytesAtomic } from './files'
 import { listHistory, takeSnapshot } from './history'
 import { deleteJournal, discardJournal, readJournal, writeJournal } from './journal'
-import { listTrash, moveToTrash, readManifest, removeTrashFolder, restoreFiles, returnToTrash, trashRoot, undoTrash, type TrashManifest, type TrashOutline } from './trash'
+import { finalizeTrashOp, findTrashOp, listTrash, moveToTrash, readManifest, removeTrashFolder, restorableFrom, restoreFiles, returnToTrash, trashRoot, undoTrash, type TrashManifest, type TrashOutline } from './trash'
 import { ProjectWatcher } from './watch'
 import { LineSink, MAX_RECORD_BYTES, appendRecordText, bump, exportRequest, isCardAction, localDate, localStamp, parseRecordBytes, readRawLines, RecordJoin, retryLock, validateRecordLine } from './records'
 import { applyStateOps, emptyChecks, emptyDoc, parseChecksBytes, parseStateBytes, serializeChecks, serializeDoc, stateFileOf, type ChecksDoc, type StateDoc } from './state'
@@ -66,6 +79,102 @@ export interface StoreOptions {
    * Only createProject asks; projects already on disk keep what they saved.
    */
   newProjectSampling?: () => SamplingParams | null
+  /**
+   * S3 (docs/guided-writing-design.md 11.1, "Delete and restore"). These three run inside the project chain, so they
+   * never take a queue: the first and last read the scene folders straight from disk, sceneBusy reads the running
+   * guided jobs in memory.
+   * guidedFiles: the project-relative paths of every file of these scenes' guided folders (GUIDED_TRASH_PATH form).
+   */
+  guidedFiles?: (folder: string, sceneIds: string[]) => Promise<string[]>
+  /** Non-null while a guided job runs for the scene: deletes of it are refused. */
+  sceneBusy?: (folder: string, sceneId: string) => string | null
+  /** The scenes with guided work: `drafted` (a version or an approval) and `started` (drafted, or a submitted round). */
+  guidedWork?: (folder: string, sceneIds: string[]) => Promise<{ started: Set<string>; drafted: Set<string> }>
+}
+
+/** S3: what withScene hands its step: the scene as the fresh outline has it. */
+export interface GuidedSceneRef {
+  folder: string
+  sceneId: string
+  chapterId: string
+  /** The scene's file name in manuscript/ (as the outline has it). */
+  file: string
+  scene: NovelScene
+}
+
+/** S3 `{ file, hash }` guard of a guided store write (OutlineExpect file, statePatch, createGuidedEntry). */
+export interface SceneFileGuard {
+  /** "manuscript/<file>" */
+  file: string
+  /** The byte hash the scene file must still have. */
+  hash: string
+}
+
+/** S3 createGuidedEntry: a new-entry continuity item (docs/guided-writing-design.md 11.5). */
+export interface GuidedEntryRequest {
+  /** The continuity item id ('k-...'); `text` carries it as front matter `guided_item: <itemId>`. */
+  itemId: string
+  name: string
+  /** The whole file text (front matter and body); written in one write. */
+  text: string
+}
+
+export interface GuidedEntryResult {
+  entryId: string
+  /** The entry file's byte hash. */
+  hash: string
+  created: boolean
+  /** 'marker': an entry with this item's guided_item was there already; 'name': the name or an alias matched. */
+  matched: 'marker' | 'name' | null
+}
+
+/** S3: a write for a scene that is no longer in the outline (withScene). */
+export class SceneGoneError extends Error {
+  constructor() {
+    super(GUIDED_SCENE_GONE_MESSAGE)
+    this.name = 'SceneGoneError'
+  }
+}
+
+/**
+ * S3: a guarded write found the scene file's byte hash changed; nothing was written. An OutlineConflictError, so a
+ * guarded outlinePatch reports it as every other outline conflict.
+ */
+export class SceneFileChangedError extends OutlineConflictError {
+  constructor(readonly file: string) {
+    super(`The scene file "${file}" was changed since.`)
+    this.name = 'SceneFileChangedError'
+  }
+}
+
+/** S3: a guarded deleteEntry found the entry changed (hash) or with unsaved edits (journal); nothing was deleted. */
+export class EntryGuardError extends Error {
+  constructor(
+    message: string,
+    readonly kind: 'changed' | 'journal'
+  ) {
+    super(message)
+    this.name = 'EntryGuardError'
+  }
+}
+
+/** The scene-file guard's shape: "manuscript/<a scene file name>" and a hash. Throws a plain Error otherwise. */
+function sceneGuardOf(raw: unknown): SceneFileGuard {
+  const g = raw as { file?: unknown; hash?: unknown } | null
+  if (!g || typeof g.file !== 'string' || typeof g.hash !== 'string') throw new Error('The scene file guard is not valid.')
+  if (!/^manuscript\/[^/\\]+$/.test(g.file) || !validSceneFile(g.file.slice('manuscript/'.length))) throw new Error(`"${g.file}" is not a scene file.`)
+  return { file: g.file, hash: g.hash }
+}
+
+/** True when the entry text's front matter has `guided_item: <itemId>` (quoted or not). */
+export function hasGuidedItem(text: string, itemId: string): boolean {
+  const t = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+  const m = /^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/.exec(t)
+  if (!m) return false
+  return m[1].split(/\r?\n/).some((line) => {
+    const x = /^guided_item:\s*(.*?)\s*$/.exec(line)
+    return !!x && x[1].replace(/^["']|["']$/g, '') === itemId
+  })
 }
 
 /** The owner of the window's open projects; each phone connection is 'phone:<clientId>'. */
@@ -604,8 +713,9 @@ export class NovelStore {
    * Runs `change` on fresh outline/project data and writes the result. If a file changed on disk between the
    * refresh and the write, the whole step runs again on the new data (ops address things by id, so they apply).
    */
-  private mutate<T>(p: OpenProject, fn: () => Promise<{ result: T; project?: boolean; outline?: boolean }>): Promise<T> {
-    return this.exclusive(p, async () => {
+  private mutate<T>(p: OpenProject, fn: () => Promise<{ result: T; project?: boolean; outline?: boolean }>, lockFiles: string[] = []): Promise<T> {
+    // S3 `lockFiles`: guarded scene files (11.5), held from the first check to the last write (see withFileLocks).
+    return this.exclusive(p, () => this.withFileLocks(p, lockFiles, async () => {
       for (let attempt = 0; ; attempt++) {
         await this.loadJson(p, true)
         if (p.blocked) throw new Error(`${p.blocked} The project is read-only until that file is fixed.`)
@@ -625,7 +735,45 @@ export class NovelStore {
         if (project) await this.writeJson(p, 'project.json', p.project)
         return result
       }
+    }))
+  }
+
+  /**
+   * S3 (docs/guided-writing-design.md 11.1): runs `fn` on the project chain after checking, on fresh data, that the
+   * scene is in the outline; a scene that is gone is refused with SceneGoneError, a blocked project with its reason.
+   * `fn` touches only the scene's guided folder and never calls another NovelStore method (it would wait for itself).
+   * Callers hold the ipc queue and the GuidedStore chain (lock order 1, 2, then this, 3).
+   */
+  async withScene<T>(folder: string, sceneId: string, fn: (scene: GuidedSceneRef) => Promise<T>): Promise<T> {
+    const p = this.get(folder)
+    if (!validSceneId(sceneId)) throw new Error(GUIDED_SCENE_BAD_ID_MESSAGE)
+    return this.exclusive(p, async () => {
+      await this.loadJson(p, true)
+      if (p.blocked) throw new Error(`${p.blocked} The project is read-only until that file is fixed.`)
+      const f = findScene(p.outline, sceneId)
+      if (!f) throw new SceneGoneError()
+      return fn({ folder: p.folder, sceneId, chapterId: f.chapter.id, file: f.scene.file, scene: structuredClone(f.scene) })
     })
+  }
+
+  /** S3: the guard's scene file must still have the guard's byte hash. Read with readBytes (rule 2 at withFileLocks). */
+  private async checkFileGuard(p: OpenProject, g: SceneFileGuard): Promise<void> {
+    const path = join(p.folder, ...g.file.split('/'))
+    await this.guard(p, path)
+    const bytes = await readBytes(p.folder, path)
+    if ((bytes ? sha256(bytes) : '') !== g.hash) throw new SceneFileChangedError(g.file)
+  }
+
+  /** S3: guidedFiles for these scenes, only paths of GUIDED_TRASH_PATH's form (restoreFiles refuses any other). */
+  private async guidedFilesOf(p: OpenProject, sceneIds: string[]): Promise<string[]> {
+    if (!this.opts.guidedFiles || sceneIds.length === 0) return []
+    return (await this.opts.guidedFiles(p.folder, sceneIds)).filter((rel) => GUIDED_TRASH_PATH.test(rel))
+  }
+
+  /** S3: the scenes of `sceneIds` with guided work that counts as started (never blank). */
+  private async startedOf(p: OpenProject, sceneIds: string[]): Promise<Set<string>> {
+    if (!this.opts.guidedWork || sceneIds.length === 0) return new Set()
+    return (await this.opts.guidedWork(p.folder, sceneIds)).started
   }
 
   /**
@@ -679,9 +827,16 @@ export class NovelStore {
       if (!Array.isArray(expect)) throw new Error('The outline expectations must be a list.')
       if (expect.length > 1000) throw new Error('Too many outline expectations in one request.')
     }
+    // S3 file expectations (11.5): the scene file's lock is held for the whole patch and its bytes are compared inside
+    // it. Such a patch may not remove blank scenes (rule 1 at withFileLocks).
+    const fileGuards = (expect ?? []).filter((e) => !!e && typeof (e as { file?: unknown }).file === 'string').map(sceneGuardOf)
+    if (fileGuards.length > 0 && ops.some((op) => !!op && (op.op === 'removeBlankScene' || op.op === 'removeBlankChapter'))) {
+      throw new Error('An outline change guarded by a scene file cannot remove blank scenes or chapters.')
+    }
     let removed: string[] = []
     await this.mutate(p, async () => {
       if (expect) checkOutlineExpect(p.outline, expect)
+      for (const g of fileGuards) await this.checkFileGuard(p, g)
       const existing = await this.manuscriptFiles(p)
       const nonEmptyFiles = await this.nonEmptySceneFiles(p, ops, existing)
       const { outline, createdFiles, removedFiles } = applyOutlineOps(p.outline, ops, existing, { nonEmptyFiles })
@@ -698,7 +853,7 @@ export class NovelStore {
       }
       p.outline = outline
       return { result: undefined, outline: true }
-    })
+    }, fileGuards.map((g) => g.file))
     if (removed.length > 0) await this.exclusive(p, () => this.deleteEmptySceneFiles(p, removed))
     return this.publish(p)
   }
@@ -709,18 +864,32 @@ export class NovelStore {
    */
   private async nonEmptySceneFiles(p: OpenProject, ops: OutlineOp[], existing: string[]): Promise<Set<string>> {
     const files = new Set<string>()
+    const ids = new Map<string, string>()
     for (const op of ops) {
       if (!op || typeof op !== 'object') continue
       if (op.op === 'removeBlankScene') {
         const f = findScene(p.outline, op.sceneId)
-        if (f) files.add(f.scene.file)
+        if (f) {
+          files.add(f.scene.file)
+          ids.set(f.scene.id, f.scene.file)
+        }
       } else if (op.op === 'removeBlankChapter') {
         const f = findChapter(p.outline, op.chapterId)
-        if (f) for (const s of f.chapter.scenes) files.add(s.file)
+        if (f) {
+          for (const s of f.chapter.scenes) {
+            files.add(s.file)
+            ids.set(s.id, s.file)
+          }
+        }
       }
     }
     const out = new Set<string>()
     if (files.size === 0) return out
+    // S3 (11.1): a scene with guided work (a version, a submitted round or an approval) is never blank.
+    for (const id of await this.startedOf(p, [...ids.keys()])) {
+      const file = ids.get(id)
+      if (file !== undefined) out.add(file)
+    }
     const actual = new Map(existing.map((f) => [lc(f), f]))
     for (const file of files) {
       const rel = `manuscript/${file}`
@@ -821,18 +990,22 @@ export class NovelStore {
    * Applies the valid ops to state.json and returns the rejected ones with reasons. Runs under the project chain
    * on fresh data; if the file changed on disk before the write, the ops are applied again to the new content.
    */
-  async statePatch(folder: string, ops: unknown): Promise<NovelStatePatchResult> {
+  async statePatch(folder: string, ops: unknown, guard?: SceneFileGuard): Promise<NovelStatePatchResult> {
     const p = this.get(folder)
     if (!Array.isArray(ops)) throw new Error('The state changes must be a list.')
     if (ops.length > 1000) throw new Error('Too many state changes in one request.')
+    // S3 (11.5): with a guard, the scene file's lock is held for the whole step and its hash checked before the ops;
+    // a changed file throws SceneFileChangedError and nothing is written.
+    const g = guard === undefined ? null : sceneGuardOf(guard)
     const target = join(p.folder, 'state.json')
-    const result = await this.exclusive(p, async () => {
+    const result = await this.exclusive(p, () => this.withFileLocks(p, g ? [g.file] : [], async () => {
       for (let attempt = 0; ; attempt++) {
         await this.loadJson(p, true)
         if (p.blocked) {
           const reason = `${p.blocked} The project is read-only until that file is fixed.`
           return { rejected: ops.map((_, index) => ({ index, reason })) }
         }
+        if (g) await this.checkFileGuard(p, g)
         const bible = await this.readBible(p)
         const ctx = { pos: scenePositions(p.outline), entryIds: new Set(bible.map((b) => b.id)) }
         const out = applyStateOps({ doc: p.stateDoc, problem: p.stateProblem, canReset: p.stateCanReset }, ops, ctx)
@@ -870,7 +1043,7 @@ export class NovelStore {
         }
         return { rejected: out.rejected }
       }
-    })
+    }))
     const state = await this.state(p)
     if (!result.rejected || result.rejected.length < ops.length) this.announce({ kind: 'state', folder: p.folder, state })
     return { state, rejected: result.rejected }
@@ -976,7 +1149,20 @@ export class NovelStore {
     }
   }
 
-  /** Runs `fn` holding the per-file keys of `rels` (sorted, so lock order is always the same). */
+  /**
+   * Runs `fn` holding the per-file keys of `rels` (sorted, so lock order is always the same).
+   *
+   * S3 guarded calls (docs/guided-writing-design.md 11.5): a file OutlineExpect, statePatch's guard and
+   * createGuidedEntry take, in this order, the project chain (exclusive / mutate), the guarded scene files' locks (here),
+   * then their own target's lock (outline, state.json or the entry file), as deleteScene and deleteChapter do. No path
+   * takes a manuscript lock and then the chain: the `serialized(<file>)` users (saveFile, readFile, journal,
+   * discardJournal, onExternalChange, deleteEmptySceneFiles, writeJson, record) never await exclusive or mutate inside
+   * their file step. So the guarded calls keep four rules; check any new `serialized` user against them:
+   *  1. A guarded outlinePatch is refused if it holds any removeBlank* op (deleteEmptySceneFiles takes manuscript locks).
+   *  2. The guard reads the scene file with readBytes, never readFile or loadText (they take the same lock: a hang).
+   *  3. The scene lock is released before publish.
+   *  4. These rules stay here, next to withFileLocks.
+   */
   private withFileLocks<T>(p: OpenProject, rels: string[], fn: () => Promise<T>): Promise<T> {
     const keys = [...new Set(rels.map((r) => join(p.folder, ...r.split('/'))))].sort()
     const run = (i: number): Promise<T> => (i >= keys.length ? fn() : serialized(keys[i], () => run(i + 1)))
@@ -1088,6 +1274,13 @@ export class NovelStore {
         const d = disk ? decodeBytes(disk) : null
         if (d?.readOnly) return { ok: false, reason: 'readOnly' }
         const diskHash = d?.hash ?? ''
+        // S3 (guided Approve, 11.5): never write over (or drop) unsaved edits of the desktop Editor, even with force.
+        // Checked first: before the hash conflict (whose "the file already holds this text" Approve takes as done) and
+        // before the no-change shortcut, which would delete the journal.
+        if (req.refuseIfJournal === true) {
+          const j = await readJournal(p.folder, rel)
+          if (j && j.text.replace(/\r\n/g, '\n') !== (d?.text ?? '')) return { ok: false, reason: 'journal' }
+        }
         if (diskHash !== (req.baseHash ?? '') && !req.force) {
           return { ok: false, reason: 'conflict', diskHash, diskText: d?.text ?? '' }
         }
@@ -1192,6 +1385,75 @@ export class NovelStore {
     return entry
   }
 
+  /**
+   * S3 (11.5): a new entry of a continuity item, guarded by the approved scene file. Holds the scene file's lock, then
+   * in one exclusive step: the file guard (SceneFileChangedError), an entry whose front matter has `guided_item: <itemId>`
+   * (returned: an earlier try made it), a name or alias match on the fresh bible (returned, nothing created), else the
+   * create: the whole text in one write, under the first free name of `name` ("-2", "-3", ... as saveDoc).
+   */
+  async createGuidedEntry(folder: string, req: GuidedEntryRequest, guard: SceneFileGuard): Promise<GuidedEntryResult> {
+    const p = this.get(folder)
+    const g = sceneGuardOf(guard)
+    if (!req || !validGuidedId('k', req.itemId)) throw new Error('The continuity item id is not valid.')
+    const name = typeof req.name === 'string' ? req.name.trim() : ''
+    if (!name || name.length > 200) throw new Error('The new entry needs a name of at most 200 characters.')
+    if (typeof req.text !== 'string' || req.text.length > 100_000) throw new Error('The new entry text is missing or too long.')
+    if (!hasGuidedItem(req.text, req.itemId)) throw new Error('The new entry text does not carry its guided_item key.')
+    const result = await this.exclusive(p, () =>
+      this.withFileLocks(p, [g.file], async (): Promise<GuidedEntryResult> => {
+        await this.loadJson(p, true)
+        if (p.blocked) throw new Error(`${p.blocked} The project is read-only until that file is fixed.`)
+        await this.checkFileGuard(p, g)
+        const dir = join(p.folder, 'bible')
+        if (!(await realInside(p.folder, dir))) throw new Error('That path leads outside the project through a link, so it is not used.')
+        const names = (await fs.readdir(dir, { withFileTypes: true }).catch(() => [])).filter((e) => e.isFile() && /\.md$/i.test(e.name)).map((e) => e.name)
+        // 1. the marker: an earlier try of this item made the entry (its reply was lost). The hash is of what that try
+        // wrote (the same text), not of the file now: an author edit made since must read as changed, so Undo refuses.
+        for (const file of names) {
+          const bytes = await readBytes(p.folder, join(dir, file)).catch(() => null)
+          if (bytes && hasGuidedItem(decodeBytes(bytes).text, req.itemId)) return { entryId: file.replace(/\.md$/i, ''), hash: sha256(Buffer.from(req.text, 'utf8')), created: false, matched: 'marker' }
+        }
+        // 2. a name or alias of the fresh bible
+        const bible = await this.readBible(p)
+        const ref = resolveEntryRef(bible, name)
+        if (ref) {
+          const bytes = await readBytes(p.folder, join(dir, `${ref}.md`))
+          return { entryId: ref, hash: bytes ? sha256(bytes) : '', created: false, matched: 'name' }
+        }
+        // 3. the create, never over an existing file
+        const taken = new Set(names.map((n) => lc(n)))
+        const base = slugify(name)
+        const bytes = Buffer.from(req.text, 'utf8')
+        for (let n = 1, tries = 0; tries < 50; tries++) {
+          let id = n === 1 ? base : `${base}-${n}`
+          while (taken.has(lc(`${id}.md`))) id = `${base}-${++n}`
+          const rel = `bible/${id}.md`
+          const target = join(dir, `${id}.md`)
+          const wrote = await serialized(target, async () => {
+            await this.guard(p, target, join(p.folder, '.rulz'))
+            const absent = async (): Promise<boolean> => !(await fs.lstat(target).catch(() => null))
+            if (!(await absent())) return false
+            return writeBytesAtomic(p.folder, target, join(p.folder, '.rulz', 'tmp'), bytes, absent)
+          })
+          if (!wrote) {
+            taken.add(lc(`${id}.md`))
+            continue
+          }
+          p.hashes.set(lc(rel), sha256(bytes))
+          p.entryCache.delete(lc(rel))
+          return { entryId: id, hash: sha256(bytes), created: true, matched: null }
+        }
+        throw new Error('No free file name was found for the new entry.')
+      })
+    )
+    // After the scene lock is released (rule 3 at withFileLocks).
+    if (result.created) {
+      this.announce({ kind: 'text', folder: p.folder, path: `bible/${result.entryId}.md`, hash: result.hash })
+      await this.publish(p)
+    }
+    return result
+  }
+
   // ---------------------------------------------------------------------------------------------
   // Deletes and trash
   // ---------------------------------------------------------------------------------------------
@@ -1233,15 +1495,22 @@ export class NovelStore {
       if (guard?.expect) checkOutlineExpect(p.outline, guard.expect)
       const found = findScene(p.outline, sceneId)
       if (!found) throw new Error('That scene no longer exists.')
+      // S3 (11.1): never while a guided job runs for the scene (the job marks it busy before it checks the scene).
+      if (this.opts.sceneBusy?.(p.folder, sceneId)) throw new Error(GUIDED_SCENE_DELETE_BUSY_MESSAGE)
       const removed = removeScene(p.outline, sceneId) // throws for the last scene of a chapter
-      const rels = [`manuscript/${found.scene.file}`]
+      const file = `manuscript/${found.scene.file}`
+      // S3: the scene's guided folder goes into the same trash item (one manifest, all or nothing).
+      const rels = [file, ...(await this.guidedFilesOf(p, [sceneId]))]
       await this.withFileLocks(p, rels, async () => {
-        if (guard?.ifUnwritten && ((await this.wordsOf(p, rels[0])) > 0 || (await readJournal(p.folder, rels[0])))) {
+        if (
+          guard?.ifUnwritten &&
+          ((await this.wordsOf(p, file)) > 0 || (await readJournal(p.folder, file)) || (await this.startedOf(p, [sceneId])).has(sceneId))
+        ) {
           throw new SceneNotBlankError(found.scene.title)
         }
         await this.trashThenWrite(p, rels, `Scene "${found.scene.title}"`, { kind: 'scene', chapterId: removed.chapterId, index: removed.index, scene: removed.scene }, () => removed.outline)
       })
-      for (const rel of rels) this.announce({ kind: 'deleted', folder: p.folder, path: rel })
+      this.announce({ kind: 'deleted', folder: p.folder, path: file })
       return { result: undefined }
     })
     return this.publish(p)
@@ -1252,33 +1521,90 @@ export class NovelStore {
     await this.mutate(p, async () => {
       const found = findChapter(p.outline, chapterId)
       if (!found) throw new Error('That chapter no longer exists.')
+      const sceneIds = found.chapter.scenes.map((s) => s.id)
+      if (sceneIds.some((id) => this.opts.sceneBusy?.(p.folder, id))) throw new Error(GUIDED_SCENE_DELETE_BUSY_MESSAGE)
       const removed = removeChapter(p.outline, chapterId)
       const n = found.chapter.scenes.length
       const label = `Chapter "${found.chapter.title}" (${n} ${n === 1 ? 'scene' : 'scenes'})`
-      const rels = found.chapter.scenes.map((s) => `manuscript/${s.file}`)
+      const files = found.chapter.scenes.map((s) => `manuscript/${s.file}`)
+      const rels = [...files, ...(await this.guidedFilesOf(p, sceneIds))]
       await this.withFileLocks(p, rels, () => this.trashThenWrite(p, rels, label, { kind: 'chapter', index: removed.index, chapter: removed.chapter }, () => removed.outline))
-      for (const rel of rels) this.announce({ kind: 'deleted', folder: p.folder, path: rel })
+      for (const rel of files) this.announce({ kind: 'deleted', folder: p.folder, path: rel })
       return { result: undefined }
     })
     return this.publish(p)
   }
 
-  async deleteEntry(folder: string, entryId: string): Promise<NovelProjectState> {
+  /**
+   * S3 `guard` (guided Undo of a new entry, docs/guided-writing-design.md 11.5): under the entry's file lock, inside
+   * the exclusive step, the entry's byte hash must be `guard.hash` and an unsaved-edit journal that differs from the disk
+   * refuses it (EntryGuardError); the manifest records `guard.trashId` as its opId (the folder keeps its time-stamp
+   * name). With a guard an absent entry does not throw: the result says what findTrashOp finds for the opId.
+   */
+  async deleteEntry(folder: string, entryId: string): Promise<NovelProjectState>
+  async deleteEntry(folder: string, entryId: string, guard: DeleteEntryGuard): Promise<DeleteEntryGuardedResult>
+  async deleteEntry(folder: string, entryId: string, guard?: DeleteEntryGuard): Promise<NovelProjectState | DeleteEntryGuardedResult> {
     const p = this.get(folder)
     const rel = cleanRelPath(p.folder, `bible/${entryId}.md`)
     if (!USER_PATH.test(rel)) throw new Error('That entry does not exist.')
-    await this.exclusive(p, async () => {
+    if (guard !== undefined) {
+      if (!guard || typeof guard.hash !== 'string' || typeof guard.trashId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(guard.trashId)) {
+        throw new Error('The delete guard is not valid.')
+      }
+    }
+    const path = join(p.folder, ...rel.split('/'))
+    const absent = async (): Promise<DeleteEntryGuardedResult> => ({ absent: true, op: await findTrashOp(p.folder, (guard as DeleteEntryGuard).trashId) })
+    const early = await this.exclusive(p, async (): Promise<DeleteEntryGuardedResult | null> => {
       if (p.blocked) throw new Error(p.blocked)
-      if (!(await readBytes(p.folder, join(p.folder, ...rel.split('/'))))) throw new Error('That entry no longer exists.')
-      await this.withFileLocks(p, [rel], async () => {
-        await this.guard(p, join(p.folder, ...rel.split('/')), join(p.folder, '.rulz'))
-        await moveToTrash(p.folder, [rel], `Entry "${entryId}"`)
+      if (!(await readBytes(p.folder, path))) {
+        if (guard) return absent()
+        throw new Error('That entry no longer exists.')
+      }
+      const gone = await this.withFileLocks(p, [rel], async (): Promise<boolean> => {
+        await this.guard(p, path, join(p.folder, '.rulz'))
+        if (guard) {
+          const bytes = await readBytes(p.folder, path)
+          if (!bytes) return true
+          const d = decodeBytes(bytes)
+          const name = parseEntry(entryId, d.text).name
+          if (sha256(bytes) !== guard.hash) throw new EntryGuardError(guidedEntryChangedMessage(name), 'changed')
+          const j = await readJournal(p.folder, rel)
+          if (j && j.text.replace(/\r\n/g, '\n') !== d.text) throw new EntryGuardError(`${name}'s entry has unsaved edits in the Editor.`, 'journal')
+        }
+        await moveToTrash(p.folder, [rel], `Entry "${entryId}"`, undefined, new Date(), guard ? { opId: guard.trashId } : {})
         p.hashes.set(lc(rel), '')
         p.entryCache.delete(lc(rel))
+        return false
       })
+      if (gone) return absent()
       this.announce({ kind: 'deleted', folder: p.folder, path: rel })
+      return null
     })
-    return this.publish(p)
+    if (early) return early
+    const state = await this.publish(p)
+    return guard ? { absent: false, state } : state
+  }
+
+  /**
+   * S3 (the entry Undo proof, docs/guided-writing-design.md 11.5): reads what a pending entry Undo left, under the
+   * entry's file lock inside the exclusive step (findTrashOp and the entry's byte hash), decides with settleEntryUndo,
+   * and does the one trash step it names (the manifest finalized, or removed when its folder holds no file). Never
+   * moves or deletes an entry.
+   */
+  async settleGuidedEntryUndo(folder: string, entryId: string | null, trashId: string, afterHash: string, name: string): Promise<GuidedEntryUndoSettle> {
+    const p = this.get(folder)
+    const rel = entryId === null ? null : cleanRelPath(p.folder, `bible/${entryId}.md`)
+    if (rel !== null && !USER_PATH.test(rel)) throw new Error('That entry does not exist.')
+    return this.exclusive(p, () =>
+      this.withFileLocks(p, rel ? [rel] : [], async (): Promise<GuidedEntryUndoSettle> => {
+        const op = await findTrashOp(p.folder, trashId)
+        const bytes = rel ? await readBytes(p.folder, join(p.folder, ...rel.split('/'))) : null
+        const out = settleEntryUndo({ op: op ? { status: op.status, copyHash: op.copyHash } : null, entryHash: bytes ? sha256(bytes) : null }, afterHash, name)
+        if (out.settle === 'finalize' && op) await finalizeTrashOp(p.folder, op.id)
+        if (out.settle === 'removeManifest' && op) await removeTrashFolder(p.folder, op.id)
+        return out
+      })
+    )
   }
 
   async trash(folder: string): Promise<NovelTrashItem[]> {
@@ -1293,12 +1619,10 @@ export class NovelStore {
       let next: NovelOutline | null = null
       // Check the outline side first (the manifest is untrusted JSON), so nothing is moved when it cannot be put back.
       if (manifest.outline) next = reinsert(p.outline, cleanTrashOutline(manifest.outline))
+      // S3: guided scene paths (GUIDED_TRASH_PATH) are taken into the file locks like the others.
       const lockRels = manifest.files.flatMap((f) => {
-        try {
-          return typeof f.from === 'string' ? [cleanRelPath(p.folder, f.from, '.rulz/unsaved/')] : []
-        } catch {
-          return []
-        }
+        const rel = restorableFrom(p.folder, f?.from)
+        return rel === null ? [] : [rel]
       })
       await this.withFileLocks(p, lockRels, async () => {
         await this.guard(p, join(p.folder, '.rulz'), ...lockRels.map((r) => join(p.folder, ...r.split('/'))))

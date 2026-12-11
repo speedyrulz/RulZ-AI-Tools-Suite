@@ -38,6 +38,7 @@ import {
 import { routeFor } from '../lib/guidedPlan'
 import { link } from '../lib/remote'
 import { listenForGuidedPlanChanges, useGuidedPlan } from './guidedPlan'
+import { listenForGuidedSceneChanges, useGuidedScene } from './guidedScene'
 import { useProject } from './project'
 
 /** What the phone shows for a refusal: an older computer does not know the guided channels. */
@@ -257,6 +258,10 @@ export const useGuided = create<GuidedStore>((set, get) => {
         set({ story: got.story, damaged: got.damaged, docs: got.docs, loaded: true, unsupported: false, error: '' })
         useGuidedPlan.getState().applyGet(folder, got)
         useGuidedPlan.getState().loadJobs(planJobs)
+        // S3: the scene rows (step marks, next scene) and the open scene after a reconnect. A 0.53.0 computer refuses the
+        // channel; the scene store then says so and everything from S1 and S2 keeps working (11.8).
+        const scenes = useGuidedScene.getState()
+        void (scenes.openId && scenes.folder && sameFolder(scenes.folder, folder) ? scenes.catchUp() : scenes.loadList(folder))
         for (const j of jobs) get().job(j)
       } catch (e) {
         if (mine !== seq) return
@@ -279,6 +284,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
       dismissed.clear()
       set({ ...FRESH, folder: null })
       useGuidedPlan.getState().reset()
+      useGuidedScene.getState().reset()
     },
 
     makeGuided: async () => {
@@ -603,6 +609,8 @@ export const useGuided = create<GuidedStore>((set, get) => {
       if (!folder || !sameFolder(folder, change.folder)) return
       const story = change.story
       set({ story })
+      // S3: a continuity Undo or Edit elsewhere changed saved details: read the scene list and the open scene again.
+      if (change.kind === 'scenes') void useGuidedScene.getState().catchUp()
       if (!story) return
       patchForm((f) => {
         if (f.rev === null || !f.setup || !f.setupBefore) return f
@@ -624,4 +632,6 @@ export function listenForGuidedChanges(): void {
   link.on('guided:changed', (change) => useGuided.getState().change(change))
   // S2: a computer without the chapter guide never sends these.
   listenForGuidedPlanChanges()
+  // S3: a computer without the scene loop never sends these (11.8).
+  listenForGuidedSceneChanges()
 }
