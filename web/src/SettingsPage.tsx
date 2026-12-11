@@ -6,6 +6,7 @@ import { useLiveTopics } from './store'
 import { toast } from './toast'
 import { CheckBox, Dialog } from './ui'
 import { sizeText } from './FilesView'
+import { ModelsCard } from './ModelsPanel'
 import { ComfyFolderForm, loadComfyFolder } from './ComfyFolder'
 import type { ComfyFolderState } from './ComfyFolder'
 import type { AfterInfo, HistoryInfo, QueueInfo } from './runTypes'
@@ -291,6 +292,7 @@ export function SettingsPage() {
             <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setComfyEdit(true)}><I.Pencil className="rz-icon" aria-hidden />Edit the folder</button>
           </Card>
         )}
+        <ModelsCard />
         <Card title="Previous Runs folder" icon="Folder" note="Where the records of finished runs (and their kept pictures) are saved.">
           <p className="cv-sum st-path">{data.history.folder}{data.history.missing ? ' (not found)' : ''}</p>
           {data.history.moving && (

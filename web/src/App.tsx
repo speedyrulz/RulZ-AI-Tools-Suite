@@ -4,14 +4,15 @@ import { placeFromPath, PLACES } from './router'
 import { useSnapshot } from './store'
 import { chipModel, isStale, pillModel } from './pill'
 import { applyTheme, otherTheme, readTheme, writeTheme, Theme } from './theme'
-import { BottomBar, Brand, HelpPanel, MachineChip, Pill, SearchBox, SettingsMenu, Tabs } from './components'
+import { AppLink, BottomBar, Brand, HelpPanel, MachineChip, Pill, SearchBox, SettingsMenu, Tabs } from './components'
 import { PlacePage } from './pages'
 import { RunsPage } from './RunsPage'
 import { RunPage } from './RunPage'
 import { Toasts } from './Toasts'
 import { SettingsPage } from './SettingsPage'
 import { TrainPage } from './TrainPage'
-import { parseRoute } from './route'
+import { parseRoute, SETTINGS_HREF } from './route'
+import { ModelCleanupHost } from './ModelsPanel'
 import * as I from './icons'
 
 export function App() {
@@ -55,6 +56,11 @@ export function App() {
         <Pill m={pill} stale={stale} loading={loading} />
         <div className="rz-top__right">
           {chip && <MachineChip c={chip} rows={rows} stale={stale} />}
+          {chip?.cloud && (
+            <AppLink href={SETTINGS_HREF} className="rz-iconbtn" title="Downloaded models: free disk space" label="Downloaded models: free disk space">
+              <I.HardDrive className="rz-icon" aria-hidden />
+            </AppLink>
+          )}
           <button ref={helpBtn} className="rz-iconbtn rz-help" aria-label="Help" aria-expanded={help} onClick={() => setHelp(!help)}>
             <I.Help className="rz-icon" aria-hidden />
           </button>
@@ -80,6 +86,7 @@ export function App() {
       {help && <HelpPanel onClose={closeHelp} returnFocus={helpBtn} />}
       <BottomBar place={shownPlace} />
       <Toasts />
+      <ModelCleanupHost />
     </>
   )
 }

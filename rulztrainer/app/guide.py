@@ -953,7 +953,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                           if ideo else "")
                        + ("; Ideogram's own 4.6 recipe uses batch 48 on 8 GPUs, which one card cannot do" if ideo46
                           else ""))
-    if zimage and not cfg.finetune:
+    if zimage:  # (a Turbo fine-tune keeps its adapter since 4.86.0, as Fizgig)
         if zi_turbo:
             r["adapter_mode"] = ("auto", "Fizgig's Z-Image Turbo training adapter (on while the LoRA trains, off for "
                                          "samples, never saved): the model is distilled, and the adapter lets a LoRA "
@@ -961,9 +961,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                          "likeness, ostris v2 72.3, Fizgig's 78.1")
         else:
             r["adapter_mode"] = ("none", "Z-Image Base is not distilled: it needs no training adapter")
-    if qwen and not cfg.finetune:
+    if qwen:
         r["adapter_mode"] = ("auto", "Fizgig's training adapter: without one Qwen-Image 2.1 LoRAs collapse into "
-                                     "texture or wobble part-way (likeness 77 with it, 56 without)")
+                                     "texture or wobble part-way (likeness 77 with it, 56 without)"
+                             + ("; a fine-tune keeps it on too, as Fizgig's trainer does (not measured on a "
+                                "fine-tune)" if cfg.finetune else ""))
     if krea:
         r["target_text_fusion"] = (True, "the attention + feed-forward recipe leaves Krea's text fusion under-trained: "
                                          "Fizgig measured 2-7 likeness points from boosting it on finished LoRAs")
@@ -1185,9 +1187,9 @@ def h3image_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: l
     r["timestep_sampling"] = ("reference", "only the 6 noise levels the model samples at, picked evenly, each "
                                            "through its own output head, as ai-toolkit trains MiniMax-H3-Image (the "
                                            "other choices train at noise levels its sampling never uses)")
-    if not cfg.finetune:
-        r["adapter_mode"] = ("auto", "ostris' MiniMax-H3-Image training adapter (what ai-toolkit trains it with): the "
-                                     "model is step- and guidance-distilled, and a LoRA trained on it bare may drift")
+    r["adapter_mode"] = ("auto", "Fizgig's MiniMax-H3-Image training adapter: the model is step- and "
+                                 "guidance-distilled, and without it Fizgig's LoRAs drew people as caricatures"
+                         + ("; a fine-tune keeps it on too, as Fizgig fine-tunes this model" if cfg.finetune else ""))
     r["sample_steps"] = (6, "MiniMax-H3-Image's own 6-step schedule (one output head per step)")
     r["sample_cfg"] = (1.0, "MiniMax-H3-Image is guidance-distilled: no CFG")
     # community reports (banodoco Discord), not measured here: the model is tuned for 16 MP and renders badly at 1 MP
@@ -1215,9 +1217,9 @@ def ph3_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: list[
     r["text_encoder_device"] = ("auto", "the small Qwen3-VL-4B fits one card")
     r["timestep_sampling"] = ("reference", "H3's own: one uniform base time per step on the shift-12 curve, as "
                                            "ai-toolkit trains P-H3-Image")
-    if not cfg.finetune:
-        r["adapter_mode"] = ("auto", "ostris' P-H3-Image training adapter (what ai-toolkit trains it with): the model "
-                                     "is step- and guidance-distilled, and a LoRA trained on it bare drifts")
+    r["adapter_mode"] = ("auto", "ostris' P-H3-Image training adapter (what ai-toolkit trains it with): the model "
+                                 "is step- and guidance-distilled, and a LoRA trained on it bare drifts"
+                         + ("; a fine-tune keeps it on too, as on the other H3 models" if cfg.finetune else ""))
     r["sample_steps"] = (8, "P-H3-Image's own 8-step sigma grid (it is distilled for 8 steps)")
     r["sample_cfg"] = (1.0, "P-H3-Image is guidance-distilled: no CFG")
     if character:
@@ -1281,10 +1283,10 @@ def h3_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: list[d
     r["timestep_sampling"] = ("reference", "H3's own: one uniform base time per step, the video sigma on the shift-12 "
                                            "curve (the audio sigma follows on shift 3), as the released schedulers "
                                            "and musubi-tuner train")
-    if not cfg.finetune:
-        r["adapter_mode"] = ("auto", "ostris' v3 training adapter for the base you train (FL2VA or Ref2VA): H3 is "
-                                     "CFG-distilled, and musubi-tuner "
-                                     "saw one-frame LoRAs trained without an adapter break up within about 50 steps")
+    r["adapter_mode"] = ("auto", "ostris' v3 training adapter for the base you train (FL2VA or Ref2VA): H3 is "
+                                 "CFG-distilled, and musubi-tuner "
+                                 "saw one-frame LoRAs trained without an adapter break up within about 50 steps"
+                         + ("; a fine-tune keeps it on too, as Fizgig does" if cfg.finetune else ""))
     if cfg.turbo_lora != "auto":
         r["sample_steps"] = (30, "musubi-tuner's one-frame example (H3's pipeline: 49 evaluations)")
         r["sample_cfg"] = (1.0, "H3 is guidance-distilled: no CFG")

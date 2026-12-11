@@ -169,7 +169,7 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
     if cfg.sample_lora == "auto" and fam in ARCH_SAMPLE_LORA and cfg.samples_on_base_model():
         out.append(("sample_lora", ARCH_SAMPLE_LORA[fam]["repo"], ARCH_SAMPLE_LORA[fam]["file"]))
     if (cfg.training_adapter == "auto" and fam in ARCH_TRAINING_ADAPTER
-            and (not cfg.finetune or training_adapter_in_finetune(fam, cfg))):  # (Ideogram 4.6, Z-Image Turbo)
+            and (not cfg.finetune or training_adapter_in_finetune(fam, cfg))):  # ("finetune" in its ARCH_TRAINING_ADAPTER entry)
         adapter = training_adapter_for(fam, cfg.model_path, cfg)
         if adapter is not None:  # (Z-Image Base has none: the field resolves to "" below)
             out.append(("training_adapter", *adapter))
