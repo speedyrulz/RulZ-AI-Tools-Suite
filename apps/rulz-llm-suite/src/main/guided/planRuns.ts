@@ -4,6 +4,9 @@
 // No Electron imports: tests run it with fakes and no model.
 import { isAbsolute, resolve } from 'node:path'
 import {
+  canonRulesOf,
+  GUIDED_ACT_LIMITS,
+  GUIDED_CANON_TOO_LARGE_MESSAGE,
   GUIDED_CHAPTER_GONE_MESSAGE,
   GUIDED_OVERVIEW_ID,
   GUIDED_PLAN_LIMITS,
@@ -11,6 +14,8 @@ import {
   GUIDED_SCENE_RANGE_MESSAGE,
   isSceneRange,
   sceneRangeOf,
+  type GuidedActGuide,
+  type GuidedActProposal,
   type GuidedChaptersProposal,
   type GuidedCheckFinding,
   type GuidedDocRef,
@@ -19,6 +24,7 @@ import {
   type GuidedPlanJobKind,
   type GuidedPlannedChapter,
   type GuidedPlannedScene,
+  type GuidedProposedAct,
   type GuidedRedoProposal,
   type GuidedSceneRange,
   type GuidedScenesProposal,
@@ -26,31 +32,42 @@ import {
   type GuidedStoryCheck
 } from '@shared/guided'
 import {
+  actCounts,
+  actGuideOf,
+  actIndexOf,
+  actKey,
+  actsCanonHash,
+  authorPlanCheck,
   chapterKey,
   chapterPlanState,
   chapterSceneRange,
   hasPendingScenes,
   isApplied,
+  newActId,
   newProposalId,
   removeProposals,
   replaceBasisOf,
   storySize
 } from '@shared/guidedPlan'
 import {
+  actPositionLine,
   chapterGuideText,
   earlierListParts,
   looksLikeRefusal,
+  parseActsReply,
   parseStoryCheck,
   PLAN_REFUSAL_MESSAGE,
+  planActsPrompt,
   planChaptersPrompt,
   planScenesPrompt,
   redoChapterPrompt,
   resolveCheckTarget,
   storyCheckPrompt,
   storySoFarPart,
+  type ActChapterPlan,
   type PlanPrompt
 } from '@shared/guidedPlanPrompts'
-import { packStoryContext, storyContextParts, type ContextPart } from '@shared/guidedPrompts'
+import { canonBlock, packStoryContext, storyContextParts, type ContextPart } from '@shared/guidedPrompts'
 import { bodyToForm, templateOfFileText } from '@shared/guidedTemplates'
 import type { BibleEntry, NovelChapter, NovelProject, NovelProjectState } from '@shared/novel'
 import { findChapter, isBlankChapter, isBlankScene, newId } from '@shared/novelOutline'
@@ -77,6 +94,8 @@ export type PlanJobRequest =
   | { kind: 'planScenes'; folder: string; chapterId: string; count: number | null; range: GuidedSceneRange | null; note: string }
   | { kind: 'planAll'; folder: string; note: string }
   | { kind: 'storyCheck'; folder: string }
+  /** 0.59.0 (14): Suggest acts. */
+  | { kind: 'planActs'; folder: string; note: string }
 
 /** The GuidedStore methods a planning job uses. */
 export type PlanGuidedStore = Pick<GuidedStore, 'read' | 'readPlan' | 'updatePlan'>
@@ -109,7 +128,7 @@ export interface PlanCtx {
   generate: (input: Omit<GenInput, 'onDelta' | 'onProgress'>) => Promise<GenResult>
 }
 
-const KINDS: readonly GuidedPlanJobKind[] = ['planChapters', 'redoChapter', 'planScenes', 'planAll', 'storyCheck']
+const KINDS: readonly GuidedPlanJobKind[] = ['planChapters', 'redoChapter', 'planScenes', 'planAll', 'storyCheck', 'planActs']
 const L = GUIDED_PLAN_LIMITS
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
@@ -160,6 +179,8 @@ export function checkPlanJobRequest(raw: unknown): PlanJobRequest {
       return { kind, folder, note: noteArg(raw.note) }
     case 'storyCheck':
       return { kind, folder }
+    case 'planActs':
+      return { kind, folder, note: noteArg(raw.note) }
   }
 }
 
@@ -185,11 +206,36 @@ export interface PlanStart {
    * the job starts: the request's range, else its count n as n-n, else the chapter's own range, else the story's.
    */
   ranges: Record<string, GuidedSceneRange>
+  /** 0.59.0 (14): a warning for the job's start (an author-split guide that overrides the request's count). */
+  notice?: string
+}
+
+/**
+ * 0.59.0 (14): what Plan chapters plans. No guide: `asked` (the request's count) or the story size, as before. Split
+ * 'model': the same count, divided by the model. Split 'author': each act's remaining chapters (authorPlanCheck; a
+ * refusal throws its sentence), and a notice when the request asked for another number.
+ */
+function chapterPlanOf(
+  guide: GuidedActGuide | null,
+  st: Pick<NovelProjectState, 'outline' | 'words'>,
+  started: ReadonlySet<string>,
+  storyChapters: number,
+  asked: number | null
+): { count: number; acts: ActChapterPlan | null; notice: string | null } {
+  if (!guide) return { count: asked ?? storyChapters, acts: null, notice: null }
+  const { have } = actCounts(guide, st.outline, st.words, started)
+  if (guide.split === 'model') return { count: asked ?? storyChapters, acts: { guide, have, remaining: null }, notice: null }
+  const check = authorPlanCheck(guide, st.outline, st.words, storyChapters, started)
+  if (!check.ok) throw new Error(check.message)
+  const notice =
+    asked !== null && asked !== check.total ? `The act guide's counts leave ${check.total} new ${check.total === 1 ? 'chapter' : 'chapters'} to plan, so the number ${asked} was not used.` : null
+  return { count: check.total, acts: { guide, have, remaining: check.remaining }, notice }
 }
 
 /**
  * The checks before the gate is taken: the project is writable and a guided story, plan.json is readable, the
  * chapter exists and has nothing written, Plan all remaining is for Everything up front and has work to do.
+ * 0.59.0 (14): Plan chapters with an author-split act guide is refused while the counts do not fit (authorPlanCheck).
  */
 export async function preparePlanJob(store: PlanNovelStore, guided: PlanGuidedStore, raw: unknown): Promise<PlanStart> {
   const req = checkPlanJobRequest(raw)
@@ -215,7 +261,11 @@ export async function preparePlanJob(store: PlanNovelStore, guided: PlanGuidedSt
   const plan = p.plan
   const setup = g.story.setup
   const rangeOf = (chapterId: string): GuidedSceneRange => chapterSceneRange(plan, setup, chapterId).range
-  if (req.kind === 'planChapters') out.count = req.count ?? size.chapters
+  if (req.kind === 'planChapters') {
+    const c = chapterPlanOf(actGuideOf(plan), st, work.started, size.chapters, req.count)
+    out.count = c.count
+    if (c.notice) out.notice = c.notice
+  }
   if (req.kind === 'planScenes') {
     const range = req.range ?? (req.count !== null ? { min: req.count, max: req.count } : rangeOf(req.chapterId))
     out.ranges[req.chapterId] = range
@@ -253,16 +303,18 @@ function storyParts(st: NovelProjectState): ContextPart[] {
 /**
  * Sends one request: the room check on the prompt without context, the packer, then the request with thinking off and
  * a schema. A reply cut at its limit or an error is a failure with the raw text; Stop throws JobStopped.
+ * 0.59.0 (14): `canon` = the prompt has canon rules (fixed text, in the bare prompt): when it does not fit, or the
+ * story overview no longer fits beside it, the refusal is GUIDED_CANON_TOO_LARGE_MESSAGE.
  */
-async function ask(ctx: PlanCtx, s: Session, build: (context: string) => PlanPrompt, parts: ContextPart[]): Promise<Asked> {
+async function ask(ctx: PlanCtx, s: Session, build: (context: string) => PlanPrompt, parts: ContextPart[], canon = false): Promise<Asked> {
   const bare = build('')
   const margin = Math.max(256, Math.ceil(s.contextLength * 0.03))
   const room = s.contextLength - bare.maxTokens - margin - (await s.counters.countPrompt(bare.system, bare.user))
   ctx.checkStop()
-  if (room <= 0) return { ok: false, error: 'The plan does not fit in the context with room for the reply. Load a model with a longer context.', raw: '' }
+  if (room <= 0) return { ok: false, error: canon ? GUIDED_CANON_TOO_LARGE_MESSAGE : 'The plan does not fit in the context with room for the reply. Load a model with a longer context.', raw: '' }
   const packed = await packStoryContext(parts, s.counters.countText, room)
   ctx.checkStop()
-  if (!packed.fits) return { ok: false, error: 'The story overview alone does not fit in the context. Load a model with a longer context, or shorten it.', raw: '' }
+  if (!packed.fits) return { ok: false, error: canon ? GUIDED_CANON_TOO_LARGE_MESSAGE : 'The story overview alone does not fit in the context. Load a model with a longer context, or shorten it.', raw: '' }
   if (packed.dropped.length > 0) ctx.warn(`${packed.dropped.length} ${packed.dropped.length === 1 ? 'part of the story context was' : 'parts of the story context were'} left out to fit the context.`)
   else if (packed.shortened.length > 0) ctx.warn('Some story entries were shortened to fit the context.')
   const prompt = build(packed.text)
@@ -339,11 +391,12 @@ const rangeFor = (start: PlanStart, chapterId: string): GuidedSceneRange => star
 export async function runPlanJob(ctx: PlanCtx, start: PlanStart): Promise<PlanOutcome> {
   const { req } = start
   const folder = resolve(req.folder)
+  if (start.notice) ctx.warn(start.notice)
   switch (req.kind) {
     case 'planChapters':
-      return planChapters(ctx, folder, start.count, req.note)
+      return planChapters(ctx, folder, start, req.note)
     case 'redoChapter':
-      return redoChapter(ctx, folder, req.chapterId, req.note)
+      return redoChapter(ctx, folder, req.chapterId, req.note, start.story)
     case 'planScenes': {
       const { s } = await session(ctx, folder)
       const r = await planScenes(ctx, s, folder, req.chapterId, rangeFor(start, req.chapterId), req.note, start.story)
@@ -352,19 +405,71 @@ export async function runPlanJob(ctx: PlanCtx, start: PlanStart): Promise<PlanOu
     case 'planAll':
       return planAll(ctx, folder, start, req.note)
     case 'storyCheck':
-      return storyCheck(ctx, folder)
+      return storyCheck(ctx, folder, start.story)
+    case 'planActs':
+      return planActs(ctx, folder, start.story, req.note)
   }
 }
 
-async function planChapters(ctx: PlanCtx, folder: string, count: number, note: string): Promise<PlanOutcome> {
+/** 0.59.0 (14): the accepted act guide, from plan.json as it is now (none when the file cannot be read). */
+async function guideNow(ctx: PlanCtx, folder: string): Promise<GuidedActGuide | null> {
+  const pr = await ctx.guided.readPlan(folder)
+  return pr.plan ? actGuideOf(pr.plan) : null
+}
+
+/**
+ * 0.59.0 (14): a reply of Plan chapters within the acts, kept leniently: each chapter gets its act's exact name (a name
+ * that matches no act: the act of the chapter before it, the first act for the first), and the order, the total and
+ * the counts per act are only warned about.
+ */
+function fitToActs<T extends { act: string }>(items: T[], plan: ActChapterPlan, count: number, warn: (t: string) => void): T[] {
+  const { guide } = plan
+  const got = guide.list.map(() => 0)
+  let prev = 0
+  let highest = -1
+  let outOfOrder = false
+  const out = items.map((c) => {
+    let i = actIndexOf(guide, c.act)
+    if (i < 0) {
+      i = prev
+      warn(`A chapter named an act that is not in the act guide (${c.act.trim() ? `"${c.act.trim()}"` : 'none'}), so it was put in "${guide.list[i].name}".`)
+    }
+    if (i < highest) outOfOrder = true
+    highest = Math.max(highest, i)
+    prev = i
+    got[i]++
+    return { ...c, act: guide.list[i].name }
+  })
+  if (outOfOrder) warn('The model planned the chapters out of act order; Accept puts each chapter in its act.')
+  if (items.length !== count) warn(`The model planned ${items.length} new chapters instead of ${count}.`)
+  guide.list.forEach((a, i) => {
+    if (plan.remaining) {
+      if (got[i] !== plan.remaining[i]) warn(`Act "${a.name}": the model planned ${got[i]} new ${got[i] === 1 ? 'chapter' : 'chapters'} instead of ${plan.remaining[i]}.`)
+    } else if (got[i] + plan.have[i] === 0) warn(`Act "${a.name}" has no chapters.`)
+  })
+  return out
+}
+
+async function planChapters(ctx: PlanCtx, folder: string, start: PlanStart, note: string): Promise<PlanOutcome> {
   const { st, s } = await session(ctx, folder)
   const { started } = await workOf(folder, st)
   const existing = st.outline.chapters.filter((c) => !isBlankChapter(c, st.words, started))
   const overview = st.bible.find((e) => e.id === GUIDED_OVERVIEW_ID)
   const endingValue = overview ? (bodyToForm(overview.body, 'overview').values.ending ?? '') : ''
+  // 0.59.0 (14): the guide and the counts again, as they are now (the job may have waited for the gate).
+  const guide = await guideNow(ctx, folder)
+  let plan: { count: number; acts: ActChapterPlan | null }
+  try {
+    plan = guide ? chapterPlanOf(guide, st, started, storySize(start.story.setup).chapters, guide.split === 'author' ? null : start.count) : { count: start.count, acts: null }
+  } catch (e) {
+    return { status: 'error', error: errText(e), text: '' }
+  }
+  const { count, acts } = plan
+  const rules = canonRulesOf(start.story.setup)
+  const canon = canonBlock(rules)
   const build = (context: string): PlanPrompt =>
-    planChaptersPrompt({ style: st.style.text, povTense: st.project.povTense, context, note, existing, endingValue, count })
-  const asked = await ask(ctx, s, build, storyParts(st))
+    planChaptersPrompt({ style: st.style.text, povTense: st.project.povTense, context, note, existing, endingValue, count, canon, ...(acts ? { acts } : {}) })
+  const asked = await ask(ctx, s, build, storyParts(st), rules.length > 0)
   if (!asked.ok) return { status: 'error', error: asked.error, text: asked.raw }
   const parsed = parseOutlineChapters(asked.text)
   if (!parsed.ok) {
@@ -378,6 +483,7 @@ async function planChapters(ctx: PlanCtx, folder: string, count: number, note: s
     items = items.slice(0, keep)
   }
   const warn = (t: string): void => ctx.warn(t)
+  if (acts) items = fitToActs(items, acts, count, warn)
   const chapters: GuidedPlannedChapter[] = items.map((c) => ({
     key: newId('c'),
     sceneKey: newId('s'),
@@ -394,7 +500,7 @@ async function planChapters(ctx: PlanCtx, folder: string, count: number, note: s
   return { status: 'done' }
 }
 
-async function redoChapter(ctx: PlanCtx, folder: string, chapterId: string, note: string): Promise<PlanOutcome> {
+async function redoChapter(ctx: PlanCtx, folder: string, chapterId: string, note: string, story: GuidedStory): Promise<PlanOutcome> {
   const { st, s } = await session(ctx, folder)
   const found = findChapter(st.outline, chapterId)
   if (!found) return { status: 'error', error: 'That chapter is no longer in the outline.', text: '' }
@@ -408,8 +514,13 @@ async function redoChapter(ctx: PlanCtx, folder: string, chapterId: string, note
     .filter((x) => x.beats.trim() || x.summary.trim())
     .map((x) => `- ${x.title.trim()}: ${(x.summary.trim() || x.beats.trim()).replace(/\s*\n\s*/g, ' ')}`)
     .join('\n')
-  const build = (context: string): PlanPrompt => redoChapterPrompt({ style: st.style.text, povTense: st.project.povTense, context, note, guide, chapterNumber: n, sceneList })
-  const asked = await ask(ctx, s, build, storyParts(st))
+  // 0.59.0 (14): the canon rules and the chapter's act (a chapter in an act keeps its label).
+  const rules = canonRulesOf(story.setup)
+  const canon = canonBlock(rules)
+  const act = actPositionLine(await guideNow(ctx, folder), c.act)
+  const build = (context: string): PlanPrompt =>
+    redoChapterPrompt({ style: st.style.text, povTense: st.project.povTense, context, note, guide, chapterNumber: n, sceneList, canon, act })
+  const asked = await ask(ctx, s, build, storyParts(st), rules.length > 0)
   if (!asked.ok) return { status: 'error', error: asked.error, text: asked.raw }
   const parsed = parseOutlineChapters(asked.text)
   if (!parsed.ok) {
@@ -424,7 +535,11 @@ async function redoChapter(ctx: PlanCtx, folder: string, chapterId: string, note
     kind: 'redo',
     chapterId,
     basis: { title: c.title, act: c.act, summary: c.summary },
-    chapter: { title: cut(first.title, L.title, 'The chapter title', warn), act: cut(first.act, L.title, 'The act label', warn), summary: cut(first.summary, L.synopsis, 'The chapter synopsis', warn) }
+    chapter: {
+      title: cut(first.title, L.title, 'The chapter title', warn),
+      act: act ? c.act : cut(first.act, L.title, 'The act label', warn),
+      summary: cut(first.summary, L.synopsis, 'The chapter synopsis', warn)
+    }
   }
   const fresh = await ctx.store.projectState(folder)
   if (!findChapter(fresh.outline, chapterId)) return { status: 'error', error: 'The chapter was removed while it was being planned, so the result was not kept.', text: asked.text }
@@ -504,6 +619,10 @@ async function planScenes(ctx: PlanCtx, s: Session, folder: string, chapterId: s
   const guide = chapterGuideText(st.outline, st.words, { mark: { chapterId, text: '(plan the scenes of this one)' } })
   const entryIds = entryIdList(st.bible)
   const exact = range.min >= range.max
+  // 0.59.0 (14): the canon rules and the chapter's act.
+  const rules = canonRulesOf(story.setup)
+  const canon = canonBlock(rules)
+  const act = actPositionLine(actGuideOf(pr.plan), chapter.act)
   const build = (context: string): PlanPrompt =>
     planScenesPrompt({
       style: st.style.text,
@@ -514,9 +633,11 @@ async function planScenes(ctx: PlanCtx, s: Session, folder: string, chapterId: s
       chapterNumber: index + 1,
       chapterTitle: chapter.title,
       entryIds,
+      canon,
+      act,
       ...(exact ? { count: range.min } : { range })
     })
-  const asked = await ask(ctx, s, build, parts)
+  const asked = await ask(ctx, s, build, parts, rules.length > 0)
   if (!asked.ok) return asked
   const parsed = parseOutlineScenes(asked.text)
   if (!parsed.ok) return unreadable(asked.text, parsed.error)
@@ -616,11 +737,16 @@ async function planAll(ctx: PlanCtx, folder: string, start: PlanStart, note: str
   return { status: 'done' }
 }
 
-async function storyCheck(ctx: PlanCtx, folder: string): Promise<PlanOutcome> {
+async function storyCheck(ctx: PlanCtx, folder: string, story: GuidedStory): Promise<PlanOutcome> {
   const { st, s } = await session(ctx, folder)
   const guide = chapterGuideText(st.outline, st.words, { beats: true })
-  const build = (context: string): PlanPrompt => storyCheckPrompt({ style: st.style.text, povTense: st.project.povTense, context, guide })
-  const asked = await ask(ctx, s, build, storyParts(st))
+  // 0.59.0 (14): the act guide and the canon rules; the check keeps their hash (storyCheckStale).
+  const rules = canonRulesOf(story.setup)
+  const acts = await guideNow(ctx, folder)
+  const basis = actsCanonHash(acts, rules)
+  const build = (context: string): PlanPrompt =>
+    storyCheckPrompt({ style: st.style.text, povTense: st.project.povTense, context, guide, canon: canonBlock(rules), acts })
+  const asked = await ask(ctx, s, build, storyParts(st), rules.length > 0)
   if (!asked.ok) return { status: 'error', error: asked.error, text: asked.raw }
   const parsed = parseStoryCheck(asked.text)
   if (!parsed.ok) {
@@ -634,11 +760,78 @@ async function storyCheck(ctx: PlanCtx, folder: string): Promise<PlanOutcome> {
     if (template) docs.push({ entryId: f.id, template })
   }
   const findings: GuidedCheckFinding[] = parsed.value.map((f) => ({ ...f, open: resolveCheckTarget(f.where, { bible: fresh.bible, outline: fresh.outline, docs }) }))
-  const check: GuidedStoryCheck = { id: newProposalId(), jobId: ctx.job.id, at: new Date(ctx.now()).toISOString(), modelId: s.modelId, findings, warnings: [...ctx.job.warnings] }
+  const check: GuidedStoryCheck = {
+    id: newProposalId(),
+    jobId: ctx.job.id,
+    at: new Date(ctx.now()).toISOString(),
+    modelId: s.modelId,
+    findings,
+    warnings: [...ctx.job.warnings],
+    ...(basis ? { basis } : {})
+  }
   await store(ctx, folder, (plan) => {
     plan.check = check
     return true
   })
   ctx.job.proposalIds.push(check.id)
+  return { status: 'done' }
+}
+
+/**
+ * 0.59.0 (14): Suggest acts. The reply's acts are cut (a name to one line of 120 characters, a summary to 2,000),
+ * unnamed and repeated ones left out and more than min(20, chapters) cut, each with a warning; none is a failure. The
+ * proposal replaces the pending one only once it is stored (a failed, stopped or unreadable reply keeps the old one).
+ */
+async function planActs(ctx: PlanCtx, folder: string, story: GuidedStory, note: string): Promise<PlanOutcome> {
+  const { st, s } = await session(ctx, folder)
+  const { started } = await workOf(folder, st)
+  const existing = st.outline.chapters.filter((c) => !isBlankChapter(c, st.words, started))
+  const overview = st.bible.find((e) => e.id === GUIDED_OVERVIEW_ID)
+  const endingValue = overview ? (bodyToForm(overview.body, 'overview').values.ending ?? '') : ''
+  const pr = await ctx.guided.readPlan(folder)
+  if (!pr.plan) return { status: 'error', error: `${pr.damaged} Planning is not possible until it is fixed.`, text: '' }
+  const guide = actGuideOf(pr.plan)
+  const rules = canonRulesOf(story.setup)
+  const storyChapters = storySize(story.setup).chapters
+  const build = (context: string): PlanPrompt =>
+    planActsPrompt({ style: st.style.text, povTense: st.project.povTense, context, note, canon: canonBlock(rules), existing, endingValue, guide, storyChapters })
+  const asked = await ask(ctx, s, build, storyParts(st), rules.length > 0)
+  if (!asked.ok) return { status: 'error', error: asked.error, text: asked.raw }
+  const parsed = parseActsReply(asked.text)
+  if (!parsed.ok) {
+    const u = unreadable(asked.text, parsed.error)
+    return { status: 'error', error: u.error, text: u.raw }
+  }
+  const A = GUIDED_ACT_LIMITS
+  const warn = (t: string): void => ctx.warn(t)
+  const max = Math.max(1, Math.min(A.acts, storyChapters))
+  let acts: GuidedProposedAct[] = []
+  let unnamed = 0
+  for (const a of parsed.value) {
+    const name = cut(a.name.replace(/\s*[\r\n]+\s*/g, ' '), A.name, 'An act name', warn)
+    if (!name) {
+      unnamed++
+      continue
+    }
+    if (acts.some((x) => actKey(x.name) === actKey(name))) {
+      warn(`Two acts were called "${name}"; the second was left out.`)
+      continue
+    }
+    const summary = cut(a.summary, A.summary, 'What happens in an act', warn)
+    if (!summary) warn(`The act "${name}" has no description yet.`)
+    acts.push({ id: newActId(), name, summary })
+  }
+  if (unnamed > 0) warn(`${unnamed} ${unnamed === 1 ? 'act without a name was' : 'acts without a name were'} left out.`)
+  if (acts.length > max) {
+    warn(`The model gave ${acts.length} acts; the first ${max} were kept.`)
+    acts = acts.slice(0, max)
+  }
+  if (acts.length === 0) return { status: 'error', error: 'The reply has no acts.', text: asked.text }
+  const proposal: GuidedActProposal = { ...base(ctx, s, note), kind: 'acts', basis: { acts: guide }, acts }
+  await store(ctx, folder, (plan) => {
+    plan.actProposal = proposal
+    return true
+  })
+  ctx.job.proposalIds.push(proposal.id)
   return { status: 'done' }
 }

@@ -173,6 +173,12 @@ export interface RunContext {
    * desktop and the phone never set it; unset, the request is exactly what it was.
    */
   guided?: { task: string; system: NovelAction }
+  /**
+   * 0.59.0 guided scene jobs only (guided-writing-design.md 14): fixed text around the task, inside the task part (so it
+   * is counted as fixed and never cut): `before` = the canon rules block and the act position line, `after` = the
+   * Check's canon task. Unset (or both empty), the request is exactly what it was.
+   */
+  guidedFixed?: { before: string; after: string }
 }
 
 export interface CandidateInfo {
@@ -440,7 +446,7 @@ export async function buildRequest(ctx: RunContext, count: CountFn, estimated: {
     const rec = factsAtScene(facts, scene.id)
     recordedText = [...rec.added.map((f) => factLine(f, bible)), ...rec.ended.map((f) => `${factLine(f, bible)} (ended here)`)].join('\n')
   }
-  const taskStr = ctx.guided
+  const ownTask = ctx.guided
     ? ctx.guided.task
     : taskText(action, {
         variant: ctx.variant,
@@ -451,6 +457,8 @@ export async function buildRequest(ctx: RunContext, count: CountFn, estimated: {
         stateBeforeText,
         recordedText
       })
+  const fixed = ctx.guidedFixed
+  const taskStr = fixed ? [fixed.before, ownTask, fixed.after].filter((t) => t.trim() !== '').join('\n\n') : ownTask
   let sceneStr = ''
   if (action === 'outlineChapters') sceneStr = [chapterOverview(outline), entryIdList(bible)].filter(Boolean).join('\n\n')
   else if (action === 'outlineScenes' && chapter) sceneStr = chapterText(chapter, outline, bible)

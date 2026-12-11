@@ -5,7 +5,17 @@
 // The prompts reuse what S0 ran: systemText('outlineChapters' | 'outlineScenes', ...) and the taskText wording, the
 // OUTLINE_*_SCHEMA schemas and the parseOutline* parsers, with guided lines added around them.
 import { z } from 'zod'
-import { GUIDED_OVERVIEW_ID, GUIDED_PLAN_LIMITS, type GuidedDocRef, type GuidedOpenTarget, type GuidedSceneRange, type GuidedScenesProposal } from './guided'
+import {
+  GUIDED_ACT_LIMITS,
+  GUIDED_OVERVIEW_ID,
+  GUIDED_PLAN_LIMITS,
+  type GuidedActGuide,
+  type GuidedDocRef,
+  type GuidedOpenTarget,
+  type GuidedSceneRange,
+  type GuidedScenesProposal
+} from './guided'
+import { actIndexOf } from './guidedPlan'
 import type { ContextPart } from './guidedPrompts'
 import { splitEnding, templateOfKind } from './guidedTemplates'
 import type { BibleEntry, NovelChapter, NovelOutline } from './novel'
@@ -28,6 +38,8 @@ export const chaptersBudget = (count: number): number => clamp(256 + 110 * count
 export const scenesBudget = (count: number): number => clamp(256 + 220 * count, 1024, 3072)
 export const REDO_BUDGET = 1024
 export const STORY_CHECK_BUDGET = 2048
+/** 0.59.0 (14): Suggest acts. */
+export const ACTS_BUDGET = 3072
 
 /** OUTLINE_CHAPTERS_SCHEMA with one chapter: the redo reply. */
 export const REDO_CHAPTER_SCHEMA = {
@@ -58,6 +70,47 @@ export const STORY_CHECK_SCHEMA = {
 }
 
 export { OUTLINE_CHAPTERS_SCHEMA, OUTLINE_SCENES_SCHEMA }
+
+/** 0.59.0 (14): the Suggest acts reply: 1 to min(20, the story's chapters) acts, each a name and a summary. */
+export function actsSchema(storyChapters: number) {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['acts'],
+    properties: {
+      acts: {
+        type: 'array',
+        minItems: 1,
+        maxItems: Math.max(1, Math.min(GUIDED_ACT_LIMITS.acts, storyChapters)),
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['name', 'summary'],
+          properties: { name: { type: 'string' }, summary: { type: 'string' } }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 0.59.0 (14): Plan chapters within an act guide: OUTLINE_CHAPTERS_SCHEMA with exactly `count` chapters and each
+ * chapter's act one of `names` (the guide's act names, in order). A copy per request.
+ */
+export function actChaptersSchema(names: string[], count: number) {
+  const chapters = OUTLINE_CHAPTERS_SCHEMA.properties.chapters
+  return {
+    ...OUTLINE_CHAPTERS_SCHEMA,
+    properties: {
+      chapters: {
+        ...chapters,
+        minItems: count,
+        maxItems: count,
+        items: { ...chapters.items, properties: { ...chapters.items.properties, act: { type: 'string', enum: [...names] } } }
+      }
+    }
+  }
+}
 
 export const PLAN_REFUSAL_MESSAGE = 'The model declined to plan this. Try again, change the note, or use another model.'
 
@@ -128,6 +181,35 @@ export function parseStoryCheck(raw: string): { ok: true; value: StoryCheckItem[
       if (out.length >= GUIDED_PLAN_LIMITS.findings) break
     }
     return { ok: true, value: out }
+  }
+  return { ok: false, error: firstError || 'The reply is not valid JSON.' }
+}
+
+const actsReply = z.object({
+  acts: z.array(
+    z.object({
+      name: z.string().nullable().optional(),
+      summary: z.string().nullable().optional()
+    })
+  )
+})
+
+/** 0.59.0 (14): the acts of a Suggest acts reply, as written (main cuts and checks them). */
+export function parseActsReply(raw: string): { ok: true; value: { name: string; summary: string }[] } | { ok: false; error: string } {
+  let firstError = ''
+  for (const candidate of jsonCandidates(raw)) {
+    let json: unknown
+    try {
+      json = JSON.parse(candidate)
+    } catch {
+      continue
+    }
+    const r = actsReply.safeParse(json)
+    if (!r.success) {
+      firstError ||= 'The reply has the wrong shape (it needs a list of acts).'
+      continue
+    }
+    return { ok: true, value: r.data.acts.map((a) => ({ name: a.name ?? '', summary: a.summary ?? '' })) }
   }
   return { ok: false, error: firstError || 'The reply is not valid JSON.' }
 }
@@ -261,34 +343,139 @@ interface Common {
   /** The packed story context (the overview, the bible entries, and for scenes the earlier lists and story so far). */
   context: string
   note: string
+  /**
+   * 0.59.0 (14): guidedPrompts.ts canonBlock() of the story's rules, right after the context; '' or missing without
+   * rules (the request is then what it was before 0.59.0).
+   */
+  canon?: string
 }
 
 const join = (...parts: (string | false | null | undefined)[]): string => parts.filter((p): p is string => typeof p === 'string' && p.trim() !== '').join('\n\n')
 
-/** Plan chapters. `existing`: the chapters that are not blank placeholders, in order. */
-export function planChaptersPrompt(input: Common & { existing: NovelChapter[]; endingValue: string; count: number }): PlanPrompt {
-  const { choice, text } = splitEnding(input.endingValue)
-  const ending =
-    choice === 'suggest'
-      ? 'The author wants you to choose an ending that fits the story.'
-      : choice === 'later'
-        ? ''
-        : text.trim()
-          ? `The story ends like this: ${text.trim()}`
-          : ''
+function endingText(endingValue: string): string {
+  const { choice, text } = splitEnding(endingValue)
+  return choice === 'suggest'
+    ? 'The author wants you to choose an ending that fits the story.'
+    : choice === 'later'
+      ? ''
+      : text.trim()
+        ? `The story ends like this: ${text.trim()}`
+        : ''
+}
+
+/**
+ * 0.59.0 (14): the line that places a chapter in the act guide ("This chapter is in act 2 of 4: The Fall. ..."), or ''
+ * when there is no guide or the chapter's label names no act.
+ */
+export function actPositionLine(guide: GuidedActGuide | null, label: string): string {
+  if (!guide) return ''
+  const i = actIndexOf(guide, label)
+  if (i < 0) return ''
+  const a = guide.list[i]
+  const name = a.name.trim()
+  return `This chapter is in act ${i + 1} of ${guide.list.length}: ${name}${/[.!?]$/.test(name) ? '' : '.'} ${a.summary.trim()}`
+}
+
+/** 0.59.0 (14): the act guide as text: "Act 1: name", the summary, and `extra(i)` (a count line) when it gives one. */
+export function actGuideText(guide: GuidedActGuide, extra?: (i: number) => string): string {
+  return guide.list
+    .map((a, i) => [`Act ${i + 1}: ${a.name.trim()}`, a.summary.trim(), extra?.(i) ?? ''].filter((l) => l !== '').join('\n'))
+    .join('\n\n')
+}
+
+/** 0.59.0 (14): Plan chapters within the acts. `have`: each act's chapters (placeholders left out). */
+export interface ActChapterPlan {
+  guide: GuidedActGuide
+  have: number[]
+  /** Split 'author': each act's new chapters; null with split 'model' (the model divides `count`). */
+  remaining: number[] | null
+}
+
+/**
+ * Plan chapters. `existing`: the chapters that are not blank placeholders, in order. 0.59.0 (14): with `acts`, the
+ * chapters are planned within the act guide (actChaptersSchema: exactly `count`, each naming one act).
+ */
+export function planChaptersPrompt(input: Common & { existing: NovelChapter[]; endingValue: string; count: number; acts?: ActChapterPlan }): PlanPrompt {
+  const ending = endingText(input.endingValue)
+  if (input.acts) return planActChaptersPrompt({ ...input, acts: input.acts }, ending)
   const existing = input.existing.length
     ? `The story already has these chapters. Keep them; the new chapters come after them and carry the story on from where they end.\n\n${input.existing.map((c, i) => chapterLine(c, i + 1)).join('\n\n')}`
     : 'Plan the whole story from beginning to end.'
   return {
     system: systemText('outlineChapters', input.style, input.povTense),
-    user: join(input.context, '## Chapters', existing, ending, taskText('outlineChapters', { count: input.count, note: input.note })),
+    user: join(input.context, input.canon, '## Chapters', existing, ending, taskText('outlineChapters', { count: input.count, note: input.note })),
     schema: OUTLINE_CHAPTERS_SCHEMA,
     maxTokens: chaptersBudget(input.count)
   }
 }
 
-/** Redo one chapter: the whole guide with that chapter marked, its scene list if any, and the author's note. */
-export function redoChapterPrompt(input: Common & { guide: string; chapterNumber: number; sceneList: string }): PlanPrompt {
+function planActChaptersPrompt(input: Common & { existing: NovelChapter[]; count: number; acts: ActChapterPlan }, ending: string): PlanPrompt {
+  const { guide, have, remaining } = input.acts
+  const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
+  const guideText = actGuideText(guide, (i) =>
+    remaining
+      ? `Chapters: ${guide.list[i].chapters} in all; it has ${have[i]}, so plan ${plural(remaining[i], 'new chapter', 'new chapters')} for it.`
+      : have[i] > 0
+        ? `It has ${plural(have[i], 'chapter', 'chapters')} so far.`
+        : ''
+  )
+  const existing = input.existing.length
+    ? `The story already has these chapters (each with its act in brackets). Keep them; plan only new chapters, each in its act.\n\n${input.existing.map((c, i) => chapterLine(c, i + 1)).join('\n\n')}`
+    : 'Plan the whole story from beginning to end.'
+  const task =
+    `Outline ${plural(input.count, 'new chapter', 'new chapters')} for the novel from the premise and the style notes, within the acts of the act guide. ` +
+    'Give each chapter a title, the name of its act written exactly as in the act guide, and a summary of one to three sentences. ' +
+    'Plan chapters in the order of the accepted acts. Each chapter must name exactly one act of the act guide. Do not invent, rename, or reorder acts. ' +
+    (remaining ? 'Give each act exactly the number of new chapters shown for it. ' : 'Divide the new chapters among the acts. ') +
+    `Return exactly ${plural(input.count, 'new chapter', 'new chapters')}. Existing chapters count toward each act's total and must not be repeated. ` +
+    'Reply as JSON: {"chapters": [{"title": "...", "act": "...", "summary": "..."}]}.'
+  return {
+    system: systemText('outlineChapters', input.style, input.povTense),
+    user: join(input.context, input.canon, `## Act guide\n${guideText}`, '## Chapters', existing, ending, task, input.note.trim() && `The author's note: ${input.note.trim()}`),
+    schema: actChaptersSchema(
+      guide.list.map((a) => a.name),
+      input.count
+    ),
+    maxTokens: chaptersBudget(input.count)
+  }
+}
+
+/**
+ * 0.59.0 (14): Suggest acts: the story context, the canon rules, the chapters there are (with their act labels), the
+ * current guide if any, the story's chapter count and the author's note. Schema actsSchema(storyChapters).
+ */
+export function planActsPrompt(input: Common & { existing: NovelChapter[]; endingValue: string; guide: GuidedActGuide | null; storyChapters: number }): PlanPrompt {
+  const max = Math.max(1, Math.min(GUIDED_ACT_LIMITS.acts, input.storyChapters))
+  const existing = input.existing.length
+    ? `The story already has these chapters (each with its act label in brackets, if it has one):\n\n${input.existing.map((c, i) => chapterLine(c, i + 1)).join('\n\n')}`
+    : 'The story has no chapters yet.'
+  const task =
+    'Propose the major acts of this story in chronological order. Give each act a distinct short name and describe what ' +
+    `happens in it in one to three sentences. Cover the story from beginning to end${input.canon?.trim() ? ', respect the canon rules,' : ''} and take existing ` +
+    'chapters into account. Do not write chapter plans.\n\nReturn JSON only:\n{"acts":[{"name":"...","summary":"..."}]}'
+  return {
+    system: systemText('outlineChapters', input.style, input.povTense),
+    user: join(
+      input.context,
+      input.canon,
+      '## Chapters',
+      existing,
+      input.guide && `## The current act guide\n${actGuideText(input.guide)}\n\nThe new acts replace this guide; keep what works in it.`,
+      endingText(input.endingValue),
+      `The story is planned to have ${input.storyChapters} ${input.storyChapters === 1 ? 'chapter' : 'chapters'}, so give at most ${max} ${max === 1 ? 'act' : 'acts'}.`,
+      task,
+      input.note.trim() && `The author's note: ${input.note.trim()}`
+    ),
+    schema: actsSchema(input.storyChapters),
+    maxTokens: ACTS_BUDGET
+  }
+}
+
+/**
+ * Redo one chapter: the whole guide with that chapter marked, its scene list if any, and the author's note. 0.59.0
+ * (14): `act` = actPositionLine() of the chapter, after the guide.
+ */
+export function redoChapterPrompt(input: Common & { guide: string; chapterNumber: number; sceneList: string; act?: string }): PlanPrompt {
   const task =
     `Write chapter ${input.chapterNumber} again (it is marked in the chapter guide). Give only that one chapter: a new title, ` +
     'an act label and a summary of one to three sentences, so that it fits between the chapters around it. ' +
@@ -297,7 +484,9 @@ export function redoChapterPrompt(input: Common & { guide: string; chapterNumber
     system: systemText('outlineChapters', input.style, input.povTense),
     user: join(
       input.context,
+      input.canon,
       `## Chapter guide\n${input.guide}`,
+      input.act,
       input.sceneList.trim() && `## Scenes of chapter ${input.chapterNumber}\n${input.sceneList.trim()}`,
       task,
       input.note.trim() && `The author's note: ${input.note.trim()}`
@@ -323,9 +512,13 @@ export function scenesRangeSchema(range: GuidedSceneRange) {
  * Plan scenes for one chapter. `guide` has this chapter marked; `entryIds` is entryIdList(bible). `count` n is the range
  * n-n. An exact range (min = max) gives the prompt, schema and budget of before 0.58.0; min < max (13) asks for
  * "between min and max" scenes, sends scenesRangeSchema(range) and budgets for max.
+ * 0.59.0 (14): `act` = actPositionLine() of the chapter, after the guide.
  */
 export function planScenesPrompt(
-  input: Common & { guide: string; chapterNumber: number; chapterTitle: string; entryIds: string } & ({ count: number; range?: undefined } | { range: GuidedSceneRange; count?: undefined })
+  input: Common & { guide: string; chapterNumber: number; chapterTitle: string; entryIds: string; act?: string } & (
+      | { count: number; range?: undefined }
+      | { range: GuidedSceneRange; count?: undefined }
+    )
 ): PlanPrompt {
   const range = input.range ?? { min: input.count as number, max: input.count as number }
   const exact = range.min >= range.max
@@ -333,7 +526,9 @@ export function planScenesPrompt(
     system: systemText('outlineScenes', input.style, input.povTense),
     user: join(
       input.context,
+      input.canon,
       `## Chapter guide\n${input.guide}`,
+      input.act,
       input.entryIds,
       `Plan only chapter ${input.chapterNumber}: ${input.chapterTitle.trim()}. Later chapters are listed so you do not use their events.`,
       exact ? taskText('outlineScenes', { count: range.min, note: input.note }) : taskText('outlineScenes', { sceneRange: range, note: input.note })
@@ -343,8 +538,16 @@ export function planScenesPrompt(
   }
 }
 
-/** Story check: the story context and the chapter guide with scene beats. */
-export function storyCheckPrompt(input: Omit<Common, 'note'> & { guide: string }): PlanPrompt {
+/** 0.59.0 (14): what the Story check adds when there are canon rules. */
+export const STORY_CHECK_CANON_TASK =
+  'Check the accepted act guide and chapter plan against every canon rule. Report a supported break as a contradiction; ' +
+  'identify the rule and where the plan breaks it. Do not report a merely unspecified detail as a break.'
+
+/**
+ * Story check: the story context and the chapter guide with scene beats. 0.59.0 (14): with `acts` the act guide goes
+ * before the chapter guide; with canon rules (`canon`) STORY_CHECK_CANON_TASK follows the task.
+ */
+export function storyCheckPrompt(input: Omit<Common, 'note'> & { guide: string; acts?: GuidedActGuide | null }): PlanPrompt {
   const task =
     'Check the story plan above (the story overview, the story bible and the chapter guide) for gaps and contradictions. ' +
     'A gap is something the story needs that is missing (a setup that is never paid off, a character with no part to play, ' +
@@ -355,7 +558,14 @@ export function storyCheckPrompt(input: Omit<Common, 'note'> & { guide: string }
     'Reply as JSON: {"findings": [{"kind": "gap", "text": "...", "where": "..."}]}.'
   return {
     system: systemText('outlineChapters', input.style, input.povTense),
-    user: join(input.context, input.guide.trim() ? `## Chapter guide\n${input.guide}` : '## Chapter guide\n(no chapters yet)', task),
+    user: join(
+      input.context,
+      input.canon,
+      input.acts && `## Act guide\n${actGuideText(input.acts, (i) => (input.acts?.split === 'author' ? `Chapters: ${input.acts.list[i].chapters}` : ''))}`,
+      input.guide.trim() ? `## Chapter guide\n${input.guide}` : '## Chapter guide\n(no chapters yet)',
+      task,
+      input.canon?.trim() && STORY_CHECK_CANON_TASK
+    ),
     schema: STORY_CHECK_SCHEMA,
     maxTokens: STORY_CHECK_BUDGET
   }

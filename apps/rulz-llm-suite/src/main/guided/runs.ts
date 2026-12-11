@@ -5,6 +5,8 @@
 // injected, so tests run it with fakes and no model.
 import { isAbsolute, resolve } from 'node:path'
 import {
+  canonRulesOf,
+  GUIDED_CANON_TOO_LARGE_MESSAGE,
   GUIDED_OVERVIEW_ID,
   isGuidedTemplateId,
   type GuidedAssistKind,
@@ -546,6 +548,18 @@ export class GuidedRuns {
     }
   }
 
+  /** 0.59.0 (14): the story's canon rules ([] without a guided store, a story or valid rules; never throws). */
+  private async canonRules(folder: string): Promise<string[]> {
+    const guided = this.deps.guided
+    if (!guided) return []
+    try {
+      const g = await guided.read(resolve(folder))
+      return canonRulesOf(g.story?.setup)
+    } catch {
+      return []
+    }
+  }
+
   private async run(rec: JobRec, req: GuidedAssistRequest): Promise<void> {
     const { store } = this.deps
     const st = await store.projectState(req.folder)
@@ -560,11 +574,14 @@ export class GuidedRuns {
     const counting = this.counters(modelId)
     const { countText, countPrompt } = counting.counters
     const taken = takenNames(st.bible.filter((e) => e.id !== req.entryId))
-    const bare = buildAssistPrompt({ req, context: '', taken })
+    // 0.59.0 (14): the canon rules, fixed text in every kind but Describe my style.
+    const canon = req.kind === 'describeStyle' ? [] : await this.canonRules(req.folder)
+    const tooLarge = canon.length > 0 ? GUIDED_CANON_TOO_LARGE_MESSAGE : null
+    const bare = buildAssistPrompt({ req, context: '', taken, canon })
     const margin = Math.max(256, Math.ceil(contextLength * 0.03))
     const room = contextLength - bare.maxTokens - margin - (await countPrompt(bare.system, bare.user))
     this.checkStop(rec)
-    if (room <= 0) throw new Error('The form does not fit in the context with room for the reply. Load a model with a longer context, or shorten the form.')
+    if (room <= 0) throw new Error(tooLarge ?? 'The form does not fit in the context with room for the reply. Load a model with a longer context, or shorten the form.')
 
     // ---- story notes: the overview, the style and the other entries, shortened to fit
     let context = ''
@@ -580,13 +597,13 @@ export class GuidedRuns {
       })
       const packed = await packStoryContext(parts, countText, room)
       this.checkStop(rec)
-      if (!packed.fits) throw new Error('The story overview and writing style alone do not fit in the context. Load a model with a longer context, or shorten them.')
+      if (!packed.fits) throw new Error(tooLarge ?? 'The story overview and writing style alone do not fit in the context. Load a model with a longer context, or shorten them.')
       if (packed.dropped.length > 0) this.warn(rec, `${packed.dropped.length} story ${packed.dropped.length === 1 ? 'entry was' : 'entries were'} left out to fit the context.`)
       else if (packed.shortened.length > 0) this.warn(rec, 'Some story entries were shortened to fit the context.')
       context = packed.text
     }
     if (counting.estimated()) this.warn(rec, 'The model could not count tokens, so sizes are estimates.')
-    const prompt = buildAssistPrompt({ req, context, taken })
+    const prompt = buildAssistPrompt({ req, context, taken, canon })
 
     // ---- the request: thinking off; a schema for every kind but the sample, so nothing may bend or cut the JSON
     const base = project.sampling

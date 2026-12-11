@@ -84,11 +84,15 @@ describe('guided: checklist and loading', () => {
       ['Characters', 'done'],
       ['Places', 'done'],
       ['World and rules', 'optional'],
+      ['Canon rules', 'optional'],
       ['Groups', 'optional'],
       ['Important items', 'optional'],
+      ['Act guide', 'optional'],
       ['Chapter guide', 'missing'],
       ['Write', 'missing']
     ])
+    // A computer without actsCanon (0.58.0 and older): the two items are left out.
+    expect(guidedChecklist(useProject.getState().state!, g.docs, g.story, null, false).items.map((i) => i.id)).not.toContain('canonRules')
     expect(list.items.find((i) => i.id === 'characters')?.entryIds).toEqual(['mara'])
     expect(list.otherEntries).toEqual(['guild'])
   })

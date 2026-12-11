@@ -6,7 +6,7 @@
 // values only inside functions, never at module top level, so either can be loaded first.
 import type { BibleEntry, BibleKind, NovelProjectState, NovelScene, SceneField } from './novel'
 import { isBlankChapter } from './novelOutline'
-import { chapterPlanState, readiness } from './guidedPlan'
+import { actGuideOf, chapterPlanState, readiness } from './guidedPlan'
 // S3: the scene loop's types (guidedScene.ts imports only types from this file, so the cycle is type-only).
 import type {
   GuidedItemEdit,
@@ -64,6 +64,66 @@ export interface GuidedSetup {
   bookAuthor?: string | null
   /** S4: the book's language tag (GUIDED_LANGUAGE_TAG). null or missing = "en". */
   bookLanguage?: string | null
+  /**
+   * 0.59.0 (guided-writing-design.md 14): the story's canon rules, one rule per entry, sent with every guided planning
+   * and writing request. Missing, null or [] = none (the key is removed then). A stored value that breaks the limits
+   * (GUIDED_CANON_LIMITS) reads as none but is kept as it is; read the rules with canonRulesOf(setup).
+   */
+  canonRules?: string[] | null
+}
+
+// ---------------------------------------------------------------------------------------------
+// 0.59.0: Canon rules (guided-writing-design.md 14)
+// ---------------------------------------------------------------------------------------------
+
+/** Up to 50 rules, each one line of 1-500 characters (trimmed), 10,000 characters in all. */
+export const GUIDED_CANON_LIMITS = { rules: 50, rule: 500, total: 10_000 } as const
+
+/** The refusal of a canon list over GUIDED_CANON_LIMITS (setup patch `canonRules`); the screen shows it too. */
+export const GUIDED_CANON_INVALID_MESSAGE = 'Use up to 50 rules, each up to 500 characters, and no more than 10,000 characters in total.'
+/** A guided request with canon rules that does not fit the context once the optional story context is cut. */
+export const GUIDED_CANON_TOO_LARGE_MESSAGE = 'The canon rules and this request do not fit. Shorten the rules or load a model with a longer context.'
+
+/** The rules typed in the Canon rules text area: one per line, trimmed, empty lines left out. Not checked. */
+export function canonRulesFromText(text: string): string[] {
+  return text
+    .split(/\r\n|\r|\n/)
+    .map((l) => l.trim())
+    .filter((l) => l !== '')
+}
+
+/** The canon rules as the text area shows them (one per line). */
+export function canonRulesText(rules: readonly string[]): string {
+  return rules.join('\n')
+}
+
+/**
+ * Why a list of rules cannot be saved (GUIDED_CANON_INVALID_MESSAGE), or null when it can: an array of strings, each
+ * one line of 1-500 characters once trimmed, at most 50, at most 10,000 characters together. Empty entries are not
+ * allowed here (canonRulesFromText leaves them out; checkSetupPatch drops them before checking).
+ */
+export function canonRulesProblem(rules: unknown): string | null {
+  if (!Array.isArray(rules) || rules.length > GUIDED_CANON_LIMITS.rules) return GUIDED_CANON_INVALID_MESSAGE
+  let total = 0
+  for (const r of rules) {
+    if (typeof r !== 'string') return GUIDED_CANON_INVALID_MESSAGE
+    const t = r.trim()
+    if (t === '' || t.length > GUIDED_CANON_LIMITS.rule || /[\r\n]/.test(t)) return GUIDED_CANON_INVALID_MESSAGE
+    total += t.length
+  }
+  return total > GUIDED_CANON_LIMITS.total ? GUIDED_CANON_INVALID_MESSAGE : null
+}
+
+/**
+ * The story's canon rules, trimmed: the stored list when it keeps the limits (empty entries are skipped), else [] (a
+ * wrong stored value reads as "none"; it is not erased). Missing setup = [].
+ */
+export function canonRulesOf(setup: Pick<GuidedSetup, 'canonRules'> | null | undefined): string[] {
+  const raw = setup?.canonRules
+  if (!Array.isArray(raw)) return []
+  if (raw.some((r) => typeof r !== 'string')) return []
+  const rules = (raw as string[]).map((r) => r.trim()).filter((r) => r !== '')
+  return canonRulesProblem(rules) === null ? rules : []
 }
 
 /** S4 (12.1): limits and defaults of the new setup keys. */
@@ -193,7 +253,12 @@ export function applySetupPatch<T extends GuidedSetup>(setup: T, patch: Partial<
   const next: T = { ...setup }
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined || key === 'sceneRange' || key === 'scenesPerChapter') continue
-    ;(next as Record<string, unknown>)[key] = value
+    // 0.59.0 (14): no rules = no key (a story without rules keeps its file as it was).
+    if (key === 'canonRules' && (value === null || (Array.isArray(value) && value.length === 0))) {
+      delete (next as Record<string, unknown>)[key]
+      continue
+    }
+    ;(next as Record<string, unknown>)[key] = Array.isArray(value) ? [...value] : value
   }
   const range: GuidedSceneRange | null | undefined =
     patch.sceneRange !== undefined
@@ -326,6 +391,14 @@ export function checkSetupPatch(raw: unknown): Partial<GuidedSetup> {
     } else if (key === 'bookLanguage') {
       if (value !== null && !validLanguage(value)) throw new Error(GUIDED_BOOK_LANGUAGE_MESSAGE)
       out.bookLanguage = value as string | null
+    } else if (key === 'canonRules') {
+      // 0.59.0 (14): trimmed, empty entries dropped, then checked; none = null (applySetupPatch removes the key). The
+      // result checks again to itself (saveDoc checks a patch twice).
+      if (value !== null && (!Array.isArray(value) || value.some((r) => typeof r !== 'string'))) throw new Error(GUIDED_CANON_INVALID_MESSAGE)
+      const rules = value === null ? [] : (value as string[]).map((r) => r.trim()).filter((r) => r !== '')
+      const problem = canonRulesProblem(rules)
+      if (problem) throw new Error(problem)
+      out.canonRules = rules.length > 0 ? rules : null
     } else {
       throw new Error(`"${key}" is not a guided story setting.`)
     }
@@ -572,7 +645,16 @@ export interface GuidedGetResult {
    * the single number, sends `count`, offers no chapter ranges and never sends the new keys or channel.
    */
   sceneRanges?: true
+  /**
+   * 0.59.0 (14): the computer knows the Act guide and Canon rules (plan.json `actGuide` and `actProposal`, the plan job
+   * `planActs`, Accept of an act proposal, guided:saveActGuide, the setup key `canonRules`). Missing = an older
+   * computer: a phone then hides those controls, shows GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE and never sends them.
+   */
+  actsCanon?: true
 }
+
+/** A phone whose computer does not send `actsCanon` (an older RulZ LLM Suite). */
+export const GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE = 'Update RulZ LLM Suite on the computer to use the Act guide and Canon rules.'
 
 /** Event `guided:changed`. */
 export interface GuidedChange {
@@ -623,7 +705,83 @@ export interface GuidedPlanFile {
    * outline are left out by prunePlan. Missing when no chapter has one.
    */
   chapterScenes?: Record<string, GuidedSceneRange>
+  /**
+   * 0.59.0 (14): the accepted act guide (GuidedActGuide), as stored. Missing or null = no guide. Kept as it is when
+   * the file is read and written (a wrong value is not erased), so it is typed unknown: read it with guidedPlan.ts
+   * actGuideOf(plan), which gives a valid guide or null.
+   */
+  actGuide?: unknown
+  /**
+   * 0.59.0 (14): the pending act suggestion (GuidedActProposal), one at a time, as stored. Read it with guidedPlan.ts
+   * actProposalOf(plan). It is not one of the GuidedProposal kinds, so an older reader never lists it.
+   */
+  actProposal?: unknown
   [unknownKey: string]: unknown
+}
+
+// ---------------------------------------------------------------------------------------------
+// 0.59.0: the act guide (guided-writing-design.md 14). Logic: guidedPlan.ts.
+// ---------------------------------------------------------------------------------------------
+
+/** 1-20 acts; a name is one line of 1-120 characters, unique (trimmed, case folded); a summary 1-2,000; a count 1-100. */
+export const GUIDED_ACT_LIMITS = { acts: 20, name: 120, summary: 2000, chapters: 100 } as const
+
+/** 'model' = the model divides the story's chapters among the acts; 'author' = each act has a count. */
+export type GuidedActSplit = 'model' | 'author'
+
+export interface GuidedAct {
+  /** "a-" and 10 base-36 characters (guidedPlan.ts newActId), made by main; kept when the act is renamed. */
+  id: string
+  name: string
+  /** What happens in the act. */
+  summary: string
+  /** Split 'author': the act's chapters, the ones it already has included (1-100). Split 'model': null. */
+  chapters: number | null
+}
+
+export interface GuidedActGuide {
+  split: GuidedActSplit
+  /** In story order. */
+  list: GuidedAct[]
+}
+
+/** One act of a suggestion (no count: the split is chosen on Accept). */
+export interface GuidedProposedAct {
+  id: string
+  name: string
+  summary: string
+}
+
+/** plan.json `actProposal`: the latest Suggest acts result, until it is accepted or discarded. */
+export interface GuidedActProposal extends GuidedProposalBase {
+  kind: 'acts'
+  /** The accepted guide when the job started (actGuideOf), or null; Accept is a conflict when it changed since. */
+  basis: { acts: GuidedActGuide | null }
+  acts: GuidedProposedAct[]
+}
+
+/** Accept a suggestion (any change of the stored guide since the job started is a conflict) or save the guide. */
+export const GUIDED_ACT_CONFLICT_MESSAGE = 'The act guide or chapter labels changed. Review the latest guide and try again.'
+/** Author split: an act has more chapters than its count. The screen offers "Match the counts to the chapters". */
+export const GUIDED_ACT_OVERFULL_MESSAGE = 'This act already has more chapters than its count. Change the count or reassign chapters.'
+/** Author split: a chapter (not a placeholder) whose label matches no act. */
+export const GUIDED_ACT_UNMATCHED_MESSAGE = 'Some chapters do not match an act. Assign them before planning chapters with this guide.'
+/** Author split: every act has its chapters already. */
+export const GUIDED_ACTS_FULL_MESSAGE = 'Every act already has all its chapters. Raise a count to plan more.'
+/** The chapter guide: chapters of an act are not next to each other, or the acts are not in guide order. */
+export const GUIDED_ACT_ORDER_WARNING = 'Acts are out of order in the chapter guide.'
+/** The chapter guide's heading for chapters whose label matches no act. */
+export const GUIDED_OTHER_CHAPTERS_LABEL = 'Other chapters'
+/**
+ * guided:saveActGuide: an act renamed to the old name of another act renamed in the same save (a swap). Refused, so a
+ * failed second step can always be put right by saving again (guided-writing-design.md 14.5).
+ */
+export const GUIDED_ACT_RENAME_SWAP_MESSAGE =
+  'An act cannot take the old name of another act renamed in the same save. Give it a different name first, save, then rename it.'
+
+/** Author split: the counts must add up to the story's chapters. The screen offers "Use {sum} chapters". */
+export function guidedActSumMessage(storyChapters: number): string {
+  return `Act counts must add up to the story's chapter count of ${storyChapters}.`
 }
 
 export interface GuidedProposalBase {
@@ -750,17 +908,31 @@ export interface GuidedStoryCheck {
   /** At most GUIDED_PLAN_LIMITS.findings (10). */
   findings: GuidedCheckFinding[]
   warnings: string[]
+  /**
+   * 0.59.0 (14): guidedPlan.ts actsCanonHash() of the act guide and the canon rules the check was made with. Missing =
+   * neither (and every check made before 0.59.0). guidedPlan.ts storyCheckStale() compares it with the current ones.
+   */
+  basis?: string
 }
+
+/** A Story check whose act guide or canon rules changed since (storyCheckStale). */
+export const GUIDED_STALE_CHECK_MESSAGE = 'The act guide or canon rules changed since this check. Run it again.'
 
 // ---------------------------------------------------------------------------------------------
 // S2: plan jobs, Accept and Reject (section 10.2, 10.3)
 // ---------------------------------------------------------------------------------------------
 
-export type GuidedPlanJobKind = 'planChapters' | 'redoChapter' | 'planScenes' | 'planAll' | 'storyCheck'
+/** 0.59.0 (14): 'planActs' (Suggest acts); an older phone shows its job with the fallback title. */
+export type GuidedPlanJobKind = 'planChapters' | 'redoChapter' | 'planScenes' | 'planAll' | 'storyCheck' | 'planActs'
 
 export type GuidedPlanJobRequest =
-  /** count 1-100 (storySize().chapters by default). */
+  /**
+   * count 1-100 (storySize().chapters by default). 0.59.0 (14): with an act guide the chapters are planned within the
+   * acts; with split 'author' the count is the acts' remaining chapters (the request's count is not used).
+   */
   | { kind: 'planChapters'; folder: string; count: number; note: string }
+  /** 0.59.0 (14): Suggest acts (note optional; Redo with a note sends one). The result is plan.json `actProposal`. */
+  | { kind: 'planActs'; folder: string; note: string }
   /** note required. */
   | { kind: 'redoChapter'; folder: string; chapterId: string; note: string }
   /**
@@ -802,6 +974,36 @@ export type GuidedApplyRequest =
   | { folder: string; proposalId: string; kind: 'redo'; chapter: GuidedChapterText }
   /** force: "Replace anyway" (offered when a conflict result has canForce). */
   | { folder: string; proposalId: string; kind: 'scenes'; scenes: GuidedPlannedScene[]; force?: boolean }
+
+/**
+ * 0.59.0 (14): Accept an act suggestion (guided:applyProposal), edited: the guide to store. Each act's `id` is one of
+ * the proposal's act ids (at most once) or "" for an act the author added (main makes its id). Writes plan.json
+ * `actGuide` and removes `actProposal` in one write. A conflict (canForce false) when the stored guide is no longer the
+ * proposal's basis.
+ */
+export interface GuidedActsApplyRequest {
+  folder: string
+  proposalId: string
+  kind: 'acts'
+  guide: GuidedActGuide
+}
+
+/**
+ * 0.59.0 (14): guided:saveActGuide. `basis` is the guide the screen edited (actGuideOf of the plan it showed; null for
+ * none) and must still be the stored one, else the result is a conflict. `guide` null removes the guide. Each act's
+ * `id` is one of basis's ids (an act kept; a different name is a rename) or "" for a new act. A rename relabels the
+ * chapters (and the pending proposals) whose act label matched the old name.
+ */
+export interface GuidedSaveActGuideRequest {
+  folder: string
+  basis: GuidedActGuide | null
+  guide: GuidedActGuide | null
+}
+
+export type GuidedSaveActGuideResult =
+  /** `plan` after the change, pruned as guided:get sends it; `relabeled` = chapters whose act label was renamed. */
+  | { ok: true; plan: GuidedPlanFile; relabeled: number }
+  | { ok: false; reason: 'conflict'; message: string }
 
 export type GuidedApplyResult =
   | { ok: true; warnings: string[] }
@@ -856,14 +1058,19 @@ export interface GuidedIpcInvoke {
   /** S2: starts a planning job; refused while another model job runs anywhere on the computer. */
   'guided:planJob': (req: GuidedPlanJobRequest) => GuidedPlanJob
   'guided:planJobs': (folder: string) => GuidedPlanJob[]
-  /** S2: Accept (edited) proposal. */
-  'guided:applyProposal': (req: GuidedApplyRequest) => GuidedApplyResult
-  /** S2: Reject; idempotent. */
+  /** S2: Accept (edited) proposal. 0.59.0 (14): an act suggestion too (GuidedActsApplyRequest). */
+  'guided:applyProposal': (req: GuidedApplyRequest | GuidedActsApplyRequest) => GuidedApplyResult
+  /** S2: Reject; idempotent. 0.59.0 (14): an act suggestion's id too. */
   'guided:dropProposal': (folder: string, proposalId: string) => void
   /** S2: forgets the last Story check. */
   'guided:clearCheck': (folder: string) => void
   /** 0.58.0 (13): sets or clears one chapter's own scene range in plan.json (rev + 1, guided:planChanged). */
   'guided:setChapterScenes': (req: GuidedSetChapterScenesRequest) => GuidedSetChapterScenesResult
+  /**
+   * 0.59.0 (14): saves (or with guide null removes) the act guide; a rename relabels the matching chapters first, then
+   * plan.json is written once (guide and pending proposals). Refused (thrown) for a guide over the limits.
+   */
+  'guided:saveActGuide': (req: GuidedSaveActGuideRequest) => GuidedSaveActGuideResult
 
   // ---- S3: the scene loop (section 11.3). guided:abort and guided:dismiss take scene job ids too (ids are unique
   // across all guided jobs).
@@ -1121,6 +1328,8 @@ export const PHONE_GUIDED_CHANNELS = [
   'guided:clearCheck',
   // 0.58.0 (13): a request object with a `folder` (the registry's FOLDER_IN_REQUEST).
   'guided:setChapterScenes',
+  // 0.59.0 (14): the same.
+  'guided:saveActGuide',
   ...GUIDED_SCENE_CHANNELS
 ] as const satisfies readonly (keyof GuidedIpcInvoke)[]
 
@@ -1142,8 +1351,12 @@ export type GuidedItemId =
   | 'characters'
   | 'places'
   | 'world'
+  /** 0.59.0 (14): optional, after World and rules; done with at least one rule. */
+  | 'canonRules'
   | 'groups'
   | 'items'
+  /** 0.59.0 (14): optional, before Chapter guide; done with an accepted act guide. */
+  | 'actGuide'
   | 'chapterGuide'
   | 'write'
 
@@ -1220,13 +1433,18 @@ export function hasFirstChapter(state: Pick<NovelProjectState, 'outline' | 'word
  * Chapter guide: done when the first chapter is not blank and, with planning 'full', every non-blank chapter is
  * planned or written; otherwise missing. `count` is the number of non-blank chapters.
  * Write: 'ready' when guidedPlan.ts readiness() is ready, otherwise missing (always missing without a story).
- * Without a story the planning style reads as DEFAULT_GUIDED_SETUP's ('chapters'). `plan` only feeds readiness().
+ * Without a story the planning style reads as DEFAULT_GUIDED_SETUP's ('chapters'). `plan` feeds readiness() and the
+ * Act guide item.
+ * 0.59.0 (14): "Canon rules" (after World and rules; done with a rule, `count` = rules) and "Act guide" (before Chapter
+ * guide; done with an accepted guide, `count` = acts), both optional, template null. `actsCanon` false (a phone whose
+ * computer does not send GuidedGetResult.actsCanon) leaves both out.
  */
 export function guidedChecklist(
   state: Pick<NovelProjectState, 'bible' | 'style' | 'outline' | 'words' | 'project'>,
   docs: GuidedDocRef[],
   story?: GuidedStory | null,
-  plan?: GuidedPlanFile | null
+  plan?: GuidedPlanFile | null,
+  actsCanon = true
 ): GuidedChecklist {
   const { overview, lists, otherEntries } = guidedEntryLists(state, docs)
   const overviewDone = overview !== null && overview.body.trim() !== ''
@@ -1255,6 +1473,17 @@ export function guidedChecklist(
         return s === 'planned' || s === 'written'
       }))
   const ready = story ? readiness({ state, docs, story, plan: plan ?? null }).ready : false
+  const rules = canonRulesOf(story?.setup)
+  const acts = plan ? (actGuideOf(plan)?.list.length ?? 0) : 0
+  const canonItem: GuidedChecklistItem = {
+    id: 'canonRules',
+    label: 'Canon rules',
+    template: null,
+    status: rules.length > 0 ? 'done' : 'optional',
+    count: rules.length,
+    entryIds: []
+  }
+  const actItem: GuidedChecklistItem = { id: 'actGuide', label: 'Act guide', template: null, status: acts > 0 ? 'done' : 'optional', count: acts, entryIds: [] }
   return {
     items: [
       {
@@ -1276,8 +1505,10 @@ export function guidedChecklist(
       list('characters', 'Characters', 'character', lists.character, 'missing'),
       list('places', 'Places', 'place', lists.place, 'missing'),
       list('world', 'World and rules', 'world', lists.world, 'optional'),
+      ...(actsCanon ? [canonItem] : []),
       list('groups', 'Groups', 'group', lists.group, 'optional'),
       list('items', 'Important items', 'item', lists.item, 'optional'),
+      ...(actsCanon ? [actItem] : []),
       {
         id: 'chapterGuide',
         label: 'Chapter guide',

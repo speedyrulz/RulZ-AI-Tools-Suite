@@ -8,11 +8,21 @@
 // in a GuidedStore scene step that checks Stop first, so a stopped job stores nothing (a draft keeps its text).
 // A job stays live (guided:sceneJob, versionText, the busy mark) until everything it writes is written.
 import { join, resolve } from 'node:path'
-import { guidedAutoQuestions, guidedDraftMethod, guidedQuestionsPerRound, guidedSkipQuestions, type GuidedSceneResult, type GuidedSetup } from '@shared/guided'
+import {
+  canonRulesOf,
+  GUIDED_CANON_TOO_LARGE_MESSAGE,
+  guidedAutoQuestions,
+  guidedDraftMethod,
+  guidedQuestionsPerRound,
+  guidedSkipQuestions,
+  type GuidedSceneResult,
+  type GuidedSetup
+} from '@shared/guided'
 import { findingKey } from '@shared/novelChecks'
 import { CHECK_SCHEMA, parseCheckReplyResult } from '@shared/novelPrompts'
-import { storySize } from '@shared/guidedPlan'
-import { looksLikeRefusal } from '@shared/guidedPlanPrompts'
+import { actGuideOf, storySize } from '@shared/guidedPlan'
+import { actPositionLine, looksLikeRefusal } from '@shared/guidedPlanPrompts'
+import { canonBlock, SCENE_CHECK_CANON_TASK } from '@shared/guidedPrompts'
 import {
   basisFactsHash,
   basisSummaryHash,
@@ -223,6 +233,12 @@ export interface SceneRequest {
   over?: Partial<RunContext>
   /** Streaming (drafts): the reply text so far, on every delta. */
   onText?: (text: string) => void
+  /**
+   * 0.59.0 (14): fixed text around the task (RunContext.guidedFixed): the canon rules and the act position line before
+   * it, the Check's canon task after it. `canon`: there are rules, so a request that does not fit is refused with
+   * GUIDED_CANON_TOO_LARGE_MESSAGE. Never set for continuity (D7).
+   */
+  fixed?: { before: string; after: string; canon: boolean }
 }
 
 export interface SceneReply {
@@ -1067,12 +1083,15 @@ export class GuidedSceneRuns {
       templateOverhead: overhead,
       promptExtra: modePromptExtra(this.d.modeDefaults?.(m.modelId), 'writing'),
       ...(q.task !== undefined ? { guided: { task: q.task, system: q.system ?? q.action } } : {}),
+      ...(q.fixed ? { guidedFixed: { before: q.fixed.before, after: q.fixed.after } } : {}),
       ...q.over
     }
     const fit = await fitRequest(ctx, count, countWhole, estimated)
     this.checkStop(r)
     if (estimated.value) this.warn(r, 'The model could not count tokens, so sizes are estimates.')
     for (const w of fit.built.result.warnings) this.warn(r, w)
+    // 0.59.0 (14): the rules are never cut; what still does not fit is refused as theirs.
+    if (fit.tooBig && q.fixed?.canon) throw new Error(GUIDED_CANON_TOO_LARGE_MESSAGE)
     if (fit.tooBig) return { fit, res: { text: '', error: null, stopped: false } }
     const seed = seedsFor(project.sampling.seed, 1)[0]
     const res = await this.generate(r, {
@@ -1203,7 +1222,8 @@ export class GuidedSceneRuns {
       task,
       replyTokens: n === 5 ? GUIDED_REPLY_TOKENS.questions : qaReplyTokens(n),
       schema: QA_SCHEMA(n),
-      over: { previousText: prev.text }
+      over: { previousText: prev.text },
+      fixed: await this.fixedFor(r.job.folder, l, r.job.sceneId)
     })
     if (fit.tooBig) throw new Error('The request does not fit in the context. Shorten the style notes, entries or summaries, or load a model with a longer context.')
     const qa = this.structured(r, res, GUIDED_DECLINED.questions, (raw) => parseQa(raw, n))
@@ -1232,15 +1252,18 @@ export class GuidedSceneRuns {
   private async runCheck(r: SceneJobRec, p: Extract<Prep, { kind: 'check' }>): Promise<void> {
     const l = await this.load(r.job.folder)
     const m = await this.model(r, 'project', l.st.project.modelId)
+    const fixed = await this.fixedFor(r.job.folder, l, r.job.sceneId, true)
     const { fit, res } = await this.ask(r, l, m, {
       action: 'checkScene',
       replyTokens: Math.max(1024, l.st.project.budget.replyTokens),
       schema: CHECK_SCHEMA,
-      over: { text: p.text, cursor: p.text.length, selection: null, note: '' }
+      over: { text: p.text, cursor: p.text.length, selection: null, note: '' },
+      fixed
     })
     if (fit.tooBig) throw new Error('The request does not fit in the context. Shorten the style notes, entries or summaries, or load a model with a longer context.')
     const whole = wholeSceneProblem(fit.built)
-    if (whole) throw new Error(whole)
+    // 0.59.0 (14): the whole scene no longer fits beside the canon rules: refused as theirs.
+    if (whole) throw new Error(fixed?.canon ? GUIDED_CANON_TOO_LARGE_MESSAGE : whole)
     const reply = this.structured(r, res, GUIDED_DECLINED.check, parseCheckReplyResult)
     const cut = (s: string, n: number): string => (s.length > n ? s.slice(0, n) : s)
     const findings = dedupeFindings(reply.findings)
@@ -1264,6 +1287,21 @@ export class GuidedSceneRuns {
     return g.story?.setup ?? null
   }
 
+  /**
+   * 0.59.0 (14): the fixed text of a scene's request (questions, plan, plan changes, drafts, write again, changes and
+   * Check; never continuity): the canon rules block and "This chapter is in act {i} of {n}: ..." before the task, and
+   * for the Check its canon task after it. Undefined when there are neither (the request is then what it was).
+   */
+  private async fixedFor(folder: string, l: Loaded, sceneId: string, check = false): Promise<SceneRequest['fixed']> {
+    const rules = canonRulesOf(await this.setup(folder))
+    const pr = await this.d.store.readPlan(folder).catch(() => null)
+    const chapter = findScene(l.st.outline, sceneId)?.chapter
+    const act = chapter ? actPositionLine(pr?.plan ? actGuideOf(pr.plan) : null, chapter.act) : ''
+    const before = [canonBlock(rules), act].filter((t) => t !== '').join('\n\n')
+    const after = check && rules.length > 0 ? SCENE_CHECK_CANON_TASK : ''
+    return before || after ? { before, after, canon: rules.length > 0 } : undefined
+  }
+
   // ---- The scene plan (11.4)
 
   private async runPlan(r: SceneJobRec, p: Extract<Prep, { kind: 'plan' }>): Promise<void> {
@@ -1284,7 +1322,8 @@ export class GuidedSceneRuns {
       task,
       replyTokens: GUIDED_REPLY_TOKENS.plan,
       schema: PLAN_SCHEMA,
-      over: { previousText: prev.text }
+      over: { previousText: prev.text },
+      fixed: await this.fixedFor(r.job.folder, l, r.job.sceneId)
     })
     if (fit.tooBig) throw new Error('The request does not fit in the context. Shorten the style notes, entries or summaries, or load a model with a longer context.')
     const reply = this.structured(r, res, GUIDED_DECLINED.plan, parsePlan)
@@ -1373,6 +1412,8 @@ export class GuidedSceneRuns {
     }
     let cut = false
     let refused = false
+    // 0.59.0 (14): read once for the whole draft (every beat sends the same fixed text).
+    const fixed = await this.fixedFor(r.job.folder, l, r.job.sceneId)
     const beats = method === 'beats' ? Math.max(1, p.plan.beats.length) : 1
     const per = perBeatWords(target, beats)
     for (let k = 0; k < beats; k++) {
@@ -1394,7 +1435,8 @@ export class GuidedSceneRuns {
         action,
         replyTokens,
         over: { text: action === 'continue' ? so : '', cursor: action === 'continue' ? so.length : 0, note, previousText: action === 'draftScene' ? prev.text : '' },
-        onText: streamInto()
+        onText: streamInto(),
+        fixed
       })
       if (fit.tooBig) throw new Error('The request does not fit in the context. Shorten the style notes, entries or summaries, or load a model with a longer context.')
       if (res.error && !res.text.trim()) throw new Error(res.error)
@@ -1508,7 +1550,8 @@ export class GuidedSceneRuns {
         system: 'summarizeScene',
         task: changeTask(paragraphs, p.note),
         replyTokens: GUIDED_REPLY_TOKENS.change(sceneTokens),
-        schema: CHANGE_SCHEMA
+        schema: CHANGE_SCHEMA,
+        fixed: await this.fixedFor(r.job.folder, l, r.job.sceneId)
       })
       if (fit.tooBig) throw new Error(GUIDED_WHOLE_CHANGE_TOO_LONG_MESSAGE)
       const reply = this.structured(r, res, GUIDED_DECLINED.change, (raw) => parseChange(raw, paragraphs.length))
@@ -1523,7 +1566,8 @@ export class GuidedSceneRuns {
       const { fit, res, sent } = await this.ask(r, l, m, {
         action: 'rewrite',
         replyTokens: GUIDED_REPLY_TOKENS.part(selTokens),
-        over: { text: p.text, cursor: range.to, selection: { from: range.from, to: range.to }, note: p.note, variant: 'custom' }
+        over: { text: p.text, cursor: range.to, selection: { from: range.from, to: range.to }, note: p.note, variant: 'custom' },
+        fixed: await this.fixedFor(r.job.folder, l, r.job.sceneId)
       })
       if (fit.tooBig) throw new Error('The request does not fit in the context. Shorten the style notes, entries or summaries, or load a model with a longer context.')
       if (res.stopped || r.stopRequested) throw new SceneJobStopped()
