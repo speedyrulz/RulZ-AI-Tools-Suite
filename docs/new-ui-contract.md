@@ -790,8 +790,10 @@ same record for a model switch.
      goes through `from_config`, which also sets `base`), so a page that used the Identity preset and then loaded a
      config goes through the value comparison, not rule 4. Draft → classic → draft loses the owner's mark on every
      key whose value equals the app's. Values the classic Wizard set count as the owner's when they differ from the
-     app's value; the classic file's `wizard_model_auto` is the only record of them, and release 3's Guide decides
-     what to do with it.
+     app's value, except (release 3a) the family values in the classic file's `wizard_model_auto` that still hold
+     the value it applied: those are the app's, and the Guide's record takes them over (`wizard_set_up`,
+     `wizard_goal`, `wizard_kinds` too; no `wizard_goal` reads as character, a goal text the Guide does not know
+     brings the draft over not set up).
 5. `PATCH reset`, Reset of the whole draft: the app's. A `reset` of a key that is greyed out or hidden is put aside
    and tried once more after the other resets; still so, it is skipped like a `set` of it (`greyed out`, `hidden`).
    The value a reset would put back is checked like a `set` value:
@@ -939,7 +941,7 @@ check, so a stale request whose file is missing or cannot be read gets that file
 | `POST /api/v1/draft/reset` | Every setting back to its default, the loaded config forgotten, every value the app's (one Undo). Answer `{"draft", "message": "Settings reset to their defaults"}`. The page asks first: "Reset every setting to its default? Config files you saved are not touched." |
 | `POST /api/v1/draft/undo` | Puts back the draft as it was before the last whole-draft replacement (Load, upload, Run again, Continue, Reset, Bring from the classic page): values, whose they were, the loaded config. One step; kept in memory until the next replacement, an Undo or a server restart. Answer `{"draft"}`. 409 `state` "There is nothing to undo." when there is nothing to undo, and 409 `state` when the draft from before cannot be put back. The page offers Undo for 30 s after the replacement and in the config menu while `undo` is not null, and asks first when the rev moved on since. |
 | `POST /api/v1/draft/from-classic` | Bring the classic page's settings (`.webui_form.json`: its values, its loaded config, the engine's saved state) into the draft; whose each value is: rule 4a under "Whose value". Answer `{"draft"}` (one Undo). 404 `classic` "The classic page has no saved settings yet: open it once." when that file does not exist; 400 `classic` when it cannot be read or put in (the draft as it was). |
-| `POST /api/v1/draft/to-classic` | Write the draft as the classic page's saved state, keeping that file's `wizard_set_up` and `wizard_goal` (no such file yet: the wizard not set up, no goal) and writing no `wizard_model_auto`: the values are the draft's, so the classic page's Wizard notes the family and applies nothing when it loads them. Answer `{"message": "The classic page now holds these settings. Reload it if it is open."}`. 409 `save` when the file could not be written (it is written whole through a temp file of its own, so the classic page and this route never tear it). An open classic page that is changed afterwards writes its own state over it. |
+| `POST /api/v1/draft/to-classic` | Write the draft as the classic page's saved state. A draft that is not set up keeps that file's `wizard_set_up` and `wizard_goal` (no such file yet: the wizard not set up, no goal) and writes no `wizard_model_auto`: the values are the draft's, so the classic page's Wizard notes the family and applies nothing when it loads them. A draft set up (release 3a) writes `wizard_set_up`, `wizard_goal`, `wizard_kinds` and a `wizard_model_auto` holding only the family values that are still the app's. Answer `{"message": "The classic page now holds these settings. Reload it if it is open."}`. 409 `save` when the file could not be written (it is written whole through a temp file of its own, so the classic page and this route never tear it). An open classic page that is changed afterwards writes its own state over it. |
 
 ### The summary: `GET /api/v1/draft/summary`
 
@@ -1283,10 +1285,118 @@ comes with it:
 - Run again and Continue are on the run page and in the Runs list's row menu; Queue again is on the run page and
   for the ticked runs of the list.
 
-### Release 3 (next)
+## Phase 3, release 3a: Guided (server side)
 
-Guided and its recipes (character, style, object, your own), recommendations with their reasons and a Use button, a
-model switch moving the app's values (only what the classic Wizard applies by itself: its basic settings and the two
-models with their own, MOSS-Image and Ideogram 4), the experimental extras with their evidence, several seeds as a
-run set, the VRAM fit line with the time and disk estimates, the probe noise check button, and Try the new UI
-opening `/app/`.
+The classic setup Wizard's value logic is one shared Guide (`rulztrainer/app/guide.py`, stage 1); the draft runs it
+over its own form (`draft.DraftGuide`), so Guided and the classic Wizard recommend, set up and switch models with the
+same code. The classic page is unchanged apart from Try the new UI, which now opens `/app/` (same tab).
+
+### Follow unless I set it
+
+- The Guide writes a key only while it is the app's (`Draft._guide_may`): a key the owner set stays, whatever the
+  Guide recommends. Values from a Load, Run again, Continue or a recipe are the owner's (rule 4). Alpha follows Rank.
+- **An explicit request writes whoever set the key** and makes what it wrote the app's: the set-up
+  (`/draft/guide/setup`), a focus, Use of an automatic key, and No on the Extras page. Each is one Undo.
+- **A model switch moves only** the classic Wizard's basic settings (`WIZARD_BASICS`), its automatic settings
+  (`WIZARD_AUTO`), the focus settings and the family values (`MODEL_WIZARD_AUTO`: MOSS-Image, Ideogram 4), and only
+  where they are the app's. Leaving the family gives back what the family values replaced, unless the owner set the
+  key since. Everything else the Guide recommends is an **offer** (`offers`, below) with its reason and Use.
+- **Use** of an automatic key makes it the app's again (it follows from then on); Use of any other key makes it the
+  owner's (the value was the owner's choice to take).
+- **The app's value of a key** (what `reset` puts back, the summary's "the app would use") runs the Guide's set-up
+  for the draft's goal and focus first when the draft is set up: the model-selecting keys and the datasets, then the
+  set-up, then the owner's other drivers. Not set up: as release 2.
+- **Inputs that are not settings**: this machine's GPU rows (`Hooks.gpu_stats`) and the ticked folders' scan
+  (`Hooks.datasets_summary(paths, control_dirs)`, when the host gives one; not wired in `state.py` / `webui.py` yet,
+  so the app has no scan until it is). Both are kept in memory only. Requests read them outside the draft's lock;
+  the one exception is a draft restored set up, which reads the GPU rows once as it restores. The GPU rows are read
+  the first time the Guide needs them (a set-up, Use, a refresh, or that restore), never by opening the draft. New GPU rows give offers only. A scan that lands after the
+  set-up writes `steps`, `resolutions` and `look_warmup` over the app's values and says so in `notices` ("The photo
+  scan set ..."); its new save, sample and keep-checkpoint numbers are offers ("New suggestions after the photo scan
+  (Use takes them): ..."). Before the set-up a scan changes nothing (the classic Photos page comes after the set-up).
+- A changed trigger word moves the probe prompts while they are the Identity preset's own (set up, the preset on), as
+  the classic Wizard does.
+
+### The draft answer gains `guide` and `offers`
+
+```json
+{"guide": {"goal": "character", "focus": "face_focus", "set_up": true, "extras_yes": null, "extras_open": false,
+           "family": "moss_image",
+           "model_auto": {"family": "moss_image", "applied": {"weight_decay": 0.0001}, "prev": {"weight_decay": 0.01}},
+           "extras": {"isolation": {"shown": true, "on": false, "off": false}},
+           "gpus": [{"index": 0, "name": "RTX 5090", "total": 32607.0}],
+           "scan": {"images": 62, "captioned": 62, "median_mp": 1.0, "outliers": 0, "missing": 0}},
+ "offers": [{"key": "steps", "value": 4000, "text": "4000", "reason": "Small dataset: more steps.",
+             "applied": false, "auto": true, "visible": true}]}
+```
+
+- `goal`: `character`, `style` or `object`; `focus` one of the five character focuses (`face_focus`, `face_body`,
+  `face_only`, `body_focus`, `body_only`), kept for the other goals but unused.
+- `model_auto` is null until the set-up; `scan` is null without a scan; `gpus` is `[]` until the rows were read.
+- `offers`: every recommendation the Guide has now, in its order: `text` the value as the classic Wizard shows it,
+  `applied` whether the draft already holds it, `auto` whether Use makes the key follow again, `visible` whether the
+  control is shown now.
+- The draft file keeps the Guide's record (`guide`: goal, focus, set-up, focus stash, the Extras answer, the Kinds'
+  and the family values' records); Undo and every whole replacement carry it. A file without it (release 2) is not
+  set up. After a whole replacement (Load, Run again, a recipe) the family values' record is decided for the new
+  values: not set up, fresh; set up and the record fits the family, kept; else the family noted with nothing applied.
+
+### Routes
+
+Every body carries `{"id", "rev"}` (409 `rev` with the draft when it moved on); every write answers `{"draft"}`.
+
+| Route | Does |
+| --- | --- |
+| `POST /api/v1/draft/guide/setup` `{"goal", "focus"?}` | Not set up: the classic first set-up for the goal (keeps a form that has the Identity preset), then the focus (character only). Set up: the goal's recommended setup over the keys it writes, whoever set them (as the classic Reset), then the focus. One Undo ("Set up: <goal>"). |
+| `POST /api/v1/draft/guide/focus` `{"focus"}` | The focus's settings. 409 `not_set_up` before the set-up, 409 `goal` when the goal is not a character. One Undo. |
+| `POST /api/v1/draft/guide/use` `{"keys": [...]}` | Each key's recommendation, one Undo for the batch ("Use: ..."). 409 `no_offer` with `"keys"` when a key has no recommendation now (nothing changes). |
+| `POST /api/v1/draft/guide/extras` `{"yes"}` | The Extras page's answer; No switches every extra off, whoever set it. One Undo. |
+| `POST /api/v1/draft/guide/refresh` | The GPU rows and the scan read again (no Undo); the page calls it when it opens Guided. |
+
+Refusals are `409 {"error": <code>, "message", "keys"}`; 500 `draft` when the Guide raised while writing (the draft
+put back as it was).
+
+### `GET /api/v1/schema` gains `guide`
+
+`{"goals": [{"id", "icon", "title", "text", "kind"}], "focuses": [{"id", "icon", "title", "text", "note"}],
+"evidence": {<id>: {"badge", "text"}}, "extra_groups", "likeness_groups", "extras": [{"key", "group", "title",
+"badge", "badge_text", "badge_tip", "short", "what", "tested", "cost", "control", "options", "off", "sub"}]}`: the
+classic Wizard's own texts. Each extra has its evidence badge and its "What is this?" text (`what`).
+
+### Recipes
+
+The built-in three are the goals (`character`, `style`, `object`): applying one is the goal's set-up (one Undo,
+"Recipe: <title>"). The owner's own are one file each, `<RULZ_TRAINER_HOME>/recipes/<slug>.yaml`
+(`{"version": 1, "name", "created", "settings"}`).
+
+- **The file name** comes from the name: lower case, every run of other characters a `-`, at most 64 characters,
+  matching `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`. A built-in id and the names Windows keeps for devices (`con`,
+  `nul`, `com1` ...) are refused; a name has at most 120 characters.
+- **What a recipe holds**: the draft's values that differ from a fresh draft's on this machine, without the run-bound
+  keys (job, output folder, datasets, trigger word, references, holdout, resume, the model link, the race and merge
+  rows, every file and folder setting, the sample start/end/reference pictures, the soup / noise / EMA files, the
+  experiment), the one-off switches (`soup_run`, `noise_run`), a model given by path (a Hugging Face repo id is kept)
+  and any text that looks like a token. The Civitai token is never in a recipe.
+- **Applying one** starts from a fresh draft with the current run-bound values, then sets the recipe's values as a
+  PATCH sets them (a value refused is left out and named in `notices`, as is a key this version lacks). The recipe's
+  values are the owner's; the run-bound keys stay whose they were; every other key is the app's. The Guide's record
+  stays (goal, focus, set-up). One Undo.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/recipes` | `{"recipes": [the built-in three, then the owner's by name: {"id", "name", "created", "builtin": false, "count"}], "unreadable": [file names]}` |
+| `POST /api/v1/recipes` `{"name", "replace"?, "id"?, "rev"?}` | Save the draft as a recipe. 409 `exists` unless `replace`; 400 `bad_request` / `builtin` for a name that gives no usable file; with id and rev, 409 `rev` when the draft moved on. Answer `{"recipe", "message": "Saved the recipe <name>"}`. The file is written whole through a temp file. |
+| `POST /api/v1/draft/recipe/apply` `{"id", "rev", "recipe"}` | A built-in or own recipe; 404 `not_found`, 400 `bad_request` for a file that is not a recipe. Answer `{"draft"}`. |
+| `DELETE /api/v1/recipes/{id}` | `{"deleted": id}`; 404 `not_found`, 400 `builtin`. |
+
+### The probe noise check
+
+`POST /api/v1/draft/start` takes `"noise_check": true`: the config is read with `noise_run` on for this Start only
+(the switch is put back in the same hold of the draft's lock; no PATCH, the rev stays), then the normal Start
+checks and the run: no training, the probes of the listed LoRA files. 409 `refused` when no LoRA file is listed, and
+for Wan 2.2 A14B, where the classic page hides the noise check (`noise_run`, `noise_files` and `noise_seeds` are
+hidden there). `"noise_check": false` is the normal Start; any other value is 400.
+
+### Not in release 3a
+
+Several seeds as a run set, the VRAM fit line, and the time and disk estimates. The page (`web/`) is stage 3.

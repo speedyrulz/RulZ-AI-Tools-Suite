@@ -147,30 +147,57 @@ def save_config(cfg: TrainConfig, path: str, replace: bool = False) -> dict:
 def classic_to_draft(classic: dict) -> dict:
     """The classic page's saved state as a state draft.Draft.replace takes: its form and loaded config as they are,
     the engine's fields (only those the file has: an older file stays restore's own) under "engine", the Identity
-    preset's note in "kept". Whose each value is, the Advanced switch and the Wizard's flags are not carried (the
-    file has no record of whose a value is: Draft.from_classic_checked decides it; the draft has no Advanced switch
-    nor Wizard)."""
+    preset's note in "kept", and the setup Wizard's record as the draft's Guide record ("guide", release 3a):
+    wizard_set_up, wizard_goal, wizard_model_auto and wizard_kinds as set_up, goal, model_auto and kinds (the draft
+    checks each again: no goal is character, a goal text it does not know leaves the draft not set up (below), a family values' record that does not fit the form's
+    family is noted afresh). Whose each value is and the Advanced switch are not carried (the file has no record of
+    whose a value is: Draft.from_classic_checked decides it, the family values the Wizard put in and that still hold
+    them the app's; the draft has no Advanced switch)."""
     if not isinstance(classic, dict) or not isinstance(classic.get("form"), dict):
         raise ValueError("the classic page's saved settings have no form")
     engine = {k: classic[k] for k in ENGINE_KEYS if k in classic}
     note = classic.get("preset_note")
     kept = {"preset_note": note} if isinstance(note, str) and note else {}
-    return {"form": dict(classic["form"]), "base": classic.get("base"), "engine": engine, "kept": kept}
+    # (no goal: a file from before the goal was saved, character as the classic restore_goal reads it; a goal text the
+    # Guide does not know: not this version's set-up record, so it comes over not set up. The classic page always
+    # writes a known goal, Wizard.restore_goal)
+    from .guide import WIZARD_GOALS
+
+    goal = classic.get("wizard_goal")
+    set_up = bool(classic.get("wizard_set_up", False)) and (goal is None or goal in WIZARD_GOALS)
+    guide = {"set_up": set_up, "goal": goal,
+             "model_auto": classic.get("wizard_model_auto"), "kinds": classic.get("wizard_kinds")}
+    return {"form": dict(classic["form"]), "base": classic.get("base"), "engine": engine, "kept": kept,
+            "guide": guide}
 
 
 def draft_to_classic(state: dict, existing: dict | None) -> dict:
     """The draft's whole state (Draft.whole_state) as the classic page's saved state: the form, the loaded config and
     the engine's fields at the top level, the Identity preset's note; from the classic file as it is (`existing`,
-    None when there is none): the Advanced switch, the Wizard's set-up flag and goal (none: false, false, absent).
-    Never the Wizard's record of its family values (wizard_model_auto): the values are the draft's, so the classic
-    page's Wizard notes the family on its reload and applies nothing."""
+    None when there is none): the Advanced switch. The Wizard's flags: a draft the Guide set up (release 3a) gives
+    its own (wizard_set_up true, wizard_goal, wizard_model_auto with only the family values that are still the app's,
+    wizard_kinds), so the classic Wizard gives back on a model switch what the draft would; a draft never set up keeps
+    the file's set-up flag and goal (none: false, absent) and writes no wizard_model_auto: the classic page's Wizard
+    notes the family on its reload and applies nothing."""
     existing = existing if isinstance(existing, dict) else {}
     engine = state.get("engine") or {}
+    guide = state.get("guide") if isinstance(state.get("guide"), dict) else {}
     out = {"form": state["form"], "base": state.get("base"),
            "advanced": bool(existing.get("advanced", False)),
            "wizard_set_up": bool(existing.get("wizard_set_up", False))}
     if "wizard_goal" in existing:
         out["wizard_goal"] = existing["wizard_goal"]
+    if guide.get("set_up") is True:
+        out["wizard_set_up"] = True
+        out["wizard_goal"] = guide.get("goal") or "character"
+        auto = guide.get("model_auto")
+        if isinstance(auto, dict) and isinstance(auto.get("applied"), dict):
+            owners = set(state.get("origins") or ())
+            applied = {k: v for k, v in auto["applied"].items() if k not in owners}
+            out["wizard_model_auto"] = {"family": auto.get("family"), "applied": applied,
+                                        "prev": {k: v for k, v in (auto.get("prev") or {}).items() if k in applied}}
+        if isinstance(guide.get("kinds"), dict):
+            out["wizard_kinds"] = guide["kinds"]
     out["preset_note"] = str((state.get("kept") or {}).get("preset_note") or "")
     for k in ENGINE_KEYS:
         if k in engine:

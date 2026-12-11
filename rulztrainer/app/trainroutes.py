@@ -25,7 +25,9 @@ from starlette.responses import JSONResponse, Response
 
 from rulztrainer.config import TrainConfig
 
-from . import configfiles
+from . import configfiles, recipes, schema
+from . import draft as drafts
+from . import guide as G
 from .security import ApiError
 
 LOAD_BODY_MAX = 5 * 1024 * 1024  # bytes of draft/load's JSON body: an upload of 2,000,000 bytes, escaped, fits
@@ -405,16 +407,40 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
     def broke(e: Exception) -> str:
         return str(e) if isinstance(e, (OSError, TypeError, ValueError)) else f"{type(e).__name__}: {e}"
 
+    def noise_config(body) -> tuple[int, object]:
+        """run_config for the noise check's one-off Start (plan A9): the config read with noise_run on, the draft left
+        as it is; 409 `refused` where the classic page hides the noise check or no LoRA file is listed."""
+        i, rev = ident(body, {"noise_check"})
+        try:
+            status, out = ui.draft().noise_config_checked(i, rev)
+        except drafts.NoiseRefused as e:
+            raise refused(str(e)) from e
+        except Exception as e:  # noqa: BLE001 - what the classic page refuses on Start: "A setting is invalid"
+            text = str(e) if isinstance(e, (TypeError, ValueError)) else f"{type(e).__name__}: {e}"
+            raise ApiError(400, "invalid", f"A setting is invalid: {text}") from e
+        if status != 200:
+            return status, out
+        cfg, emptied = out
+        notice = hooks.emptied_notice(cfg, emptied) if hooks.emptied_notice is not None and emptied else ""
+        return 200, (cfg, [{"level": "warning", "message": notice}] if notice else [])
+
     @api.post("/draft/start")
     def api_draft_start(body=Depends(json_body)) -> Response:
-        """{"id", "rev"}: blocking's Start list, then the classic Start (start_training's checks once more under the
-        start lock, then the run). {"started": true, "run": <run id>, "message", "notices"}; 409 `refused` with the
-        classic text, or "Not started: <what failed>" when the start itself raised (a folder or file that cannot be
-        written, the process not started). Once the process runs the answer is "started", whatever fails after it
-        (recording the job, working out the run id: "run" null and a notice)."""
+        """{"id", "rev", "noise_check"?}: blocking's Start list, then the classic Start (start_training's checks once
+        more under the start lock, then the run). {"started": true, "run": <run id>, "message", "notices"}; 409
+        `refused` with the classic text, or "Not started: <what failed>" when the start itself raised (a folder or file
+        that cannot be written, the process not started). Once the process runs the answer is "started", whatever
+        fails after it (recording the job, working out the run id: "run" null and a notice). With "noise_check": true
+        the run is the probe noise check of the listed LoRA files (noise_run on for this Start only)."""
         check = need(hooks.blocking, "Starting a run")
         start = need(hooks.start_run, "Starting a run")
-        status, out = run_config(body)
+        if isinstance(body, dict) and "noise_check" in body:
+            if not isinstance(body["noise_check"], bool):
+                raise bad("noise_check is true or false.")
+            status, out = noise_config(body) if body["noise_check"] else run_config(
+                {k: v for k, v in body.items() if k != "noise_check"})
+        else:
+            status, out = run_config(body)
         if status != 200:
             return reply(out, status)
         cfg, notices = out
@@ -465,3 +491,145 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
             notices = [*notices, {"level": "warning", "message": done["notice"]}]
         return reply({"queued": True, "entry": f"queue:{done['entry']['id']}", "message": done["message"],
                       "notices": notices})
+
+    # ---- release 3a: the Guided view (the Guide over the draft) and recipes
+    def guided(call) -> Response:
+        """A Guide request's answer: the draft (200), the rev answer (409 `rev`), 409 with the refusal's code, 500
+        `draft` when it raised while writing (the draft put back)."""
+        try:
+            status, out = call()
+        except drafts.GuideRefused as e:
+            return reply({"error": e.code, "message": e.message, "keys": e.keys}, 409)
+        except drafts.GuideFailed as e:
+            return reply({"error": "draft", "message": str(e)}, 500)
+        if status != 200:
+            return reply(out, status)
+        return reply({"draft": out})
+
+    def choice(body: dict, key: str, allowed, what: str):
+        value = body.get(key)
+        if not isinstance(value, str) or value not in allowed:
+            raise bad(f"{key} is one of: {', '.join(allowed)} ({what}).")
+        return value
+
+    @api.post("/draft/guide/setup")
+    def api_guide_setup(body=Depends(json_body)) -> Response:
+        """{"id", "rev", "goal", "focus"?}: the set-up for the goal (not set up yet: the classic first set-up, which
+        keeps a form that has the Identity preset; set up: the goal's recommended setup over the keys it writes, whoever
+        set them, as Reset), then the focus (character only). One Undo."""
+        i, rev = ident(body, {"goal", "focus"})
+        goal = choice(body, "goal", drafts.GOALS, "the goal")
+        focus = choice(body, "focus", drafts.FOCUSES, "the focus") if body.get("focus") is not None else None
+        title = G.WIZARD_GOALS[goal][1]
+        return guided(lambda: ui.draft().guide_setup_checked(i, rev, goal, focus, what=f"Set up: {title}"))
+
+    @api.post("/draft/guide/focus")
+    def api_guide_focus(body=Depends(json_body)) -> Response:
+        """{"id", "rev", "focus"}: one of the five focuses; 409 `not_set_up` / `goal` when the draft is not set up or
+        not for a character. One Undo."""
+        i, rev = ident(body, {"focus"})
+        focus = choice(body, "focus", drafts.FOCUSES, "the focus")
+        return guided(lambda: ui.draft().guide_focus_checked(i, rev, focus))
+
+    @api.post("/draft/guide/use")
+    def api_guide_use(body=Depends(json_body)) -> Response:
+        """{"id", "rev", "keys": [...]}: each key's recommendation taken (the classic Use, or an Apply recommended
+        bar for several), one Undo; 409 `no_offer` (with "keys") when a key has no recommendation now."""
+        i, rev = ident(body, {"keys"})
+        keys = body.get("keys")
+        if not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys):
+            raise bad("keys is a list of one or more setting keys.")
+        return guided(lambda: ui.draft().guide_use_checked(i, rev, list(dict.fromkeys(keys))))
+
+    @api.post("/draft/guide/extras")
+    def api_guide_extras(body=Depends(json_body)) -> Response:
+        """{"id", "rev", "yes"}: the Extras page's answer (no: every extra off, whoever set it; one Undo)."""
+        i, rev = ident(body, {"yes"})
+        if not isinstance(body.get("yes"), bool):
+            raise bad("yes is true or false.")
+        return guided(lambda: ui.draft().guide_extras_checked(i, rev, body["yes"]))
+
+    @api.post("/draft/guide/refresh")
+    def api_guide_refresh(body=Depends(json_body)) -> Response:
+        """{"id", "rev"}: this machine's GPU rows and the ticked folders' scan read again (a new scan after the set-up
+        applies its steps, resolutions and look warm-up over the app's values; new GPU rows are offers only)."""
+        i, rev = ident(body, set())
+        return guided(lambda: ui.draft().guide_refresh_checked(i, rev))
+
+    def recipe_refused(e: recipes.RecipeError) -> ApiError:
+        status = {"exists": 409, "not_found": 404}.get(e.code, 400)
+        return ApiError(status, e.code, e.message)
+
+    def bound() -> frozenset:
+        return recipes.run_bound({k: c.get("kind") for k, c in schema.controls().items()})
+
+    @api.get("/recipes")
+    def api_recipes() -> Response:
+        return reply(recipes.listing())
+
+    @api.post("/recipes")
+    def api_recipe_save(body=Depends(json_body)) -> Response:
+        """{"name", "replace"?, "id"?, "rev"?}: the draft's settings saved as a recipe (its differences from a fresh
+        draft, less the run-bound keys); 409 `exists` unless `replace`; with id and rev, 409 `rev` when the draft
+        changed."""
+        if not isinstance(body, dict):
+            raise bad("The body must be a JSON object.")
+        extra = sorted(set(body) - {"name", "replace", "id", "rev"})
+        if extra:
+            raise bad(f"The body does not take: {', '.join(extra)}.")
+        name = text_field(body, "name", "name is the recipe's name (text).")
+        replace = body.get("replace", False)
+        if not isinstance(replace, bool):
+            raise bad("replace is true or false.")
+        i = rev = None
+        if "id" in body or "rev" in body:
+            i, rev = ident({k: body.get(k) for k in ("id", "rev")}, set())
+        try:
+            recipes.slug_of(name)
+        except recipes.RecipeError as e:
+            raise recipe_refused(e) from e
+        status, out = ui.draft().recipe_values(i, rev)
+        if status != 200:
+            return reply(out, status)
+        values, fresh = out
+        try:
+            saved = recipes.save(name, recipes.settings_of(values, fresh, bound()), replace=replace)
+        except recipes.RecipeError as e:
+            raise recipe_refused(e) from e
+        except OSError as e:
+            raise ApiError(400, "save", f"The recipe could not be saved: {e}") from e
+        return reply({"recipe": saved, "message": f"Saved the recipe {saved['name']}"})
+
+    @api.post("/draft/recipe/apply")
+    def api_recipe_apply(body=Depends(json_body)) -> Response:
+        """{"id", "rev", "recipe"}: a built-in recipe (a goal: its set-up, Reset over the keys it writes) or one of the
+        owner's (its settings in place of the draft's, the run-bound keys kept, the rest the app's values; the
+        recipe's values the owner's). One Undo."""
+        i, rev = ident(body, {"recipe"})
+        rid = body.get("recipe")
+        if not isinstance(rid, str) or not rid:
+            raise bad("recipe is a recipe's id (text).")
+        if rid in recipes.BUILTIN:
+            title = G.WIZARD_GOALS[rid][1]
+            return guided(lambda: ui.draft().guide_setup_checked(i, rev, rid, None, what=f"Recipe: {title}",
+                                                                 builtin=True))
+        try:
+            r = recipes.read(rid)
+        except recipes.RecipeError as e:
+            raise recipe_refused(e) from e
+        try:
+            status, out = ui.draft().apply_recipe_checked(i, rev, r["settings"], set(bound()), r["name"],
+                                                          f"Recipe: {r['name']}")
+        except ValueError as e:
+            raise ApiError(400, "recipe", f"The recipe could not be applied: {e}") from e
+        if status != 200:
+            return reply(out, status)
+        return reply({"draft": out})
+
+    @api.delete("/recipes/{rid}")
+    def api_recipe_delete(rid: str) -> Response:
+        try:
+            recipes.delete(rid)
+        except recipes.RecipeError as e:
+            raise recipe_refused(e) from e
+        return reply({"deleted": rid})

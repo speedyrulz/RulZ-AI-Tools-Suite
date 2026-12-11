@@ -167,11 +167,41 @@ def controls(path: Path = CONTROLS_FILE) -> dict[str, dict]:
     return out
 
 
+def guide_catalog(controls_spec: dict[str, dict] | None = None) -> dict:
+    """The Guided view's fixed texts (release 3a), from rulztrainer/app/guide.py, so the new page never copies them:
+    {"goals": [{"id", "icon", "title", "text", "kind"}], "focuses": [{"id", "icon", "title", "text", "note"}],
+    "evidence": {id: {"badge", "text"}}, "extra_groups": [...], "likeness_groups": [...], "extras": [{"key", "group",
+    "title", "badge" (an evidence id), "badge_text", "badge_tip", "short", "what", "tested", "cost", "control",
+    "options", "off", "sub" (the extra's own settings: the draft's keys shown once it is on)}]}. Whether an extra shows
+    and is on for the draft as it is: the draft answer's guide.extras."""
+    from . import draft as drafts
+    from . import guide as G
+
+    keys = list((controls_spec or controls()).keys())
+    extras = []
+    for ex in G.EXPERIMENTS:
+        prefixes = drafts.EXTRA_PREFIXES.get(ex["key"], ())
+        badge, tip = G.EVIDENCE[ex["evidence"]]
+        extras.append({"key": ex["key"], "group": ex["group"], "title": ex["title"], "badge": ex["evidence"],
+                       "badge_text": badge, "badge_tip": tip, "short": ex.get("short", ""),
+                       "what": ex.get("what", ""), "tested": ex.get("tested", ""), "cost": ex.get("cost", ""),
+                       "control": ex["control"], "options": _json_safe(ex.get("options") or {}),
+                       "off": _json_safe(ex["off"]),
+                       "sub": [k for k in keys if k != ex["key"] and any(k.startswith(p) for p in prefixes)]})
+    return {"goals": [{"id": g, "icon": icon, "title": title, "text": text, "kind": G.GOAL_KIND.get(g)}
+                      for g, (icon, title, text) in G.WIZARD_GOALS.items()],
+            "focuses": [{"id": f, "icon": icon, "title": title, "text": text, "note": G.FOCUS_NOTES.get(f, "")}
+                        for f, (icon, title, text) in G.CHARACTER_FOCUS.items()],
+            "evidence": {k: {"badge": b, "text": t} for k, (b, t) in G.EVIDENCE.items()},
+            "extra_groups": list(G.EXPERIMENT_GROUPS), "likeness_groups": sorted(G.LIKENESS_GROUPS),
+            "extras": extras}
+
+
 def build(path: Path = SCHEMA_FILE, form_keys_path: Path = FORM_KEYS_FILE, controls_path: Path = CONTROLS_FILE) -> dict:
-    """The served document: {"version", "sections", "families", "levels", "settings", "controls"}. Each setting is its
-    stored entry plus "default", "restricted" ({family: {...}} from availability(); {} when no family restricts it),
-    "form_keys" (the draft's keys that edit it, from settings_form_keys.json) and "form_key" (form_key()); "controls"
-    is controls()."""
+    """The served document: {"version", "sections", "families", "levels", "settings", "controls", "guide"}. Each
+    setting is its stored entry plus "default", "restricted" ({family: {...}} from availability(); {} when no family
+    restricts it), "form_keys" (the draft's keys that edit it, from settings_form_keys.json) and "form_key"
+    (form_key()); "controls" is controls(); "guide" is guide_catalog() (release 3a)."""
     entries = load_entries(path)
     default, restricted = defaults(), availability()
     keys_of = load_form_keys(form_keys_path)
@@ -184,8 +214,9 @@ def build(path: Path = SCHEMA_FILE, form_keys_path: Path = FORM_KEYS_FILE, contr
         item["form_key"] = form_key(e["key"], item["form_keys"])
         settings.append(item)
     used = sorted({(e["section_order"], e["section"]) for e in entries})
+    spec = controls(controls_path)
     return {"version": VERSION, "sections": [{"name": n, "order": o} for o, n in used], "families": families(),
-            "levels": list(LEVELS), "settings": settings, "controls": controls(controls_path)}
+            "levels": list(LEVELS), "settings": settings, "controls": spec, "guide": guide_catalog(spec)}
 
 
 @functools.lru_cache(maxsize=1)

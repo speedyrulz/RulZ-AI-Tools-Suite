@@ -1,0 +1,189 @@
+"""Recipes of the new UI's Guided view (release 3a, plan A8; docs/new-ui-contract.md, "Recipes"): a recipe is a set of
+settings without anything bound to one run, to start the next run from.
+
+- Built in: the three goals (character, style, object): applying one runs the Guide's set-up for that goal
+  (Draft.guide_setup_checked with builtin=True). They have no file.
+- The owner's own: one YAML file each, <app-data>/recipes/<slug>.yaml, where app-data is storage.home_dir() (it follows
+  RULZ_TRAINER_HOME; default ~/.rulz_trainer), read at every call. A file holds {"version": 1, "name", "created" (UTC,
+  ISO 8601), "settings": {draft key: value}}: the draft's values that differ from a fresh draft's on this machine, less
+  the run-bound keys (run_bound: the job, its folders and files, the datasets, the trigger word, the references, the
+  held-out photos, resume and link, the race rows, any path to the owner's files) and the two one-off switches (the
+  soup and the noise check). Never a token: no draft key holds one, and a value that looks like a Civitai or Hugging
+  Face token is left out all the same (looks_like_token).
+
+A slug is the name in lower case, every run of other characters than a-z and 0-9 one "-", at most 64 characters; a
+built-in id, a Windows device name (con, nul, com1 ...) or an empty slug is refused (as the config Save refuses a name
+no file may have). A path is always <recipes>/<slug>.yaml, never a name from the browser."""
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+from pathlib import Path
+
+import yaml
+
+from rulztrainer import storage
+
+from . import guide as G
+
+VERSION = 1
+BUILTIN = tuple(G.WIZARD_GOALS)  # character, style, object
+SLUG_MAX = 64
+NAME_MAX = 120
+SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
+DEVICE_NAMES = frozenset({"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))})
+# keys bound to one run (plan A8), whatever their control: kept from the draft when a recipe is applied, never saved
+RUN_KEYS = frozenset({
+    "job_name", "output_dir", "datasets", "trigger_word", "face_refs", "body_refs", "holdout_images", "resume_from",
+    "resume_state", "resume_force", "finetune_resume", "transformer_link", "race_configs", "merge_loras",
+    "transformer_file", "transformer_file_2", "text_encoder_file", "vae_file", "tokenizer_path", "training_adapter",
+    "turbo_lora", "turbo_lora_2", "sample_lora", "reg_dir", "cfg_path", "wizard_cfg_path", "sample_start_images",
+    "sample_end_images", "sample_reference_images", "soup_files", "noise_files", "ema_files", "experiment",
+    "experiment_arm"})
+# one-off actions, never part of a recipe (the soup pick and the noise check: Start trains nothing with either on)
+ONE_OFF = frozenset({"soup_run", "noise_run"})
+# a model by repo id is a setting; a model by path is the owner's file
+REPO_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+PATH_OR_REPO = ("model_path", "sample_model_path")
+TOKEN_RE = re.compile(r"\bhf_[A-Za-z0-9]{20,}\b|\b[0-9a-f]{32}\b")
+
+
+class RecipeError(ValueError):
+    """A recipe request refused: `code` (bad_request, exists, not_found, builtin) and the text."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def recipes_dir() -> Path:
+    return storage.home_dir() / "recipes"
+
+
+def run_bound(spec_kinds: dict[str, str] | None = None) -> frozenset[str]:
+    """RUN_KEYS, and every control whose kind (the schema's controls[key]["kind"]) is a file, a folder, a row editor
+    or the datasets picker."""
+    extra = {k for k, kind in (spec_kinds or {}).items()
+             if kind in ("file", "folder", "datasets", "race_rows", "merge_rows")}
+    return frozenset(RUN_KEYS | extra)
+
+
+def looks_like_token(value) -> bool:
+    return isinstance(value, str) and bool(TOKEN_RE.search(value))
+
+
+def slug_of(name: str) -> str:
+    """The file name a recipe name gives (the module's rules); RecipeError when it gives none that may be used."""
+    if not isinstance(name, str) or not name.strip():
+        raise RecipeError("bad_request", "Give the recipe a name.")
+    if len(name) > NAME_MAX:
+        raise RecipeError("bad_request", f"A recipe name has at most {NAME_MAX} characters.")
+    slug = re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")[:SLUG_MAX].strip("-")
+    check_slug(slug)
+    return slug
+
+
+def check_slug(slug: str) -> None:
+    if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
+        raise RecipeError("bad_request", "A recipe name needs a letter or a digit (a-z, 0-9).")
+    if slug in BUILTIN:
+        raise RecipeError("builtin", f"{slug} is a built-in recipe: pick another name.")
+    if slug in DEVICE_NAMES:  # (con.yaml is a device on Windows too)
+        raise RecipeError("bad_request", f"{slug} is a name Windows keeps for a device: pick another name.")
+
+
+def path_of(slug: str) -> Path:
+    check_slug(slug)
+    folder = recipes_dir()
+    p = folder / f"{slug}.yaml"
+    if p.resolve().parent != folder.resolve():  # (a slug that passed check_slug cannot leave it; checked all the same)
+        raise RecipeError("bad_request", "Not a recipe name.")
+    return p
+
+
+def settings_of(values: dict, fresh: dict, bound: frozenset[str]) -> dict:
+    """A recipe's settings: the draft's values that differ from a fresh draft's, less the run-bound and one-off keys, a
+    model by path (not a repo id) and any text that looks like a token."""
+    out = {}
+    for key, value in values.items():
+        if key in bound or key in ONE_OFF or key not in fresh:
+            continue
+        if json.dumps(value, sort_keys=True, default=str) == json.dumps(fresh[key], sort_keys=True, default=str):
+            continue
+        if key in PATH_OR_REPO and isinstance(value, str) and value.strip() and not REPO_ID.fullmatch(value.strip()):
+            continue
+        if looks_like_token(value):
+            continue
+        out[key] = value
+    return out
+
+
+def builtin_list() -> list[dict]:
+    return [{"id": goal, "name": title, "text": text, "icon": icon, "builtin": True, "goal": goal}
+            for goal, (icon, title, text) in G.WIZARD_GOALS.items()]
+
+
+def read(slug: str) -> dict:
+    """A recipe file: {"id", "name", "created", "settings"}; RecipeError not_found / bad_request (a file that is not a
+    recipe)."""
+    p = path_of(slug)
+    try:
+        data = yaml.safe_load(p.read_text(encoding="utf-8"))
+    except FileNotFoundError as e:
+        raise RecipeError("not_found", f"There is no recipe {slug}.") from e
+    except (OSError, yaml.YAMLError, UnicodeDecodeError) as e:
+        raise RecipeError("bad_request", f"The recipe {slug} could not be read: {e}") from e
+    if not isinstance(data, dict) or data.get("version") != VERSION or not isinstance(data.get("settings"), dict) \
+            or not isinstance(data.get("name"), str):
+        raise RecipeError("bad_request", f"{p.name} is not a recipe of this version.")
+    return {"id": slug, "name": data["name"], "created": str(data.get("created") or ""),
+            "settings": {str(k): v for k, v in data["settings"].items()}}
+
+
+def listing() -> dict:
+    """{"recipes": built-in first, then the owner's by name ({"id", "name", "created", "builtin": false, "count"}),
+    "unreadable": [file names that are not recipes]}."""
+    own, bad = [], []
+    folder = recipes_dir()
+    if folder.is_dir():
+        for p in sorted(folder.glob("*.yaml")):
+            slug = p.stem
+            try:
+                r = read(slug)
+            except RecipeError:
+                bad.append(p.name)
+                continue
+            own.append({"id": slug, "name": r["name"], "created": r["created"], "builtin": False,
+                        "count": len(r["settings"])})
+    own.sort(key=lambda r: (r["name"].lower(), r["id"]))
+    return {"recipes": builtin_list() + own, "unreadable": bad}
+
+
+def save(name: str, settings: dict, replace: bool = False) -> dict:
+    """Write a recipe: RecipeError exists (409) when its file is there and not `replace`. The file is written to a
+    temporary name and moved over (no half-written recipe). {"id", "name", "created", "builtin": false, "count"}."""
+    slug = slug_of(name)
+    p = path_of(slug)
+    if p.exists() and not replace:
+        raise RecipeError("exists", f"A recipe named {slug} is there already. Replace it?")
+    created = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
+    clean = {k: v for k, v in settings.items() if not looks_like_token(v)}
+    text = yaml.safe_dump({"version": VERSION, "name": name.strip(), "created": created, "settings": clean},
+                          sort_keys=False, allow_unicode=True)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f".{p.name}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, p)
+    return {"id": slug, "name": name.strip(), "created": created, "builtin": False, "count": len(clean)}
+
+
+def delete(slug: str) -> None:
+    if slug in BUILTIN:
+        raise RecipeError("builtin", "A built-in recipe cannot be deleted.")
+    p = path_of(slug)
+    try:
+        p.unlink()
+    except FileNotFoundError as e:
+        raise RecipeError("not_found", f"There is no recipe {slug}.") from e
