@@ -447,11 +447,11 @@ def test_a_training_adapter_rides_on_a_finetune_and_never_enters_its_deltas(tmp_
 @pytest.mark.parametrize("family, model_path, kept", [
     ("ideogram46", "ideogram-ai/Ideogram-4.6-dev", True), ("zimage", "Tongyi-MAI/Z-Image-Turbo", True),
     ("zimage", "Tongyi-MAI/Z-Image", False), ("qwen_image21", "Qwen/Qwen-Image-2.1", True),
-    ("minimax_h3", "MiniMaxAI/MiniMax-H3", False)])
+    ("minimax_h3", "MiniMaxAI/MiniMax-H3", True), ("p_h3_image", "PrunaAI/P-H3-Image", False)])
 def test_the_trainer_keeps_the_adapter_in_a_finetune_where_fizgig_does(tmp_path, family, model_path,
                                                                                      kept):
-    """As Fizgig: Ideogram 4.6, Qwen-Image 2.1 and Z-Image Turbo fine-tunes keep the training adapter; Z-Image Base
-    (even with a file set) and the other families' fine-tunes (MiniMax H3) train without one."""
+    """As Fizgig: Ideogram 4.6, MiniMax H3, Qwen-Image 2.1 and Z-Image Turbo fine-tunes keep the training adapter;
+    Z-Image Base (even with a file set) and the other families' fine-tunes (P-H3-Image) train without one."""
     from rulztrainer.comfy_files import planned_downloads
     from rulztrainer.config import training_adapter_in_finetune
 

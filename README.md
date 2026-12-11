@@ -4902,7 +4902,8 @@ layer before the final norm, and its own RGBA VAE: 16x, 64 channels). Pick **Qwe
   MiniMax-H3-Image have their own too (see their sections); the other families have none, and a path works on them
   too. Since 4.88.0 a full fine-tune of Qwen-Image 2.1 keeps it on too, as Fizgig's trainer does (frozen while the
   weights train, never in the saved changes or the extracted LoRA; not measured on a fine-tune: the fine-tune results
-  below were made without it). Ideogram 4.6 and Z-Image Turbo fine-tunes keep theirs as well.
+  below were made without it). Ideogram 4.6, MiniMax H3 (since 4.89.0) and Z-Image Turbo fine-tunes keep theirs as
+  well.
 - **Recipe** (Fizgig's, which the setup wizard suggests): 0.5 MP (it keeps more of the model's sharpness than 1 MP and
   is quicker), rank 8 at learning rate 2e-4 (rank 16 at half the rate for big or mixed datasets; 1.5e-4 for styles),
   EMA 0.98. Fizgig found identity sits in blocks 10-14 (`lora_blocks: 10-14` trains only those).
@@ -5486,7 +5487,8 @@ v3 adapter for the base you train from [ostris/minimax_h3_training_adapter](http
 `minimax_h3_training_adapter_v3.safetensors` on FL2VA, `minimax_h3_ref2va_training_adapter_v3.safetensors` on Ref2VA
 (`MiniMaxAI/MiniMax-H3#ref2va`), rank 32, 0.31 GB each, the same 208 modules as the others. Fizgig 9.7.0 made these
 its only H3 adapters. It is on while your LoRA trains, off for samples and probes, and never saved into your file (the
-Qwen-Image 2.1 mechanism). Before 3.15.0 `auto` used circlestone-labs'
+Qwen-Image 2.1 mechanism). Since 4.89.0 a full fine-tune keeps it on too, as Fizgig does (never in the saved changes or
+the extracted LoRA; not measured on a fine-tune here). Before 3.15.0 `auto` used circlestone-labs'
 [MiniMax-H3-Image-Training-Adapter](https://huggingface.co/circlestone-labs/MiniMax-H3-Image-Training-Adapter) (rank
 64, 0.62 GB, made for image-only training on FL2VA, on both bases), the first of the three adapters musubi-tuner
 tested; it still works as a path (`training_adapter`). circlestone-labs advises against a guidance-preservation loss on
