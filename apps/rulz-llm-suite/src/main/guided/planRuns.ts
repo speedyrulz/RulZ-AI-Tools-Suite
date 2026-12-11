@@ -492,12 +492,45 @@ async function planChapters(ctx: PlanCtx, folder: string, start: PlanStart, note
     summary: cut(c.summary, L.synopsis, 'A chapter synopsis', warn)
   }))
   const proposal: GuidedChaptersProposal = { ...base(ctx, s, note), kind: 'chapters', chapters, basisChapterIds: st.outline.chapters.map((c) => c.id) }
+  const earlier = proposal.warnings
+  let late: string[] = []
   await store(ctx, folder, (plan) => {
+    if (acts) {
+      // 0.59.0 (14): the guide may have changed while the model wrote (a save does not wait for the job): each card's
+      // act follows its act's id to the guide as it is now; an act no longer there keeps its name, with a warning.
+      const moved = actsNow(acts.guide, actGuideOf(plan), chapters)
+      late = moved.warnings
+      proposal.chapters = moved.chapters
+      proposal.warnings = [...earlier, ...late]
+    }
     plan.chapters = proposal
     return true
   })
+  for (const w of late) ctx.warn(w)
   ctx.job.proposalIds.push(proposal.id)
   return { status: 'done' }
+}
+
+/**
+ * 0.59.0 (14): the act names of a Plan chapters reply made with `used` (the guide read when the job ran), as of `now`
+ * (the guide when the cards are stored): an act still in the guide (same id) gets its current name; an act no longer
+ * there keeps its name, with a warning (its cards then go at the end on Accept and show under "Other chapters").
+ */
+export function actsNow<T extends { act: string }>(used: GuidedActGuide, now: GuidedActGuide | null, cards: T[]): { chapters: T[]; warnings: string[] } {
+  const warnings: string[] = []
+  if (!now) return { chapters: cards, warnings: ['The act guide was removed while the chapters were planned; they keep the act names they were planned with.'] }
+  const gone = new Set<string>()
+  const chapters = cards.map((c) => {
+    const i = actIndexOf(used, c.act)
+    if (i < 0) return c
+    const id = used.list[i].id
+    const current = now.list.find((a) => a.id === id)
+    if (current) return current.name === c.act ? c : { ...c, act: current.name }
+    gone.add(used.list[i].name)
+    return c
+  })
+  for (const name of gone) warnings.push(`The act "${name}" was removed from the act guide while the chapters were planned; its chapters keep that name.`)
+  return { chapters, warnings }
 }
 
 async function redoChapter(ctx: PlanCtx, folder: string, chapterId: string, note: string, story: GuidedStory): Promise<PlanOutcome> {

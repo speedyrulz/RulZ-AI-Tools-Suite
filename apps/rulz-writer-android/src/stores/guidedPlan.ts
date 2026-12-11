@@ -1,15 +1,22 @@
 import { toast } from 'sonner'
 import { create } from 'zustand'
-import type { GuidedGetResult, GuidedPlanChange, GuidedPlanFile, GuidedPlanJob, GuidedPlanJobRequest, GuidedPlannedChapter, GuidedPlannedScene, GuidedSceneRange } from '@shared/guided'
+import type { GuidedActGuide, GuidedGetResult, GuidedPlanChange, GuidedPlanFile, GuidedPlanJob, GuidedPlanJobRequest, GuidedPlannedChapter, GuidedPlannedScene, GuidedSceneRange } from '@shared/guided'
+import { GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE } from '@shared/guided'
+import { actProposalOf } from '@shared/guidedPlan'
 import {
+  actDraftOfProposal,
+  actGuideOfDraft,
+  actGuideSaveRefusal,
   applyRequest,
   findProposal,
+  isActDraftEdited,
   isEdited,
   isPlanJobRunning,
   PLAN_UPDATE_MESSAGE,
   planError,
   planUnsupported,
   sameFolder,
+  type ActDraft,
   type ProposalEdit
 } from '../lib/guidedPlan'
 import { link } from '../lib/remote'
@@ -28,6 +35,11 @@ interface GuidedPlanStore {
   supported: boolean
   /** 0.58.0: the computer knows scene ranges (guided:get `sceneRanges`). False = an older computer: no new keys or channel are sent to it. */
   sceneRanges: boolean
+  /**
+   * 0.59.0: the computer knows the Act guide and Canon rules (guided:get `actsCanon`). False = an older computer: the new
+   * controls are hidden and `canonRules`, `planActs`, `kind: 'acts'` and `guided:saveActGuide` are never sent to it.
+   */
+  actsCanon: boolean
   plan: GuidedPlanFile | null
   /** plan.json does not parse: planning, Accept and Reject are off; the outline still works. */
   damaged: string | null
@@ -38,6 +50,8 @@ interface GuidedPlanStore {
   starting: boolean
   /** The author's card edits, per proposal id; the plan keeps the proposal as the model wrote it. */
   edits: Record<string, ProposalEdit>
+  /** The author's edits of the act suggestion (per proposal id): the list, the split and the counts. */
+  actDrafts: Record<string, ActDraft>
   /** The proposal whose Accept is on its way. */
   applying: string | null
   /** The computer refused an Accept because the outline changed (per proposal id). */
@@ -65,12 +79,19 @@ interface GuidedPlanStore {
   clearCheck: () => Promise<void>
   /** A chapter's own scene range (null = the story's default again). False when it was not saved (older computer, refusal). */
   setChapterScenes: (chapterId: string, range: GuidedSceneRange | null) => Promise<boolean>
+
+  editActs: (proposalId: string, fn: (draft: ActDraft) => ActDraft) => void
+  /** Accept the act suggestion with the author's edits. */
+  acceptActs: (proposalId: string) => Promise<boolean>
+  /** Save the accepted act guide (`guide` null removes it). `basis` is the guide the screen edited from. */
+  saveActGuide: (basis: GuidedActGuide | null, guide: GuidedActGuide | null) => Promise<{ ok: true } | { ok: false; message: string; conflict?: true }>
 }
 
 const FRESH = {
   folder: null,
   supported: true,
   sceneRanges: false,
+  actsCanon: false,
   plan: null,
   damaged: null,
   jobs: {},
@@ -79,6 +100,7 @@ const FRESH = {
   lastRequest: null,
   starting: false,
   edits: {},
+  actDrafts: {},
   applying: null,
   conflicts: {},
   intent: null
@@ -93,6 +115,8 @@ function proposalIds(plan: GuidedPlanFile | null): Set<string> {
   if (plan?.chapters) ids.add(plan.chapters.id)
   for (const p of plan?.redo ?? []) ids.add(p.id)
   for (const p of plan?.scenes ?? []) ids.add(p.id)
+  const acts = actProposalOf(plan)
+  if (acts) ids.add(acts.id)
   return ids
 }
 
@@ -131,16 +155,26 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
         folder,
         supported: !planUnsupported(got),
         sceneRanges: got.sceneRanges === true,
+        // Read again on every load, so a reconnect to an older computer turns the new controls off.
+        actsCanon: got.actsCanon === true,
         plan,
         damaged: got.planDamaged ?? null,
         edits: keepKnown(same ? s.edits : {}, plan),
+        actDrafts: keepKnown(same ? s.actDrafts : {}, plan),
         conflicts: keepKnown(same ? s.conflicts : {}, plan)
       }))
     },
 
     setPlan: (change) => {
       if (!mine(change.folder)) return
-      set((s) => ({ supported: true, plan: change.plan, damaged: change.damaged, edits: keepKnown(s.edits, change.plan), conflicts: keepKnown(s.conflicts, change.plan) }))
+      set((s) => ({
+        supported: true,
+        plan: change.plan,
+        damaged: change.damaged,
+        edits: keepKnown(s.edits, change.plan),
+        actDrafts: keepKnown(s.actDrafts, change.plan),
+        conflicts: keepKnown(s.conflicts, change.plan)
+      }))
     },
 
     loadJobs: (jobs) => {
@@ -161,13 +195,19 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
     },
 
     hasEdits: () => {
-      const { plan, edits } = get()
-      return Object.entries(edits).some(([id, edit]) => isEdited(findProposal(plan, id), edit))
+      const { plan, edits, actDrafts } = get()
+      const acts = actProposalOf(plan)
+      return Object.entries(edits).some(([id, edit]) => isEdited(findProposal(plan, id), edit)) || (acts !== null && isActDraftEdited(actDrafts[acts.id], actDraftOfProposal(acts)))
     },
 
     setIntent: (intent) => set({ intent }),
 
     start: async (req) => {
+      // Checked here, when it is sent: a sheet opened before the flag changed must not send Suggest acts to an older computer.
+      if (req.kind === 'planActs' && !get().actsCanon) {
+        toast.error(GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE)
+        return null
+      }
       if (get().starting || get().ownJobs.some((id) => get().jobs[id] && isPlanJobRunning(get().jobs[id]))) return null
       set({ starting: true, lastRequest: req })
       try {
@@ -276,7 +316,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
       try {
         await link.invoke('guided:dropProposal', folder, proposalId)
         if (!mine(folder)) return
-        set((s) => ({ edits: omit(s.edits, proposalId), conflicts: omit(s.conflicts, proposalId) }))
+        set((s) => ({ edits: omit(s.edits, proposalId), actDrafts: omit(s.actDrafts, proposalId), conflicts: omit(s.conflicts, proposalId) }))
         await get().refreshPlan()
       } catch (e) {
         failed(e)
@@ -298,6 +338,91 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
         // The chapter may be gone: read the plan and outline again.
         void get().refreshPlan()
         return false
+      }
+    },
+
+    editActs: (proposalId, fn) => {
+      const proposal = actProposalOf(get().plan)
+      if (!proposal || proposal.id !== proposalId) return
+      const draft = get().actDrafts[proposalId] ?? actDraftOfProposal(proposal)
+      set((s) => ({ actDrafts: { ...s.actDrafts, [proposalId]: fn(draft) } }))
+    },
+
+    acceptActs: async (proposalId) => {
+      const folder = get().folder
+      const proposal = actProposalOf(get().plan)
+      if (!folder || !proposal || proposal.id !== proposalId || get().applying) return false
+      // Checked when it is sent, not when the card was shown.
+      if (!get().actsCanon) {
+        toast.error(GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE)
+        return false
+      }
+      const built = actGuideOfDraft(get().actDrafts[proposalId] ?? actDraftOfProposal(proposal))
+      if ('problem' in built) {
+        toast.error(built.problem)
+        return false
+      }
+      set({ applying: proposalId })
+      try {
+        const res = await link.invoke('guided:applyProposal', { folder, proposalId, kind: 'acts', guide: built.guide })
+        if (!mine(folder)) return false
+        if (res.ok) {
+          for (const w of new Set(res.warnings)) toast.warning(w)
+          toast.success('Act guide saved.')
+          set((s) => ({ actDrafts: omit(s.actDrafts, proposalId), conflicts: omit(s.conflicts, proposalId) }))
+          await get().refreshPlan()
+          return true
+        }
+        if (res.reason === 'gone') {
+          toast.error('This was already accepted or rejected on another screen. It has been reloaded.')
+          await get().refreshPlan()
+          return false
+        }
+        if (res.reason === 'conflict') {
+          set((s) => ({ conflicts: { ...s.conflicts, [proposalId]: { message: res.message, canForce: false } } }))
+          await get().refreshPlan()
+          return false
+        }
+        toast.error(res.error)
+        return false
+      } catch (e) {
+        failed(e)
+        return false
+      } finally {
+        set({ applying: null })
+      }
+    },
+
+    saveActGuide: async (basis, guide) => {
+      const folder = get().folder
+      if (!folder) return { ok: false, message: '' }
+      if (!get().actsCanon) {
+        toast.error(GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE)
+        return { ok: false, message: GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE }
+      }
+      const refusal = actGuideSaveRefusal(basis, guide)
+      if (refusal) return { ok: false, message: refusal }
+      try {
+        const res = await link.invoke('guided:saveActGuide', { folder, basis, guide })
+        if (!mine(folder)) return { ok: false, message: '' }
+        if (res.ok) {
+          // A newer guided:planChanged may have arrived while this was on its way: an older plan is not installed.
+          const have = get().plan
+          if (!have || res.plan.rev >= have.rev) get().setPlan({ folder, plan: res.plan, damaged: null })
+          if (res.relabeled > 0) {
+            toast.success(`Saved. ${res.relabeled} chapter${res.relabeled === 1 ? '' : 's'} renamed to match.`)
+            await useProject.getState().reopen()
+          } else toast.success('Saved.')
+          return { ok: true }
+        }
+        // Another screen changed the guide: read it again; the author's text stays on the screen that sent it.
+        // Read first, so the screen's "latest guide" is the one the computer has when the answer comes back.
+        await get().refreshPlan()
+        return { ok: false, message: res.message, conflict: true }
+      } catch (e) {
+        const message = failed(e)
+        void get().refreshPlan()
+        return { ok: false, message }
       }
     },
 

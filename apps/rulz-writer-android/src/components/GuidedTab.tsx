@@ -1,15 +1,17 @@
 import { Check, ChevronRight, Circle, ListPlus, Plus, Sparkles, Square, Wand2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { GuidedJob, GuidedLength, GuidedPlanning, GuidedSizeKey, GuidedTemplateId } from '@shared/guided'
-import { GUIDED_PHONE_UPDATE_MESSAGE, GUIDED_SIZE_KEYS, GUIDED_SIZE_LABELS, GUIDED_SIZE_LIMITS, guidedChecklist, type GuidedChecklistItem } from '@shared/guided'
+import { GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE, GUIDED_PHONE_UPDATE_MESSAGE, GUIDED_SIZE_KEYS, GUIDED_SIZE_LABELS, GUIDED_SIZE_LIMITS, guidedChecklist, type GuidedChecklistItem } from '@shared/guided'
 import { GUIDED_TEMPLATES, type GuidedEndingChoice, type GuidedField } from '@shared/guidedTemplates'
 import { emptyFieldIds, endingParts, endingValue, isFormDirty, LONG_SCENE_NOTE, longScenes, sceneProblem, sceneShown, sizeShown } from '../lib/guidedForm'
 import { lengthDefaults } from '@shared/guidedPlan'
 import { cn } from '../lib/format'
 import { isJobRunning, useGuided } from '../stores/guided'
-import { PLAN_UPDATE_MESSAGE } from '../lib/guidedPlan'
+import { checklistCaption, PLAN_UPDATE_MESSAGE } from '../lib/guidedPlan'
 import { useGuidedPlan } from '../stores/guidedPlan'
 import { useProject } from '../stores/project'
+import { ActGuideScreen } from './guided/ActGuide'
+import { CanonRulesScreen } from './guided/CanonRules'
 import { ChapterGuideScreen } from './guided/ChapterGuide'
 import { Header, Notice, Row } from './guided/parts'
 import { ReadyScreen } from './guided/ReadyToWrite'
@@ -95,6 +97,8 @@ export function GuidedTab() {
     if (g.screen === 'list' && g.listTemplate) return <ListScreen template={g.listTemplate} />
     if (g.screen === 'guide') return <ChapterGuideScreen />
     if (g.screen === 'ready') return <ReadyScreen />
+    if (g.screen === 'canon') return <CanonRulesScreen />
+    if (g.screen === 'acts') return <ActGuideScreen />
     return <ChecklistScreen />
   })()
 
@@ -122,14 +126,21 @@ function ChecklistScreen() {
   const openEntry = useGuided((s) => s.openEntry)
   const showGuide = useGuided((s) => s.showGuide)
   const showReady = useGuided((s) => s.showReady)
+  const showCanon = useGuided((s) => s.showCanon)
+  const showActs = useGuided((s) => s.showActs)
   const plan = useGuidedPlan((s) => s.plan)
+  // 0.59.0: the Canon rules and Act guide items exist only when the computer sends `actsCanon`.
+  const actsCanon = useGuidedPlan((s) => s.actsCanon)
+  const planSupported = useGuidedPlan((s) => s.supported)
   const [other, setOther] = useState<string | null>(null)
-  const list = useMemo(() => guidedChecklist(state, docs, story, plan), [state, docs, story, plan])
+  const list = useMemo(() => guidedChecklist(state, docs, story, plan, actsCanon), [state, docs, story, plan, actsCanon])
   const nameOf = (id: string): string => state.bible.find((e) => e.id === id)?.name ?? id
 
   const open = (item: GuidedChecklistItem): void => {
     if (item.id === 'overview') void openOverview()
     else if (item.id === 'style') void openStyle()
+    else if (item.id === 'canonRules') showCanon()
+    else if (item.id === 'actGuide') showActs()
     else if (item.id === 'chapterGuide') showGuide()
     else if (item.id === 'write') showReady()
     else if (item.template) showList(item.template)
@@ -149,7 +160,7 @@ function ChecklistScreen() {
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-[15px] font-medium">{item.label}</span>
-                  {item.count > 0 && item.id !== 'overview' && item.id !== 'style' && <span className="block text-[12.5px] text-faint">{item.id === 'chapterGuide' ? `${item.count} chapter${item.count === 1 ? '' : 's'}` : `${item.count} so far`}</span>}
+                  {checklistCaption(item) && <span className="block text-[12.5px] text-faint">{checklistCaption(item)}</span>}
                 </span>
                 {item.status === 'optional' && <Badge>Optional</Badge>}
                 {item.status === 'ready' && <Badge tone="ok">Ready</Badge>}
@@ -158,6 +169,8 @@ function ChecklistScreen() {
             )
           })}
         </section>
+        {/* Where Canon rules and the Act guide would be: an older computer says to update. */}
+        {!actsCanon && planSupported && <p className="px-1 text-[12.5px] text-faint">{GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE}</p>}
         {list.otherEntries.length > 0 && (
           <section className="rounded-2xl border border-border bg-panel p-1.5">
             <h2 className="px-3 pt-2 pb-1 text-[13px] font-medium tracking-wide text-faint uppercase">Other entries</h2>

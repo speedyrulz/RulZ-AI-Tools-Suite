@@ -871,10 +871,14 @@ export function relabelOps(outline: NovelOutline, renames: Map<string, string>):
 }
 
 /**
- * A copy of the plan with a rename applied to the pending proposals' own act labels (14): each chapter card's act, each
- * redo's basis and proposed act, and each scene list's basis chapterKey. Only labels whose actKey is renamed change.
+ * A copy of the plan with a rename applied to the pending proposals (14). Each chapter card's act and each redo's
+ * proposed act name an act, so they follow the rename. A redo's basis and a scene list's basis chapterKey are what the
+ * outline chapter looked like: they change only for the chapters this save relabelled in the outline (`relabeled`, the
+ * chapter ids of relabelOps' ops). A proposal made before the author changed that chapter's label by hand, or a
+ * chapter relabelled by an earlier save whose plan write failed, keeps its old basis and stays stale (a conflict on
+ * Accept). Only labels whose actKey is renamed change.
  */
-export function relabelPendingProposals(plan: GuidedPlanFile, renames: Map<string, string>): GuidedPlanFile {
+export function relabelPendingProposals(plan: GuidedPlanFile, renames: Map<string, string>, relabeled: ReadonlySet<string>): GuidedPlanFile {
   if (renames.size === 0) return plan
   const to = (label: string): string => renames.get(actKey(label)) ?? label
   const rekey = (key: string): string => {
@@ -890,8 +894,12 @@ export function relabelPendingProposals(plan: GuidedPlanFile, renames: Map<strin
   return {
     ...plan,
     chapters: plan.chapters ? { ...plan.chapters, chapters: plan.chapters.chapters.map((c) => ({ ...c, act: to(c.act) })) } : plan.chapters,
-    redo: plan.redo.map((p) => ({ ...p, basis: { ...p.basis, act: to(p.basis.act) }, chapter: { ...p.chapter, act: to(p.chapter.act) } })),
-    scenes: plan.scenes.map((p) => ({ ...p, basis: { ...p.basis, chapterKey: rekey(p.basis.chapterKey) } }))
+    redo: plan.redo.map((p) => ({
+      ...p,
+      basis: relabeled.has(p.chapterId) ? { ...p.basis, act: to(p.basis.act) } : p.basis,
+      chapter: { ...p.chapter, act: to(p.chapter.act) }
+    })),
+    scenes: plan.scenes.map((p) => (relabeled.has(p.chapterId) ? { ...p, basis: { ...p.basis, chapterKey: rekey(p.basis.chapterKey) } } : p))
   }
 }
 

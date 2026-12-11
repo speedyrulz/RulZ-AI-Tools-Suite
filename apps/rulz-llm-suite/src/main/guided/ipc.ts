@@ -664,8 +664,10 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
   /**
    * 0.59.0 (14): saves (or with null removes) the act guide. `basis` must still be the stored guide (else a conflict).
    * Renamed acts are relabelled in the outline first (every chapter with the old name, each expected unchanged), then
-   * one plan.json write stores the guide and relabels the pending proposals. Either step failing leaves a state that
-   * saving the same request again finishes; a rename to another renamed act's old name is refused for that reason.
+   * one plan.json write stores the guide and relabels the pending proposals: the cards' and redos' proposed acts, and
+   * the redo and scene bases of the chapters relabelled in step 1 only. Either step failing leaves a state that saving
+   * the same request again finishes (after a failed plan write, the bases of the chapters relabelled then stay old: those
+   * proposals are stale); a rename to another renamed act's old name is refused so the retry never relabels twice.
    */
   const saveActGuide = async (req: GuidedSaveActGuideRequest): Promise<GuidedSaveActGuideResult> => {
     const conflict: GuidedSaveActGuideResult = { ok: false, reason: 'conflict', message: GUIDED_ACT_CONFLICT_MESSAGE }
@@ -681,6 +683,8 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
     if (actRenameClash(renames)) throw new Error(GUIDED_ACT_RENAME_SWAP_MESSAGE)
     // ---- 1. the outline: every chapter labelled with a renamed act's old name gets the new name
     const relabel = relabelOps(st.outline, renames)
+    // The chapters this save relabels: only their proposals' bases follow the rename (a stale one stays stale).
+    const relabeled = new Set(relabel.ops.flatMap((op) => (op.op === 'setChapter' ? [op.chapterId] : [])))
     if (relabel.ops.length > 0) {
       const outlinePatch = novel.outlinePatch?.bind(novel)
       if (!outlinePatch) throw new Error('Saving the act guide is not available.')
@@ -699,7 +703,7 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
       if (renames.size === 0 && !(req.guide?.list ?? []).some((a) => a.id === '') && sameActGuide(req.guide, actGuideOf(plan))) {
         return { plan: null, result: true }
       }
-      const { actGuide: _old, ...rest } = relabelPendingProposals(plan, renames)
+      const { actGuide: _old, ...rest } = relabelPendingProposals(plan, renames, relabeled)
       void _old
       return { plan: req.guide ? { ...(rest as GuidedPlanFile), actGuide: withActIds(req.guide) } : (rest as GuidedPlanFile), result: true }
     })

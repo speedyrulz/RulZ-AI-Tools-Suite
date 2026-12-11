@@ -11,7 +11,7 @@ import { PresentChips } from './parts'
 // Proposal cards of the chapter guide (design 10.4): what the AI planned waits here for the author's Accept. Edits stay
 // on the phone until Accept; the plan keeps the proposal as the model wrote it.
 
-function CardShell({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
+export function CardShell({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
   return (
     <section className="space-y-3 rounded-2xl border border-dashed border-border-strong bg-panel-2 p-3">
       <div className="flex items-start gap-2">
@@ -24,7 +24,7 @@ function CardShell({ title, note, children }: { title: string; note?: string; ch
   )
 }
 
-function Warnings({ list }: { list: string[] }) {
+export function Warnings({ list }: { list: string[] }) {
   return (
     <>
       {[...new Set(list)].map((w) => (

@@ -1,8 +1,23 @@
 import { useEffect, useState } from 'react'
-import { GUIDED_PHONE_UPDATE_MESSAGE } from '@shared/guided'
-import { planAllRangeLine, planAllRequest, planChaptersRequest, planCountFromText, planScenesFromFields, planScenesRequest, redoRequest } from '../../lib/guidedPlan'
+import { GUIDED_PHONE_UPDATE_MESSAGE, guidedSizeProblem } from '@shared/guided'
+import { actGuideOf, matchActCounts } from '@shared/guidedPlan'
+import {
+  chaptersPlanView,
+  startedIds,
+  planAllRangeLine,
+  planAllRequest,
+  planChaptersRequest,
+  planCountFromText,
+  planDefaults,
+  planFix,
+  planScenesFromFields,
+  planScenesRequest,
+  redoRequest
+} from '../../lib/guidedPlan'
 import { useGuided } from '../../stores/guided'
 import { planBusy, useGuidedPlan } from '../../stores/guidedPlan'
+import { useGuidedScene } from '../../stores/guidedScene'
+import { useProject } from '../../stores/project'
 import { Button, Field, Input, Sheet, Textarea } from '../ui'
 
 /**
@@ -22,6 +37,31 @@ export function PlanSheet({ ask, setAsk }: { ask: PlanAsk | null; setAsk: (ask: 
   const busy = useGuidedPlan(planBusy)
   const start = useGuidedPlan((s) => s.start)
   const sceneRanges = useGuidedPlan((s) => s.sceneRanges)
+  // 0.59.0: with an act guide, Plan chapters plans inside the acts.
+  const actsCanon = useGuidedPlan((s) => s.actsCanon)
+  const damaged = useGuidedPlan((s) => s.damaged)
+  const plan = useGuidedPlan((s) => s.plan)
+  const saveActGuide = useGuidedPlan((s) => s.saveActGuide)
+  const saveSettings = useGuided((s) => s.saveSettings)
+  const outline = useProject((s) => s.state?.outline ?? null)
+  const words = useProject((s) => s.state?.words ?? null)
+  const sceneList = useGuidedScene((s) => s.list)
+  const [fixing, setFixing] = useState(false)
+  const guide = ask?.kind === 'chapters' && actsCanon && !damaged ? actGuideOf(plan) : null
+  const view = guide && outline && words ? chaptersPlanView(guide, outline, words, planDefaults(story).chapters, startedIds(sceneList)) : null
+  const authorView = view?.kind === 'author' ? view : null
+  const fix = view ? planFix(view) : null
+  const fixProblem = fix?.kind === 'sum' ? guidedSizeProblem('chapters', fix.sum) : null
+  const applyFix = async (): Promise<void> => {
+    if (!fix || !guide || !outline || !words) return
+    setFixing(true)
+    try {
+      if (fix.kind === 'sum') await saveSettings({ chapters: fix.sum })
+      else await saveActGuide(guide, matchActCounts(guide, outline, words, startedIds(sceneList)))
+    } finally {
+      setFixing(false)
+    }
+  }
   const title =
     ask?.kind === 'chapters'
       ? 'Plan chapters'
@@ -41,16 +81,18 @@ export function PlanSheet({ ask, setAsk }: { ask: PlanAsk | null; setAsk: (ask: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [askKey])
   const rangeMode = ask?.kind === 'scenes' && sceneRanges && ask.from !== undefined
-  const counted = ask?.kind === 'chapters' || (ask?.kind === 'scenes' && !rangeMode)
+  const counted = (ask?.kind === 'chapters' && !authorView) || (ask?.kind === 'scenes' && !rangeMode)
   const typed = counted ? planCountFromText(ask?.kind === 'chapters' ? 'chapters' : 'scenesPerChapter', text) : null
   const rangeRequest = ask?.kind === 'scenes' && rangeMode && folder ? planScenesFromFields(folder, ask.chapterId, ask.from ?? '', ask.to ?? '', ask.note) : null
   const problem = typed && 'problem' in typed ? typed.problem : rangeRequest && 'problem' in rangeRequest ? rangeRequest.problem : null
 
+  const blocked = authorView?.problem != null
+
   const submit = async (): Promise<void> => {
-    if (!ask || !folder || problem) return
+    if (!ask || !folder || problem || blocked) return
     const req =
       ask.kind === 'chapters'
-        ? planChaptersRequest(folder, typed && 'count' in typed ? typed.count : ask.count, ask.note)
+        ? planChaptersRequest(folder, authorView ? authorView.total : typed && 'count' in typed ? typed.count : ask.count, ask.note)
         : ask.kind === 'scenes'
           ? rangeMode
             ? rangeRequest && !('problem' in rangeRequest)
@@ -74,18 +116,46 @@ export function PlanSheet({ ask, setAsk }: { ask: PlanAsk | null; setAsk: (ask: 
       footer={
         <>
           <Button onClick={() => setAsk(null)}>Cancel</Button>
-          <Button variant="primary" disabled={busy || needNote || !folder || problem !== null} onClick={() => void submit()}>
+          <Button variant="primary" disabled={busy || needNote || !folder || problem !== null || blocked} onClick={() => void submit()}>
             Ask the AI
           </Button>
         </>
       }
     >
       <div className="space-y-4 px-4 pb-4">
-        {ask && (ask.kind === 'chapters' || (ask.kind === 'scenes' && !rangeMode)) && (
+        {ask && ((ask.kind === 'chapters' && !authorView) || (ask.kind === 'scenes' && !rangeMode)) && (
           <Field label={ask.kind === 'chapters' ? 'How many chapters' : 'How many scenes'} hint="Starts at your story size. Changing it here is for this run only.">
             <Input type="text" inputMode="numeric" value={text} onChange={(e) => setText(e.target.value)} />
             {problem && <p className="text-[12.5px] text-warn">{problem}</p>}
             {ask.kind === 'scenes' && !sceneRanges && <p className="text-[12px] text-faint">{GUIDED_PHONE_UPDATE_MESSAGE}</p>}
+            {view?.kind === 'model' && <p className="text-[12px] text-faint">{`The model splits them over the story's ${view.acts} act${view.acts === 1 ? '' : 's'}.`}</p>}
+          </Field>
+        )}
+        {authorView && (
+          <Field label="Chapters per act" hint="Each act's count minus the chapters it already has. Change the counts in the Act guide.">
+            <div className="space-y-1 rounded-xl border border-border bg-panel-2 p-2.5">
+              {authorView.rows.map((r) => (
+                <div key={r.id} className="flex items-center gap-2 text-[14px]">
+                  <span className="min-w-0 flex-1 truncate">{r.name}</span>
+                  <span className="shrink-0 text-faint">{`${r.remaining} to plan (${r.have} of ${r.count})`}</span>
+                </div>
+              ))}
+              <div className="flex items-center gap-2 border-t border-border pt-1 text-[14px] font-medium">
+                <span className="min-w-0 flex-1">Total</span>
+                <span className="shrink-0">{authorView.total}</span>
+              </div>
+            </div>
+            {authorView.problem && (
+              <div className="space-y-2">
+                <p className="text-[12.5px] text-warn">{authorView.problem.message}</p>
+                {fix && (
+                  <Button disabled={fixing || fixProblem !== null} onClick={() => void applyFix()}>
+                    {fix.label}
+                  </Button>
+                )}
+                {fixProblem && <p className="text-[12.5px] text-warn">{fixProblem}</p>}
+              </div>
+            )}
           </Field>
         )}
         {ask && ask.kind === 'scenes' && rangeMode && (

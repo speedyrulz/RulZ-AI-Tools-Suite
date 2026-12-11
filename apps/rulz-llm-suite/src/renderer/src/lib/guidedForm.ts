@@ -493,6 +493,8 @@ export function itemCaption(item: GuidedChecklistItem): string {
   if (item.id === 'overview' || item.id === 'style') return item.count > 0 ? 'Has text' : 'Empty'
   if (item.id === 'chapterGuide') return item.count === 0 ? 'No chapters yet' : item.count === 1 ? '1 chapter' : `${item.count} chapters`
   if (item.id === 'write') return item.status === 'ready' ? 'Ready to start writing' : 'Finish the items first'
+  if (item.id === 'canonRules') return item.count === 0 ? 'None yet' : item.count === 1 ? '1 rule' : `${item.count} rules`
+  if (item.id === 'actGuide') return item.count === 0 ? 'None yet' : item.count === 1 ? '1 act' : `${item.count} acts`
   if (item.count === 0) return 'None yet'
   return item.count === 1 ? '1 entry' : `${item.count} entries`
 }

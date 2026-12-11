@@ -19,7 +19,38 @@ import {
   type GuidedStory,
   type GuidedTemplateId
 } from '@shared/guided'
-import { chapterKey, chapterPlanState, chapterSceneRange, sceneRangeFromFields, sceneRangeLabel, storySize, type GuidedChapterState, type GuidedStorySize } from '@shared/guidedPlan'
+import {
+  actCounts,
+  actGroups,
+  actGuideOf,
+  actGuideProblem,
+  actRenameClash,
+  actRenames,
+  authorPlanCheck,
+  chapterKey,
+  chapterPlanState,
+  chapterSceneRange,
+  cleanActGuide,
+  sceneRangeFromFields,
+  sceneRangeLabel,
+  storyCheckStale,
+  storySize,
+  type GuidedActGroup,
+  type GuidedChapterState,
+  type GuidedStorySize
+} from '@shared/guidedPlan'
+import {
+  canonRulesOf,
+  GUIDED_ACT_LIMITS,
+  GUIDED_ACT_RENAME_SWAP_MESSAGE,
+  GUIDED_OTHER_CHAPTERS_LABEL,
+  GUIDED_STALE_CHECK_MESSAGE,
+  type GuidedActGuide,
+  type GuidedActProposal,
+  type GuidedActSplit,
+  type GuidedChecklistItem
+} from '@shared/guided'
+import { chapterEdit, type OutlineEdit } from './outlineOps'
 import { errorMessage } from './format'
 
 // The pure part of the phone's chapter guide (guided writing S2, design section 10): proposal card edits, the Accept
@@ -231,6 +262,7 @@ export function planJobTitle(job: GuidedPlanJob): string {
   if (job.status === 'waiting') return 'Waiting for the model…'
   if (job.kind === 'planAll' && job.progress && job.progress.of > 0) return `Chapter ${Math.min(job.progress.done + 1, job.progress.of)} of ${job.progress.of}`
   if (job.kind === 'planChapters') return 'Planning chapters…'
+  if (job.kind === 'planActs') return 'Suggesting acts…'
   if (job.kind === 'redoChapter') return 'Redoing the chapter…'
   if (job.kind === 'storyCheck') return 'Checking your story…'
   return 'Planning scenes…'
@@ -254,6 +286,209 @@ export function redoRequest(folder: string, chapterId: string, note: string): Gu
   return n === '' ? null : { kind: 'redoChapter', folder, chapterId, note: n }
 }
 export const checkRequest = (folder: string): GuidedPlanJobRequest => ({ kind: 'storyCheck', folder })
+/** Suggest acts, or Redo with a note: the note is optional for the first and carried by the second. */
+export const planActsRequest = (folder: string, note: string): GuidedPlanJobRequest => ({ kind: 'planActs', folder, note: clampNote(note) })
+
+// ---------------------------------------------------------------------------------------------
+// 0.59.0: the Act guide and Canon rules (guided-writing-design.md 14). The computer does the work; the phone edits a
+// copy of the list and sends it. Nothing here is sent to a computer that does not send `actsCanon`.
+// ---------------------------------------------------------------------------------------------
+
+/** What the Chapter guide, the checklist and the Plan sheet call each choice of the act split. */
+export const ACT_SPLIT_CHOICES: { value: GuidedActSplit; label: string; hint: string }[] = [
+  { value: 'model', label: 'Let the model decide', hint: "The model divides the story's chapters among the acts." },
+  { value: 'author', label: 'Set the counts myself', hint: "Counts include chapters you already have and must add up to the story's chapter count." }
+]
+
+/** One act as the editor holds it. `id` is "" for an act the author added; `chapters` is the text typed (author split). */
+export interface ActDraftItem {
+  id: string
+  name: string
+  summary: string
+  chapters: string
+}
+export interface ActDraft {
+  split: GuidedActSplit
+  list: ActDraftItem[]
+}
+
+/** The suggestion as an editable draft (the split is chosen on Accept: the model decides unless the author says otherwise). */
+export function actDraftOfProposal(p: Pick<GuidedActProposal, 'acts'>): ActDraft {
+  return { split: 'model', list: p.acts.map((a) => ({ id: a.id, name: a.name, summary: a.summary, chapters: '' })) }
+}
+
+/** The accepted guide as an editable draft. */
+export function actDraftOfGuide(g: GuidedActGuide): ActDraft {
+  return { split: g.split, list: g.list.map((a) => ({ id: a.id, name: a.name, summary: a.summary, chapters: a.chapters === null ? '' : String(a.chapters) })) }
+}
+
+/** A new, empty act at the end (at most GUIDED_ACT_LIMITS.acts). */
+export function addActItem(d: ActDraft): ActDraft {
+  return d.list.length >= GUIDED_ACT_LIMITS.acts ? d : { ...d, list: [...d.list, { id: '', name: '', summary: '', chapters: '' }] }
+}
+
+export const isActDraftEdited = (draft: ActDraft | undefined, original: ActDraft): boolean => draft !== undefined && JSON.stringify(draft) !== JSON.stringify(original)
+
+/** The count typed for an act as a number; NaN for anything but a whole number (the guide check then refuses it). */
+const actCountOf = (text: string): number => (/^\d{1,9}$/.test(text.trim()) ? Number(text.trim()) : Number.NaN)
+
+/** The guide a draft stands for (ids as they are; "" for a new act), or the sentence that says why it cannot be sent. */
+export function actGuideOfDraft(d: ActDraft): { guide: GuidedActGuide } | { problem: string } {
+  const guide: GuidedActGuide = { split: d.split, list: d.list.map((a) => ({ id: a.id, name: a.name, summary: a.summary, chapters: d.split === 'author' ? actCountOf(a.chapters) : null })) }
+  const problem = actGuideProblem(guide, { newIds: true })
+  return problem ? { problem } : { guide: cleanActGuide(guide) }
+}
+
+/** The acts' counts added up (author split); a count that is not a number counts as 0. */
+export function actDraftSum(d: ActDraft): number {
+  return d.list.reduce((t, a) => t + (Number.isFinite(actCountOf(a.chapters)) ? actCountOf(a.chapters) : 0), 0)
+}
+
+/** The sum sentence while the typed counts do not add up to the story's chapters (author split), else null. */
+export function actDraftSumNote(d: ActDraft, storyChapters: number, sumMessage: (n: number) => string): string | null {
+  return d.split === 'author' && actDraftSum(d) !== storyChapters ? sumMessage(storyChapters) : null
+}
+
+/**
+ * Why a guide save is refused before it is sent: a rename that swaps or chains names (the computer refuses it too), else null.
+ */
+export function actGuideSaveRefusal(basis: GuidedActGuide | null, guide: GuidedActGuide | null): string | null {
+  return actRenameClash(actRenames(basis, guide)) ? GUIDED_ACT_RENAME_SWAP_MESSAGE : null
+}
+
+/** One heading of the Chapter guide: the act's name and what happens, and "{have} of {count} chapters" with author counts. */
+export interface ActHeading {
+  name: string
+  summary: string
+  caption: string | null
+  chapterIds: string[]
+  other: boolean
+}
+
+export function actHeadings(groups: readonly GuidedActGroup[], split: GuidedActSplit): ActHeading[] {
+  return groups.map((g) =>
+    g.act
+      ? { name: g.act.name, summary: g.act.summary, caption: split === 'author' && g.act.chapters !== null ? `${g.have} of ${g.act.chapters} chapters` : null, chapterIds: g.chapterIds, other: false }
+      : { name: GUIDED_OTHER_CHAPTERS_LABEL, summary: '', caption: null, chapterIds: g.chapterIds, other: true }
+  )
+}
+
+/** The chapters of an outline under the acts of a guide, in order (placeholders are listed, not counted), and the order warning flag. */
+export function chapterGuideActs(guide: GuidedActGuide, outline: NovelOutline, words: Record<string, number>, started?: ReadonlySet<string>): { headings: ActHeading[]; outOfOrder: boolean } {
+  const { groups, outOfOrder } = actGroups(guide, outline, words, started)
+  return { headings: actHeadings(groups, guide.split), outOfOrder }
+}
+
+/** The scenes that count as written for the chapter lock (summary.drafted), as the Chapter guide and the Plan sheet read them. */
+export function draftedIds(list: { scenes: Record<string, { sceneId: string; drafted?: boolean }> } | null | undefined): Set<string> {
+  return new Set(Object.values(list?.scenes ?? {}).filter((s) => s.drafted).map((s) => s.sceneId))
+}
+
+/**
+ * The scenes that count as started for the act counts (a version, a submitted round or an approval: summary.started),
+ * as the computer counts them. A chapter with such a scene is no placeholder.
+ */
+export function startedIds(list: { scenes: Record<string, { sceneId: string; started?: boolean }> } | null | undefined): Set<string> {
+  return new Set(Object.values(list?.scenes ?? {}).filter((s) => s.started).map((s) => s.sceneId))
+}
+
+/**
+ * "Use my edits on the latest guide": a per-field merge of the author's draft (`draft`), the guide it was started from
+ * (`old`) and the guide as it is now (`latest`). A field the author did not touch follows the latest guide; a field
+ * the author changed stays as typed.
+ * - split: the typed split equals the old one -> the latest split.
+ * - an act in `old` and `latest`: per field (name, summary, chapters) the same rule.
+ * - an act in `old` but not in `latest` (removed elsewhere): untouched -> dropped; edited -> kept as a new act (id "").
+ * - new acts typed here (id ""): kept.
+ * - an act in `latest` that is in neither `old` nor the draft (added elsewhere): inserted after the nearest earlier act
+ *   of the latest guide that is in the result, else at the start.
+ * - an act in `old` that the author deleted: stays deleted.
+ */
+export function rebaseActDraft(draft: ActDraft, old: GuidedActGuide, latest: GuidedActGuide): ActDraft {
+  const oldD = actDraftOfGuide(old)
+  const latD = actDraftOfGuide(latest)
+  const oldById = new Map(oldD.list.map((a) => [a.id, a]))
+  const latById = new Map(latD.list.map((a) => [a.id, a]))
+  const pick = (typed: string, was: string, now: string): string => (typed === was ? now : typed)
+  const typedIds = new Set(draft.list.map((a) => a.id).filter((id) => id !== ''))
+  const list: ActDraftItem[] = []
+  for (const a of draft.list) {
+    const was = a.id === '' ? undefined : oldById.get(a.id)
+    const now = a.id === '' ? undefined : latById.get(a.id)
+    if (was && now) {
+      list.push({ id: a.id, name: pick(a.name, was.name, now.name), summary: pick(a.summary, was.summary, now.summary), chapters: pick(a.chapters, was.chapters, now.chapters) })
+    } else if (was) {
+      const same = a.name === was.name && a.summary === was.summary && a.chapters === was.chapters
+      if (!same) list.push({ ...a, id: '' })
+    } else if (a.id !== '' && !now) {
+      list.push({ ...a, id: '' })
+    } else {
+      list.push(a)
+    }
+  }
+  latD.list.forEach((a, i) => {
+    if (oldById.has(a.id) || typedIds.has(a.id)) return
+    let at = 0
+    for (let j = i - 1; j >= 0; j--) {
+      const k = list.findIndex((x) => x.id === latD.list[j].id)
+      if (k >= 0) {
+        at = k + 1
+        break
+      }
+    }
+    list.splice(at, 0, a)
+  })
+  return { split: draft.split === oldD.split ? latD.split : draft.split, list }
+}
+
+/** What the Plan chapters sheet shows when the story has an act guide. */
+export type ChaptersPlanView =
+  | { kind: 'model'; acts: number }
+  | {
+      kind: 'author'
+      rows: { id: string; name: string; have: number; count: number; remaining: number }[]
+      /** The new chapters the acts still need. */
+      total: number
+      problem: null | { problem: 'unmatched' | 'overfull' | 'sum' | 'full'; message: string; sum: number; overfull: string[] }
+    }
+
+export function chaptersPlanView(guide: GuidedActGuide, outline: NovelOutline, words: Record<string, number>, storyChapters: number, started?: ReadonlySet<string>): ChaptersPlanView {
+  if (guide.split !== 'author') return { kind: 'model', acts: guide.list.length }
+  const { have } = actCounts(guide, outline, words, started)
+  const rows = guide.list.map((a, i) => ({ id: a.id, name: a.name, have: have[i], count: a.chapters ?? 0, remaining: Math.max(0, (a.chapters ?? 0) - have[i]) }))
+  const check = authorPlanCheck(guide, outline, words, storyChapters, started)
+  return { kind: 'author', rows, total: rows.reduce((t, r) => t + r.remaining, 0), problem: check.ok ? null : { problem: check.problem, message: check.message, sum: check.sum, overfull: check.overfull } }
+}
+
+/** The button under a refusal in the Plan chapters sheet: match the counts to the chapters, or use the counts' sum as the story's chapters. */
+export function planFix(view: ChaptersPlanView): { kind: 'match' | 'sum'; label: string; sum: number } | null {
+  if (view.kind !== 'author' || !view.problem) return null
+  if (view.problem.problem === 'overfull') return { kind: 'match', label: 'Match the counts to the chapters', sum: view.problem.sum }
+  if (view.problem.problem === 'sum') return { kind: 'sum', label: `Use ${view.problem.sum} chapters`, sum: view.problem.sum }
+  return null
+}
+
+/** "Act...": the edit that gives a chapter its act (the existing chapter edit path, with the label as expected). */
+export function chapterActEdit(chapterId: string, current: string, next: string): OutlineEdit {
+  return chapterEdit(chapterId, { act: current }, { act: next.trim() })
+}
+
+/** The Story check card says so when the act guide or the canon rules changed since the check (never on an older computer). */
+export function checkStaleNote(actsCanon: boolean, plan: GuidedPlanFile | null, story: GuidedStory | null): string | null {
+  const check = plan?.check
+  if (!actsCanon || !check) return null
+  return storyCheckStale(check, actGuideOf(plan), canonRulesOf(story?.setup)) ? GUIDED_STALE_CHECK_MESSAGE : null
+}
+
+/** The caption under a checklist item: "{n} chapters", "{n} rules", "{n} acts", else "{n} so far"; null for none. */
+export function checklistCaption(item: Pick<GuidedChecklistItem, 'id' | 'count'>): string | null {
+  if (item.count <= 0 || item.id === 'overview' || item.id === 'style') return null
+  const plural = (word: string): string => `${item.count} ${word}${item.count === 1 ? '' : 's'}`
+  if (item.id === 'chapterGuide') return plural('chapter')
+  if (item.id === 'canonRules') return plural('rule')
+  if (item.id === 'actGuide') return plural('act')
+  return `${item.count} so far`
+}
 
 /**
  * A chapter's scene range for the chapter guide: its own, else the story's. Null (no line) on a computer without scene

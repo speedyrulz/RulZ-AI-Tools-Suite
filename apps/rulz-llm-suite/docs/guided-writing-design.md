@@ -4369,19 +4369,28 @@ A rename is an act kept (same id) under another name; a case-only change is a re
    different name first, save, then rename it.";
 2. relabels the outline: each chapter whose label matches an old name gets the new one, with the old label expected
    (a chapter changed meanwhile is a conflict);
-3. writes plan.json once: the basis checked again, the guide, and the same relabelling in the pending proposals (each
-   chapter card's act, each redo's basis and proposed act, each scene list's basis chapterKey).
+3. writes plan.json once: the basis checked again, the guide, and the rename in the pending proposals. Each chapter
+   card's act and each redo's proposed act name an act, so they always follow it. A redo's basis and a scene list's
+   basis chapterKey record what an outline chapter looked like, so they change only for the chapters step 2 relabelled
+   (`relabelPendingProposals(plan, renames, relabeled)`, with the chapter ids of step 2's ops). A chapter the author
+   moved to the new name by hand before the save is not relabelled, so its proposals keep their old basis and stay
+   stale: Accept is a conflict and does not undo the author's change.
 
 The outline goes first. If step 3 fails, the guide is still the old one, so saving the same request again passes the
 basis check, step 2 finds nothing left to relabel, and step 3 runs; in between, the relabelled chapters show under
-"Other chapters". If step 2 fails, nothing was written. The swap and chain refusal keeps step 2 from relabelling a
-chapter twice when it runs again.
+"Other chapters". The retry relabels no chapter, so the redos and scene lists of the chapters relabelled by the failed
+save keep their old basis and are stale (a conflict on Accept, which is safe; the author plans them again). If step 2
+fails, nothing was written. The swap and chain refusal keeps step 2 from relabelling a chapter twice when it runs
+again.
 
-A guide save or an act Accept is not refused while a planning job runs. Only the proposals already stored are
-relabelled. A chapter list stored after a rename still names the old act, and a list naming an act that was removed
-keeps that name. Accept then puts those chapters at the end, where they show under "Other chapters" until the author
-picks their act. A Redo or scene list stored after a rename has the old label in its basis, so the existing stale
-handling for a changed chapter applies to it. Nothing is lost in either case.
+A guide save or an act Accept is not refused while a planning job runs. A Plan chapters job made with a guide maps
+each card's act, when it stores the cards, through the act's id in the guide it used to the guide as it is then
+(`actsNow`): a renamed act gives its current name; an act no longer there keeps its name, with the warning 'The act
+"{name}" was removed from the act guide while the chapters were planned; its chapters keep that name.' (or, when the
+whole guide was removed, "The act guide was removed while the chapters were planned; they keep the act names they were
+planned with."). Accept puts chapters whose act is gone at the end, where they show under "Other chapters" until the
+author picks their act. A Redo or scene list stored after a rename has the old label in its basis, so the existing
+stale handling for a changed chapter applies to it (a conflict on Accept). Nothing is lost in either case.
 
 ### 14.6 Canon rules and the act line in requests
 
@@ -4478,7 +4487,9 @@ Job warnings: "Two acts were called "{name}"; the second was left out.", "The ac
 an act that is not in the act guide ("{label}"), so it was put in "{act}".", "The model planned the chapters out of act
 order; Accept puts each chapter in its act.", "The model planned {n} new chapters instead of {count}.", 'Act "{name}":
 the model planned {n} new chapters instead of {m}.', 'Act "{name}" has no chapters.', "The act guide's counts leave
-{n} new chapters to plan, so the number {asked} was not used."
+{n} new chapters to plan, so the number {asked} was not used.", 'The act "{name}" was removed from the act guide while
+the chapters were planned; its chapters keep that name.', "The act guide was removed while the chapters were planned;
+they keep the act names they were planned with."
 
 ### 14.10 Tests
 
@@ -4490,8 +4501,9 @@ check hash and staleness; the canon block's text and escaping, the act line, the
 Redo, Plan scenes and Story check prompts and schemas; the room table above (chars / 4) at 8,192; the checklist with
 and without `actsCanon`; Suggest acts end to end (warnings, the request body, redo, discard); Accept (ids, gone,
 conflict); guided:saveActGuide (create, same, stale, remove, rename with pending proposals, swap refused, both failure
-retries); Plan chapters within acts in both splits (the enum and the exact total in `buildRequestBody`, refusals,
-warnings, placement); the rules in every planning kind, AI help kind and scene kind, not in Describe my style or
+retries and the stale redo after a failed plan write, a chapter moved by hand before a rename keeping its proposals
+stale); Plan chapters within acts in both splits (the enum and the exact total in `buildRequestBody`, refusals,
+warnings, placement, a guide saved while the model writes, `actsNow`); the rules in every planning kind, AI help kind and scene kind, not in Describe my style or
 continuity, and the refusal on each path; setSetup `canonRules`; the phone's channel and folder check; the phone's
 copies of guided.ts and guidedPlan.ts byte for byte; a 0.58.0 guided.json and plan.json, as 0.58.0 writes them, read
 and written back unchanged (unknown keys kept), and such a project planning as before. The desktop and phone screens are tested by their own suites.

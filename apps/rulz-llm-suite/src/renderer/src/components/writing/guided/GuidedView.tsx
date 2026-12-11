@@ -6,6 +6,8 @@ import { useGuidedScene } from '../../../stores/guidedScene'
 import { useGuidedStory } from '../../../stores/guidedStory'
 import { useNovel } from '../../../stores/novel'
 import { Button } from '../../ui'
+import { ActGuidePane } from './ActGuidePane'
+import { CanonRulesPane } from './CanonRulesPane'
 import { ChapterGuide } from './ChapterGuide'
 import { Checklist } from './Checklist'
 import { EntryList } from './EntryList'
@@ -96,6 +98,8 @@ export function GuidedView() {
         )}
         {pane?.kind === 'wizard' && <WizardForm key={pane.key} draftKey={pane.key} />}
         {pane?.kind === 'chapters' && <ChapterGuide />}
+        {pane?.kind === 'canon' && <CanonRulesPane />}
+        {pane?.kind === 'acts' && <ActGuidePane />}
         {pane?.kind === 'ready' && <ReadyToWrite />}
         {pane?.kind === 'write' && <WritePane />}
         {pane?.kind === 'scene' && (

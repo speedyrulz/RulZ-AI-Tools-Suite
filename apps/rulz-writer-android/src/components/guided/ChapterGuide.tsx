@@ -3,16 +3,19 @@ import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import type { NovelScene } from '@shared/novel'
 import { findScene } from '@shared/novelOutline'
-import { sceneRangeLabel, type chapterSceneRange, type GuidedChapterState } from '@shared/guidedPlan'
+import { GUIDED_ACT_ORDER_WARNING } from '@shared/guided'
+import { actGuideOf, sceneRangeLabel, type chapterSceneRange, type GuidedChapterState } from '@shared/guidedPlan'
 import { sceneFieldsOf } from '../../lib/guidedForm'
 import {
   canPlanScenes,
   canRedo,
+  chapterGuideActs,
   chapterInfos,
   chapterRangeView,
   PLAN_UPDATE_MESSAGE,
   planDefaults,
   remainingChapters,
+  startedIds,
   removeAsk,
   STATE_LABELS,
   writtenNote,
@@ -27,6 +30,7 @@ import { useGuidedScene } from '../../stores/guidedScene'
 import { useProject } from '../../stores/project'
 import { useUi } from '../../stores/ui'
 import { Badge, Button, IconButton, Sheet } from '../ui'
+import { ChapterActSheet } from './ChapterActSheet'
 import { ChapterScenesSheet } from './ChapterScenesSheet'
 import { ChapterEditSheet, SceneEditSheet } from './EditSheets'
 import { JobStrip } from './JobStrip'
@@ -65,6 +69,13 @@ export function ChapterGuideScreen() {
   const planning = supported && !damaged
   const sceneRanges = useGuidedPlan((s) => s.sceneRanges)
   const [scenesFor, setScenesFor] = useState<string | null>(null)
+  const [actFor, setActFor] = useState<string | null>(null)
+  // 0.59.0: with an act guide (and a computer that knows it) the chapters sit under act headings.
+  const actsCanon = useGuidedPlan((s) => s.actsCanon)
+  const guide = useMemo(() => (actsCanon && !damaged ? actGuideOf(plan) : null), [actsCanon, damaged, plan])
+  // The act counts treat a scene with a version, a submitted round or an approval as started, as the computer does.
+  const started = useMemo(() => startedIds(draftedList), [draftedList])
+  const grouped = useMemo(() => (guide ? chapterGuideActs(guide, state.outline, state.words, started) : null), [guide, state.outline, state.words, started])
   /** A chapter's scene range: its own, else the story's; null on a computer without scene ranges. */
   const rangeOf = (chapterId: string): ReturnType<typeof chapterSceneRange> | null => chapterRangeView(sceneRanges, plan, damaged, story, chapterId)
   /** The Plan scenes sheet for a chapter: From / To start at its range (this run only); an older computer gets the count. */
@@ -136,6 +147,23 @@ export function ChapterGuideScreen() {
     if (ok) toast.success('Moved to the trash.')
   }
   const povName = (scene: NovelScene): string | null => (scene.pov ? (state.bible.find((e) => e.id === scene.pov)?.name ?? null) : null)
+  const card = (info: ChapterInfo) => (
+    <ChapterCard
+      key={info.chapter.id}
+      info={info}
+      scenes={rangeOf(info.chapter.id)}
+      count={infos.length}
+      expanded={open.has(info.chapter.id)}
+      onToggle={() => toggle(info.chapter.id)}
+      onMenu={() => setMenu({ kind: 'chapter', id: info.chapter.id })}
+      onScene={(id) => setEditScene(id)}
+      onSceneMenu={(id) => setMenu({ kind: 'scene', id })}
+      onAddScene={() => void addScene(info.chapter.id)}
+      povName={povName}
+      words={state.words}
+    />
+  )
+  const infoById = new Map(infos.map((i) => [i.chapter.id, i]))
 
   return (
     <div className="flex h-full flex-col">
@@ -177,26 +205,28 @@ export function ChapterGuideScreen() {
           ))}
           {plan?.chapters && <ChaptersProposalCard proposal={plan.chapters} />}
           {noChapters && <p className="py-4 text-center text-[14px] text-faint">No chapters yet. Plan them with the AI, or add them in the Editor.</p>}
-          {infos.map((info) => (
-            <ChapterCard
-              key={info.chapter.id}
-              info={info}
-              scenes={rangeOf(info.chapter.id)}
-              count={infos.length}
-              expanded={open.has(info.chapter.id)}
-              onToggle={() => toggle(info.chapter.id)}
-              onMenu={() => setMenu({ kind: 'chapter', id: info.chapter.id })}
-              onScene={(id) => setEditScene(id)}
-              onSceneMenu={(id) => setMenu({ kind: 'scene', id })}
-              onAddScene={() => void addScene(info.chapter.id)}
-              povName={povName}
-              words={state.words}
-            />
-          ))}
+          {grouped ? (
+            <>
+              {grouped.outOfOrder && <p className="rounded-xl border border-border bg-panel-2 p-3 text-[13.5px] text-warn">{GUIDED_ACT_ORDER_WARNING}</p>}
+              {grouped.headings.map((h) => (
+                <section key={h.other ? 'other' : h.name} className="space-y-3" aria-label={h.name}>
+                  <div className="px-1">
+                    <h2 className="text-[15px] font-medium">{h.name}</h2>
+                    {h.caption && <p className="text-[12.5px] text-faint">{h.caption}</p>}
+                    {h.summary && <p className="text-[13px] text-muted">{h.summary}</p>}
+                  </div>
+                  {h.chapterIds.map((id) => infoById.get(id)).map((info) => (info ? card(info) : null))}
+                </section>
+              ))}
+            </>
+          ) : (
+            infos.map(card)
+          )}
         </div>
       </div>
 
       <PlanSheet ask={ask} setAsk={setAsk} />
+      {actFor && guide && <ChapterActSheet key={actFor} chapterId={actFor} guide={guide} onClose={() => setActFor(null)} />}
       {scenesFor && <ChapterScenesSheet key={scenesFor} chapterId={scenesFor} title={infos.find((i) => i.chapter.id === scenesFor)?.chapter.title ?? ''} onClose={() => setScenesFor(null)} />}
       {editChapter && <ChapterEditSheet key={editChapter} chapterId={editChapter} onClose={() => setEditChapter(null)} />}
       {editScene && <SceneEditSheet key={editScene} sceneId={editScene} onClose={() => setEditScene(null)} />}
@@ -224,6 +254,11 @@ export function ChapterGuideScreen() {
               >
                 <Sparkles size={16} /> {menuChapter.state === 'planned' ? 'Plan scenes again' : 'Plan scenes'}
               </Button>
+              {guide && (
+                <Button onClick={() => (setMenu(null), setActFor(menuChapter.chapter.id))}>
+                  Act…
+                </Button>
+              )}
               {sceneRanges && menuChapter.state !== 'written' && (
                 <Button disabled={!planning} onClick={() => (setMenu(null), setScenesFor(menuChapter.chapter.id))}>
                   Scenes per chapter...

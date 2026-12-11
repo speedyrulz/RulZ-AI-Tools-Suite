@@ -398,6 +398,8 @@ export function planJobLabel(job: GuidedPlanJob, outline: NovelOutline | null): 
     const i = id && outline ? outline.chapters.findIndex((c) => c.id === id) : -1
     return i >= 0 ? `chapter ${i + 1}` : 'a chapter'
   }
+  // 0.59.0: Suggest acts has its own title (an ellipsis, like the phone's job titles).
+  if (job.kind === 'planActs') return `Suggesting acts…${waiting ? ' Waiting for the model.' : ''}`
   let what: string
   if (job.kind === 'planChapters') what = 'Planning the chapters'
   else if (job.kind === 'redoChapter') what = `Redoing ${chapterNo(job.chapterId)}`

@@ -83,6 +83,7 @@ import type { NovelChapter, NovelOutline, NovelScene } from '../src/shared/novel
 import type { ChatRequest, StreamEvent } from '../src/shared/types'
 import { buildRequestBody } from '../src/main/chat/service'
 import { checkActsApplyRequest, checkSaveActGuideRequest, guidedHandlers } from '../src/main/guided/ipc'
+import { actsNow } from '../src/main/guided/planRuns'
 import { GuidedRuns } from '../src/main/guided/runs'
 import { GuidedStore } from '../src/main/guided/store'
 import { ModelGate } from '../src/main/modelGate'
@@ -365,13 +366,21 @@ describe('the act guide: renames and the Story check basis', () => {
         } as never
       ]
     }
-    const out = relabelPendingProposals(plan, renames)
+    const out = relabelPendingProposals(plan, renames, new Set(['c-a1']))
     expect(out.chapters?.chapters.map((c) => c.act)).toEqual(['The Arrival', 'Storm'])
     expect(out.redo[0].basis.act).toBe('The Arrival')
     expect(out.redo[0].chapter.act).toBe('The Arrival')
     expect(out.scenes[0].basis.chapterKey).toBe(chapterKey({ title: 'T', act: 'The Arrival', summary: 'S' }))
     // The input is not changed.
     expect(plan.redo[0].basis.act).toBe('arrival')
+    // A chapter this save did not relabel (moved by hand, or relabelled by an earlier save): its proposals' bases stay
+    // as they were (stale), while the acts they propose still follow the rename.
+    const notMoved = relabelPendingProposals(plan, renames, new Set())
+    expect(notMoved.chapters?.chapters.map((c) => c.act)).toEqual(['The Arrival', 'Storm'])
+    expect(notMoved.redo[0].basis.act).toBe('arrival')
+    expect(notMoved.redo[0].chapter.act).toBe('The Arrival')
+    expect(notMoved.scenes[0].basis.chapterKey).toBe(chapterKey({ title: 'T', act: 'arrival', summary: 'S' }))
+    expect(relabelPendingProposals(plan, renames, new Set(['c-other'])).scenes[0]).toBe(plan.scenes[0])
   })
 
   it('actsCanonHash: none without a guide and rules; ids do not matter, names, summaries, counts and rules do', () => {
@@ -768,9 +777,14 @@ describe('guided:saveActGuide', () => {
     expect(t.planText()).toBe(before)
   })
 
-  it('saving again finishes a save whose plan write failed after the relabel, or whose relabel failed', async () => {
+  it('saving again finishes a save whose plan write failed after the relabel (its redo stays stale), or whose relabel failed', async () => {
     const t = await rig({ acts: ['Arrival', 'Storm', ''] })
     await t.setPlan({ actGuide: MODEL_GUIDE })
+    // A pending redo of chapter 1 and a chapters card, both in Arrival.
+    await t.setPlan({
+      redo: [{ kind: 'redo', id: 'g-bbbbbbbbbbbb', jobId: '', at: '', modelId: '', note: '', warnings: [], chapterId: t.ids[0], basis: { title: 'Part 1', act: 'Arrival', summary: 'What happens in part 1.' }, chapter: { title: 'Part 1b', act: 'Arrival', summary: 'New.' } }],
+      chapters: { kind: 'chapters', id: 'g-aaaaaaaaaaaa', jobId: '', at: '', modelId: '', note: '', warnings: [], basisChapterIds: [...t.ids], chapters: [{ key: 'c-new00001', sceneKey: 's-new00001', title: 'Shore', act: 'Arrival', summary: '' }] }
+    })
     const next: GuidedActGuide = { split: 'model', list: [act(A1, 'Landfall'), act(A2, 'Storm'), act(A3, 'Return')] }
     const req = { folder: t.folder, basis: MODEL_GUIDE, guide: next }
     // 1. The plan write fails: the chapters are relabelled, the guide is not.
@@ -784,7 +798,15 @@ describe('guided:saveActGuide', () => {
     expect(actGuideOf(await t.plan())).toEqual(MODEL_GUIDE)
     // Saving the same request again: nothing to relabel, the guide is stored.
     expect(await t.call('guided:saveActGuide', req)).toMatchObject({ ok: true, relabeled: 0 })
-    expect(actGuideOf(await t.plan())?.list[0].name).toBe('Landfall')
+    const p = await t.plan()
+    expect(actGuideOf(p)?.list[0].name).toBe('Landfall')
+    // The card's act follows the rename. The redo's basis does not (this save relabelled no chapter), so the redo is
+    // stale: Accept is a conflict and the chapter keeps what it has. That is the price of a failed plan write; safe.
+    expect(p.chapters?.chapters[0].act).toBe('Landfall')
+    expect(p.redo[0].basis.act).toBe('Arrival')
+    expect(p.redo[0].chapter.act).toBe('Landfall')
+    expect(await t.call('guided:applyProposal', { folder: t.folder, proposalId: 'g-bbbbbbbbbbbb', kind: 'redo', chapter: p.redo[0].chapter })).toMatchObject({ ok: false, reason: 'conflict' })
+    expect(await t.titles()).toEqual(['Part 1|Landfall', 'Part 2|Storm', 'Part 3|'])
     // 2. The relabel fails: nothing changed, and saving again does both.
     const t2 = await rig({ acts: ['Arrival', 'Storm', ''] })
     await t2.setPlan({ actGuide: MODEL_GUIDE })
@@ -799,6 +821,43 @@ describe('guided:saveActGuide', () => {
     expect(actGuideOf(await t2.plan())).toEqual(MODEL_GUIDE)
     expect(await t2.call('guided:saveActGuide', req2)).toMatchObject({ ok: true, relabeled: 1 })
     expect(await t2.titles()).toEqual(['Part 1|Landfall', 'Part 2|Storm', 'Part 3|'])
+  })
+
+  it('a chapter the author moved by hand before the rename: its redo and scene list stay stale, Accept does not undo the move', async () => {
+    const t = await rig({ acts: ['Arrival', 'Arrival', 'Storm'] })
+    await t.setPlan({ actGuide: MODEL_GUIDE })
+    // A redo and a scene list of chapter 1, planned while it was in Arrival; chapter 2 stays in Arrival.
+    const basis1 = { title: 'Part 1', act: 'Arrival', summary: 'What happens in part 1.' }
+    const basis2 = { title: 'Part 2', act: 'Arrival', summary: 'What happens in part 2.' }
+    await t.setPlan({
+      redo: [
+        { kind: 'redo', id: 'g-bbbbbbbbbbbb', jobId: '', at: '', modelId: '', note: '', warnings: [], chapterId: t.ids[0], basis: basis1, chapter: { title: 'Part 1b', act: 'Arrival', summary: 'New.' } },
+        { kind: 'redo', id: 'g-dddddddddddd', jobId: '', at: '', modelId: '', note: '', warnings: [], chapterId: t.ids[1], basis: basis2, chapter: { title: 'Part 2b', act: 'Arrival', summary: 'New 2.' } }
+      ],
+      scenes: [
+        { kind: 'scenes', id: 'g-cccccccccccc', jobId: '', at: '', modelId: '', note: '', warnings: [], chapterId: t.ids[0], basis: { chapterKey: chapterKey(basis1), sceneIds: [] }, scenes: [], replace: [], usedPending: [], staleBasis: null } as never
+      ]
+    })
+    // The author moves chapter 1 to "Landfall" by hand, then renames the act Arrival to Landfall.
+    await t.novel.outlinePatch(t.folder, [{ op: 'setChapter', chapterId: t.ids[0], field: 'act', value: 'Landfall' }])
+    const next: GuidedActGuide = { split: 'model', list: [act(A1, 'Landfall'), act(A2, 'Storm'), act(A3, 'Return')] }
+    // Only chapter 2 is relabelled (chapter 1 already has the new name).
+    expect(await t.call('guided:saveActGuide', { folder: t.folder, basis: MODEL_GUIDE, guide: next })).toMatchObject({ ok: true, relabeled: 1 })
+    expect(await t.titles()).toEqual(['Part 1|Landfall', 'Part 2|Landfall', 'Part 3|Storm'])
+    const p = await t.plan()
+    const redo1 = p.redo.find((r) => r.id === 'g-bbbbbbbbbbbb')!
+    const redo2 = p.redo.find((r) => r.id === 'g-dddddddddddd')!
+    // Chapter 1 was not relabelled by this save: its proposals keep their old basis (stale).
+    expect(redo1.basis.act).toBe('Arrival')
+    expect(p.scenes[0].basis.chapterKey).toBe(chapterKey(basis1))
+    // Chapter 2 was: its redo follows.
+    expect(redo2.basis.act).toBe('Landfall')
+    // Accept of the stale redo is a conflict and leaves the author's chapter as it is.
+    expect(await t.call('guided:applyProposal', { folder: t.folder, proposalId: redo1.id, kind: 'redo', chapter: redo1.chapter })).toMatchObject({ ok: false, reason: 'conflict' })
+    expect(await t.titles()).toEqual(['Part 1|Landfall', 'Part 2|Landfall', 'Part 3|Storm'])
+    // The redo of the relabelled chapter still applies.
+    expect(await t.call('guided:applyProposal', { folder: t.folder, proposalId: redo2.id, kind: 'redo', chapter: redo2.chapter })).toMatchObject({ ok: true })
+    expect(await t.titles()).toEqual(['Part 1|Landfall', 'Part 2b|Landfall', 'Part 3|Storm'])
   })
 })
 
@@ -820,6 +879,45 @@ describe('Plan chapters within the acts', () => {
     const r = await t.call<GuidedApplyResult>('guided:applyProposal', { folder: t.folder, proposalId: p.id, kind: 'chapters', chapters: p.chapters })
     expect(r).toMatchObject({ ok: true })
     expect(await t.titles()).toEqual(['Part 1|Arrival', 'Part 2|Storm', 'Gale|Storm', 'Lost|Storm', 'Part 3|Return'])
+  })
+
+  it('a guide saved while the model writes: cards follow a renamed act by id; a removed act keeps its name, with a warning', async () => {
+    const t = await rig({ acts: ['Arrival', 'Storm', 'Return'], reply: () => CHAPTERS([['Gale', 'Storm'], ['Calm', 'Return']]) })
+    await t.setPlan({ actGuide: MODEL_GUIDE })
+    // While the request is out: Storm is renamed "The Storm" and Return is removed.
+    const next: GuidedActGuide = { split: 'model', list: [act(A1, 'Arrival'), act(A2, 'The Storm')] }
+    const start = t.chat.start
+    let saved: unknown = null
+    t.chat.start = async (req) => {
+      saved = await t.call('guided:saveActGuide', { folder: t.folder, basis: MODEL_GUIDE, guide: next })
+      return start(req)
+    }
+    const done = await t.plan1({ kind: 'planChapters', count: 2 })
+    t.chat.start = start
+    expect(saved).toMatchObject({ ok: true, relabeled: 1 })
+    expect(done.status).toBe('done')
+    // The request was made with the guide of the job's start.
+    expect(JSON.parse(t.requests[0].sampling.jsonSchema as string).properties.chapters.items.properties.act.enum).toEqual(['Arrival', 'Storm', 'Return'])
+    const removed = 'The act "Return" was removed from the act guide while the chapters were planned; its chapters keep that name.'
+    expect(done.warnings).toEqual([removed])
+    const p = (await t.plan()).chapters!
+    expect(p.chapters.map((c) => c.act)).toEqual(['The Storm', 'Return'])
+    expect(p.warnings).toEqual([removed])
+    await t.call('guided:applyProposal', { folder: t.folder, proposalId: p.id, kind: 'chapters', chapters: p.chapters })
+    // Gale goes into The Storm; Calm names no act any more, so it goes at the end.
+    expect(await t.titles()).toEqual(['Part 1|Arrival', 'Part 2|The Storm', 'Gale|The Storm', 'Part 3|Return', 'Calm|Return'])
+  })
+
+  it('actsNow: by act id; no change for the same guide; the whole guide removed is one warning', () => {
+    const cards = [{ act: 'Arrival' }, { act: 'Storm' }, { act: 'Elsewhere' }]
+    expect(actsNow(MODEL_GUIDE, MODEL_GUIDE, cards)).toEqual({ chapters: cards, warnings: [] })
+    // Names swapped between ids: each card follows its own act's id.
+    const swapped: GuidedActGuide = { split: 'model', list: [act(A2, 'Arrival'), act(A1, 'Storm'), act(A3, 'Return')] }
+    expect(actsNow(MODEL_GUIDE, swapped, cards).chapters.map((c) => c.act)).toEqual(['Storm', 'Arrival', 'Elsewhere'])
+    expect(actsNow(MODEL_GUIDE, null, cards)).toEqual({
+      chapters: cards,
+      warnings: ['The act guide was removed while the chapters were planned; they keep the act names they were planned with.']
+    })
   })
 
   it("split 'author': refused while the counts do not fit; else the remaining chapters, whatever count was asked", async () => {

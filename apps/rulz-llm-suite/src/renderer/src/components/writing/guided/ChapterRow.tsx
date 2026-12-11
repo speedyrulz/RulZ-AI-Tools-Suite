@@ -1,6 +1,8 @@
-import { ArrowDown, ArrowUp, ChevronRight, Ellipsis, Hash, ListTree, Pencil, Plus, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, ChevronRight, Ellipsis, Hash, Layers, ListTree, Pencil, Plus, Trash2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { actGuideOf } from '@shared/guidedPlan'
 import type { NovelChapter, NovelScene } from '@shared/novel'
+import { ACT_TEXT } from '../../../lib/guidedActsView'
 import { cn, formatNumber } from '../../../lib/format'
 import { chapterScenesLine, sceneWords, removeText, STATE_LABELS, type ChapterRowInfo } from '../../../lib/guidedPlanView'
 import { isDrafted, sceneMark } from '../../../lib/guidedSceneView'
@@ -10,6 +12,7 @@ import { useGuidedPlan } from '../../../stores/guidedPlan'
 import { useNovel } from '../../../stores/novel'
 import { Badge, Button, DropdownMenu, Field, IconButton, NumberInput, Select, type MenuItem } from '../../ui'
 import { ConfirmDialog, DraftArea, DraftInput, NameDialog, useChoiceCommit } from '../common'
+import { ChapterActDialog } from './ChapterActDialog'
 import { ChapterScenesDialog } from './ChapterScenesDialog'
 import { RedoCard } from './RedoCard'
 import { ScenesProposal } from './ScenesProposal'
@@ -151,6 +154,8 @@ export function ChapterRow({ info, total }: { info: ChapterRowInfo; total: numbe
   const setup = useGuided((s) => s.story?.setup)
   const plan = useGuided((s) => s.plan)
   const scenesLine = chapterScenesLine(planDamaged ? null : plan, setup, chapter.id)
+  const guide = useMemo(() => actGuideOf(plan), [plan])
+  const [actForm, setActForm] = useState(false)
 
   // Fix it and Open can point at this chapter (or one of its scenes): open it and scroll it into view.
   useEffect(() => {
@@ -172,6 +177,7 @@ export function ChapterRow({ info, total }: { info: ChapterRowInfo; total: numbe
   const items: (MenuItem | 'sep')[] = [
     { label: 'Move up', icon: <ArrowUp size={13} />, disabled: index === 0, onSelect: () => void store.patch([{ op: 'moveChapter', chapterId: chapter.id, index: index - 1 }]) },
     { label: 'Move down', icon: <ArrowDown size={13} />, disabled: index === total - 1, onSelect: () => void store.patch([{ op: 'moveChapter', chapterId: chapter.id, index: index + 1 }]) },
+    ...(guide ? [{ label: ACT_TEXT.actMenu, icon: <Layers size={13} />, disabled: blocked, onSelect: () => setActForm(true) } satisfies MenuItem] : []),
     'sep',
     { label: 'Redo with a note…', icon: <Pencil size={13} />, disabled: !canRedo || planOff, onSelect: () => plans.openDialog({ kind: 'redo', chapterId: chapter.id }) },
     { label: state === 'planned' ? 'Plan scenes again…' : 'Plan scenes…', icon: <ListTree size={13} />, disabled: !canPlanScenes || planOff, onSelect: () => plans.openDialog({ kind: 'scenes', chapterId: chapter.id }) },
@@ -257,6 +263,7 @@ export function ChapterRow({ info, total }: { info: ChapterRowInfo; total: numbe
       </div>
       {redo && <RedoCard proposal={redo} chapter={chapter} chapterNo={index + 1} />}
       {pending && <ScenesProposal proposal={pending} chapter={chapter} chapterNo={index + 1} />}
+      {guide && <ChapterActDialog open={actForm} onOpenChange={setActForm} guide={guide} chapterId={chapter.id} chapterNo={index + 1} title={chapter.title} label={chapter.act} />}
       <ChapterScenesDialog open={scenesForm} onOpenChange={setScenesForm} chapterId={chapter.id} chapterNo={index + 1} title={chapter.title} />
       <NameDialog open={adding} onOpenChange={setAdding} title="Add scene" label="Title" confirm="Add" onSubmit={(title) => void store.addScene(chapter.id, title)} />
       <ConfirmDialog
