@@ -6529,8 +6529,13 @@ LOCAL_NATIVE_TYPES = ("psoft", "delora", "hra")  # network types whose state fol
 
 def _state_step(folder) -> int | None:
     """The step in a state folder's name (state_000020 -> 20), None for any other name."""
-    name = Path(folder).name
-    return int(name[6:]) if name.startswith("state_") and name[6:].isdigit() else None
+    found = re.fullmatch(r"state_([0-9]+)", Path(folder).name)  # (ASCII digits only: str.isdigit takes others too)
+    return int(found.group(1)) if found else None
+
+
+def _under_root(path) -> Path:
+    """A path as the trainer sees it: a relative one is from ROOT (the job runs with cwd=ROOT), not this process's cwd."""
+    return ROOT / Path(path)
 
 
 def local_state_complete(folder, network_type: str = "") -> bool:
@@ -6545,13 +6550,19 @@ def local_state_complete(folder, network_type: str = "") -> bool:
 
 def local_states(job_folder, cfg: dict) -> tuple[Path | None, Path | None]:
     """(the highest-step complete state folder, the highest-numbered state folder complete or not) of a job folder:
-    the state_<step> folders only. Pure, no GPU; (None, None) when there are none or the folder cannot be listed."""
+    the state_<step> folders only, each one inside the job folder once resolved (a link out of it is passed over:
+    runplan.carries_on would refuse it at Start); paths are absolute (a relative folder is from ROOT). Equal steps
+    (state_20, state_000020): the six-digit name the trainer writes first, else by name. Pure, no GPU; (None, None)
+    when there are none or the folder cannot be listed."""
+    from rulztrainer.runplan import carries_on
+
+    job = _under_root(job_folder)
     try:
-        found = [(step, p) for p in Path(job_folder).iterdir() if p.is_dir()
+        found = [(step, p) for p in job.iterdir() if p.is_dir() and carries_on(job, str(p))
                  for step in [_state_step(p)] if step is not None]
     except OSError:
         return None, None
-    found.sort(key=lambda item: item[0], reverse=True)
+    found.sort(key=lambda item: (item[0], len(item[1].name) == 12, item[1].name), reverse=True)
     kind = str((cfg or {}).get("network_type") or "")
     newest = next((p for _, p in found if local_state_complete(p, kind)), None)
     return newest, (found[0][1] if found else None)
@@ -6575,8 +6586,8 @@ def local_continue_problem(cfg: dict, folder) -> str | None:
     if cfg.get("finetune") or cfg.get("race"):
         return "A fine-tune or a race keeps no training states, so there is nothing to continue from."
     try:
-        mine = (Path(str(out or TrainConfig.output_dir)) / str(cfg.get("job_name") or "")).resolve()
-        there = Path(folder).resolve()
+        mine = (_under_root(str(out or TrainConfig.output_dir)) / str(cfg.get("job_name") or "")).resolve()
+        there = _under_root(folder).resolve()
     except (OSError, RuntimeError, ValueError):
         return "The run's folder could not be worked out from its settings."
     if os.path.normcase(str(mine)) != os.path.normcase(str(there)):
@@ -6588,7 +6599,7 @@ def local_continue_problem(cfg: dict, folder) -> str | None:
 def local_run_settings(record: dict, folder) -> dict:
     """The whole settings of a run trained on this PC: its record's config_all, else the job folder's config.yaml;
     {} when only some of them were recorded (Queue again's whole-settings rule)."""
-    data, missing = history.full_config(record, folder, train_config_keys())
+    data, missing = history.full_config(record, _under_root(folder), train_config_keys())
     return data if data and not missing else {}
 
 
@@ -6632,7 +6643,7 @@ def continue_local_config(record: dict, folder, busy=None) -> dict:
     except Exception as exc:  # noqa: BLE001
         raise RunRefused(f"Could not open the settings: {exc}") from exc
     step = _state_step(newest)
-    notes = [f"Training carries on in {cfg.job_dir()}: the final LoRA, and the checkpoints and training states of the "
+    notes = [f"Training carries on in {_under_root(cfg.job_dir())}: the final LoRA, and the checkpoints and training states of the "
              "steps it reaches again, are replaced; the earlier logs are kept as segment files."]
     if step is not None and cfg.steps and step >= cfg.steps:
         notes.append(f"The run already reached its {cfg.steps} steps: raise Steps on Train to train further.")

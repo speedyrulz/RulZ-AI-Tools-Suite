@@ -324,3 +324,74 @@ def test_a_run_that_cannot_continue_is_not_looked_at_again_until_the_backstop(lw
     monkeypatch.setattr(lister, "_folder_stamp", lambda p: calls.append(p) or None)
     hold_over_local(lworld)
     assert can(lworld) is False and calls == []
+
+
+# ---------------------------------------------------------------- review fixes
+
+def test_a_relative_output_folder_is_from_root_not_from_the_process_folder(lworld, monkeypatch):
+    root = lworld.tmp / "root"
+    folder = root / "rel_out" / "alice"
+    folder.mkdir(parents=True)
+    (folder / "status.json").write_text(json.dumps({"run_id": "alice-1", "done": True}), encoding="utf-8")
+    state(folder, 20)
+    save_record(lworld, "alice-1", "alice", config_all=full(lworld, "alice", output_dir="rel_out"),
+                job_dir=str(folder))
+    elsewhere = lworld.tmp / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setattr(webui, "ROOT", root)
+    lworld.ui.hooks.app_root = root
+    monkeypatch.chdir(elsewhere)
+    assert can(lworld) is True
+    r = to_draft(lworld, "history:alice-1", "continue")
+    assert r.status_code == 200, r.text
+    cfg = lworld.ui.draft().config()
+    assert cfg.output_dir == "rel_out" and cfg.resume_state == str(folder / "state_000020")
+    assert Path(cfg.resume_state).is_absolute()
+    assert webui.newest_local_state(Path("rel_out") / "alice", {}) == folder / "state_000020"
+
+
+def test_a_state_that_is_a_link_out_of_the_job_folder_is_passed_over(tmp_path):
+    job = tmp_path / "job"
+    state(job, 10)
+    outside = state(tmp_path / "elsewhere", 20)
+    try:
+        (job / "state_000020").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        import subprocess
+
+        made = os.name == "nt" and subprocess.run(["cmd", "/c", "mklink", "/J", str(job / "state_000020"),
+                                                   str(outside)], capture_output=True).returncode == 0
+        if not made:  # (a junction needs no rights on Windows)
+            pytest.skip("symbolic links need extra rights here")
+    assert webui.newest_local_state(job, {}) == job / "state_000010"
+    assert webui.local_states(job, {})[1] == job / "state_000010"
+
+
+def test_state_names_take_ascii_digits_only_and_equal_steps_pick_the_trainers_name(tmp_path):
+    job = tmp_path / "job"
+    state(job, 10)
+    (job / "state_\u0662\u0660").mkdir(parents=True)  # (Arabic-Indic digits: str.isdigit() takes them)
+    assert webui._state_step(job / "state_\u0662\u0660") is None
+    assert webui.local_states(job, {})[1] == job / "state_000010"
+    for name in ("state_20", "state_000020", "state_0020"):
+        d = job / name
+        d.mkdir()
+        (d / "lora.safetensors").write_bytes(b"l")
+        (d / "train_state.pt").write_bytes(b"s")
+    assert webui.newest_local_state(job, {}) == job / "state_000020"
+    assert webui.local_states(job, {})[1] == job / "state_000020"
+    (job / "state_000020" / "train_state.pt").unlink()
+    assert webui.newest_local_state(job, {}) == job / "state_20"  # (else by name: the same each time)
+    assert webui.newest_local_state(job, {}) == job / "state_20"
+
+
+def test_the_cache_evicts_the_oldest_half_not_everything(lworld):
+    rec, folder = local_run(lworld)
+    assert can(lworld) is True
+    lister = lworld.ui.lister
+    lister._local = {("x", str(i)): (float(i), False, False, 0.0, None, None, None, None) for i in range(1001)}
+    kept = {k: v for k, v in lister._local.items()}
+    assert lister._can_continue_local(rec, folder) is True
+    assert 400 < len(lister._local) < 600
+    assert ("x", "1000") in lister._local and ("x", "0") not in lister._local
+    assert set(lister._local) - {(rec["id"], str(folder))} <= set(kept)
