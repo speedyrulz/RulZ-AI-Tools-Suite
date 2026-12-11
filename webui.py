@@ -25914,6 +25914,7 @@ def new_ui_hooks():
                  # ---- phase 3 release 2, stage 3d (the model link and the Civitai token)
                  check_link=lambda cfg: check_link_config(cfg),
                  link_clash=lambda link, file: link_clash_message(link, file),
+                 datasets_summary=lambda paths, control_dirs=None: datasets_summary(paths, control_dirs),
                  civitai_token_status=lambda: modellink.civitai_token_status(),
                  civitai_token_line=lambda: civitai_token_line(),
                  civitai_token_save=lambda value, remote: save_civitai_token_action(value, remote),
