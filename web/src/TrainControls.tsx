@@ -3,6 +3,7 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import * as I from './icons'
 import { draftStore } from './trainData'
+import { PICK_KEYS } from './pickEvents'
 import {
   controlKind, controlLabel, followsText, gpuLabel, itemLabel, itemState, numText, parseNumberText, sameValue, shortLabel, toggleDevice,
   type Item
@@ -52,6 +53,7 @@ function TextBox({ k, value, spec, disabled, label, mono, area, describedBy }: {
       area={area}
       rows={spec?.rows}
       mono={mono}
+      onEnter={PICK_KEYS.includes(k) ? () => { void draftStore.flush() } : undefined}
       onText={(t) => draftStore.set(k, t, true)}
     />
   )

@@ -81,6 +81,8 @@ def unlocked(monkeypatch):
     """The locks the click paths take, as no locks at all: what the concurrency tests must fail on."""
     monkeypatch.setattr(webui.JOB, "start_lock", contextlib.nullcontext())
     monkeypatch.setattr(webui.QUEUE, "lock", contextlib.nullcontext())
+    # the model cleanup lock (rulztrainer.modelstore) is held around every start and queue add too
+    monkeypatch.setattr(webui.modelstore, "start_guard", lambda **kw: contextlib.nullcontext())
 
 
 def meet(n: int, seconds: float = 1.5):

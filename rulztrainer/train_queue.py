@@ -30,6 +30,11 @@ class DuplicateJob(ValueError):
     """A run of that job name is already waiting in the queue."""
 
 
+class StartDeferred(Exception):
+    """Raised by advance's start(): not now, but not a failure either (models are being deleted on a rental). The run
+    stays first in the queue, the queue is not paused, and the next tick tries again."""
+
+
 def _lock_file(f) -> None:
     """Wait for the OS lock on an open file. The OS drops it if the holder dies, so a crash can't leave it stuck."""
     if sys.platform == "win32":
@@ -212,8 +217,12 @@ class TrainQueue:
             data = self._read()
             if data["paused"] or not data["waiting"]:
                 return None
-            entry = data["waiting"].pop(0)
-            ok, message = start(entry["config"])
+            entry = data["waiting"][0]
+            try:
+                ok, message = start(entry["config"])
+            except StartDeferred:
+                return None  # the queue file is left as it was: the run waits first in line
+            data["waiting"].pop(0)
             done = {k: v for k, v in entry.items() if k != "config"}
             if ok:
                 done["started"] = time.time()
