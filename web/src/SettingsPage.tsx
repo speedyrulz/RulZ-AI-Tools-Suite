@@ -292,7 +292,7 @@ export function SettingsPage() {
             <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setComfyEdit(true)}><I.Pencil className="rz-icon" aria-hidden />Edit the folder</button>
           </Card>
         )}
-        {stop && <ModelsCard />}
+        <ModelsCard />
         <Card title="Previous Runs folder" icon="Folder" note="Where the records of finished runs (and their kept pictures) are saved.">
           <p className="cv-sum st-path">{data.history.folder}{data.history.missing ? ' (not found)' : ''}</p>
           {data.history.moving && (

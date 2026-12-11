@@ -142,7 +142,7 @@ def test_custom_pick_needs_a_path_and_failed_config_passes_none(rental):
         raise ValueError("bad form")
 
     mc2, _, _ = make_cleanup(to_config=boom)
-    assert mc2.configs() == []
+    assert mc2.configs() is None
 
 
 def test_only_browser_events_are_wired_as_picks():
@@ -152,3 +152,36 @@ def test_only_browser_events_are_wired_as_picks():
     assert len(re.findall(r"cleanup\.picked\(\)", src)) == 1  # only the Wizard card click (a browser click)
     assert "on_value_change(f.cleanup" not in src and "on_value_change(lambda _: f.cleanup" not in src
     assert 'box.on("blur"' in src and 'box.on("keydown.enter"' in src
+
+
+def test_no_config_means_no_dialog_and_no_check(rental):
+    def boom():
+        raise ValueError("seed is empty")
+
+    mc, _, shown = make_cleanup(checklist=chk([entry("a")]), to_config=boom)
+    asyncio.run(mc.picked())
+    assert shown == [] and not mc.asked
+
+
+def test_card_protects_the_train_page_model():
+    c = chk([entry("a", needed_by="the new model", selectable=False, status="needed by the new model", ticked=False),
+             entry("b")])
+    rows = {r["id"]: r for r in webui.cleanup_rows(c, False, "set on the Train page")}
+    assert rows["a"]["status"] == "set on the Train page" and not rows["a"]["can_tick"]
+    rows = webui.cleanup_rows(c, True)
+    assert not any(r["can_tick"] or r["ticked"] for r in rows)
+    assert webui.cleanup_banner(c, True)[0] == "Your Train settings could not be read, so nothing is ticked."
+
+
+def test_card_refresh_and_delete_pass_the_form_config(monkeypatch):
+    seen = {}
+    mc, _, _ = make_cleanup(checklist=chk([entry("a")]), to_config=lambda: "CFG")
+
+    async def load(configs):
+        seen["load"] = configs
+        return chk([entry("a")])
+
+    mc.load = load
+    assert mc.configs() == ["CFG"]
+    asyncio.run(mc.load(mc.configs() or []))
+    assert seen["load"] == ["CFG"]
