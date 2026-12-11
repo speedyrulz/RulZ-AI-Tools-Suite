@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { gbOne, initialTicks, lockedReason, pickKey, resultText, shouldAsk, tickedIds, tickedTotal, toggle } from './models'
+import { gbOne, initialTicks, relabelOwn, lockedReason, pickKey, resultText, shouldAsk, tickedIds, tickedTotal, toggle } from './models'
 import type { Checklist, ModelEntry } from './models'
 
 const GB = 1024 ** 3
@@ -71,5 +71,14 @@ describe('the result text', () => {
   it('gives the error when nothing was deleted', () => {
     const r = resultText({ freed_bytes: 0, deleted: [], refused: [], failed: [], error: 'Nothing was deleted: a job is running.', unresolved: [] })
     expect(r.head).toBe('Nothing was deleted: a job is running.')
+  })
+})
+
+describe('the Settings list wording', () => {
+  it('calls the new pick what is set on the Train page', () => {
+    const l = relabelOwn(list([entry('b', 3, { needed_by: 'the new model', status: 'needed by the new model', selectable: false }), entry('a', 1, { needed_by: 'queued run x', status: 'needed by queued run x' })]))
+    expect(l.entries[0].status).toBe('set on the Train page')
+    expect(l.entries[0].needed_by).toBe('set on the Train page')
+    expect(l.entries[1].status).toBe('needed by queued run x')
   })
 })

@@ -10,7 +10,7 @@
 // - `skipped`, `overridden`, `notices` and `errors` of an answer are shown (marks under the control, else a toast).
 import { ApiError } from './api'
 import { sameValue } from './trainModel'
-import { notifyPick } from './pickEvents'
+import { notifyPick, PICK_KEYS } from './pickEvents'
 import type { Draft, Notice, PatchAnswer } from './trainTypes'
 
 export interface Net {
@@ -101,6 +101,8 @@ export class DraftStore {
   private pump: Promise<void> | null = null
   private fetching: Promise<void> | null = null
   private listeners = new Set<() => void>()
+  /** A model key typed into a box: it counts as a pick when the box is committed (flush: blur or Enter), not per key. */
+  private typedPicks = new Set<string>()
   private snapCache: DraftSnap | null = null
 
   constructor(private env: Env) {}
@@ -247,7 +249,9 @@ export class DraftStore {
       this.unwait(key)
       this.start()
     }
-    notifyPick(key) // (a person's change of the model; load, restore and replace never come through set)
+    // (a person's change of the model; load, restore and replace never come through set)
+    if (typed && PICK_KEYS.includes(key)) this.typedPicks.add(key)
+    else notifyPick(key)
   }
 
   /** The key is no longer inside a typed wait. */
@@ -348,6 +352,9 @@ export class DraftStore {
     for (const t of this.timers.values()) this.env.clearTimer(t)
     this.timers.clear()
     this.typed.clear()
+    const picks = [...this.typedPicks]
+    this.typedPicks.clear()
+    picks.forEach(notifyPick)
     return this.start()
   }
 

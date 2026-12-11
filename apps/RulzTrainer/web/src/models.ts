@@ -37,7 +37,9 @@ export interface DeleteResult {
 
 export const fetchList = (): Promise<Checklist> => getJson<Checklist>('/api/v1/models/downloaded')
 export const fetchChecklist = (draft: { id: string; rev: number }): Promise<Checklist> => sendJson<Checklist>('POST', '/api/v1/models/checklist', draft)
-export const deleteModels = (ids: string[], draft?: { id: string; rev: number }): Promise<DeleteResult> => sendJson<DeleteResult>('POST', '/api/v1/models/delete', { ids, ...(draft ?? {}) })
+/** `draft`: the Train draft whose model is kept. `manual`: a deletion from the Settings list (allowed with or without a draft). */
+export const deleteModels = (ids: string[], draft?: { id: string; rev: number }, manual = false): Promise<DeleteResult> =>
+  sendJson<DeleteResult>('POST', '/api/v1/models/delete', { ids, ...(draft ?? {}), ...(manual || !draft ? { manual: true } : {}) })
 export const saveAsk = (ask: boolean): Promise<{ ask_on_model_change: boolean }> => sendJson('PUT', '/api/v1/models/settings', { ask_on_model_change: ask })
 
 /** 12884901888 -> "12.0 GB" (one decimal, as the dialog shows sizes). */
@@ -45,6 +47,14 @@ export function gbOne(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '-'
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`
 }
+
+/** The Settings list is not about a "new model": what the server calls that is what is set on the Train page. */
+export function relabelOwn(list: Checklist): Checklist {
+  const own = (t: string) => t.split('needed by the new model').join('set on the Train page').split('the new model').join('set on the Train page')
+  return { ...list, entries: list.entries.map((e) => ({ ...e, needed_by: own(e.needed_by), status: own(e.status) })) }
+}
+
+export const DRAFT_UNREAD = 'Your Train settings could not be read, so nothing is ticked.'
 
 /** The ids ticked at the start: the server's default ticks, and only those that can be ticked at all. */
 export function initialTicks(list: Checklist): Set<string> {

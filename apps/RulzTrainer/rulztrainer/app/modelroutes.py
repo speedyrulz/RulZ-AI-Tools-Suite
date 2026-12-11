@@ -81,7 +81,8 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
 
     @api.post("/models/delete")
     def api_models_delete(body=Depends(json_body)) -> Response:
-        """{"ids": [...], "id"?, "rev"?}: delete the entries with these ids (rental only; modelstore checks everything
+        """{"ids": [...], "id", "rev"} (the draft the pick is on: its model is kept) or {"ids": [...], "manual": true} (the Settings
+        list; it may also name the draft, whose model is then kept): delete the entries with these ids (rental only; modelstore checks everything
         again under its lock). {"freed_bytes", "deleted", "refused": [[id, reason]], "failed": [[id, error]],
         "error", "unresolved"}."""
         if not isinstance(body, dict):
@@ -91,7 +92,13 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             raise ApiError(400, "bad_request", "ids is a list of model ids (text).")
         if not rental():
             raise ApiError(409, "refused", "Models are only deleted on a vast.ai rental, never on this PC.")
-        configs = configs_of({k: v for k, v in body.items() if k != "ids"}, set())
+        manual = body.get("manual")
+        if manual is not None and manual is not True:
+            raise ApiError(400, "bad_request", "manual is true, or left out.")
+        has_draft = "id" in body or "rev" in body
+        if not manual and not has_draft:
+            raise ApiError(400, "bad_request", 'Name the draft ({"id", "rev"}) the new pick is on, or send "manual": true.')
+        configs = configs_of({k: v for k, v in body.items() if k not in ("ids", "manual")}, set())
         result = modelstore.delete(ids, models_dir(), None, configs, vast=vast)
         return reply(result.to_dict())
 

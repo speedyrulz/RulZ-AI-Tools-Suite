@@ -12685,10 +12685,10 @@ def cleanup_gb(n: int | float) -> str:
     return f"{(n or 0) / CLEANUP_GB:.1f} GB"
 
 
-def cleanup_rows(chk: dict) -> list[dict]:
+def cleanup_rows(chk: dict, unreadable: bool = False, new_model_as: str = "") -> list[dict]:
     """The checklist's entries as rows to draw. can_tick: the box may be ticked at all (not needed, not downloading,
     nothing unresolved, no run or test going now)."""
-    blocked = bool(chk.get("busy")) or bool(chk.get("unresolved"))
+    blocked = bool(chk.get("busy")) or bool(chk.get("unresolved")) or unreadable
     rows = []
     for e in chk.get("entries", []):
         note = e.get("note") or ""
@@ -12696,7 +12696,8 @@ def cleanup_rows(chk: dict) -> list[dict]:
             note = (note + "; " if note else "") + "cannot be downloaded again"
         can = bool(e.get("selectable")) and not blocked
         rows.append({"id": e["id"], "label": e.get("label") or e["id"], "size_bytes": int(e.get("size_bytes") or 0),
-                     "size": cleanup_gb(e.get("size_bytes")), "note": note, "status": e.get("status") or "",
+                     "size": cleanup_gb(e.get("size_bytes")), "note": note,
+                     "status": (e.get("status") or "").replace("needed by the new model", new_model_as or "needed by the new model"),
                      "can_tick": can, "ticked": can and bool(e.get("ticked"))})
     return rows
 
@@ -12711,9 +12712,12 @@ def cleanup_total_text(count: int, size_bytes: int) -> str:
     return f"{count} ticked, {cleanup_gb(size_bytes)}" if count else "Nothing ticked"
 
 
-def cleanup_banner(chk: dict) -> list[str]:
+CLEANUP_UNREADABLE = "Your Train settings could not be read, so nothing is ticked."
+
+
+def cleanup_banner(chk: dict, unreadable: bool = False) -> list[str]:
     """Why nothing can be deleted now (a run or test going; some needs not worked out), one line each."""
-    lines = []
+    lines = [CLEANUP_UNREADABLE] if unreadable else []
     if chk.get("busy"):
         lines.append("Nothing can be deleted while this is going on: " + "; ".join(chk["busy"]) + ".")
     if chk.get("unresolved"):
@@ -12763,11 +12767,14 @@ class ModelCleanup:
             return (CUSTOM, path) if path else None
         return (preset, "")
 
-    def configs(self) -> list:
+    def configs(self) -> list | None:
+        """The new pick's config, or None when the form cannot build one (e.g. an emptied number box): then no dialog
+        is offered, since nothing would protect the model just picked."""
         try:
             return [self.f.to_config()]
-        except Exception:  # noqa: BLE001  modelstore then reports what it cannot tell
-            return []
+        except Exception as exc:  # noqa: BLE001
+            print(f"[model cleanup] no dialog: the form has no valid config yet ({exc})", file=sys.stderr)
+            return None
 
     async def load(self, configs) -> dict | None:
         try:
@@ -12803,6 +12810,8 @@ class ModelCleanup:
         if key is None or key in self.asked:
             return
         configs = self.configs()
+        if configs is None:
+            return
         chk = await self.load(configs)
         if self.pick_key() != key:  # another pick came while the list was read
             return
@@ -12942,7 +12951,10 @@ class ModelCleanup:
 
     async def refresh_card(self) -> None:
         c = self.card
-        chk = await self.load([])
+        configs = self.configs()  # the model set on the Train page stays protected
+        c["configs"] = configs
+        unreadable = configs is None
+        chk = await self.load(configs or [])
         if chk is None:
             return
         if not chk.get("on_rental"):
@@ -12951,10 +12963,10 @@ class ModelCleanup:
         settings = await run.io_bound(modelstore.load_settings)
         c["loaded"], c["chk"] = True, chk
         c["ask"].value = settings["ask_on_model_change"]
-        c["rows_data"] = cleanup_rows(chk)
+        c["rows_data"] = cleanup_rows(chk, unreadable, "set on the Train page")
         c["banner"].clear()
         with c["banner"]:
-            for line in cleanup_banner(chk):
+            for line in cleanup_banner(chk, unreadable):
                 ui.label(line).classes("rz-hint rz-warn")
         c["rows"].clear()
         with c["rows"]:
@@ -12982,7 +12994,11 @@ class ModelCleanup:
         if not ok:
             return
         c["delete"].set_enabled(False)
-        lines = await self.delete(ids, c["rows_data"], [])
+        configs = self.configs()  # read again now: the Train page may have changed since the list was drawn
+        if configs is None:
+            c["result"].text = CLEANUP_UNREADABLE
+            return
+        lines = await self.delete(ids, c["rows_data"], configs)
         c["result"].text = "\n".join(lines)
 
 
