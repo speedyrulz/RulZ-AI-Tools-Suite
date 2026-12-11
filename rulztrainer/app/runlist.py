@@ -277,6 +277,11 @@ class RunLister:
         except Exception:  # noqa: BLE001
             return set()
 
+    def _abs(self, folder) -> str:
+        """A job folder as the trainer sees it: a relative one is from the app's folder (the job runs there)."""
+        root = self.hooks.app_root
+        return str(Path(root) / Path(folder)) if root is not None else str(folder)
+
     def _can_continue_local(self, rec: dict, folder) -> bool:
         """Continue for a run trained on this PC (webui.local_continue): its job folder holds a complete saved training
         state. Kept like _can_continue: after HOLD_SECONDS only the job folder's and the highest-numbered state
@@ -297,7 +302,7 @@ class RunLister:
                 with self._lock:
                     self._local[key] = (now, False, False, kept[3], stamp, None, kept[6], None)
                 return False
-            folder_stamp, top_stamp = self._folder_stamp(str(folder)), self._folder_stamp(kept[6])
+            folder_stamp, top_stamp = self._folder_stamp(self._abs(folder)), self._folder_stamp(kept[6])
             if kept[5] == folder_stamp and kept[7] == top_stamp:
                 with self._lock:
                     self._local[key] = (now, kept[1], True, kept[3], stamp, folder_stamp, kept[6], top_stamp)
@@ -307,12 +312,13 @@ class RunLister:
         except Exception:  # noqa: BLE001
             newest, top, eligible = None, None, False
         top = str(top) if top is not None else None
-        folder_stamp = self._folder_stamp(str(folder)) if eligible else None  # (before the check: a change during it
+        folder_stamp = self._folder_stamp(self._abs(folder)) if eligible else None  # (before the check: a change during it
         top_stamp = self._folder_stamp(top) if eligible else None  # is seen next time)
         ok = newest is not None
         with self._lock:
-            if len(self._local) > 1000:
-                self._local.clear()
+            if len(self._local) > 1000:  # (the oldest half goes: clearing all would defeat the cache for a long list)
+                for k, _ in sorted(self._local.items(), key=lambda kv: kv[1][0])[:len(self._local) // 2]:
+                    del self._local[k]
             self._local[key] = (now, ok, bool(eligible), now, stamp, folder_stamp, top, top_stamp)
         return ok
 
