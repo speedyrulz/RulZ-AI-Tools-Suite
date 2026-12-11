@@ -23,6 +23,8 @@ GitHub release (`RulZ-Studio-Setup-<version>.exe`).
 | Qwen-Image 2.1 | Qwen-Image 2.1 | 1024 x 1024, 25 steps | Has a negative prompt |
 | Qwen-Image 2.1 Turbo | Qwen-Image 2.1 | 1024 x 1024 | Has a negative prompt |
 | MiniMax H3 Image | MiniMax H3 Image | 1440 x 1440, 6 steps | Needs about 36 GiB of free RAM to load |
+| MiniMax H3 video, text | MiniMax H3 Video | 1024 x 1024, 5 s (124 frames), 6 steps | Video page; RTX 50 card only; about 40 GiB of RAM; has sound |
+| MiniMax H3 video, reference picture | MiniMax H3 Video | 1024 x 1024, 5 s (124 frames), 6 steps | Video page; same needs, plus one reference picture |
 
 Each recipe names default model files; the **Model** picker on the Create page lists the other files the server has.
 
@@ -30,13 +32,14 @@ Edit recipes (used by the Edit page):
 
 | Edit | Krea 2 Turbo | Qwen-Image 2.1 and Turbo | MiniMax H3 Image | Model only |
 | --- | --- | --- | --- | --- |
-| Image to image | Yes | Yes | Untested | |
-| Inpaint | Yes | Yes | Untested | |
-| Upscale | Yes | Yes | Untested | 4x-UltraSharpV2, no model pass |
-| Edit with a prompt | | Yes (Turbo tested, base untested) | | |
+| Image to image | Yes | Yes | Yes | |
+| Inpaint | Yes | Yes | Yes (weak quality) | |
+| Upscale | Yes | Yes | Yes | 4x-UltraSharpV2, no model pass |
+| Edit with a prompt | | Yes | | |
 
-**Edit with a prompt** is Qwen-Image 2.1 only: Krea 2 ignores the reference picture. The MiniMax H3 Image edits and
-the base (non-Turbo) Qwen edit have never been run.
+**Edit with a prompt** is Qwen-Image 2.1 only: Krea 2 ignores the reference picture. Every edit above was rendered in
+a live test. MiniMax H3 Image inpaint keeps every pixel outside the mask, but what it draws inside often strays from
+the prompt (other clothes, extra jewellery).
 
 ## Pages
 
@@ -57,6 +60,7 @@ the base (non-Turbo) Qwen edit have never been run.
 
   Results go to the gallery tagged `edit` and `edit: <kind>`, linked to the picture they came from. The Edit page has its own LoRA stack,
   seed, picture count and card choice; it starts on the card that made the picture.
+- **Video:** make a clip with MiniMax H3. See [Video](#video) below.
 - **Test:** try a LoRA in a grid. Four kinds:
   - **Strength sweep:** one LoRA at several strengths (0, 0.25, 0.5, 0.75, 1.0, 1.25 by default), same seeds.
   - **Checkpoint compare:** the files a training run saved (grouped by the step number at the end of the name), or
@@ -76,8 +80,39 @@ the base (non-Turbo) Qwen edit have never been run.
   new seed. Rate (stars), tag, move to the Recycle Bin, send pictures to RulZ Image Tournament or RulZ Image Grid,
   or **Open in ComfyUI** (opens the server's page and shows the file, which carries its workflow, in Explorer).
   Grids have a badge and their own filter (**Grids only**); **Show pictures** lists a test's cells, and **Test these
-  settings** opens a picture's settings on the Test page.
+  settings** opens a picture's settings on the Test page. Clips have a film badge with their length and their own
+  filter (**Videos only**); see Video below for what the detail view does with them.
 - **Settings:** servers, library folder, RAM safety margin, default card, theme.
+
+## Video
+
+The **Video** page (between Edit and Test) makes a clip with MiniMax H3, using the Pika H3 Flex adapter and six
+sampling steps. A 5 second clip took about four minutes in the live tests (231 s for text mode). Two modes:
+
+- **Text:** the prompt alone.
+- **Reference picture:** one picture the clip starts from and keeps the look of. Open a file, or press **Make a
+  video** on a picture in the Gallery. There is no first-frame mode and no extending of a clip.
+
+**Length** is in seconds (1 to 15, default 5). The model takes lengths of 17 k + 5 frames at 24 frames per second, so
+the page rounds up and shows the frames: 5 s is 124 frames, 15 s is 362. The other settings are size presets, a seed
+(random, fixed, or **Same as last**), LoRAs trained for MiniMax H3 video (the adapter file is never offered as a
+LoRA), and under **Advanced** the knots (the six sigma steps, `1000, 750, 500, 250, 100, 40, 0`) and the adapter
+file. The preview pane shows the latest preview frame, the step and the time left; once sampling is over the
+clip is decoded, which is silent for about a minute and shows **Decoding**. The finished clip plays in the pane,
+with its sound.
+
+What it needs:
+
+- An **RTX 50 card** (the text encoder is nvfp4). Studio never sends a clip to another card: a job waits, and a job
+  pinned to another card fails with a message that says so.
+- About **52 GiB of free WSL RAM**: 40 GiB for the models plus the RAM safety margin in Settings (12 GiB by default).
+- On the server: the **WAS node suite** (the `WASPikaH3FlexLoRA` and `WASPikaH3FlexSampling` nodes) and the **Pika H3
+  Flex adapter** file in the server's `loras` folder. The recipe check names whatever is missing.
+
+In the Gallery a clip has a player (with sound), its settings, **Use these settings** and **Same with a new seed** (both
+go back to the Video page), rating, tags and the Recycle Bin. Image Tournament, Image Grid, Edit and Test take
+pictures only, so they are switched off for clips. A clip has no thumbnail file: the tile shows its first frame in a
+small muted player, and shows it only once it scrolls into view. Create, Edit and Test never list the video recipes.
 
 ## Servers
 
@@ -97,7 +132,7 @@ Studio reads the servers set up in RulZ ComfyUI Launcher, and you can add others
 - **Free VRAM is not a rule.** ComfyUI keeps the last models on the card and frees them only when the next job asks,
   so free VRAM is shown on the Queue page but never makes a job wait.
 - **nvfp4 recipes** (Krea 2 Turbo, MiniMax H3 Image) prefer an RTX 50 card; after that, the server measured faster
-  for that recipe, then the one with fewer jobs.
+  for that recipe, then the one with fewer jobs. **Video recipes** are stricter: only an RTX 50 card, never another.
 
 ## Where things are kept
 

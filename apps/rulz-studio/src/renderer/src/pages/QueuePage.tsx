@@ -1,11 +1,14 @@
 import type { Job, ServerConfig, ServerStatus } from '@shared/types'
-import { AlertTriangle, ListOrdered, Trash2, X } from 'lucide-react'
-import { useState } from 'react'
+import { isVideoTask } from '@shared/video'
+import { AlertTriangle, Film, ListOrdered, Trash2, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { videoTimeLeft } from '../lib/video'
+import { useCatalog } from '../stores/catalog'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, PageTitle, ProgressBar, StatusChip } from '../components/ui'
 import { api } from '../lib/api'
 import { serverLabel } from '../lib/create'
 import { formatGiB, formatMiB } from '../lib/format'
-import { STATE_LABELS, groupBatches, isActive, isFinished, jobFraction, stateTone } from '../lib/jobs'
+import { STATE_LABELS, batchTitle, groupBatches, isActive, isFinished, jobFraction, stateTone } from '../lib/jobs'
 import { useJobs } from '../stores/jobs'
 import { useServers } from '../stores/servers'
 
@@ -53,17 +56,30 @@ function ServerCard({ server, status }: { server: ServerConfig; status: ServerSt
 function JobRow({ job, serverName }: { job: Job; serverName: string | undefined }) {
   const preview = useJobs((s) => s.previews[job.id])
   const cancel = useJobs((s) => s.cancel)
-  const thumb = preview ?? (job.state === 'done' && job.resultIds[0] ? api().library.mediaUrl(job.resultIds[0], true) : undefined)
+  const video = useCatalog((s) => isVideoTask(s.recipes.find((r) => r.id === job.settings.recipeId)?.task))
+  const [now, setNow] = useState(() => Date.now())
+  const running = video && job.state === 'running'
+  useEffect(() => {
+    if (!running) return
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [running])
+  const left = video ? videoTimeLeft(job, now) : null
+  // A finished clip has no thumbnail file: the tile shows a film icon instead.
+  const thumb = preview ?? (!video && job.state === 'done' && job.resultIds[0] ? api().library.mediaUrl(job.resultIds[0], true) : undefined)
   return (
     <li className="flex items-center gap-3 rounded-lg border border-border bg-panel-2 p-2">
-      <div className="size-14 shrink-0 overflow-hidden rounded-md bg-media">
-        {thumb && <img src={thumb} alt="" className="size-full object-contain" />}
+      <div className="flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-md bg-media">
+        {thumb ? <img src={thumb} alt="" className="size-full object-contain" /> : video && <Film size={20} className="text-faint" />}
       </div>
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={stateTone(job.state)}>{STATE_LABELS[job.state]}</Badge>
-          <span className="text-xs text-faint tabular-nums">Picture {job.index + 1}</span>
+          <span className="text-xs text-faint tabular-nums">
+            {video ? 'Clip' : 'Picture'} {job.index + 1}
+          </span>
           {serverName && <span className="text-xs text-faint">{serverName}</span>}
+          {left && <span className="text-xs text-muted tabular-nums">{left}</span>}
         </div>
         {isActive(job) && job.state !== 'waiting' && <ProgressBar value={jobFraction(job)} />}
         {job.waitReason && job.state === 'waiting' && (
@@ -92,6 +108,7 @@ export function QueuePage() {
   const cancelAll = useJobs((s) => s.cancelAll)
   const clearFinished = useJobs((s) => s.clearFinished)
   const [confirmAll, setConfirmAll] = useState(false)
+  const recipes = useCatalog((s) => s.recipes)
   const groups = groupBatches(jobs)
   const nameOf = (id: string | undefined): string | undefined => {
     const s = servers.find((x) => x.id === id)
@@ -129,7 +146,7 @@ export function QueuePage() {
           {groups.map((g) => (
             <Card
               key={g.batchId}
-              title={`Batch of ${g.jobs.length} picture${g.jobs.length === 1 ? '' : 's'}`}
+              title={batchTitle(g.jobs.length, isVideoTask(recipes.find((r) => r.id === g.jobs[0].settings.recipeId)?.task))}
               description={
                 String(g.jobs[0].settings.values.prompt ?? '').slice(0, 120) ||
                 `${g.done} done, ${g.active} active${g.failed ? `, ${g.failed} failed` : ''}`

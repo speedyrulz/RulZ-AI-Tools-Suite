@@ -13,6 +13,10 @@ export const recipes = createRecipes(RECIPES_DIR)
 export const objectInfo = JSON.parse(readFileSync(join(FIXTURES_DIR, 'object_info.json'), 'utf8')) as Record<string, unknown>
 
 export const RECIPE_IDS = ['krea2-turbo-t2i', 'minimax-h3-image-t2i', 'qwen21-t2i', 'qwen21-turbo-t2i']
+/** M4: the two video recipes (text, and one reference picture). */
+export const VIDEO_IDS = ['minimax-h3-video-r2v', 'minimax-h3-video-t2v']
+export const GOLDEN_IDS = [...RECIPE_IDS, ...VIDEO_IDS]
+export const EXAMPLE_REF = `input:${'b'.repeat(64)}`
 export const GOLDEN_CASES = ['plain', 'loras', 'combined'] as const
 export type GoldenCase = (typeof GOLDEN_CASES)[number]
 
@@ -43,7 +47,9 @@ export function goldenSettings(recipe: Recipe, c: GoldenCase): JobSettings {
     if (has('steps')) values.steps = 12
     if (has('negative')) values.negative = 'blurry, low quality'
     if (has('guidance')) values.guidance = 2.5
+    if (has('length')) values.length = 90
   }
+  if (has('image')) values.image = EXAMPLE_REF
   const loras: JobSettings['loras'] =
     c === 'loras'
       ? [
@@ -69,7 +75,8 @@ export function modelListsFromFixture(): Record<string, string[]> {
     diffusion_models: list('UNETLoader', 'unet_name'),
     text_encoders: list('CLIPLoader', 'clip_name'),
     vae: list('VAELoader', 'vae_name'),
-    loras: list('LoraLoaderModelOnly', 'lora_name')
+    // the Pika adapter is a "loras" model too (its node declares the list as COMBO,STRING)
+    loras: [...list('LoraLoaderModelOnly', 'lora_name'), 'h3video/pika_h3_flex_ref2va_v1_bf16.safetensors']
   }
 }
 

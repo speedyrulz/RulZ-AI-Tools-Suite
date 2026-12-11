@@ -37,6 +37,15 @@ export function makeGridPng(width = 64, height = 48, marker = 0): Uint8Array {
   return b
 }
 
+/** An MP4 as far as the library looks: a box size, 'ftyp', a brand, and a marker byte (it is never decoded). */
+export function makeMp4(marker = 0, size = 64): Uint8Array {
+  const b = new Uint8Array(Math.max(size, 24))
+  new DataView(b.buffer).setUint32(0, 24)
+  b.set([0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d], 4) // 'ftypisom'
+  b[23] = marker
+  return b
+}
+
 export function makeTempDir(prefix = 'rulz-studio-test-'): string {
   return mkdtempSync(join(tmpdir(), prefix))
 }
@@ -63,6 +72,10 @@ export interface FakeComfyOptions {
   outputNode?: string
   /** Pictures written per job. */
   outputs?: number
+  /** 'video': the output node writes one .mp4 (history kind 'video' with SaveVideo's metadata) instead of pictures. */
+  outputKind?: 'image' | 'video'
+  /** The metadata the fake gives a video in its history (default 1024x1024, 124 frames at 24 fps). Null: none. */
+  videoMeta?: NonNullable<HistoryEntry['outputs'][string][number]['meta']> | null
   /** When set, queued jobs start and finish by themselves, one at a time, each taking this many ms. */
   autoMs?: number
 }
@@ -82,6 +95,8 @@ export class FakeComfy implements ComfyClient {
   stats: SystemStats
   autoMs?: number
   outputs: number
+  outputKind: 'image' | 'video'
+  videoMeta: NonNullable<HistoryEntry['outputs'][string][number]['meta']> | null
   outputNode: string
   pending: QItem[] = []
   running: QItem[] = []
@@ -128,6 +143,8 @@ export class FakeComfy implements ComfyClient {
     this.clientId = opts.clientId ?? `studio-${name}`
     this.outputNode = opts.outputNode ?? '9'
     this.outputs = opts.outputs ?? 1
+    this.outputKind = opts.outputKind ?? 'image'
+    this.videoMeta = opts.videoMeta === undefined ? { width: 1024, height: 1024, duration: 124 / 24, fps: 24, frames: 124 } : opts.videoMeta
     this.autoMs = opts.autoMs
     this.stats = {
       comfyVersion: '0.0.0-test',
@@ -305,10 +322,17 @@ export class FakeComfy implements ComfyClient {
     const subfolder = slash >= 0 ? prefix.slice(0, slash) : ''
     const base = slash >= 0 ? prefix.slice(slash + 1) : prefix
     const outs: HistoryEntry['outputs'][string] = []
-    for (let i = 1; i <= this.outputs; i++) {
-      const filename = `${base}_${String(i).padStart(5, '0')}_.png`
-      this.files.set(`${subfolder}/${filename}`, makePng(64, 48, i))
-      outs.push({ filename, subfolder, type: 'output', kind: 'image' })
+    if (this.outputKind === 'video') {
+      // SaveVideo: the file sits under `images` with animated:[true] and metadata (parse.ts classifies the .mp4 as video)
+      const filename = `${base}_00001_.mp4`
+      this.files.set(`${subfolder}/${filename}`, makeMp4(1))
+      outs.push({ filename, subfolder, type: 'output', kind: 'video', ...(this.videoMeta ? { meta: { ...this.videoMeta } } : {}) })
+    } else {
+      for (let i = 1; i <= this.outputs; i++) {
+        const filename = `${base}_${String(i).padStart(5, '0')}_.png`
+        this.files.set(`${subfolder}/${filename}`, makePng(64, 48, i))
+        outs.push({ filename, subfolder, type: 'output', kind: 'image' })
+      }
     }
     const t = Date.now()
     this.addHistory({

@@ -9,6 +9,7 @@ import { resetGalleryModule, useGallery } from '@renderer/stores/gallery'
 import { useJobs } from '@renderer/stores/jobs'
 import { useServers } from '@renderer/stores/servers'
 import { resetTestsModule, useTests } from '@renderer/stores/tests'
+import { useVideo } from '@renderer/stores/video'
 
 export interface Harness {
   fake: FakeStudio
@@ -17,11 +18,11 @@ export interface Harness {
 }
 
 /** A fresh fake API and empty stores, loaded the way the app starts. */
-export async function boot(): Promise<Harness> {
+export async function boot(opts: { withVideo?: boolean } = {}): Promise<Harness> {
   resetCreateModule()
   resetGalleryModule()
   resetTestsModule()
-  const fake = createFakeStudio()
+  const fake = createFakeStudio(opts)
   setApi(fake)
   const errors: string[] = []
   const infos: string[] = []
@@ -33,6 +34,7 @@ export async function boot(): Promise<Harness> {
   useCreate.setState(useCreate.getInitialState(), true)
   useGallery.setState(useGallery.getInitialState(), true)
   useTests.setState(useTests.getInitialState(), true)
+  useVideo.setState(useVideo.getInitialState(), true)
   await bootStores()
   // Folder lists load without being awaited by init.
   await Promise.resolve()

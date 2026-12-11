@@ -92,6 +92,24 @@ export function makeUpscaleRecipe(): Recipe {
   return r
 }
 
+/** A video recipe (M4): its output node is a SaveVideo, and its only variant needs an RTX 50 card. */
+export function makeVideoRecipe(): Recipe {
+  const r = makeRecipe()
+  r.id = 'test-video'
+  r.family = 'testvideo'
+  r.task = 'text-to-video'
+  r.label = 'Test Video'
+  r.graph['9'] = { class_type: 'SaveVideo', inputs: { filename_prefix: 'RulZ Studio/x', video: ['3', 0], format: 'auto', codec: 'auto' } }
+  r.params = [...PROMPT_SEED]
+  r.variants = [{ ...r.variants[0], id: 'rtx50', label: 'RTX 50', ramGiB: 40, vramMiB: 14000, prefersNvfp4: true, requiresRtx50: true }]
+  r.output.kind = 'video'
+  return r
+}
+
+export function makeVideoSettings(over: Partial<JobSettings> = {}): JobSettings {
+  return makeSettings({ recipeId: 'test-video', variantId: 'rtx50', values: { prompt: 'a gull over the sea', seed: 5, width: 1024, height: 1024, length: 124 }, ...over })
+}
+
 export function makeSettings(over: Partial<JobSettings> = {}): JobSettings {
   return {
     recipeId: 'test-recipe',
@@ -115,7 +133,8 @@ export function createFakeRecipes(): FakeRecipeService {
   recipe.params = [...PROMPT_SEED]
   const edit = makeEditRecipe()
   const upscale = makeUpscaleRecipe()
-  const all = [recipe, edit, upscale]
+  const video = makeVideoRecipe()
+  const all = [recipe, edit, upscale, video]
   const svc: FakeRecipeService = {
     buildCalls: [],
     list: () => all,

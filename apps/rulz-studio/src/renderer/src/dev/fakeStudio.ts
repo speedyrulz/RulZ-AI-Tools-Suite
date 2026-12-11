@@ -253,6 +253,12 @@ export const FAKE_LORAS: LoraInfo[] = [
   { file: 'misc/example_unknown.safetensors', familySource: 'unknown', adapter: 'unknown', triggers: [], triggerSource: 'none', sizeBytes: 90_000_000 }
 ]
 
+/** M4: one video LoRA, and the Pika adapter file that lives in the same folder (the Video page must not offer it). */
+const VIDEO_LORAS: LoraInfo[] = [
+  { file: 'h3video/example_motion.safetensors', family: 'minimax-h3-video', familySource: 'notes', adapter: 'lora', triggers: ['examplemotion'], triggerSource: 'studio', sizeBytes: 120_000_000 },
+  { file: 'h3video/example-pika-h3-flex.safetensors', family: 'minimax-h3-video', familySource: 'folder', adapter: 'lora', triggers: [], triggerSource: 'none', sizeBytes: 400_000_000 }
+]
+
 /** Saved steps of two training runs and one of unknown family, for the Test page's checkpoint compare. */
 const CHECKPOINT_LORAS: LoraInfo[] = [
   ...[500, 1000, 1500, 2000].map((n): LoraInfo => ({ file: `krea2/example-run-a_${String(n).padStart(6, '0')}.safetensors`, family: 'krea2', familySource: 'notes', adapter: 'lora', triggers: ['examplerun'], triggerSource: 'studio', sizeBytes: 150_000_000 })),
@@ -267,10 +273,11 @@ const FILES: Record<string, string[]> = {
     'qwen21/example-qwen21-base.safetensors',
     'qwen21/example-qwen21-turbo.safetensors',
     'h3image/example-h3-image.safetensors',
-    'h3image/example-h3-image-turbo.safetensors'
+    'h3image/example-h3-image-turbo.safetensors',
+    'h3video/example-h3-video.safetensors'
   ],
   text_encoders: ['example-krea2-te.safetensors', 'example-qwen21-te.safetensors', 'example-h3-te.safetensors'],
-  vae: ['example-krea2-vae.safetensors', 'example-qwen21-vae.safetensors', 'example-h3-vae.safetensors'],
+  vae: ['example-krea2-vae.safetensors', 'example-qwen21-vae.safetensors', 'example-h3-vae.safetensors', 'example-h3-video-vae.safetensors', 'example-h3-audio-vae.safetensors'],
   loras: FAKE_LORAS.map((l) => l.file),
   upscale_models: ['example-upscaler-4x.pth']
 }
@@ -330,6 +337,80 @@ FAKE_RECIPES.push(
   editRecipe('minimax-h3-image-i2i', FAKE_RECIPES[3], 'i2i', { untested: true }),
   UPSCALE_MODEL_RECIPE
 )
+
+// M4: the two MiniMax H3 video recipes (made-up files, like the rest of this file).
+const VIDEO_KNOTS = '1000, 750, 500, 250, 100, 40, 0'
+const VIDEO_SLOTS: RecipeSummary['modelSlots'] = [
+  { slot: 'diffusion', label: 'Diffusion model', target: { node: '1', input: 'unet_name' }, folder: 'diffusion_models' },
+  { slot: 'textEncoder', label: 'Text encoder', target: { node: '2', input: 'clip_name' }, folder: 'text_encoders' },
+  { slot: 'vae', label: 'VAE', target: { node: '3', input: 'vae_name' }, folder: 'vae' },
+  { slot: 'audioVae', label: 'Audio VAE', target: { node: '4', input: 'vae_name' }, folder: 'vae', filter: 'audio' },
+  { slot: 'adapter', label: 'Adapter file', target: { node: '5', input: 'lora_name' }, folder: 'loras', filter: 'pika' }
+]
+
+function videoRecipe(id: string, task: 'text-to-video' | 'reference-to-video', label: string): RecipeSummary {
+  return {
+    id,
+    version: 1,
+    family: 'minimax-h3-video',
+    label,
+    task,
+    params: [
+      param('prompt', 'Prompt', 'text', ''),
+      param('seed', 'Seed', 'seed', 0),
+      param('width', 'Width', 'int', 1024, { min: 256, max: 1536, step: 32 }),
+      param('height', 'Height', 'int', 576, { min: 256, max: 1536, step: 32 }),
+      param('length', 'Length (frames)', 'int', 124, { min: 22, max: 362, step: 17 }),
+      param('knots', 'Knots', 'text', VIDEO_KNOTS, { advanced: true }),
+      ...(task === 'reference-to-video' ? [param('image', 'Reference picture', 'image', '')] : [])
+    ],
+    modelSlots: VIDEO_SLOTS,
+    variants: [
+      {
+        id: 'default',
+        label: 'Pruned (int8), RTX 50',
+        models: {
+          diffusion: 'h3video/example-h3-video.safetensors',
+          textEncoder: 'example-h3-te.safetensors',
+          vae: 'example-h3-video-vae.safetensors',
+          audioVae: 'example-h3-audio-vae.safetensors',
+          adapter: 'h3video/example-pika-h3-flex.safetensors'
+        },
+        defaults: {},
+        ramGiB: 40,
+        vramMiB: 14336,
+        prefersNvfp4: true,
+        requiresRtx50: true
+      }
+    ],
+    sizes: [
+      [1024, 576],
+      [768, 448],
+      [576, 1024]
+    ]
+  }
+}
+
+export const FAKE_VIDEO_RECIPES: RecipeSummary[] = [
+  videoRecipe('minimax-h3-video-t2v', 'text-to-video', 'MiniMax H3 video, text'),
+  videoRecipe('minimax-h3-video-r2v', 'reference-to-video', 'MiniMax H3 video, reference picture')
+]
+FAKE_RECIPES.push(...FAKE_VIDEO_RECIPES)
+
+/** A finished 5 second clip for the Gallery (the fake has no real mp4; the tile and player are drawn all the same). */
+export function makeVideoItem(): LibraryItem {
+  const recipe = FAKE_VIDEO_RECIPES[0]
+  const base = makeItem(7, recipe, SERVERS[0], 'a sailor walks along a harbour wall at dusk, gulls overhead')
+  return {
+    ...base,
+    id: '20261210-120007-ab7c-1',
+    file: 'D:\\Example\\RulZ Studio\\20261210-120007-ab7c-1.mp4',
+    sidecar: 'D:\\Example\\RulZ Studio\\20261210-120007-ab7c-1.json',
+    kind: 'video',
+    video: { fps: 24, frames: 124, durationS: 124 / 24 },
+    settings: { ...base.settings, values: { ...base.settings.values, length: 124, knots: VIDEO_KNOTS }, models: { ...base.settings.models } }
+  }
+}
 
 function makeItem(i: number, recipe: RecipeSummary, server: ServerConfig, prompt: string, extra: Partial<LibraryItem> = {}): LibraryItem {
   const jobId = `20261210-1200${String(i).padStart(2, '0')}-ab${i}c`
@@ -549,7 +630,8 @@ function refreshNeedsGrid(t: TestStatus): void {
   t.needsGrid = !t.run.gridItemId && t.cells.length > 0 && t.cells.every(isFinishedCell) && t.cells.some((c) => c.state === 'done')
 }
 
-export function createFakeStudio(): FakeStudio {
+/** `withVideo` adds the two video LoRA files and one finished clip (the tests of the other pages leave it off). */
+export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio {
   const state: FakeState = {
     servers: structuredClone(SERVERS),
     statuses: [
@@ -581,6 +663,11 @@ export function createFakeStudio(): FakeStudio {
     nextPick: null
   }
   state.loras.push(...structuredClone(CHECKPOINT_LORAS))
+  if (opts.withVideo) {
+    state.loras.push(...structuredClone(VIDEO_LORAS))
+    state.files.loras = state.loras.map((l) => l.file)
+    state.items.unshift(makeVideoItem())
+  }
 
   const jobsCbs = new Set<Listener<Job[]>>()
   const previewCbs = new Set<Listener<PreviewFrame>>()
@@ -617,7 +704,10 @@ export function createFakeStudio(): FakeStudio {
         batchId: running.batchId,
         settings: structuredClone(running.settings),
         sentPrompt: running.sentPrompt,
-        createdAt: Date.now()
+        createdAt: Date.now(),
+        ...(recipe.task === 'text-to-video' || recipe.task === 'reference-to-video'
+          ? { kind: 'video' as const, video: { fps: 24, frames: Number(running.settings.values.length ?? 124), durationS: Number(running.settings.values.length ?? 124) / 24 } }
+          : {})
       })
       state.items.unshift(item)
       running.state = 'done'

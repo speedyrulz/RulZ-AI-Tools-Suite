@@ -18,21 +18,23 @@ function SelectionBar() {
   if (selected.length === 0) return null
   const n = selected.length
   const noun = n === 1 ? 'picture' : 'pictures'
-  const disabledTip = (label: string): string => `${label} is not installed`
+  const items = useGallery((s) => s.items)
+  const hasVideo = items.some((i) => i.kind === 'video' && selected.includes(i.id))
+  const disabledTip = (label: string): string => (hasVideo ? `${label} takes pictures only: deselect the videos` : `${label} is not installed`)
   return (
     <div className="flex flex-wrap items-center gap-3 border-b border-border bg-panel-2 px-6 py-2">
       <span className="text-[13px] font-medium tabular-nums">{n} selected</span>
-      <Tooltip content={targets.imageTournament ? 'Send the selected pictures' : disabledTip('Image Tournament')}>
+      <Tooltip content={targets.imageTournament && !hasVideo ? 'Send the selected pictures' : disabledTip('Image Tournament')}>
         <span tabIndex={0}>
-          <Button size="sm" disabled={!targets.imageTournament} onClick={() => void guard(() => api().handoff.imageTournament(selected))}>
+          <Button size="sm" disabled={hasVideo || !targets.imageTournament} onClick={() => void guard(() => api().handoff.imageTournament(selected))}>
             <Send size={14} />
             Send to Image Tournament
           </Button>
         </span>
       </Tooltip>
-      <Tooltip content={targets.imageGrid ? 'Send the selected pictures' : disabledTip('Image Grid')}>
+      <Tooltip content={targets.imageGrid && !hasVideo ? 'Send the selected pictures' : disabledTip('Image Grid')}>
         <span tabIndex={0}>
-          <Button size="sm" disabled={!targets.imageGrid} onClick={() => void guard(() => api().handoff.imageGrid(selected))}>
+          <Button size="sm" disabled={hasVideo || !targets.imageGrid} onClick={() => void guard(() => api().handoff.imageGrid(selected))}>
             <Images size={14} />
             Send to Image Grid
           </Button>

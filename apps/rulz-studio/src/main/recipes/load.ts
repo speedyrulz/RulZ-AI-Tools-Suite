@@ -7,10 +7,10 @@ import { isLink, isRecord } from './objectInfo'
 
 const PARAM_KEYS: ParamKey[] = [
   'prompt', 'negative', 'seed', 'steps', 'guidance', 'sampler', 'scheduler', 'width', 'height', 'shift',
-  'image', 'mask', 'denoise', 'maskGrow', 'maskBlend'
+  'image', 'mask', 'denoise', 'maskGrow', 'maskBlend', 'length', 'knots'
 ]
 const KINDS = ['text', 'int', 'float', 'choice', 'seed', 'image', 'mask']
-const TASKS: RecipeTask[] = ['text-to-image', 'image-to-image', 'inpaint', 'upscale', 'edit']
+const TASKS: RecipeTask[] = ['text-to-image', 'image-to-image', 'inpaint', 'upscale', 'edit', 'text-to-video', 'reference-to-video']
 /** A recipe of this family has no diffusion model, so no prompt or seed. */
 const NO_DIFFUSION_FAMILY = 'upscale-model'
 const FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'checkpoints', 'loras', 'upscale_models']
@@ -34,6 +34,11 @@ export function paramValueProblem(p: RecipeParam, v: unknown): string | undefine
       if (p.kind === 'seed' && v < 0) return 'must not be negative'
       if (p.min !== undefined && v < p.min) return `is below the minimum ${p.min}`
       if (p.max !== undefined && v > p.max) return `is above the maximum ${p.max}`
+      // a whole-number param with a step takes only its steps (the video length is 17 k + 5 frames)
+      // (the size params have their own step check with its own message)
+      if (p.kind === 'int' && p.key !== 'width' && p.key !== 'height' && p.step !== undefined && p.step > 1 && (v - (p.min ?? 0)) % p.step !== 0) {
+        return `must be ${p.min ?? 0} plus a multiple of ${p.step}`
+      }
       return undefined
     }
   }
@@ -97,8 +102,11 @@ export function validateRecipe(raw: unknown, fileId: string): string[] {
   // task rules: which picture params a recipe has, and the node class each one writes into
   const nImage = params.filter((p) => p?.key === 'image').length
   const nMask = params.filter((p) => p?.key === 'mask').length
-  if (r.task === 'text-to-image') {
-    if (nImage || nMask) bad.push('a text-to-image recipe has no image or mask param')
+  if (r.task === 'text-to-image' || r.task === 'text-to-video') {
+    if (nImage || nMask) bad.push(`a ${r.task} recipe has no image or mask param`)
+  } else if (r.task === 'reference-to-video') {
+    if (nImage !== 1) bad.push('a reference-to-video recipe needs exactly one image param')
+    if (nMask) bad.push('a reference-to-video recipe has no mask param')
   } else if (TASKS.includes(r.task)) {
     if (nImage !== 1) bad.push(`a ${r.task} recipe needs exactly one image param`)
     if (r.task === 'inpaint' ? nMask !== 1 : nMask !== 0) {
@@ -162,6 +170,7 @@ export function validateRecipe(raw: unknown, fileId: string): string[] {
     }
     for (const k of v.hide ?? []) if (!byKey.has(k)) bad.push(`variant ${v.id}: hides unknown param ${k}`)
     if (!(v.ramGiB > 0) || !(v.vramMiB > 0)) bad.push(`variant ${v.id}: ramGiB and vramMiB must be above 0`)
+    if (v.requiresRtx50 !== undefined && typeof v.requiresRtx50 !== 'boolean') bad.push(`variant ${v.id}: requiresRtx50 must be true or false`)
   }
 
   // LoRA chain: `from` is a real output, every `to` input currently takes it
@@ -180,7 +189,9 @@ export function validateRecipe(raw: unknown, fileId: string): string[] {
   }
 
   // output
-  if (r.output?.input !== 'filename_prefix' || r.output?.kind !== 'image') bad.push('output must be { input: filename_prefix, kind: image }')
+  const videoTask = r.task === 'text-to-video' || r.task === 'reference-to-video'
+  if (r.output?.input !== 'filename_prefix' || (r.output?.kind !== 'image' && r.output?.kind !== 'video')) bad.push('output must be { input: filename_prefix, kind: image }')
+  else if ((r.output.kind === 'video') !== videoTask) bad.push(videoTask ? 'a video recipe needs output kind video' : 'output kind video is only for the video tasks')
   else {
     const prob = literalProblem(graph, r.output.node, 'filename_prefix')
     if (prob) bad.push(`output: ${prob}`)

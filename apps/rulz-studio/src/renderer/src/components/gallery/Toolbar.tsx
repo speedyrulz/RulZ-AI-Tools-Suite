@@ -52,6 +52,9 @@ export function Toolbar() {
         <Checkbox checked={filters.gridsOnly} onChange={(gridsOnly) => setFilters({ gridsOnly })}>
           Grids only
         </Checkbox>
+        <Checkbox checked={filters.videosOnly} onChange={(videosOnly) => setFilters({ videosOnly })}>
+          Videos only
+        </Checkbox>
         <span className="text-xs text-faint tabular-nums">{total} pictures</span>
       </div>
       {filters.testId && (

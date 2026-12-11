@@ -105,12 +105,27 @@ function parseOutputFiles(out: Record<string, unknown>): HistoryOutputFile[] {
       const filename = str(o.filename)
       if (!filename) continue
       const type = str(o.type)
-      files.push({
+      const file: HistoryOutputFile = {
         filename,
         subfolder: str(o.subfolder) ?? '',
         type: type === 'temp' || type === 'input' ? type : 'output',
         kind: outputKind(list, filename, animated && list === 'images')
-      })
+      }
+      // SaveVideo's metadata sits beside the file: { kind: 'video', width, height, duration, fps, frame_count }.
+      const m = rec(o.metadata)
+      const meta: NonNullable<HistoryOutputFile['meta']> = {}
+      const w = num(m.width)
+      const h = num(m.height)
+      const d = num(m.duration)
+      const f = num(m.fps)
+      const n = num(m.frame_count)
+      if (w !== undefined) meta.width = w
+      if (h !== undefined) meta.height = h
+      if (d !== undefined) meta.duration = d
+      if (f !== undefined) meta.fps = f
+      if (n !== undefined) meta.frames = n
+      if (Object.keys(meta).length > 0) file.meta = meta
+      files.push(file)
     }
   }
   return files

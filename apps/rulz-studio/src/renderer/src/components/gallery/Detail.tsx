@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clapperboard,
   Dices,
   ExternalLink,
   FlaskConical,
@@ -28,6 +29,7 @@ import { useCreate } from '../../stores/create'
 import { useEdit } from '../../stores/edit'
 import { useGallery } from '../../stores/gallery'
 import { useTests } from '../../stores/tests'
+import { useVideo } from '../../stores/video'
 import { Badge, Button, ConfirmDialog, Dialog, Input, Spinner, Tooltip } from '../ui'
 import type { LibraryItem } from '@shared/types'
 
@@ -187,6 +189,9 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
   const targets = useApp((s) => s.targets)
   const openWithItem = useTests((s) => s.openWithItem)
   const isGrid = item.kind === 'grid'
+  const isVideo = item.kind === 'video'
+  const makeVideo = useVideo((s) => s.openWithPicture)
+  const canMakeVideo = useCatalog((s) => s.recipes.some((r) => r.task === 'reference-to-video'))
   const applyItem = useCreate((s) => s.applyItem)
   const sameNew = useCreate((s) => s.sameWithNewSeed)
   const variations = useCreate((s) => s.variations)
@@ -198,7 +203,11 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
   const trash = useGallery((s) => s.trash)
 
   const gated = (ok: boolean, label: string, button: React.ReactNode): React.ReactNode =>
-    ok ? (
+    isVideo ? (
+      <Tooltip content={`${label} takes pictures only, not videos`}>
+        <span tabIndex={0}>{button}</span>
+      </Tooltip>
+    ) : ok ? (
       button
     ) : (
       <Tooltip content={`${label} is not installed`}>
@@ -224,17 +233,31 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
             Same with a new seed
           </Button>
         )}
-        {!isGrid && reseed && (
+        {!isGrid && !isVideo && reseed && (
           <Button onClick={() => void variations(item)}>
             <Layers size={16} />
             Variations
           </Button>
         )}
-        <Button onClick={() => openWithItem(item)}>
-          <FlaskConical size={16} />
-          Test these settings
-        </Button>
-        {!isGrid && (
+        {!isVideo && (
+          <Button onClick={() => openWithItem(item)}>
+            <FlaskConical size={16} />
+            Test these settings
+          </Button>
+        )}
+        {!isGrid && !isVideo && canMakeVideo && (
+          <Button
+            onClick={() =>
+              void makeVideo(item).then((ok) => {
+                if (ok) onClose()
+              })
+            }
+          >
+            <Clapperboard size={16} />
+            Make a video
+          </Button>
+        )}
+        {!isGrid && !isVideo && (
           <Button aria-expanded={editOpen} onClick={() => setEditOpen((o) => !o)}>
             <Brush size={16} />
             Edit
@@ -263,7 +286,7 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
         {gated(
           !!targets.imageTournament,
           'Image Tournament',
-          <Button disabled={!targets.imageTournament} onClick={() => void guard(() => api().handoff.imageTournament([item.id]))}>
+          <Button disabled={isVideo || !targets.imageTournament} onClick={() => void guard(() => api().handoff.imageTournament([item.id]))}>
             <Send size={16} />
             Send to Image Tournament
           </Button>
@@ -271,7 +294,7 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
         {gated(
           !!targets.imageGrid,
           'Image Grid',
-          <Button disabled={!targets.imageGrid} onClick={() => void guard(() => api().handoff.imageGrid([item.id]))}>
+          <Button disabled={isVideo || !targets.imageGrid} onClick={() => void guard(() => api().handoff.imageGrid([item.id]))}>
             <Images size={16} />
             Send to Image Grid
           </Button>
@@ -299,7 +322,7 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
           await trash([item.id])
         }}
       >
-        The picture and its settings file go to the Recycle Bin. You can restore them from there.
+        The {item.kind === 'video' ? 'clip' : 'picture'} and its settings file go to the Recycle Bin. You can restore them from there.
       </ConfirmDialog>
     </div>
   )
@@ -340,7 +363,11 @@ export function DetailDialog() {
       ) : (
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
           <div className="flex max-h-[70vh] items-center justify-center overflow-hidden rounded-xl border border-border bg-media">
-            <img src={api().library.mediaUrl(item.id)} alt={String(item.settings.values.prompt ?? 'Picture')} className="max-h-[70vh] w-full object-contain" />
+            {item.kind === 'video' ? (
+              <video key={item.id} src={api().library.mediaUrl(item.id)} controls className="max-h-[70vh] w-full object-contain" aria-label="The clip" />
+            ) : (
+              <img src={api().library.mediaUrl(item.id)} alt={String(item.settings.values.prompt ?? 'Picture')} className="max-h-[70vh] w-full object-contain" />
+            )}
           </div>
           <div className="min-w-0 space-y-5">
             <RatingStars value={item.rating} onChange={(n) => void setRating(item.id, n)} />

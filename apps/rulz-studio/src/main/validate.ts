@@ -5,7 +5,9 @@ import { INPUT_REF_RE, MAX_SEED, type BatchRequest, type JobSettings, type Libra
 export const PARAM_KEYS: ParamKey[] = [
   'prompt', 'negative', 'seed', 'steps', 'guidance', 'sampler', 'scheduler', 'width', 'height', 'shift',
   // M3 edits
-  'image', 'mask', 'denoise', 'maskGrow', 'maskBlend'
+  'image', 'mask', 'denoise', 'maskGrow', 'maskBlend',
+  // M4 video
+  'length', 'knots'
 ]
 export const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'checkpoints', 'loras', 'upscale_models']
 const SEED_MODES: SeedMode[] = ['random', 'fixed', 'increment']
@@ -138,7 +140,7 @@ export function parseLibraryQuery(v: unknown): LibraryQuery {
     if (v[k] !== undefined && v[k] !== '') q[k] = text(v[k], k, 300, true)
   }
   if (v.kind !== undefined) {
-    if (v.kind !== 'image' && v.kind !== 'grid') throw new Error('Unknown picture kind.')
+    if (v.kind !== 'image' && v.kind !== 'grid' && v.kind !== 'video') throw new Error('Unknown picture kind.')
     q.kind = v.kind
   }
   if (v.testId !== undefined && v.testId !== '') q.testId = id(v.testId, 'The test id')

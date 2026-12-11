@@ -77,6 +77,12 @@ export function jobFraction(job: Job): number {
   return Math.min(1, Math.max(0, p.value / p.max))
 }
 
+/** The heading of a batch card: "Batch of 3 pictures", or clips for a video batch. */
+export function batchTitle(count: number, video: boolean): string {
+  const noun = video ? 'clip' : 'picture'
+  return `Batch of ${count} ${noun}${count === 1 ? '' : 's'}`
+}
+
 export function jobsOfServer(jobs: Job[], serverId: string): Job[] {
   return jobs.filter((j) => j.serverId === serverId && isActive(j))
 }
