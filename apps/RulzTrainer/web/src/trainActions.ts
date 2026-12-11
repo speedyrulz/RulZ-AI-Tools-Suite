@@ -19,9 +19,12 @@ const stop = (message: string): Call<never> => ({ ok: false, status: 0, code: 'l
  * holds text that was never sent. The answer's `draft` is taken. A 409 `rev` takes the draft it brings; with `fresh` the
  * call is made once more on it (a page that does not keep the draft, such as the Runs list, may hold an older rev).
  */
-export async function draftCall<T>(path: string, extra: Record<string, unknown> = {}, o: { fresh?: boolean; adopt?: (data: unknown) => boolean } = {}): Promise<Call<T>> {
+export async function draftCall<T>(path: string, extra: Record<string, unknown> = {}, o: { fresh?: boolean; adopt?: (data: unknown) => boolean; except?: string } = {}): Promise<Call<T>> {
   const held = () => {
-    const hold = holdText(draftStore.getSnapshot().unsent)
+    // (except: the control whose own text this call sends does not hold itself back)
+    const unsent = { ...draftStore.getSnapshot().unsent }
+    if (o.except) delete unsent[o.except]
+    const hold = holdText(unsent)
     return hold ? stop(`${hold}.`) : null
   }
   const before = held()
@@ -140,6 +143,19 @@ export interface SaveAnswer {
   saved: boolean
   path: string
   message: string
+  /** Release 3b: the run-set file was not written or not removed (the config itself is saved either way). */
+  notice?: string
+}
+
+/**
+ * POST /draft/run-as: one run or several seeds. A 409 `rev` is made once more on the draft it brought (the text the person
+ * typed is not lost); a 400 says what is wrong with the seeds text.
+ */
+export async function setRunAs(mode: 'one' | 'seeds', seeds: string): Promise<Call<{ draft: Draft }>> {
+  const o = { except: 'run_as' }
+  const r = await draftCall<{ draft: Draft }>('/api/v1/draft/run-as', { mode, seeds }, o)
+  if (!r.ok && r.code === 'rev') return draftCall<{ draft: Draft }>('/api/v1/draft/run-as', { mode, seeds }, o)
+  return r
 }
 
 export const configCalls = {

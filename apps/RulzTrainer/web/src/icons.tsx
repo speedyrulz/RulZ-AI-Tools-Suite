@@ -6,5 +6,5 @@ export {
   Search, Settings, Square as Stop, Sun, Trash2 as Trash, TriangleAlert as Warn, X, Download, Trophy, Copy, Bell, Folder,
   FolderOpen, Power, ChevronsUp, ListPlus, ListX, Send, Archive, RotateCcw, ChevronUp, Upload, Save, HardDrive,
   User, Palette, Shapes, ScanFace, UserRound, Users, Footprints, PersonStanding, Sparkles, BookmarkPlus, Activity,
-  SlidersHorizontal, FlaskConical, Lightbulb, Circle
+  SlidersHorizontal, FlaskConical, Lightbulb, Circle, ArrowRight
 } from 'lucide-react'

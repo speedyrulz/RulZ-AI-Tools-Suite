@@ -7,7 +7,7 @@ import { onTopic } from './liveBus'
 import { currentState, useLiveTopics } from './store'
 import { toast } from './toast'
 import { buildLayout, draftKey, holdText, summaryWait, type Layout } from './trainModel'
-import type { DatasetInfo, Draft, Notice, Schema, Summary, TrainOptions } from './trainTypes'
+import type { DatasetInfo, Draft, Estimates, Notice, Schema, Summary, TrainOptions } from './trainTypes'
 
 export const draftStore = new DraftStore({
   net: { get: (p) => getJson(p), send: (m, p, b) => sendJson(m, p, b) },
@@ -208,6 +208,61 @@ export function useSummary(draft: Draft | null, busy = false): SummaryState {
   }, [key, schedule])
   const wait = st.unsupported ? null : summaryWait({ summary: st.summary, forKey: st.forKey ?? null, waiting: !!st.waiting, loading: st.loading, error: st.error ?? null }, draft, busy)
   return { ...st, wait }
+}
+
+// ---------------------------------------------------------------- the estimates
+
+export const ESTIMATES_MS = 600
+
+export interface EstimatesState {
+  /** The latest answer that was for the draft it was asked for (kept while the next one loads). */
+  data: Estimates | null
+  /** The latest request failed (not a 404: a server without the route shows no estimates). */
+  failed: boolean
+  loading: boolean
+}
+
+/**
+ * GET /api/v1/draft/estimates once when the draft first shows, then 600 ms after its id or rev last changed. An answer for
+ * another id:rev than the draft's now is dropped; the lines of the last good answer stay while the next one loads. Nothing
+ * here blocks typing or Start.
+ */
+export function useEstimates(draft: Draft | null): EstimatesState {
+  const [st, setSt] = useState<EstimatesState>({ data: null, failed: false, loading: false })
+  const key = draftKey(draft)
+  const keyRef = useRef(key)
+  keyRef.current = key
+  const seq = useRef(0)
+  /** An answer was taken once: from then on a change waits its 600 ms; the first request (on open) does not. */
+  const asked = useRef(false)
+  const missing = useRef(false)
+  useEffect(() => {
+    if (!draft || !key || missing.current) return
+    const { id, rev } = draft
+    const ask = () => {
+      const n = ++seq.current
+      setSt((s) => ({ ...s, loading: true }))
+      getJson<Estimates>(`/api/v1/draft/estimates?id=${encodeURIComponent(id)}&rev=${rev}`)
+        .then((e) => {
+          if (n !== seq.current) return
+          // an answer for a draft that is not the current one is dropped (a newer request is on its way)
+          if (`${e.id}:${e.rev}` !== keyRef.current) { setSt((s) => ({ ...s, loading: false })); return }
+          asked.current = true
+          setSt({ data: e, failed: false, loading: false })
+        })
+        .catch((err: unknown) => {
+          if (n !== seq.current) return
+          asked.current = true
+          if (err instanceof ApiError && err.status === 404) missing.current = true
+          setSt((s) => ({ data: missing.current ? null : s.data, failed: !missing.current, loading: false }))
+        })
+    }
+    const wait = asked.current ? ESTIMATES_MS : 0
+    const t = setTimeout(ask, wait)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+  return st
 }
 
 // ---------------------------------------------------------------- Start and Add to queue

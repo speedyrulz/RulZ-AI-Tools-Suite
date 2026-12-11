@@ -2,7 +2,7 @@
 // small switches (on/off, tick) the controls and the composites share.
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import * as I from './icons'
-import { draftStore } from './trainData'
+import { draftStore, type EstimatesState } from './trainData'
 import { itemLabel, type Layout } from './trainModel'
 import type { Draft, Schema, TrainOptions } from './trainTypes'
 import type { Mark } from './draftStore'
@@ -22,6 +22,8 @@ export interface TrainCtx {
   epochs: Record<string, number>
   /** Keys whose reset waits or is out (the store's `resetting`): their editors are switched off meanwhile. */
   resetting: Record<string, true>
+  /** The summary panel's VRAM / Time / Disk lines (release 3b); a page that does not fetch them leaves it out. */
+  estimates?: EstimatesState
 }
 
 export const Ctx = createContext<TrainCtx | null>(null)
