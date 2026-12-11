@@ -665,7 +665,7 @@ MODEL_PRESETS["P-H3-Image"] = "PrunaAI/P-H3-Image"
 ARCH_NAMES += ("p_h3_image",)
 ARCH_DEFAULT_TARGETS["p_h3_image"] = _CORE_TARGETS
 ARCH_FULL_SAMPLE["p_h3_image"] = (8, 1.0)  # the checkpoint's own 8-sigma grid, no guidance (no turbo LoRA needed)
-# Since 4.90.0 a full fine-tune keeps it on too ("finetune", as the other H3 models; Fizgig has no P-H3-Image)
+# Since 4.92.0 a full fine-tune keeps it on too ("finetune", as the other H3 models; Fizgig has no P-H3-Image)
 ARCH_TRAINING_ADAPTER["p_h3_image"] = {"repo": "ostris/minimax_h3_training_adapter",
                                        "file": "p_h3_image_training_adapter_v1.safetensors", "finetune": True}
 COMFY_REPOS["p_h3_image"] = "PrunaAI/P-H3-Image-Comfy"
@@ -688,7 +688,7 @@ MODEL_PRESETS["MiniMax-H3-Image"] = "MiniMaxAI/MiniMax-H3-Image"
 ARCH_NAMES += ("minimax_h3_image",)
 ARCH_DEFAULT_TARGETS["minimax_h3_image"] = _CORE_TARGETS
 ARCH_FULL_SAMPLE["minimax_h3_image"] = (6, 1.0)  # the checkpoint's own 6 sigmas and heads, no guidance
-# Since 4.90.0 a full fine-tune keeps it on too ("finetune"), as Fizgig fine-tunes this model (with its own adapter)
+# Since 4.92.0 a full fine-tune keeps it on too ("finetune"), as Fizgig fine-tunes this model (with its own adapter)
 ARCH_TRAINING_ADAPTER["minimax_h3_image"] = {"repo": "ostris/minimax_h3_training_adapter",
                                              "file": "minimax_h3_image_training_adapter_v1.safetensors",
                                              "finetune": True}
