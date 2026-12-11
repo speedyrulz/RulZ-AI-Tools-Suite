@@ -11,6 +11,8 @@ import { Ctx, type TrainCtx } from './trainCtx'
 import { ItemView } from './TrainControls'
 import { PhoneSummary, SummaryPanel, useActions } from './TrainSummary'
 import { NoteBar } from './TrainConfigMenu'
+import { GuidedView } from './GuidedView'
+import { effectiveView, hasGuide, readView, writeView, type TrainView } from './guideModel'
 import {
   changedKeys, groupSummary, groupYoursCount, parseTrainRoute, sectionCounts, shownItems, trainHref,
   type Group, type SectionModel
@@ -74,6 +76,25 @@ function useAnnounce(snap: DraftSnap, sum: SummaryState): string {
   return say
 }
 
+/** Guided or All settings: one draft, two ways to edit it. The choice is the browser's (`rulz.train.view`). */
+function ViewSwitch({ view, onPick }: { view: TrainView; onPick: (v: TrainView) => void }) {
+  const opts: { id: TrainView; label: string; Icon: typeof I.Sparkles }[] = [
+    { id: 'guided', label: 'Guided', Icon: I.Sparkles },
+    { id: 'all', label: 'All settings', Icon: I.SlidersHorizontal }
+  ]
+  return (
+    <div className="tp-view">
+      <div className="gv-seg" role="group" aria-label="View">
+        {opts.map(({ id, label, Icon }) => (
+          <button key={id} type="button" className="gv-seg__b" aria-pressed={view === id} data-view={id} onClick={() => onPick(id)}>
+            <Icon className="rz-icon" aria-hidden />{label}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function Outline({ sections, current, counts, onPick }: { sections: SectionModel[]; current: string | null; counts: Record<string, { changed: number; issues: number }>; onPick: (id: SectionModel['id']) => void }) {
   return (
     <nav className="tp-outline" aria-label="Sections">
@@ -132,6 +153,7 @@ export function TrainPage() {
   const compact = useMedia(COMPACT_QUERY)
   const loc = useLocation()
   const [sheet, setSheet] = useState(false)
+  const [chosen, setChosen] = useState<TrainView | null>(() => readView())
   const cols = useRef<HTMLDivElement>(null)
   const main = useRef<HTMLDivElement>(null)
   const title = useRef<HTMLHeadingElement>(null)
@@ -181,6 +203,12 @@ export function TrainPage() {
     )
   }
 
+  const guideOn = hasGuide(draft, schema)
+  const view = effectiveView(chosen, guideOn, !!draft.guide?.set_up)
+  const pickView = (v: TrainView) => {
+    setChosen(v)
+    writeView(v)
+  }
   const skipped = Object.entries(snap.marks).filter(([, m]) => m.some((x) => x.kind === 'skipped')).map(([k]) => k)
   const counts = sectionCounts(draft, sum.summary?.changes, layout, [...skipped, ...Object.keys(snap.unsent)])
   const section = layout.sections.find((s) => s.id === sectionId) ?? null
@@ -229,9 +257,17 @@ export function TrainPage() {
         <h1 className="rz-sr">Train</h1>
         <div className="rz-sr tp-live" role="status" aria-live="polite" aria-atomic="true">{say}</div>
         <NoteBar />
-        <div className="tp-cols" ref={cols}>
-          {(!phone || !sectionId) && <Outline sections={layout.sections} current={sectionId} counts={counts} onPick={pick} />}
-          {(!phone || sectionId) && mainView}
+        {guideOn && <ViewSwitch view={view} onPick={pickView} />}
+        <div className={`tp-cols${view === 'guided' ? ' tp-cols--guided' : ''}`} ref={cols}>
+          {view === 'all' && (!phone || !sectionId) && <Outline sections={layout.sections} current={sectionId} counts={counts} onPick={pick} />}
+          {view === 'all' && (!phone || sectionId) && mainView}
+          {view === 'guided' && schema?.guide && (
+            <div className="tp-main" ref={main}>
+              <div className="tp-main__in">
+                <GuidedView cat={schema.guide} onAll={() => pickView('all')} remember={() => pickView('guided')} />
+              </div>
+            </div>
+          )}
           {!compact && (
             <aside className="tp-sum" aria-label="Summary">
               <h2 className="rz-sr">Summary</h2>

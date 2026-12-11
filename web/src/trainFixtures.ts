@@ -1,5 +1,5 @@
 // Small hand-made fixtures of the version 2 shapes (docs/new-ui-contract.md, phase 3 release 2), for the tests.
-import type { Draft, Schema, SchemaSetting, Summary, TrainOptions } from './trainTypes'
+import type { Draft, GuideCatalog, GuideState, Offer, RecipeList, Schema, SchemaSetting, Summary, TrainOptions } from './trainTypes'
 
 let n = 0
 export function setting(over: Partial<SchemaSetting> & { key: string }): SchemaSetting {
@@ -119,6 +119,83 @@ export function draftFixture(over: Partial<Draft> = {}): Draft {
     errors: [],
     ...over
   }
+}
+
+// ---------------------------------------------------------------- Guided (release 3a), in the contract's shapes
+
+export function guideCatalogFixture(): GuideCatalog {
+  return {
+    goals: [
+      { id: 'character', icon: 'person', title: 'Character / person', text: 'A particular person or character. Scored by likeness checks.', kind: null },
+      { id: 'style', icon: 'palette', title: 'Style', text: 'An art or photo style that applies to anything.', kind: 'style' },
+      { id: 'object', icon: 'category', title: 'Object', text: 'An animal, product or thing.', kind: 'thing' }
+    ],
+    focuses: [
+      { id: 'face_only', icon: 'face', title: 'Face only', text: 'The face alone.', note: 'face only: face 3 / person 1' },
+      { id: 'face_focus', icon: 'face_retouching_natural', title: 'Face focus', text: 'The face first, the body second.', note: 'face focus: face 3 / person 1.5' },
+      { id: 'face_body', icon: 'accessibility_new', title: 'Face and body', text: 'Both the same.', note: 'face and body: 1.5 / 1.5' },
+      { id: 'body_focus', icon: 'directions_walk', title: 'Body focus', text: 'The build first.', note: 'body focus: 1.5 / 3' },
+      { id: 'body_only', icon: 'emoji_people', title: 'Body only', text: 'The build alone.', note: 'body only: 1 / 3' }
+    ],
+    evidence: {
+      measured: { badge: 'Measured gain', text: 'Measured a gain.' },
+      worse: { badge: 'Looked worse here', text: 'Scored below the plain setup.' },
+      untested: { badge: 'Not tested yet', text: 'Built and working, nobody has measured it.' }
+    },
+    extra_groups: ['Adapter and optimizer', 'Likeness boosters', 'Compare setups'],
+    likeness_groups: ['Likeness boosters', 'Compare setups'],
+    extras: [
+      { key: 'dora', group: 'Adapter and optimizer', title: 'DoRA', badge: 'measured', badge_text: 'Measured gain', badge_tip: 'Measured on more than one seed.', short: 'Splits each weight into size and direction.', what: 'DoRA trains a size and a direction apart.', tested: 'Two seeds of one set: +2 points.', cost: 'About 12% slower.', control: 'switch', options: {}, off: false, sub: [] },
+      { key: 'element_boost', group: 'Likeness boosters', title: 'Element boost', badge: 'untested', badge_text: 'Not tested yet', badge_tip: 'Nobody has measured whether it improves the likeness.', short: 'Weighs the subject more in the loss.', what: 'Counts the subject more.', tested: 'Not measured.', cost: 'No extra time.', control: 'switch', options: {}, off: false, sub: ['element_boost_weight'] },
+      { key: 'race', group: 'Compare setups', title: 'Configuration race', badge: 'worse', badge_text: 'Looked worse here', badge_tip: 'Scored below the plain setup.', short: 'Runs several setups side by side.', what: 'A race.', tested: 'One seed.', cost: 'More GPU time.', control: 'switch', options: {}, off: false, sub: [] }
+    ]
+  }
+}
+
+export function guidedSchemaFixture(): Schema {
+  const s = schemaFixture()
+  return {
+    ...s,
+    settings: [...s.settings, setting({ key: 'steps', type: 'int', section: 'Training', section_order: 3, subgroup: 'Length and learning rate', label: 'Steps', level: 'guided' })],
+    controls: { ...s.controls, steps: { kind: 'number', label: 'Steps', min: 1 } },
+    guide: guideCatalogFixture()
+  }
+}
+
+export function offersFixture(): Offer[] {
+  return [
+    { key: 'steps', value: 4000, text: '4000', reason: 'Small dataset: more steps.', applied: false, auto: true, visible: true },
+    { key: 'lora_rank', value: 16, text: '16', reason: 'A smaller rank is enough for a face.', applied: false, auto: false, visible: true },
+    { key: 'learning_rate', value: 0.0001, text: '0.0001', reason: 'The measured rate.', applied: true, auto: true, visible: true },
+    { key: 'dora', value: true, text: 'on', reason: 'Not shown for this model.', applied: false, auto: false, visible: false }
+  ]
+}
+
+export function guideStateFixture(over: Partial<GuideState> = {}): GuideState {
+  return {
+    goal: 'character', focus: 'face_focus', set_up: false, extras_yes: null, extras_open: false, family: 'krea2', model_auto: null,
+    extras: { dora: { shown: true, on: false, off: false }, element_boost: { shown: true, on: false, off: false }, race: { shown: false, on: false, off: false } },
+    gpus: [{ index: 0, name: 'RTX 5090', total: 32607 }],
+    scan: null,
+    ...over
+  }
+}
+
+/** A draft that carries the Guide's state and its offers. */
+export function guidedDraftFixture(over: Partial<Draft> = {}, guide: Partial<GuideState> = {}): Draft {
+  const d = draftFixture()
+  return { ...d, values: { ...d.values, steps: 3000, noise_files: '' }, guide: guideStateFixture(guide), offers: offersFixture(), ...over }
+}
+
+export const recipesFixture: RecipeList = {
+  recipes: [
+    { id: 'character', name: 'Character / person', builtin: true, text: 'A particular person.', icon: 'person', goal: 'character' },
+    { id: 'style', name: 'Style', builtin: true, text: 'A style.', icon: 'palette', goal: 'style' },
+    { id: 'object', name: 'Object', builtin: true, text: 'A thing.', icon: 'category', goal: 'object' },
+    { id: 'fast-face', name: 'Fast face', builtin: false, created: '2026-12-10', count: 7 },
+    { id: 'one', name: 'One', builtin: false, created: '2026-12-10', count: 1 }
+  ],
+  unreadable: ['broken.yaml']
 }
 
 export function summaryFixture(over: Partial<Summary> = {}): Summary {
