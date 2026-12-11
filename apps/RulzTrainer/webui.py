@@ -60,6 +60,10 @@ from rulztrainer.app.seeds import parse_again_seeds  # (moved to the NiceGUI-fre
 from rulztrainer.app.security import PROXY_HEADERS, is_local_viewer
 # Compare on one scale and a run's name in the tables, shared with the new UI's GET /api/v1/compare/scale
 from rulztrainer.app.comparescale import COMMON_SCALE_KEYS, history_label, rescaled_runs  # noqa: F401
+# the Blind compare pair builders, shared with the new UI's /api/v1/compare/blind routes (the same vote records)
+from rulztrainer.app.blindpairs import (blind_pairs_from_history, blind_scores as _blind_scores, blind_steps,  # noqa: F401
+                                        default_blind_step, probe_images_at as _probe_images_at)
+from rulztrainer.app.blind import vote_item_text  # the Your votes row text, shared with the new UI
 # the classic form's Model rules and the tables they read, shared with the headless form (the new UI's settings draft)
 from rulztrainer.app import rules as form_rules
 from rulztrainer.app.rules import (CUSTOM, EXTRA_TARGETS, FAMILY_FORM_KEYS, FAMILY_MODE_VALUES, FILE_QUANT_LABELS,
@@ -13411,68 +13415,6 @@ def blind_coin() -> bool:
 BLIND_REVEAL_SECONDS = 1.6  # how long "X was ..." shows after a vote before the next pair
 
 
-def _blind_scores(entry: dict) -> dict:
-    return {k: entry.get(k) for k in votes.SCORERS}
-
-
-def blind_steps(rec: dict) -> list[int]:
-    """The steps a run has kept probe images at, ascending."""
-    return sorted({int(e["step"]) for e in rec.get("probe_images") or [] if isinstance(e.get("step"), int)})
-
-
-def default_blind_step(rec: dict) -> int | None:
-    """The step a run is compared at by default: its best (the step of the highest smoothed combined probe score),
-    snapped to the nearest step that has probe images (the lower one when two are as near); with no combined score, its
-    last step with images. None: the run has no probe images."""
-    steps = blind_steps(rec)
-    if not steps:
-        return None
-    pts = [p for p in ((rec.get("probes") or {}).get("combined") or [])
-           if isinstance(p, (list, tuple)) and len(p) == 2 and isinstance(p[1], (int, float))]
-    if not pts:
-        return steps[-1]
-    best = max(pts, key=lambda p: p[1])[0]
-    return min(steps, key=lambda s: (abs(s - best), s))
-
-
-def _probe_images_at(rec: dict, step: int) -> dict:
-    """{(kind, seed): kept image entry} of a run at exactly `step`. A race keeps one set per configuration plus the
-    winner's after it (racer ""): the winner's set is used, else the first configuration's."""
-    out: dict = {}
-    entries = [e for e in rec.get("probe_images") or [] if e.get("step") == step and e.get("file")]
-    for e in sorted(entries, key=lambda e: e.get("racer", "") != ""):  # racer "" first
-        out.setdefault((e.get("kind"), e.get("seed")), e)
-    return out
-
-
-def blind_pairs_from_history(rec_a: dict, step_a: int, rec_b: dict, step_b: int, root=None) -> list[dict]:
-    """The pairs of kept probe images two runs (or two steps of one run) can be compared on: every (kind, seed) both
-    have an image of at those steps, whose files are there. Each pair is {"a": side, "b": side, "prompt": kind,
-    "seed"} with side = {"item": votes.probe_item, "label": "<run> step N", "path", "scores"}. The same run at the same
-    step gives no pairs."""
-    if rec_a.get("id") == rec_b.get("id") and step_a == step_b:
-        return []
-    root = Path(root) if root is not None else history.history_dir()
-    ia, ib = _probe_images_at(rec_a, step_a), _probe_images_at(rec_b, step_b)
-
-    def sort_key(k):
-        return (str(k[0]), k[1] if isinstance(k[1], (int, float)) else -1)
-
-    pairs = []
-    for key in sorted(set(ia) & set(ib), key=sort_key):
-        pa, pb = root / ia[key]["file"], root / ib[key]["file"]
-        if not pa.is_file() or not pb.is_file():
-            continue
-        pairs.append({"a": {"item": votes.probe_item(rec_a["id"], step_a),
-                            "label": f"{history_label(rec_a)} step {step_a:,}", "path": pa,
-                            "scores": _blind_scores(ia[key])},
-                      "b": {"item": votes.probe_item(rec_b["id"], step_b),
-                            "label": f"{history_label(rec_b)} step {step_b:,}", "path": pb,
-                            "scores": _blind_scores(ib[key])},
-                      "prompt": str(key[0]), "seed": key[1]})
-    return pairs
-
-
 def blind_pairs_from_test(results: dict, col_a: dict, col_b: dict, test_dir) -> list[dict]:
     """The pairs two Test LoRAs columns ({"contestant", "strength"}) can be compared on: the cells of the two columns
     with the same prompt and seed whose pictures (cell["image"], under the test folder) are there. Same shape as
@@ -13559,13 +13501,16 @@ async def open_blind_dialog(pairs: list[dict], *, on_vote=None, reveal_seconds: 
         winner = "tie" if which == "same" else slots()[0 if which == "x" else 1]
         seq = st["seq"]
         try:
-            await run.io_bound(votes.record, pair["a"]["item"], pair["b"]["item"], pair["prompt"], pair["seed"],
-                               winner, not names_switch.value,
-                               {"a": pair["a"].get("scores"), "b": pair["b"].get("scores")})
+            _, kept = await run.io_bound(votes.record_ex, pair["a"]["item"], pair["b"]["item"], pair["prompt"],
+                                         pair["seed"], winner, not names_switch.value,
+                                         {"a": pair["a"].get("scores"), "b": pair["b"].get("scores")})
         except Exception as e:  # noqa: BLE001 - a read-only folder and the like: say so, keep the pair
             st["voted"] = False
             ui.notify(f"The vote could not be saved: {e}", type="negative")
             return
+        if kept is not None:
+            ui.notify(f"Your votes file could not be read; it was kept as {kept.name} and a new one started.",
+                      type="warning")
         st["count"] += 1
         paint_names()
         if on_vote is not None:
@@ -17133,7 +17078,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         votes_table = ui.table(
             columns=[{"name": k, "label": lbl, "field": k, "align": "left" if k == "item" else "right"}
                      for k, lbl in (("item", "Compared"), ("wins", "Wins"), ("losses", "Losses"), ("ties", "Ties"),
-                                    ("share", "Win share"))],
+                                    ("bad", "Both bad"), ("share", "Win share"))],
             rows=[], row_key="key", pagination={"rowsPerPage": 0}).props("flat dense wrap-cells") \
             .classes("w-full rz-compare-table")
         votes_agree = hint("")
@@ -17143,15 +17088,11 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                                     ("share", "Share"))],
             rows=[], row_key="scorer", pagination={"rowsPerPage": 0}).props("flat dense wrap-cells") \
             .classes("w-full rz-compare-table")
-        hint("Only blind votes count, and only your latest vote on each comparison. A tie counts for both sides. "
+        hint("Only blind votes count, and only your latest vote on each comparison. A tie counts for both sides, and "
+             "Both bad (a vote from the new page) counts as a loss for both. "
              f"Votes are kept in {votes.VOTES_FILE} in the history folder.")
         ui.button("Forget all votes", icon="delete_sweep", on_click=lambda: forget_votes(), color=None) \
             .props("flat dense no-caps")
-
-    def vote_item_text(item: dict, names: dict) -> str:
-        if item.get("kind") == "test":
-            return f"Test {item.get('test')} · {item.get('contestant')} at strength {float(item.get('strength', 0)):.2f}"
-        return f"{names.get(item.get('run'), 'a removed run')} step {int(item.get('step', 0)):,}"
 
     def refresh_votes(force: bool = False) -> None:
         """Your votes: the tally of the votes that involve the ticked runs (all of them when none is ticked) and how
@@ -17171,7 +17112,11 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         def mine(item: dict) -> bool:
             return item.get("kind") == "probe" and item.get("run") in ids
 
-        everything = votes.load()
+        try:
+            everything = votes.load_strict()
+            unreadable = ""
+        except votes.VotesUnreadable:  # (not "no votes": the file is there and cannot be read)
+            everything, unreadable = [], "Your votes file could not be read, so no votes are shown. "
         shown = [v for v in everything if mine(v.get("a") or {}) or mine(v.get("b") or {})] if picked else everything
         names = {r["id"]: history_label(r) for r in state["runs"]}
         tally = votes.tally(shown)
@@ -17181,14 +17126,14 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                 continue
             total = t["wins"] + t["losses"] + t["ties"]
             rows.append({"key": key, "item": vote_item_text(t["item"], names), "wins": t["wins"], "losses": t["losses"],
-                         "ties": t["ties"], "share": f"{t['wins'] / total:.0%}" if total else "-"})
+                         "ties": t["ties"], "bad": t["bad"], "share": f"{t['wins'] / total:.0%}" if total else "-"})
         rows.sort(key=lambda r: (-(r["wins"] - r["losses"]), -r["wins"], r["item"]))
         votes_table.rows = rows
         votes_table.update()
         votes_table.visible = bool(rows)
         counted = len(votes.latest_blind(shown))
         unblind = sum(1 for v in shown if v.get("blind") is not True)
-        votes_note.text = (
+        votes_note.text = unreadable.strip() if unreadable else (  # (only the problem: not also "No blind votes yet")
             ("No blind votes yet. " if not counted else f"{counted} blind vote{'s' if counted != 1 else ''} counted. ")
             + ("Showing the votes that involve the ticked runs. " if picked else "Showing all your votes. ")
             + (f"{unblind} vote{'s' if unblind != 1 else ''} with the names shown {'is' if unblind == 1 else 'are'} "
@@ -17210,22 +17155,37 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         votes_agree.visible = bool(votes_agree.text)
 
     async def forget_votes():
-        n = len(votes.load())
-        if not n:
+        try:  # the strict read: a corrupt file must reach clear_ex (it moves it aside), a locked one changes nothing
+            n = len(votes.load_strict())
+            problem = ""
+        except votes.VotesUnreadable as e:
+            if not e.corrupt:
+                ui.notify(f"Your votes file is busy or cannot be read. Nothing was changed. {e.detail}".strip(),
+                          type="negative")
+                return
+            n, problem = 0, "Your votes file is damaged. "
+        if not n and not problem:
             ui.notify("You have no votes to forget.", type="info")
             return
         with ui.dialog() as dlg, ui.card():
-            ui.label(f"Forget all {n} of your votes, blind or not, for every run and test? This cannot be undone.") \
-                .classes("text-sm")
+            ui.label(problem + ("The damaged file is kept aside under another name and your votes start again. "
+                                "This cannot be undone." if problem else
+                                f"Forget all {n} of your votes, blind or not, for every run and test? "
+                                "This cannot be undone.")).classes("text-sm")
             with ui.row().classes("w-full justify-end gap-2"):
                 ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat")
                 ui.button("Forget all votes", on_click=lambda: dlg.submit(True)).props("unelevated color=negative")
         ok = await dlg
         dlg.delete()
         if ok:
-            votes.clear()
+            try:
+                _, kept = votes.clear_ex()
+            except votes.VotesUnreadable as e:
+                ui.notify(f"{e} Nothing was changed.", type="negative")
+                return
             refresh_votes(True)
-            ui.notify("Your votes are forgotten.", type="info")
+            ui.notify("Your votes are forgotten." + (f" The unreadable file was kept as {kept.name}." if kept else ""),
+                      type="info")
 
     with section("Saved files", "Download a ticked run's LoRAs, logs, settings and images", "download"):
         files_run = ui.select({}, label="Run", on_change=lambda _: refresh_files()).classes("w-full max-w-[30rem]")

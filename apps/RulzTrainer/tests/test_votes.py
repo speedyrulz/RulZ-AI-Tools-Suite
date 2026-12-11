@@ -1,7 +1,10 @@
 """Blind-compare votes: the file, the tally (blind only, latest per comparison) and the scorer agreement."""
 import json
+import re
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -130,3 +133,168 @@ def test_agreement_skips_ties_scorer_ties_missing_scores_and_unblind():
 def test_agreement_uses_the_latest_vote_only():
     vs = [_vote("a", {"gold": 1}, {"gold": 2}), _vote("b", {"gold": 1}, {"gold": 2})]
     assert V.agreement(vs)["gold"] == {"n": 1, "agree": 1, "share": 1.0}
+
+
+# ---- Both bad ("bad")
+
+def test_both_bad_is_a_loss_for_both_and_counts_in_bad(tmp_path):
+    assert "bad" in V.WINNERS
+    rec(tmp_path, A, B, "bad")
+    t = V.tally(V.load(tmp_path))
+    for it in (A, B):
+        r = t[V.item_key(it)]
+        assert (r["wins"], r["losses"], r["ties"], r["bad"]) == (0, 1, 0, 1)
+    rec(tmp_path, A, B, "a", seed=1)
+    t = V.tally(V.load(tmp_path))
+    assert (t[V.item_key(A)]["wins"], t[V.item_key(A)]["losses"], t[V.item_key(A)]["bad"]) == (1, 1, 1)
+    assert (t[V.item_key(B)]["wins"], t[V.item_key(B)]["losses"], t[V.item_key(B)]["bad"]) == (0, 2, 1)
+
+
+def test_every_row_has_a_bad_count_of_zero_by_default(tmp_path):
+    rec(tmp_path, A, B, "a")
+    rec(tmp_path, A, B, "tie", seed=1)
+    for r in V.tally(V.load(tmp_path)).values():
+        assert r["bad"] == 0
+
+
+def test_a_later_both_bad_replaces_an_earlier_vote_and_the_other_way_round(tmp_path):
+    rec(tmp_path, A, B, "a")
+    rec(tmp_path, B, A, "bad")  # sides swapped: the same comparison
+    t = V.tally(V.load(tmp_path))
+    assert (t[V.item_key(A)]["wins"], t[V.item_key(A)]["losses"], t[V.item_key(A)]["bad"]) == (0, 1, 1)
+    rec(tmp_path, A, B, "b")
+    t = V.tally(V.load(tmp_path))
+    assert (t[V.item_key(B)]["wins"], t[V.item_key(B)]["bad"]) == (1, 0)
+    assert len(V.latest_blind(V.load(tmp_path))) == 1
+
+
+def test_agreement_skips_both_bad_like_a_tie():
+    vs = [_vote_seed(0, "bad", {"face": 70}, {"face": 50}), _vote_seed(1, "a", {"face": 70}, {"face": 50})]
+    assert V.agreement(vs)["face"] == {"n": 1, "agree": 1, "share": 1.0}
+
+
+def test_an_unblind_both_bad_is_not_counted():
+    vs = [_vote("bad", {"face": 1}, {"face": 2}, blind=False)]
+    assert V.tally(vs) == {} and V.latest_blind(vs) == []
+
+
+# ---- the file is never replaced when it cannot be read
+
+def test_only_a_missing_file_is_empty(tmp_path):
+    assert V.load_strict(tmp_path) == []
+    assert V.load_strict(tmp_path / "nowhere") == []
+    assert V.moved_aside(tmp_path) is None
+
+
+def test_an_old_file_is_read_unchanged(tmp_path):
+    old = [{"a": A, "b": B, "probe": "face", "seed": 0, "winner": "a", "blind": True, "time": 1.0}]
+    (tmp_path / "_votes.json").write_text(json.dumps(old), encoding="utf-8")
+    assert V.load_strict(tmp_path) == old and V.load(tmp_path) == old
+
+
+def test_an_unreadable_file_is_moved_aside_by_record_and_the_new_vote_starts_a_new_file(tmp_path):
+    (tmp_path / "_votes.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(V.VotesUnreadable) as e:
+        V.load_strict(tmp_path)
+    assert e.value.corrupt is True and V.load(tmp_path) == []  # (the lenient load stays lenient)
+    assert (tmp_path / "_votes.json").read_text(encoding="utf-8") == "{not json"  # reading changes nothing
+    vote, kept = V.record_ex(A, B, "face", 0, "bad", True, root=tmp_path)
+    assert kept is not None and kept.parent == tmp_path
+    assert re.fullmatch(r"_votes\.unreadable-\d{8}-\d{6}(-\d+)?\.json", kept.name)
+    assert kept.read_text(encoding="utf-8") == "{not json"  # the damaged file is kept as it was
+    assert V.load_strict(tmp_path) == [vote]
+    assert V.moved_aside(tmp_path) == kept.name
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_a_file_that_is_not_a_list_is_moved_aside_by_clear_and_a_second_one_gets_its_own_name(tmp_path):
+    (tmp_path / "_votes.json").write_text(json.dumps({"a": 1}), encoding="utf-8")
+    n, kept = V.clear_ex(tmp_path)
+    assert n == 0 and kept is not None and json.loads(kept.read_text(encoding="utf-8")) == {"a": 1}
+    assert V.load_strict(tmp_path) == []
+    (tmp_path / "_votes.json").write_text("[1,", encoding="utf-8")
+    _, kept2 = V.record_ex(A, B, "face", 0, "a", True, root=tmp_path)
+    assert kept2 is not None and kept2 != kept and kept2.is_file() and kept.is_file()
+
+
+def test_the_plain_record_and_clear_still_work_on_an_unreadable_file(tmp_path):
+    (tmp_path / "_votes.json").write_text("garbage", encoding="utf-8")
+    assert V.record(A, B, "face", 0, "a", True, root=tmp_path)["winner"] == "a"
+    assert len(V.load(tmp_path)) == 1 and len(list(tmp_path.glob("_votes.unreadable-*.json"))) == 1
+    (tmp_path / "_votes.json").write_text("garbage", encoding="utf-8")
+    assert V.clear(tmp_path) == 0
+
+
+def test_a_moved_aside_file_is_not_a_run_record(tmp_path):
+    from rulztrainer import history
+
+    (tmp_path / "_votes.json").write_text("{", encoding="utf-8")
+    V.record(A, B, "face", 0, "a", True, root=tmp_path)
+    assert history.list_runs(tmp_path) == []
+
+
+def test_a_locked_file_is_read_again_and_never_moved(tmp_path, monkeypatch):
+    path = tmp_path / "_votes.json"
+    path.write_text(json.dumps([]), encoding="utf-8")
+    monkeypatch.setattr(V.time, "sleep", lambda s: None)
+    real = Path.read_text
+    calls = {"n": 0}
+
+    def flaky(self, *a, **k):
+        if self.name == "_votes.json":
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                raise PermissionError("held by another reader")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", flaky)
+    assert V.load_strict(tmp_path) == [] and calls["n"] == 3  # two refusals, then the read
+    calls["n"] = -100  # (always refused from here on)
+
+    def locked(self, *a, **k):
+        if self.name == "_votes.json":
+            raise PermissionError("held by another reader")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", locked)
+    with pytest.raises(V.VotesUnreadable) as e:
+        V.load_strict(tmp_path)
+    assert e.value.corrupt is False
+    assert V.load(tmp_path) == []  # the lenient one stays lenient
+    with pytest.raises(V.VotesUnreadable):  # a locked file is neither moved nor replaced
+        V.record(A, B, "face", 0, "a", True, root=tmp_path)
+    with pytest.raises(V.VotesUnreadable):
+        V.clear(tmp_path)
+    monkeypatch.setattr(Path, "read_text", real)
+    assert path.read_text(encoding="utf-8") == "[]" and not list(tmp_path.glob("_votes.unreadable-*"))
+
+
+def test_writes_refuse_when_the_lock_was_not_really_taken_and_the_queue_lock_still_goes_on(tmp_path, monkeypatch):
+    from rulztrainer import train_queue
+
+    path = tmp_path / "_votes.json"
+    path.write_text(json.dumps([]), encoding="utf-8")
+
+    def no_lock(f):
+        raise OSError("cannot lock")
+
+    monkeypatch.setattr(train_queue, "_lock_file", no_lock)
+    with pytest.raises(V.VotesBusy) as e:
+        V.record_ex(A, B, "face", 0, "a", True, root=tmp_path)
+    assert str(e.value) == "Your votes file is busy; nothing was saved." and e.value.corrupt is False
+    with pytest.raises(V.VotesBusy):
+        V.clear_ex(tmp_path)
+    assert path.read_text(encoding="utf-8") == "[]" and not list(tmp_path.glob("_votes.unreadable-*"))
+    # a corrupt file is not moved aside either while the lock is missing
+    path.write_text("{broken", encoding="utf-8")
+    with pytest.raises(V.VotesBusy):
+        V.record_ex(A, B, "face", 0, "a", True, root=tmp_path)
+    assert path.read_text(encoding="utf-8") == "{broken" and not list(tmp_path.glob("_votes.unreadable-*"))
+    # the lock was released by the refusal: a strict lock that fails does not stay held
+    lock = V._lock(tmp_path)
+    assert lock.depth == 0
+    # the queue's own lock (the default) still goes on without the OS lock, as before
+    q = train_queue.QueueLock(tmp_path / "q.lock")
+    with q:
+        assert q.file is None and q.depth == 1
+    assert q.depth == 0
