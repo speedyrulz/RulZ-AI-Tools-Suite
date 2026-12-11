@@ -11,8 +11,20 @@ const MODEL_FOLDERS: Record<string, string> = {
   clip_name2: 'text_encoders',
   vae_name: 'vae',
   lora_name: 'loras',
-  ckpt_name: 'checkpoints',
-  upscale_model_name: 'upscale_models'
+  ckpt_name: 'checkpoints'
+}
+
+/** Loaders whose file input name is too general to map by name alone: "class.input" -> models folder. */
+const CLASS_MODEL_FOLDERS: Record<string, string> = {
+  'UpscaleModelLoader.model_name': 'upscale_models'
+}
+
+/** Picture inputs of the edit recipes. The file is uploaded to the server's input folder just before the job is
+ *  sent (as 'rulz-studio/<sha>.png'), so a server's file list cannot be checked against it; an empty value (the
+ *  recipe as it stands, before the page fills it) is skipped too. Anything else still has to be in the list. */
+function isUploadedInput(classType: string, input: string, value: unknown): boolean {
+  if (input !== 'image' || (classType !== 'LoadImage' && classType !== 'LoadImageMask')) return false
+  return value === '' || (typeof value === 'string' && value.startsWith('rulz-studio/'))
 }
 
 type BadValue = RecipeCheck['badValues'][number]
@@ -67,7 +79,8 @@ export function checkGraph(
         continue
       }
       if (isLink(value)) continue
-      const folder = MODEL_FOLDERS[input]
+      if (isUploadedInput(node.class_type, input, value)) continue
+      const folder = CLASS_MODEL_FOLDERS[`${node.class_type}.${input}`] ?? MODEL_FOLDERS[input]
       if (folder && spec.type === 'COMBO') {
         if (typeof value !== 'string') {
           badValues.push({ node: nodeId, input, value, reason: 'expected a file name' })

@@ -6,6 +6,7 @@ import type {
   CheckpointGroup,
   GpuChoice,
   HandoffTargets,
+  InputInfo,
   Job,
   LibraryItem,
   LibraryPage,
@@ -92,6 +93,19 @@ export interface StudioApi {
     remove(testId: string): Promise<void>
     /** LoRA files grouped as saved steps of one run (groups of 2 or more), from the server's LoRA list. */
     checkpointGroups(serverId?: string): Promise<CheckpointGroup[]>
+  }
+  inputs: {
+    /** Copies a gallery picture into the input store (Studio's own copy, so the edit can be made again later). */
+    fromItem(itemId: string): Promise<InputInfo>
+    /** Stores PNG bytes the window made (a painted mask, or a picture). Refused unless it is a PNG within
+     *  INPUT_MAX_SIDE x INPUT_MAX_SIDE; a mask must be kind 'mask'. */
+    add(png: Uint8Array, kind: InputInfo['kind']): Promise<InputInfo>
+    /** Opens a file dialog (PNG or JPEG), converts the picture to PNG and stores it; null when cancelled. */
+    pickFile(): Promise<InputInfo | null>
+    /** Size and kind of a stored input; null when the file is gone. */
+    info(ref: string): Promise<InputInfo | null>
+    /** URL for <img src> / fetch: 'studio-media://input/<sha256>'. */
+    mediaUrl(ref: string): string
   }
   promptSets: {
     list(): Promise<PromptSet[]>

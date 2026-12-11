@@ -20,9 +20,15 @@ function makeDeps() {
       setTags: spy('tags'), trash: spy('trash'), filePath: (id: string) => (id === 'j-1' ? 'C:/lib/a.png' : null), rebuild: spy('rebuild')
     },
     handoff: { openInComfy: spy('openInComfy'), imageGrid: spy('grid') },
+    inputs: {
+      add: spy('in.add', Promise.resolve({ ref: 'input:x' })),
+      addFile: spy('in.addFile', Promise.resolve({ ref: 'input:y' })),
+      info: spy('in.info', null)
+    },
     settings: { get: () => ({ theme: 'dark' }), set: spy('set', {}) },
     version: '0.1.0',
     chooseDirectory: async () => 'D:/new',
+    chooseInputFile: async (): Promise<string | null> => 'D:/pics/a.jpg',
     openExternal: spy('open'),
     serverUrls: () => ['http://127.0.0.1:8188'],
     revealFile: spy('reveal'),
@@ -111,6 +117,30 @@ describe('ipc validation', () => {
     await expect(h['handoff.openInComfy']('zzz')).rejects.toThrow()
   })
 
+  it('checks the input calls', async () => {
+    const { h, deps, calls } = makeDeps()
+    const bytes = new Uint8Array([1, 2, 3])
+    for (const bad of ['mask ', 'other', 5, undefined, null]) expect(() => h['inputs.add'](bytes, bad)).toThrow(/image or mask/)
+    for (const bad of ['abc', [1, 2], null, { length: 3 }]) expect(() => h['inputs.add'](bad, 'image')).toThrow(/PNG bytes/)
+    expect(calls['in.add']).toBeUndefined()
+    await h['inputs.add'](bytes, 'mask')
+    expect(calls['in.add'][0]).toEqual([bytes, 'mask'])
+    expect(() => h['inputs.info'](5)).toThrow()
+    h['inputs.info']('input:../x')
+    expect(calls['in.info'][0]).toEqual(['input:../x']) // the store answers null for a bad reference
+
+    await h['inputs.fromItem']('j-1')
+    expect(calls['in.addFile'][0]).toEqual(['C:/lib/a.png', 'image'])
+    expect(() => h['inputs.fromItem']('zzz')).toThrow(/not in the library/)
+    expect(() => h['inputs.fromItem']('../x')).toThrow()
+
+    await h['inputs.pickFile']()
+    expect(calls['in.addFile'][1]).toEqual(['D:/pics/a.jpg', 'image'])
+    deps.chooseInputFile = async () => null
+    expect(await h['inputs.pickFile']()).toBeNull()
+    expect(calls['in.addFile']).toHaveLength(2)
+  })
+
   it('registers every handler as studio:<name> and passes the arguments, not the event', async () => {
     const { h } = makeDeps()
     const reg = new Map<string, (e: unknown, ...a: unknown[]) => unknown>()
@@ -122,7 +152,7 @@ describe('ipc validation', () => {
     ok = false
     expect(() => reg.get('studio:app.version')!({})).toThrow(/did not come from/)
     const names = [...reg.keys()].map((c) => c.replace('studio:', ''))
-    for (const n of ['servers.list', 'recipes.check', 'models.setTriggers', 'queue.clearFinished', 'library.rebuildIndex', 'handoff.targets']) {
+    for (const n of ['servers.list', 'recipes.check', 'models.setTriggers', 'queue.clearFinished', 'library.rebuildIndex', 'handoff.targets', 'inputs.fromItem', 'inputs.add', 'inputs.pickFile', 'inputs.info']) {
       expect(names).toContain(n)
     }
   })

@@ -1,6 +1,8 @@
 // Interfaces between the main-process modules. Each module exports a factory that returns its interface, and takes
 // its dependencies as arguments (so tests can pass fakes). The orchestrator owns this file.
 import type {
+  InputInfo,
+  InputRef,
   ApiGraph,
   BatchRequest,
   CheckpointGroup,
@@ -125,8 +127,13 @@ export interface BuiltJob {
   sentPrompt: string
   /** Model files the job loads: folder + file. */
   models: { folder: string; file: string }[]
-  /** Key that identifies the loaded model set for affinity: variant + every model file, sorted. */
+  /** Key that identifies the loaded model set for affinity: the base model files (diffusion, text encoder, VAE,
+   *  checkpoint) as 'folder/file', sorted, joined with '|'. M3: no recipe or variant id, so an edit recipe on the same
+   *  files counts as the same loaded models; upscale models and LoRAs are left out (small, they do not reload). A recipe with no base model (family
+   *  'upscale-model') uses 'upscale_models/<file>'. */
   modelKey: string
+  /** M3: the input refs the job reads (image and mask params), for the scheduler to upload before sending. */
+  inputs: InputRef[]
 }
 
 export interface RecipeService {
@@ -200,6 +207,26 @@ export interface Library {
 // then the other; prefersNvfp4 variants go to an RTX 50xx card when one is up. Only Studio's own prompts are ever
 // cancelled or deleted. Jobs are saved to <appDataDir>/jobs.json at every state change so a restart can collect them.
 // ---------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------
+// src/main/inputs.ts  -> export function createInputStore(opts: { getSettings: () => StudioSettings;
+//                          decodeImage: (bytes: Uint8Array) => { width: number; height: number } | null;
+//                          toPng: (bytes: Uint8Array) => Uint8Array | null }): InputStore
+// (index.ts passes nativeImage-based helpers; tests pass fakes.) Files: <libraryDir>/Inputs/<sha256>.png, plus
+// <sha256>.json { kind, width, height } next to each. Written atomically (temp file + rename); an existing file with
+// the same hash is kept as it is. Nothing here deletes inputs.
+// ---------------------------------------------------------------------------------------------
+export interface InputStore {
+  /** Stores PNG bytes; returns the existing entry when the same bytes are already stored. Throws on a non-PNG, a
+   *  side over INPUT_MAX_SIDE, or more than 256 MiB. */
+  add(png: Uint8Array, kind: InputInfo['kind']): Promise<InputInfo>
+  /** Converts (PNG or JPEG) to PNG with toPng, then add(). */
+  addFile(path: string, kind: InputInfo['kind']): Promise<InputInfo>
+  info(ref: InputRef): InputInfo | null
+  /** Absolute path of the stored PNG, or null when missing or ref is not an InputRef. */
+  path(ref: InputRef): string | null
+  read(ref: InputRef): Promise<Uint8Array | null>
+}
+
 export interface ServerHandle {
   config: ServerConfig
   client: ComfyClient
@@ -212,6 +239,9 @@ export interface SchedulerDeps {
   library: Library
   loraInfo: (file: string) => LoraInfo | undefined
   getSettings: () => StudioSettings
+  /** M3: where the job's input files are read for upload. Optional so M1/M2 test fakes may leave it out; a job with
+   *  inputs and no store fails with a plain message. */
+  inputs?: InputStore
   /** Size in bytes of a model file on that server (stat over \\wsl.localhost for WSL servers); undefined if unknown. */
   fileSize: (server: ServerHandle, folder: string, file: string) => Promise<number | undefined>
   onJobs: (jobs: Job[]) => void
@@ -228,6 +258,12 @@ export interface Scheduler {
   /** Clears timers, closes sockets, writes jobs.json once, then waits (bounded, ~5 s) for collects and polls in
    *  flight; after it no job state changes. Close the library only after it resolves. */
   stop(): Promise<void>
+  /** M3: when the recipe has image/mask params, every ref must be stored (inputs.info not null) or this throws in
+   *  plain words; req.sourceItemId, when given, is copied to each job. Inputs are uploaded inside send(), after the
+   *  server is chosen and before POST /prompt (client.uploadImage(name, bytes, { subfolder: 'rulz-studio',
+   *  overwrite: true }), the name being inputUploadName(ref) without the folder). An upload that fails puts the job
+   *  back to waiting with the reason (no RAM reservation kept, not counted as sent, no prompt-id search); a 4xx from
+   *  the upload fails the job with the server's message. */
   submit(req: BatchRequest): { batchId: string; jobIds: string[] }
   /** One batch of jobs with their own settings (test cells), in the given order; seeds exactly as given; each job
    *  carries req.testId and req.tags. Throws on 0 or more than TEST_MAX_CELLS jobs. */

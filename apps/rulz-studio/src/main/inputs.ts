@@ -1,0 +1,144 @@
+// The input store: pictures and masks an edit reads, kept as '<libraryDir>/Inputs/<sha256>.png' (+ '<sha256>.json').
+// Content-addressed, outside 'Library/' (the gallery index never sees it), and never deleted by Studio.
+import { createHash, randomBytes } from 'node:crypto'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { INPUT_MAX_SIDE, INPUT_REF_RE, type InputInfo, type InputRef, type StudioSettings } from '@shared/types'
+import type { InputStore } from './contracts'
+
+export const INPUT_MAX_BYTES = 256 * 1024 * 1024
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+export interface InputStoreOptions {
+  getSettings: () => StudioSettings
+  /** Size of a decodable picture, or null when the bytes are not a picture. */
+  decodeImage: (bytes: Uint8Array) => { width: number; height: number } | null
+  /** Re-encodes a picture (PNG or JPEG) as PNG, or null when it cannot be read. */
+  toPng: (bytes: Uint8Array) => Uint8Array | null
+}
+
+function isPng(b: Uint8Array): boolean {
+  return b.length >= 8 && PNG_SIGNATURE.every((v, i) => b[i] === v)
+}
+
+function isJpeg(b: Uint8Array): boolean {
+  return b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff
+}
+
+/** The file stem of a valid reference ('input:<64 hex>' -> the 64 hex), or null. Never builds a path from other text. */
+function stemOf(ref: unknown): string | null {
+  if (typeof ref !== 'string' || !INPUT_REF_RE.test(ref)) return null
+  return ref.slice('input:'.length)
+}
+
+/** The sha in 'studio-media://input/<sha>' as a reference, or null for any other address. */
+export function inputRefFromMediaUrl(url: URL): InputRef | null {
+  if (url.hostname !== 'input' || url.username || url.password || url.port || url.hash || url.search) return null
+  const sha = url.pathname.replace(/^\//, '')
+  return /^[0-9a-f]{64}$/.test(sha) ? `input:${sha}` : null
+}
+
+export function createInputStore(opts: InputStoreOptions): InputStore {
+  const dir = (): string => join(opts.getSettings().libraryDir, 'Inputs')
+
+  const filePaths = (stem: string): { png: string; json: string } => ({
+    png: join(dir(), `${stem}.png`),
+    json: join(dir(), `${stem}.json`)
+  })
+
+  const writeAtomic = async (target: string, data: Uint8Array | string): Promise<void> => {
+    const tmp = `${target}.${randomBytes(6).toString('hex')}.tmp`
+    try {
+      await writeFile(tmp, data)
+      await rename(tmp, target)
+    } catch (e) {
+      await rm(tmp, { force: true }).catch(() => undefined)
+      throw e
+    }
+  }
+
+  const readMeta = (stem: string): { kind: InputInfo['kind']; width: number; height: number } | null => {
+    try {
+      const m = JSON.parse(readFileSync(filePaths(stem).json, 'utf8')) as Record<string, unknown>
+      if ((m.kind !== 'image' && m.kind !== 'mask') || !Number.isInteger(m.width) || !Number.isInteger(m.height)) return null
+      return { kind: m.kind, width: m.width as number, height: m.height as number }
+    } catch {
+      return null
+    }
+  }
+
+  const infoOf = (stem: string, kind?: InputInfo['kind']): InputInfo | null => {
+    const meta = readMeta(stem)
+    if (!meta) return null
+    try {
+      const st = statSync(filePaths(stem).png)
+      if (!st.isFile()) return null
+      return { ref: `input:${stem}`, kind: kind ?? meta.kind, width: meta.width, height: meta.height, bytes: st.size }
+    } catch {
+      return null
+    }
+  }
+
+  const store: InputStore = {
+    async add(png, kind) {
+      if (kind !== 'image' && kind !== 'mask') throw new Error('The input kind must be image or mask.')
+      if (!(png instanceof Uint8Array)) throw new Error('The picture must be PNG bytes.')
+      if (png.length > INPUT_MAX_BYTES) throw new Error('That picture file is too big (over 256 MiB).')
+      if (!isPng(png)) throw new Error('That is not a PNG picture.')
+      const size = opts.decodeImage(png)
+      if (!size || !(size.width > 0) || !(size.height > 0)) throw new Error('That picture could not be read.')
+      if (size.width > INPUT_MAX_SIDE || size.height > INPUT_MAX_SIDE) {
+        throw new Error(`That picture is too large: the longest side may be ${INPUT_MAX_SIDE} px.`)
+      }
+      const stem = createHash('sha256').update(png).digest('hex')
+      const p = filePaths(stem)
+      await mkdir(dir(), { recursive: true })
+      // an existing PNG with the same hash is kept as it is
+      if (!existsSync(p.png)) await writeAtomic(p.png, png)
+      let meta = readMeta(stem)
+      if (!meta) {
+        meta = { kind, width: size.width, height: size.height }
+        await writeAtomic(p.json, JSON.stringify(meta))
+      }
+      const st = await stat(p.png)
+      return { ref: `input:${stem}`, kind, width: meta.width, height: meta.height, bytes: st.size }
+    },
+
+    async addFile(path, kind) {
+      if (typeof path !== 'string' || path === '') throw new Error('The picture file is missing.')
+      const st = await stat(path)
+      if (!st.isFile()) throw new Error('That is not a file.')
+      if (st.size > INPUT_MAX_BYTES) throw new Error('That picture file is too big (over 256 MiB).')
+      const bytes = new Uint8Array(await readFile(path))
+      if (isPng(bytes)) return store.add(bytes, kind)
+      if (!isJpeg(bytes)) throw new Error('Only PNG and JPEG pictures can be used.')
+      const png = opts.toPng(bytes)
+      if (!png) throw new Error('That picture could not be read.')
+      return store.add(png, kind)
+    },
+
+    info(ref) {
+      const stem = stemOf(ref)
+      return stem ? infoOf(stem) : null
+    },
+
+    path(ref) {
+      const stem = stemOf(ref)
+      if (!stem) return null
+      const p = filePaths(stem).png
+      return existsSync(p) ? p : null
+    },
+
+    async read(ref) {
+      const p = store.path(ref)
+      if (!p) return null
+      try {
+        return new Uint8Array(await readFile(p))
+      } catch {
+        return null
+      }
+    }
+  }
+  return store
+}

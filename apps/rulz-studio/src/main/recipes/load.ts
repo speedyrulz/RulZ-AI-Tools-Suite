@@ -2,11 +2,17 @@
 // real inputs, variant files match their slot filters, sizes fit the width and height limits).
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ApiGraph, ParamKey, Recipe, RecipeParam } from '@shared/types'
+import type { ApiGraph, ParamKey, Recipe, RecipeParam, RecipeTask } from '@shared/types'
 import { isLink, isRecord } from './objectInfo'
 
-const PARAM_KEYS: ParamKey[] = ['prompt', 'negative', 'seed', 'steps', 'guidance', 'sampler', 'scheduler', 'width', 'height', 'shift']
-const KINDS = ['text', 'int', 'float', 'choice', 'seed']
+const PARAM_KEYS: ParamKey[] = [
+  'prompt', 'negative', 'seed', 'steps', 'guidance', 'sampler', 'scheduler', 'width', 'height', 'shift',
+  'image', 'mask', 'denoise', 'maskGrow', 'maskBlend'
+]
+const KINDS = ['text', 'int', 'float', 'choice', 'seed', 'image', 'mask']
+const TASKS: RecipeTask[] = ['text-to-image', 'image-to-image', 'inpaint', 'upscale', 'edit']
+/** A recipe of this family has no diffusion model, so no prompt or seed. */
+const NO_DIFFUSION_FAMILY = 'upscale-model'
 const FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'checkpoints', 'loras', 'upscale_models']
 const PREVIEWS = ['auto', 'latent2rgb', 'taesd', 'none']
 
@@ -14,6 +20,8 @@ const PREVIEWS = ['auto', 'latent2rgb', 'taesd', 'none']
 export function paramValueProblem(p: RecipeParam, v: unknown): string | undefined {
   switch (p.kind) {
     case 'text':
+    case 'image': // an InputRef, or '' until the page fills it
+    case 'mask':
       return typeof v === 'string' ? undefined : 'must be text'
     case 'choice':
       if (typeof v !== 'string') return 'must be text'
@@ -47,7 +55,8 @@ export function validateRecipe(raw: unknown, fileId: string): string[] {
   else if (r.id !== fileId) bad.push(`id "${r.id}" must equal the file name "${fileId}"`)
   if (!Number.isInteger(r.version) || r.version < 1) bad.push('version must be a whole number from 1')
   for (const k of ['family', 'label', 'source'] as const) if (typeof r[k] !== 'string' || !r[k]) bad.push(`${k} must be text`)
-  if (r.task !== 'text-to-image') bad.push('task must be "text-to-image"')
+  if (!TASKS.includes(r.task)) bad.push('task must be one of ' + TASKS.join(', '))
+  if (r.untested !== undefined && typeof r.untested !== 'boolean') bad.push('untested must be true or false')
   if (!PREVIEWS.includes(r.previewMethod)) bad.push('previewMethod must be one of ' + PREVIEWS.join(', '))
   if (!isRecord(r.graph) || Object.keys(r.graph).length === 0) return [...bad, 'graph is missing']
 
@@ -82,7 +91,28 @@ export function validateRecipe(raw: unknown, fileId: string): string[] {
     const dp = paramValueProblem(p, p.default)
     if (dp) bad.push(`param ${p.key}: default ${dp}`)
   }
-  for (const need of ['prompt', 'seed'] as const) if (!byKey.has(need)) bad.push(`param ${need} is required`)
+  if (r.family !== NO_DIFFUSION_FAMILY) {
+    for (const need of ['prompt', 'seed'] as const) if (!byKey.has(need)) bad.push(`param ${need} is required`)
+  }
+  // task rules: which picture params a recipe has, and the node class each one writes into
+  const nImage = params.filter((p) => p?.key === 'image').length
+  const nMask = params.filter((p) => p?.key === 'mask').length
+  if (r.task === 'text-to-image') {
+    if (nImage || nMask) bad.push('a text-to-image recipe has no image or mask param')
+  } else if (TASKS.includes(r.task)) {
+    if (nImage !== 1) bad.push(`a ${r.task} recipe needs exactly one image param`)
+    if (r.task === 'inpaint' ? nMask !== 1 : nMask !== 0) {
+      bad.push(r.task === 'inpaint' ? 'an inpaint recipe needs exactly one mask param' : `a ${r.task} recipe has no mask param`)
+    }
+  }
+  for (const [key, cls] of [['image', 'LoadImage'], ['mask', 'LoadImageMask']] as const) {
+    const p = byKey.get(key)
+    if (!p) continue
+    if (p.kind !== key) bad.push(`param ${key}: kind must be "${key}"`)
+    for (const t of p.targets ?? []) {
+      if (t.input !== 'image' || graph[t.node]?.class_type !== cls) bad.push(`param ${key}: target ${t.node}.${t.input} must be the image input of a ${cls} node`)
+    }
+  }
 
   // model slots
   const slots = Array.isArray(r.modelSlots) ? r.modelSlots : []
@@ -136,9 +166,11 @@ export function validateRecipe(raw: unknown, fileId: string): string[] {
 
   // LoRA chain: `from` is a real output, every `to` input currently takes it
   const chain = r.loraChain
-  if (!isRecord(chain) || !isLink(chain.from) || !graph[chain.from[0]]) bad.push('loraChain.from must link to a node')
+  if (!isRecord(chain) || !Array.isArray(chain.to)) bad.push('loraChain must have a "to" list')
+  else if (chain.to.length === 0) {
+    // a recipe that takes no LoRAs (no diffusion model): "from" is not used, so it is not checked
+  } else if (!isLink(chain.from) || !graph[chain.from[0]]) bad.push('loraChain.from must link to a node')
   else {
-    if (!Array.isArray(chain.to) || chain.to.length === 0) bad.push('loraChain.to is empty')
     for (const t of chain.to ?? []) {
       const v = graph[t.node]?.inputs[t.input]
       if (!isLink(v) || v[0] !== chain.from[0] || v[1] !== chain.from[1]) {

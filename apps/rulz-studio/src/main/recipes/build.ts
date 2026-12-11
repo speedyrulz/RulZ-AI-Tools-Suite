@@ -1,7 +1,7 @@
 // Fills a copy of a recipe graph with the user's settings. Values go into literal inputs by node id and input name;
 // nothing else in the graph is touched (gate G1: that is what makes the job identical to ComfyUI's own).
-import type { ApiGraph, ApiLink, JobSettings, LoraInfo, LoraPick, ParamKey, Recipe, RecipeParam } from '@shared/types'
-import { MAX_SEED } from '@shared/types'
+import type { ApiGraph, ApiLink, InputRef, JobSettings, LoraInfo, LoraPick, ParamKey, Recipe, RecipeParam } from '@shared/types'
+import { INPUT_REF_RE, MAX_SEED, inputUploadName } from '@shared/types'
 import type { BuiltJob } from '../contracts'
 import { paramValueProblem } from './load'
 import { isLink } from './objectInfo'
@@ -19,7 +19,46 @@ function writeLiteral(graph: ApiGraph, node: string, input: string, value: strin
   n.inputs[input] = value
 }
 
+/** Model folders that are not part of the loaded base set: LoRAs patch it, upscale models are small and separate. */
+const NOT_BASE = new Set(['loras', 'upscale_models'])
+
+const isInputParam = (p: RecipeParam): boolean => p.kind === 'image' || p.kind === 'mask'
+
+/** No value for an image or mask param: undefined or ''. The build then leaves the recipe's literal alone (the
+ *  server check builds every recipe with no values at all); the scheduler refuses such a job before it is queued. */
+const noInput = (v: unknown): boolean => v === undefined || v === ''
+
+const missingInputMessage = (p: RecipeParam): string => (p.kind === 'mask' ? 'Paint a mask first' : 'Pick a picture to edit first')
+
+/** The InputRef of an image or mask param, or a plain message when it is not a ref. */
+function checkInputRef(p: RecipeParam, v: unknown): InputRef {
+  if (typeof v === 'string' && INPUT_REF_RE.test(v)) return v
+  throw new Error(missingInputMessage(p))
+}
+
+/** The input refs a job reads (image and mask params the variant does not hide), de-duplicated, in param order.
+ *  Throws for a value that is there but not an InputRef; with `required`, also for a missing or '' value ("Pick a
+ *  picture to edit first" / "Paint a mask first"). Empty for text-to-image recipes. */
+export function jobInputRefs(recipe: Recipe, settings: JobSettings, o: { required?: boolean } = {}): InputRef[] {
+  const variant = recipe.variants.find((v) => v.id === settings.variantId)
+  const hidden = new Set<ParamKey>(variant?.hide ?? [])
+  const given = settings.values ?? {}
+  const refs: InputRef[] = []
+  for (const p of recipe.params) {
+    if (!isInputParam(p) || hidden.has(p.key)) continue
+    const raw = given[p.key] ?? variant?.defaults[p.key] ?? p.default
+    if (noInput(raw)) {
+      if (o.required) throw new Error(missingInputMessage(p))
+      continue
+    }
+    const ref = checkInputRef(p, raw)
+    if (!refs.includes(ref)) refs.push(ref)
+  }
+  return refs
+}
+
 function checkValue(p: RecipeParam, v: unknown): string | number {
+  if (isInputParam(p)) return inputUploadName(checkInputRef(p, v))
   if (p.kind === 'seed') {
     if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > MAX_SEED) {
       throw new Error(`Seed must be a whole number from 0 to ${MAX_SEED}, got ${JSON.stringify(v)}`)
@@ -53,6 +92,7 @@ export function sentPromptFor(prompt: string, triggerLists: string[][]): string 
 }
 
 function insertLoras(graph: ApiGraph, recipe: Recipe, loras: LoraPick[], loraInfo: (f: string) => LoraInfo | undefined): void {
+  if (loras.length === 0) return // nothing to insert; a recipe with no chain (plain upscale) may have no `from` at all
   const picks = loras.map((pick) => {
     if (typeof pick.strength !== 'number' || !Number.isFinite(pick.strength)) {
       throw new Error(`LoRA ${pick.file}: strength must be a number`)
@@ -101,10 +141,14 @@ export function buildJob(
   }
   const hidden = new Set<ParamKey>(variant.hide ?? [])
   let prompt = ''
+  const inputs: InputRef[] = []
   for (const p of recipe.params) {
     if (hidden.has(p.key)) continue
     // recipe default < variant default < the user's value
-    const value = checkValue(p, given[p.key] ?? variant.defaults[p.key] ?? p.default)
+    const raw = given[p.key] ?? variant.defaults[p.key] ?? p.default
+    if (isInputParam(p) && noInput(raw)) continue // no picture yet (a server check): the recipe's literal stays
+    const value = checkValue(p, raw)
+    if (isInputParam(p) && !inputs.includes(raw as InputRef)) inputs.push(raw as InputRef)
     if (p.key === 'prompt') {
       prompt = value as string
       continue // written below, with the trigger words
@@ -113,17 +157,18 @@ export function buildJob(
   }
 
   const picks = settings.loras ?? []
-  const sentPrompt = sentPromptFor(prompt, picks.map((l) => l.triggers ?? []))
-  for (const t of recipe.params.find((p) => p.key === 'prompt')?.targets ?? []) writeLiteral(graph, t.node, t.input, sentPrompt)
+  if (recipe.loraChain.to.length === 0 && picks.length > 0) throw new Error('This recipe takes no LoRAs')
+  const promptParam = recipe.params.find((p) => p.key === 'prompt')
+  // a recipe without a prompt (plain upscale) sends no text at all
+  const sentPrompt = promptParam ? sentPromptFor(prompt, picks.map((l) => l.triggers ?? [])) : ''
+  for (const t of promptParam?.targets ?? []) writeLiteral(graph, t.node, t.input, sentPrompt)
 
   const models: { folder: string; file: string }[] = []
-  const baseFiles: string[] = []
   for (const slot of recipe.modelSlots) {
     const file = settings.models?.[slot.slot] ?? variant.models[slot.slot]
     if (typeof file !== 'string' || !file) throw new Error(`No model file chosen for ${slot.label}`)
     writeLiteral(graph, slot.target.node, slot.target.input, file)
     models.push({ folder: slot.folder, file })
-    baseFiles.push(`${slot.folder}/${file}`)
   }
   for (const key of Object.keys(settings.models ?? {})) {
     if (!recipe.modelSlots.some((s) => s.slot === key)) throw new Error(`Recipe ${recipe.id} has no model slot "${key}"`)
@@ -134,7 +179,16 @@ export function buildJob(
 
   writeLiteral(graph, recipe.output.node, recipe.output.input, `RulZ Studio/${jobId}`)
 
-  // Affinity is about the big loads, so LoRAs are left out: they patch the loaded model but do not reload it.
-  const modelKey = [recipe.id, variant.id, ...baseFiles.sort()].join('|')
-  return { graph, sentPrompt, models, modelKey }
+  return { graph, sentPrompt, models, modelKey: modelKeyOf(models), inputs }
+}
+
+/** Affinity is about the big loads: the base model files only, as 'folder/file', sorted, joined with '|'. No recipe or
+ *  variant id, so an edit recipe on the same files counts as the same loaded models. LoRAs (they patch the loaded
+ *  model but do not reload it) and upscale models (small) are left out; a recipe with no base model at all (family
+ *  'upscale-model') uses its upscale model files. */
+export function modelKeyOf(models: { folder: string; file: string }[]): string {
+  const name = (m: { folder: string; file: string }): string => `${m.folder}/${m.file}`
+  let keyed = models.filter((m) => !NOT_BASE.has(m.folder)).map(name)
+  if (keyed.length === 0) keyed = models.filter((m) => m.folder === 'upscale_models').map(name)
+  return [...new Set(keyed)].sort().join('|')
 }

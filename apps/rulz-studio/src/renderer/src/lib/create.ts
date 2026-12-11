@@ -75,8 +75,14 @@ export interface FamilyGroup {
   recipes: RecipeSummary[]
 }
 
-/** Recipes grouped by family, families and recipes in the order they first appear. */
+/** Recipes grouped by family, families and recipes in the order they first appear. Only text-to-image recipes: the
+ *  edit recipes (M3) belong to the Edit page. */
 export function groupRecipes(recipes: RecipeSummary[]): FamilyGroup[] {
+  return groupAnyRecipes(recipes.filter((r) => r.task === 'text-to-image'))
+}
+
+/** Same grouping without the task filter (the Edit page filters by tab first). */
+export function groupAnyRecipes(recipes: RecipeSummary[]): FamilyGroup[] {
   const groups = new Map<Family, FamilyGroup>()
   for (const r of recipes) {
     let g = groups.get(r.family)

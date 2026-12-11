@@ -166,5 +166,6 @@
       "file": "example_combined.safetensors"
     }
   ],
-  "modelKey": "minimax-h3-image-t2i|default|diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors|text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors|vae/minimax_h3_image_vae_fp16.safetensors"
+  "modelKey": "diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors|text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors|vae/minimax_h3_image_vae_fp16.safetensors",
+  "inputs": []
 }

@@ -1,0 +1,177 @@
+{
+  "id": "upscale-model",
+  "version": 1,
+  "family": "upscale-model",
+  "task": "upscale",
+  "label": "Upscale model only",
+  "source": "a plain model upscale: Load Image, 4x upscale model, scaled to the chosen size (lanczos), saved. No diffusion model, prompt, seed or LoRAs; nothing is redrawn.",
+  "$comment": "ramGiB and vramMiB are small guesses for a 4x upscaler of about 100 MB; they are informational and never make a job wait.",
+  "graph": {
+    "1": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": ""
+      },
+      "_meta": {
+        "title": "Load Image"
+      }
+    },
+    "2": {
+      "class_type": "UpscaleModelLoader",
+      "inputs": {
+        "model_name": "4x-UltraSharpV2.safetensors"
+      },
+      "_meta": {
+        "title": "Load Upscale Model"
+      }
+    },
+    "3": {
+      "class_type": "ImageUpscaleWithModel",
+      "inputs": {
+        "upscale_model": [
+          "2",
+          0
+        ],
+        "image": [
+          "1",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Upscale Image (using Model)"
+      }
+    },
+    "4": {
+      "class_type": "ImageScale",
+      "inputs": {
+        "image": [
+          "3",
+          0
+        ],
+        "upscale_method": "lanczos",
+        "width": 2048,
+        "height": 2048,
+        "crop": "disabled"
+      },
+      "_meta": {
+        "title": "Scale Image"
+      }
+    },
+    "5": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "RulZ Studio/preview",
+        "images": [
+          "4",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Save Image"
+      }
+    }
+  },
+  "params": [
+    {
+      "key": "image",
+      "label": "Source picture",
+      "kind": "image",
+      "targets": [
+        {
+          "node": "1",
+          "input": "image"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "key": "width",
+      "label": "Output width",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "4",
+          "input": "width"
+        }
+      ],
+      "default": 2048,
+      "min": 64,
+      "max": 8192,
+      "step": 16
+    },
+    {
+      "key": "height",
+      "label": "Output height",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "4",
+          "input": "height"
+        }
+      ],
+      "default": 2048,
+      "min": 64,
+      "max": 8192,
+      "step": 16
+    }
+  ],
+  "modelSlots": [
+    {
+      "slot": "upscale",
+      "label": "Upscale model",
+      "folder": "upscale_models",
+      "filter": "^4x-UltraSharpV2",
+      "target": {
+        "node": "2",
+        "input": "model_name"
+      }
+    }
+  ],
+  "variants": [
+    {
+      "id": "default",
+      "label": "Default",
+      "models": {
+        "upscale": "4x-UltraSharpV2.safetensors"
+      },
+      "defaults": {},
+      "ramGiB": 1,
+      "vramMiB": 1024
+    }
+  ],
+  "loraChain": {
+    "from": [
+      "2",
+      0
+    ],
+    "to": []
+  },
+  "output": {
+    "node": "5",
+    "input": "filename_prefix",
+    "kind": "image"
+  },
+  "sizes": [
+    [
+      2048,
+      2048
+    ],
+    [
+      1664,
+      2432
+    ],
+    [
+      2432,
+      1664
+    ],
+    [
+      1536,
+      2688
+    ],
+    [
+      2688,
+      1536
+    ]
+  ],
+  "previewMethod": "auto"
+}

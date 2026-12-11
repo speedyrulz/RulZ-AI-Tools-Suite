@@ -222,6 +222,12 @@ export function parsePromptSet(v: unknown): Omit<PromptSet, 'id'> & { id?: strin
 
 /** PNG bytes from the renderer (structured clone gives a Uint8Array; a Node Buffer is one too). */
 export function pngBytes(v: unknown): Uint8Array {
-  if (!(v instanceof Uint8Array)) throw new Error('The grid picture must be PNG bytes.')
+  if (!(v instanceof Uint8Array)) throw new Error('The picture must be PNG bytes.')
+  return v
+}
+
+/** The kind of a stored input: a picture or a mask. */
+export function inputKind(v: unknown): 'image' | 'mask' {
+  if (v !== 'image' && v !== 'mask') throw new Error('The input kind must be image or mask.')
   return v
 }

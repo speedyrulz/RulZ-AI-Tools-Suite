@@ -36,6 +36,7 @@ import {
 import { guard, notifyError, notifyInfo } from '../lib/notify'
 import { useApp } from './app'
 import { useCatalog } from './catalog'
+import { useEdit } from './edit'
 import { selectOnlineIds, useServers } from './servers'
 
 type Values = Partial<Record<ParamKey, string | number>>
@@ -152,7 +153,8 @@ export const useCreate = create<CreateState>()((set, get) => {
     memory: {},
 
     init: async () => {
-      const recipes = useCatalog.getState().recipes
+      // The Create page lists only text-to-image recipes; edits belong to the Edit page.
+      const recipes = useCatalog.getState().recipes.filter((r) => r.task === 'text-to-image')
       if (recipes.length === 0) {
         set({ ready: true })
         hydrated = true
@@ -307,6 +309,11 @@ export const useCreate = create<CreateState>()((set, get) => {
 
     applyItem: (item) => {
       const recipe = currentRecipe(item.settings.recipeId)
+      // An edit (image to image, inpaint, upscale, edit with a prompt) is opened on the Edit page.
+      if (recipe && recipe.task !== 'text-to-image') {
+        void useEdit.getState().openEditItem(item)
+        return
+      }
       if (!recipe) {
         notifyError(new Error(`The recipe ${item.settings.recipeId} is not installed any more`))
         return

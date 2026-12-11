@@ -96,6 +96,8 @@ function readSidecar(file: string): { item: LibraryItem } | { reason: string } {
   item.batchId = item.batchId ?? ''
   item.kind = item.kind === 'grid' ? 'grid' : 'image'
   if (typeof item.testId !== 'string' || !item.testId) delete item.testId
+  // M3: the gallery picture an edit started from; settings files from before M3 have none
+  if (typeof item.sourceItemId !== 'string' || !item.sourceItemId) delete item.sourceItemId
   return { item }
 }
 
@@ -306,6 +308,7 @@ export function createLibrary(opts: LibraryOptions): Library {
         apiPrompt: r.apiPrompt
       }
       if (r.job.testId) item.testId = r.job.testId
+      if (r.job.sourceItemId) item.sourceItemId = r.job.sourceItemId
       if (!(await createExclusive(file, r.bytes))) continue
       let sideOk: boolean
       try {

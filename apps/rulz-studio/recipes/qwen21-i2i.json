@@ -1,0 +1,414 @@
+{
+  "id": "qwen21-i2i",
+  "version": 1,
+  "family": "qwen-image-2.1",
+  "task": "image-to-image",
+  "label": "Qwen-Image 2.1 (image to image)",
+  "source": "built from qwen21-t2i: the empty latent is replaced by the source picture (Load Image, Image Scale to the chosen size with lanczos, VAE Encode), and the sampler denoise is a setting (default 0.6).",
+  "$comment": "ramGiB: files 7.26 GB + 9.35 GB = 15.5 GiB, rounded up, plus 1. vramMiB is informational and never makes a job wait (dynamic VRAM).",
+  "graph": {
+    "461": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "RulZ Studio/preview",
+        "images": [
+          "459:457",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Save Image"
+      }
+    },
+    "459:451": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "_meta": {
+        "title": "Load Diffusion Model"
+      }
+    },
+    "459:452": {
+      "class_type": "TextEncodeQwenImage21",
+      "inputs": {
+        "prompt": "",
+        "negative_prompt": "",
+        "resolution": 1024,
+        "clip": [
+          "459:453",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Text Encode Qwen Image 2.1"
+      }
+    },
+    "459:453": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+        "type": "qwen_image",
+        "device": "default"
+      },
+      "_meta": {
+        "title": "Load CLIP"
+      }
+    },
+    "459:454": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+      },
+      "_meta": {
+        "title": "Load VAE"
+      }
+    },
+    "459:457": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "459:458",
+          0
+        ],
+        "vae": [
+          "459:454",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE Decode"
+      }
+    },
+    "459:458": {
+      "class_type": "KSampler",
+      "inputs": {
+        "seed": 447606998181262,
+        "steps": 25,
+        "cfg": 1,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "denoise": 1,
+        "model": [
+          "459:480",
+          0
+        ],
+        "positive": [
+          "459:452",
+          0
+        ],
+        "negative": [
+          "459:452",
+          1
+        ],
+        "latent_image": [
+          "459:502",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "KSampler"
+      }
+    },
+    "459:480": {
+      "class_type": "QwenImage21Cache",
+      "inputs": {
+        "device": "auto",
+        "dtype": "default",
+        "model": [
+          "459:451",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Qwen Image 2.1 Cache"
+      }
+    },
+    "459:500": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": ""
+      },
+      "_meta": {
+        "title": "Load Image"
+      }
+    },
+    "459:501": {
+      "class_type": "ImageScale",
+      "inputs": {
+        "image": [
+          "459:500",
+          0
+        ],
+        "upscale_method": "lanczos",
+        "width": 1024,
+        "height": 1024,
+        "crop": "disabled"
+      },
+      "_meta": {
+        "title": "Scale Image"
+      }
+    },
+    "459:502": {
+      "class_type": "VAEEncode",
+      "inputs": {
+        "pixels": [
+          "459:501",
+          0
+        ],
+        "vae": [
+          "459:454",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE Encode"
+      }
+    }
+  },
+  "params": [
+    {
+      "key": "image",
+      "label": "Source picture",
+      "kind": "image",
+      "targets": [
+        {
+          "node": "459:500",
+          "input": "image"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "key": "prompt",
+      "label": "Prompt",
+      "kind": "text",
+      "targets": [
+        {
+          "node": "459:452",
+          "input": "prompt"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "key": "negative",
+      "label": "Negative prompt",
+      "kind": "text",
+      "targets": [
+        {
+          "node": "459:452",
+          "input": "negative_prompt"
+        }
+      ],
+      "default": "",
+      "advanced": true
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "kind": "seed",
+      "targets": [
+        {
+          "node": "459:458",
+          "input": "seed"
+        }
+      ],
+      "default": 0
+    },
+    {
+      "key": "steps",
+      "label": "Steps",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "459:458",
+          "input": "steps"
+        }
+      ],
+      "default": 25,
+      "min": 1,
+      "max": 100,
+      "step": 1
+    },
+    {
+      "key": "guidance",
+      "label": "Guidance (CFG)",
+      "kind": "float",
+      "targets": [
+        {
+          "node": "459:458",
+          "input": "cfg"
+        }
+      ],
+      "default": 1,
+      "min": 0,
+      "max": 30,
+      "step": 0.1,
+      "advanced": true
+    },
+    {
+      "key": "sampler",
+      "label": "Sampler",
+      "kind": "choice",
+      "targets": [
+        {
+          "node": "459:458",
+          "input": "sampler_name"
+        }
+      ],
+      "default": "euler",
+      "advanced": true
+    },
+    {
+      "key": "scheduler",
+      "label": "Scheduler",
+      "kind": "choice",
+      "targets": [
+        {
+          "node": "459:458",
+          "input": "scheduler"
+        }
+      ],
+      "default": "simple",
+      "advanced": true
+    },
+    {
+      "key": "width",
+      "label": "Width",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "459:501",
+          "input": "width"
+        }
+      ],
+      "default": 1024,
+      "min": 256,
+      "max": 4096,
+      "step": 16
+    },
+    {
+      "key": "height",
+      "label": "Height",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "459:501",
+          "input": "height"
+        }
+      ],
+      "default": 1024,
+      "min": 256,
+      "max": 4096,
+      "step": 16
+    },
+    {
+      "key": "denoise",
+      "label": "Denoise",
+      "kind": "float",
+      "targets": [
+        {
+          "node": "459:458",
+          "input": "denoise"
+        }
+      ],
+      "default": 0.6,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    }
+  ],
+  "modelSlots": [
+    {
+      "slot": "diffusion",
+      "label": "Diffusion model",
+      "target": {
+        "node": "459:451",
+        "input": "unet_name"
+      },
+      "folder": "diffusion_models",
+      "filter": "(^|/)qwen_image_2\\.1_(?!turbo)"
+    },
+    {
+      "slot": "textEncoder",
+      "label": "Text encoder",
+      "target": {
+        "node": "459:453",
+        "input": "clip_name"
+      },
+      "folder": "text_encoders",
+      "filter": "^qwen3vl_8b"
+    },
+    {
+      "slot": "vae",
+      "label": "VAE",
+      "target": {
+        "node": "459:454",
+        "input": "vae_name"
+      },
+      "folder": "vae",
+      "filter": "^qwen_image_2\\.1_vae"
+    }
+  ],
+  "variants": [
+    {
+      "id": "base",
+      "label": "Base (int8)",
+      "models": {
+        "diffusion": "qwen_image_2.1_int8_convrot.safetensors",
+        "textEncoder": "qwen3vl_8b_int8_convrot.safetensors",
+        "vae": "qwen_image_2.1_vae_bf16.safetensors"
+      },
+      "defaults": {
+        "steps": 25,
+        "guidance": 1,
+        "sampler": "euler",
+        "scheduler": "simple"
+      },
+      "ramGiB": 17,
+      "vramMiB": 4096
+    }
+  ],
+  "loraChain": {
+    "from": [
+      "459:451",
+      0
+    ],
+    "to": [
+      {
+        "node": "459:480",
+        "input": "model"
+      }
+    ]
+  },
+  "output": {
+    "node": "461",
+    "input": "filename_prefix",
+    "kind": "image"
+  },
+  "sizes": [
+    [
+      1024,
+      1024
+    ],
+    [
+      832,
+      1216
+    ],
+    [
+      1216,
+      832
+    ],
+    [
+      768,
+      1344
+    ],
+    [
+      1344,
+      768
+    ]
+  ],
+  "previewMethod": "auto"
+}

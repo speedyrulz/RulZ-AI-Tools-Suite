@@ -1,0 +1,483 @@
+{
+  "id": "minimax-h3-image-inpaint",
+  "version": 1,
+  "family": "minimax-h3-image",
+  "task": "inpaint",
+  "label": "MiniMax H3 Image (inpaint)",
+  "untested": true,
+  "source": "built from minimax-h3-image-t2i: Inpaint Crop (Improved) cuts a 1024 x 1024 working area around the mask (the source is never rescaled before it), the crop is encoded with Set Latent Noise Mask, sampled, decoded and pasted back with Inpaint Stitch (Improved), so pixels outside the grown and blended mask never change. The mask is read from the red channel (white = change).",
+  "$comment": "ramGiB: files 20.98 GB + 15.69 GB = 34.2 GiB, rounded up, plus 1. vramMiB is informational and never makes a job wait (dynamic VRAM).",
+  "graph": {
+    "9": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "RulZ Studio/preview",
+        "images": [
+          "23:45",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Save Image"
+      }
+    },
+    "23:1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "minimax_h3_image_pruned_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "_meta": {
+        "title": "Load Diffusion Model"
+      }
+    },
+    "23:2": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "type": "minimax",
+        "device": "default"
+      },
+      "_meta": {
+        "title": "Load CLIP"
+      }
+    },
+    "23:3": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_image_vae_fp16.safetensors"
+      },
+      "_meta": {
+        "title": "Load VAE"
+      }
+    },
+    "23:5": {
+      "class_type": "MiniMaxH3ImageConditioning",
+      "inputs": {
+        "prompt": "",
+        "width": 1024,
+        "height": 1024,
+        "clip": [
+          "23:2",
+          0
+        ],
+        "vae": [
+          "23:3",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "MiniMax H3 Image Conditioning"
+      }
+    },
+    "23:6": {
+      "class_type": "ConditioningZeroOut",
+      "inputs": {
+        "conditioning": [
+          "23:5",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Conditioning Zero Out"
+      }
+    },
+    "23:7": {
+      "class_type": "KSampler",
+      "inputs": {
+        "seed": 42,
+        "steps": 6,
+        "cfg": 1,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "denoise": 1,
+        "model": [
+          "23:1",
+          0
+        ],
+        "positive": [
+          "23:5",
+          0
+        ],
+        "negative": [
+          "23:6",
+          0
+        ],
+        "latent_image": [
+          "23:44",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "KSampler"
+      }
+    },
+    "23:8": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "23:7",
+          0
+        ],
+        "vae": [
+          "23:3",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE Decode"
+      }
+    },
+    "23:40": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": ""
+      },
+      "_meta": {
+        "title": "Load Image"
+      }
+    },
+    "23:41": {
+      "class_type": "LoadImageMask",
+      "inputs": {
+        "image": "",
+        "channel": "red"
+      },
+      "_meta": {
+        "title": "Load Image (as Mask)"
+      }
+    },
+    "23:42": {
+      "class_type": "InpaintCropImproved",
+      "inputs": {
+        "image": [
+          "23:40",
+          0
+        ],
+        "mask": [
+          "23:41",
+          0
+        ],
+        "downscale_algorithm": "bilinear",
+        "upscale_algorithm": "bicubic",
+        "preresize": false,
+        "preresize_mode": "ensure minimum resolution",
+        "preresize_min_width": 1024,
+        "preresize_min_height": 1024,
+        "preresize_max_width": 16384,
+        "preresize_max_height": 16384,
+        "mask_fill_holes": true,
+        "mask_expand_pixels": 8,
+        "mask_invert": false,
+        "mask_blend_pixels": 32,
+        "mask_hipass_filter": 0.1,
+        "extend_for_outpainting": false,
+        "extend_up_factor": 1,
+        "extend_down_factor": 1,
+        "extend_left_factor": 1,
+        "extend_right_factor": 1,
+        "context_from_mask_extend_factor": 1.2,
+        "output_resize_to_target_size": true,
+        "output_target_width": 1024,
+        "output_target_height": 1024,
+        "output_padding": "32",
+        "device_mode": "cpu (compatible)"
+      },
+      "_meta": {
+        "title": "Inpaint Crop (Improved)"
+      }
+    },
+    "23:43": {
+      "class_type": "VAEEncode",
+      "inputs": {
+        "pixels": [
+          "23:42",
+          1
+        ],
+        "vae": [
+          "23:3",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE Encode"
+      }
+    },
+    "23:44": {
+      "class_type": "SetLatentNoiseMask",
+      "inputs": {
+        "samples": [
+          "23:43",
+          0
+        ],
+        "mask": [
+          "23:42",
+          2
+        ]
+      },
+      "_meta": {
+        "title": "Set Latent Noise Mask"
+      }
+    },
+    "23:45": {
+      "class_type": "InpaintStitchImproved",
+      "inputs": {
+        "stitcher": [
+          "23:42",
+          0
+        ],
+        "inpainted_image": [
+          "23:8",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Inpaint Stitch (Improved)"
+      }
+    }
+  },
+  "params": [
+    {
+      "key": "image",
+      "label": "Source picture",
+      "kind": "image",
+      "targets": [
+        {
+          "node": "23:40",
+          "input": "image"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "key": "mask",
+      "label": "Mask",
+      "kind": "mask",
+      "targets": [
+        {
+          "node": "23:41",
+          "input": "image"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "key": "prompt",
+      "label": "Prompt",
+      "kind": "text",
+      "targets": [
+        {
+          "node": "23:5",
+          "input": "prompt"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "kind": "seed",
+      "targets": [
+        {
+          "node": "23:7",
+          "input": "seed"
+        }
+      ],
+      "default": 0
+    },
+    {
+      "key": "steps",
+      "label": "Steps",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "23:7",
+          "input": "steps"
+        }
+      ],
+      "default": 6,
+      "min": 1,
+      "max": 100,
+      "step": 1
+    },
+    {
+      "key": "guidance",
+      "label": "Guidance (CFG)",
+      "kind": "float",
+      "targets": [
+        {
+          "node": "23:7",
+          "input": "cfg"
+        }
+      ],
+      "default": 1,
+      "min": 0,
+      "max": 30,
+      "step": 0.1,
+      "advanced": true
+    },
+    {
+      "key": "sampler",
+      "label": "Sampler",
+      "kind": "choice",
+      "targets": [
+        {
+          "node": "23:7",
+          "input": "sampler_name"
+        }
+      ],
+      "default": "euler",
+      "advanced": true
+    },
+    {
+      "key": "scheduler",
+      "label": "Scheduler",
+      "kind": "choice",
+      "targets": [
+        {
+          "node": "23:7",
+          "input": "scheduler"
+        }
+      ],
+      "default": "simple",
+      "advanced": true
+    },
+    {
+      "key": "denoise",
+      "label": "Denoise",
+      "kind": "float",
+      "targets": [
+        {
+          "node": "23:7",
+          "input": "denoise"
+        }
+      ],
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "key": "maskGrow",
+      "label": "Grow mask (px)",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "23:42",
+          "input": "mask_expand_pixels"
+        }
+      ],
+      "default": 8,
+      "min": 0,
+      "max": 256,
+      "step": 1
+    },
+    {
+      "key": "maskBlend",
+      "label": "Soft edge (px)",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "23:42",
+          "input": "mask_blend_pixels"
+        }
+      ],
+      "default": 32,
+      "min": 0,
+      "max": 256,
+      "step": 1
+    }
+  ],
+  "modelSlots": [
+    {
+      "slot": "diffusion",
+      "label": "Diffusion model",
+      "target": {
+        "node": "23:1",
+        "input": "unet_name"
+      },
+      "folder": "diffusion_models",
+      "filter": "^minimax_h3_image"
+    },
+    {
+      "slot": "textEncoder",
+      "label": "Text encoder",
+      "target": {
+        "node": "23:2",
+        "input": "clip_name"
+      },
+      "folder": "text_encoders",
+      "filter": "^qwen3vl_32b_minimax_h3"
+    },
+    {
+      "slot": "vae",
+      "label": "VAE",
+      "target": {
+        "node": "23:3",
+        "input": "vae_name"
+      },
+      "folder": "vae",
+      "filter": "^minimax_h3_image_vae"
+    }
+  ],
+  "variants": [
+    {
+      "id": "default",
+      "label": "Pruned (int8)",
+      "models": {
+        "diffusion": "minimax_h3_image_pruned_int8_convrot.safetensors",
+        "textEncoder": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "vae": "minimax_h3_image_vae_fp16.safetensors"
+      },
+      "defaults": {
+        "steps": 6,
+        "guidance": 1,
+        "sampler": "euler",
+        "scheduler": "simple"
+      },
+      "ramGiB": 36,
+      "vramMiB": 4096,
+      "prefersNvfp4": true
+    }
+  ],
+  "loraChain": {
+    "from": [
+      "23:1",
+      0
+    ],
+    "to": [
+      {
+        "node": "23:7",
+        "input": "model"
+      }
+    ]
+  },
+  "output": {
+    "node": "9",
+    "input": "filename_prefix",
+    "kind": "image"
+  },
+  "sizes": [
+    [
+      1440,
+      1440
+    ],
+    [
+      1184,
+      1760
+    ],
+    [
+      1760,
+      1184
+    ],
+    [
+      1024,
+      1024
+    ],
+    [
+      2048,
+      2048
+    ]
+  ],
+  "previewMethod": "auto"
+}

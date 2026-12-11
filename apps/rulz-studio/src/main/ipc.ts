@@ -1,13 +1,14 @@
 // Every StudioApi call as an ipcMain handler on 'studio:<group>.<name>'. Arguments come from the renderer, so each is
 // checked here (types, ranges, ids) before it reaches a module; a path is never taken from the renderer.
 import type { BatchRequest, HandoffTargets, Job, LibraryItem, LoraInfo, ServerConfig, StudioSettings } from '@shared/types'
-import type { Handoff, Library, LoraCatalog, RecipeService, Scheduler, TestService } from './contracts'
+import type { Handoff, InputStore, Library, LoraCatalog, RecipeService, Scheduler, TestService } from './contracts'
 import { isAllowedExternal } from './trust'
 import type { ModelService } from './models'
 import type { ServerRegistry } from './servers'
 import type { SettingsStore } from './settings'
 import {
   id,
+  inputKind,
   int,
   isRecord,
   modelFile,
@@ -34,10 +35,14 @@ export interface IpcDeps {
   library: Library
   tests: TestService
   handoff: Handoff
+  /** M3: the input store (edit pictures and masks). */
+  inputs: InputStore
   settings: SettingsStore
   version: string
   /** Opens a folder dialog; null when cancelled. */
   chooseDirectory: () => Promise<string | null>
+  /** Opens a picture file dialog (PNG or JPEG, one file); null when cancelled. */
+  chooseInputFile: () => Promise<string | null>
   openExternal: (url: string) => Promise<void>
   /** Addresses of the configured servers (their pages may be opened). */
   serverUrls: () => string[]
@@ -155,6 +160,18 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
     },
     'library.tags': () => d.library.tags(),
     'library.rebuildIndex': () => d.library.rebuild(),
+
+    'inputs.fromItem': (itemId) => {
+      const p = d.library.filePath(id(itemId, 'The picture id'))
+      if (!p) throw new Error('That picture is not in the library.')
+      return d.inputs.addFile(p, 'image')
+    },
+    'inputs.add': (png, kind) => d.inputs.add(pngBytes(png), inputKind(kind)),
+    'inputs.pickFile': async () => {
+      const file = await d.chooseInputFile()
+      return file ? d.inputs.addFile(file, 'image') : null
+    },
+    'inputs.info': (ref) => d.inputs.info(text(ref, 'The input reference', 100)),
 
     'handoff.targets': (): HandoffTargets => d.handoff.targets(),
     'handoff.imageTournament': (ids) => d.handoff.imageTournament(idList(ids, 'The pictures', 500)),
