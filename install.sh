@@ -58,6 +58,17 @@ if ! "$PY" scripts/fix_onnxruntime.py ${UV:+--uv "$UV"}; then
     echo "       Run this installer again when the package index can be reached."
 fi
 
+# comfy-kitchen: the INT8 attention kernel that sample_int8_attention uses for MiniMax-H3-Image samples. Optional and
+# never fatal: without it the setting logs a warning and samples use normal attention. It does not depend on torch,
+# so the image's torch stays as it is. RULZ_NO_COMFY_KITCHEN=1 skips it.
+if [ -z "${RULZ_NO_COMFY_KITCHEN:-}" ]; then
+    echo "Installing comfy-kitchen (optional: INT8 attention in MiniMax-H3-Image samples) ..."
+    CK_SPEC="comfy-kitchen>=0.2.42,<0.3"
+    if ! { [ -n "$UV" ] && "$UV" pip install --python "$PY" "$CK_SPEC"; } && ! "$PY" -m pip install "$CK_SPEC"; then
+        echo "[WARN] comfy-kitchen could not be installed: sample_int8_attention will use normal attention."
+    fi
+fi
+
 echo "Checking CUDA ..."
 "$PY" -c "import torch; print('torch', torch.__version__, '| CUDA available:', torch.cuda.is_available(), '| GPUs:', torch.cuda.device_count())"
 echo "Install complete. Start the UI with ./run_webui.sh [port] [host]"

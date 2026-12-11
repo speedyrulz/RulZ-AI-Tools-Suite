@@ -22279,7 +22279,8 @@ def build_page(local: bool = True):
                                                                        value=d.sample_int8_attention) \
                                     .tooltip("MiniMax-H3-Image files whose blocks ask for it (the int8 file): samples, "
                                              "probes and LoRA tests render with the INT8 attention ComfyUI uses for "
-                                             "them (comfy-kitchen, pip install comfy-kitchen; NVIDIA GPU of compute "
+                                             "them (comfy-kitchen: install.sh and vast.ai rentals install it, on "
+                                             "Windows pip install comfy-kitchen; NVIDIA GPU of compute "
                                              "7.5 or newer), so a sample matches the same seed in ComfyUI more "
                                              "closely. Training attention is unchanged. Without the package or on an "
                                              "unsupported GPU the log says so and normal attention runs. Not yet "
