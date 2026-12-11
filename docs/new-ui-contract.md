@@ -1045,12 +1045,20 @@ functions (`webui.check_link_config`, `webui.link_clash_message`, `webui.save_ci
 
   | Kind | `again` | `continue` | `queue_again` |
   | --- | --- | --- | --- |
-  | `history:`, and `local:` with a record | the record has settings (its full settings, the job folder's `config.yaml` while the folder holds the run, or the recorded subset) | a vast.ai run whose downloaded training state is complete, not on an instance | all its settings are recorded |
+  | `history:`, and `local:` with a record | the record has settings (its full settings, the job folder's `config.yaml` while the folder holds the run, or the recorded subset) | a vast.ai run whose downloaded training state is complete, not on an instance; any other run whose job folder holds a complete saved training state (below; on an instance too) | all its settings are recorded |
   | `fleet:` | false | the downloaded training state is complete, not on an instance | false |
   | `local:` without a record, `queue:` | false | false | false |
 
   The list sees a state folder that gains or loses a file at its next refresh (30 s at most in any case). The
   classic Continue buttons keep their own rule (the folder exists) and refuse an incomplete state on the click.
+  A run trained on this PC is offered Continue when all of these hold: its record has all its settings (its full
+  settings or the job folder's `config.yaml`), its output folder is not a network path (nothing on disk is looked at
+  for one), its job folder is the recorded output folder plus job name, it is not a fine-tune or a race (they keep no
+  training states), no run of that name is running or waiting in the queue, and the job folder holds a complete state:
+  a `state_<step>` folder with `train_state.pt` (written last), `lora.safetensors` and, for a PSOFT, DeLoRA or HRA run,
+  `adapter_native.safetensors`. The highest-step complete folder counts; a newer incomplete one is passed over. The
+  list keeps the answer for 5 s, then looks only at the job folder's and the newest state folder's change times, and
+  reads the folders again when either moved, the record was written again, or after 30 s.
 - `POST /api/v1/runs/{id}/to-draft` `{"id", "rev", "mode": "again" | "continue"}`: replaces the draft (Undo keeps the
   one before; its base is `{"source": "run", "name": <the run's name>}`) and answers `{"draft": ..., "message",
   "warnings": [{"level": "warning", "message"}]}`; the page opens Train. Errors: 404 `run` (no such run), 400
@@ -1062,9 +1070,18 @@ functions (`webui.check_link_config`, `webui.link_clash_message`, `webui.save_ci
     the classic "Opened <run> in the Train tab as '<job>'."; `warnings` are the classic notes (settings the run did
     not record, settings this version no longer has, cleared network paths of an instance run).
   - `continue`: the downloaded training state of a vast.ai run (the classic Continue on this PC): the same settings
-    with `resume_state` set to the newest downloaded state and the job name kept. Continuing a run trained on this
-    PC from its newest state folder is planned as its own later release (the owner's choice, 2026-12-10); the classic
-    page has no button for it either (only the Train tab's resume box). Continue on an instance is phase 6.
+    with `resume_state` set to the newest downloaded state and the job name kept. Continue on an instance is phase 6.
+  - `continue` of a run trained on this PC (an instance's own run, on that instance; the classic page has no button for
+    it, only the Train tab's resume box): the run's recorded settings with `resume_state` the highest-step complete
+    state folder of its job folder, `job_name` and `output_dir` kept (Start takes the name: it carries its own run on),
+    one Undo, and the draft's Run as back at One run. It does not start training. `message`: "Filled the Train tab with
+    <job>, carrying on from its saved training state at step <N>. Training has not started."; `warnings`: where it
+    carries on and what is replaced (the final LoRA, and the checkpoints and states of the steps it reaches again; the
+    earlier logs are kept as segment files), "The run already reached its <N> steps: raise Steps on Train to train
+    further." when the state's step is at or past `steps`, and the settings this version no longer has. 409 `state`: no
+    settings on record, no complete state ("The saved training state is gone or incomplete in <folder>"), a run that is
+    running or waiting; 409 `refused`: a network output folder, a folder that is not the recorded output folder and job
+    name, a fine-tune or a race.
 - `POST /api/v1/runs/queue-again` `{"ids": [...], "seeds": "1-4", "experiment": ""}`: the classic Queue again for
   this PC's queue: per run its recorded settings, one queue entry per seed (`<job>_s<seed>`; no seeds = the same
   seed and name), tagged with the experiment name; each add goes through the classic Add to queue (two requests at

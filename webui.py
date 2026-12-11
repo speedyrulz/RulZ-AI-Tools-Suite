@@ -6524,6 +6524,132 @@ def continue_here_config(record: dict, form_ready: bool = True) -> dict:
                        "dataset paths are this PC's; check them. Training has not started."}
 
 
+LOCAL_NATIVE_TYPES = ("psoft", "delora", "hra")  # network types whose state folder also holds adapter_native.safetensors
+
+
+def _state_step(folder) -> int | None:
+    """The step in a state folder's name (state_000020 -> 20), None for any other name."""
+    name = Path(folder).name
+    return int(name[6:]) if name.startswith("state_") and name[6:].isdigit() else None
+
+
+def local_state_complete(folder, network_type: str = "") -> bool:
+    """Is this state folder complete as the trainer writes it (trainer.save_state: train_state.pt is written last, after
+    lora.safetensors and the native file of a PSOFT, DeLoRA or HRA run, which resume from that file)?"""
+    folder = Path(folder)
+    names = ["train_state.pt", "lora.safetensors"]
+    if network_type in LOCAL_NATIVE_TYPES:
+        names.append("adapter_native.safetensors")
+    return all((folder / name).is_file() for name in names)
+
+
+def local_states(job_folder, cfg: dict) -> tuple[Path | None, Path | None]:
+    """(the highest-step complete state folder, the highest-numbered state folder complete or not) of a job folder:
+    the state_<step> folders only. Pure, no GPU; (None, None) when there are none or the folder cannot be listed."""
+    try:
+        found = [(step, p) for p in Path(job_folder).iterdir() if p.is_dir()
+                 for step in [_state_step(p)] if step is not None]
+    except OSError:
+        return None, None
+    found.sort(key=lambda item: item[0], reverse=True)
+    kind = str((cfg or {}).get("network_type") or "")
+    newest = next((p for _, p in found if local_state_complete(p, kind)), None)
+    return newest, (found[0][1] if found else None)
+
+
+def newest_local_state(job_folder, cfg: dict) -> Path | None:
+    """The highest-step complete saved training state of a run trained on this PC (an incomplete newer one is passed
+    over: it is a save that never finished), None when there is none. Fine-tunes and races keep no states."""
+    return local_states(job_folder, cfg)[0]
+
+
+def local_continue_problem(cfg: dict, folder) -> str | None:
+    """Why a run with these whole settings cannot be continued from its job folder, or None. Judged from the text and
+    resolve() only: a network path is never looked at (network_path_text), nothing is read."""
+    if not isinstance(cfg, dict) or not cfg:
+        return NO_SETTINGS
+    out = cfg.get("output_dir")
+    if network_path_text(out) or network_path_text(str(folder)):
+        return ("The run's folder is a network path, which this computer never looks up for Continue: pick the "
+                "state folder yourself in Resume from training state on the Train tab.")
+    if cfg.get("finetune") or cfg.get("race"):
+        return "A fine-tune or a race keeps no training states, so there is nothing to continue from."
+    try:
+        mine = (Path(str(out or TrainConfig.output_dir)) / str(cfg.get("job_name") or "")).resolve()
+        there = Path(folder).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return "The run's folder could not be worked out from its settings."
+    if os.path.normcase(str(mine)) != os.path.normcase(str(there)):
+        return (f"The run's files are in {there}, not in its recorded output folder and job name ({mine}), so training "
+                "would not carry on there: use Resume from training state on the Train tab.")
+    return None
+
+
+def local_run_settings(record: dict, folder) -> dict:
+    """The whole settings of a run trained on this PC: its record's config_all, else the job folder's config.yaml;
+    {} when only some of them were recorded (Queue again's whole-settings rule)."""
+    data, missing = history.full_config(record, folder, train_config_keys())
+    return data if data and not missing else {}
+
+
+def local_continue(record: dict, folder) -> tuple[Path | None, Path | None, bool]:
+    """What the Runs list asks to offer Continue on a run trained on this PC: (the newest complete state folder, the
+    highest-numbered state folder, whether the run may continue at all): local_states of its job folder, or (None,
+    None, False) when it cannot (local_continue_problem, no whole settings). Looks at no folder before the text
+    checks have passed (a network path is never looked up)."""
+    if folder is None:
+        return None, None, False
+    data = local_run_settings(record, folder)
+    if not data or local_continue_problem(data, folder):
+        return None, None, False
+    return (*local_states(folder, data), True)
+
+
+def continue_local_config(record: dict, folder, busy=None) -> dict:
+    """Continue for a run trained on this PC (the new UI's Continue): the run's whole settings with resume_state its
+    newest complete training state and its job name and output folder kept, {"config": TrainConfig, "message",
+    "notes", "warn": True, "label": the job}. Raises RunRefused: NO_SETTINGS ("state"), the settings that rule it out
+    (network path, folder not the recorded one, fine-tune, race: "refused"), a live or waiting run of that name
+    ("state"), no complete state ("state"), settings that cannot be read ("refused"). The network check comes before
+    anything is looked up on disk. Changes nothing."""
+    if folder is None:
+        raise RunRefused("This run has no training state saved here.", "warning", "state")
+    data = local_run_settings(record, folder)
+    if not data:
+        raise RunRefused(NO_SETTINGS, "warning", "state")
+    problem = local_continue_problem(data, folder)
+    if problem:
+        raise RunRefused(problem, "warning", "refused")
+    job = str(data.get("job_name") or "")
+    if runplan_name_in(job, busy_job_names() if busy is None else busy):
+        raise RunRefused(f"'{job}' is running or waiting in the queue: continue it when it has ended.", "warning",
+                         "state")
+    newest = newest_local_state(folder, data)
+    if newest is None:
+        raise RunRefused(f"The saved training state is gone or incomplete in {Path(folder)}", "warning", "state")
+    try:
+        cfg, unknown = config_from_dict({**data, "resume_state": str(newest), "job_name": job})
+    except Exception as exc:  # noqa: BLE001
+        raise RunRefused(f"Could not open the settings: {exc}") from exc
+    step = _state_step(newest)
+    notes = [f"Training carries on in {cfg.job_dir()}: the final LoRA, and the checkpoints and training states of the "
+             "steps it reaches again, are replaced; the earlier logs are kept as segment files."]
+    if step is not None and cfg.steps and step >= cfg.steps:
+        notes.append(f"The run already reached its {cfg.steps} steps: raise Steps on Train to train further.")
+    if unknown:
+        notes.append(f"Ignored settings this version no longer has: {', '.join(unknown)}.")
+    label = str(record.get("job") or cfg.job_name)
+    return {"config": cfg, "notes": notes, "warn": True, "label": label,
+            "message": f"Filled the Train tab with {cfg.job_name}, carrying on from its saved training state at step "
+                       f"{step if step is not None else '?'}. Training has not started."}
+
+
+def runplan_name_in(name: str, names) -> bool:
+    from rulztrainer import runplan
+
+    return runplan.name_in(name, names)
+
+
 def continue_on_this_pc(record: dict, train_form, goto) -> None:
     """Fill the Train tab from this run and its newest pulled state, with Undo. Does not start training.
     The job name stays the run's. Model and dataset paths are the ones from this PC (continue_here_config)."""
@@ -26512,6 +26638,8 @@ def new_ui_hooks():
                  continue_config=lambda rec: continue_here_config(rec),
                  queue_again=lambda *a, **k: queue_again_here(*a, **k),
                  pulled_state_complete=lambda rec: _pulled_state_complete(rec),
+                 continue_local=lambda rec, folder: continue_local_config(rec, folder),
+                 local_continue=lambda rec, folder: local_continue(rec, folder),
                  # ---- phase 3 release 2, stage 3d (the model link and the Civitai token)
                  check_link=lambda cfg: check_link_config(cfg),
                  link_clash=lambda link, file: link_clash_message(link, file),

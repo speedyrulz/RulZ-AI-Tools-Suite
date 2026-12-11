@@ -57,12 +57,24 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             return None
         return ui.lister.fleet_record(str(src.get("key") or ""))
 
+    def local_plan_of(run: Run):
+        """The Continue hook for a run trained here: a record that is not a vast.ai run's, with a job folder. 409 `state`
+        for anything else (a queue entry, a run without a record or folder, a live run)."""
+        rec = run.record
+        src = rec.get("source") if isinstance(rec, dict) and isinstance(rec.get("source"), dict) else {}
+        if rec is None or src.get("kind") == "vast" or run.disk_folder() is None or hooks.continue_local is None:
+            raise ApiError(409, "state", NO_STATE)
+        if run.live():
+            raise ApiError(409, "state", "This run is still running: continue it when it has ended.")
+        return hooks.continue_local
+
     @api.post("/runs/{run_id}/to-draft")
     def api_run_to_draft(run_id: str, body=Depends(json_body)) -> Response:
         """{"id", "rev", "mode": "again" | "continue"}: the run's settings in place of the draft (one Undo), base
         {"source": "run", "name": the run's name}. again: the classic Open in Train tab (a free job name, the classic
         notes as warnings); continue: the classic Continue on this PC (the newest downloaded training state of a
-        vast.ai run, the job name kept). 409 `state` when there is nothing to take, 409 `refused` with the classic
+        vast.ai run, the job name kept), or for a run trained here its job folder's newest complete training state
+        (webui.continue_local_config; the job name and output folder kept, Run as back at One run). 409 `state` when there is nothing to take, 409 `refused` with the classic
         text, 400 `config` when the draft cannot take the settings (the draft as it was), 409 `rev`."""
         i, rev = trainroutes.ident(body, {"mode"})
         mode = body.get("mode")
@@ -82,13 +94,18 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             what = f"Run again: {plan['label']}"
         else:
             fleet_rec = fleet_record_of(run)
-            if fleet_rec is None:
-                raise ApiError(409, "state", NO_STATE)
-            plan_of = need(hooks.continue_config, "Continue")
-            try:
-                plan = plan_of(fleet_rec)
-            except Exception as e:  # noqa: BLE001
-                raise refusal(e) from e
+            if fleet_rec is not None:
+                plan_of = need(hooks.continue_config, "Continue")
+                try:
+                    plan = plan_of(fleet_rec)
+                except Exception as e:  # noqa: BLE001
+                    raise refusal(e) from e
+            else:  # a run trained on this PC (or on the instance this is): its job folder's newest complete state
+                local_of = local_plan_of(run)
+                try:
+                    plan = local_of(run.record, run.disk_folder())
+                except Exception as e:  # noqa: BLE001
+                    raise refusal(e) from e
             what = f"Continue: {plan['label']}"
         try:
             status, out = ui.draft().replace_checked(i, rev, config=plan["config"], source="run", name=plan["label"],

@@ -89,6 +89,14 @@ class Hooks:
     continue_config: Callable[[dict], dict] | None = None  # webui.continue_here_config(fleet record)
     queue_again: Callable[..., dict] | None = None  # webui.queue_again_here(records, all, seeds, experiment, before=)
     pulled_state_complete: Callable[[dict], bool] | None = None  # webui._pulled_state_complete(fleet record)
+    # webui.continue_local_config(record, folder): Continue for a run trained on this PC (its job folder's newest
+    # complete saved state); raises RunRefused
+    continue_local: Callable[[dict, Any], dict] | None = None
+    # webui.local_continue(record, folder) -> (newest complete state folder | None, highest-numbered state folder |
+    # None, may continue): what the Runs list asks (cached) to offer Continue; (None, None, False) for a run that
+    # cannot continue (network path, other folder, fine-tune, race, no whole settings), decided without touching the
+    # disk
+    local_continue: Callable[[dict, Any], tuple] | None = None
     # ---- phase 3 release 2, stage 3d (the model link and the Civitai token)
     check_link: Callable[[Any], tuple] | None = None  # webui.check_link_config(cfg): (ok, text, pinned link); network
     link_clash: Callable[[str, str], str] | None = None  # webui.link_clash_message(link, file): the either-or words
