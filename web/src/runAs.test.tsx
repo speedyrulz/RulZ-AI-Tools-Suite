@@ -8,6 +8,7 @@ import { dismissNote } from './trainActions'
 import { forgetRecipes } from './guideCalls'
 import { VIEW_KEY } from './guideModel'
 import { TrainPage } from './TrainPage'
+import { runAsStore } from './runAsStore'
 import { draftStore, forgetFetched } from './trainData'
 import { estimatesFixture, guidedDraftFixture, guidedSchemaFixture, optionsFixture, recipesFixture, runSetFixture, summaryFixture } from './trainFixtures'
 import type { Draft, Summary } from './trainTypes'
@@ -21,6 +22,7 @@ interface Reply { status: number; body: unknown }
 class Server {
   posts: { path: string; body: Record<string, unknown> }[] = []
   estimateUrls: string[] = []
+  signals: (AbortSignal | undefined)[] = []
   summary: Summary
   /** What the estimates route answers (a function, so a test can change it between calls). */
   estimates: () => Reply = () => ({ status: 200, body: estimatesFixture({ id: this.draft.id, rev: this.draft.rev }) })
@@ -32,6 +34,7 @@ class Server {
 
   async handle(url: string, method: string, body: Record<string, unknown>): Promise<Reply> {
     const [path, query = ''] = url.split('?')
+    if (method === 'POST' && path === '/api/v1/draft/start') { this.posts.push({ path, body }); return { status: 200, body: { started: true, run: 'noise1', message: 'Started the noise check.', notices: [] } } }
     if (method === 'GET') {
       if (path === '/api/v1/draft') return { status: 200, body: this.draft }
       if (path === '/api/v1/schema') return { status: 200, body: guidedSchemaFixture() }
@@ -63,6 +66,7 @@ class Server {
 
 function install(server: Server): void {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (String(url).startsWith('/api/v1/draft/estimates')) server.signals.push(init?.signal ?? undefined)
     const r = await server.handle(String(url), init?.method ?? 'GET', init?.body ? JSON.parse(String(init.body)) : {})
     return { ok: r.status < 400, status: r.status, text: async () => JSON.stringify(r.body) } as Response
   })
@@ -97,6 +101,7 @@ async function mount(s: Server, where: 'experiment' | 'guided'): Promise<void> {
 
 beforeEach(() => {
   forgetFetched()
+  runAsStore.reset()
   forgetRecipes()
   dismissNote()
   localStorage.clear()
@@ -334,5 +339,204 @@ describe('the estimate lines', () => {
     await until(() => s.estimateUrls.length > 0, 'the request')
     await flush()
     expect(document.querySelector('[aria-label="Estimates"]')).toBeNull()
+  })
+})
+
+/** Park the next requests that match: each call waits for its own release. */
+function park(s: Server, match: (url: string, method: string) => boolean) {
+  const real = s.handle.bind(s)
+  const waiting: { release: (r: Reply) => void; url: string; body: Record<string, unknown> }[] = []
+  s.handle = (url, method, body) => {
+    if (!match(url, method)) return real(url, method, body)
+    if (url.startsWith('/api/v1/draft/estimates')) s.estimateUrls.push(url.split('?')[1])
+    else s.posts.push({ path: url, body })
+    return new Promise<Reply>((res) => waiting.push({ release: res, url, body }))
+  }
+  return { waiting, real }
+}
+
+describe('writes of the seeds box, one at a time', () => {
+  it('sends the newest text again after a 409, never the older one over it', async () => {
+    const s = fresh()
+    await mount(s, 'experiment')
+    await click(q('.ra [data-mode="seeds"]'))
+    let first = true
+    const real = s.handle.bind(s)
+    let release: (r: Reply) => void = () => undefined
+    s.handle = (url, method, body) => {
+      if (method === 'POST' && url === '/api/v1/draft/run-as' && first) {
+        first = false
+        s.posts.push({ path: url, body })
+        return new Promise<Reply>((res) => { release = res })
+      }
+      return real(url, method, body)
+    }
+    await typeIn(seedsBox(), '1-2')
+    await blur(seedsBox())
+    await typeIn(seedsBox(), '1-3')
+    await blur(seedsBox())
+    // the older write is still out: the newer one waits, it is not sent beside it
+    expect(s.posted('/api/v1/draft/run-as').map((p) => p.body.seeds)).toEqual(['', '1-2'])
+    const newer: Draft = { ...JSON.parse(JSON.stringify(s.draft)), rev: s.draft.rev + 4 }
+    s.draft = newer
+    release({ status: 409, body: { error: 'rev', message: 'The settings changed.', draft: newer } })
+    await flush()
+    await flush()
+    expect(s.posted('/api/v1/draft/run-as').map((p) => p.body.seeds)).toEqual(['', '1-2', '1-3'])
+    expect(s.draft.run_as).toEqual({ mode: 'seeds', seeds: '1-3' })
+    expect(seedsBox().value).toBe('1-3')
+    expect(document.querySelector('.ra .gv-err')).toBeNull()
+  })
+})
+
+describe('the card across a view switch', () => {
+  it('keeps unsent invalid text, its 400 and the Start hold when Guided and All settings swap', async () => {
+    const s = fresh({ run_as: { mode: 'seeds', seeds: '' }, run_set: { count: 0, runs: [] } })
+    await mount(s, 'guided')
+    s.runAsRefusal = { status: 400, body: { error: 'bad_request', message: 'Seeds: "1-" is not a seed list.' } }
+    await typeIn(seedsBox(), '1-')
+    // switched before the typing pause is over: the text is written, and its answer is not lost
+    await click(q('.gv-seg__b[data-view="all"]'))
+    await click(q('.tp-sec[data-id="experiment"]'))
+    await flush()
+    expect(s.posted('/api/v1/draft/run-as').at(-1)!.body).toMatchObject({ mode: 'seeds', seeds: '1-' })
+    expect(seedsBox().value).toBe('1-')
+    expect(q('.ra .gv-err').textContent).toContain('is not a seed list')
+    expect((q('.sp-start') as HTMLButtonElement).disabled).toBe(true)
+    await advance(300)
+    expect(document.querySelector('.sp-why')!.textContent).toContain('Fix Run as first')
+    // and back: the Guided card shows the same text and message
+    await click(q('.gv-seg__b[data-view="guided"]'))
+    expect(seedsBox().value).toBe('1-')
+    expect(q('.ra .gv-err').textContent).toContain('is not a seed list')
+  })
+})
+
+describe('the box when the draft changes underneath', () => {
+  it('takes a replacement of run_as while it has the focus and nothing was typed, and sends nothing on blur', async () => {
+    const s = fresh({ run_as: { mode: 'seeds', seeds: '1-2' }, run_set: runSetFixture('1-2') })
+    await mount(s, 'experiment')
+    await act(async () => { seedsBox().focus() })
+    const d = draftStore.current()!
+    await act(async () => { draftStore.adoptFrom({ ...d, rev: d.rev + 1, run_as: { mode: 'seeds', seeds: '5-6' }, run_set: runSetFixture('5-6') }, draftStore.startTick()) })
+    await flush()
+    expect(seedsBox().value).toBe('5-6')
+    await blur(seedsBox())
+    await advance(500)
+    expect(s.posted('/api/v1/draft/run-as')).toHaveLength(0)
+  })
+
+  it('keeps what the person typed since the last write, and writes it', async () => {
+    const s = fresh({ run_as: { mode: 'seeds', seeds: '1-2' }, run_set: runSetFixture('1-2') })
+    await mount(s, 'experiment')
+    await act(async () => { seedsBox().focus() })
+    await typeIn(seedsBox(), '7-9')
+    const d = draftStore.current()!
+    await act(async () => { draftStore.adoptFrom({ ...d, rev: d.rev + 1, run_as: { mode: 'seeds', seeds: '5-6' }, run_set: runSetFixture('5-6') }, draftStore.startTick()) })
+    await flush()
+    expect(seedsBox().value).toBe('7-9')
+    await advance(400)
+    await flush()
+    expect(s.posted('/api/v1/draft/run-as').at(-1)!.body).toMatchObject({ seeds: '7-9' })
+  })
+})
+
+describe('the noise check beside a set', () => {
+  it('keeps its label and sends noise_check with no seeds', async () => {
+    const s = fresh({ run_as: { mode: 'seeds', seeds: '1-3' }, run_set: runSetFixture('1-3') })
+    s.draft.values.noise_files = 'a.safetensors'
+    await mount(s, 'experiment')
+    await advance(300)
+    await flush()
+    expect(startLabel()).toContain('Start 3 runs')
+    const btn = q<HTMLButtonElement>('.sp-noise')
+    expect(btn.textContent).toContain('Check probe noise')
+    await click(btn)
+    const start = s.posted('/api/v1/draft/start')
+    expect(start).toHaveLength(1)
+    expect(start[0].body).toEqual({ id: s.draft.id, rev: s.draft.rev, noise_check: true })
+  })
+})
+
+describe('the estimate level words', () => {
+  it('says Fits only for an ok VRAM line; ok Time and Disk lines say Estimated', async () => {
+    const s = fresh()
+    s.estimates = () => ({ status: 200, body: estimatesFixture({ id: s.draft.id, rev: s.draft.rev, time: { text: 'About 2 h', level: 'ok', basis: 'b' }, disk: { text: '12 GB', level: 'ok', basis: 'b' } }) })
+    await mount(s, 'experiment')
+    await until(() => document.querySelectorAll('.sp-est__l').length === 3, 'the lines')
+    const say = (k: string) => document.querySelector(`.sp-est__l[data-est="${k}"] .rz-sr`)!.textContent
+    expect(say('vram')).toBe(' (Fits)')
+    expect(say('time')).toBe(' (Estimated)')
+    expect(say('disk')).toBe(' (Estimated)')
+  })
+  it('says Warning and Unknown for those levels on any line', async () => {
+    const s = fresh()
+    s.estimates = () => ({ status: 200, body: estimatesFixture({ id: s.draft.id, rev: s.draft.rev, vram: { text: 'x', level: 'warn', basis: '' }, time: { text: 'y', level: 'unknown', basis: '' } }) })
+    await mount(s, 'experiment')
+    await until(() => document.querySelectorAll('.sp-est__l').length === 3, 'the lines')
+    expect(document.querySelector('.sp-est__l[data-est="vram"] .rz-sr')!.textContent).toBe(' (Warning)')
+    expect(document.querySelector('.sp-est__l[data-est="time"] .rz-sr')!.textContent).toBe(' (Unknown)')
+  })
+})
+
+describe('the estimate requests, one at a time', () => {
+  const lines = () => document.querySelectorAll('.sp-est__l').length
+
+  it('waits for a slow first request, and does not fire one request per change beside it', async () => {
+    const s = fresh()
+    const p = park(s, (u) => u.startsWith('/api/v1/draft/estimates'))
+    await mount(s, 'experiment')
+    await until(() => p.waiting.length === 1, 'the first request')
+    await click(q('.ra [data-mode="seeds"]'))
+    await advance(700)
+    await click(q('.ra [data-mode="one"]'))
+    await advance(700)
+    expect(p.waiting).toHaveLength(1)
+    p.waiting[0].release({ status: 200, body: estimatesFixture({ id: s.draft.id, rev: s.draft.rev - 2 }) })
+    await flush()
+    await advance(10)
+    await flush()
+    // the one that follows asks for the latest rev
+    expect(p.waiting).toHaveLength(2)
+    expect(p.waiting[1].url).toBe(`/api/v1/draft/estimates?id=${s.draft.id}&rev=${s.draft.rev}`)
+    p.waiting[1].release({ status: 200, body: estimatesFixture({ id: s.draft.id, rev: s.draft.rev }) })
+    await flush()
+    expect(lines()).toBe(3)
+  })
+
+  it('ignores the failure of an older request: a 404 for an old rev does not hide the lines', async () => {
+    const s = fresh()
+    const p = park(s, (u) => u.startsWith('/api/v1/draft/estimates'))
+    await mount(s, 'experiment')
+    await until(() => p.waiting.length === 1, 'the first request')
+    await click(q('.ra [data-mode="seeds"]'))
+    await advance(700)
+    p.waiting[0].release({ status: 404, body: { error: 'not_found', message: 'gone' } })
+    await flush()
+    await advance(10)
+    await flush()
+    await until(() => p.waiting.length === 2, 'the request for the latest rev')
+    p.waiting[1].release({ status: 200, body: estimatesFixture({ id: s.draft.id, rev: s.draft.rev }) })
+    await flush()
+    expect(lines()).toBe(3)
+    expect(document.querySelector('.sp-est__off')).toBeNull()
+  })
+
+  it('aborts a request that is out when the page goes, and its answer sets nothing', async () => {
+    const s = fresh()
+    const p = park(s, (u) => u.startsWith('/api/v1/draft/estimates'))
+    await mount(s, 'experiment')
+    await until(() => p.waiting.length === 1, 'the first request')
+    const sig = s.signals[0]
+    expect(sig).toBeDefined()
+    expect(sig!.aborted).toBe(false)
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await act(async () => { root!.unmount() })
+    root = null
+    expect(sig!.aborted).toBe(true)
+    p.waiting[0].release({ status: 200, body: estimatesFixture({ id: s.draft.id, rev: s.draft.rev }) })
+    await flush()
+    expect(err).not.toHaveBeenCalled()
+    err.mockRestore()
   })
 })

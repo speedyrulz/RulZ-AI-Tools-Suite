@@ -148,14 +148,12 @@ export interface SaveAnswer {
 }
 
 /**
- * POST /draft/run-as: one run or several seeds. A 409 `rev` is made once more on the draft it brought (the text the person
- * typed is not lost); a 400 says what is wrong with the seeds text.
+ * POST /draft/run-as once: one run or several seeds. A 409 ev brings the newer draft and says so (code 'rev'); the caller
+ * sends again with the NEWEST text it has (runAsStore), so an older text is never written over a newer one. A 400 says what
+ * is wrong with the seeds text.
  */
-export async function setRunAs(mode: 'one' | 'seeds', seeds: string): Promise<Call<{ draft: Draft }>> {
-  const o = { except: 'run_as' }
-  const r = await draftCall<{ draft: Draft }>('/api/v1/draft/run-as', { mode, seeds }, o)
-  if (!r.ok && r.code === 'rev') return draftCall<{ draft: Draft }>('/api/v1/draft/run-as', { mode, seeds }, o)
-  return r
+export function setRunAs(mode: 'one' | 'seeds', seeds: string): Promise<Call<{ draft: Draft }>> {
+  return draftCall<{ draft: Draft }>('/api/v1/draft/run-as', { mode, seeds }, { except: 'run_as' })
 }
 
 export const configCalls = {
