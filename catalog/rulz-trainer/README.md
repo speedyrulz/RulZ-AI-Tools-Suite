@@ -148,8 +148,16 @@ takes them all as one Undo). A value you set yourself is never changed unless yo
 how well they were tested (a badge) and a **What is this?** panel. **Recipes** start you from a saved set of settings:
 the three built-in ones (the goals) and your own (**Save as recipe** in the config menu; one file each in the Trainer's
 settings folder, without your folders, files, datasets, trigger word or any token). **Check probe noise** beside Start
-runs the probe noise check of the listed LoRA files. **Try the new UI** now opens the new UI's start page. Several seeds
-as one run set and the time, disk and VRAM estimates come in a later release. Compare, Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
+runs the probe noise check of the listed LoRA files. **Try the new UI** now opens the new UI's start page. Since 4.95.0
+**Run as** (at the end of Experiment and of Guided) can be **Several seeds**: type `1-4`, `1, 3, 7` or `+1` and the
+same settings run once per seed as `<job>_s<seed>`, grouped as one experiment on Previous Runs. **Start 3 runs** starts
+the first and queues the others at the front of the queue (every seed is checked first: one refusal and nothing is
+started or queued); **Queue 3 runs** adds them all. A race or resuming a training state cannot run as several seeds.
+Saving the config also writes `<name>.runset.json` beside it, so Load brings the seeds back (the classic page ignores
+that file). The summary also shows three rough **Estimates**: whether the run fits this PC's GPU (from your own measured
+runs; the model-size table alone never says it fits), how long it takes (a range from your earlier runs with the same
+model, GPU and settings) and how much disk it needs against the free space. Each says what it is based on, and says
+unknown when no earlier run is like this one. Compare, Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
 exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
 (comma-separated). Its rules for developers are in [docs/new-ui-contract.md](docs/new-ui-contract.md).
