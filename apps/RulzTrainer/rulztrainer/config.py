@@ -363,11 +363,12 @@ def family_named_in(text: str) -> str | None:
         return "flux2_klein"
     if "p-h3" in hint or "p_h3" in hint:  # PrunaAI/P-H3-Image, p-h3-image_bf16.safetensors (before "minimax")
         return "p_h3_image"
-    # MiniMaxAI/MiniMax-H3-Image, minimax_h3_image_pruned_bf16.safetensors (before "minimax"), and ostris' versioned
-    # adapter for it, minimax_h3_image_training_adapter_v1.safetensors. Not the unversioned adapter of that name:
-    # circlestone-labs' MiniMax-H3-Image-Training-Adapter is an image adapter for H3 itself
+    # MiniMaxAI/MiniMax-H3-Image, minimax_h3_image_pruned_bf16.safetensors (before "minimax"), ostris' versioned
+    # adapter for it, minimax_h3_image_training_adapter_v1.safetensors, and Fizgig's (fizgig_minimax_h3_image_training_
+    # adapter.safetensors, ShootTheSound/Fizgig-MiniMax-H3-Image-Training-Adapter). Not the unversioned adapter of that
+    # name: circlestone-labs' MiniMax-H3-Image-Training-Adapter is an image adapter for H3 itself
     if "minimax-h3-image" in hint or "minimax_h3_image" in hint:
-        if "adapter" not in hint or "minimax_h3_image_training_adapter_v" in hint:
+        if "adapter" not in hint or "minimax_h3_image_training_adapter_v" in hint or "fizgig" in hint:
             return "minimax_h3_image"
     # Wan-AI/Wan2.2-TI2V-5B(-Diffusers), wan2.2_ti2v_5B_fp16.safetensors: the last path part only, with "ti2v" or a
     # word "5b" in it, so a 14B file (wan2.2_t2v_14B_a5b3) or a 5B folder's other files are not the 5B by name
@@ -688,10 +689,17 @@ MODEL_PRESETS["MiniMax-H3-Image"] = "MiniMaxAI/MiniMax-H3-Image"
 ARCH_NAMES += ("minimax_h3_image",)
 ARCH_DEFAULT_TARGETS["minimax_h3_image"] = _CORE_TARGETS
 ARCH_FULL_SAMPLE["minimax_h3_image"] = (6, 1.0)  # the checkpoint's own 6 sigmas and heads, no guidance
-# Since 4.92.0 a full fine-tune keeps it on too ("finetune"), as Fizgig fine-tunes this model (with its own adapter)
-ARCH_TRAINING_ADAPTER["minimax_h3_image"] = {"repo": "ostris/minimax_h3_training_adapter",
-                                             "file": "minimax_h3_image_training_adapter_v1.safetensors",
+# Since 4.93.0 `auto` uses Fizgig's adapter instead (rank 16 on attention + MLP of the 50 blocks, alpha 16, kohya names
+# lora_unet_blocks_N_attn_qkv_proj...: the same 200 layers and shapes as ostris', without the token refiner's 8). Fizgig
+# trained it on 7.6k photos plus 1k of the model's own 6-step renders; without it a 16-epoch LoRA on a 53-photo set drew
+# caricatures, with it photographic skin and a clear likeness (Fizgig's own check, by eye). ostris' v1
+# (MINIMAX_H3_IMAGE_OSTRIS_ADAPTER, ai-toolkit's default) can still be set by path. A full fine-tune keeps it on too
+# ("finetune", since 4.92.0), as Fizgig fine-tunes this model
+ARCH_TRAINING_ADAPTER["minimax_h3_image"] = {"repo": "ShootTheSound/Fizgig-MiniMax-H3-Image-Training-Adapter",
+                                             "file": "fizgig_minimax_h3_image_training_adapter.safetensors",
                                              "finetune": True}
+MINIMAX_H3_IMAGE_OSTRIS_ADAPTER = {"repo": "ostris/minimax_h3_training_adapter",
+                                   "file": "minimax_h3_image_training_adapter_v1.safetensors"}
 COMFY_REPOS["minimax_h3_image"] = "Comfy-Org/MiniMax-H3-Image"
 COMFY_DIFFUSION_FILES["MiniMaxAI/MiniMax-H3-Image"] = "diffusion_models/minimax_h3_image_{quant}.safetensors"
 COMFY_DIFFUSION_QUANTS["minimax_h3_image"] = ("int8_convrot", "bf16", "w4a8")
