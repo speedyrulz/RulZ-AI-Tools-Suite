@@ -1185,6 +1185,8 @@ async function main(): Promise<void> {
     sceneFileHook: (fn) => {
       guidedSceneFile = fn
     },
+    // 0.56.0 (guided-writing-design.md 12.8): guided writing records for training data while Recording is on.
+    recordLines: { record: (folder, line) => novel.record(folder, line), appVersion: () => app.getVersion() },
     // S3 phase 2: the scene jobs (questions, plan, draft, change, continuity) on the same gate as every other job.
     sceneJobs: {
       // A job holds its project open (owner job:<id>) for its whole run, as GuidedRuns' jobs do.

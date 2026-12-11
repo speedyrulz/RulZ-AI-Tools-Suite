@@ -18,6 +18,7 @@ import { NovelStore } from '../../src/main/novel/store'
 import { storeAdapter } from '../../src/main/writing/adapters'
 import type { WritingChat, WritingModel, WritingModels } from '../../src/main/writing/runs'
 import { dirs } from './guidedScene'
+import { recorderDeps, type RecorderOpts } from './recorderModes'
 
 vi.setConfig({ testTimeout: 30_000 })
 
@@ -91,7 +92,7 @@ export interface JobWiring {
   crash: { draftAt: 'draftIndexed' | null }
 }
 
-export function wireJobs(base: string, script: Script = scriptedChat()): JobWiring {
+export function wireJobs(base: string, script: Script = scriptedChat(), opts: RecorderOpts = {}): JobWiring {
   const busy = new SceneBusy()
   const crash: JobWiring['crash'] = { draftAt: null }
   const novel = new NovelStore({
@@ -117,6 +118,7 @@ export function wireJobs(base: string, script: Script = scriptedChat()): JobWiri
     store,
     runs,
     emitScene: (c) => sceneEvents.push(c),
+    ...recorderDeps(novel, store, opts),
     sceneJobs: {
       novel: {
         hold: async (f, o) => void (await novel.openProject(f, o)),
@@ -145,10 +147,10 @@ export function wireJobs(base: string, script: Script = scriptedChat()): JobWiri
 }
 
 /** "Lantern": chapter 1 with scenes A and B, chapter 2 with C; scene A's file holds a line; a bible entry Mara. */
-export async function jobsProject(replies: Reply[] = []) {
+export async function jobsProject(replies: Reply[] = [], opts: RecorderOpts = {}) {
   const base = mkdtempSync(join(tmpdir(), 'guided-s3j-'))
   dirs.push(base)
-  const w = wireJobs(base, scriptedChat(replies))
+  const w = wireJobs(base, scriptedChat(replies), opts)
   let st = await w.novel.createProject('Lantern')
   const folder = st.folder
   const c1 = st.outline.chapters[0].id

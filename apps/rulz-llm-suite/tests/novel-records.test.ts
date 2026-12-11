@@ -1,7 +1,8 @@
 // Stage 4: the pure parts of recording and export (src/main/novel/records.ts): line validation, the join, the rows.
 import { describe, expect, it } from 'vitest'
-import type { RecordAlt, RecordFinalLine, RecordLine, RecordOutcomeLine, RecordRequestLine, RecordsExportOptions } from '@shared/novel'
-import { MAX_RECORD_BYTES, RecordJoin, type RecordMeta, exportRequest, localDate, localStamp, parseRecordBytes, validateRecordLine } from '../src/main/novel/records'
+import type { RecordAlt, RecordChoiceLine, RecordFinalLine, RecordLine, RecordOutcomeLine, RecordRequestLine, RecordsExportOptions } from '@shared/novel'
+import { GuidedPairs, MAX_RECORD_BYTES, RecordJoin, type RecordMeta, exportRequest, localDate, localStamp, parseRecordBytes, validateRecordLine } from '../src/main/novel/records'
+import * as OLD from './fixtures/records-0.55.0'
 
 const ID = 'aaaaaaaaaaaaaaaa'
 const AT = '2026-11-22T10:00:00.000Z'
@@ -248,5 +249,141 @@ describe('exportRequest: pairs', () => {
     expect(exportRequest(req(), join(outcome(), final(null, 'outside')), ON).pairs).toEqual([])
     // text added at the front is a real edit
     expect(exportRequest(req(), join(outcome(), final(`Before. ${GEN}`)), ON).pairs).toHaveLength(1)
+  })
+})
+
+// ---------------------------------------------------------------------------------------------
+// 0.56.0: guided lines (guided-writing-design.md 12.8, 12.13)
+// ---------------------------------------------------------------------------------------------
+
+const G = { sceneId: 's-aaaaaaaaa', versionId: 'v-0000000001', planId: 'p-0000000001', beat: 0, changeId: null }
+const choice = (over: Partial<RecordChoiceLine> = {}): RecordChoiceLine => ({
+  format: 1,
+  type: 'choice',
+  id: 'cccccccccccccccc',
+  at: AT,
+  sceneId: 's-aaaaaaaaa',
+  approvalId: 'a-0000000001',
+  chosenVersionId: 'v-0000000001',
+  rejectedVersionIds: ['v-0000000002'],
+  ...over
+})
+
+describe('validateRecordLine: guided lines (0.56.0)', () => {
+  it('keeps a request line with a valid guided field, and refuses a bad one', () => {
+    expect(validateRecordLine(req({ variant: 'guided', guided: G }))).toMatchObject({ guided: G })
+    expect(validateRecordLine(req({ guided: { ...G, beat: null, versionId: null, planId: null, changeId: 'x-0000000001' } }))).toMatchObject({ guided: { changeId: 'x-0000000001' } })
+    expect(validateRecordLine({ ...req(), guided: { ...G, beat: -1 } })).toBeNull()
+    expect(validateRecordLine({ ...req(), guided: { ...G, sceneId: 5 } })).toBeNull()
+    expect(validateRecordLine({ ...req(), guided: 'yes' })).toBeNull()
+    // absent stays absent
+    expect('guided' in (validateRecordLine(req()) as object)).toBe(false)
+    // a guided draft request whose region could not be placed: its accepted outcome has region null (12.13)
+    expect(validateRecordLine(outcome({ region: null }))).toEqual(outcome({ region: null }))
+  })
+
+  it('validates a choice line', () => {
+    expect(validateRecordLine(choice())).toEqual(choice())
+    expect(validateRecordLine(choice({ rejectedVersionIds: [] }))).toEqual(choice({ rejectedVersionIds: [] }))
+    expect(validateRecordLine({ ...choice(), chosenVersionId: 5 })).toBeNull()
+    expect(validateRecordLine({ ...choice(), rejectedVersionIds: 'v-1' })).toBeNull()
+    expect(validateRecordLine({ ...choice(), rejectedVersionIds: [5] })).toBeNull()
+    expect(validateRecordLine({ ...choice(), sceneId: 'x'.repeat(65) })).toBeNull()
+  })
+
+  it('a 0.55.0 app reading 0.56.0 lines: a choice line is badShape, a guided request is kept without the field', () => {
+    // tests/fixtures/records-0.55.0.ts is the shipped 0.55.0 file, frozen.
+    expect(OLD.validateRecordLine(choice())).toBeNull()
+    const old = OLD.validateRecordLine(req({ variant: 'guided', guided: G })) as unknown as Record<string, unknown>
+    expect(old).toBeTruthy()
+    expect('guided' in old).toBe(false)
+    // So the old export trains on a guided request with an outcome like any other (it makes no guided pairs).
+    const j = new OLD.RecordJoin()
+    j.add(outcome({ region: null }))
+    expect(OLD.exportRequest(old as never, j.get(ID), OFF).train).toBeTruthy()
+  })
+})
+
+describe('GuidedPairs (12.8 export, 12.13 B and C)', () => {
+  const gReq = (n: number, versionId: string, beat: number | null, over: Partial<RecordRequestLine> = {}, planId = 'p-0000000001'): RecordRequestLine =>
+    req({ id: n.toString(16).padStart(16, '0'), action: beat && beat > 0 ? 'continue' : 'draftScene', variant: 'guided', guided: { sceneId: 's-aaaaaaaaa', versionId, planId, beat, changeId: null }, ...over })
+  const A1 = 'Mara rowed into the grey water of the bay.'
+  const B1 = 'Mara rowed into the dark water of the bay at once.'
+  function run(choices: RecordChoiceLine[], reqs: [RecordRequestLine, boolean][], mode: 'strict' | 'samePlan' = 'strict') {
+    const g = new GuidedPairs()
+    for (const c of choices) g.addChoice(c)
+    g.seal()
+    for (const [r, o] of reqs) g.addRequest(r, o)
+    const dropped: Record<string, number> = {}
+    return { pairs: g.pairs(mode, dropped), dropped, choices: g.choices }
+  }
+
+  it('pairs the chosen and rejected request of the same beat; strict needs the same prompt, samePlan the same plan', () => {
+    const same = [
+      [gReq(1, 'v-0000000001', null, { alts: [alt(0, A1)] }), true],
+      [gReq(2, 'v-0000000002', null, { alts: [alt(0, B1)] }), true]
+    ] as [RecordRequestLine, boolean][]
+    const r = run([choice()], same)
+    expect(r.pairs.map((p) => [p.row.chosen, p.row.rejected, p.row.meta])).toEqual([[A1, B1, { id: (1).toString(16).padStart(16, '0'), source: 'guided', rejectedId: (2).toString(16).padStart(16, '0') }]])
+    expect(r.pairs[0].action).toBe('draftScene')
+    const other = [same[0], [gReq(2, 'v-0000000002', null, { alts: [alt(0, B1)], messages: [{ role: 'user', content: 'With a note.' }] }), true]] as [RecordRequestLine, boolean][]
+    expect(run([choice()], other).dropped).toEqual({ guidedNoMatch: 1 })
+    expect(run([choice()], other, 'samePlan').pairs).toHaveLength(1)
+    // samePlan still needs the same plan
+    const otherPlan = [same[0], [gReq(2, 'v-0000000002', null, { alts: [alt(0, B1)], messages: [{ role: 'user', content: 'x' }] }, 'p-0000000002'), true]] as [RecordRequestLine, boolean][]
+    expect(run([choice()], otherPlan, 'samePlan').dropped).toEqual({ guidedNoMatch: 1 })
+  })
+
+  it('drop reasons: cut, same, short, no rejected request', () => {
+    const c = [gReq(1, 'v-0000000001', null, { alts: [alt(0, A1)] }), true] as [RecordRequestLine, boolean]
+    expect(run([choice()], [c, [gReq(2, 'v-0000000002', null, { alts: [alt(0, B1, 'length')] }), true]]).dropped).toEqual({ guidedCut: 1 })
+    expect(run([choice()], [c, [gReq(2, 'v-0000000002', null, { alts: [alt(0, `  ${A1} `)] }), true]]).dropped).toEqual({ guidedSame: 1 })
+    expect(run([choice()], [c, [gReq(2, 'v-0000000002', null, { alts: [alt(0, 'Too short.')] }), true]]).dropped).toEqual({ guidedShort: 1 })
+    expect(run([choice()], [c]).dropped).toEqual({ guidedNoRejected: 1 })
+  })
+
+  it('C: the chosen root has no request, or only an orphan with no outcome: no pairs, counted', () => {
+    const rej = [gReq(2, 'v-0000000002', null, { alts: [alt(0, B1)] }), true] as [RecordRequestLine, boolean]
+    expect(run([choice()], [rej]).dropped).toEqual({ guidedNoChosen: 1 })
+    expect(run([choice()], [[gReq(1, 'v-0000000001', null, { alts: [alt(0, A1)] }), false], rej]).dropped).toEqual({ guidedNoChosen: 1 })
+    // joined by scene id and version id: the same version id in another scene is not this choice's
+    const elsewhere = [gReq(1, 'v-0000000001', null, { alts: [alt(0, A1)], guided: { ...G, sceneId: 's-bbbbbbbbb', beat: null } }), true] as [RecordRequestLine, boolean]
+    expect(run([choice()], [elsewhere, rej]).dropped).toEqual({ guidedNoChosen: 1 })
+    // a change request (changeId set) is never a draft side
+    const change = [gReq(1, 'v-0000000001', null, { alts: [alt(0, A1)], guided: { ...G, beat: null, changeId: 'x-0000000001' } }), true] as [RecordRequestLine, boolean]
+    expect(run([choice()], [change, rej]).dropped).toEqual({ guidedNoChosen: 1 })
+  })
+
+  it('B: the newest choice of a scene wins (by at, ties by line order); the older are counted', () => {
+    const v1 = [gReq(1, 'v-0000000001', null, { alts: [alt(0, A1)] }), true] as [RecordRequestLine, boolean]
+    const v2 = [gReq(2, 'v-0000000002', null, { alts: [alt(0, B1)] }), true] as [RecordRequestLine, boolean]
+    const first = choice({ id: '1111111111111111', at: '2026-12-01T00:00:00.000Z', chosenVersionId: 'v-0000000001', rejectedVersionIds: ['v-0000000002'] })
+    const second = choice({ id: '2222222222222222', at: '2026-12-02T00:00:00.000Z', chosenVersionId: 'v-0000000002', rejectedVersionIds: ['v-0000000001'] })
+    // A then B: B is newer, so B's pair (chosen B1)
+    const ab = run([first, second], [v1, v2])
+    expect(ab.pairs.map((p) => p.row.chosen)).toEqual([B1])
+    expect(ab.dropped).toEqual({ guidedSuperseded: 1 })
+    // B then A in the files (A later in line order, older by at): B still wins
+    expect(run([second, first], [v1, v2]).pairs.map((p) => p.row.chosen)).toEqual([B1])
+    // the same `at`: the later line wins
+    const tie = { ...second, at: first.at }
+    expect(run([first, tie], [v1, v2]).pairs.map((p) => p.row.chosen)).toEqual([B1])
+    expect(run([tie, first], [v1, v2]).pairs.map((p) => p.row.chosen)).toEqual([A1])
+    // the same root approved twice: one pair set, not two
+    const again = choice({ id: '3333333333333333', at: '2026-12-03T00:00:00.000Z', chosenVersionId: 'v-0000000001', rejectedVersionIds: ['v-0000000002'] })
+    const twice = run([first, again], [v1, v2])
+    expect(twice.pairs).toHaveLength(1)
+    expect(twice.choices).toBe(1)
+    // a repeated choice id counts once
+    expect(run([first, first], [v1, v2]).dropped).toEqual({})
+  })
+
+  it('beat by beat: one pair per beat with a match', () => {
+    const reqs = [0, 1, 2].flatMap((b) => [
+      [gReq(10 + b, 'v-0000000001', b, { alts: [alt(0, `${A1} beat ${b}`)] }), true],
+      [gReq(20 + b, 'v-0000000002', b, { alts: [alt(0, `${B1} beat ${b}`)] }), true]
+    ]) as [RecordRequestLine, boolean][]
+    const r = run([choice()], reqs)
+    expect(r.pairs.map((p) => p.action)).toEqual(['draftScene', 'continue', 'continue'])
   })
 })

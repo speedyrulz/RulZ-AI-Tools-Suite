@@ -101,7 +101,8 @@ import { decodeBytes, readBytes, serialized, sha256 } from '../novel/files'
 import { readJournal } from '../novel/journal'
 import { reconcilePlanned } from './continuity'
 import { fileHashOf, readSceneDisk, readSnapshotFile, readVersionFile, type GuidedStore, type SceneDisk, type SceneTx } from './store'
-import { applyRecordTry, DISABLED_RECORDER, entryFor1b, GUIDED_RECORD_FAILED_WARNING, namedApprovals, newApprovalRecord, type GuidedRecorder } from './trainingEntries'
+import { applyRecordTry, DISABLED_RECORDER, entryFor1b, GUIDED_RECORD_FAILED_WARNING, namedApprovals, newApprovalRecord, type GuidedRecorder, type GuidedRecordTry } from './trainingEntries'
+import type { GuidedTraining } from './training'
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const lf = (t: string): string => t.replace(/\r\n?/g, '\n')
@@ -178,6 +179,8 @@ export interface GuidedScenesDeps {
   recorder?: GuidedRecorder
   /** S4 (12.8): NovelStore.recordingState, read just before an approval's intent write (never inside a step). */
   recordingState?: (folder: string) => 'on' | 'off' | 'unavailable'
+  /** 0.56.0 (12.8): the outcome of a selected-part change at decideChange (training.ts); absent = not recorded. */
+  training?: Pick<GuidedTraining, 'decided' | 'afterDecided'> | null
 }
 
 /** The job continuity starts after it ends saved or partial (11.4, 12.2): the next scene's questions or plan. */
@@ -850,8 +853,11 @@ export class GuidedScenes {
     // S4 (12.8): with an enabled recorder, the leftover intent is settled and pending recordings are tried before the
     // call's own step (the recorder is called between steps, never inside one). Not enabled: nothing changes. A call
     // given no `tried` is an action of its own.
-    if (ownApproval === undefined && this.recorder.enabled) await this.settleRecordings(folder, sceneId, false, tried ?? new Set()).catch(() => undefined)
-    let wrote = false
+    // 0.56.0: an intent settled there is a write of this call (guided:sceneChanged is sent even when the call's own
+    // step then finds nothing to do).
+    const settled = { wrote: false }
+    if (ownApproval === undefined && this.recorder.enabled) await this.settleRecordings(folder, sceneId, false, tried ?? new Set(), settled).catch(() => undefined)
+    let wrote = settled.wrote
     let outcome: Outcome
     try {
       outcome = await this.d.store.scene(folder, sceneId, async (tx) => {
@@ -1000,11 +1006,14 @@ export class GuidedScenes {
   }
 
   /** Accept some of a change's edits, or reject it all (decideChange). */
-  decideChange(folder: string, sceneId: string, changeId: unknown, accepted: unknown): Promise<GuidedSceneResult> {
+  async decideChange(folder: string, sceneId: string, changeId: unknown, accepted: unknown): Promise<GuidedSceneResult> {
     if (!Array.isArray(accepted) || accepted.some((n) => typeof n !== 'number' || !Number.isInteger(n) || n < 0)) {
       return Promise.resolve({ ok: false, reason: 'error', error: 'The accepted edits must be a list of numbers.' })
     }
-    return this.change(folder, sceneId, async ({ tx, disk, check }) => {
+    // 0.56.0 (12.8): a recorded part change's outcome is linked in the decide step and appended after it.
+    const training = this.d.training ?? null
+    let decided: Awaited<ReturnType<GuidedTraining['decided']>> = null
+    const r = await this.change(folder, sceneId, async ({ tx, disk, check }) => {
       const refused = check('decideChange')
       if (refused) return refused
       const ix = disk.index as GuidedSceneIndex
@@ -1015,6 +1024,7 @@ export class GuidedScenes {
       if (picks.length === 0) {
         await tx.remove(`changes/${ch.id}.json`)
         await tx.writeIndex(ix)
+        if (training && ch.kind === 'part') decided = await training.decided(tx, { changeId: ch.id, kind: 'part', versionId: null, region: null, replaced: '' })
         return { kind: 'ok', warnings: [] }
       }
       const base = await readVersionFile(tx.root, sceneId, ch.baseVersionId)
@@ -1027,8 +1037,18 @@ export class GuidedScenes {
       await tx.remove(`changes/${ch.id}.json`)
       const meta = versionMeta(id, ch.kind === 'part' ? 'part' : 'change', text, tx.now(), { parent: ch.baseVersionId, note: ch.note, modelId: ch.modelId })
       await this.listThenRename(tx, { ...ix, versions: [...ix.versions, meta], activeVersion: id }, id)
+      if (training && ch.kind === 'part' && ch.edits.length === 1) {
+        // Where the new text sits in the new version, and the base text it replaced (12.8 table).
+        const e = ch.edits[0]
+        const added = e.newText.replace(/\r\n/g, '\n')
+        decided = await training.decided(tx, { changeId: ch.id, kind: 'part', versionId: id, region: { start: e.from, end: e.from + added.length }, replaced: base.text.slice(e.from, e.to) })
+      }
       return { kind: 'ok', warnings: [] }
     })
+    // Between steps (never inside one): the outcome line. Never fails the call.
+    const done = decided as Awaited<ReturnType<GuidedTraining['decided']>>
+    if (training && done) await training.afterDecided(done)
+    return r
   }
 
   /**
@@ -1279,11 +1299,15 @@ export class GuidedScenes {
     try {
       if (this.live(folder, sceneId)) return { refused: null, warnings } // the call's own check answers busy
       // The leftover intent first (its own step).
-      await this.d.store.scene(folder, sceneId, async (tx) => {
+      const settled = { wrote: false }
+      settled.wrote = await this.d.store.scene(folder, sceneId, async (tx) => {
         if (this.live(folder, sceneId)) return false
         return this.settleApproving(tx, await tx.read())
       })
-      if (this.recorder.enabled) warnings.push(...(await this.settleRecordings(folder, sceneId, true, tried).catch(() => [] as string[])))
+      if (this.recorder.enabled) warnings.push(...(await this.settleRecordings(folder, sceneId, true, tried, settled).catch(() => [] as string[])))
+      // 0.56.0: a settled intent is a write: the other screens hear of it now, whether or not the call then writes or
+      // is refused (an extra guided:sceneChanged only makes them read the scene again).
+      if (settled.wrote) await this.emit(folder, sceneId)
       // 1. the open ops, 2. read again, 3. reconcile, 4. read again, 5. decide.
       const disk = await this.d.store.readScene(folder, sceneId)
       const ix = disk.index
@@ -1318,14 +1342,15 @@ export class GuidedScenes {
    * the try before a Reopen, Update continuity or Approve after Reopen (one that still fails becomes failed). An entry
    * whose approval the index does not name belongs to a cleared intent and is dropped. Returns warnings.
    */
-  private async settleRecordings(folder: string, sceneId: string, supersede: boolean, tried: RecordTried): Promise<string[]> {
+  private async settleRecordings(folder: string, sceneId: string, supersede: boolean, tried: RecordTried, out?: { wrote: boolean }): Promise<string[]> {
     if (!this.recorder.enabled) return []
     const warnings: string[] = []
     // The leftover intent first, so an approval it finishes gets its entry before the tries.
-    await this.d.store.scene(folder, sceneId, async (tx) => {
+    const settledIntent = await this.d.store.scene(folder, sceneId, async (tx) => {
       if (this.live(folder, sceneId)) return false
       return this.settleApproving(tx, await tx.read())
     })
+    if (settledIntent && out) out.wrote = true
     const disk = await this.d.store.readScene(folder, sceneId)
     const ix = disk.index
     if (!ix || disk.damaged) return warnings
@@ -1350,12 +1375,14 @@ export class GuidedScenes {
       if (supersede ? tried.has(`supersede:${approvalId}`) : tried.has(approvalId)) continue
       tried.add(approvalId)
       if (supersede) tried.add(`supersede:${approvalId}`)
-      let result: 'done' | 'off' | 'retry'
+      let result: GuidedRecordTry
       try {
         result = await this.recorder.writeApproval({ folder, sceneId, approvalId, entry })
       } catch {
         result = 'retry'
       }
+      // 0.56.0: 'wait' (a live job of the scene may still confirm the line's requests) spends no try.
+      if (result === 'wait' && !supersede) continue
       await this.d.store.scene(folder, sceneId, async (tx) => {
         const t = await tx.readTraining()
         const cur = t.file?.approvals[approvalId]

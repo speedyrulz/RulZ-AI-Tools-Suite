@@ -45,17 +45,18 @@ import {
   storySize,
   type PlanApplyOps
 } from '@shared/guidedPlan'
-import { guidedTextHash, type GuidedSceneJob } from '@shared/guidedScene'
+import { guidedTextHash, isLiveSceneJob, type GuidedSceneJob } from '@shared/guidedScene'
 import { bodyToForm, cleanValue, templateOf, templateOfFileText, templateOfKind } from '@shared/guidedTemplates'
-import type { BibleEntry, NovelProject, NovelProjectState, NovelSaveRequest, NovelSaveResult, NovelTextFile, OutlineExpect, OutlineOp, ProjectPatch } from '@shared/novel'
+import type { BibleEntry, NovelProject, NovelProjectState, NovelSaveRequest, NovelSaveResult, NovelTextFile, OutlineExpect, OutlineOp, ProjectPatch, RecordLine } from '@shared/novel'
 import { checkOutlineExpect, findChapter, findScene, isOutlineConflict, OutlineConflictError, slugify } from '@shared/novelOutline'
 import { resolveEntryRef } from '@shared/novelPrompts'
-import { ProjectConflictError, runAs, SceneNotBlankError, WINDOW_OWNER } from '../novel/store'
+import { currentOrigin, ProjectConflictError, runAs, SceneNotBlankError, WINDOW_OWNER } from '../novel/store'
 import type { GuidedRuns } from './runs'
 import { GuidedSceneRuns, type SceneJobNovel, type SceneRunsDeps } from './sceneRuns'
 import { GuidedScenes, type ApprovePoint } from './scenes'
 import { bibleFileTexts, checkSetupPatch, GuidedStaleError, guidedWorkOf, NOT_GUIDED_MESSAGE, readReplyFile, readVersionFile, type GuidedStore } from './store'
 import type { GuidedRecorder } from './trainingEntries'
+import { GuidedTraining } from './training'
 import { bookPreview, bookText, exportBook, type BookDeps } from './book'
 import type { BookFilesHooks } from './bookFiles'
 
@@ -97,7 +98,17 @@ export interface GuidedHandlerDeps {
   sceneJob?: (folder: string, sceneId: string) => GuidedSceneJob | null
   /** Tests only: Approve's crash points (scenes.ts). */
   crashPoint?: (point: ApprovePoint) => void
-  /** S4 (12.8): the recorder of approvals' training lines; missing = not enabled (the phase 1 shipping state). */
+  /**
+   * 0.56.0 (12.8): recording of guided writing for training data. Given (src/main/index.ts gives NovelStore.record),
+   * the handlers build the enabled recorder (training.ts): request lines at a window job's end, outcomes at
+   * decideChange, and the lines of every approval made while the project's Recording switch is on. Missing = nothing
+   * is recorded (as in 0.55.0).
+   */
+  recordLines?: { record(folder: string, line: RecordLine): Promise<boolean>; appVersion(): string }
+  /**
+   * The recorder of approvals' training lines. Tests only: overrides the one built from `recordLines` (a fake, or
+   * DISABLED_RECORDER; a recorder that is not enabled also turns off the request lines and outcomes).
+   */
   recorder?: GuidedRecorder
   /** Tests only: the book export's file hooks (bookFiles.ts). */
   bookFileHooks?: BookFilesHooks
@@ -410,6 +421,26 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
   }
   let sceneRuns: GuidedSceneRuns | null = null
   const sj = d.sceneJobs
+  // 0.56.0 (12.8): the enabled recorder, when the app records (and no test recorder that is not enabled is given).
+  const recordingStateOf = novel.recordingState?.bind(novel)
+  const lines = d.recordLines
+  const training =
+    lines && recordingStateOf && (d.recorder === undefined || d.recorder.enabled)
+      ? new GuidedTraining({
+          store,
+          record: (folder, line) => lines.record(folder, line),
+          recordingState: (folder) => recordingStateOf(folder),
+          appVersion: () => lines.appVersion(),
+          // The scene jobs' registry (12.13 A, the sweep): a live job's pending request ids are never swept.
+          live: (folder, sceneId) => isLiveSceneJob(sceneRuns?.live(folder, sceneId) ?? d.sceneJob?.(folder, sceneId) ?? null)
+        })
+      : null
+  const recorder = d.recorder ?? training ?? undefined
+  /** A job's request comes from the computer's window (12.8: a phone's jobs record nothing). */
+  const fromWindow = (): boolean => {
+    const o = currentOrigin()
+    return o === undefined || o === GUIDED_WINDOW_ORIGIN || o === WINDOW_OWNER
+  }
   const scenes = new GuidedScenes({
     novel: {
       projectState: (folder) => novel.projectState(folder),
@@ -422,8 +453,9 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
     emit: d.emitScene,
     crashPoint: d.crashPoint,
     jobs: () => sceneRuns,
-    ...(d.recorder ? { recorder: d.recorder } : {}),
-    ...(novel.recordingState ? { recordingState: (folder: string) => (novel.recordingState as (f: string) => 'on' | 'off' | 'unavailable')(folder) } : {}),
+    ...(recorder ? { recorder } : {}),
+    ...(recordingStateOf ? { recordingState: (folder: string) => recordingStateOf(folder) } : {}),
+    training,
     ...(sj ? { items: sj.novel, announceScenes: (folder: string) => store.announceScenes(folder) } : {})
   })
   if (sj) {
@@ -442,7 +474,9 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
       },
       store,
       scenes,
-      queue: serial
+      queue: serial,
+      training,
+      fromWindow
     })
   }
   d.sceneFileHook?.(async (folder, path) => {

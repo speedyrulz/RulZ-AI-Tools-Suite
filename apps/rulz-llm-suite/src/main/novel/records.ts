@@ -6,7 +6,9 @@ import {
   RECORD_FORMAT,
   type NovelAction,
   type RecordAlt,
+  type RecordChoiceLine,
   type RecordFinalLine,
+  type RecordGuidedRef,
   type RecordFinalReason,
   type RecordFinish,
   type RecordLine,
@@ -77,6 +79,19 @@ function cleanRegion(raw: unknown): RecordRegion | null | undefined {
   return { start: raw.start, end: raw.end }
 }
 
+/** S4 (12.8): a request's `guided` place. undefined when absent; false when present but not valid (the line is refused). */
+function cleanGuided(raw: unknown): RecordGuidedRef | undefined | false {
+  if (raw === undefined) return undefined
+  if (!isObject(raw) || !isStr(raw.sceneId) || raw.sceneId.length > 64) return false
+  const idOrNull = (v: unknown): string | null | false => (v === null ? null : isStr(v) && v.length <= 64 ? v : false)
+  const versionId = idOrNull(raw.versionId)
+  const planId = idOrNull(raw.planId)
+  const changeId = idOrNull(raw.changeId)
+  if (versionId === false || planId === false || changeId === false) return false
+  if (!(raw.beat === null || isIndex(raw.beat))) return false
+  return { sceneId: raw.sceneId, versionId, planId, beat: raw.beat as number | null, changeId }
+}
+
 export function validateRecordLine(raw: unknown): RecordLine | null {
   try {
     if (!isObject(raw) || raw.format !== RECORD_FORMAT || !isStr(raw.id) || !ID.test(raw.id) || !validAt(raw.at)) return null
@@ -97,6 +112,8 @@ export function validateRecordLine(raw: unknown): RecordLine | null {
         const messages = cleanMessages(raw.messages)
         const alts = cleanAlts(raw.alts)
         if (!messages || !alts) return null
+        const guided = cleanGuided(raw.guided)
+        if (guided === false) return null
         const line: RecordRequestLine = {
           ...base,
           type: 'request',
@@ -109,7 +126,24 @@ export function validateRecordLine(raw: unknown): RecordLine | null {
           sampling: raw.sampling as unknown as RecordRequestLine['sampling'],
           adapters,
           messages,
-          alts
+          alts,
+          ...(guided ? { guided } : {})
+        }
+        return line
+      }
+      case 'choice': {
+        // S4 guided writing (12.8): written at an approval. An older app refuses this type (badShape).
+        if (!isStr(raw.sceneId) || raw.sceneId.length > 64 || !isStr(raw.approvalId) || raw.approvalId.length > 64) return null
+        if (!isStr(raw.chosenVersionId) || raw.chosenVersionId.length > 64) return null
+        const rej = raw.rejectedVersionIds
+        if (!Array.isArray(rej) || rej.length > 200 || !rej.every((v) => isStr(v) && v.length <= 64)) return null
+        const line: RecordChoiceLine = {
+          ...base,
+          type: 'choice',
+          sceneId: raw.sceneId,
+          approvalId: raw.approvalId,
+          chosenVersionId: raw.chosenVersionId,
+          rejectedVersionIds: [...(rej as string[])]
         }
         return line
       }
@@ -311,7 +345,8 @@ export interface PairRow {
   prompt: RecordMessage[]
   chosen: string
   rejected: string
-  meta: { id: string; source: 'alts' | 'edit' }
+  /** guided (12.8): id is the chosen request's, rejectedId the rejected request's. */
+  meta: { id: string; source: 'alts' | 'edit' | 'guided'; rejectedId?: string }
 }
 
 export interface RequestExport {
@@ -386,6 +421,125 @@ export function exportRequest(req: RecordRequestLine, meta: RecordMeta | undefin
 /** Adds one to a counter. */
 export function bump(counts: Record<string, number>, key: string, by = 1): void {
   counts[key] = (counts[key] ?? 0) + by
+}
+
+// ---------------------------------------------------------------------------------------------
+// S4 guided pairs (guided-writing-design.md 12.8 "The export", 12.13 B and C)
+// ---------------------------------------------------------------------------------------------
+
+/** What pass 2 keeps of a guided draft request a choice names. */
+interface GuidedKept {
+  id: string
+  action: NovelAction
+  messages: RecordMessage[]
+  generated: string
+  finish: RecordFinish
+  planId: string | null
+  beat: number | null
+  /** The request has an outcome line (an orphan has none: 12.13 C). */
+  hasOutcome: boolean
+}
+
+const choiceKey = (sceneId: string, versionId: string): string => `${sceneId}\u0000${versionId}`
+
+/**
+ * The guided pairs of an export. Pass 1 adds every choice line (a choice id once); only the newest choice of a scene
+ * (by `at`, ties by line order) yields pairs (12.13 B), the older ones are counted as `guidedSuperseded`. Pass 2 keeps
+ * the draft requests the newest choices name, joined by scene id and version id (never a version id alone: 12.13 C).
+ */
+export class GuidedPairs {
+  private seen = new Set<string>()
+  private order = 0
+  private newest = new Map<string, { line: RecordChoiceLine; t: number; order: number }>()
+  private older = 0
+  private kept = new Map<string, GuidedKept[]>()
+  private names = new Set<string>()
+
+  addChoice(line: RecordChoiceLine): void {
+    if (this.seen.has(line.id)) return
+    this.seen.add(line.id)
+    const order = this.order++
+    const t = Date.parse(line.at)
+    const cur = this.newest.get(line.sceneId)
+    if (!cur || t > cur.t || (t === cur.t && order > cur.order)) {
+      if (cur) this.older++
+      this.newest.set(line.sceneId, { line, t, order })
+    } else this.older++
+  }
+
+  /** After pass 1: the versions the newest choices name. */
+  seal(): void {
+    for (const { line } of this.newest.values()) {
+      this.names.add(choiceKey(line.sceneId, line.chosenVersionId))
+      for (const v of line.rejectedVersionIds) this.names.add(choiceKey(line.sceneId, v))
+    }
+  }
+
+  /** The scenes with a choice line (their newest choice is the one used). */
+  get choices(): number {
+    return this.newest.size
+  }
+
+  /** Pass 2: a request line; kept when it is a guided draft request of a version a newest choice names. */
+  addRequest(req: RecordRequestLine, hasOutcome: boolean): void {
+    const g = req.guided
+    if (!g || g.changeId !== null || g.versionId === null || req.alts.length === 0) return
+    if (req.action !== 'draftScene' && req.action !== 'continue') return
+    const key = choiceKey(g.sceneId, g.versionId)
+    if (!this.names.has(key)) return
+    const alt = req.alts.find((a) => a.index === 0) ?? req.alts[0]
+    const list = this.kept.get(key) ?? []
+    list.push({ id: req.id, action: req.action, messages: req.messages, generated: alt.generated, finish: alt.finish, planId: g.planId, beat: g.beat, hasOutcome })
+    this.kept.set(key, list)
+  }
+
+  /**
+   * The pairs (12.8): one per (chosen request, rejected request) that answer the same task. Drop reasons:
+   * guidedSuperseded (an older choice of a scene), guidedNoChosen (the chosen root has no request with an outcome),
+   * guidedNoRejected (a rejected version has no request), guidedNoMatch, guidedCut, guidedSame, guidedShort.
+   */
+  pairs(mode: 'strict' | 'samePlan', dropped: Record<string, number>): { row: PairRow; action: NovelAction }[] {
+    const out: { row: PairRow; action: NovelAction }[] = []
+    if (this.older) bump(dropped, 'guidedSuperseded', this.older)
+    for (const { line } of this.newest.values()) {
+      const chosen = (this.kept.get(choiceKey(line.sceneId, line.chosenVersionId)) ?? []).filter((c) => c.hasOutcome)
+      if (chosen.length === 0) {
+        bump(dropped, 'guidedNoChosen')
+        continue
+      }
+      for (const rv of line.rejectedVersionIds) {
+        if (rv === line.chosenVersionId) continue
+        const rejected = this.kept.get(choiceKey(line.sceneId, rv)) ?? []
+        if (rejected.length === 0) {
+          bump(dropped, 'guidedNoRejected')
+          continue
+        }
+        for (const r of rejected) {
+          const c = chosen.find((x) => x.beat === r.beat)
+          const samePrompt = !!c && JSON.stringify(c.messages) === JSON.stringify(r.messages)
+          const samePlan = !!c && c.planId !== null && c.planId === r.planId
+          if (!c || !(samePrompt || (mode === 'samePlan' && samePlan))) {
+            bump(dropped, 'guidedNoMatch')
+            continue
+          }
+          if (c.finish !== 'stop' || r.finish !== 'stop') {
+            bump(dropped, 'guidedCut')
+            continue
+          }
+          if (c.generated.trim() === r.generated.trim()) {
+            bump(dropped, 'guidedSame')
+            continue
+          }
+          if (c.generated.trim().length < MIN_TRAIN_CHARS || r.generated.trim().length < MIN_TRAIN_CHARS) {
+            bump(dropped, 'guidedShort')
+            continue
+          }
+          out.push({ row: { prompt: c.messages, chosen: c.generated, rejected: r.generated, meta: { id: c.id, source: 'guided', rejectedId: r.id } }, action: c.action })
+        }
+      }
+    }
+    return out
+  }
 }
 
 // ---------------------------------------------------------------------------------------------

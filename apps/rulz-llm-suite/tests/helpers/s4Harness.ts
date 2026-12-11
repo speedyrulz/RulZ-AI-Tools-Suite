@@ -13,7 +13,7 @@ import { guidedHandlers } from '../../src/main/guided/ipc'
 import { GuidedRuns } from '../../src/main/guided/runs'
 import { SceneBusy, type ApprovePoint } from '../../src/main/guided/scenes'
 import { GuidedStore, guidedSceneFiles, guidedWorkOf } from '../../src/main/guided/store'
-import type { GuidedRecorder } from '../../src/main/guided/trainingEntries'
+import { recorderDeps, type RecorderOpts } from './recorderModes'
 import { ModelGate } from '../../src/main/modelGate'
 import { sha256 } from '../../src/main/novel/files'
 import { NovelStore } from '../../src/main/novel/store'
@@ -143,7 +143,7 @@ export interface S4Wiring {
   call: <T = GuidedSceneResult>(channel: keyof ReturnType<typeof guidedHandlers>, ...args: unknown[]) => Promise<T>
 }
 
-export function wireS4(base: string, answers: Answers, opts: { recorder?: GuidedRecorder } = {}): S4Wiring {
+export function wireS4(base: string, answers: Answers, opts: RecorderOpts = {}): S4Wiring {
   const busy = new SceneBusy()
   const killer: Killer = { dead: false, rule: null, log: [] }
   const realNovel = new NovelStore({
@@ -177,7 +177,7 @@ export function wireS4(base: string, answers: Answers, opts: { recorder?: Guided
         throw new Error(`crash at ${p}`)
       }
     },
-    ...(opts.recorder ? { recorder: opts.recorder } : {}),
+    ...recorderDeps(realNovel, store, opts),
     sceneJobs: {
       novel: {
         hold: async (f, o) => void (await realNovel.openProject(f, o)),
@@ -202,7 +202,7 @@ export function wireS4(base: string, answers: Answers, opts: { recorder?: Guided
 }
 
 /** "Lantern": chapter 1 with scenes A and B, chapter 2 with C; a bible entry Mara. */
-export async function s4Project(answers: Answers, opts: { recorder?: GuidedRecorder } = {}) {
+export async function s4Project(answers: Answers, opts: RecorderOpts = {}) {
   const base = mkdtempSync(join(tmpdir(), 'guided-s4c-'))
   dirs.push(base)
   const w = wireS4(base, answers, opts)
@@ -226,7 +226,7 @@ export async function s4Project(answers: Answers, opts: { recorder?: GuidedRecor
 export type S4Project = Awaited<ReturnType<typeof s4Project>>
 
 /** A fresh app on the same disk (same answers object), with the project open. */
-export async function restart(p: S4Project, opts: { recorder?: GuidedRecorder } = {}): Promise<S4Project> {
+export async function restart(p: S4Project, opts: RecorderOpts = {}): Promise<S4Project> {
   const w = wireS4(p.base, p.answers, opts)
   await w.novel.openProject(p.folder)
   return { ...p, w }

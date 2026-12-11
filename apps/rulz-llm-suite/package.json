@@ -1,7 +1,7 @@
 {
   "name": "rulz-llm-suite",
   "productName": "RulZ LLM Suite",
-  "version": "0.55.0",
+  "version": "0.56.0",
   "description": "Run local LLMs with llama.cpp: model library, model loading and chat.",
   "main": "./out/main/index.js",
   "author": "RulZ",
@@ -15,7 +15,8 @@
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:recorders": "vitest run --project \"recorder-*\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",

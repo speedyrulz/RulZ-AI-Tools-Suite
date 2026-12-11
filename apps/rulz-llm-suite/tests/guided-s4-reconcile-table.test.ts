@@ -117,7 +117,9 @@ describe('the old record is reconciled, never replayed, before it is superseded 
           // written; being the first write, nothing at all
           const before = files(p)
           let failed = false
-          p.w.killer.rule = (c) => (!failed && c.where === 'scene' ? ((failed = true), 'fail') : null)
+          // (0.56.0: a pending recording's try, writeTraining before the action's own step, is not the action's write:
+          // its failure is caught and the action goes on, 12.8.)
+          p.w.killer.rule = (c) => (!failed && c.where === 'scene' && c.name !== 'writeTraining' ? ((failed = true), 'fail') : null)
           const r1 = await act(p, action)
           p.w.killer.rule = null
           expect(failed).toBe(true)

@@ -406,7 +406,7 @@ describe('novel:exportRecords', () => {
     expect(off.pairs).toEqual([])
     const on = await exported(p, lines, { editPairs: true })
     expect(on.pairs).toEqual([{ prompt: (request(1) as any).messages, chosen: FINAL_TEXT, rejected: GEN, meta: { id: hex(1), source: 'edit' } }])
-    expect(on.manifest.options).toEqual({ editPairs: true })
+    expect(on.manifest.options).toEqual({ editPairs: true, guidedPairs: 'strict' })
     expect(on.manifest.actions.continue).toEqual({ train: 3, pairs: 1 })
     // two exports from the same clock never share a folder
     expect(on.r.outDir).not.toBe(off.r.outDir)
