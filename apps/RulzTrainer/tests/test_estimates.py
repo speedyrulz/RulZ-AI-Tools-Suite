@@ -264,3 +264,56 @@ def test_a_dataset_without_resolutions_trains_at_the_runs_resolution():
     assert abs(E.largest_mp(c) - 1024 * 1024 / 1e6) < 1e-9
     c2 = {"resolutions": [0.5], "datasets": [{"path": "a", "resolutions": [0.25]}, {"path": "b"}]}
     assert E.largest_mp(c2) == 0.5
+
+
+def test_seeds_text_that_does_not_parse_counts_as_one_run():
+    """The seeds box holds any text (release 3b): text that does not parse is one run, the config still read."""
+    cfg = cfg_of()
+    recs = [record(cfg)]
+    one = E.estimate(cfg, None, records=recs, gpu_rows=GPU)
+    bad = E.estimate(cfg, {"mode": "seeds", "seeds": "1-"}, records=recs, gpu_rows=GPU)
+    assert bad == one and one["time"]["level"] == "ok"
+    three = E.estimate(cfg, {"mode": "seeds", "seeds": "1-3"}, records=recs, gpu_rows=GPU)
+    assert three["time"]["text"] != one["time"]["text"]
+
+
+def gpu_row(index: int, gb: int) -> dict:
+    return {"index": index, "name": f"Test GPU {gb} GB", "util": 0, "used": 512.0, "total": float(gb * 1024)}
+
+
+def test_the_guides_recommended_values_never_get_a_vram_warning():
+    """A draft set up by the Guide on a fake GPU row (as tests/test_draft_guide.py does), every offer taken: the memory
+    line never warns for each model the draft offers and each card size. No history, no measured rows: the Guide's
+    table alone, which is what the Guide's own block swap comes from."""
+    import os
+
+    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "-1")
+    import webui
+
+    from rulztrainer.app import draft as D
+
+    problems = []
+    for gb in (8, 12, 16, 24, 32, 48, 96):
+        rows = [gpu_row(0, gb)]
+        d = D.Draft(lambda **kw: webui.headless_form(**kw), None, log=lambda _l: None, gpus=lambda: ["cuda:0"],
+                    gpu_stats=lambda rows=rows: copy.deepcopy(rows))
+        presets = [v for v, _label in d.get()["fields"]["model_preset"]["options"]]
+        for preset in presets:
+            st, body = d.patch({"id": d.id, "rev": d.rev, "set": {"model_preset": preset}})
+            assert st == 200, body
+            st, body = d.guide_setup_checked(d.id, d.rev, "character", None)
+            assert st == 200, body
+            keys = [o["key"] for o in body["offers"] if not o["applied"]]
+            if keys:
+                st, body = d.guide_use_checked(d.id, d.rev, keys)
+                assert st == 200, body
+            try:
+                cfg = d.config()
+            except (TypeError, ValueError) as e:  # (measured 2026-12-11: none; a refusal here would hide a model)
+                problems.append(f"{preset} on {gb} GB: the Guide's values give no config: {e}")
+                continue
+            line = E.estimate(cfg, None, gpu_rows=rows, measured_rows=lambda: [])["vram"]
+            if line["level"] == "warn":
+                problems.append(f"{preset} on {gb} GB: {line['text']} (block_swap {cfg.block_swap}, "
+                                f"quant {cfg.transformer_quant})")
+    assert not problems, "\n".join(problems)

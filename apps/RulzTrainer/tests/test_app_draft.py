@@ -197,7 +197,10 @@ def test_get_answers_the_whole_draft(server):
     assert all({"key", "value", "text", "reason", "applied", "auto", "visible"} <= set(o) for o in body["offers"])
     assert body["version"] == 2 and body["rev"] == 0 and body["notices"] == [] and body["errors"] == []
     assert re.fullmatch(r"[0-9a-f]{16}", body["id"]) and body["base"] is None and body["undo"] is None
-    assert set(body["values"]) == set(body["fields"]) == set(ALL_KEYS)
+    # (release 3b: the draft's own run_as keys beside the form's; never in the schema or the control spec)
+    assert set(body["values"]) == set(body["fields"]) == set(ALL_KEYS) | set(draft.RUN_AS_KEYS)
+    assert not set(draft.RUN_AS_KEYS) & set(ALL_KEYS)
+    assert body["values"]["run_as_mode"] == "one" and body["values"]["run_as_seeds"] == ""
     assert all("enabled" in f and f["yours"] is False for f in body["fields"].values())  # rule 1: all the app's
     assert body["fields"]["lora_alpha"]["follows"] == "lora_rank"
     assert option_values(body["fields"]["optimizer"]) and "options" not in body["fields"]["seed"]

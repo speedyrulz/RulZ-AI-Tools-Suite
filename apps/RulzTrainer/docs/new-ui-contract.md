@@ -1418,18 +1418,34 @@ Several seeds as a run set, the VRAM fit line, and the time and disk estimates (
 ### Run as: one run or several seeds
 
 The draft holds a side value `run_as` = `{"mode": "one" | "seeds", "seeds": "<text>"}`. It is not a setting: never in
-the config, never in `values`. It is in every whole copy of the draft (`.webui_draft.json` gains `run_as`; a file
-without it reads as one run), so Undo puts it back, and Reset leaves one run. The draft answer (`GET /draft` and every
-route that answers the draft) gains `run_as` and `run_set` = `{"count": n, "runs": [{"seed", "job"}]}`: the runs a
-Start would make, with the job names as they would be taken now (empty for one run and for text that does not
-parse; at most 64 listed).
+the config, the schema or the control spec. It is in every whole copy of the draft (`.webui_draft.json` gains
+`run_as`; a file without it reads as one run), so Undo puts it back, and Reset leaves one run. The draft answer (`GET
+/draft` and every route that answers the draft) gains `run_as` and `run_set` = `{"count": n, "runs": [{"seed",
+"job"}]}`: the runs a Start would make, with the job names as they would be taken now (empty for one run and for text
+that does not parse; at most 64 listed).
 
 The seeds text is the Queue again box: empty is the config's own seed, `+n` is own seed + n, `1-4` or `1, 3, 7` a
 list; each seed once. A set needs 2 to 16 seeds.
 
-| Route | What |
-| --- | --- |
-| `POST /api/v1/draft/run-as` `{"id", "rev", "mode", "seeds"}` | Sets the run set. Answer `{"draft": <the draft's answer>}`; a changed value is a new rev (the same value changes nothing); 409 `rev`; 400 `bad_request` for a mode that is neither `one` nor `seeds`, a `seeds` that is not text or longer than 200 characters, or (mode `seeds`) text that is not a seeds text. Mode `one` keeps the text. A race, a resume state or fewer than 2 / more than 16 seeds are not refused here: the summary's issues say it. |
+It is written through `PATCH /draft` like a control, as two keys of the draft's own:
+
+| Key | Value | `reset` |
+| --- | --- | --- |
+| `run_as_mode` | `"one"` or `"seeds"` | `"one"` |
+| `run_as_seeds` | the seeds text, at most 200 characters | `""` |
+
+- The draft takes them off `set` and `reset` before the form sees them and writes them to `run_as` under the same lock
+  and rev as the rest of the PATCH: a PATCH with only these keys is a write like any other (a change is one new rev,
+  the same values change nothing); beside form keys, the whole PATCH is one rev.
+- `skipped` reports what the draft cannot hold, as for any key, and nothing is written for that key: a mode that is
+  neither value (`not one of its choices`), a seeds value that is not text (`not text`), holds a control character,
+  or is longer than 200 characters. The seeds text is never refused for what it says (a text box holds any text, as
+  stage 2c's row editors): text that does not parse is held as typed.
+- `values` carries `run_as_mode` and `run_as_seeds`; `fields` carries both (`visible` and `enabled` true, `label` "Run
+  as" / "Seeds", `options` for the mode). While mode is `seeds` and the text does not parse,
+  `fields.run_as_seeds.note` is the parser's message; the summary's issue (below) is what blocks Start and Add to
+  queue. Mode `one` keeps the text (a switch back loses nothing) and checks nothing.
+- `POST /api/v1/draft/run-as` of the first 3b build is gone.
 
 `GET /draft/summary` gains `run_as` rules in its issues: for a set that cannot run (a race, a resume state, bad text,
 fewer than 2 or more than 16 seeds) an error issue `blocks: ["start", "queue"]` comes first and `start` / `queue`
@@ -1448,7 +1464,9 @@ say `can: false` with its text.
 ### The run-set file
 
 `configs/<name>.runset.json` = `{"rulztrainer_run_set": 1, "seeds": "<text>"}` beside `configs/<name>.yaml`. `POST
-/draft/save` of a `.yaml` / `.yml` config, after the config itself is written, writes it for mode `seeds` and deletes a
+/draft/save` of a `.yaml` / `.yml` config, after the config itself is written, writes it for mode `seeds` (text that
+does not parse: no file is written or touched, and the answer's `notice` says "The seeds text does not parse, so no
+run-set file was written."; the config is saved) and deletes a
 file of that exact name for mode `one` only when it holds the `rulztrainer_run_set` key: a file that is not ours is
 never written over or deleted (the answer gets a `notice`; the config is saved either way). `POST /draft/load` of a
 path reads it in the same replacement (one Undo step): no file means one run, a file that cannot be used (not JSON, not

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // Release 3b through the real components, with a fake server: the Run as control (one run / several seeds) in All settings
-// and in Guided, the runs list, Start / Queue labels for a set, and the summary's estimate lines.
+// and in Guided, bound to the settings draft's store as keys run_as_mode and run_as_seeds of PATCH /draft; the runs list,
+// Start / Queue labels for a set, and the summary's estimate lines.
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,7 +9,6 @@ import { dismissNote } from './trainActions'
 import { forgetRecipes } from './guideCalls'
 import { VIEW_KEY } from './guideModel'
 import { TrainPage } from './TrainPage'
-import { runAsStore } from './runAsStore'
 import { draftStore, forgetFetched } from './trainData'
 import { estimatesFixture, guidedDraftFixture, guidedSchemaFixture, optionsFixture, recipesFixture, runSetFixture, summaryFixture } from './trainFixtures'
 import type { Draft, Summary } from './trainTypes'
@@ -19,6 +19,23 @@ vi.mock('./store', async (orig) => ({ ...(await orig<typeof import('./store')>()
 
 interface Reply { status: number; body: unknown }
 
+/** The server's seeds parser, as far as these tests need it: empty, +n, a range, a list. */
+const parses = (t: string) => /^\s*(\+\s*\d+|\d+\s*-\s*\d+|\d+(\s*,\s*\d+)*)?\s*$/.test(t)
+const NOTE = (t: string) => `'${t.trim()}' is not a seed list: use 1-4, 1, 3, 7 or +1, or leave it empty.`
+
+/** A draft whose run_as keys (values and fields) say what its run_as says, as the server serves them. */
+function served(d: Draft): Draft {
+  const r = d.run_as ?? { mode: 'one', seeds: '' }
+  const note = r.mode === 'seeds' && !parses(r.seeds) ? { note: NOTE(r.seeds) } : {}
+  return {
+    ...d,
+    run_as: r,
+    run_set: r.mode === 'seeds' && parses(r.seeds) ? d.run_set ?? runSetFixture(r.seeds) : { count: 0, runs: [] },
+    values: { ...d.values, run_as_mode: r.mode, run_as_seeds: r.seeds },
+    fields: { ...d.fields, run_as_mode: { enabled: true, visible: true, label: 'Run as' }, run_as_seeds: { enabled: true, visible: true, label: 'Seeds', ...note } }
+  }
+}
+
 class Server {
   posts: { path: string; body: Record<string, unknown> }[] = []
   estimateUrls: string[] = []
@@ -26,12 +43,17 @@ class Server {
   summary: Summary
   /** What the estimates route answers (a function, so a test can change it between calls). */
   estimates: () => Reply = () => ({ status: 200, body: estimatesFixture({ id: this.draft.id, rev: this.draft.rev }) })
-  /** What the run-as route answers instead of taking the change (a refusal). */
-  runAsRefusal: Reply | null = null
-  /** The run-as request fails like a lost connection. */
-  runAsOffline = false
   constructor(public draft: Draft) {
     this.summary = summaryFixture({ id: draft.id, rev: draft.rev, start: { can: true, why: '' }, queue: { can: true, why: '' }, issues: [], changes: [] })
+    this.resummarize()
+  }
+
+  /** The summary of the draft held: a set whose text does not parse cannot start (the server's issue). */
+  resummarize(): void {
+    const r = this.draft.run_as
+    const bad = r?.mode === 'seeds' && !parses(r.seeds)
+    const why = bad ? `The seeds are not usable: ${NOTE(r!.seeds)}` : ''
+    this.summary = { ...this.summary, id: this.draft.id, rev: this.draft.rev, start: { can: !bad, why }, queue: { can: !bad, why } }
   }
 
   async handle(url: string, method: string, body: Record<string, unknown>): Promise<Reply> {
@@ -46,20 +68,31 @@ class Server {
       if (path === '/api/v1/draft/estimates') { this.estimateUrls.push(query); return this.estimates() }
       return { status: 404, body: { error: 'not_found', message: 'not found' } }
     }
-    this.posts.push({ path, body })
-    if (path === '/api/v1/draft/run-as') {
-      if (this.runAsOffline) throw new Error('offline')
-      if (this.runAsRefusal) return this.runAsRefusal
+    this.posts.push({ path: method === 'PATCH' ? 'PATCH /draft' : path, body })
+    if (method === 'PATCH' && path === '/api/v1/draft') {
+      if (body.id !== this.draft.id || body.rev !== this.draft.rev) return { status: 409, body: { error: 'rev', message: 'The settings changed.', draft: this.draft } }
+      const set = (body.set ?? {}) as Record<string, unknown>
+      const reset = (body.reset ?? []) as string[]
+      const r = { ...(this.draft.run_as ?? { mode: 'one' as const, seeds: '' }) }
+      if ('run_as_mode' in set) r.mode = set.run_as_mode === 'seeds' ? 'seeds' : 'one'
+      if ('run_as_seeds' in set) r.seeds = String(set.run_as_seeds)
+      if (reset.includes('run_as_mode')) r.mode = 'one'
+      if (reset.includes('run_as_seeds')) r.seeds = ''
       const next: Draft = JSON.parse(JSON.stringify(this.draft))
+      next.values = { ...next.values, ...Object.fromEntries(Object.entries(set).filter(([k]) => !k.startsWith('run_as_'))) }
       next.rev += 1
-      const seeds = String(body.seeds ?? '')
-      next.run_as = { mode: body.mode === 'seeds' ? 'seeds' : 'one', seeds }
-      next.run_set = body.mode === 'seeds' ? runSetFixture(seeds) : { count: 0, runs: [] }
-      this.draft = next
-      this.summary = { ...this.summary, rev: next.rev }
-      return { status: 200, body: { draft: next } }
+      next.run_as = r
+      delete next.run_set
+      this.draft = served(next)
+      this.resummarize()
+      return { status: 200, body: { ...this.draft, skipped: [], overridden: [] } }
     }
     return { status: 404, body: { error: 'not_found', message: 'not found' } }
+  }
+
+  /** The PATCH bodies sent so far. */
+  patches(): Record<string, unknown>[] {
+    return this.posts.filter((p) => p.path === 'PATCH /draft').map((p) => p.body)
   }
 
   posted(path: string) {
@@ -85,6 +118,16 @@ async function until(cond: () => boolean, what: string): Promise<void> {
   throw new Error(`timed out waiting for ${what}`)
 }
 
+/** As until, with the clock moving too (the summary waits 300 ms after a change of the draft). */
+async function untilTimed(cond: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    if (cond()) return
+    await advance(50)
+    await flush()
+  }
+  throw new Error(`timed out waiting for ${what}`)
+}
+
 let root: Root | null = null
 let host: HTMLElement | null = null
 let ids = 0
@@ -104,7 +147,6 @@ async function mount(s: Server, where: 'experiment' | 'guided'): Promise<void> {
 
 beforeEach(() => {
   forgetFetched()
-  runAsStore.reset()
   forgetRecipes()
   dismissNote()
   localStorage.clear()
@@ -122,7 +164,7 @@ afterEach(async () => {
   vi.useRealTimers()
 })
 
-const fresh = (over: Partial<Draft> = {}) => new Server(guidedDraftFixture({ id: `r${++ids}`, ...over }, { set_up: true }))
+const fresh = (over: Partial<Draft> = {}) => new Server(served(guidedDraftFixture({ id: `r${++ids}`, ...over }, { set_up: true })))
 const q = <T extends Element>(sel: string): T => {
   const e = document.querySelector<T>(sel)
   if (!e) throw new Error(`nothing matches ${sel}`)
@@ -139,6 +181,7 @@ const blur = async (el: HTMLElement) => { await act(async () => { el.focus(); el
 const seedsBox = () => q<HTMLInputElement>('input[aria-label="Seeds"]')
 const startLabel = () => q('.sp-start').textContent
 const queueLabel = () => q('.sp-queue').textContent
+const startOff = () => (q('.sp-start') as HTMLButtonElement).disabled
 
 describe('Run as', () => {
   it('sits at the end of the Experiment section and starts as one run, with no seeds box', async () => {
@@ -152,66 +195,68 @@ describe('Run as', () => {
     expect(queueLabel()).toContain('Add to queue')
   })
 
-  it('writes the route with the draft id, rev, mode and the seeds text, and lists the runs it answers', async () => {
+  it('sends the switch as run_as_mode at once and the typed box as run_as_seeds after the pause, and lists the runs', async () => {
     const s = fresh()
     await mount(s, 'experiment')
     const rev = s.draft.rev
     await click(q('.ra [data-mode="seeds"]'))
-    expect(s.posted('/api/v1/draft/run-as')).toEqual([{ path: '/api/v1/draft/run-as', body: { id: s.draft.id, rev, mode: 'seeds', seeds: '' } }])
+    expect(s.patches()).toEqual([{ id: s.draft.id, rev, set: { run_as_mode: 'seeds' } }])
     const box = seedsBox()
     expect(box.placeholder).toBe('1-4')
     expect(document.querySelector('.ra__hint')!.textContent).toContain('1-4')
     await typeIn(box, '1-3')
-    await advance(400)
+    await advance(300)
     await flush()
-    const posts = s.posted('/api/v1/draft/run-as')
-    expect(posts).toHaveLength(2)
-    expect(posts[1].body).toMatchObject({ id: s.draft.id, rev: s.draft.rev - 1, mode: 'seeds', seeds: '1-3' })
+    expect(s.patches()).toHaveLength(1) // (still inside the 400 ms)
+    await advance(100)
+    await flush()
+    expect(s.patches()).toHaveLength(2)
+    expect(s.patches()[1]).toEqual({ id: s.draft.id, rev: rev + 1, set: { run_as_seeds: '1-3' } })
     const rows = Array.from(document.querySelectorAll('.ra__runs li')).map((li) => li.textContent)
     expect(rows).toEqual(['seed 1elena_s1', 'seed 2elena_s2', 'seed 3elena_s3'])
     // the buttons say how many runs
-    expect(startLabel()).toContain('Start 3 runs')
+    await untilTimed(() => startLabel()!.includes('Start 3 runs'), 'the run count on Start')
     expect(queueLabel()).toContain('Queue 3 runs')
-    // the noise check stays one run (it is not part of the set)
+    // back to one run: only the mode goes (the server keeps the text)
     await click(q('.ra [data-mode="one"]'))
-    expect(s.posted('/api/v1/draft/run-as').at(-1)!.body).toMatchObject({ mode: 'one', seeds: '1-3' })
+    expect(s.patches().at(-1)).toEqual({ id: s.draft.id, rev: rev + 2, set: { run_as_mode: 'one' } })
+    expect(s.draft.run_as).toEqual({ mode: 'one', seeds: '1-3' })
     expect(startLabel()).not.toContain('runs')
   })
 
-  it('writes a typed box when it loses the focus, before the typing pause is over', async () => {
-    const s = fresh({ run_as: { mode: 'seeds', seeds: '' }, run_set: { count: 0, runs: [] } })
+  it('sends a typed box when it loses the focus, before the typing pause is over', async () => {
+    const s = fresh({ run_as: { mode: 'seeds', seeds: '' } })
     await mount(s, 'experiment')
     await typeIn(seedsBox(), '+1')
     await blur(seedsBox())
-    expect(s.posted('/api/v1/draft/run-as').at(-1)!.body).toMatchObject({ mode: 'seeds', seeds: '+1' })
+    expect(s.patches().at(-1)).toMatchObject({ set: { run_as_seeds: '+1' } })
   })
 
-  it('shows the 400 message under the box, keeps what was typed, and holds Start until it is fixed', async () => {
-    const s = fresh({ run_as: { mode: 'seeds', seeds: '' }, run_set: { count: 0, runs: [] } })
+  it('shows the server\'s note under the box for text that does not parse, and the summary keeps Start off', async () => {
+    const s = fresh({ run_as: { mode: 'seeds', seeds: '' } })
     await mount(s, 'experiment')
-    s.runAsRefusal = { status: 400, body: { error: 'bad_request', message: 'Seeds: "1-" is not a seed list. Use 1-4, 1, 3, 7 or +1.' } }
     await typeIn(seedsBox(), '1-')
     await blur(seedsBox())
-    expect(q('.ra .gv-err').textContent).toContain('is not a seed list')
+    // the text is taken as typed: the server holds it and says what is wrong with it
+    expect(s.patches().at(-1)).toMatchObject({ set: { run_as_seeds: '1-' } })
+    expect(s.draft.run_as).toEqual({ mode: 'seeds', seeds: '1-' })
+    expect(q('.ra .tf__note').textContent).toContain('is not a seed list')
     expect(seedsBox().value).toBe('1-')
     expect(seedsBox().getAttribute('aria-invalid')).toBe('true')
-    // the text was never taken: Start says to fix it first
-    expect((q('.sp-start') as HTMLButtonElement).disabled).toBe(true)
-    expect(document.querySelector('.sp-why')!.textContent).toContain('Fix Run as first')
-    // typing again clears the message; a good text is taken
-    s.runAsRefusal = null
+    await untilTimed(() => document.querySelector('.sp-why')?.textContent?.includes('not usable') === true, 'the summary\'s reason')
+    expect(startOff()).toBe(true)
+    // typing again: the note is not shown for text the server has not seen yet; a good text is taken
     await typeIn(seedsBox(), '1-2')
-    expect(document.querySelector('.ra .gv-err')).toBeNull()
+    expect(document.querySelector('.ra .tf__note')).toBeNull()
     await advance(400)
     await flush()
-    expect(startLabel()).toContain('Start 2 runs')
-    await advance(300)
-    await flush()
-    expect(document.querySelector('.sp-why')).toBeNull()
+    await untilTimed(() => startLabel()!.includes('Start 2 runs'), 'Start 2 runs')
+    expect(document.querySelector('.ra .tf__note')).toBeNull()
+    await untilTimed(() => !startOff(), 'Start on again')
   })
 
   it('names the first 8 runs and then "and N more"', async () => {
-    const s = fresh({ run_as: { mode: 'seeds', seeds: '1-12' }, run_set: runSetFixture('1-12') })
+    const s = fresh({ run_as: { mode: 'seeds', seeds: '1-12' } })
     await mount(s, 'experiment')
     const rows = Array.from(document.querySelectorAll('.ra__runs li')).map((li) => li.textContent)
     expect(rows).toHaveLength(9)
@@ -221,13 +266,13 @@ describe('Run as', () => {
   })
 
   it('is the same value at the end of the Guided view', async () => {
-    const s = fresh({ run_as: { mode: 'seeds', seeds: '5, 9' }, run_set: runSetFixture('5, 9') })
+    const s = fresh({ run_as: { mode: 'seeds', seeds: '5, 9' } })
     await mount(s, 'guided')
     expect(document.querySelector('.gv')).not.toBeNull()
     expect(seedsBox().value).toBe('5, 9')
     expect(Array.from(document.querySelectorAll('.ra__runs li')).map((li) => li.textContent)).toEqual(['seed 5elena_s5', 'seed 9elena_s9'])
     await click(q('.ra [data-mode="one"]'))
-    expect(s.posted('/api/v1/draft/run-as').at(-1)!.body).toMatchObject({ mode: 'one' })
+    expect(s.patches().at(-1)).toMatchObject({ set: { run_as_mode: 'one' } })
     expect(q('.ra').getAttribute('data-runas')).toBe('one')
   })
 
@@ -235,23 +280,86 @@ describe('Run as', () => {
     const s = fresh()
     await mount(s, 'experiment')
     const old = s.draft
-    const newer: Draft = { ...JSON.parse(JSON.stringify(old)), rev: old.rev + 5 }
-    let first = true
-    const real = s.handle.bind(s)
-    s.handle = async (url, method, body) => {
-      if (method === 'POST' && url === '/api/v1/draft/run-as' && first) {
-        first = false
-        s.draft = newer
-        s.posts.push({ path: url, body })
-        return { status: 409, body: { error: 'rev', message: 'The settings changed.', draft: newer } }
-      }
-      return real(url, method, body)
-    }
+    // another tab changed the draft: the page still holds the old rev
+    s.draft = { ...JSON.parse(JSON.stringify(old)), rev: old.rev + 5 }
     await click(q('.ra [data-mode="seeds"]'))
-    const posts = s.posted('/api/v1/draft/run-as')
-    expect(posts).toHaveLength(2)
-    expect(posts[1].body).toMatchObject({ rev: old.rev + 5, mode: 'seeds' })
+    const sent = s.patches()
+    expect(sent).toHaveLength(2)
+    expect(sent[0]).toMatchObject({ rev: old.rev, set: { run_as_mode: 'seeds' } })
+    expect(sent[1]).toMatchObject({ rev: old.rev + 5, set: { run_as_mode: 'seeds' } })
     expect(q('.ra').getAttribute('data-runas')).toBe('seeds')
+  })
+})
+
+describe('the seeds box and the store', () => {
+  it('keeps the text across a Guided / All settings switch mid-typing, holds Start meanwhile, and sends it once', async () => {
+    const s = fresh({ run_as: { mode: 'seeds', seeds: '' } })
+    await mount(s, 'guided')
+    await typeIn(seedsBox(), '1-')
+    // the store holds the typed text: Start waits for it
+    expect(startOff()).toBe(true)
+    await click(q('.gv-seg__b[data-view="all"]'))
+    await click(q('.tp-sec[data-id="experiment"]'))
+    await flush()
+    expect(seedsBox().value).toBe('1-')
+    expect(s.patches()).toHaveLength(0)
+    await advance(400)
+    await flush()
+    expect(s.patches()).toEqual([{ id: s.draft.id, rev: s.draft.rev - 1, set: { run_as_seeds: '1-' } }])
+    expect(seedsBox().value).toBe('1-')
+    expect(q('.ra .tf__note').textContent).toContain('is not a seed list')
+    await untilTimed(() => document.querySelector('.sp-why')?.textContent?.includes('not usable') === true, 'the summary\'s reason')
+    expect(startOff()).toBe(true)
+    // and back: the Guided card shows the same text and note
+    await click(q('.gv-seg__b[data-view="guided"]'))
+    expect(seedsBox().value).toBe('1-')
+    expect(q('.ra .tf__note').textContent).toContain('is not a seed list')
+    expect(s.patches()).toHaveLength(1)
+  })
+
+  it('does not claim a run count while the box holds text the server has not answered', async () => {
+    const s = fresh({ run_as: { mode: 'seeds', seeds: '1-3' } })
+    await mount(s, 'experiment')
+    expect(startLabel()).toContain('Start 3 runs')
+    await typeIn(seedsBox(), '1-5')
+    expect(startLabel()).not.toContain('runs')
+    await advance(400)
+    await flush()
+    await untilTimed(() => startLabel()!.includes('Start 5 runs'), 'Start 5 runs')
+  })
+
+  it('keeps Start off inside the typing pause, then starts on the rev the seeds text made', async () => {
+    const s = fresh({ run_as: { mode: 'seeds', seeds: '1-3' } })
+    await mount(s, 'experiment')
+    await typeIn(seedsBox(), '2-4')
+    expect(startOff()).toBe(true)
+    await blur(seedsBox())
+    await untilTimed(() => !startOff(), 'Start on')
+    await click(q('.sp-start'))
+    await flush()
+    expect(s.posts.map((p) => p.path)).toEqual(['PATCH /draft', '/api/v1/draft/start'])
+    expect(s.posted('/api/v1/draft/start')[0].body).toMatchObject({ id: s.draft.id, rev: s.draft.rev })
+  })
+
+  it('takes a Load that replaces run_as into the box and the switch', async () => {
+    const s = fresh({ run_as: { mode: 'seeds', seeds: '1-2' } })
+    await mount(s, 'experiment')
+    expect(seedsBox().value).toBe('1-2')
+    const d = draftStore.current()!
+    const loaded = served({ ...d, rev: d.rev + 1, run_as: { mode: 'seeds', seeds: '5-6' }, run_set: undefined })
+    s.draft = loaded
+    await act(async () => { draftStore.adoptFrom(loaded, draftStore.startTick()) })
+    await flush()
+    expect(seedsBox().value).toBe('5-6')
+    expect(Array.from(document.querySelectorAll('.ra__runs li')).map((li) => li.textContent)).toEqual(['seed 5elena_s5', 'seed 6elena_s6'])
+    const one = served({ ...loaded, rev: loaded.rev + 1, run_as: { mode: 'one', seeds: '5-6' } })
+    s.draft = one
+    await act(async () => { draftStore.adoptFrom(one, draftStore.startTick()) })
+    await flush()
+    expect(q('.ra [data-mode="one"]').getAttribute('aria-pressed')).toBe('true')
+    expect(document.querySelector('input[aria-label="Seeds"]')).toBeNull()
+    await advance(1000)
+    expect(s.patches()).toHaveLength(0)
   })
 })
 
@@ -358,95 +466,9 @@ function park(s: Server, match: (url: string, method: string) => boolean) {
   return { waiting, real }
 }
 
-describe('writes of the seeds box, one at a time', () => {
-  it('sends the newest text again after a 409, never the older one over it', async () => {
-    const s = fresh()
-    await mount(s, 'experiment')
-    await click(q('.ra [data-mode="seeds"]'))
-    let first = true
-    const real = s.handle.bind(s)
-    let release: (r: Reply) => void = () => undefined
-    s.handle = (url, method, body) => {
-      if (method === 'POST' && url === '/api/v1/draft/run-as' && first) {
-        first = false
-        s.posts.push({ path: url, body })
-        return new Promise<Reply>((res) => { release = res })
-      }
-      return real(url, method, body)
-    }
-    await typeIn(seedsBox(), '1-2')
-    await blur(seedsBox())
-    await typeIn(seedsBox(), '1-3')
-    await blur(seedsBox())
-    // the older write is still out: the newer one waits, it is not sent beside it
-    expect(s.posted('/api/v1/draft/run-as').map((p) => p.body.seeds)).toEqual(['', '1-2'])
-    const newer: Draft = { ...JSON.parse(JSON.stringify(s.draft)), rev: s.draft.rev + 4 }
-    s.draft = newer
-    release({ status: 409, body: { error: 'rev', message: 'The settings changed.', draft: newer } })
-    await flush()
-    await flush()
-    expect(s.posted('/api/v1/draft/run-as').map((p) => p.body.seeds)).toEqual(['', '1-2', '1-3'])
-    expect(s.draft.run_as).toEqual({ mode: 'seeds', seeds: '1-3' })
-    expect(seedsBox().value).toBe('1-3')
-    expect(document.querySelector('.ra .gv-err')).toBeNull()
-  })
-})
-
-describe('the card across a view switch', () => {
-  it('keeps unsent invalid text, its 400 and the Start hold when Guided and All settings swap', async () => {
-    const s = fresh({ run_as: { mode: 'seeds', seeds: '' }, run_set: { count: 0, runs: [] } })
-    await mount(s, 'guided')
-    s.runAsRefusal = { status: 400, body: { error: 'bad_request', message: 'Seeds: "1-" is not a seed list.' } }
-    await typeIn(seedsBox(), '1-')
-    // switched before the typing pause is over: the text is written, and its answer is not lost
-    await click(q('.gv-seg__b[data-view="all"]'))
-    await click(q('.tp-sec[data-id="experiment"]'))
-    await flush()
-    expect(s.posted('/api/v1/draft/run-as').at(-1)!.body).toMatchObject({ mode: 'seeds', seeds: '1-' })
-    expect(seedsBox().value).toBe('1-')
-    expect(q('.ra .gv-err').textContent).toContain('is not a seed list')
-    expect((q('.sp-start') as HTMLButtonElement).disabled).toBe(true)
-    await advance(300)
-    expect(document.querySelector('.sp-why')!.textContent).toContain('Fix Run as first')
-    // and back: the Guided card shows the same text and message
-    await click(q('.gv-seg__b[data-view="guided"]'))
-    expect(seedsBox().value).toBe('1-')
-    expect(q('.ra .gv-err').textContent).toContain('is not a seed list')
-  })
-})
-
-describe('the box when the draft changes underneath', () => {
-  it('takes a replacement of run_as while it has the focus and nothing was typed, and sends nothing on blur', async () => {
-    const s = fresh({ run_as: { mode: 'seeds', seeds: '1-2' }, run_set: runSetFixture('1-2') })
-    await mount(s, 'experiment')
-    await act(async () => { seedsBox().focus() })
-    const d = draftStore.current()!
-    await act(async () => { draftStore.adoptFrom({ ...d, rev: d.rev + 1, run_as: { mode: 'seeds', seeds: '5-6' }, run_set: runSetFixture('5-6') }, draftStore.startTick()) })
-    await flush()
-    expect(seedsBox().value).toBe('5-6')
-    await blur(seedsBox())
-    await advance(500)
-    expect(s.posted('/api/v1/draft/run-as')).toHaveLength(0)
-  })
-
-  it('keeps what the person typed since the last write, and writes it', async () => {
-    const s = fresh({ run_as: { mode: 'seeds', seeds: '1-2' }, run_set: runSetFixture('1-2') })
-    await mount(s, 'experiment')
-    await act(async () => { seedsBox().focus() })
-    await typeIn(seedsBox(), '7-9')
-    const d = draftStore.current()!
-    await act(async () => { draftStore.adoptFrom({ ...d, rev: d.rev + 1, run_as: { mode: 'seeds', seeds: '5-6' }, run_set: runSetFixture('5-6') }, draftStore.startTick()) })
-    await flush()
-    expect(seedsBox().value).toBe('7-9')
-    await advance(400)
-    await flush()
-    expect(s.posted('/api/v1/draft/run-as').at(-1)!.body).toMatchObject({ seeds: '7-9' })
-  })
-})
-
 describe('the noise check beside a set', () => {
   it('keeps its label and sends noise_check with no seeds', async () => {
-    const s = fresh({ run_as: { mode: 'seeds', seeds: '1-3' }, run_set: runSetFixture('1-3') })
+    const s = fresh({ run_as: { mode: 'seeds', seeds: '1-3' } })
     s.draft.values.noise_files = 'a.safetensors'
     await mount(s, 'experiment')
     await advance(300)
@@ -541,125 +563,6 @@ describe('the estimate requests, one at a time', () => {
     await flush()
     expect(err).not.toHaveBeenCalled()
     err.mockRestore()
-  })
-})
-
-describe('the seeds box after failures and a changed draft', () => {
-  const runAsPosts = (s: Server) => s.posted('/api/v1/draft/run-as').map((p) => `${p.body.mode}:${p.body.seeds}`)
-  const parkRunAs = (s: Server) => {
-    const real = s.handle.bind(s)
-    let release: (r: Reply) => void = () => undefined
-    let first = true
-    s.handle = (url, method, body) => {
-      if (method === 'POST' && url === '/api/v1/draft/run-as' && first) {
-        first = false
-        s.posts.push({ path: url, body })
-        return new Promise<Reply>((res) => { release = res })
-      }
-      return real(url, method, body)
-    }
-    return (r: Reply) => release(r)
-  }
-
-  it('sends the text typed during a write when that write gets a 409 before the typing pause is over', async () => {
-    const s = fresh({ run_as: { mode: 'seeds', seeds: '' }, run_set: { count: 0, runs: [] } })
-    await mount(s, 'experiment')
-    const release = parkRunAs(s)
-    await typeIn(seedsBox(), '1-2')
-    await blur(seedsBox())
-    await typeIn(seedsBox(), '1-3')
-    const newer: Draft = { ...JSON.parse(JSON.stringify(s.draft)), rev: s.draft.rev + 4 }
-    s.draft = newer
-    release({ status: 409, body: { error: 'rev', message: 'The settings changed.', draft: newer } })
-    await flush()
-    await flush()
-    expect(runAsPosts(s)).toEqual(['seeds:1-2', 'seeds:1-3'])
-    expect(s.draft.run_as).toEqual({ mode: 'seeds', seeds: '1-3' })
-    await advance(1000)
-    await flush()
-    expect(runAsPosts(s)).toEqual(['seeds:1-2', 'seeds:1-3'])
-    expect(seedsBox().value).toBe('1-3')
-    expect(document.querySelector('.ra .gv-err')).toBeNull()
-    expect(draftStore.getSnapshot().unsent.run_as).toBeUndefined()
-  })
-
-  it('sends the same text again on blur after a 400', async () => {
-    const s = fresh({ run_as: { mode: 'seeds', seeds: '' }, run_set: { count: 0, runs: [] } })
-    await mount(s, 'experiment')
-    s.runAsRefusal = { status: 400, body: { error: 'bad_request', message: 'Seeds: no.' } }
-    await typeIn(seedsBox(), '1-')
-    await blur(seedsBox())
-    expect(q('.ra .gv-err').textContent).toContain('no.')
-    s.runAsRefusal = null
-    await blur(seedsBox())
-    expect(runAsPosts(s)).toEqual(['seeds:1-', 'seeds:1-'])
-    expect(document.querySelector('.ra .gv-err')).toBeNull()
-  })
-
-  it('sends the same text again on blur after a lost connection, and says so meanwhile', async () => {
-    const s = fresh({ run_as: { mode: 'seeds', seeds: '' }, run_set: { count: 0, runs: [] } })
-    await mount(s, 'experiment')
-    s.runAsOffline = true
-    await typeIn(seedsBox(), '1-3')
-    await blur(seedsBox())
-    expect(q('.ra .gv-err').textContent).toContain('Could not save')
-    expect(seedsBox().value).toBe('1-3')
-    s.runAsOffline = false
-    await blur(seedsBox())
-    expect(s.draft.run_as).toEqual({ mode: 'seeds', seeds: '1-3' })
-    expect(document.querySelector('.ra .gv-err')).toBeNull()
-    expect(draftStore.getSnapshot().unsent.run_as).toBeUndefined()
-  })
-
-  it('shows a failed mode switch in one-run mode, and holds Start', async () => {
-    const s = fresh({ run_as: { mode: 'seeds', seeds: '1-3' }, run_set: runSetFixture('1-3') })
-    await mount(s, 'experiment')
-    s.runAsRefusal = { status: 400, body: { error: 'bad_request', message: 'Not now.' } }
-    await click(q('.ra [data-mode="one"]'))
-    expect(q('.ra [data-mode="one"]').getAttribute('aria-pressed')).toBe('true')
-    expect(q('.ra .gv-err').textContent).toContain('Not now.')
-    expect(draftStore.getSnapshot().unsent.run_as).toBe('Run as')
-  })
-
-  it('ignores the late answer of draft A once the page holds draft B', async () => {
-    const s = fresh({ run_as: { mode: 'seeds', seeds: '' }, run_set: { count: 0, runs: [] } })
-    await mount(s, 'experiment')
-    const release = parkRunAs(s)
-    await typeIn(seedsBox(), '1-2')
-    await blur(seedsBox())
-    expect(draftStore.getSnapshot().unsent.run_as).toBe('Run as')
-    const other = guidedDraftFixture({ id: `b${++ids}`, run_as: { mode: 'one', seeds: '' }, run_set: { count: 0, runs: [] } }, { set_up: true })
-    s.draft = other
-    s.summary = { ...s.summary, id: other.id, rev: other.rev }
-    await act(async () => { draftStore.adoptFrom(other, draftStore.startTick()) })
-    await flush()
-    // B shows its own value and Start is not held for A's text
-    expect(q('.ra').getAttribute('data-runas')).toBe('one')
-    expect(draftStore.getSnapshot().unsent.run_as).toBeUndefined()
-    const changed: Draft = { ...JSON.parse(JSON.stringify(other)), rev: other.rev + 1, run_as: { mode: 'seeds', seeds: '9-10' } }
-    release({ status: 200, body: { draft: { ...changed, id: 'a-old' } } })
-    await flush()
-    await flush()
-    expect(q('.ra').getAttribute('data-runas')).toBe('one')
-    expect(draftStore.getSnapshot().unsent.run_as).toBeUndefined()
-    expect(runAsPosts(s)).toEqual(['seeds:1-2'])
-  })
-
-  it('treats a write that never answers as a failure after 15 s, so Start is not held for ever by the wait', async () => {
-    const s = fresh({ run_as: { mode: 'seeds', seeds: '' }, run_set: { count: 0, runs: [] } })
-    await mount(s, 'experiment')
-    parkRunAs(s)
-    await typeIn(seedsBox(), '1-2')
-    await blur(seedsBox())
-    await advance(14000)
-    expect(document.querySelector('.ra .gv-err')).toBeNull()
-    await advance(1500)
-    await flush()
-    expect(q('.ra .gv-err').textContent).toContain('did not answer')
-    // not stuck: blur sends the same text again
-    await blur(seedsBox())
-    expect(s.draft.run_as).toEqual({ mode: 'seeds', seeds: '1-2' })
-    expect(document.querySelector('.ra .gv-err')).toBeNull()
   })
 })
 

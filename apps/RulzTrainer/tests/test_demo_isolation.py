@@ -263,7 +263,7 @@ def test_every_changing_route_stays_inside_the_demo_folder(tmp_path, monkeypatch
     assert len(queued) == 1 and Path(queued[0]["config"]["output_dir"]).resolve() == demo / "output"
     # release 3b: a run set (Start and Add to queue with several seeds, the estimates) stays in DIR too
     patch({"job_name": "iso_set"})
-    call("POST", "/draft/run-as", {**ident(), "mode": "seeds", "seeds": "1-2"})
+    call("PATCH", "/draft", {**ident(), "set": {"run_as_mode": "seeds", "run_as_seeds": "1-2"}})
     out = call("POST", "/draft/queue", ident()).json()
     assert out["queued"] is True and len(out["entries"]) == 2
     waiting = [e for e in webui.QUEUE.snapshot()["waiting"] if e["job"].startswith("iso_set_s")]
@@ -275,7 +275,7 @@ def test_every_changing_route_stays_inside_the_demo_folder(tmp_path, monkeypatch
     real_gpu_stats, hooks.gpu_stats = hooks.gpu_stats, lambda: []  # (the estimates read no real GPU here)
     call("GET", "/draft/estimates")
     hooks.gpu_stats = real_gpu_stats
-    call("POST", "/draft/run-as", {**ident(), "mode": "one", "seeds": ""})
+    call("PATCH", "/draft", {**ident(), "set": {"run_as_mode": "one", "run_as_seeds": ""}})
     hooks.blocking = real_blocking
 
     # ---- from an old run

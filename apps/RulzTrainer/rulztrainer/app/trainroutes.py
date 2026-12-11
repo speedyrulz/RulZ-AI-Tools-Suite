@@ -244,7 +244,16 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
         out = {"saved": True, "path": path, "message": f"Saved {path}"}
         # the run-set file beside it follows the draft's run set, only now that the config is written (a refused or
         # cancelled save touched nothing); what goes wrong with it is a notice, the config is saved
-        note = configfiles.write_run_set(path, run_as)
+        # (release 3b: the seeds box holds any text; text that does not parse writes no file and leaves one beside it
+        # as it is)
+        note = ""
+        if run_as.get("mode") == "seeds":
+            try:
+                S.parse_again_seeds(run_as.get("seeds") or "")
+            except ValueError:
+                note = "The seeds text does not parse, so no run-set file was written."
+        if not note:
+            note = configfiles.write_run_set(path, run_as)
         if note:
             out["notice"] = note
         return reply(out)
@@ -555,31 +564,7 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
         return reply({"queued": True, "entry": f"queue:{done['entry']['id']}", "message": done["message"],
                       "notices": notices})
 
-    # ---- release 3b: Run as one run / several seeds, and the estimates
-    @api.post("/draft/run-as")
-    def api_draft_run_as(body=Depends(json_body)) -> Response:
-        """{"id", "rev", "mode": "one" | "seeds", "seeds": text}: the draft's run set. 200 {"draft": the draft's
-        answer} (a changed value is a new rev; the same value changes nothing), 409 `rev`, 400 `bad` for a mode that is
-        neither, a seeds text too long or not text, or (mode "seeds") text that is not a seeds text. Mode "one" keeps
-        the text (so a switch back loses nothing). The rest (a race, a resume state, fewer than 2 or more than 16
-        seeds) is not refused here: the answer's issues say it and Start / Add to queue refuse."""
-        i, rev = ident(body, {"mode", "seeds"})
-        mode = body.get("mode")
-        if mode not in S.MODES:
-            raise bad("mode is one or seeds.")
-        seeds = body.get("seeds", "")
-        if not isinstance(seeds, str):
-            raise bad("seeds is text.")
-        if len(seeds) > S.SEEDS_TEXT_MAX:
-            raise bad(f"The seeds text is at most {S.SEEDS_TEXT_MAX} characters.")
-        if mode == "seeds":
-            try:
-                S.parse_again_seeds(seeds)
-            except ValueError as e:
-                raise bad(f"The seeds are not usable: {e}") from e
-        status, out = ui.draft().set_run_as_checked(i, rev, mode, seeds)
-        return reply({"draft": out} if status == 200 else out, status)
-
+    # ---- release 3b: the estimates (Run as is two keys of PATCH /draft: run_as_mode, run_as_seeds)
     estimator = estimates.Estimator()
 
     @api.get("/draft/estimates")

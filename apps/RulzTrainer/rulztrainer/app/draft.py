@@ -76,6 +76,11 @@ INPUT_KEYS = ("trigger_word", "job_name", "sample_steps", "sample_cfg", "train_f
 # keys of the form a PATCH does not take, with the reason (served in values and fields all the same): none since stage
 # 2c, which took the race rows and the Merge LoRAs rows (ROW_KEYS)
 NOT_TAKEN: dict[str, str] = {}
+# release 3b: the draft's side value run_as as two PATCH keys of their own (never the form's, never in the config, the
+# schema or the control spec): peeled off `set` and `reset` before the form sees them, written to run_as under the same
+# lock and rev as the rest of the PATCH, served in values and fields beside the form's keys. Each key: (its default,
+# its label).
+RUN_AS_KEYS = {"run_as_mode": ("one", "Run as"), "run_as_seeds": ("", "Seeds")}
 # the row editors' keys (stage 2c): parsed rows over GET and PATCH alike, set through the editor's setter as a Load
 # sets them, refused only when the editor could not hold them (Draft._rows_refusal), judged in the served form
 # (rows_same), and the engine's family support run after them as at a Load (what it changes is `overridden`)
@@ -1079,7 +1084,11 @@ class Draft:
             fields[key] = item
         undo = {"what": self._undo["what"], "rev": self._undo["rev"]} if self._undo is not None else None
         guide, offers = self._guide_answer(getattr(self, "_cfg_read", None), shown)
-        body = {"version": VERSION, "id": self.id, "rev": self.rev, "values": json_safe(values), "fields": fields,
+        # (release 3b: the run_as keys beside the form's, on a copy: self._values stays the form's own snapshot)
+        side_values, side_fields = self._run_as_fields()
+        fields.update(side_fields)
+        body = {"version": VERSION, "id": self.id, "rev": self.rev, "values": {**json_safe(values), **side_values},
+                "fields": fields,
                 "config": config, "issues": [], "base": json_safe(self._base_source), "undo": undo,
                 "guide": guide, "offers": offers, "notices": list(self._notices), "errors": list(self._errors),
                 "run_as": dict(self._run_as), "run_set": {"count": 0, "runs": []}}
@@ -1244,7 +1253,7 @@ class Draft:
         form.load_end_listeners.remove(sg.after_load)
 
     # ---- PATCH
-    def _parse(self, body) -> tuple[str, int, dict, list]:
+    def _parse(self, body) -> tuple[str, int, dict, list, dict, list]:
         shape = 'The body is {"id": <the draft\'s id>, "rev": <its rev>, "set"?: {<key>: <value>, ...}, "reset"?: [<key>, ...]}.'
         if not isinstance(body, dict) or set(body) - {"id", "rev", "set", "reset"}:
             raise BadPatch(shape)
@@ -1261,6 +1270,11 @@ class Draft:
         both = sorted(set(changes) & set(resets))
         if both:
             raise BadPatch(f"Nothing was changed: a key is in both set and reset: {', '.join(both)}.", both)
+        # (release 3b: the run_as keys go their own way, before the form's keys are checked)
+        side_set = {k: changes[k] for k in RUN_AS_KEYS if k in changes}
+        side_reset = [k for k in RUN_AS_KEYS if k in resets]
+        changes = {k: v for k, v in changes.items() if k not in RUN_AS_KEYS}
+        resets = [k for k in resets if k not in RUN_AS_KEYS]
         known = set(self.keys())
         asked = list(changes) + [k for k in resets if k not in changes]
         unknown = sorted({k for k in asked if k not in known})
@@ -1269,7 +1283,55 @@ class Draft:
             parts = ([f"not settings of the draft: {', '.join(unknown)}"] if unknown else []) + (
                 [f"not taken by a PATCH: {', '.join(refused)} (see the contract)"] if refused else [])
             raise BadPatch("Nothing was changed: " + "; ".join(parts) + ".", unknown + refused)
-        return ident, rev, changes, list(dict.fromkeys(resets))
+        return ident, rev, changes, list(dict.fromkeys(resets)), side_set, side_reset
+
+    @staticmethod
+    def _run_as_refusal(key: str, value) -> str | None:
+        """Why a run_as key cannot hold this value (as _refusal says it for a control), or None. The seeds text is
+        never refused for what it says (a text box holds any text: the field's note and the summary's issue say
+        whether it parses), only for what the draft could not keep: not text, a control character, too long."""
+        if key == "run_as_mode":
+            return None if isinstance(value, str) and value in S.MODES else "not one of its choices"
+        if not isinstance(value, str):
+            return "not text"
+        if not typed_text(value):
+            return "holds a control character a text box cannot take"
+        if len(value) > S.SEEDS_TEXT_MAX:
+            return f"longer than {S.SEEDS_TEXT_MAX} characters"
+        return None
+
+    def _apply_run_as(self, side_set: dict, side_reset: list, skipped: list) -> None:
+        """The run_as keys of a PATCH, onto the draft's run_as (_commit then makes the rev: one with the rest)."""
+        run_as = dict(self._run_as)
+        for key in RUN_AS_KEYS:
+            if key in side_reset:
+                value = RUN_AS_KEYS[key][0]
+            elif key in side_set:
+                value = side_set[key]
+                why = self._run_as_refusal(key, value)
+                if why is not None:
+                    skipped.append({"key": key, "reason": why})
+                    continue
+            else:
+                continue
+            run_as["mode" if key == "run_as_mode" else "seeds"] = value
+        self._run_as = S.clean_run_as(run_as)
+
+    def _run_as_fields(self) -> tuple[dict, dict]:
+        """(values, fields) of the run_as keys for the answer: bound by the page like any control. The seeds box's
+        note is the parser's message while Several seeds holds text that does not parse."""
+        mode, text = self._run_as["mode"], self._run_as["seeds"]
+        values = {"run_as_mode": mode, "run_as_seeds": text}
+        fields = {}
+        for key, (default, label) in RUN_AS_KEYS.items():
+            fields[key] = {"enabled": True, "visible": True, "yours": values[key] != default, "label": label}
+        fields["run_as_mode"]["options"] = [["one", "One run"], ["seeds", "Several seeds"]]
+        if mode == "seeds":
+            try:
+                S.parse_again_seeds(text)
+            except ValueError as e:
+                fields["run_as_seeds"]["note"] = str(e)
+        return values, fields
 
     def _order(self, changes: dict) -> list[str]:
         page = {k: i for i, k in enumerate(spec_order())}
@@ -1573,7 +1635,7 @@ class Draft:
 
     def _patch(self, body, prescan: tuple | None = None) -> tuple[int, dict, Any]:
         try:
-            ident, rev, changes, resets = self._parse(body)
+            ident, rev, changes, resets, side_set, side_reset = self._parse(body)
         except BadPatch as e:
             return 400, {"error": "bad_request", "message": e.message, "keys": e.keys}, None
         refused = self._stale(ident, rev)
@@ -1626,22 +1688,25 @@ class Draft:
                 reset_done.add(key)
                 return True
 
-            for one, keys in ((set_one, list(changes)), (reset_one, resets)):
-                aside = [key for key in self._order({k: None for k in keys}) if not one(key, last=False)]
-                self.form.rules.settle()
-                if aside:  # the second try, in the same order: refused again, skipped with the reason it has now
-                    for key in aside:
-                        one(key, last=True)
+            self._apply_run_as(side_set, side_reset, skipped)  # (release 3b: no rule of the form reads run_as)
+            # a PATCH of the run_as keys alone leaves the form as it is: no rules, no Guide (nothing of it changed)
+            if changes or resets or not (side_set or side_reset):
+                for one, keys in ((set_one, list(changes)), (reset_one, resets)):
+                    aside = [key for key in self._order({k: None for k in keys}) if not one(key, last=False)]
                     self.form.rules.settle()
-            if any(k in ROW_KEYS for k in asked):
-                # the engine's family support after the rows, as a Load runs it: off Wan 2.2 A14B a Merge LoRAs
-                # row's expert goes to "both" for good (the family callback); on it the race rows go back to the
-                # capability's [] (what a restart from the file would do too); either is `overridden`
-                self.form.rules.apply_family_support()
+                    if aside:  # the second try, in the same order: refused again, skipped with the reason it has now
+                        for key in aside:
+                            one(key, last=True)
+                        self.form.rules.settle()
+                if any(k in ROW_KEYS for k in asked):
+                    # the engine's family support after the rows, as a Load runs it: off Wan 2.2 A14B a Merge LoRAs
+                    # row's expert goes to "both" for good (the family callback); on it the race rows go back to the
+                    # capability's [] (what a restart from the file would do too); either is `overridden`
+                    self.form.rules.apply_family_support()
+                    self.form.rules.settle()
+                self._guide_after(asked, reset_done, prescan)  # (release 3a: what the Guide does by itself)
                 self.form.rules.settle()
-            self._guide_after(asked, reset_done, prescan)  # (release 3a: what the Guide does by itself on the change)
-            self.form.rules.settle()
-            self._judge(before, judging, asked, reset_done)
+                self._judge(before, judging, asked, reset_done)
         except Exception as e:  # noqa: BLE001 - checked before setting: a change that still raises leaves the
             self._judging = None  # form half-changed, so the draft goes back to its state before this PATCH
             why = f"The change could not be applied ({type(e).__name__}: {e})"
@@ -1887,18 +1952,6 @@ class Draft:
         """config_checked with the run set: (200, (the config, run_as)) or (409, the rev answer). Save writes the
         config's run-set file from it."""
         return self._checked(ident, rev, lambda: (self.form.to_config(), dict(self._run_as)), answer=False)
-
-    def set_run_as_checked(self, ident, rev, mode: str, seeds: str) -> tuple[int, dict]:
-        """POST /draft/run-as: the run set (mode "one" | "seeds" and the seeds text, as given) when (ident, rev) is the
-        draft's: (200, the draft) or (409, the rev answer). A change is a new rev, saved, and part of every whole copy
-        (so a later Undo puts it back); the same value changes nothing. The text is checked by the route."""
-        def inner():
-            before = self._state()
-            self._run_as = S.clean_run_as({"mode": mode, "seeds": seeds})
-            self._commit(before)
-            return self._body()
-
-        return self._checked(ident, rev, inner)
 
     def estimate_state(self) -> dict:
         """What the estimates are worked out from, in one hold of the lock: {"id", "rev", "config": a TrainConfig or

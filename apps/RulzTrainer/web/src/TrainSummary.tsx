@@ -246,7 +246,7 @@ export function SummaryPanel({ st, a }: { st: SummaryState; a: Actions }) {
         {s && <Changes s={s} />}
         {!s && st.unsupported && <p className="sp-note">This server has no summary yet; only the settings' own problems are listed.</p>}
       </div>
-      <div className="sp-foot"><Buttons g={g} a={a} later={s?.later} noise={showNoiseCheck(ctx.draft)} runs={setCount(ctx.draft)} /></div>
+      <div className="sp-foot"><Buttons g={g} a={a} later={s?.later} noise={showNoiseCheck(ctx.draft)} runs={setCount(ctx.draft, ctx.shown)} /></div>
     </div>
   )
 }
@@ -301,7 +301,7 @@ export function SummaryBar({ st, a, onOpen, btn }: { st: SummaryState; a: Action
         <I.ChevronUp className="rz-icon" aria-hidden />
       </button>
       <button type="button" className="rz-btn rz-btn--primary rz-btn--lg tp-bar__start" disabled={!g.startCan || a.busy != null} onClick={a.start}>
-        <I.Play className="rz-icon" aria-hidden />{a.busy === 'start' ? 'Starting' : runsText('Start', setCount(ctx.draft))}
+        <I.Play className="rz-icon" aria-hidden />{a.busy === 'start' ? 'Starting' : runsText('Start', setCount(ctx.draft, ctx.shown))}
       </button>
     </div>
   )
