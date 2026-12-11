@@ -345,7 +345,7 @@ describe('the act editor', () => {
     expect(editorCheck(e, 5).problem).toBeNull()
     expect(editorCheck(editAct(e, e.rows[0].key, { name: '   ' }), 5).problem).toBe('Every act needs a name of 1 to 120 characters on one line.')
     expect(editorCheck(editAct(e, e.rows[1].key, { name: 'setup' }), 5).problem).toBe('Two acts have the same name: setup.')
-    expect(editorCheck(editAct(e, e.rows[0].key, { summary: '' }), 5).problem).toBe('Say what happens in every act, in 1 to 2,000 characters.')
+    expect(editorCheck(editAct(e, e.rows[0].key, { summary: '' }), 5).problem).toBe('Say what happens in every act, in 1 to 4,000 characters.')
     expect(editorCheck(editAct(e, e.rows[0].key, { name: 'a\nb' }), 5).problem).toBe('Every act needs a name of 1 to 120 characters on one line.')
     const noActs = { split: 'model' as const, rows: [] }
     expect(editorCheck(noActs, 5).problem).toBe('An act guide has 1 to 20 acts.')
