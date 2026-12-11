@@ -9,6 +9,7 @@ import { guidedTextHash, newGuidedId, newSceneIndex, sceneFolderPath, type Guide
 import { wordCount } from '../../src/shared/novelText'
 import type { ChatRequest, StreamEvent } from '../../src/shared/types'
 import { guidedHandlers } from '../../src/main/guided/ipc'
+import type { LastGuidedModels } from '../../src/main/guided/lastModels'
 import { GuidedRuns } from '../../src/main/guided/runs'
 import { SceneBusy } from '../../src/main/guided/scenes'
 import { GuidedStore, guidedSceneFiles, guidedWorkOf } from '../../src/main/guided/store'
@@ -92,7 +93,13 @@ export interface JobWiring {
   crash: { draftAt: 'draftIndexed' | null }
 }
 
-export function wireJobs(base: string, script: Script = scriptedChat(), opts: RecorderOpts = {}): JobWiring {
+/** 0.61.0 (two models): a test may bring its own models fake and the last-pair default. */
+export interface JobExtras {
+  models?: WritingModels
+  lastModels?: LastGuidedModels
+}
+
+export function wireJobs(base: string, script: Script = scriptedChat(), opts: RecorderOpts = {}, extras: JobExtras = {}): JobWiring {
   const busy = new SceneBusy()
   const crash: JobWiring['crash'] = { draftAt: null }
   const novel = new NovelStore({
@@ -111,13 +118,14 @@ export function wireJobs(base: string, script: Script = scriptedChat(), opts: Re
   const gate = new ModelGate()
   const m: JobWiring['models'] = { loaded: true, ensure: async () => MODEL }
   // A ready model answers with the id asked for (null = the "active" one, m1).
-  const models: WritingModels = { list: () => [], ready: (id) => (m.loaded ? { ...MODEL, modelId: id ?? MODEL.modelId } : undefined), ensure: () => m.ensure() }
-  const runs = new GuidedRuns({ store: storeAdapter(novel), chat: script.chat, models, gate, guided: store, holds: (o, f) => novel.ownersOf(f).includes(o), emit: () => undefined })
+  const models: WritingModels = extras.models ?? { list: () => [], ready: (id) => (m.loaded ? { ...MODEL, modelId: id ?? MODEL.modelId } : undefined), ensure: () => m.ensure() }
+  const runs = new GuidedRuns({ store: storeAdapter(novel), chat: script.chat, models, gate, guided: store, holds: (o, f) => novel.ownersOf(f).includes(o), emit: () => undefined, ...(extras.lastModels ? { lastModels: extras.lastModels } : {}) })
   const h = guidedHandlers({
     novel,
     store,
     runs,
     emitScene: (c) => sceneEvents.push(c),
+    ...(extras.lastModels ? { lastModels: extras.lastModels } : {}),
     ...recorderDeps(novel, store, opts),
     sceneJobs: {
       novel: {
@@ -147,10 +155,10 @@ export function wireJobs(base: string, script: Script = scriptedChat(), opts: Re
 }
 
 /** "Lantern": chapter 1 with scenes A and B, chapter 2 with C; scene A's file holds a line; a bible entry Mara. */
-export async function jobsProject(replies: Reply[] = [], opts: RecorderOpts = {}) {
+export async function jobsProject(replies: Reply[] = [], opts: RecorderOpts = {}, extras: JobExtras = {}) {
   const base = mkdtempSync(join(tmpdir(), 'guided-s3j-'))
   dirs.push(base)
-  const w = wireJobs(base, scriptedChat(replies), opts)
+  const w = wireJobs(base, scriptedChat(replies), opts, extras)
   let st = await w.novel.createProject('Lantern')
   const folder = st.folder
   const c1 = st.outline.chapters[0].id

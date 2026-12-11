@@ -77,6 +77,7 @@ import type {
   DeleteEntryGuardedResult,
   NovelAction,
   NovelOutline,
+  NovelProject,
   NovelProjectState,
   NovelStatePatchResult,
   OutlineExpect,
@@ -95,6 +96,7 @@ import type { ModelGateLike } from '../modelGate'
 import { decodeBytes, readBytes, sha256 } from '../novel/files'
 import type { GuidedEntryRequest, GuidedEntryResult, SceneFileGuard } from '../novel/store'
 import type { WritingChat, WritingModels } from '../writing/runs'
+import { loadSlotModel, pickSlot, type GuidedModelSlot } from './twoModels'
 import { runContinuity, type ContinuityEnd } from './continuity'
 import type { GuidedScenes, RecordTried, SceneBusy, StepCtx, StepOutcome } from './scenes'
 import { appendPart, readVersionFile, type GuidedStore } from './store'
@@ -133,6 +135,8 @@ export interface SceneRunsDeps {
   busyReason?: () => string | null
   holds?: (owner: string, folder: string) => boolean
   modeDefaults?: (modelId: string) => ModelModeDefaults | undefined
+  /** 0.61.0: every job notes the pair it runs with as the last pair used (lastModels.ts). */
+  lastModels?: { note(pair: { planModelId: string | null; writingModelId: string | null }): void }
   now?: () => number
   newId?: () => string
   /** Least gap between two streaming events; default 250. */
@@ -219,6 +223,8 @@ interface Model {
   modelId: string
   instanceId: string
   contextLength: number
+  /** 0.61.0: a separate Planning model; the project's adapter strengths are not sent to it. */
+  ownAdapters?: true
 }
 
 /** One request of a job, fitted the way WritingRuns fits it (11.4 "Context"). */
@@ -1011,22 +1017,27 @@ export class GuidedSceneRuns {
       })
   }
 
-  /** The model a job runs on (11.4 "Models"): loaded with ensure; a failure or Stop during the load ends the job. */
-  private async model(r: SceneJobRec, which: 'project' | 'continuity', modelId: string | null): Promise<Model> {
-    const { models } = this.d
-    let inst = models.ready(modelId)
-    if (!inst) {
-      if (modelId === null) throw new Error(guidedModelLoadError(which, 'no model is chosen for the project'))
-      this.setStatus(r, 'waiting')
-      try {
-        inst = await models.ensure(modelId, 'writing')
-      } catch (e) {
-        this.checkStop(r)
-        throw new Error(guidedModelLoadError(which, errText(e).replace(/\.$/, '')))
-      }
-    }
+  /**
+   * The model a job runs on (11.4 "Models"; 0.61.0 two models, twoModels.ts): the slot's model, loaded with ensure; a
+   * failure or Stop during the load ends the job. Scene prose (draft, write again, change) uses the Writing model; the
+   * questions, scene plan, Check and continuity use the Planning model (continuity: its own model first). With no
+   * Planning model set, every slot is the project's model as before.
+   */
+  private async model(r: SceneJobRec, slot: GuidedModelSlot, project: Pick<NovelProject, 'modelId'>): Promise<Model> {
+    const pick = pickSlot(slot, await this.setup(r.job.folder), project)
     this.checkStop(r)
-    return { modelId: inst.modelId, instanceId: inst.instanceId, contextLength: inst.contextLength ?? 8192 }
+    const which = slot === 'continuity' ? 'continuity' : pick.two ? slot : 'project'
+    const inst = await loadSlotModel(this.d.models, pick, {
+      waiting: () => this.setStatus(r, 'waiting'),
+      warn: (text) => this.warn(r, text),
+      checkStop: () => this.checkStop(r),
+      none: () => new Error(guidedModelLoadError(which, 'no model is chosen for the project')),
+      loadFailed: (reason) => new Error(guidedModelLoadError(which, reason.replace(/\.$/, '')))
+    })
+    this.checkStop(r)
+    // Noted only now: the model was obtained and the job was not stopped.
+    this.d.lastModels?.note(pick.pair)
+    return { modelId: inst.modelId, instanceId: inst.instanceId, contextLength: inst.contextLength ?? 8192, ...(pick.ownAdapters ? { ownAdapters: true as const } : {}) }
   }
 
   /** The project, every scene file's byte hash and text (read from disk, no store side effects). */
@@ -1098,14 +1109,14 @@ export class GuidedSceneRuns {
       modelId: m.modelId,
       messages: fit.built.result.messages,
       sampling: project.sampling,
-      adapters: project.adapters,
+      adapters: m.ownAdapters ? null : project.adapters,
       action: q.action,
       seed,
       maxTokens: q.replyTokens,
       ...(q.schema ? { schema: q.schema } : {})
     }, q.onText)
     // The project's adapters as asked for (their ids; the line records the name of each and its strength).
-    const adapters = (project.adapters ?? []).map((a) => ({ name: a.id, scale: a.scale }))
+    const adapters = m.ownAdapters ? [] : (project.adapters ?? []).map((a) => ({ name: a.id, scale: a.scale }))
     const messages: RecordMessage[] = fit.built.result.messages.map((x) => ({ role: x.role, content: typeof x.content === 'string' ? x.content : JSON.stringify(x.content) }))
     return { fit, res, sent: { messages, sampling: project.sampling, adapters, seed } }
   }
@@ -1211,7 +1222,7 @@ export class GuidedSceneRuns {
     const setup = await this.setup(r.job.folder)
     // S4 (12.1): questions per round (1-8, default 5) sets the task, the schema, the parser and the reply budget.
     const n = setup ? guidedQuestionsPerRound(setup) : 5
-    const m = await this.model(r, 'project', l.st.project.modelId)
+    const m = await this.model(r, 'planning', l.st.project)
     const disk = await this.d.store.readScene(r.job.folder, r.job.sceneId)
     const submitted = disk.rounds.filter((x) => x.answers !== null)
     const prev = this.previousText(l, r.job.sceneId)
@@ -1251,7 +1262,7 @@ export class GuidedSceneRuns {
 
   private async runCheck(r: SceneJobRec, p: Extract<Prep, { kind: 'check' }>): Promise<void> {
     const l = await this.load(r.job.folder)
-    const m = await this.model(r, 'project', l.st.project.modelId)
+    const m = await this.model(r, 'planning', l.st.project)
     const fixed = await this.fixedFor(r.job.folder, l, r.job.sceneId, true)
     const { fit, res } = await this.ask(r, l, m, {
       action: 'checkScene',
@@ -1307,7 +1318,7 @@ export class GuidedSceneRuns {
   private async runPlan(r: SceneJobRec, p: Extract<Prep, { kind: 'plan' }>): Promise<void> {
     const l = await this.load(r.job.folder)
     const setup = await this.setup(r.job.folder)
-    const m = await this.model(r, 'project', l.st.project.modelId)
+    const m = await this.model(r, 'planning', l.st.project)
     const disk = await this.d.store.readScene(r.job.folder, r.job.sceneId)
     const submitted = disk.rounds.filter((x) => x.answers !== null)
     const prev = this.previousText(l, r.job.sceneId)
@@ -1379,7 +1390,7 @@ export class GuidedSceneRuns {
   private async runDraft(r: SceneJobRec, p: Extract<Prep, { kind: 'draft' }>): Promise<void> {
     const l = await this.load(r.job.folder)
     const setup = await this.setup(r.job.folder)
-    const m = await this.model(r, 'project', l.st.project.modelId)
+    const m = await this.model(r, 'writing', l.st.project)
     const scene = findScene(l.st.outline, r.job.sceneId)
     if (!scene) throw new Error('This scene is no longer in the outline.')
     const method = setup ? guidedDraftMethod(setup) : 'beats'
@@ -1538,7 +1549,7 @@ export class GuidedSceneRuns {
 
   private async runChange(r: SceneJobRec, p: Extract<Prep, { kind: 'change' }>): Promise<void> {
     const l = await this.load(r.job.folder)
-    const m = await this.model(r, 'project', l.st.project.modelId)
+    const m = await this.model(r, 'writing', l.st.project)
     const spans = paragraphSpans(p.text)
     let edits: { paragraph: number; from: number; to: number; newText: string }[]
     if (p.scope === 'whole') {
@@ -1605,9 +1616,7 @@ export class GuidedSceneRuns {
   // ---- Continuity (11.5; continuity.ts)
 
   private async runContinuityJob(r: SceneJobRec, p: Extract<Prep, { kind: 'continuity' }>): Promise<ContinuityEnd> {
-    const setup = await this.setup(r.job.folder)
     const st = await this.d.novel.projectState(r.job.folder)
-    const modelId = setup?.continuityModelId ?? st.project.modelId
     let m: Model | null = null
     const end = await runContinuity({
       folder: r.job.folder,
@@ -1620,7 +1629,7 @@ export class GuidedSceneRuns {
       stopped: () => r.stopRequested,
       warn: (t) => this.warn(r, t),
       ask: async (q) => {
-        if (!m) m = await this.model(r, 'continuity', modelId)
+        if (!m) m = await this.model(r, 'continuity', st.project)
         const l = await this.load(r.job.folder)
         return this.ask(r, l, m, q)
       },

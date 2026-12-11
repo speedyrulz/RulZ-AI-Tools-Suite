@@ -117,7 +117,11 @@ export function modelsAdapter(
       ready.sort((a, b) => b.startedAt - a.startedAt)
       return ready[0] ? modelOf(ready[0]) : undefined
     },
-    ensure: async (modelId, mode) => {
+    // Guided writing's two models (0.61.0): whether they fit together, whether one is busy, and making room.
+    fit: (modelId, mode, kept) => instances.estimateLoad(modelId, mode, kept),
+    usersOf: (instanceId) => instances.usersOf(instanceId),
+    unload: (instanceId) => instances.unload(instanceId),
+    ensure: async (modelId, mode, keepOpts) => {
       // A run never starts anything on a rental: it uses the model where it is already loaded, or says so.
       const entry = library.list().find((m) => m.id === modelId)
       if (entry && !usable(entry)) throw new Error(`${entry.name} is an OpenRouter model that is not ticked "Allow other apps" in LLM Suite on the computer.`)
@@ -126,7 +130,8 @@ export function modelsAdapter(
         if (!ready) throw new Error(`Load ${entry.name} on a rental first (vast.ai page).`)
         return modelOf(ready)
       }
-      return modelOf((await instances.ensure(modelId, mode)).instance)
+      // Called with two arguments unless there is something to keep (guided writing's two models).
+      return modelOf((await (keepOpts ? instances.ensure(modelId, mode, keepOpts) : instances.ensure(modelId, mode))).instance)
     }
   }
 }

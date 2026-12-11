@@ -13,6 +13,7 @@ import { useProject } from '../stores/project'
 import { ActGuideScreen } from './guided/ActGuide'
 import { CanonRulesScreen } from './guided/CanonRules'
 import { ChapterGuideScreen } from './guided/ChapterGuide'
+import { ModelsSection } from './guided/ModelsSection'
 import { Header, Notice, Row } from './guided/parts'
 import { ReadyScreen } from './guided/ReadyToWrite'
 import { SceneSheet } from './guided/SceneSheet'
@@ -567,6 +568,7 @@ function OverviewBottom() {
               ))}
             </Select>
           </Row>
+          <ModelsSection />
         </>
       )}
       <Row label="Point of view and tense" hint="For example close third person, past tense.">

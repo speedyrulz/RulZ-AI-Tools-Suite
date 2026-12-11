@@ -269,11 +269,19 @@ export function guidedChapterSummaryBlockedNote(sceneNumber: number): string {
 export function guidedMoreNotListedNote(count: number): string {
   return `${count} more not listed; see the full reply`
 }
-/** A model that could not be loaded (11.4): which = the project's model or the continuity model. */
-export function guidedModelLoadError(which: 'project' | 'continuity', reason: string): string {
-  const who = which === 'project' ? "The project's model" : 'The continuity model'
+/**
+ * A model that could not be loaded (11.4): which = the project's model, the continuity model or, with two models
+ * (0.61.0), the story's planning or writing model.
+ */
+export function guidedModelLoadError(which: 'project' | 'continuity' | 'planning' | 'writing', reason: string): string {
+  const who = which === 'project' ? "The project's model" : which === 'continuity' ? 'The continuity model' : which === 'planning' ? "The story's planning model" : "The story's writing model"
   return `${who} could not be loaded: ${reason}. Load it in LLM Suite, then Retry.`
 }
+/**
+ * 0.61.0: a story with a separate Planning model whose Writing model is not chosen. Without this the "active model" could
+ * be the Planning model, and the prose would be written on it.
+ */
+export const GUIDED_WRITING_MODEL_MISSING_MESSAGE = 'Choose a Writing model for this story. With a separate Planning model, the active model could be the Planning model.'
 /** A file that is missing or does not parse (11.1 "Missing parts"). */
 export function guidedDamagedPartLabel(kind: 'round' | 'plan' | 'version' | 'change'): string {
   return `This ${kind} could not be read`
