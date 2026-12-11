@@ -191,13 +191,16 @@ def test_golden_scenario_through_patch(tmp_path, name):
 def test_get_answers_the_whole_draft(server):
     body = server.get()
     assert set(body) == {"version", "id", "rev", "values", "fields", "config", "issues", "base", "undo", "notices",
-                         "errors", "guide", "offers"}
+                         "errors", "guide", "offers", "run_as", "run_set"}
     # release 3a: a fresh draft is not set up; the Guide's recommendations are offers from the start (classic Wizard)
     assert body["guide"]["set_up"] is False and isinstance(body["offers"], list)
     assert all({"key", "value", "text", "reason", "applied", "auto", "visible"} <= set(o) for o in body["offers"])
     assert body["version"] == 2 and body["rev"] == 0 and body["notices"] == [] and body["errors"] == []
     assert re.fullmatch(r"[0-9a-f]{16}", body["id"]) and body["base"] is None and body["undo"] is None
-    assert set(body["values"]) == set(body["fields"]) == set(ALL_KEYS)
+    # (release 3b: the draft's own run_as keys beside the form's; never in the schema or the control spec)
+    assert set(body["values"]) == set(body["fields"]) == set(ALL_KEYS) | set(draft.RUN_AS_KEYS)
+    assert not set(draft.RUN_AS_KEYS) & set(ALL_KEYS)
+    assert body["values"]["run_as_mode"] == "one" and body["values"]["run_as_seeds"] == ""
     assert all("enabled" in f and f["yours"] is False for f in body["fields"].values())  # rule 1: all the app's
     assert body["fields"]["lora_alpha"]["follows"] == "lora_rank"
     assert option_values(body["fields"]["optimizer"]) and "options" not in body["fields"]["seed"]
@@ -492,7 +495,7 @@ def test_a_restart_keeps_values_rev_and_the_identity_snapshot(server):
     assert on["rev"] == 2 and on["values"]["learning_rate"] == 0.0001
     saved = json.loads(server.file.read_text(encoding="utf-8"))
     assert set(saved) == {"version", "id", "rev", "form", "origins", "base", "base_source", "engine",
-                          "kept", "guide"} and saved["rev"] == 2 and saved["version"] == 2
+                          "kept", "guide", "run_as"} and saved["rev"] == 2 and saved["version"] == 2
     engine = saved["engine"]
     assert {"preset_snapshot", "prodigyplus_held", *draft.FAMILY_FLAGS} <= set(engine) and "advanced" not in engine
     assert engine["preset_snapshot"]["learning_rate"] == 0.0002 and "advanced" not in saved["form"]

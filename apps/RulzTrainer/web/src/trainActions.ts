@@ -140,6 +140,8 @@ export interface SaveAnswer {
   saved: boolean
   path: string
   message: string
+  /** Release 3b: the run-set file was not written or not removed (the config itself is saved either way). */
+  notice?: string
 }
 
 export const configCalls = {

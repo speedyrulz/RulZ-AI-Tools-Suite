@@ -25,8 +25,9 @@ from starlette.responses import JSONResponse, Response
 
 from rulztrainer.config import TrainConfig
 
-from . import configfiles, recipes, schema
+from . import configfiles, estimates, recipes, schema
 from . import draft as drafts
+from . import seeds as S
 from . import guide as G
 from .security import ApiError
 
@@ -36,6 +37,7 @@ RESET_WHAT = "Reset every setting to its default"
 RESET_DONE = "Settings reset to their defaults"
 CLASSIC_WHAT = "Brought the settings from the classic page"
 TO_CLASSIC_DONE = "The classic page now holds these settings. Reload it if it is open."
+TO_CLASSIC_SEEDS = " The several seeds stay in the new UI: the classic page runs one run."
 NOTHING_TO_UNDO = "There is nothing to undo."
 BOM = chr(0xFEFF)
 
@@ -161,6 +163,7 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
         options a .yaml / .yml file lacks are appended after the draft took it) or the classic upload (never
         appended)."""
         i, rev = ident(body, {"path", "name", "text"})
+        run_as, run_note = dict(S.ONE), ""  # (an upload has no run-set file: one run)
         if "path" in body:
             if "name" in body or "text" in body:
                 raise bad('Give either "path" or "name" and "text", not both.')
@@ -172,6 +175,7 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
                 cfg, missing, unknown = TrainConfig.load_report(path)
             except Exception as e:  # noqa: BLE001 - a file that cannot be read or is not a config: nothing changed
                 raise ApiError(400, "config", f"{fail}: {e}") from e
+            run_as, run_note = configfiles.read_run_set(path)  # (the run-set file beside it: part of this one Load)
         else:
             shape = 'An upload is {"name": <the file name>, "text": <its text>}.'
             name = text_field(body, "name", shape)
@@ -188,7 +192,8 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
                 raise ApiError(400, "config", f"{fail}: {e}") from e
         try:
             status, out = ui.draft().replace_checked(i, rev, config=cfg, source="file" if kind == "path" else "upload",
-                                                     name=where, what=f"Loaded {where}")
+                                                     name=where, what=f"Loaded {where}", run_as=run_as,
+                                                     run_as_notice=run_note)
         except Exception as e:  # noqa: BLE001 - one the form cannot take: the draft as it was (replace rolled back)
             raise ApiError(400, "config", f"{fail}: {e}") from e
         if status != 200:
@@ -211,11 +216,12 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
         if not isinstance(replace, bool):
             raise bad("replace is true or false.")
         try:
-            status, cfg = ui.draft().config_checked(i, rev)
+            status, got = ui.draft().config_run_as_checked(i, rev)
         except (TypeError, ValueError) as e:
             raise ApiError(400, "invalid", f"A setting is invalid: {e}") from e
         if status != 200:
-            return reply(cfg, status)
+            return reply(got, status)
+        cfg, run_as = got
         path = path.strip() or f"configs/{cfg.job_name}.yaml"
         try:  # (ValueError: a path no file can have, a NUL in it; the classic page's own checks are left as they are)
             example = configfiles.is_repo_example(path, app_root())
@@ -235,7 +241,25 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
                                     "this page.", "path": path}, 409)
         if not done["ok"]:  # (path_gate above refused it already)
             raise ApiError(400, done["code"] or "save", done.get("message") or "")
-        return reply({"saved": True, "path": path, "message": f"Saved {path}"})
+        out = {"saved": True, "path": path, "message": f"Saved {path}"}
+        # the run-set file beside it follows the draft's run set, only now that the config is written (a refused or
+        # cancelled save touched nothing); what goes wrong with it is a notice, the config is saved
+        # (release 3b: the seeds box holds any text; text that does not parse writes no file and leaves one beside it
+        # as it is)
+        note = ""
+        if run_as.get("mode") == "seeds":
+            try:
+                S.parse_again_seeds(run_as.get("seeds") or "")
+            except ValueError:
+                note = "The seeds text does not parse, so no run-set file was written."
+                if configfiles.run_set_path(path).is_file():
+                    note += (f" The run-set file already beside it ({configfiles.run_set_path(path).name}) was left as"
+                             " it is: Load brings back its seeds.")
+        if not note:
+            note = configfiles.write_run_set(path, run_as)
+        if note:
+            out["notice"] = note
+        return reply(out)
 
     @api.get("/draft/config.yaml")
     def api_draft_yaml() -> Response:
@@ -314,7 +338,8 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
             existing = None  # (a file that cannot be read: written anew, as the classic page itself would)
         if not write(configfiles.classic_text(state, existing)):
             raise ApiError(409, "save", "The classic page's settings file could not be written; try again.")
-        return reply({"message": TO_CLASSIC_DONE})
+        several = (state.get("run_as") or {}).get("mode") == "seeds"
+        return reply({"message": TO_CLASSIC_DONE + (TO_CLASSIC_SEEDS if several else "")})
 
     # ---- what this machine offers
     @api.get("/train/options")
@@ -383,23 +408,40 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
             found = summarize(st["config"], gpu_count(), memo)
         except Exception as e:  # noqa: BLE001 - whatever goes wrong while checking is itself the issue
             return blocked(f"The summary could not be worked out: {type(e).__name__}: {e}")
+        found = dict(found)
+        run_as = st.get("run_as") or S.ONE
+        try:  # release 3b: what stops a run set joins the issues and blocks Start and Add to queue
+            problems = S.set_problems(st["config"].to_dict(), run_as)
+        except Exception as e:  # noqa: BLE001
+            problems = [f"The run set could not be checked: {type(e).__name__}: {e}"]
+        if problems:
+            found["issues"] = [{"level": "error", "message": m, "blocks": ["start", "queue"]} for m in problems] \
+                + list(found.get("issues") or [])
+            found["start"] = {"can": False, "why": problems[0]}
+            found["queue"] = {"can": False, "why": problems[0]}
         return reply({**base, **found})
 
-    def run_config(body) -> tuple[int, object]:
+    def run_config(body, sets: bool = False) -> tuple[int, object]:
         """The body's {"id", "rev"} checked under the draft's lock with the config read in the same request: (200,
         (config, the emptied boxes' notice list)) or (409, the rev answer); 400 `invalid` when the form cannot be
-        read."""
+        read. With `sets`, (config, notices, run_as): the draft's run set read in the same hold of the lock."""
         i, rev = ident(body, set())
         try:
-            status, out = ui.draft().run_config_checked(i, rev)
+            status, out = (ui.draft().run_set_config_checked if sets else ui.draft().run_config_checked)(i, rev)
         except Exception as e:  # noqa: BLE001 - what the classic page refuses on Start: "A setting is invalid"
             text = str(e) if isinstance(e, (TypeError, ValueError)) else f"{type(e).__name__}: {e}"
             raise ApiError(400, "invalid", f"A setting is invalid: {text}") from e
         if status != 200:
             return status, out
-        cfg, emptied = out
+        cfg, emptied = out[0], out[1]
         notice = hooks.emptied_notice(cfg, emptied) if hooks.emptied_notice is not None and emptied else ""
-        return 200, (cfg, [{"level": "warning", "message": notice}] if notice else [])
+        notes = [{"level": "warning", "message": notice}] if notice else []
+        return 200, (cfg, notes, out[2]) if sets else (cfg, notes)
+
+    def seeds_gate(cfg, run_as: dict) -> str | None:
+        """The text for a refused run set (a race, a resume state, bad seeds), None when it can go. One run: None."""
+        problems = S.set_problems(cfg.to_dict(), run_as)
+        return problems[0] if problems else None
 
     def refused(message: str) -> ApiError:
         return ApiError(409, "refused", message)
@@ -434,25 +476,41 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
         the run is the probe noise check of the listed LoRA files (noise_run on for this Start only)."""
         check = need(hooks.blocking, "Starting a run")
         start = need(hooks.start_run, "Starting a run")
+        noise = False
         if isinstance(body, dict) and "noise_check" in body:
             if not isinstance(body["noise_check"], bool):
                 raise bad("noise_check is true or false.")
-            status, out = noise_config(body) if body["noise_check"] else run_config(
-                {k: v for k, v in body.items() if k != "noise_check"})
+            noise = body["noise_check"]
+            status, out = noise_config(body) if noise else run_config(
+                {k: v for k, v in body.items() if k != "noise_check"}, sets=True)
         else:
-            status, out = run_config(body)
+            status, out = run_config(body, sets=True)
         if status != 200:
             return reply(out, status)
-        cfg, notices = out
-        found = check(cfg)
-        if found["start"]:
-            raise refused(found["start"][0])
-        try:
-            done = start(cfg)
-        except Exception as e:  # noqa: BLE001 - the start broke before the run went: say why, as a refusal
-            raise refused(f"Not started: {broke(e)}") from e
-        if not done["ok"]:
-            raise refused(done["message"])
+        run_as = dict(S.ONE) if noise else out[2]  # (the noise check is one run whatever the set says)
+        cfg, notices = out[0], out[1]
+        several = run_as.get("mode") == "seeds"
+        if several:  # release 3b: the whole set, all or nothing (webui.start_run_set)
+            set_start = need(hooks.start_run_set, "Starting a run set")
+            why = seeds_gate(cfg, run_as)
+            if why:
+                raise refused(why)
+            try:
+                done = set_start(cfg, run_as.get("seeds") or "", check=check)
+            except Exception as e:  # noqa: BLE001 - the set broke: nothing is kept (start_run_set takes the queued back)
+                raise refused(f"Not started: {broke(e)}") from e
+            if not done["ok"]:
+                raise refused(done["message"])
+        else:
+            found = check(cfg)
+            if found["start"]:
+                raise refused(found["start"][0])
+            try:
+                done = start(cfg)
+            except Exception as e:  # noqa: BLE001 - the start broke before the run went: say why, as a refusal
+                raise refused(f"Not started: {broke(e)}") from e
+            if not done["ok"]:
+                raise refused(done["message"])
         notices = list(notices)
         if done.get("notice"):
             notices.append({"level": "warning", "message": done["notice"]})
@@ -464,7 +522,10 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
         if run is None and not done.get("notice"):
             notices.append({"level": "warning", "message": f"The run started, but its id could not be worked out"
                                                            f"{why or '.'}"})
-        return reply({"started": True, "run": run, "message": done["message"], "notices": notices})
+        out = {"started": True, "run": run, "message": done["message"], "notices": notices}
+        if several:
+            out["queued"] = [f"queue:{e['id']}" for e in done.get("entries") or []]
+        return reply(out)
 
     @api.post("/draft/queue")
     def api_draft_queue(body=Depends(json_body)) -> Response:
@@ -474,10 +535,24 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
         written)."""
         check = need(hooks.blocking, "Adding to the queue")
         add = need(hooks.queue_add, "Adding to the queue")
-        status, out = run_config(body)
+        status, out = run_config(body, sets=True)
         if status != 200:
             return reply(out, status)
-        cfg, notices = out
+        cfg, notices, run_as = out
+        if run_as.get("mode") == "seeds":  # release 3b: every run of the set, in order, all or nothing
+            set_queue = need(hooks.queue_run_set, "Adding a run set to the queue")
+            why = seeds_gate(cfg, run_as)
+            if why:
+                raise refused(why)
+            try:
+                done = set_queue(cfg, run_as.get("seeds") or "", check=check)
+            except Exception as e:  # noqa: BLE001
+                raise refused(f"Not queued: {broke(e)}") from e
+            if not done["ok"]:
+                raise refused(done["message"])
+            ents = [f"queue:{e['id']}" for e in done["entries"]]
+            return reply({"queued": True, "entry": ents[0] if ents else None, "entries": ents,
+                          "message": done["message"], "notices": notices})
         found = check(cfg)
         if found["queue"]:
             raise refused(found["queue"][0])
@@ -491,6 +566,39 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
             notices = [*notices, {"level": "warning", "message": done["notice"]}]
         return reply({"queued": True, "entry": f"queue:{done['entry']['id']}", "message": done["message"],
                       "notices": notices})
+
+    # ---- release 3b: the estimates (Run as is two keys of PATCH /draft: run_as_mode, run_as_seeds)
+    estimator = estimates.Estimator()
+
+    @api.get("/draft/estimates")
+    def api_draft_estimates() -> Response:
+        """Three rough lines for the summary: {"id", "rev", "vram", "time", "disk"}, each {"text", "level": "ok" |
+        "warn" | "unknown", "basis"}. Worked out outside the draft's lock from the history, this PC's GPU rows and the
+        drive's free space; time and disk cover the whole run set. Never a 500: a line that cannot be worked out says
+        so (unknown)."""
+        draft = ui.draft()
+        try:
+            st = draft.estimate_state()
+        except Exception as e:  # noqa: BLE001
+            st = {"id": draft.id, "rev": draft.rev, "config": None, "run_as": dict(S.ONE),
+                  "invalid": f"The estimates could not be worked out: {type(e).__name__}: {e}"}
+        base = {"id": st["id"], "rev": st["rev"]}
+        if st["config"] is None:
+            why = estimates.line(st["invalid"], "unknown", "")
+            return reply({**base, "vram": why, "time": why, "disk": why})
+        index = None
+        try:
+            index = ui.resolver.history_index()  # (the same object while the history files are unchanged)
+            records = index.records
+        except Exception:  # noqa: BLE001 - no history: the lines say no run is like this one
+            records = []
+        try:
+            rows = hooks.gpu_stats() if hooks.gpu_stats is not None else []
+        except Exception:  # noqa: BLE001
+            rows = []
+        got = estimator.estimate(st["config"], st["run_as"], records=records, job_dir_of=hooks.history_job_dir,
+                                 gpu_rows=rows, history_key=index)
+        return reply({**base, **got})
 
     # ---- release 3a: the Guided view (the Guide over the draft) and recipes
     def guided(call) -> Response:

@@ -109,7 +109,7 @@ def assert_app_values(d, body: dict) -> None:
     Alpha's Rank's value), compared as the draft serves values."""
     wrong = []
     for k, f in body["fields"].items():
-        if not f["yours"]:
+        if not f["yours"] and k not in draft.RUN_AS_KEYS:  # (run_as: the draft's own keys, no app value)
             _found, value = d._reset_value(k)
             if not draft.rows_same(body["values"][k], draft.json_safe(value)):
                 wrong.append((k, body["values"][k], value))

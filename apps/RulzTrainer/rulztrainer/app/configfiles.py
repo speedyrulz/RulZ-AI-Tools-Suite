@@ -144,6 +144,93 @@ def save_config(cfg: TrainConfig, path: str, replace: bool = False) -> dict:
     return {"ok": True, "code": None, "path": path}
 
 
+# ---- the run-set file beside a saved config (release 3b): configs/<name>.runset.json holds the several-seeds choice
+RUN_SET_SUFFIX = ".runset.json"
+RUN_SET_KEY = "rulztrainer_run_set"
+
+
+def run_set_path(config_path) -> Path:
+    """configs/<name>.runset.json for configs/<name>.yaml (or .yml): the same folder, the name's stem."""
+    p = Path(config_path)
+    return p.with_name(p.stem + RUN_SET_SUFFIX)
+
+
+def _is_run_set_file(path: Path) -> bool:
+    """Whether the file is one of ours: JSON that holds RUN_SET_KEY."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):  # (a file that cannot be decoded is not ours)
+        return False
+    return isinstance(data, dict) and RUN_SET_KEY in data
+
+
+def read_run_set(config_path) -> tuple[dict, str]:
+    """(run_as, notice) for a Load of a .yaml / .yml config: the run-set file beside it as {"mode": "seeds", "seeds"},
+    one run ({"mode": "one", "seeds": ""}, no notice) when there is no such file or the config is not a .yaml / .yml
+    file, one run with a notice when the file cannot be used (not JSON, not ours, a version this one does not know, a
+    seeds text that is not one)."""
+    from . import seeds
+
+    one = dict(seeds.ONE)
+    if not is_config_name(str(config_path)):
+        return one, ""
+    path = run_set_path(config_path)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return one, ""
+    except UnicodeDecodeError:
+        return one, f"{path.name} could not be used (it is not UTF-8 text): the run set is one run."
+    except OSError as e:
+        return one, f"{path.name} could not be read ({e}): the run set is one run."
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get(RUN_SET_KEY) != 1:
+            raise ValueError("it is not a run-set file of this version")
+        text = data.get("seeds")
+        if not isinstance(text, str) or len(text) > seeds.SEEDS_TEXT_MAX:
+            raise ValueError("its seeds are not text of a usable length")
+        seeds.parse_again_seeds(text)
+    except ValueError as e:
+        return one, f"{path.name} could not be used ({e}): the run set is one run."
+    return {"mode": "seeds", "seeds": text}, ""
+
+
+def write_run_set(config_path, run_as: dict) -> str:
+    """After a config was saved as .yaml / .yml: its run-set file follows the draft's run set. Mode seeds writes the file
+    (whole or not at all); mode one deletes a file of that exact name only when it is ours (holds RUN_SET_KEY). A file
+    of that name that is not ours is never written over or deleted. Returns a notice ("" when all went as asked)."""
+    import os
+
+    path = run_set_path(config_path)
+    try:
+        if (run_as or {}).get("mode") == "seeds":
+            if path.exists() and not _is_run_set_file(path):
+                return f"{path.name} is there and is not a run-set file of this app: left alone, so the seeds were not " \
+                       "saved with the config."
+            import tempfile
+
+            text = json.dumps({RUN_SET_KEY: 1, "seeds": run_as.get("seeds") or ""}, indent=1)
+            fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=path.stem + ".", suffix=".tmp")  # (unique, new)
+            replaced = False
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(text)
+                os.replace(name, path)
+                replaced = True
+            finally:
+                if not replaced:  # (only the temp file this call made)
+                    try:
+                        os.unlink(name)
+                    except OSError:
+                        pass
+        elif path.exists() and _is_run_set_file(path):
+            path.unlink()
+    except OSError as e:
+        return f"The config was saved, but its run-set file {path.name} could not be updated: {e}"
+    return ""
+
+
 def classic_to_draft(classic: dict) -> dict:
     """The classic page's saved state as a state draft.Draft.replace takes: its form and loaded config as they are,
     the engine's fields (only those the file has: an older file stays restore's own) under "engine", the Identity

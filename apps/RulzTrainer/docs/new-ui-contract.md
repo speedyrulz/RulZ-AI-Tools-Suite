@@ -1410,4 +1410,84 @@ hidden there). `"noise_check": false` is the normal Start; any other value is 40
 
 ### Not in release 3a
 
-Several seeds as a run set, the VRAM fit line, and the time and disk estimates. The page (`web/`) is stage 3.
+Several seeds as a run set, the VRAM fit line, and the time and disk estimates (both are release 3b, below). The page
+(`web/`) is stage 3.
+
+## Phase 3, release 3b: several seeds and the estimates (server side)
+
+### Run as: one run or several seeds
+
+The draft holds a side value `run_as` = `{"mode": "one" | "seeds", "seeds": "<text>"}`. It is not a setting: never in
+the config, the schema or the control spec. It is in every whole copy of the draft (`.webui_draft.json` gains
+`run_as`; a file without it reads as one run), so Undo puts it back, and Reset leaves one run. The draft answer (`GET
+/draft` and every route that answers the draft) gains `run_as` and `run_set` = `{"count": n, "runs": [{"seed",
+"job"}]}`: the runs a Start would make, with the job names as they would be taken now (empty for one run and for text
+that does not parse; at most 64 listed).
+
+The seeds text is the Queue again box: empty is the config's own seed, `+n` is own seed + n, `1-4` or `1, 3, 7` a
+list; each seed once. A set needs 2 to 16 seeds.
+
+It is written through `PATCH /draft` like a control, as two keys of the draft's own:
+
+| Key | Value | `reset` |
+| --- | --- | --- |
+| `run_as_mode` | `"one"` or `"seeds"` | `"one"` |
+| `run_as_seeds` | the seeds text, at most 200 characters | `""` |
+
+- The draft takes them off `set` and `reset` before the form sees them and writes them to `run_as` under the same lock
+  and rev as the rest of the PATCH: a PATCH with only these keys is a write like any other (a change is one new rev,
+  the same values change nothing); beside form keys, the whole PATCH is one rev.
+- `skipped` reports what the draft cannot hold, as for any key, and nothing is written for that key: a mode that is
+  neither value (`not one of its choices`), a seeds value that is not text (`not text`), holds a control character,
+  or is longer than 200 characters. The seeds text is never refused for what it says (a text box holds any text, as
+  stage 2c's row editors): text that does not parse is held as typed.
+- `values` carries `run_as_mode` and `run_as_seeds`; `fields` carries both (`visible` and `enabled` true, `label` "Run
+  as" / "Seeds", `options` for the mode). While mode is `seeds` and the text does not parse,
+  `fields.run_as_seeds.note` is the parser's message; the summary's issue (below) is what blocks Start and Add to
+  queue. Mode `one` keeps the text (a switch back loses nothing) and checks nothing.
+- `POST /api/v1/draft/run-as` of the first 3b build is gone.
+
+`GET /draft/summary` gains `run_as` rules in its issues: for a set that cannot run (a race, a resume state, bad text,
+fewer than 2 or more than 16 seeds) an error issue `blocks: ["start", "queue"]` comes first and `start` / `queue`
+say `can: false` with its text.
+
+- `POST /draft/start` with a set: every run is named `<job>_s<seed>` (through the classic free-name rule against the
+  running and waiting names and each other), validated and checked with the same `blocking` as one run (the first on
+  its Start list, the others on their Add to queue list). One refusal refuses the whole set with nothing written
+  (409 `refused`, "Seed 3 (job_s3): <text>"). The runs after the first are written at the FRONT of the queue in one
+  locked write, then the first starts; when that start fails the queued ones are taken out again. Answer
+  `{"started": true, "run", "message", "notices", "queued": ["queue:<id>", ...]}`. Each run's `experiment` is the job
+  name when the config has none. `noise_check` is one run whatever the set says.
+- `POST /draft/queue` with a set: the same checks (all on the Add to queue list), then every run appended in order in
+  one write. Answer `{"queued": true, "entry": <the first>, "entries": ["queue:<id>", ...], "message", "notices"}`.
+
+### The run-set file
+
+`configs/<name>.runset.json` = `{"rulztrainer_run_set": 1, "seeds": "<text>"}` beside `configs/<name>.yaml`. `POST
+/draft/save` of a `.yaml` / `.yml` config, after the config itself is written, writes it for mode `seeds` (text that
+does not parse: no file is written or touched, and the answer's `notice` says "The seeds text does not parse, so no
+run-set file was written."; the config is saved) and deletes a
+file of that exact name for mode `one` only when it holds the `rulztrainer_run_set` key: a file that is not ours is
+never written over or deleted (the answer gets a `notice`; the config is saved either way). `POST /draft/load` of a
+path reads it in the same replacement (one Undo step): no file means one run, a file that cannot be used (not JSON, not
+ours, another version, bad seeds) means one run with a notice in the answer's `notices`. An upload has no such file.
+`POST /draft/to-classic` says in its message that the classic page runs one run when the draft holds several seeds.
+
+### `GET /api/v1/draft/estimates`
+
+`{"id", "rev", "vram", "time", "disk"}`, each line `{"text", "level": "ok" | "warn" | "unknown", "basis"}`. Worked out
+outside the draft's lock from the draft's current config, the history, this PC's GPU rows and the free space of the
+output folder's drive; never a 500 (a line that cannot be worked out says so, `unknown`; a config the classic Start
+would refuse puts that text in all three).
+
+- `vram`: the config's own GPU (`device`) only. A finished run of the owner's first (the Guide's block swap offer
+  reads the same run: `ok` when the set block swap is enough), else the Guide's table (`warn` when it needs more
+  swapped blocks, otherwise `unknown`: never a table-only `ok`). Multi-GPU, fine-tune, race, SDXL, Wan 2.2 A14B, the
+  MiniMax H3 models and a CPU run are `unknown`.
+- `time`: finished local runs with a usable training clock (30 steps or more, not shared, not resumed, not a vast.ai
+  record) that match the model, GPU, quantization, largest resolution, batch, checkpointing, adapter, optimizer, thinning
+  and identity-loss use, block swap within 2 and rank within 2x: steps x seconds per step x the run's own wall / train
+  ratio, as a range over those runs, times the number of runs of a set.
+- `disk`: checkpoint, sample and state sizes measured in matching runs' own folders (cached on the folders' change
+  times), times what `save_every`, `keep_checkpoints`, `sample_every` and `save_state` leave, times the runs of a set,
+  against the free space (`warn` above 80% of it). Not counted: model downloads, caches, probe pictures.

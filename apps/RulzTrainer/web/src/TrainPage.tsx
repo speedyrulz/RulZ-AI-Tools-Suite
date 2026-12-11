@@ -6,7 +6,8 @@ import * as I from './icons'
 import { navigate } from './nav'
 import { useMedia, PHONE_QUERY } from './useMedia'
 import type { DraftSnap } from './draftStore'
-import { useDraft, useSchema, useSummary, useTrainOptions, type SummaryState } from './trainData'
+import { useDraft, useEstimates, useSchema, useSummary, useTrainOptions, type SummaryState } from './trainData'
+import { RunAsCard } from './TrainRunAs'
 import { Ctx, type TrainCtx } from './trainCtx'
 import { ItemView } from './TrainControls'
 import { PhoneSummary, SummaryPanel, useActions } from './TrainSummary'
@@ -148,6 +149,7 @@ export function TrainPage() {
   const { layout, schema, error: schemaError } = useSchema()
   const options = useTrainOptions()
   const sum = useSummary(snap.draft, snap.busy)
+  const estimates = useEstimates(snap.draft)
   const actions = useActions(snap.draft?.rev)
   const phone = useMedia(PHONE_QUERY)
   const compact = useMedia(COMPACT_QUERY)
@@ -182,8 +184,8 @@ export function TrainPage() {
   const draft = snap.draft
   const changed = useMemo(() => changedKeys(sum.summary?.changes), [sum.summary])
   const ctx: TrainCtx | null = useMemo(
-    () => (draft && layout ? { schema, layout, draft, shown: snap.shown, marks: snap.marks, options, changed, unsent: snap.unsent, epochs: snap.epochs, resetting: snap.resetting } : null),
-    [draft, layout, schema, snap.shown, snap.marks, options, changed, snap.unsent, snap.epochs, snap.resetting]
+    () => (draft && layout ? { schema, layout, draft, shown: snap.shown, marks: snap.marks, options, changed, unsent: snap.unsent, epochs: snap.epochs, resetting: snap.resetting, estimates } : null),
+    [draft, layout, schema, snap.shown, snap.marks, options, changed, snap.unsent, snap.epochs, snap.resetting, estimates]
   )
 
   if (!ctx || !draft || !layout) {
@@ -242,6 +244,7 @@ export function TrainPage() {
             {groupIds.length === 0 && <p className="rz-muted">Nothing to set here for the model you picked.</p>}
             <div className="tc-list">
               {section.groups.map((g) => <Card key={g.id} group={g} open={openIds.includes(g.id)} onToggle={() => toggle(g.id)} ctx={ctx} />)}
+              {section.id === 'experiment' && <RunAsCard />}
             </div>
           </>
         ) : (

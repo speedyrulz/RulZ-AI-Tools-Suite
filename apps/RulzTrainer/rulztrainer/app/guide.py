@@ -327,7 +327,8 @@ def same_card(card_gb, vram: float):
 
 
 def measured_swap(cfg: TrainConfig, vram: float, quant: str, r: dict, per_block_gb: float | None = None,
-                  max_swap: int | None = None, picks: dict | None = None) -> tuple[dict | None, bool]:
+                  max_swap: int | None = None, picks: dict | None = None,
+                  rows: list | None = None) -> tuple[dict | None, bool]:
     """(plan, the record has runs): the block swap count from the measured peak VRAM of a comparable finished run of
     the user's own (rulztrainer/measured.py: find), or None when no run is comparable and close enough, and the
     estimate stands. Without a record nothing changes. r: the wizard's picks so far; picks: values to read instead
@@ -336,7 +337,7 @@ def measured_swap(cfg: TrainConfig, vram: float, quant: str, r: dict, per_block_
     try:
         from rulztrainer import measured, runplan
 
-        rows = measured.load()
+        rows = measured.load() if rows is None else rows  # (rows: a caller's cached copy of the same record)
         if not rows:
             return None, False
         fam = cfg.arch_name()

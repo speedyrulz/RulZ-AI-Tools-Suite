@@ -716,6 +716,11 @@ def make_hooks(root: Path, info: dict | None = None, patch=None):
     h.add_dataset_folder = lambda path: webui.add_picked_dataset_folder(path, root=root / "datasets")
     h.start_run = lambda cfg: webui.when_valid(fake_start, cfg)
     h.queue_add = lambda cfg: webui.when_valid(webui.queue_add_result, in_demo(cfg))
+    # ---- release 3b: a run set reaches the demo queue and the fake start only, its runs' folders inside DIR/output
+    h.run_set_names = lambda config, text: webui.run_set_names({**config, "output_dir": str(root / "output")}, text)
+    h.start_run_set = lambda cfg, text, check=None: webui.start_run_set(in_demo(cfg), text, check=check,
+                                                                        starter=fake_start)
+    h.queue_run_set = lambda cfg, text, check=None: webui.queue_run_set(in_demo(cfg), text, check=check)
     h.check_link = demo_check_link
     h.config_path_guard = demo_path_guard(root)
     notifier = DemoNotifier()  # (sends nothing: the settings' test message is recorded in notifier.sent)

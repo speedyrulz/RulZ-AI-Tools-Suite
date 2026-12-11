@@ -10,6 +10,7 @@ import {
 } from './guideModel'
 import { ControlView, ItemView } from './TrainControls'
 import { useTrain } from './trainCtx'
+import { RunAsCard } from './TrainRunAs'
 import { draftKey } from './trainModel'
 import { draftStore } from './trainData'
 import { showNote, type Call } from './trainActions'
@@ -389,6 +390,8 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
           </>
         )}
       </section>
+
+      <RunAsCard />
 
       {what && <WhatSheet ex={what} onClose={() => setWhat(null)} />}
       {confirmDialog()}
