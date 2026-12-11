@@ -11,6 +11,7 @@ import { toast } from './toast'
 import { ClearQueueDialog, QueueAgainDialog, RemoveDialog, RenameDialog } from './RunDialogs'
 import { openRunInTrain } from './trainActions'
 import { COMPARE_READY, compareHref, runHref } from './route'
+import { MAX_RUNS, REFUSE_RACE } from './compareModel'
 import { etaText, whenText } from './format'
 import {
   applyFilter, bestText, buildItems, ChipId, chipCounts, Filter, groupItems, GroupId, Item, NO_FILTER, percentText, placeText,
@@ -207,8 +208,11 @@ export function RunsPage() {
     return n
   })
   const toggleGroup = (g: GroupId) => setCollapsed((c) => ({ ...c, [g]: !c[g] }))
-  const compare = () => { if (validTicked.length >= 2) navigate(compareHref(validTicked)) }
   const n = validTicked.length
+  // Compare takes local runs, 2 to 12; a race run waits for a later release
+  const raceTicked = all.some((it) => validTicked.includes(it.id) && it.row?.race)
+  const compareOff = n < 2 ? 'Tick two or more runs to compare them' : raceTicked ? REFUSE_RACE : n > MAX_RUNS ? `Compare takes at most ${MAX_RUNS} runs: untick ${n - MAX_RUNS}` : ''
+  const compare = () => { if (!compareOff) navigate(compareHref(validTicked)) }
   const queue = data?.queue
   const ops: QueueOps = {
     count: queue?.waiting.length ?? 0,
@@ -262,10 +266,11 @@ export function RunsPage() {
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={againTicked.length === 0} title={againTicked.length ? 'Queue the ticked runs again on this PC' : 'Tick runs that can be queued again'} onClick={() => queueAgainFor(againTicked)}><I.ListPlus className="rz-icon" aria-hidden />Queue again</button>
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRemove} title={canRemove ? 'Remove the ticked runs from the list (their files stay)' : 'Tick saved runs to remove them from the list'} onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden />Remove</button>
         {COMPARE_READY && (
-          <button type="button" className="rz-btn rz-btn--primary rn-desktop-only" disabled={n < 2} title={n < 2 ? 'Tick two or more runs to compare them' : 'Compare the ticked runs'} onClick={compare}>
+          <button type="button" className="rz-btn rz-btn--primary rn-desktop-only" disabled={!!compareOff} title={compareOff || 'Compare the ticked runs'} onClick={compare}>
             <I.GitCompare className="rz-icon" aria-hidden />Compare
           </button>
         )}
+        {COMPARE_READY && n >= 2 && compareOff && <span className="rn-sel rn-desktop-only" role="note">{compareOff}</span>}
       </div>
       {error && (
         <div className="rz-lost rn-err" role="alert">
@@ -323,7 +328,8 @@ export function RunsPage() {
           {againTicked.length > 0 && <button type="button" className="rz-iconbtn" aria-label="Queue again" title="Queue again" onClick={() => queueAgainFor(againTicked)}><I.ListPlus className="rz-icon" aria-hidden /></button>}
           {canRename && <button type="button" className="rz-iconbtn" aria-label="Rename" title="Rename" onClick={() => setDialog('rename')}><I.Pencil className="rz-icon" aria-hidden /></button>}
           {canRemove && <button type="button" className="rz-iconbtn" aria-label="Remove from the list" title="Remove from the list" onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden /></button>}
-          {COMPARE_READY && n >= 2 && <button type="button" className="rz-btn rz-btn--primary" onClick={compare}><I.GitCompare className="rz-icon" aria-hidden />Compare</button>}
+          {COMPARE_READY && n >= 2 && <button type="button" className="rz-btn rz-btn--primary" disabled={!!compareOff} title={compareOff || undefined} onClick={compare}><I.GitCompare className="rz-icon" aria-hidden />Compare</button>}
+          {COMPARE_READY && n >= 2 && compareOff && <small className="rz-faint" role="note">{compareOff}</small>}
         </div>
       )}
       {dialog === 'rename' && tickedItems[0]?.row && <RenameDialog id={tickedItems[0].id} current={tickedItems[0].row.label} onClose={() => setDialog(null)} onDone={afterRemove} />}

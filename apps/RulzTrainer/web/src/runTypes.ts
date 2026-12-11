@@ -24,6 +24,8 @@ export interface RunRow {
   error: string | null
   experiment: { name: string; arm: string } | null
   files: boolean
+  /** A race run (Compare does not take it in release 4a). */
+  race?: boolean
   /** What may be done with the run in the Train page and the queue (the server's rules). */
   actions?: RunActions
 }

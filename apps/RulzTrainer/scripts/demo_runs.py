@@ -17,7 +17,8 @@ What DIR holds (all of it lives under DIR; nothing is written anywhere else):
     demo.json   the ids and folders of what was made (read by the tests)
 
 The runs: a live run (--live: a stand-in process advances status.json, train.log, samples and probes), a finished run
-with likeness probes and tiny fake .safetensors, a failed run, a stopped run, an interrupted record (the record says
+with likeness probes and tiny fake .safetensors (checkpoints at some steps only), a second finished run (probes every 50
+steps, other checkpoint steps, another face probe prompt: the Compare page's two runs), a failed run, a stopped run, an interrupted record (the record says
 running, nothing runs), a race, a record-less run (local:), a record whose job folder is gone (kept pictures and maps
 only), a training-maps run, a run with loss watch and region watch, a run with sample videos and clips, a vast.ai
 record, a 3,000-step run, and two waiting queue entries.
@@ -287,7 +288,7 @@ def build(root: Path, live: bool = False) -> dict:
     # a finished run with likeness probes and fake LoRA files
     job = out / "finished-elena"
     rid = "finished-elena-20261129-100000"
-    cfg = config("finished-elena", out, 300)
+    cfg = config("finished-elena", out, 300, probe_face_prompt="a portrait of elena, soft light")
     st = status_for(job, 300, 300, run_id=rid, done=True, seed=3)
     for step in (100, 200, 300):
         fake_safetensors(job / f"finished-elena_{step:06d}.safetensors", step)
@@ -297,6 +298,20 @@ def build(root: Path, live: bool = False) -> dict:
     job_files(job, cfg, st, log_lines("finished-elena", 300))
     keep_record(hist, cfg, rid, t0, st, "finished", label="Finished with probes")
     add("finished", "history", id=f"history:{rid}", folder=job, record=rid)
+
+    # a second finished run for Compare: probes every 50 steps (shared with the first one at 100, 200 and 300 and
+    # also at 50, 150 ...), checkpoints at some steps only, and another face probe prompt (the page flags it)
+    job = out / "finished-mia"
+    rid = "finished-mia-20261129-103000"
+    cfg = config("finished-mia", out, 400, probe_face_prompt="a portrait of mia, studio light", learning_rate=2e-4)
+    st = status_for(job, 400, 400, run_id=rid, done=True, probes_every=50, samples_every=200, seed=4)
+    for step in (150, 250):
+        fake_safetensors(job / f"finished-mia_{step:06d}.safetensors", step)
+    fake_safetensors(job / "finished-mia.safetensors")
+    st["saved"] = [str(p) for p in sorted(job.glob("*.safetensors"))]
+    job_files(job, cfg, st, log_lines("finished-mia", 400))
+    keep_record(hist, cfg, rid, t0 + 1800, st, "finished", label="Finished, probes every 50")
+    add("finished_b", "history", id=f"history:{rid}", folder=job, record=rid)
 
     # a failed run
     job = out / "failed-run"

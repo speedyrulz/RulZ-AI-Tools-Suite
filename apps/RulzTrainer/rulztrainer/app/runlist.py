@@ -385,7 +385,7 @@ class RunLister:
                 "started": _num(rec.get("started")), "updated": _num(rec.get("updated")),
                 "error": self._failed_line(rec) if state == "failed" else None,
                 "experiment": {"name": exp, "arm": arm} if exp or arm else None,
-                "files": rec.get("id") in held,
+                "files": rec.get("id") in held, "race": bool(cfg.get("race")),
                 "actions": self.actions(rec, held.get(rec.get("id")), live=f"history:{rec.get('id')}" == live_id,
                                         busy=busy)}
 
@@ -424,7 +424,7 @@ class RunLister:
                 "error": str(status.get("error") or "") or None,
                 "experiment": ({"name": str(cfg.get("experiment") or ""), "arm": str(cfg.get("experiment_arm") or "")}
                                if cfg.get("experiment") or cfg.get("experiment_arm") else None),
-                "files": True, "actions": self.actions(None)}
+                "files": True, "race": bool(cfg.get("race")), "actions": self.actions(None)}
 
     # -- the list
 

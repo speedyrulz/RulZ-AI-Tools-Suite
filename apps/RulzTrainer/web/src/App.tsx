@@ -8,6 +8,7 @@ import { AppLink, BottomBar, Brand, HelpPanel, MachineChip, Pill, SearchBox, Set
 import { PlacePage } from './pages'
 import { RunsPage } from './RunsPage'
 import { RunPage } from './RunPage'
+import { ComparePage } from './ComparePage'
 import { Toasts } from './Toasts'
 import { SettingsPage } from './SettingsPage'
 import { TrainPage } from './TrainPage'
@@ -70,7 +71,7 @@ export function App() {
           <SettingsMenu />
         </div>
       </header>
-      <main id="rz-main" className={route.page === 'runs' || route.page === 'run' || onTrain ? 'rz-main--work' : undefined}>
+      <main id="rz-main" className={route.page === 'runs' || route.page === 'run' || route.page === 'compare' || onTrain ? 'rz-main--work' : undefined}>
         {snap.fatal && (
           <div className="rz-lost" role="alert">
             <span>Lost the connection. Reload the page.</span>
@@ -80,6 +81,7 @@ export function App() {
         {route.page === 'runs' && <RunsPage />}
         {route.page === 'run' && <RunPage key={route.id} id={route.id} view={route.view} />}
         {route.page === 'settings' && <SettingsPage />}
+        {route.page === 'compare' && <ComparePage />}
         {onTrain && <TrainPage />}
         {route.page === 'place' && !onTrain && <PlacePage place={place} pill={pill} showRun={false} stale={stale} loading={loading} />}
       </main>
