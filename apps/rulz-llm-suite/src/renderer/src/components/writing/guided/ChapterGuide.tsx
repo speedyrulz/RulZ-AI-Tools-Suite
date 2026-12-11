@@ -1,10 +1,13 @@
 import { FolderOpen, ListTree, Plus, Sparkles, TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import type { GuidedPlanJob } from '@shared/guided'
+import { GUIDED_ACT_ORDER_WARNING, type GuidedPlanJob } from '@shared/guided'
+import { actGuideOf } from '@shared/guidedPlan'
 import { invoke } from '../../../lib/api'
+import { actHeadings, startedSceneIds } from '../../../lib/guidedActsView'
 import { chapterRows, isPlanRunning, planJobLabel, remainingToPlan, retryRequestOf } from '../../../lib/guidedPlanView'
 import { activeJobOf, activePlanJobOf, useGuided } from '../../../stores/guided'
 import { useGuidedPlan } from '../../../stores/guidedPlan'
+import { useGuidedScene } from '../../../stores/guidedScene'
 import { useNovel } from '../../../stores/novel'
 import { Button } from '../../ui'
 import { NameDialog } from '../common'
@@ -29,7 +32,8 @@ export function PlanJobPanel() {
   const outline = useNovel((s) => s.state?.outline ?? null)
   const requests = useGuidedPlan((s) => s.requests)
   const finished = useMemo(() => Object.values(jobs).filter((j) => !isPlanRunning(j)), [jobs])
-  const quiet = (j: GuidedPlanJob): boolean => j.status === 'done' && j.warnings.length === 0 && j.failed.length === 0 && !j.error
+  // A finished Suggest acts job says everything on its own card (the warnings are on it), so its panel is not shown.
+  const quiet = (j: GuidedPlanJob): boolean => j.status === 'done' && (j.kind === 'planActs' || (j.warnings.length === 0 && j.failed.length === 0 && !j.error))
   const stoppedQuiet = (j: GuidedPlanJob): boolean => j.status === 'stopped' && j.proposalIds.length === 0
   useEffect(() => {
     for (const j of finished) if (quiet(j) || stoppedQuiet(j)) useGuidedPlan.getState().dismissJob(j)
@@ -93,6 +97,9 @@ export function ChapterGuide() {
   const starting = useGuidedPlan((s) => s.starting)
   const [adding, setAdding] = useState(false)
   const rows = useMemo(() => (outline && words ? chapterRows(outline, words, plan) : []), [outline, words, plan])
+  const guide = useMemo(() => actGuideOf(plan), [plan])
+  const sceneList = useGuidedScene((s) => s.list)
+  const grouped = useMemo(() => (guide && outline && words ? actHeadings(guide, outline, words, startedSceneIds(sceneList)) : null), [guide, outline, words, sceneList])
   const remaining = useMemo(() => (outline && words ? remainingToPlan(outline, words, plan) : []), [outline, words, plan])
   if (!outline || !words || !story || !folder) return null
   const none = rows.every((r) => r.state === 'blank')
@@ -145,6 +152,35 @@ export function ChapterGuide() {
         {none && !plan?.chapters ? (
           <div className="rounded-xl border border-dashed border-border bg-panel px-4 py-6 text-center text-[13px] text-muted">
             No chapters yet. Press Plan chapters to have the AI propose them, or add one yourself.
+          </div>
+        ) : grouped ? (
+          <div className="space-y-5">
+            {grouped.outOfOrder && (
+              <p role="status" className="text-[13px] text-warn-text">
+                {GUIDED_ACT_ORDER_WARNING}
+              </p>
+            )}
+            {grouped.headings.map((h) => (
+              <section key={h.group.act?.id ?? 'other'} className="space-y-2" aria-label={h.title}>
+                <div className="space-y-0.5 border-b border-border pb-1.5">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h3 className="text-[13px] font-semibold">{h.title}</h3>
+                    {h.count && <span className="text-xs text-faint tabular-nums">{h.count}</span>}
+                  </div>
+                  {h.summary && <p className="text-xs text-faint">{h.summary}</p>}
+                </div>
+                {h.group.chapterIds.length === 0 ? (
+                  <p className="text-xs text-faint">No chapters in this act yet.</p>
+                ) : (
+                  <ol className="space-y-3" aria-label={`Chapters, ${h.title}`}>
+                    {h.group.chapterIds.map((id) => {
+                      const info = rows.find((r) => r.chapter.id === id)
+                      return info ? <ChapterRow key={id} info={info} total={rows.length} /> : null
+                    })}
+                  </ol>
+                )}
+              </section>
+            ))}
           </div>
         ) : (
           <ol className="space-y-3" aria-label="Chapters">

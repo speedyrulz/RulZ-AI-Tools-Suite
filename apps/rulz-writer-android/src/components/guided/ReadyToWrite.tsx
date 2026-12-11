@@ -2,7 +2,7 @@ import { Check, Circle, Sparkles } from 'lucide-react'
 import { useMemo } from 'react'
 import { GUIDED_PHONE_UPDATE_MESSAGE, guidedSkipQuestions } from '@shared/guided'
 import { readiness } from '@shared/guidedPlan'
-import { checkRequest, findingLabel, pendingMessage, PLAN_UPDATE_MESSAGE, START_BLOCKED_MESSAGE } from '../../lib/guidedPlan'
+import { checkRequest, checkStaleNote, findingLabel, pendingMessage, PLAN_UPDATE_MESSAGE, START_BLOCKED_MESSAGE } from '../../lib/guidedPlan'
 import { nextOf, sceneWhere } from '../../lib/guidedScene'
 import { cn } from '../../lib/format'
 import { useGuided } from '../../stores/guided'
@@ -35,6 +35,8 @@ export function ReadyScreen() {
   const ready = useMemo(() => readiness({ state, docs, story, plan }), [state, docs, story, plan])
   const pending = pendingMessage(ready.pendingProposals)
   const check = plan?.check ?? null
+  const actsCanon = useGuidedPlan((s) => s.actsCanon)
+  const staleNote = checkStaleNote(actsCanon, plan, story)
   const canCheck = supported && !damaged && !busy && !!folder
 
   // S3: the scene loop. A 0.53.0 computer refuses its channels: then S2's Start writing stays (design 11.8).
@@ -112,6 +114,7 @@ export function ReadyScreen() {
                     Clear
                   </Button>
                 </div>
+                {staleNote && <p className="text-[12.5px] text-warn">{staleNote}</p>}
                 {check.warnings.map((w) => (
                   <p key={w} className="text-[12.5px] text-warn">
                     {w}

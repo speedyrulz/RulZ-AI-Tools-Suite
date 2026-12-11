@@ -1,6 +1,7 @@
 import { Circle, CircleCheck, CircleDashed, Inbox } from 'lucide-react'
 import { useMemo } from 'react'
 import { guidedChecklist, type GuidedChecklistItem, type GuidedTemplateId } from '@shared/guided'
+import { itemIsActive } from '../../../lib/guidedActsView'
 import { CHECK_STATUS_WORD, itemCaption } from '../../../lib/guidedForm'
 import { cn } from '../../../lib/format'
 import { useGuided } from '../../../stores/guided'
@@ -41,6 +42,8 @@ export function Checklist() {
   const go = (item: GuidedChecklistItem): void => {
     const g = useGuided.getState()
     if (item.id === 'chapterGuide') g.openChapters()
+    else if (item.id === 'canonRules') g.openCanon()
+    else if (item.id === 'actGuide') g.openActs()
     else if (item.id === 'write') g.openReady()
     else if (item.template === 'overview' || item.template === 'style') g.openWizard(item.template)
     else if (item.template) g.openList(item.template)
@@ -51,11 +54,7 @@ export function Checklist() {
     return null
   }
   const current = activeTemplate()
-  const isActive = (item: GuidedChecklistItem): boolean => {
-    if (item.id === 'chapterGuide') return pane?.kind === 'chapters'
-    if (item.id === 'write') return pane?.kind === 'ready' || pane?.kind === 'write' || pane?.kind === 'scene'
-    return current === item.template
-  }
+  const isActive = (item: GuidedChecklistItem): boolean => itemIsActive(item, pane?.kind ?? null, current)
   return (
     <nav aria-label="Story setup" className="flex w-64 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border bg-panel p-3">
       <h2 className="px-2 pb-1 text-[11px] font-semibold tracking-wide text-faint uppercase">Story setup</h2>

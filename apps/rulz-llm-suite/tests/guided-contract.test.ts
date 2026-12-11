@@ -122,6 +122,8 @@ describe('channels and messages', () => {
         'guided:clearCheck',
         // 0.58.0 (13)
         'guided:setChapterScenes',
+        // 0.59.0 (14)
+        'guided:saveActGuide',
         // S3 (11.3)
         'guided:scenes',
         'guided:scene',
@@ -322,9 +324,22 @@ describe('guidedChecklist', () => {
 
   it('lists the items in order', () => {
     const c = guidedChecklist(state([]), [], STORY)
-    expect(c.items.map((i) => i.id)).toEqual(['overview', 'style', 'characters', 'places', 'world', 'groups', 'items', 'chapterGuide', 'write'])
+    // 0.59.0 (14): Canon rules after World and rules, Act guide before Chapter guide.
+    expect(c.items.map((i) => i.id)).toEqual(['overview', 'style', 'characters', 'places', 'world', 'canonRules', 'groups', 'items', 'actGuide', 'chapterGuide', 'write'])
     // S2: the chapter guide is missing until a first chapter exists; Write is missing until Ready to write is.
-    expect(c.items.map((i) => i.status)).toEqual(['missing', 'missing', 'missing', 'missing', 'optional', 'optional', 'optional', 'missing', 'missing'])
+    expect(c.items.map((i) => i.status)).toEqual(['missing', 'missing', 'missing', 'missing', 'optional', 'optional', 'optional', 'optional', 'optional', 'missing', 'missing'])
+    // Without the computer's actsCanon (a phone on an older computer) the two are left out.
+    expect(guidedChecklist(state([]), [], STORY, null, false).items.map((i) => i.id)).toEqual([
+      'overview',
+      'style',
+      'characters',
+      'places',
+      'world',
+      'groups',
+      'items',
+      'chapterGuide',
+      'write'
+    ])
     expect(c.otherEntries).toEqual([])
     expect(find(c, 'chapterGuide').template).toBeNull()
   })
@@ -390,7 +405,7 @@ describe('guidedChecklist', () => {
   })
 
   it('works without a story', () => {
-    expect(guidedChecklist(state([]), [], null).items).toHaveLength(9)
+    expect(guidedChecklist(state([]), [], null).items).toHaveLength(11)
   })
 })
 

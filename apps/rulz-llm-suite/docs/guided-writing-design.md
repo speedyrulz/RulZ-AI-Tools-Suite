@@ -4245,3 +4245,265 @@ event, the phone's folder check); the request resolution (range, count, chapter 
 all's per-chapter ranges taken at start; the prompt text, the per-request schema in the request body
 (`buildRequestBody`) and the budget by max; the fewer/more warnings; the proposal's `range` and Try again with it.
 The desktop and phone screens are tested by their own suites.
+
+## 14. 0.59.0: act guide and canon rules
+
+The author can plan the story's major acts before its chapters, and keep a list of canon rules that every guided
+planning and writing request is asked to follow. Both are optional. With no act guide and no rules, every request is
+byte for byte what 0.58.0 sent. This was checked once, by capturing 13 requests before and after the change and
+comparing them with seeds, ids and times masked: Plan chapters, Redo, Plan scenes (exact and range), Plan all, Story
+check, the setup help Fill, Options, Suggest, Interview and Describe my style, and the scene questions, plan, draft,
+change and Check. Sample, Interview fill, plan changes, write again and continuity were not captured; the code adds
+nothing to them without rules or a guide.
+
+### 14.1 Data
+
+No format bump. Releases 0.53.0-0.58.0 keep unknown top-level plan.json keys and unknown setup keys when they rewrite
+the files, so an older desktop keeps the new keys and ignores them.
+
+- **plan.json `actGuide`** (the accepted guide): `{ "split": "model" | "author", "list": [{ "id", "name", "summary",
+  "chapters" }] }`. `id` is `a-` and 10 base-36 characters, made by main and kept when the act is renamed. `chapters`
+  is null with split `model` (the model divides the chapters) and a whole number 1-100 with split `author` (the act's
+  chapters, existing ones included). Absent or null = no guide.
+- **plan.json `actProposal`** (one pending act suggestion): `{ kind: "acts", id, jobId, at, modelId, note, warnings,
+  basis: { acts: <the accepted guide when the job ran, or null> }, acts: [{ id, name, summary }] }`.
+- **guided.json `setup.canonRules`**: a list of strings. Missing, null or empty = no rules; a patch that leaves none
+  removes the key, so a story without rules keeps its file as it was.
+- **Story check `basis`**: `actsCanonHash(guide, rules)`, a hash of the guide (split, names, summaries, counts; not the
+  ids) and the rules the check was made with; left out when there were neither.
+
+Limits (`GUIDED_ACT_LIMITS`, `GUIDED_CANON_LIMITS`): 1-20 acts; a name of 1-120 characters on one line, unique after
+trim and case folding; a summary of 1-2,000 characters; up to 50 rules, each one line of 1-500 characters, 10,000
+characters in all.
+
+Reading is lenient, writing strict. The files keep a stored value as it is (parsePlanFile and cleanSetup pass the keys
+through), so an unrelated write never erases it. Every reader goes through the validators: `actGuideOf(plan)`,
+`actProposalOf(plan)` and `canonRulesOf(setup)` return a valid value or "none" (null, null, []). guided:get and the plan
+events carry the stored values as they are, so screens use the validators too.
+
+Matching: a chapter belongs to an act when its `act` label equals the act's name after trim and case folding
+(`actKey`). A placeholder chapter (a default title, no synopsis and only blank scenes, whatever its label) counts
+toward no act and is never used to place a chapter.
+
+### 14.2 Contract
+
+- `guided:get` answers `actsCanon: true`. Without it (an older computer) the phone leaves the two checklist items out
+  (`guidedChecklist(..., actsCanon)`) and shows "Update RulZ LLM Suite on the computer to use the Act guide and Canon
+  rules." where they would be.
+- **Plan job** `{ kind: "planActs", folder, note }`; its job has `chapterId` null. Result: plan.json `actProposal`.
+- **Accept** `guided:applyProposal` `{ folder, proposalId, kind: "acts", guide: { split, list: [{ id, name, summary,
+  chapters }] } }`. Each `id` is one of the proposal's act ids, or "" for an act the author added (main makes its id);
+  another id is refused ("The request does not match this proposal."). One plan.json write sets `actGuide` and removes
+  `actProposal`. When the accepted guide is not the proposal's basis any more, the answer is `{ ok: false, reason:
+  "conflict", message: GUIDED_ACT_CONFLICT_MESSAGE, canForce: false }`; a proposal that is no longer pending is
+  `{ ok: false, reason: "gone" }`.
+- **Discard** `guided:dropProposal` takes the act proposal's id too.
+- **New channel** `guided:saveActGuide`, window and phone (`PHONE_GUIDED_CHANNELS`; the phone registry checks the
+  request's `folder`):
+
+  ```ts
+  'guided:saveActGuide': (req: { folder: string; basis: GuidedActGuide | null; guide: GuidedActGuide | null }) =>
+    { ok: true; plan: GuidedPlanFile; relabeled: number } | { ok: false; reason: 'conflict'; message: string }
+  ```
+
+  `basis` is the guide the screen edited (null for none), `guide` the new one (null removes it). Each `id` is one of
+  the basis guide's ids or "" for a new act. A stale basis is the conflict answer; a bad guide or an unknown id is
+  refused with a sentence. The same guide again writes nothing. `relabeled` is the number of chapters relabelled.
+- **Setup patch key** `canonRules`: a list of strings or null. Lines are trimmed and empty ones dropped; null or an
+  empty list removes the key. Over the limits: "Use up to 50 rules, each up to 500 characters, and no more than 10,000
+  characters in total." It is compared by value, so the same list again writes nothing. An older computer refuses the
+  key with '"canonRules" is not a guided story setting.' (isGuidedRefusal).
+- **Checklist**: "Canon rules" (optional, after "World and rules"; done with at least one rule, `count` = rules) and
+  "Act guide" (optional, before "Chapter guide"; done with a guide, `count` = acts). Both have `template: null`; the
+  screens open them by id.
+- **Shared helpers** (`src/shared/guidedPlan.ts`): `actGuideProblem`, `cleanActGuide`, `actGuideOf`, `sameActGuide`,
+  `actProposalOf`, `actIndexOf`, `actGroups` (the chapter guide grouped by act, "Other chapters" last, `outOfOrder`),
+  `actCounts`, `authorPlanCheck`, `matchActCounts` ("Match the counts to the chapters"), `actRenames`,
+  `actRenameClash`, `actsCanonHash`, `storyCheckStale`. In `src/shared/guided.ts`: `canonRulesFromText`,
+  `canonRulesText`, `canonRulesProblem`, `canonRulesOf`, the types and the messages of 14.9.
+
+### 14.3 Act proposals
+
+A planActs job sends the story context, the canon rules, the chapters that exist (title, act label, synopsis), the
+current guide if any, the story's chapter count ("The story is planned to have N chapters, so give at most M acts.")
+and the author's note. The schema (`actsSchema`) allows 1 to min(20, chapters) acts, each a name and a summary; the
+reply budget is 3,072 tokens. Names are cut to one line of 120 characters, summaries to 2,000; an act without a name
+and a repeated name are left out and acts past the maximum are cut, each with a warning; an empty summary is kept with
+a warning (the author fills it in before Accept). No acts at all is a failed job. Redo with a note keeps the old
+proposal until the new one is stored; a failed, stopped or unreadable reply leaves it.
+
+### 14.4 Chapters within acts
+
+With no guide, Plan chapters is unchanged. With one, it is one request for the whole story: the flat chapter list with
+an exact total (`minItems` = `maxItems` = the new chapters) and `"act": { "type": "string", "enum": [act names in
+guide order] }` on each chapter (`actChaptersSchema`), the act guide in the prompt (split `author`: each act's count,
+its chapters and how many to plan) and the rule to plan in act order. Split `model` plans the request's `count` (or
+the story's chapters) and divides them. Split `author` plans each act's count minus the chapters it has; the request's
+`count` is not used (a warning says so when it differs), and the job is refused, in this order, while a counted
+chapter's label names no act, an act has more chapters than its count, the counts do not add up to the story's
+chapters, or every act has all its chapters.
+
+The reply is kept leniently: a name that matches no act goes to the act of the chapter before it (the first act for
+the first), with a warning; chapters out of act order, a different total, a different count per act (split `author`)
+and an act left with no chapters at all (split `model`) are kept with a warning naming the act and the numbers.
+
+Accepting a chapter card with a guide puts it after the last chapter of its act, else before the first chapter of a
+later act, else at the end; with no guide or a label that names no act, at the end as before. Labels are never
+rewritten, except by a rename in guided:saveActGuide.
+
+Redo a chapter, Plan scenes and Plan all remaining get the chapter's act line (14.6). A redo of a chapter whose label
+names an act keeps that label (the model's act is not used).
+
+The grammar: llama.cpp's json-schema-to-grammar (checked in the local checkout at 15dd330d, 2026-12-04) reads `enum`
+before `type` (`common/json-schema.cpp`) and turns it into alternatives, and reads `minItems` and `maxItems`; the
+shipped Story check and scene Check schemas already use `enum`. The local path sends the schema as
+`response_format: json_schema`. The cloud path (OpenRouter) sends it only to models that support structured outputs,
+with `require_parameters`; with `json_object` alone the schema is not enforced, and the lenient reading above applies.
+
+### 14.5 Rename
+
+A rename is an act kept (same id) under another name; a case-only change is a rename too. guided:saveActGuide then:
+
+1. checks the basis (a conflict changes nothing) and refuses a rename to the old name of another act renamed in the
+   same save (a swap or a chain): "An act cannot take the old name of another act renamed in the same save. Give it a
+   different name first, save, then rename it.";
+2. relabels the outline: each chapter whose label matches an old name gets the new one, with the old label expected
+   (a chapter changed meanwhile is a conflict);
+3. writes plan.json once: the basis checked again, the guide, and the rename in the pending proposals. Each chapter
+   card's act and each redo's proposed act name an act, so they always follow it. A redo's basis and a scene list's
+   basis chapterKey record what an outline chapter looked like, so they change only for the chapters step 2 relabelled
+   (`relabelPendingProposals(plan, renames, relabeled)`, with the chapter ids of step 2's ops). A chapter the author
+   moved to the new name by hand before the save is not relabelled, so its proposals keep their old basis and stay
+   stale: Accept is a conflict and does not undo the author's change.
+
+The outline goes first. If step 3 fails, the guide is still the old one, so saving the same request again passes the
+basis check, step 2 finds nothing left to relabel, and step 3 runs; in between, the relabelled chapters show under
+"Other chapters". The retry relabels no chapter, so the redos and scene lists of the chapters relabelled by the failed
+save keep their old basis and are stale (a conflict on Accept, which is safe; the author plans them again). If step 2
+fails, nothing was written. The swap and chain refusal keeps step 2 from relabelling a chapter twice when it runs
+again.
+
+A guide save or an act Accept is not refused while a planning job runs. A Plan chapters job made with a guide maps
+each card's act, when it stores the cards, through the act's id in the guide it used to the guide as it is then
+(`actsNow`): a renamed act gives its current name; an act no longer there keeps its name, with the warning 'The act
+"{name}" was removed from the act guide while the chapters were planned; its chapters keep that name.' (or, when the
+whole guide was removed, "The act guide was removed while the chapters were planned; they keep the act names they were
+planned with."). Accept puts chapters whose act is gone at the end, where they show under "Other chapters" until the
+author picks their act. A Redo or scene list stored after a rename has the old label in its basis, so the existing
+stale handling for a changed chapter applies to it (a conflict on Accept). Nothing is lost in either case.
+
+### 14.6 Canon rules and the act line in requests
+
+The block (`canonBlock`, left out when there are no rules):
+
+```
+## Canon rules
+The author has established these rules for this story. Follow every rule when planning or writing. Do not invent an exception. If the task asks for a check, report a supported conflict with a rule instead of changing the rule.
+
+<canon_rules>
+1. {rule}
+</canon_rules>
+```
+
+A rule cannot close the block: a `<canon_rules>` or `</canon_rules>` tag inside one is written with square brackets.
+
+It goes into Suggest acts, Plan chapters, Redo, Plan scenes, Plan all remaining and the Story check (right after the
+story context), the setup AI help (all kinds but Describe my style), and the scene questions, plan, plan changes,
+drafts, write again, changes and Check. Not into continuity (summaries, entries, state, chapter summary). In the scene
+requests it is fixed text inside the task part (`RunContext.guidedFixed`), before the task: the packer cuts optional
+context first and never cuts the rules.
+
+Scene requests also get "This chapter is in act {i} of {n}: {name}. {summary}" (`actPositionLine`) after the rules when
+there is a guide and the chapter's label names an act; Redo and Plan scenes get it after the chapter guide.
+
+The Story check adds the act guide (before the chapter guide) and, with rules, "Check the accepted act guide and
+chapter plan against every canon rule. Report a supported break as a contradiction; identify the rule and where the
+plan breaks it. Do not report a merely unspecified detail as a break." Its result's `basis` (14.1) makes a check made
+with another guide or other rules stale: "The act guide or canon rules changed since this check. Run it again." The
+scene Check adds after its task "Check the scene against every canon rule. For an apparent break, quote the relevant
+scene text, explain the conflict, and put the exact rule in conflictsWith. Report only supported conflicts."
+
+When a request with rules does not fit once the optional context is cut, it is refused with "The canon rules and this
+request do not fit. Shorten the rules or load a model with a longer context." (planning: the room check and the
+packer; AI help: the same; scenes: fitRequest, and the Check's whole-scene check). With rules, this sentence replaces
+the usual one even when the request would not fit without them either (a very short context, an overview that alone
+does not fit); shortening the rules then does not help, a longer context does.
+
+### 14.7 Room
+
+The longest rules the limits allow (10,000 characters) are about 2,600 tokens at four characters a token, block text
+included (20 rules of 500 characters; 50 shorter rules add about 50 tokens of numbering). Measured
+with the real builders at the default 8,192 context, an empty story and a three-act guide (tokens left for the story
+context after the prompt, the reply budget and the margin):
+
+| Request | Prompt | Reply budget | Left |
+| --- | --- | --- | --- |
+| Suggest acts | 2,815 | 3,072 | 2,049 |
+| Plan chapters (20) | 2,848 | 2,456 | 2,632 |
+| Redo | 2,742 | 1,024 | 4,170 |
+| Plan scenes (2) | 2,777 | 1,024 | 4,135 |
+| Story check | 2,927 | 2,048 | 2,961 |
+
+Text in scripts that take about one token a character (Chinese, Japanese) can reach 10,000 tokens and does not fit
+8,192 at all. The smallest contexts the app accepts (512 for a local model, 2,048 in the cloud) do not fit Suggest
+acts' reply budget with or without rules, and no planning request with a reply budget of 2,048 or more (Suggest acts,
+Plan chapters for more than a few chapters, Story check) fits a 2,048 context even without rules. So the limit is set
+against the default context, not the smallest: at 2,048 with no story context at all, Redo and Plan scenes would leave
+room for about 2,000 characters of rules. The limit stays one constant (`GUIDED_CANON_LIMITS.total`); the refusal at
+run time is the guard.
+
+### 14.8 Old and new versions together
+
+| Combination | What happens |
+| --- | --- |
+| Older phone (Writer 0.6.0-0.10.0), new desktop | It shows no new controls (its checklist is its own code). A Suggest acts job started on the desktop is never shown there: the phone shows only jobs it started (`shownJobId` is set only when it starts one, `planBusy` counts its own jobs); if it were, `planJobTitle` would fall back to "Planning scenes…" (checked against Writer 0.6.0, 0.9.0 and 0.10.0). Its plan requests get the guide and the rules from the desktop, and its Accept of chapter cards places them by act. Its setup patches never name `canonRules`, so the rules stay. |
+| New phone, older desktop | No `actsCanon`: the phone leaves the two items out and shows the update message. A `canonRules` patch would be refused as an unknown setting. |
+| Older desktop opening a new project | It keeps `setup.canonRules`, `actGuide`, `actProposal` and a check's `basis` (unknown keys are kept) and ignores them: no rules in its requests, chapters added at the end. A chapter label changed there that no longer names an act shows under "Other chapters" on the new desktop. |
+
+### 14.9 Messages
+
+| Constant | Text |
+| --- | --- |
+| `GUIDED_CANON_INVALID_MESSAGE` | Use up to 50 rules, each up to 500 characters, and no more than 10,000 characters in total. |
+| `GUIDED_CANON_TOO_LARGE_MESSAGE` | The canon rules and this request do not fit. Shorten the rules or load a model with a longer context. |
+| `GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE` | Update RulZ LLM Suite on the computer to use the Act guide and Canon rules. |
+| `GUIDED_ACT_CONFLICT_MESSAGE` | The act guide or chapter labels changed. Review the latest guide and try again. |
+| `GUIDED_ACT_UNMATCHED_MESSAGE` | Some chapters do not match an act. Assign them before planning chapters with this guide. |
+| `GUIDED_ACT_OVERFULL_MESSAGE` | This act already has more chapters than its count. Change the count or reassign chapters. |
+| `guidedActSumMessage(n)` | Act counts must add up to the story's chapter count of {n}. |
+| `GUIDED_ACTS_FULL_MESSAGE` | Every act already has all its chapters. Raise a count to plan more. |
+| `GUIDED_ACT_RENAME_SWAP_MESSAGE` | An act cannot take the old name of another act renamed in the same save. Give it a different name first, save, then rename it. |
+| `GUIDED_ACT_ORDER_WARNING` | Acts are out of order in the chapter guide. |
+| `GUIDED_OTHER_CHAPTERS_LABEL` | Other chapters |
+| `GUIDED_STALE_CHECK_MESSAGE` | The act guide or canon rules changed since this check. Run it again. |
+
+`actGuideProblem` refuses with: "The act guide is missing.", 'Chapters per act must be "model" or "author".', "An act
+guide has 1 to 20 acts.", "An act is not valid.", "An act id is not valid.", "An act is listed twice.", "Every act
+needs a name of 1 to 120 characters on one line.", "Two acts have the same name: {name}.", "Say what happens in every
+act, in 1 to 2,000 characters.", "Each act's chapters must be a whole number from 1 to 100."
+
+Job warnings: "Two acts were called "{name}"; the second was left out.", "The act "{name}" has no description yet.",
+"{n} act(s) without a name was/were left out.", "The model gave {n} acts; the first {max} were kept.", "A chapter named
+an act that is not in the act guide ("{label}"), so it was put in "{act}".", "The model planned the chapters out of act
+order; Accept puts each chapter in its act.", "The model planned {n} new chapters instead of {count}.", 'Act "{name}":
+the model planned {n} new chapters instead of {m}.', 'Act "{name}" has no chapters.', "The act guide's counts leave
+{n} new chapters to plan, so the number {asked} was not used.", 'The act "{name}" was removed from the act guide while
+the chapters were planned; its chapters keep that name.', "The act guide was removed while the chapters were planned;
+they keep the act names they were planned with."
+
+### 14.10 Tests
+
+`tests/guided-acts-canon.test.ts`: the canon limits, text in and out, the patch rules (trim, empty, none, checked
+twice) and the lenient read; `actGuideProblem`'s sentences, the lenient guide and proposal reads and plan.json keeping
+a wrong value and unknown keys; groups, placeholders and order; `authorPlanCheck`'s order and `matchActCounts`;
+placement on Accept with and without a guide; renames, swaps and chains, `relabelOps`, `relabelPendingProposals`; the
+check hash and staleness; the canon block's text and escaping, the act line, the Suggest acts, act-aware Plan chapters,
+Redo, Plan scenes and Story check prompts and schemas; the room table above (chars / 4) at 8,192; the checklist with
+and without `actsCanon`; Suggest acts end to end (warnings, the request body, redo, discard); Accept (ids, gone,
+conflict); guided:saveActGuide (create, same, stale, remove, rename with pending proposals, swap refused, both failure
+retries and the stale redo after a failed plan write, a chapter moved by hand before a rename keeping its proposals
+stale); Plan chapters within acts in both splits (the enum and the exact total in `buildRequestBody`, refusals,
+warnings, placement, a guide saved while the model writes, `actsNow`); the rules in every planning kind, AI help kind and scene kind, not in Describe my style or
+continuity, and the refusal on each path; setSetup `canonRules`; the phone's channel and folder check; the phone's
+copies of guided.ts and guidedPlan.ts byte for byte; a 0.58.0 guided.json and plan.json, as 0.58.0 writes them, read
+and written back unchanged (unknown keys kept), and such a project planning as before. The desktop and phone screens are tested by their own suites.

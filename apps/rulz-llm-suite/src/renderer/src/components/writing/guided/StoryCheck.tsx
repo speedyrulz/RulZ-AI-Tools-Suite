@@ -1,4 +1,5 @@
 import { CircleAlert, ScanSearch, X } from 'lucide-react'
+import { staleCheckMessage } from '../../../lib/guidedActsView'
 import { activeJobOf, activePlanJobOf, useGuided } from '../../../stores/guided'
 import { useGuidedPlan } from '../../../stores/guidedPlan'
 import { Badge, Button } from '../../ui'
@@ -10,6 +11,10 @@ import { timeLabel } from '../common'
  */
 export function StoryCheck() {
   const check = useGuided((s) => s.plan?.check ?? null)
+  const plan = useGuided((s) => s.plan)
+  const setup = useGuided((s) => s.story?.setup)
+  // 0.59.0: the result stays, with a sentence when the act guide or canon rules changed since it was made.
+  const stale = staleCheckMessage(check, plan, setup)
   const damaged = useGuided((s) => !!s.planDamaged)
   const busy = useGuided((s) => activeJobOf(s.jobs, s.folder) !== null || activePlanJobOf(s.planJobs, s.folder) !== null)
   const starting = useGuidedPlan((s) => s.starting)
@@ -31,6 +36,11 @@ export function StoryCheck() {
         )}
         {check && <span className="text-xs text-faint">Checked {timeLabel(check.at)}</span>}
       </div>
+      {stale && (
+        <p role="status" className="text-[13px] text-warn-text">
+          {stale}
+        </p>
+      )}
       {check && check.findings.length === 0 && <p className="text-[13px] text-body">Nothing found. No gaps or contradictions were spotted.</p>}
       {check && check.findings.length > 0 && (
         <ul className="space-y-2">

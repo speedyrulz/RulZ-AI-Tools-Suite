@@ -6,6 +6,8 @@
 import { isAbsolute, resolve } from 'node:path'
 import { parseEntry } from '@shared/frontMatter'
 import {
+  GUIDED_ACT_CONFLICT_MESSAGE,
+  GUIDED_ACT_RENAME_SWAP_MESSAGE,
   GUIDED_CHAPTER_GONE_MESSAGE,
   GUIDED_OVERVIEW_ID,
   GUIDED_PLAN_LIMITS,
@@ -15,6 +17,8 @@ import {
   isGuidedTemplateId,
   isSceneRange,
   sceneRangeOf,
+  type GuidedActGuide,
+  type GuidedActsApplyRequest,
   type GuidedApplyRequest,
   type GuidedApplyResult,
   type GuidedBookResult,
@@ -27,6 +31,8 @@ import {
   type GuidedPlannedScene,
   type GuidedPlanFile,
   type GuidedProposal,
+  type GuidedSaveActGuideRequest,
+  type GuidedSaveActGuideResult,
   type GuidedSaveDocRequest,
   type GuidedSaveDocResult,
   type GuidedSaveTarget,
@@ -42,13 +48,23 @@ import {
 } from '@shared/guided'
 import { findEntryByRequest, planEntrySave, planStyleSave } from '@shared/guidedDocs'
 import {
+  actGuideOf,
+  actGuideProblem,
+  actProposalOf,
+  actRenameClash,
+  actRenames,
   chapterPlanState,
+  cleanActGuide,
   isApplied,
   isProposalId,
+  newActId,
   planApplyOps,
   prunePlan,
+  relabelOps,
+  relabelPendingProposals,
   removeProposals,
   replaceBasisExpect,
+  sameActGuide,
   storySize,
   type PlanApplyOps
 } from '@shared/guidedPlan'
@@ -329,6 +345,46 @@ export function checkApplyRequest(raw: unknown): GuidedApplyRequest {
 }
 
 /**
+ * 0.59.0 (14): an act guide from a client: null (none) when `allowNull`, else checked with actGuideProblem (an act
+ * without an id yet has id ""; main gives it one) and returned clean (trimmed; counts null with split 'model').
+ */
+function actGuideArg(v: unknown, allowNull: boolean, newIds: boolean): GuidedActGuide | null {
+  if (v === null && allowNull) return null
+  const problem = actGuideProblem(v, { newIds })
+  if (problem) throw new Error(problem)
+  return cleanActGuide(v as GuidedActGuide)
+}
+
+/** 0.59.0 (14): checks an Accept of an act suggestion (guided:applyProposal with kind 'acts'). */
+export function checkActsApplyRequest(raw: unknown): GuidedActsApplyRequest {
+  if (!isRecord(raw)) throw new Error('The request is missing.')
+  const folder = folderArg(raw.folder)
+  if (!isProposalId(raw.proposalId)) throw new Error('That proposal id is not valid.')
+  if (raw.kind !== 'acts') throw new Error('That kind of plan is not known.')
+  const guide = actGuideArg(raw.guide, false, true) as GuidedActGuide
+  return { folder, proposalId: raw.proposalId, kind: 'acts', guide }
+}
+
+/** 0.59.0 (14): checks guided:saveActGuide's request: `basis` = the guide the screen showed, `guide` = the new one. */
+export function checkSaveActGuideRequest(raw: unknown): GuidedSaveActGuideRequest {
+  if (!isRecord(raw)) throw new Error('The request is missing.')
+  const folder = folderArg(raw.folder)
+  if (raw.basis === undefined) throw new Error('The request does not say which act guide it is based on.')
+  if (raw.guide === undefined) throw new Error('The act guide is missing.')
+  const basis = actGuideArg(raw.basis, true, false)
+  const guide = actGuideArg(raw.guide, true, true)
+  // A kept act keeps its id; any other id must be "" (a new act).
+  const known = new Set((basis?.list ?? []).map((a) => a.id))
+  if (guide && guide.list.some((a) => a.id !== '' && !known.has(a.id))) throw new Error(GUIDED_ACT_CONFLICT_MESSAGE)
+  return { folder, basis, guide }
+}
+
+/** The guide to store: every act without an id ("") gets a new one. */
+function withActIds(guide: GuidedActGuide): GuidedActGuide {
+  return { ...guide, list: guide.list.map((a) => (a.id === '' ? { ...a, id: newActId() } : { ...a })) }
+}
+
+/**
  * Step 2 of Accept: point-of-view and present ids must be in the bible (unknown ones are left out with a warning), and
  * the names the model used that matched no entry are looked up again (a character added meanwhile is linked).
  */
@@ -566,7 +622,93 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
       planDamaged = p.damaged
     }
     // sceneRanges (0.58.0, 13): this computer knows scene ranges; a phone checks it before showing them.
-    return { story: g.story, damaged: g.damaged, docs, plan, planDamaged, sceneRanges: true }
+    // actsCanon (0.59.0, 14): this computer knows the act guide and canon rules.
+    return { story: g.story, damaged: g.damaged, docs, plan, planDamaged, sceneRanges: true, actsCanon: true }
+  }
+
+  /**
+   * 0.59.0 (14): Accept of an act suggestion. One plan.json write sets the accepted guide (the edited acts; an act
+   * without an id gets one) and removes the suggestion. Refused (a conflict that cannot be forced) when the accepted
+   * guide is no longer the one the suggestion was made on; 'gone' when the suggestion is no longer pending.
+   */
+  const applyActs = async (req: GuidedActsApplyRequest): Promise<GuidedApplyResult> => {
+    const fail = (error: string): GuidedApplyResult => ({ ok: false, reason: 'error', error })
+    let st: NovelProjectState
+    try {
+      st = await writable(req.folder)
+    } catch (e) {
+      return fail(errText(e))
+    }
+    const known = new Set<string>()
+    let out: { result: 'ok' | 'gone' | 'conflict' | 'ids' }
+    try {
+      out = await store.updatePlan(st.folder, st.outline, (plan) => {
+        const p = actProposalOf(plan)
+        if (!p || p.id !== req.proposalId) return { plan: null, result: 'gone' as const }
+        for (const a of p.acts) known.add(a.id)
+        if (req.guide.list.some((a) => a.id !== '' && !known.has(a.id))) return { plan: null, result: 'ids' as const }
+        if (!sameActGuide(p.basis.acts, actGuideOf(plan))) return { plan: null, result: 'conflict' as const }
+        const { actProposal: _old, ...rest } = plan
+        void _old
+        return { plan: { ...(rest as GuidedPlanFile), actGuide: withActIds(req.guide) }, result: 'ok' as const }
+      })
+    } catch (e) {
+      return fail(errText(e))
+    }
+    if (out.result === 'gone') return { ok: false, reason: 'gone' }
+    if (out.result === 'ids') return fail('The request does not match this proposal.')
+    if (out.result === 'conflict') return { ok: false, reason: 'conflict', message: GUIDED_ACT_CONFLICT_MESSAGE, canForce: false }
+    return { ok: true, warnings: [] }
+  }
+
+  /**
+   * 0.59.0 (14): saves (or with null removes) the act guide. `basis` must still be the stored guide (else a conflict).
+   * Renamed acts are relabelled in the outline first (every chapter with the old name, each expected unchanged), then
+   * one plan.json write stores the guide and relabels the pending proposals: the cards' and redos' proposed acts, and
+   * the redo and scene bases of the chapters relabelled in step 1 only. Either step failing leaves a state that saving
+   * the same request again finishes (after a failed plan write, the bases of the chapters relabelled then stay old: those
+   * proposals are stale); a rename to another renamed act's old name is refused so the retry never relabels twice.
+   */
+  const saveActGuide = async (req: GuidedSaveActGuideRequest): Promise<GuidedSaveActGuideResult> => {
+    const conflict: GuidedSaveActGuideResult = { ok: false, reason: 'conflict', message: GUIDED_ACT_CONFLICT_MESSAGE }
+    const st = await writable(req.folder)
+    const folder = st.folder
+    const g = await store.read(folder)
+    if (g.damaged) throw new Error(`${g.damaged} Nothing was changed.`)
+    if (!g.story) throw new Error(NOT_GUIDED_MESSAGE)
+    const pr = await store.readPlan(folder)
+    if (!pr.plan) throw new Error(`${pr.damaged} Nothing was changed.`)
+    if (!sameActGuide(req.basis, actGuideOf(pr.plan))) return conflict
+    const renames = actRenames(req.basis, req.guide)
+    if (actRenameClash(renames)) throw new Error(GUIDED_ACT_RENAME_SWAP_MESSAGE)
+    // ---- 1. the outline: every chapter labelled with a renamed act's old name gets the new name
+    const relabel = relabelOps(st.outline, renames)
+    // The chapters this save relabels: only their proposals' bases follow the rename (a stale one stays stale).
+    const relabeled = new Set(relabel.ops.flatMap((op) => (op.op === 'setChapter' ? [op.chapterId] : [])))
+    if (relabel.ops.length > 0) {
+      const outlinePatch = novel.outlinePatch?.bind(novel)
+      if (!outlinePatch) throw new Error('Saving the act guide is not available.')
+      try {
+        await outlinePatch(folder, relabel.ops, relabel.expect)
+      } catch (e) {
+        if (conflictOf(e)) return conflict
+        throw e
+      }
+    }
+    // ---- 2. plan.json: the guide (basis checked again on the chain) and the pending proposals' labels
+    const after = relabel.ops.length > 0 ? (await novel.projectState(folder)).outline : st.outline
+    const out = await store.updatePlan(folder, after, (plan) => {
+      if (!sameActGuide(req.basis, actGuideOf(plan))) return { plan: null, result: false }
+      // The same guide again (no new act, nothing renamed): nothing to write.
+      if (renames.size === 0 && !(req.guide?.list ?? []).some((a) => a.id === '') && sameActGuide(req.guide, actGuideOf(plan))) {
+        return { plan: null, result: true }
+      }
+      const { actGuide: _old, ...rest } = relabelPendingProposals(plan, renames, relabeled)
+      void _old
+      return { plan: req.guide ? { ...(rest as GuidedPlanFile), actGuide: withActIds(req.guide) } : (rest as GuidedPlanFile), result: true }
+    })
+    if (!out.result) return conflict
+    return { ok: true, plan: prunePlan(out.plan, after), relabeled: relabel.ops.length }
   }
 
   /** Accept, steps 1-6 of docs/guided-writing-design.md 10.2 (on the project's queue, as the caller's origin). */
@@ -601,7 +743,10 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
     // S3 (11.1): the scenes with guided work, read from disk for the outline each check runs on. `started` keeps a
     // scene out of the blank and replace sets; `drafted` locks its chapter as written text does.
     let work: GuidedWork = await workOf(folder, st)
-    const opsFor = (s: NovelProjectState): PlanApplyOps => planApplyOps({ outline: s.outline, words: s.words, proposal, request: req, wordsPerScene }, work.started, work.drafted)
+    // 0.59.0 (14): new chapters go into their acts (the guide as accepted now).
+    const actGuide = actGuideOf(pr.plan)
+    const opsFor = (s: NovelProjectState): PlanApplyOps =>
+      planApplyOps({ outline: s.outline, words: s.words, proposal, request: req, wordsPerScene, actGuide }, work.started, work.drafted)
     const written = (s: NovelProjectState): number | null => {
       if (proposal.kind !== 'scenes') return null
       const f = findChapter(s.outline, proposal.chapterId)
@@ -727,10 +872,15 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
   const dropProposal = async (folder: string, proposalId: unknown): Promise<void> => {
     if (!isProposalId(proposalId)) throw new Error('That proposal id is not valid.')
     const st = await writable(folder)
-    await store.updatePlan(st.folder, st.outline, (plan) => ({
-      plan: findProposal(plan, proposalId) ? removeProposals(plan, [{ id: proposalId, how: 'rejected' }], st.outline) : null,
-      result: undefined
-    }))
+    await store.updatePlan(st.folder, st.outline, (plan) => {
+      // 0.59.0 (14): Discard of the act suggestion.
+      if (actProposalOf(plan)?.id === proposalId) {
+        const { actProposal: _old, ...rest } = plan
+        void _old
+        return { plan: rest as GuidedPlanFile, result: undefined }
+      }
+      return { plan: findProposal(plan, proposalId) ? removeProposals(plan, [{ id: proposalId, how: 'rejected' }], st.outline) : null, result: undefined }
+    })
   }
 
   const clearCheck = async (folder: string): Promise<void> => {
@@ -973,6 +1123,16 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
     },
     'guided:planJobs': async (_owner, folder) => runs.planList(folderArg(folder)),
     'guided:applyProposal': async (owner, raw) => {
+      // 0.59.0 (14): an act suggestion's Accept is plan.json only.
+      if (isRecord(raw) && raw.kind === 'acts') {
+        let acts: GuidedActsApplyRequest
+        try {
+          acts = checkActsApplyRequest(raw)
+        } catch (e) {
+          return { ok: false, reason: 'error', error: errText(e) } satisfies GuidedApplyResult
+        }
+        return serial(acts.folder, () => runAs(origin(owner), () => applyActs(acts)))
+      }
       let req: GuidedApplyRequest
       try {
         req = checkApplyRequest(raw)
@@ -987,6 +1147,11 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
     'guided:setChapterScenes': async (owner, raw) => {
       const req = checkChapterScenesRequest(raw)
       return serial(req.folder, () => runAs(origin(owner), () => setChapterScenes(req)))
+    },
+    // ---- 0.59.0 (docs/guided-writing-design.md 14)
+    'guided:saveActGuide': async (owner, raw) => {
+      const req = checkSaveActGuideRequest(raw)
+      return serial(req.folder, () => runAs(origin(owner), () => saveActGuide(req)))
     },
     // ---- S3 (docs/guided-writing-design.md 11.3)
     // Reads write nothing and take no queue (11.2); every changing call runs on the per-project queue, as the caller.

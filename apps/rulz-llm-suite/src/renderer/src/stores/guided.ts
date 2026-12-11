@@ -66,6 +66,10 @@ export type GuidedPane =
   | { kind: 'wizard'; key: string }
   /** S2: the chapter guide. */
   | { kind: 'chapters' }
+  /** 0.59.0: the Canon rules form. */
+  | { kind: 'canon' }
+  /** 0.59.0: the Act guide. */
+  | { kind: 'acts' }
   /** S2: Ready to write. */
   | { kind: 'ready' }
   /** What Start writing opens: the scene loop of the next scene (S3). */
@@ -165,6 +169,8 @@ interface GuidedState {
   openWizard: (template: GuidedTemplateId, entryId?: string) => void
   openNew: (template: GuidedTemplateId, card?: GuidedSuggestCard) => void
   openChapters: () => void
+  openCanon: () => void
+  openActs: () => void
   openReady: () => void
   openWrite: () => void
   /** S3: opens the scene loop of a scene (a scene row of the chapter guide, Start this scene). */
@@ -600,6 +606,18 @@ export const useGuided = create<GuidedState>((set, get) => {
     openChapters: () => {
       const before = paneKey()
       set({ pane: { kind: 'chapters' } })
+      dropIfClean(before)
+    },
+
+    openCanon: () => {
+      const before = paneKey()
+      set({ pane: { kind: 'canon' } })
+      dropIfClean(before)
+    },
+
+    openActs: () => {
+      const before = paneKey()
+      set({ pane: { kind: 'acts' } })
       dropIfClean(before)
     },
 

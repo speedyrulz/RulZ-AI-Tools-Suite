@@ -290,8 +290,13 @@ export class GuidedStore {
       const old = now.story.setup
       const sameScenes = (): boolean =>
         old.scenesPerChapter === setup.scenesPerChapter && JSON.stringify(old.sceneRange ?? null) === JSON.stringify(setup.sceneRange ?? null)
+      // 0.59.0 (14): canonRules (a list) is compared by value too.
       const same = (Object.keys(clean) as (keyof GuidedSetup)[]).every((k) =>
-        k === 'sceneRange' || k === 'scenesPerChapter' ? sameScenes() : old[k] === setup[k]
+        k === 'sceneRange' || k === 'scenesPerChapter'
+          ? sameScenes()
+          : k === 'canonRules'
+            ? JSON.stringify(old.canonRules ?? null) === JSON.stringify(setup.canonRules ?? null)
+            : old[k] === setup[k]
       )
       if (same) return now.story
       const next: GuidedStory = { ...now.story, rev: now.story.rev + 1, setup }

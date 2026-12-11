@@ -6,15 +6,23 @@
 import type { NovelChapter, NovelOutline, NovelProjectState, NovelScene, OutlineExpect, OutlineOp, SceneField } from './novel'
 import { findChapter, findScene, isBlankChapter, isBlankScene, OutlineConflictError } from './novelOutline'
 import {
+  GUIDED_ACT_LIMITS,
+  GUIDED_ACT_OVERFULL_MESSAGE,
+  GUIDED_ACT_UNMATCHED_MESSAGE,
+  GUIDED_ACTS_FULL_MESSAGE,
   GUIDED_OVERVIEW_ID,
   GUIDED_PLAN_FORMAT,
   GUIDED_PLAN_LIMITS,
   GUIDED_SCENE_RANGE_MESSAGE,
   GUIDED_SIZE_LIMITS,
+  guidedActSumMessage,
   guidedEntryLists,
   hasFirstChapter,
   isSceneRange,
   sceneRangeOf,
+  type GuidedAct,
+  type GuidedActGuide,
+  type GuidedActProposal,
   type GuidedApplyRequest,
   type GuidedChaptersProposal,
   type GuidedChapterText,
@@ -23,6 +31,7 @@ import {
   type GuidedOpenTarget,
   type GuidedPlanFile,
   type GuidedProposal,
+  type GuidedProposedAct,
   type GuidedRedoProposal,
   type GuidedReplaceBasis,
   type GuidedSceneRange,
@@ -421,6 +430,11 @@ export interface PlanApplyInput {
   request: GuidedApplyRequest
   /** storySize(setup).wordsPerScene, read at Accept time; every new scene's targetWords. */
   wordsPerScene: number
+  /**
+   * 0.59.0 (14): the accepted act guide (actGuideOf(plan) read at Accept time). With one, each chapter card is placed
+   * by its act (actInsertIndex); without one (or for a card whose label matches no act), at the end as before.
+   */
+  actGuide?: GuidedActGuide | null
 }
 
 export interface PlanApplyOps {
@@ -459,7 +473,8 @@ function checkKeys(given: string[], allowed: string[], what: string): void {
  * and OutlineConflictError when the scene list's chapter is gone.
  *
  * - chapters: per kept card addChapter(key, sceneKey, title, at the end) + setChapter act + summary; then
- *   removeBlankChapter for every chapter blank now. No expect.
+ *   removeBlankChapter for every chapter blank now. No expect. 0.59.0 (14): with `actGuide`, a card whose label names
+ *   an act goes after the last chapter of that act, else before the first chapter of a later act, else at the end.
  * - redo: setChapter title, act, summary of that chapter only; expect the three fields equal `basis`.
  * - scenes: per scene addScene(key, title, at the end, beats) + setScene pov, present, targetWords, status 'beats';
  *   then removeBlankScene for the chapter's blank scenes. Expect the chapter's scene ids = basis.sceneIds and each
@@ -483,12 +498,20 @@ export function planApplyOps(input: PlanApplyInput, started?: ReadonlySet<string
     checkKeys(request.chapters.map((c) => c.key), proposal.chapters.map((c) => c.key), 'chapter')
     const sceneKeyOf = new Map(proposal.chapters.map((c) => [c.key, c.sceneKey]))
     const ops: OutlineOp[] = []
+    // 0.59.0 (14): with an act guide, the act index of every chapter as the adds go in (-1: none or a placeholder).
+    const guide = input.actGuide ?? null
+    const acts = guide ? outline.chapters.map((c) => (countsTowardAct(c, words, started) ? actIndexOf(guide, c.act) : -1)) : null
     for (const c of request.chapters) {
       tooLong(c.title, L.title, 'A chapter title')
       tooLong(c.act, L.title, 'An act label')
       tooLong(c.summary, L.synopsis, 'A chapter synopsis')
       const sceneKey = sceneKeyOf.get(c.key) as string
-      ops.push({ op: 'addChapter', chapterId: c.key, sceneId: sceneKey, title: c.title, index: null })
+      let index: number | null = null
+      if (acts && guide) {
+        index = actInsertIndex(acts, actIndexOf(guide, c.act))
+        acts.splice(index ?? acts.length, 0, actIndexOf(guide, c.act))
+      }
+      ops.push({ op: 'addChapter', chapterId: c.key, sceneId: sceneKey, title: c.title, index })
       ops.push({ op: 'setChapter', chapterId: c.key, field: 'act', value: c.act })
       ops.push({ op: 'setChapter', chapterId: c.key, field: 'summary', value: c.summary })
     }
@@ -566,6 +589,347 @@ export function planApplyOps(input: PlanApplyInput, started?: ReadonlySet<string
   }
 
   throw new Error('The request does not match this proposal.')
+}
+
+// ---------------------------------------------------------------------------------------------
+// 0.59.0: the act guide (guided-writing-design.md 14)
+// ---------------------------------------------------------------------------------------------
+
+const ACT_ID = /^a-[0-9a-z]{10}$/
+
+/** A random act id such as "a-k3f9x2a8b1". */
+export function newActId(): string {
+  const bytes = new Uint8Array(10)
+  globalThis.crypto.getRandomValues(bytes)
+  let out = ''
+  for (const b of bytes) out += ID_ALPHABET[b % ID_ALPHABET.length]
+  return `a-${out}`
+}
+
+export function isActId(value: unknown): value is string {
+  return typeof value === 'string' && ACT_ID.test(value)
+}
+
+/** An act name or a chapter's act label as they are matched: trimmed and lower-cased. */
+export function actKey(name: string): string {
+  return name.trim().toLowerCase()
+}
+
+/**
+ * Why an act guide cannot be stored, as a sentence, or null when it can: split 'model' or 'author'; 1-20 acts; each
+ * with a valid unique id ("" too with `newIds`: an act main gives an id), a name of 1-120 characters on one line (unique
+ * by actKey) and a summary of 1-2,000 characters (both trimmed); with split 'author' a whole-number count 1-100 (with
+ * 'model' the counts are not read). The sum of the counts is not checked here (authorPlanCheck does, when planning).
+ */
+export function actGuideProblem(raw: unknown, opts: { newIds?: boolean } = {}): string | null {
+  const A = GUIDED_ACT_LIMITS
+  if (!isRecord(raw)) return 'The act guide is missing.'
+  if (raw.split !== 'model' && raw.split !== 'author') return 'Chapters per act must be "model" or "author".'
+  if (!Array.isArray(raw.list) || raw.list.length < 1 || raw.list.length > A.acts) return `An act guide has 1 to ${A.acts} acts.`
+  const ids = new Set<string>()
+  const names = new Set<string>()
+  for (const a of raw.list) {
+    if (!isRecord(a)) return 'An act is not valid.'
+    if (!(isActId(a.id) || (opts.newIds && a.id === ''))) return 'An act id is not valid.'
+    if (a.id !== '') {
+      if (ids.has(a.id as string)) return 'An act is listed twice.'
+      ids.add(a.id as string)
+    }
+    const name = typeof a.name === 'string' ? a.name.trim() : ''
+    if (!name || name.length > A.name || /[\r\n]/.test(name)) return `Every act needs a name of 1 to ${A.name} characters on one line.`
+    if (names.has(actKey(name))) return `Two acts have the same name: ${name}.`
+    names.add(actKey(name))
+    const summary = typeof a.summary === 'string' ? a.summary.trim() : ''
+    if (!summary || summary.length > A.summary) return `Say what happens in every act, in 1 to ${A.summary.toLocaleString('en-US')} characters.`
+    if (raw.split === 'author') {
+      const n = a.chapters
+      if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > A.chapters) return `Each act's chapters must be a whole number from 1 to ${A.chapters}.`
+    }
+  }
+  return null
+}
+
+/** A clean copy of a guide actGuideProblem accepted: names and summaries trimmed, counts null with split 'model'. */
+export function cleanActGuide(guide: GuidedActGuide): GuidedActGuide {
+  return {
+    split: guide.split,
+    list: guide.list.map((a) => ({ id: a.id, name: a.name.trim(), summary: a.summary.trim(), chapters: guide.split === 'author' ? a.chapters : null }))
+  }
+}
+
+/** The accepted act guide of a plan (clean), or null when there is none or the stored one is not valid. */
+export function actGuideOf(plan: Pick<GuidedPlanFile, 'actGuide'> | null | undefined): GuidedActGuide | null {
+  const raw = plan?.actGuide
+  if (raw === undefined || raw === null) return null
+  return actGuideProblem(raw) === null ? cleanActGuide(raw as GuidedActGuide) : null
+}
+
+/** Whether two guides (or nulls) are the same, ids included. */
+export function sameActGuide(a: GuidedActGuide | null, b: GuidedActGuide | null): boolean {
+  return JSON.stringify(a ? cleanActGuide(a) : null) === JSON.stringify(b ? cleanActGuide(b) : null)
+}
+
+/**
+ * The pending act suggestion of a plan, or null when there is none or it is not valid (a kind 'acts' object with a
+ * proposal id, 1-20 acts each with an act id and a name and summary as text, and a basis that is null or a valid guide).
+ */
+export function actProposalOf(plan: Pick<GuidedPlanFile, 'actProposal'> | null | undefined): GuidedActProposal | null {
+  const raw = plan?.actProposal
+  if (!isRecord(raw) || raw.kind !== 'acts' || !isProposalId(raw.id)) return null
+  if (!Array.isArray(raw.acts) || raw.acts.length < 1 || raw.acts.length > GUIDED_ACT_LIMITS.acts) return null
+  const acts: GuidedProposedAct[] = []
+  for (const a of raw.acts) {
+    if (!isRecord(a) || !isActId(a.id) || typeof a.name !== 'string' || typeof a.summary !== 'string') return null
+    acts.push({ id: a.id, name: a.name, summary: a.summary })
+  }
+  const basisRaw = isRecord(raw.basis) ? raw.basis.acts : undefined
+  if (basisRaw !== null && actGuideProblem(basisRaw) !== null) return null
+  const text = (v: unknown): string => (typeof v === 'string' ? v : '')
+  return {
+    kind: 'acts',
+    id: raw.id,
+    jobId: text(raw.jobId),
+    at: text(raw.at),
+    modelId: text(raw.modelId),
+    note: text(raw.note),
+    warnings: strings(raw.warnings),
+    basis: { acts: basisRaw === null ? null : cleanActGuide(basisRaw as GuidedActGuide) },
+    acts
+  }
+}
+
+/** The 0-based index of the act a chapter label names (actKey), or -1. */
+export function actIndexOf(guide: GuidedActGuide, label: string): number {
+  const k = actKey(label)
+  return k === '' ? -1 : guide.list.findIndex((a) => actKey(a.name) === k)
+}
+
+/**
+ * Whether a chapter counts toward its act: every chapter but a placeholder (a default title, no synopsis and only blank
+ * scenes, as novelOutline.ts isBlankChapter, whatever its act label). `started` as in isBlankChapter.
+ */
+export function countsTowardAct(chapter: NovelChapter, words: Record<string, number>, started?: ReadonlySet<string>): boolean {
+  return !isBlankChapter({ ...chapter, act: '' }, words, started)
+}
+
+/**
+ * Where to add a chapter of act `act` (an index into `acts`, the act index of each chapter in outline order, -1 for
+ * none): after the last chapter of that act, else before the first chapter of a later act, else at the end (null). An
+ * act of -1 goes at the end.
+ */
+export function actInsertIndex(acts: readonly number[], act: number): number | null {
+  if (act < 0) return null
+  const last = acts.lastIndexOf(act)
+  const at = last >= 0 ? last + 1 : acts.findIndex((x) => x > act)
+  return at < 0 || at >= acts.length ? null : at
+}
+
+/** One act heading of the chapter guide; `act` null = GUIDED_OTHER_CHAPTERS_LABEL. */
+export interface GuidedActGroup {
+  act: GuidedAct | null
+  /** The act's 0-based place in the guide; null for the other chapters. */
+  index: number | null
+  /** The chapters under the heading, in outline order (placeholders included). */
+  chapterIds: string[]
+  /** The chapters that count toward the act (placeholders left out); the "{have} of {count} chapters" number. */
+  have: number
+}
+
+/**
+ * The chapter guide grouped by act (14): one group per act in guide order (empty ones too), each chapter under the
+ * act its label names (actKey), in outline order; the chapters whose label names no act in a last group with `act`
+ * null (only when there are some). `outOfOrder`: counted chapters do not follow the guide's order (a chapter of an
+ * earlier act after one of a later act), GUIDED_ACT_ORDER_WARNING.
+ */
+export function actGroups(
+  guide: GuidedActGuide,
+  outline: NovelOutline,
+  words: Record<string, number>,
+  started?: ReadonlySet<string>
+): { groups: GuidedActGroup[]; outOfOrder: boolean } {
+  const groups: GuidedActGroup[] = guide.list.map((a, i) => ({ act: a, index: i, chapterIds: [], have: 0 }))
+  const other: GuidedActGroup = { act: null, index: null, chapterIds: [], have: 0 }
+  let highest = -1
+  let outOfOrder = false
+  for (const c of outline.chapters) {
+    const i = actIndexOf(guide, c.act)
+    const counted = countsTowardAct(c, words, started)
+    const g = i >= 0 ? groups[i] : other
+    g.chapterIds.push(c.id)
+    if (counted) g.have++
+    if (i >= 0 && counted) {
+      if (i < highest) outOfOrder = true
+      highest = Math.max(highest, i)
+    }
+  }
+  if (other.chapterIds.length > 0) groups.push(other)
+  return { groups, outOfOrder }
+}
+
+/** Per act (guide order) the chapters that count toward it, and the counted chapters whose label names no act. */
+export function actCounts(
+  guide: GuidedActGuide,
+  outline: NovelOutline,
+  words: Record<string, number>,
+  started?: ReadonlySet<string>
+): { have: number[]; unmatched: string[] } {
+  const have = guide.list.map(() => 0)
+  const unmatched: string[] = []
+  for (const c of outline.chapters) {
+    if (!countsTowardAct(c, words, started)) continue
+    const i = actIndexOf(guide, c.act)
+    if (i >= 0) have[i]++
+    else unmatched.push(c.id)
+  }
+  return { have, unmatched }
+}
+
+export type AuthorPlanCheck =
+  /** `remaining`: new chapters per act (guide order); `total` their sum (1 or more). */
+  | { ok: true; remaining: number[]; total: number }
+  /**
+   * unmatched: a counted chapter names no act; overfull: `overfull` acts (ids) have more chapters than their count
+   * ("Match the counts to the chapters", matchActCounts); sum: the counts add up to `sum`, not the story's chapters
+   * ("Use {sum} chapters"); full: every act has its chapters.
+   */
+  | { ok: false; problem: 'unmatched' | 'overfull' | 'sum' | 'full'; message: string; sum: number; overfull: string[] }
+
+/**
+ * Plan chapters with split 'author' (14): refused (in this order) while a counted chapter's label names no act, an act
+ * has more chapters than its count, the counts do not add up to the story's chapters (`storyChapters`,
+ * storySize(setup).chapters), or no act has room. Else each act's remaining chapters.
+ */
+export function authorPlanCheck(
+  guide: GuidedActGuide,
+  outline: NovelOutline,
+  words: Record<string, number>,
+  storyChapters: number,
+  started?: ReadonlySet<string>
+): AuthorPlanCheck {
+  const { have, unmatched } = actCounts(guide, outline, words, started)
+  const counts = guide.list.map((a) => a.chapters ?? 0)
+  const sum = counts.reduce((t, n) => t + n, 0)
+  const overfull = guide.list.filter((_a, i) => have[i] > counts[i]).map((a) => a.id)
+  const fail = (problem: 'unmatched' | 'overfull' | 'sum' | 'full', message: string): AuthorPlanCheck => ({ ok: false, problem, message, sum, overfull })
+  if (unmatched.length > 0) return fail('unmatched', GUIDED_ACT_UNMATCHED_MESSAGE)
+  if (overfull.length > 0) return fail('overfull', GUIDED_ACT_OVERFULL_MESSAGE)
+  if (sum !== storyChapters) return fail('sum', guidedActSumMessage(storyChapters))
+  const remaining = counts.map((n, i) => Math.max(0, n - have[i]))
+  const total = remaining.reduce((t, n) => t + n, 0)
+  if (total === 0) return fail('full', GUIDED_ACTS_FULL_MESSAGE)
+  return { ok: true, remaining, total }
+}
+
+/** "Match the counts to the chapters": each act with more chapters than its count gets that many (split 'author'). */
+export function matchActCounts(guide: GuidedActGuide, outline: NovelOutline, words: Record<string, number>, started?: ReadonlySet<string>): GuidedActGuide {
+  const { have } = actCounts(guide, outline, words, started)
+  return { ...guide, list: guide.list.map((a, i) => (a.chapters !== null && have[i] > a.chapters ? { ...a, chapters: have[i] } : { ...a })) }
+}
+
+/**
+ * The renames of a guide save (14): for each act kept (same id) under another name, its old name's actKey → the new
+ * name (trimmed). A case-only change is a rename too. Empty when there is nothing to relabel.
+ */
+export function actRenames(basis: GuidedActGuide | null, next: GuidedActGuide | null): Map<string, string> {
+  const out = new Map<string, string>()
+  if (!basis || !next) return out
+  for (const a of next.list) {
+    const old = basis.list.find((b) => b.id === a.id)
+    if (old && old.name.trim() !== a.name.trim()) out.set(actKey(old.name), a.name.trim())
+  }
+  return out
+}
+
+/**
+ * Whether a save renames an act to the old name of another act renamed in the same save (a swap or a chain, A to B
+ * while B becomes C). Refused (GUIDED_ACT_RENAME_SWAP_MESSAGE): the outline is relabelled before plan.json is written,
+ * and saving again after a failed plan.json write would relabel those chapters a second time.
+ */
+export function actRenameClash(renames: Map<string, string>): boolean {
+  for (const [oldKey, name] of renames) {
+    const k = actKey(name)
+    if (k !== oldKey && renames.has(k)) return true
+  }
+  return false
+}
+
+/**
+ * The outline ops of a rename: every chapter whose label's actKey is renamed gets the new name (one map, one pass),
+ * each expected to still have its label as read. Swaps and chains are refused before this (actRenameClash).
+ */
+export function relabelOps(outline: NovelOutline, renames: Map<string, string>): { ops: OutlineOp[]; expect: OutlineExpect[] } {
+  const ops: OutlineOp[] = []
+  const expect: OutlineExpect[] = []
+  if (renames.size === 0) return { ops, expect }
+  for (const c of outline.chapters) {
+    const to = renames.get(actKey(c.act))
+    if (to === undefined || c.act === to) continue
+    ops.push({ op: 'setChapter', chapterId: c.id, field: 'act', value: to })
+    expect.push({ chapter: c.id, field: 'act', value: c.act })
+  }
+  return { ops, expect }
+}
+
+/**
+ * A copy of the plan with a rename applied to the pending proposals (14). Each chapter card's act and each redo's
+ * proposed act name an act, so they follow the rename. A redo's basis and a scene list's basis chapterKey are what the
+ * outline chapter looked like: they change only for the chapters this save relabelled in the outline (`relabeled`, the
+ * chapter ids of relabelOps' ops). A proposal made before the author changed that chapter's label by hand, or a
+ * chapter relabelled by an earlier save whose plan write failed, keeps its old basis and stays stale (a conflict on
+ * Accept). Only labels whose actKey is renamed change.
+ */
+export function relabelPendingProposals(plan: GuidedPlanFile, renames: Map<string, string>, relabeled: ReadonlySet<string>): GuidedPlanFile {
+  if (renames.size === 0) return plan
+  const to = (label: string): string => renames.get(actKey(label)) ?? label
+  const rekey = (key: string): string => {
+    try {
+      const parts: unknown = JSON.parse(key)
+      if (!Array.isArray(parts) || parts.length !== 3 || !parts.every((p) => typeof p === 'string')) return key
+      const [title, act, summary] = parts as string[]
+      return renames.has(actKey(act)) ? chapterKey({ title, act: to(act), summary }) : key
+    } catch {
+      return key
+    }
+  }
+  return {
+    ...plan,
+    chapters: plan.chapters ? { ...plan.chapters, chapters: plan.chapters.chapters.map((c) => ({ ...c, act: to(c.act) })) } : plan.chapters,
+    redo: plan.redo.map((p) => ({
+      ...p,
+      basis: relabeled.has(p.chapterId) ? { ...p.basis, act: to(p.basis.act) } : p.basis,
+      chapter: { ...p.chapter, act: to(p.chapter.act) }
+    })),
+    scenes: plan.scenes.map((p) => (relabeled.has(p.chapterId) ? { ...p, basis: { ...p.basis, chapterKey: rekey(p.basis.chapterKey) } } : p))
+  }
+}
+
+/** cyrb53: a fast 53-bit string hash (pure JS, the same on the phone), as 14 hex digits. */
+function hash53(text: string): string {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 2654435761)
+    h2 = Math.imul(h2 ^ ch, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, '0')
+}
+
+/**
+ * The Story check's `basis` (14): a hash of the act guide (split, names, summaries and counts; not the ids) and the
+ * canon rules, or undefined when there are neither (a check then has no basis, as before 0.59.0).
+ */
+export function actsCanonHash(guide: GuidedActGuide | null, rules: readonly string[]): string | undefined {
+  if (!guide && rules.length === 0) return undefined
+  const acts = guide ? { split: guide.split, list: guide.list.map((a) => [a.name.trim(), a.summary.trim(), guide.split === 'author' ? a.chapters : null]) } : null
+  return `h${hash53(JSON.stringify({ acts, rules }))}`
+}
+
+/** The check was made with another act guide or other canon rules than these (GUIDED_STALE_CHECK_MESSAGE). */
+export function storyCheckStale(check: Pick<GuidedStoryCheck, 'basis'>, guide: GuidedActGuide | null, rules: readonly string[]): boolean {
+  return (typeof check.basis === 'string' ? check.basis : undefined) !== actsCanonHash(guide, rules)
 }
 
 // ---------------------------------------------------------------------------------------------

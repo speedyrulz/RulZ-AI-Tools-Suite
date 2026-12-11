@@ -2,6 +2,7 @@ import { toast } from 'sonner'
 import { create } from 'zustand'
 import {
   DEFAULT_GUIDED_SETUP,
+  GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE,
   GUIDED_OVERVIEW_ID,
   GUIDED_PHONE_UPDATE_MESSAGE,
   GUIDED_STALE_MESSAGE,
@@ -40,6 +41,7 @@ import {
   useDefaultSize,
   type GuidedForm
 } from '../lib/guidedForm'
+import { canonDirty, canonPatch, canonProblem, canonSaved, canonWaiting, keepCanonMine, openCanon, rebaseCanon, takeCanonTheirs, type CanonForm } from '../lib/guidedCanon'
 import { routeFor } from '../lib/guidedPlan'
 import { link } from '../lib/remote'
 import { listenForGuidedPlanChanges, useGuidedPlan } from './guidedPlan'
@@ -54,8 +56,8 @@ export function guidedError(e: unknown): string {
 
 export const isJobRunning = (job: GuidedJob): boolean => ['queued', 'waiting', 'writing'].includes(job.status)
 
-/** guide = the chapter guide, ready = Ready to write (guided writing S2). */
-export type GuidedScreen = 'checklist' | 'list' | 'form' | 'guide' | 'ready'
+/** guide = the chapter guide, ready = Ready to write (guided writing S2); canon and acts = Canon rules and the Act guide (0.59.0). */
+export type GuidedScreen = 'checklist' | 'list' | 'form' | 'guide' | 'ready' | 'canon' | 'acts'
 
 const sameFolder = (a: string, b: string): boolean => a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase()
 
@@ -79,6 +81,8 @@ interface GuidedStore {
   form: GuidedForm | null
   formLoading: boolean
   formError: string
+  /** The Canon rules text area (screen 'canon'); null when it is not open. */
+  canon: CanonForm | null
   saving: boolean
   /** The file changed on another screen while this form was open. */
   conflict: { diskHash: string; diskText: string; entryId: string | null } | null
@@ -107,6 +111,17 @@ interface GuidedStore {
   closeList: () => void
   showGuide: () => void
   showReady: () => void
+  /** 0.59.0: the Act guide screen, and the Canon rules screen (its text starts as the saved rules). */
+  showActs: () => void
+  showCanon: () => void
+  /** Leaves Canon rules: the typed text is dropped (the screen asks first when it holds changes). */
+  closeCanon: () => void
+  setCanonText: (text: string) => void
+  /** Rules another screen saved while text was typed: take them (drops the text) or keep the text over them. */
+  useCanonTheirs: () => void
+  keepCanonMine: () => void
+  /** Saves the rules through the setup path, with `canonRules` only; false when nothing was saved. */
+  saveCanon: () => Promise<boolean>
   /** Fix it and Open: goes where the target says; Back returns to `from`. */
   openTarget: (target: GuidedOpenTarget, from: 'guide' | 'ready') => Promise<boolean>
   /** A scene list names someone who is not in the bible: opens a new character with that name; Back returns to the guide. */
@@ -170,6 +185,7 @@ const FRESH = {
   form: null,
   formLoading: false,
   formError: '',
+  canon: null,
   saving: false,
   conflict: null,
   jobs: {},
@@ -274,8 +290,9 @@ export const useGuided = create<GuidedStore>((set, get) => {
           link.invoke('guided:planJobs', folder).catch(() => [] as GuidedPlanJob[])
         ])
         if (mine !== seq) return
-        set({ story: got.story, damaged: got.damaged, docs: got.docs, loaded: true, unsupported: false, error: '' })
+        // The plan store (with the capability flags) is set first, so no screen shows "update the computer" before the answer is read.
         useGuidedPlan.getState().applyGet(folder, got)
+        set((s) => ({ story: got.story, damaged: got.damaged, docs: got.docs, loaded: true, unsupported: false, error: '', canon: s.canon ? rebaseCanon(s.canon, got.story) : null }))
         useGuidedPlan.getState().loadJobs(planJobs)
         // S3: the scene rows (step marks, next scene) and the open scene after a reconnect. A 0.53.0 computer refuses the
         // channel; the scene store then says so and everything from S1 and S2 keeps working (11.8).
@@ -321,11 +338,39 @@ export const useGuided = create<GuidedStore>((set, get) => {
       }
     },
 
-    showChecklist: () => set({ screen: 'checklist', listTemplate: null, returnScreen: null }),
+    showChecklist: () => set({ screen: 'checklist', listTemplate: null, returnScreen: null, canon: null }),
     showList: (template) => set({ screen: 'list', listTemplate: template }),
     closeList: () => set((s) => ({ screen: s.returnScreen ?? 'checklist', listTemplate: null, returnScreen: null })),
     showGuide: () => set({ screen: 'guide', listTemplate: null, returnScreen: null }),
     showReady: () => set({ screen: 'ready', listTemplate: null, returnScreen: null }),
+    showActs: () => set({ screen: 'acts', listTemplate: null, returnScreen: null }),
+
+    showCanon: () => set((s) => ({ screen: 'canon', listTemplate: null, returnScreen: null, canon: openCanon(s.story) })),
+    closeCanon: () => set({ screen: 'checklist', canon: null }),
+    setCanonText: (text) => set((s) => (s.canon ? { canon: { ...s.canon, text } } : {})),
+    useCanonTheirs: () => set((s) => (s.canon ? { canon: takeCanonTheirs(s.canon) } : {})),
+    keepCanonMine: () => set((s) => (s.canon ? { canon: keepCanonMine(s.canon) } : {})),
+
+    saveCanon: async () => {
+      const c = get().canon
+      if (!c) return false
+      // Checked when it is sent: a screen opened before the flag changed must not send `canonRules` to an older computer.
+      if (!useGuidedPlan.getState().actsCanon) {
+        toast.error(GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE)
+        return false
+      }
+      // Rules saved on another screen wait for Use these or Keep mine: no silent overwrite.
+      if (canonWaiting(c) || canonProblem(c)) return false
+      const patch = canonPatch(c)
+      if (!patch) return false
+      const ok = await get().saveSettings(patch)
+      if (!ok) return false
+      // What was typed while the save ran stays; the rules sent are the new "before".
+      const now = get().canon
+      if (now) set({ canon: canonSaved(now, patch.canonRules ?? []) })
+      toast.success('Saved.')
+      return true
+    },
 
     openTarget: async (target, from) => {
       const route = routeFor(target)
@@ -531,7 +576,8 @@ export const useGuided = create<GuidedStore>((set, get) => {
     askLeave: () => {
       const f = get().form
       // Edited proposal cards are unsaved text too (they only live on the phone until Accept).
-      if ((!f || !isFormDirty(f)) && !useGuidedPlan.getState().hasEdits()) return Promise.resolve(true)
+      // The typed Canon rules and an edited act suggestion are unsaved text too.
+      if ((!f || !isFormDirty(f)) && !(get().screen === 'canon' && canonDirty(get().canon)) && !useGuidedPlan.getState().hasEdits()) return Promise.resolve(true)
       return new Promise<boolean>((resolve) => set({ leaveAsk: resolve }))
     },
 
@@ -662,7 +708,8 @@ export const useGuided = create<GuidedStore>((set, get) => {
       const folder = get().folder
       if (!folder || !sameFolder(folder, change.folder)) return
       const story = change.story
-      set({ story })
+      // Canon rules typed here stay the author's; the rules they did not change follow the other screen.
+      set((s) => ({ story, canon: s.canon ? rebaseCanon(s.canon, story) : null }))
       // S3: a continuity Undo or Edit elsewhere changed saved details: read the scene list and the open scene again.
       if (change.kind === 'scenes') void useGuidedScene.getState().catchUp()
       if (!story) return

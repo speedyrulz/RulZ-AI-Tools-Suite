@@ -167,7 +167,33 @@ export interface AssistPromptInput {
   context: string
   /** Names and aliases already in the bible (Suggest asks for new ones). */
   taken?: string[]
+  /** 0.59.0 (14): the story's canon rules (canonRulesOf); every kind but Describe my style gets canonBlock(). */
+  canon?: readonly string[]
 }
+
+/**
+ * 0.59.0 (guided-writing-design.md 14): the canon rules block of every guided planning and writing request, or '' with
+ * no rules (the request is then exactly what it was). A rule cannot end the block: a <canon_rules> or </canon_rules>
+ * tag inside one is written with square brackets.
+ */
+export function canonBlock(rules: readonly string[]): string {
+  if (rules.length === 0) return ''
+  const safe = (rule: string): string => rule.replace(/<\s*(\/?)\s*canon_rules\s*>/gi, (_m, slash: string) => `[${slash}canon_rules]`)
+  return [
+    '## Canon rules',
+    'The author has established these rules for this story. Follow every rule when planning or writing. Do not invent an ' +
+      'exception. If the task asks for a check, report a supported conflict with a rule instead of changing the rule.',
+    '',
+    '<canon_rules>',
+    ...rules.map((r, i) => `${i + 1}. ${safe(r)}`),
+    '</canon_rules>'
+  ].join('\n')
+}
+
+/** 0.59.0 (14): what a guided scene Check adds after its task when there are canon rules. */
+export const SCENE_CHECK_CANON_TASK =
+  'Check the scene against every canon rule. For an apparent break, quote the relevant scene text, explain the conflict, ' +
+  'and put the exact rule in conflictsWith. Report only supported conflicts.'
 
 const PASTED_WORDS = 3000
 
@@ -315,7 +341,8 @@ export function buildAssistPrompt(input: AssistPromptInput): AssistPrompt {
   const { req, context } = input
   const tpl = GUIDED_TEMPLATES[req.template]
   const form = formText(req)
-  const notes = context.trim() ? `Story notes:\n\n${context.trim()}` : 'Story notes: none yet.'
+  // 0.59.0 (14): the canon rules follow the story notes ('' without rules, so the text is what it was).
+  const notes = joinBlocks(context.trim() ? `Story notes:\n\n${context.trim()}` : 'Story notes: none yet.', req.kind === 'describeStyle' ? '' : canonBlock(input.canon ?? []))
   switch (req.kind) {
     case 'fill': {
       const empty = emptyFieldsOf(req)
