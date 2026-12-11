@@ -34,7 +34,9 @@ from . import guide as G
 from . import seeds as S
 
 GIB = 1024 ** 3
-MIN_STEPS = 30  # a clock shorter than this says little (warm-up, the first compile): not used
+SKIP_SHARE = 0.15  # of a clock's steps skipped before measuring (the first compile, early samples and probes)
+SKIP_MIN = 20  # ... and at least this many
+MIN_MEASURED = 200  # steps a clock must still have after the skip (or 10% of this run's steps: the larger)
 WARN_SHARE = 0.8  # of the free disk space
 SWAP_WITHIN = 2  # blocks a comparable run's block swap may differ by
 RANK_WITHIN = 2.0  # factor a comparable run's rank may differ by
@@ -47,7 +49,7 @@ DEFAULTS = {"transformer_quant": "auto", "batch_size": 1, "gradient_accumulation
             "network_type": "lora", "optimizer": "adamw", "finetune": False, "dora": False, "multi_gpu": "off",
             "background_kept": "all", "block_swap": 0, "lora_rank": 16, "id_loss_weight": 0.0, "resolution": 1024,
             "lokr_factor": 8, "oft_block_size": 32, "boft_stages": 2, "finetune_extract_ranks": [64],
-            "save_every": 250, "keep_checkpoints": 0, "keep_states": 1, "save_state": True, "save_state_every": 0}
+            "save_every": 250, "sample_every": 250, "probe_every": 0, "keep_checkpoints": 0, "keep_states": 1, "save_state": True, "save_state_every": 0}
 
 
 def line(text: str, level: str = "unknown", basis: str = "") -> dict:
@@ -76,12 +78,15 @@ def number(x, default=0.0) -> float:
 def largest_mp(c: dict) -> float:
     """The largest resolution the run trains at, in megapixels: its own resolutions (else its `resolution` side) and
     any dataset's own."""
-    sizes = [number(x, 0.0) for x in (c.get("resolutions") or []) if not isinstance(x, bool)]
+    side = number(value(c, "resolution"), 1024.0)
+    own = [number(x, 0.0) for x in (c.get("resolutions") or []) if not isinstance(x, bool)]
+    sizes = list(own)
     for d in c.get("datasets") or []:
         if isinstance(d, dict):
-            sizes += [number(x, 0.0) for x in (d.get("resolutions") or []) if not isinstance(x, bool)]
+            theirs = [number(x, 0.0) for x in (d.get("resolutions") or []) if not isinstance(x, bool)]
+            # (a dataset with none of its own trains at the run's: its `resolutions`, else its `resolution`)
+            sizes += theirs or own or [side * side / 1e6]
     if not sizes:
-        side = number(value(c, "resolution"), 1024.0)
         sizes = [side * side / 1e6]
     return max(sizes)
 
@@ -95,7 +100,29 @@ def same_adapter_size(a: dict, b: dict) -> bool:
     keys = ("lokr_factor", "oft_block_size", "boft_stages")
     if bool(value(a, "finetune")) or bool(value(b, "finetune")):
         return list(value(a, "finetune_extract_ranks")) == list(value(b, "finetune_extract_ranks"))
-    return all(value(a, k) == value(b, k) for k in keys) and bool(value(a, "dora")) == bool(value(b, "dora"))
+    return (all(value(a, k) == value(b, k) for k in keys) and bool(value(a, "dora")) == bool(value(b, "dora"))
+            and same_layers(a, b))
+
+
+def _blocks(c: dict, key: str) -> str:
+    text = str(c.get(key) or "").strip().lower()
+    return "" if text == "all" else text
+
+
+def same_layers(a: dict, b: dict) -> bool:
+    """Whether two configs put the adapter on the same layers: the target groups and blocks (and the stills' own)."""
+    for key in ("lora_targets", "still_lora_targets"):
+        if sorted(map(str, a.get(key) or [])) != sorted(map(str, b.get(key) or [])):
+            return False
+    return all(_blocks(a, k) == _blocks(b, k) for k in ("lora_blocks", "still_lora_blocks"))
+
+
+def within(a, b, factor: float = 2.0) -> bool:
+    """Two settings within `factor` of each other; 0 only matches 0."""
+    a, b = number(a), number(b)
+    if a <= 0 or b <= 0:
+        return a <= 0 and b <= 0
+    return max(a, b) / min(a, b) <= factor
 
 
 def is_local(rec: dict) -> bool:
@@ -189,17 +216,27 @@ def vram_line(cfg, gpu_rows, rows=None) -> dict:
 
 
 # ---- the time line
-def clock_rates(rec: dict) -> tuple[float, float, int] | None:
-    """(train seconds per step, wall seconds per train second, steps the clock spans) of a record's clock, or None
-    when it has no usable one (trainclock.usable: two rows, not partial) or is shared (a parallel race)."""
+def clock_rates(rec: dict, want_steps: int = 0) -> tuple[float, float, int] | None:
+    """(train seconds per step, wall seconds per train second, steps measured) of a record's clock, measured from the
+    later part of it: the first 15% of its steps (and at least 20) are skipped, as they hold the first compile and the
+    early samples and probes. None when it has no usable clock (trainclock.usable: two rows, not partial), is shared (a
+    parallel race), or fewer than max(MIN_MEASURED, 10% of `want_steps`) steps are left to measure."""
     clock = rec.get("clock")
     if not trainclock.usable(clock) or clock.get("shared"):
         return None
     rows = clock["rows"]
-    steps = int(rows[-1][0]) - int(rows[0][0])
-    train = float(rows[-1][1]) - float(rows[0][1])
-    wall = float(rows[-1][2]) - float(rows[0][2])
-    if steps < MIN_STEPS or train <= 0:
+    first, last = int(rows[0][0]), int(rows[-1][0])
+    start = first + max(SKIP_MIN, math.ceil(SKIP_SHARE * (last - first)))
+    steps = last - start
+    if steps < max(MIN_MEASURED, math.ceil(0.1 * want_steps)):
+        return None
+    t0 = trainclock.seconds_at(start, clock, "train")
+    w0 = trainclock.seconds_at(start, clock, "wall")
+    if t0 is None or w0 is None:
+        return None
+    train = float(rows[-1][1]) - t0
+    wall = float(rows[-1][2]) - w0
+    if train <= 0:
         return None
     return train / steps, max(1.0, wall / train), steps
 
@@ -225,6 +262,14 @@ def time_comparable(cfg: dict, rec: dict, c: dict) -> bool:
     a, b = rank_of(c), rank_of(cfg)
     if not value(cfg, "finetune") and (a <= 0 or b <= 0 or max(a, b) / min(a, b) > RANK_WITHIN):
         return False
+    if not value(cfg, "finetune") and not same_layers(c, cfg):
+        return False
+    # the wall / train ratio depends on sampling, probing and saving: the same overhead, loosely
+    if bool(c.get("sample_prompts")) != bool(cfg.get("sample_prompts")):
+        return False
+    for key in ("sample_every", "probe_every", "save_every"):
+        if not within(value(c, key), value(cfg, key)):
+            return False
     return True
 
 
@@ -248,7 +293,7 @@ def time_line(cfg, cfg_dict: dict, records, count: int) -> dict:
         if not is_local(rec):
             continue
         c = rec_config(rec)
-        rates = clock_rates(rec) if c is not None else None
+        rates = clock_rates(rec, int(cfg.steps)) if c is not None else None
         if c is None or rates is None or not time_comparable(mine, rec, c):
             continue
         found.append((rec, c, rates))
@@ -269,10 +314,12 @@ def time_line(cfg, cfg_dict: dict, records, count: int) -> dict:
     nearest = rec_name(min(found, key=distance)[0])
     span = f"about {hours_text(lo)}" if hi < lo * 1.05 else f"about {hours_text(lo)} to {hours_text(hi)}"
     text = f"{span}{f' for {count} runs' if count > 1 else ''} (from {len(found)} of your runs, nearest: '{nearest}')."
-    basis = (f"Each of your finished runs like this one (same model, GPU, quantization, resolution, batch size, "
-             f"checkpointing, adapter, optimizer, thinning, identity loss, block swap within {SWAP_WITHIN}, rank within "
-             f"{RANK_WITHIN:g}x): its measured seconds per step x {steps} steps x its own wall time per training "
-             "second (its samples and probes included, as it had them)"
+    basis = (f"Each of your finished or stopped runs like this one (same model, GPU, quantization, resolution, batch "
+             f"size, checkpointing, adapter and its layers, optimizer, thinning, identity loss, sampling on or off; "
+             f"block swap within {SWAP_WITHIN}; rank, sample, probe and save intervals within {RANK_WITHIN:g}x): its "
+             f"seconds per step x {steps} steps x its own wall time per training second, both measured after the "
+             f"first {int(SKIP_SHARE * 100)}% of its steps (at least {SKIP_MIN}), over at least {MIN_MEASURED} steps "
+             "(samples and probes included, as it had them)"
              + (f", times {count} runs one after another" if count > 1 else "")
              + ". Model loading, caching and the first compile are not counted.")
     return line(text, "ok", basis)
@@ -442,6 +489,8 @@ class Estimator:
             rc = rec_config(rec)
             if rc is None or not is_local(rec) or family_of(rec, rc) != family or job_dir_of is None:
                 continue
+            if rec.get("state") in ("running", "failed", "error"):
+                continue
             if value(rc, "network_type") != value(c, "network_type") or bool(value(rc, "finetune")) != cfg.finetune:
                 continue
             if not same_adapter_size(rc, c):
@@ -474,10 +523,11 @@ class Estimator:
         n_ckpt = n_steps + 1  # (and the final save)
         parts = [f"{n_ckpt} checkpoint{'s' if n_ckpt != 1 else ''} of {ckpt_each / GIB:.2f} GB"]
         total = n_ckpt * ckpt_each
+        n_prompts = len(cfg.sample_prompts or [])  # (no prompts: the trainer renders no samples)
         pictures = ((steps // cfg.sample_every if cfg.sample_every > 0 else 0) + (1 if cfg.sample_before_training else 0)) \
-            * max(1, len(cfg.sample_prompts or []))
+            * n_prompts
         not_counted = ["model downloads", "caches", "probe pictures"]
-        if cfg.sample_every > 0 or cfg.sample_before_training:
+        if n_prompts > 0 and (cfg.sample_every > 0 or cfg.sample_before_training):
             if pic_each:
                 parts.append(f"{pictures} sample pictures {pictures * pic_each / GIB:.2f} GB")
                 total += pictures * pic_each
@@ -499,7 +549,9 @@ class Estimator:
         total *= count
         sentence = f"about {total / GIB:.1f} GB{f' for {count} runs' if count > 1 else ''} ({', '.join(parts)}"
         sentence += f"{' each' if count > 1 else ''}); {free_text}."
-        basis = (f"Sizes measured in your own runs' folders ({', '.join(f'{n!r}' for n in names[:3])}"
+        basis = (f"Sizes measured in your own finished runs' folders with the same model, adapter type and size "
+                 f"settings, trained layers (targets and blocks) and rank "
+                 f"({', '.join(f'{n!r}' for n in names[:3])}"
                  f"{' and more' if len(names) > 3 else ''}), times what save_every, keep_checkpoints, sample_every and "
                  f"save_state leave. Not counted: {', '.join(not_counted)}.")
         if free is None:

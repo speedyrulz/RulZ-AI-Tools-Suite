@@ -20,7 +20,7 @@ def cfg_of(**kw) -> TrainConfig:
     return TrainConfig(**base)
 
 
-def record(cfg: TrainConfig, *, seconds_per_step=2.0, wall_ratio=1.1, steps=200, job="done_run", folder=None, **over):
+def record(cfg: TrainConfig, *, seconds_per_step=2.0, wall_ratio=1.1, steps=400, job="done_run", folder=None, **over):
     full = cfg.to_dict()
     full.update(over)
     rec = {"id": job, "job": job, "arch": cfg.arch_name(), "state": "done", "config_all": full,
@@ -194,3 +194,73 @@ def test_the_measured_record_is_read_again_only_when_it_changed(tmp_path, monkey
     measured.RECORD_FILE.write_text("[ ]  ", encoding="utf-8")  # (another size)
     est.measured()
     assert len(loads) == 2
+
+
+def test_the_clock_is_measured_after_its_first_part():
+    cfg = cfg_of()
+    slow_start = record(cfg)
+    slow_start["clock"] = {"rows": [[0, 0.0, 0.0], [20, 1000.0, 1100.0], [420, 1800.0, 2000.0]]}
+    sps, ratio, steps = E.clock_rates(slow_start, 1000)  # (the whole clock would say 4.3 s a step)
+    assert abs(sps - 2.0) < 0.01 and steps == 357 and 1.0 < ratio < 1.3
+    smoke = record(cfg, steps=40)  # a 40-step smoke test measures nothing
+    assert E.clock_rates(smoke, 1000) is None
+    assert E.clock_rates(record(cfg, steps=200), 1000) is None  # 170 measured steps: under 200
+    assert E.clock_rates(record(cfg, steps=400), 5000) is None  # 10% of a 5000-step run is 500 steps
+    assert E.estimate(cfg, None, records=[smoke], gpu_rows=GPU)["time"]["level"] == "unknown"
+
+
+def layered(cfg, **over):
+    full = cfg.to_dict()
+    full.update(over)
+    return full
+
+
+def test_disk_needs_the_same_trained_layers_and_a_finished_run(tmp_path):
+    cfg = cfg_of(steps=100, save_every=50, sample_every=0, save_state=False, output_dir=str(tmp_path))
+    done = tmp_path / "old_run"
+    done.mkdir()
+    (done / "old_run_000050.safetensors").write_bytes(b"x" * 1000)
+    ask = dict(job_dir_of=lambda r, rs: done, gpu_rows=GPU, free_bytes=lambda p: (10 * E.GIB, "T:"))
+    same = record(cfg, job="old_run")
+    assert E.estimate(cfg, None, records=[same], **ask)["disk"]["level"] == "ok"
+    for over in ({"lora_targets": ["attn"]}, {"lora_blocks": "0-5"}, {"still_lora_targets": ["ffn"]}):
+        rec = record(cfg, job="old_run", **over)
+        assert E.estimate(cfg, None, records=[rec], **ask)["disk"]["level"] == "unknown", over
+    for state in ("failed", "error", "running"):
+        rec = record(cfg, job="old_run")
+        rec["state"] = state
+        assert E.estimate(cfg, None, records=[rec], **ask)["disk"]["level"] == "unknown", state
+
+
+def test_no_sample_prompts_means_no_sample_pictures(tmp_path):
+    done = tmp_path / "old_run"
+    (done / "samples").mkdir(parents=True)
+    (done / "old_run_000050.safetensors").write_bytes(b"x" * 1000)
+    (done / "samples" / "a.png").write_bytes(b"x" * 500)
+    ask = dict(job_dir_of=lambda r, rs: done, gpu_rows=GPU, free_bytes=lambda p: (10 * E.GIB, "T:"))
+    base = dict(steps=100, save_every=50, sample_every=50, save_state=False, output_dir=str(tmp_path))
+    none = cfg_of(sample_prompts=[], **base)
+    text = E.estimate(none, None, records=[record(none, job="old_run")], **ask)["disk"]["text"]
+    assert "sample pictures" not in text
+    some = cfg_of(sample_prompts=["a", "b"], **base)
+    text = E.estimate(some, None, records=[record(some, job="old_run")], **ask)["disk"]["text"]
+    assert "4 sample pictures" in text
+
+
+def test_time_compares_the_sampling_probing_and_saving_overhead_and_layers():
+    cfg = cfg_of(sample_prompts=["a"], sample_every=250, save_every=250, probe_every=0)
+    ok = E.estimate(cfg, None, records=[record(cfg)], gpu_rows=GPU)["time"]["level"]
+    assert ok == "ok"
+    for over in ({"sample_prompts": []}, {"sample_every": 0}, {"sample_every": 25}, {"probe_every": 50},
+                 {"save_every": 25}, {"lora_blocks": "0-5"}, {"lora_targets": ["attn"]}):
+        level = E.estimate(cfg, None, records=[record(cfg, **over)], gpu_rows=GPU)["time"]["level"]
+        assert level == "unknown", over
+    near = record(cfg, sample_every=400, save_every=500)  # (within 2x)
+    assert E.estimate(cfg, None, records=[near], gpu_rows=GPU)["time"]["level"] == "ok"
+
+
+def test_a_dataset_without_resolutions_trains_at_the_runs_resolution():
+    c = {"resolutions": [], "resolution": 1024, "datasets": [{"path": "a", "resolutions": [0.25]}, {"path": "b"}]}
+    assert abs(E.largest_mp(c) - 1024 * 1024 / 1e6) < 1e-9
+    c2 = {"resolutions": [0.5], "datasets": [{"path": "a", "resolutions": [0.25]}, {"path": "b"}]}
+    assert E.largest_mp(c2) == 0.5
