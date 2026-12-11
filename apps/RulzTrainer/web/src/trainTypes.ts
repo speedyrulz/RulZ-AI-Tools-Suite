@@ -60,6 +60,114 @@ export interface Schema {
   settings: SchemaSetting[]
   /** Every control of the form described (draft version 2). */
   controls: Record<string, ControlSpec>
+  /** The Guided view's fixed texts (release 3a). A server without them has no Guided view. */
+  guide?: GuideCatalog
+}
+
+// ---------------------------------------------------------------- Guided (release 3a)
+
+export interface GuideGoal {
+  id: string
+  /** A Material icon name from the classic Wizard ("person"); the page maps it to a Lucide one. */
+  icon: string
+  title: string
+  text: string
+  kind?: string | null
+}
+
+export interface GuideFocus {
+  id: string
+  icon: string
+  title: string
+  text: string
+  note: string
+}
+
+export interface GuideExtra {
+  key: string
+  group: string
+  title: string
+  /** An evidence id (a key of `guide.evidence`). */
+  badge: string
+  badge_text: string
+  badge_tip: string
+  short: string
+  what: string
+  tested: string
+  cost: string
+  control: string
+  options?: Record<string, unknown>
+  off?: unknown
+  /** The extra's own settings: the draft's keys that show once it is on. */
+  sub: string[]
+}
+
+export interface GuideCatalog {
+  goals: GuideGoal[]
+  focuses: GuideFocus[]
+  evidence: Record<string, { badge: string; text: string }>
+  extra_groups: string[]
+  likeness_groups?: string[]
+  extras: GuideExtra[]
+}
+
+export interface GuideGpu {
+  index: number
+  name: string
+  /** MB, as `nvidia-smi` gives it (32607.0 for a 32 GB card). */
+  total: number
+}
+
+export interface GuideScan {
+  images: number
+  captioned: number
+  median_mp: number | null
+  outliers: number
+  missing: number
+}
+
+export interface GuideState {
+  goal: string
+  focus: string
+  set_up: boolean
+  extras_yes: boolean | null
+  extras_open: boolean
+  family?: string | null
+  model_auto?: unknown
+  extras: Record<string, { shown: boolean; on: boolean; off: boolean }>
+  gpus: GuideGpu[]
+  scan: GuideScan | null
+}
+
+export interface Offer {
+  key: string
+  value: unknown
+  /** The value as the classic Wizard shows it. */
+  text: string
+  reason: string
+  applied: boolean
+  /** Use makes the key follow the app again. */
+  auto: boolean
+  /** The control is shown now. */
+  visible: boolean
+}
+
+/** `GET /api/v1/recipes`: the built-in three (the goals) first, then the owner's by name. */
+export interface RecipeInfo {
+  id: string
+  name: string
+  builtin: boolean
+  text?: string
+  icon?: string
+  goal?: string
+  created?: string
+  /** An own recipe: how many settings it holds. */
+  count?: number
+}
+
+export interface RecipeList {
+  recipes: RecipeInfo[]
+  unreadable: string[]
 }
 
 export type OptionPair = [unknown, string]
@@ -104,6 +212,9 @@ export interface Draft {
   undo?: { what: string; rev: number } | null
   notices?: Notice[]
   errors?: string[]
+  /** Release 3a: the Guide's state and its recommendations. */
+  guide?: GuideState
+  offers?: Offer[]
 }
 
 export interface Skipped {

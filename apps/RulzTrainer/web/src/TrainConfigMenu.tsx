@@ -2,6 +2,7 @@
 // Undo, Reset, and the two moves between this page and the classic one. Each answer is shown as the page's note.
 import { useRef, useState, type ReactNode } from 'react'
 import * as I from './icons'
+import { saveRecipe } from './guideCalls'
 import { toast } from './toast'
 import { configCalls, dismissNote, loadedNote, readyToDownload, showNote, useNote } from './trainActions'
 import { useTrain } from './trainCtx'
@@ -186,6 +187,60 @@ function SaveDialog({ onClose }: { onClose: () => void }) {
   )
 }
 
+/** Save the settings as a recipe: a name; when the server says it is taken, "Replace?" and the same call with `replace`. */
+export function RecipeDialog({ onClose }: { onClose: () => void }) {
+  const [name, setName] = useState('')
+  const [err, setErr] = useState<string | null>(null)
+  const [replace, setReplace] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const go = async (again: boolean) => {
+    const n = name.trim()
+    if (busy || !n) return
+    setBusy(true)
+    setErr(null)
+    const r = await saveRecipe(n, again)
+    setBusy(false)
+    if (r.ok) {
+      showNote({ tone: 'ok', message: r.data.message || `Saved the recipe ${n}`, lines: [], lists: [] })
+      onClose()
+      return
+    }
+    if (r.status === 409 && r.code === 'exists') {
+      setReplace((r.body as { message?: string } | undefined)?.message ?? `A recipe named ${n} exists.`)
+      return
+    }
+    setErr(r.message)
+  }
+  return (
+    <Dialog
+      title={replace ? 'Replace the recipe?' : 'Save as a recipe'}
+      desc={replace ?? 'A recipe keeps the settings you changed, without the ones that belong to one run (folders, trigger word, model link). Apply it from Guided.'}
+      onClose={onClose}
+      foot={replace ? (
+        <>
+          <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setReplace(null)}>Keep the recipe</button>
+          <button type="button" className="rz-btn rz-btn--secondary" data-autofocus disabled={busy} onClick={() => void go(true)}>{busy ? 'Saving...' : 'Replace'}</button>
+        </>
+      ) : (
+        <>
+          <button type="button" className="rz-btn rz-btn--secondary" onClick={onClose}>Cancel</button>
+          <button type="button" className="rz-btn rz-btn--secondary" disabled={busy || !name.trim()} onClick={() => void go(false)}>{busy ? 'Saving...' : 'Save'}</button>
+        </>
+      )}
+    >
+      {replace && err && <p className="tc-dlg__err" role="alert"><I.Warn className="rz-icon" aria-hidden />{err}</p>}
+      {!replace && (
+        <div className="tc-dlg">
+          <label className="tc-dlg__f"><span>Name</span>
+            <input className="rz-input" data-autofocus aria-label="Recipe name" placeholder="Character, fast" maxLength={120} value={name} onChange={(e) => { setName(e.target.value); setErr(null) }} onKeyDown={(e) => { if (e.key === 'Enter') void go(false) }} />
+          </label>
+          {err && <p className="tc-dlg__err" role="alert"><I.Warn className="rz-icon" aria-hidden />{err}</p>}
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
 function ResetDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const go = async () => {
@@ -213,7 +268,7 @@ function ResetDialog({ onClose }: { onClose: () => void }) {
 
 export function ConfigMenu() {
   const ctx = useTrain()
-  const [dialog, setDialog] = useState<'load' | 'save' | 'reset' | null>(null)
+  const [dialog, setDialog] = useState<'load' | 'save' | 'reset' | 'recipe' | null>(null)
   const [busy, setBusy] = useState(false)
   const file = useRef<HTMLInputElement>(null)
   const undo = useUndo()
@@ -268,6 +323,7 @@ export function ConfigMenu() {
     { label: 'Upload a YAML file...', icon: 'Upload', disabled: busy, onClick: () => file.current?.click() },
     { label: 'Save as a config file...', icon: 'Save', disabled: busy, onClick: () => setDialog('save') },
     { label: 'Download as YAML', icon: 'Download', disabled: busy, onClick: () => void download() },
+    ...(draft.guide ? [{ label: 'Save as a recipe...', icon: 'BookmarkPlus' as const, disabled: busy, onClick: () => setDialog('recipe') }] : []),
     { sep: true, label: '' },
     { label: 'Undo', icon: 'RotateCcw', disabled: busy || undo.busy || !draft.undo, note: draft.undo ? draft.undo.what : 'Nothing to undo', onClick: undo.ask },
     { label: "Reset to the app's values", icon: 'ListX', disabled: busy, onClick: () => setDialog('reset') },
@@ -286,6 +342,7 @@ export function ConfigMenu() {
       {dialog === 'load' && <LoadDialog onClose={() => setDialog(null)} label={label} />}
       {dialog === 'save' && <SaveDialog onClose={() => setDialog(null)} />}
       {dialog === 'reset' && <ResetDialog onClose={() => setDialog(null)} />}
+      {dialog === 'recipe' && <RecipeDialog onClose={() => setDialog(null)} />}
       {undo.dialog}
     </>
   )
