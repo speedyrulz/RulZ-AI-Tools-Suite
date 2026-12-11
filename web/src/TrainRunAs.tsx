@@ -18,31 +18,35 @@ const LABEL = 'Run as'
 
 export function RunAsCard() {
   const { draft } = useTrain()
-  const mode = draft.run_as?.mode === 'seeds' ? 'seeds' : 'one'
+  const serverMode = draft.run_as?.mode === 'seeds' ? 'seeds' : 'one'
   const seeds = draft.run_as?.seeds ?? ''
   // the typed text, the error and the Start hold live in the store: both copies of the card (and a view switch) share them
   const st = useSyncExternalStore(runAsStore.subscribe, runAsStore.getSnapshot)
-  const text = st.typed ?? seeds
-  const err = st.error
-  useEffect(() => { runAsStore.observe(draft.id, mode, seeds) }, [draft.id, mode, seeds])
+  // before the store has synced to this draft (the first render) the box shows the draft's own value
+  const mine = st.id === draft.id
+  const mode = mine ? st.mode : serverMode
+  const text = mine ? st.text : seeds
+  const err = mine ? st.error : null
+  useEffect(() => { runAsStore.sync() }, [draft.id, draft.rev, serverMode, seeds])
   // leaving with text that was never sent: it is sent (the store goes on without this card)
   useEffect(() => () => runAsStore.flush(), [])
   const id = useId()
   const set = draft.run_set
-  const runs = mode === 'seeds' ? set?.runs ?? [] : []
+  const runs = serverMode === 'seeds' ? set?.runs ?? [] : []
   const total = Math.max(set?.count ?? 0, runs.length)
   const hintId = `${id}-hint`
   const errId = `${id}-err`
   return (
-    <section className="gv-card ra" aria-label={LABEL} data-runas={mode}>
+    <section className="gv-card ra" aria-label={LABEL} data-runas={serverMode}>
       <h3 className="gv-card__h"><I.Layers className="rz-icon" aria-hidden />{LABEL}</h3>
       <div className="gv-seg ra__seg" role="group" aria-label={LABEL}>
         {([['one', 'One run'], ['seeds', 'Several seeds']] as const).map(([m, label]) => (
-          <button key={m} type="button" className="gv-seg__b" aria-pressed={mode === m} data-mode={m} onClick={() => { if (mode !== m) runAsStore.write(m, text) }}>
+          <button key={m} type="button" className="gv-seg__b" aria-pressed={mode === m} data-mode={m} onClick={() => { if (mode !== m) runAsStore.setMode(m) }}>
             {label}
           </button>
         ))}
       </div>
+      {err && mode !== 'seeds' && <p className="gv-err" role="alert"><I.Warn className="rz-icon" aria-hidden />{err}</p>}
       {mode === 'seeds' ? (
         <>
           <input

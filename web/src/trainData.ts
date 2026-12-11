@@ -225,7 +225,7 @@ export interface EstimatesState {
 /**
  * GET /api/v1/draft/estimates when the draft first shows, then 600 ms after its id or rev last changed (the first request
  * waits for nothing; once one has started every later one is debounced). One request is out at a time: a change that comes
- * meanwhile waits for it and then asks for the latest. An answer or a failure (a 404 too) counts only for the id:rev it was
+ * meanwhile waits for it and then asks for the latest (once). An answer or a failure (a 404 too) counts only for the id:rev it was
  * asked for, and only while that is still the draft's; the lines of the last good answer stay while the next one loads.
  * Nothing here blocks typing or Start.
  */
@@ -236,20 +236,17 @@ export function useEstimates(draft: Draft | null): EstimatesState {
   keyRef.current = key
   const cur = useRef<{ id: string; rev: number } | null>(null)
   cur.current = draft && key ? { id: draft.id, rev: draft.rev } : null
-  const run = useRef({ inflight: false, queued: false, started: false, missing: false, alive: true, timer: null as ReturnType<typeof setTimeout> | null, abort: null as AbortController | null })
+  const run = useRef({ inflight: false, stale: false, started: false, missing: false, alive: true, timer: null as ReturnType<typeof setTimeout> | null, abort: null as AbortController | null })
   const ask = useCallback(() => {
     const r = run.current
     if (!r.alive || r.missing) return
-    if (r.inflight) {
-      r.queued = true
-      return
-    }
+    if (r.inflight) return
     const want = cur.current
     if (!want) return
     const k = `${want.id}:${want.rev}`
     r.inflight = true
     r.started = true
-    r.queued = false
+    r.stale = false
     const ac = new AbortController()
     r.abort = ac
     setSt((s) => (s.loading ? s : { ...s, loading: true }))
@@ -257,7 +254,8 @@ export function useEstimates(draft: Draft | null): EstimatesState {
       r.inflight = false
       r.abort = null
       if (!r.alive) return
-      if (r.queued) ask()
+      // the draft changed while this was out: one request for the latest rev (never a second one for the same id:rev)
+      if (r.stale) ask()
       else setSt((s) => (s.loading ? { ...s, loading: false } : s))
     }
     getJson<Estimates>(`/api/v1/draft/estimates?id=${encodeURIComponent(want.id)}&rev=${want.rev}`, ac.signal)
@@ -283,6 +281,11 @@ export function useEstimates(draft: Draft | null): EstimatesState {
   useEffect(() => {
     const r = run.current
     if (!key || r.missing) return
+    // one timer only: a request that is out is not joined by a second; it asks for the latest rev when it ends
+    if (r.inflight) {
+      r.stale = true
+      return
+    }
     r.timer = setTimeout(() => { r.timer = null; ask() }, r.started ? ESTIMATES_MS : 0)
     return () => {
       if (r.timer != null) clearTimeout(r.timer)
