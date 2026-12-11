@@ -665,8 +665,9 @@ MODEL_PRESETS["P-H3-Image"] = "PrunaAI/P-H3-Image"
 ARCH_NAMES += ("p_h3_image",)
 ARCH_DEFAULT_TARGETS["p_h3_image"] = _CORE_TARGETS
 ARCH_FULL_SAMPLE["p_h3_image"] = (8, 1.0)  # the checkpoint's own 8-sigma grid, no guidance (no turbo LoRA needed)
+# Since 4.90.0 a full fine-tune keeps it on too ("finetune", as the other H3 models; Fizgig has no P-H3-Image)
 ARCH_TRAINING_ADAPTER["p_h3_image"] = {"repo": "ostris/minimax_h3_training_adapter",
-                                       "file": "p_h3_image_training_adapter_v1.safetensors"}
+                                       "file": "p_h3_image_training_adapter_v1.safetensors", "finetune": True}
 COMFY_REPOS["p_h3_image"] = "PrunaAI/P-H3-Image-Comfy"
 COMFY_DIFFUSION_FILES["PrunaAI/P-H3-Image"] = "diffusion_models/p-h3-image_{quant}.safetensors"
 COMFY_DIFFUSION_QUANTS["p_h3_image"] = ("int8_convrot", "bf16")
@@ -687,8 +688,10 @@ MODEL_PRESETS["MiniMax-H3-Image"] = "MiniMaxAI/MiniMax-H3-Image"
 ARCH_NAMES += ("minimax_h3_image",)
 ARCH_DEFAULT_TARGETS["minimax_h3_image"] = _CORE_TARGETS
 ARCH_FULL_SAMPLE["minimax_h3_image"] = (6, 1.0)  # the checkpoint's own 6 sigmas and heads, no guidance
+# Since 4.90.0 a full fine-tune keeps it on too ("finetune"), as Fizgig fine-tunes this model (with its own adapter)
 ARCH_TRAINING_ADAPTER["minimax_h3_image"] = {"repo": "ostris/minimax_h3_training_adapter",
-                                             "file": "minimax_h3_image_training_adapter_v1.safetensors"}
+                                             "file": "minimax_h3_image_training_adapter_v1.safetensors",
+                                             "finetune": True}
 COMFY_REPOS["minimax_h3_image"] = "Comfy-Org/MiniMax-H3-Image"
 COMFY_DIFFUSION_FILES["MiniMaxAI/MiniMax-H3-Image"] = "diffusion_models/minimax_h3_image_{quant}.safetensors"
 COMFY_DIFFUSION_QUANTS["minimax_h3_image"] = ("int8_convrot", "bf16", "w4a8")
@@ -973,8 +976,8 @@ ARCH_TRAINING_ADAPTER["ideogram46"] = {"repo": "ShootTheSound/Fizgig-Ideogram-4.
 
 def training_adapter_in_finetune(family: str, cfg=None) -> bool:
     """Whether a full fine-tune of this family keeps its training adapter (auto or a file) on, as Fizgig trains them:
-    Ideogram 4.6, MiniMax H3, Qwen-Image 2.1 and Z-Image Turbo (cfg: the config, whose variant decides Z-Image; Base,
-    or no config, gives False);
+    Ideogram 4.6, MiniMax H3, MiniMax-H3-Image, P-H3-Image, Qwen-Image 2.1 and Z-Image Turbo (cfg: the config, whose
+    variant decides Z-Image; Base, or no config, gives False);
     every other family's fine-tune trains without one."""
     if not ARCH_TRAINING_ADAPTER.get(family, {}).get("finetune"):
         return False
