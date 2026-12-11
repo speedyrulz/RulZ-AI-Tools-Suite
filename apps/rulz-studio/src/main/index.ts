@@ -16,6 +16,7 @@ import { createLoraCatalog } from './integrations/loras'
 import { modelLibraryIndexPath } from './integrations/modelLibrary'
 import { createHandlers, registerIpc } from './ipc'
 import { createModelService } from './models'
+import { createPromptHelper } from './promptHelper'
 import { createServerRegistry, detectWsl } from './servers'
 import { loadSettings } from './settings'
 import { makeThumbnail } from './thumbnails'
@@ -303,6 +304,7 @@ async function main(): Promise<void> {
     handoff,
     inputs,
     settings,
+    promptHelper: createPromptHelper({ getSettings: () => settings.get().promptHelper }),
     version: app.getVersion(),
     chooseDirectory: async () => {
       const opts = { title: 'Choose the picture library folder', properties: ['openDirectory' as const, 'createDirectory' as const] }

@@ -38,6 +38,7 @@ APPS = {
     "model-merger": ("rulz-model-merger", "build/icon.png", "build/icon.ico"),
     "model-library": ("RulZ-Model-Library", "assets/icon.png", "assets/icon.ico"),
     "pose-match": ("RulZ-Pose-and-Body-Match", "assets/icon.png", "assets/icon.ico"),
+    "rulz-studio": ("rulz-studio", "build/icon.png", "build/icon.ico"),
 }
 
 IMAGE_REFS = [

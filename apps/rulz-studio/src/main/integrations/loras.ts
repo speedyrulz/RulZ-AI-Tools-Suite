@@ -43,6 +43,13 @@ export function familyFromKeys(keys: string[]): Family | undefined {
   const has = (re: RegExp): boolean => keys.some((k) => re.test(k))
   if (has(/text_fusion\.layerwise_blocks/) || has(/blocks\.\d+\.attn\.gate\./)) return 'krea2'
   if (has(/audio_patch_proj/)) return 'minimax-h3-video'
+  // Ideogram 4 / 4.6 (ComfyUI comfy/ldm/ideogram4/model.py): fused layers.N.attention.qkv, the output Linear is
+  // attention.o (not .out), and the per-block modulation is the lower-case adaln_modulation. Ideogram 4 has the same
+  // names, so its LoRAs are taken as 4.6 here too (a LoRA whose notes name "ideogram-4" is the family 'ideogram').
+  if (has(/(^|[._])layers[._]\d+[._](attention[._]o|adaln_modulation)(?![a-z])/)) return 'ideogram-4.6'
+  // MOSS Image (comfy/ldm/moss_image/model.py): layers.N.proj.{qkv|q,k,v|o|ffn_up_gate|ffn_down}, the shared block
+  // modulation. A LoRA that trains only attention still has layers.N.proj.q/k/v/o or the fused qkv.
+  if (has(/(^|[._])layers[._]\d+[._]proj[._](ffn_up_gate|ffn_down|qkv|q|k|v|o)(?![a-z])/) || has(/(^|[._])shared_block_modulation(?![a-z])/)) return 'moss-image'
   if (has(/content_mode_blocks/)) return 'flux3'
   if (has(/double_blocks\.\d+\.img_attn/) || has(/(^|\.)single_transformer_blocks\./)) return 'flux2-klein'
   if (has(/(^|\.)transformer_blocks\.\d+\.attn\.to_k/) && !has(/single_transformer_blocks/)) return 'qwen-image-2.1'

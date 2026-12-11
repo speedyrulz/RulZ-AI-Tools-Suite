@@ -4,6 +4,7 @@
   "family": "qwen-image-2.1",
   "task": "text-to-image",
   "label": "Qwen-Image 2.1",
+  "promptStyle": "Qwen-Image 2.1 likes long, clear descriptions in natural sentences: the subject, the setting, the light and the style. Put any text that must appear in the picture in quotation marks.",
   "source": "comfyui template image_qwen_image_2_1_t2i (comfyui_workflow_templates 0.11.131), pruned to plain text-to-image: prompt-enhancer branch (TextGenerateV2, its CLIPLoader, switches and string nodes, PreviewAny) and ResolutionSelector removed; prompt and negative prompt are literal inputs of TextEncodeQwenImage21; SaveImageAdvanced replaced by core SaveImage (file names <prefix>_00001_.png). TextEncodeQwenImage21.resolution stays 1024: in ComfyUI's nodes_qwen.py it only scales reference images (and sizes the unused third output), so it does not follow the picture size. Sampler settings are the template's (25 steps, cfg 1, euler, simple); the QwenImage21Cache node stays between the model (with LoRAs) and the sampler.",
   "$comment": "ramGiB: files 7.26 GB + 9.35 GB = 15.5 GiB, rounded up, plus 1. vramMiB is informational and never makes a job wait (dynamic VRAM).",
   "graph": {

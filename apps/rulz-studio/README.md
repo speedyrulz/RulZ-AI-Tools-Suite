@@ -4,8 +4,9 @@ Render pictures with your own models and LoRAs on your own ComfyUI servers, with
 recipe, write a prompt, stack LoRAs, choose how many pictures and on which card, and Studio queues the work over your
 servers, shows live previews and files every result in a gallery that remembers exactly how it was made.
 
-Version **0.3.0** (milestone M3: image edits). Windows, Electron. Not in the launcher yet: install it from the
-GitHub release (`RulZ-Studio-Setup-<version>.exe`).
+Windows, Electron. Install it from RulZ AI Tools Suite's launcher (category ComfyUI), or from the GitHub release
+(`RulZ-Studio-Setup-<version>.exe`). Version 0.5.0 adds Ideogram 4.6 and MOSS Image, the prompt helper and the
+launcher entry.
 
 ## What it needs
 
@@ -23,10 +24,37 @@ GitHub release (`RulZ-Studio-Setup-<version>.exe`).
 | Qwen-Image 2.1 | Qwen-Image 2.1 | 1024 x 1024, 25 steps | Has a negative prompt |
 | Qwen-Image 2.1 Turbo | Qwen-Image 2.1 | 1024 x 1024 | Has a negative prompt |
 | MiniMax H3 Image | MiniMax H3 Image | 1440 x 1440, 6 steps | Needs about 36 GiB of free RAM to load |
+| Ideogram 4.6 | Ideogram 4.6 | 1024 x 1024, 12 steps | Text to image only; no negative prompt; about 19 GiB of RAM (estimate) |
+| MOSS Image (SFT and Base) | MOSS Image | 1024 x 1024, 25 steps | Text to image only; has a negative prompt; skip-layer guidance on, as in ComfyUI's template; about 14 GiB of RAM (estimate) |
 | MiniMax H3 video, text | MiniMax H3 Video | 1024 x 1024, 5 s (124 frames), 6 steps | Video page; RTX 50 card only; about 40 GiB of RAM; has sound |
 | MiniMax H3 video, reference picture | MiniMax H3 Video | 1024 x 1024, 5 s (124 frames), 6 steps | Video page; same needs, plus one reference picture |
 
 Each recipe names default model files; the **Model** picker on the Create page lists the other files the server has.
+The Ideogram 4.6 and MOSS Image recipes follow ComfyUI's own templates and were rendered in a live test on an RTX 5060
+Ti (Ideogram 4.6 about 7 s of sampling, MOSS Image about 18 s, at 1024 x 1024). Their RAM numbers are estimates from
+the file sizes.
+
+## Prompt helper
+
+Next to the prompt on the Create and Video pages are three buttons that ask a model in RulZ LLM Suite (on this PC):
+
+- **Expand** adds detail to a short prompt.
+- **Rewrite for this model** words the prompt the way the recipe's model likes it (each recipe carries a short note).
+- **Variations** asks for 2 to 8 different wordings (the number field beside it). Untick the ones you do not want and
+  press **Generate variations**: Studio queues one picture (or clip) per prompt as one batch, with the other settings
+  unchanged.
+
+Expand and Rewrite replace the prompt text and offer **Undo** until you edit it again. While a request runs the
+buttons are off and **Cancel** stops it. Requests have a two minute limit.
+
+Start LLM Suite's server and share a model in its Developer tab (Studio asks `http://127.0.0.1:1234` by default).
+**Settings, Prompt helper** shows whether it is running, lists the shared models (**Refresh**), and lets you pick the
+model or change the address. With no model picked Studio uses the first local model that is loaded in LLM Suite;
+if none is loaded it says so instead of using another one. The picker lists loaded local models first, then local
+ones that are not loaded (LLM Suite loads them on first use), then cloud ones such as OpenRouter. Only the address in
+Settings is ever asked (a redirect to another address is refused), from Studio's main process, and the prompts and
+answers are not stored. Nothing leaves this PC unless you pick a cloud model yourself: then the prompt goes to that
+provider. If LLM Suite is not running, the buttons say so in one sentence.
 
 Edit recipes (used by the Edit page):
 
@@ -82,7 +110,8 @@ the prompt (other clothes, extra jewellery).
   Grids have a badge and their own filter (**Grids only**); **Show pictures** lists a test's cells, and **Test these
   settings** opens a picture's settings on the Test page. Clips have a film badge with their length and their own
   filter (**Videos only**); see Video below for what the detail view does with them.
-- **Settings:** servers, library folder, RAM safety margin, default card, theme.
+- **Settings:** servers, library folder, RAM safety margin, prompt helper (LLM Suite address and model), default card,
+  theme.
 
 ## Video
 

@@ -21,7 +21,7 @@ const diffusionRecipes = (): Recipe[] => recipes.list().filter((r) => r.family !
 const raw = (id: string): Recipe => JSON.parse(readFileSync(join(RECIPES_DIR, `${id}.json`), 'utf8')) as Recipe
 
 describe('recipes folder', () => {
-  it('has exactly the four text-to-image recipe files and the edit recipes, and they all load', () => {
+  it('has exactly the text-to-image recipe files, the edit recipes and the video recipes, and they all load', () => {
     expect(readdirSync(RECIPES_DIR).filter((f) => f.endsWith('.json')).sort()).toEqual(ALL_IDS.map((i) => `${i}.json`))
     expect(recipes.list().map((r) => r.id).sort()).toEqual(ALL_IDS)
   })
@@ -58,7 +58,8 @@ describe('recipes folder', () => {
       const v = r.variants[0]
       const upscales = r.task === 'upscale' // the upscale recipes with a second pass also name the upscale model
       expect(Object.keys(v.models).sort()).toEqual(upscales ? ['diffusion', 'textEncoder', 'upscale', 'vae'] : ['diffusion', 'textEncoder', 'vae'])
-      expect(v.ramGiB).toBeGreaterThan(15)
+      // MOSS Image is the smallest (about 12 GiB of files, estimated at 14); the others are 16 GiB and more
+      expect(v.ramGiB).toBeGreaterThan(10)
       expect(v.vramMiB).toBe(4096)
     }
     expect(recipe('krea2-turbo-t2i').variants[0].prefersNvfp4).toBe(true)

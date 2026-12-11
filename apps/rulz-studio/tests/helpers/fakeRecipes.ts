@@ -283,6 +283,7 @@ export function createHarness(o: HarnessOptions = {}): Harness {
     disabledServerIds: [],
     ramMarginGiB: 12,
     defaultGpu: 'both',
+    promptHelper: { url: 'http://127.0.0.1:1234', model: '' },
     ...o.settings
   }
   const specs = o.servers ?? [{ name: 'fast' }, { name: 'slow' }]

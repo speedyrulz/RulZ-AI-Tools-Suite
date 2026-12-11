@@ -27,7 +27,7 @@ describe('RulZ ComfyUI Launcher', () => {
   it('has its category, listed last, shared only with the Model Merger', () => {
     expect(CATEGORIES[CATEGORIES.length - 1].name).toBe('ComfyUI')
     expect(app.category).toBe('ComfyUI')
-    expect(CATALOG.filter((a) => a.category === 'ComfyUI').map((a) => a.id)).toEqual(['comfyui-launcher', 'model-merger'])
+    expect(CATALOG.filter((a) => a.category === 'ComfyUI').map((a) => a.id)).toEqual(['comfyui-launcher', 'model-merger', 'rulz-studio'])
     // Every app's category is one the home page lists.
     for (const a of CATALOG) expect(CATEGORIES.map((c) => c.name)).toContain(a.category)
   })

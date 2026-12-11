@@ -29,6 +29,7 @@ const api: StudioApi = {
   models: { list: call('models.list'), loras: call('models.loras'), setTriggers: call('models.setTriggers') },
   queue: {
     submit: call('queue.submit'),
+    submitList: call('queue.submitList'),
     list: call('queue.list'),
     others: call('queue.others'),
     cancel: call('queue.cancel'),
@@ -72,6 +73,7 @@ const api: StudioApi = {
     checkpointGroups: call('tests.checkpointGroups')
   },
   promptSets: { list: call('promptSets.list'), save: call('promptSets.save'), remove: call('promptSets.remove') },
+  promptHelper: { status: call('promptHelper.status'), run: call('promptHelper.run'), cancel: call('promptHelper.cancel') },
   settings: { get: call('settings.get'), set: call('settings.set'), chooseLibraryDir: call('settings.chooseLibraryDir') },
   app: { version: call('app.version'), openExternal: call('app.openExternal') },
   on: {

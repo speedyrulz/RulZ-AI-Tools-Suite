@@ -19,7 +19,7 @@ describe('categories', () => {
     ['Images', ['image-organizer', 'image-tournament', 'rulz-image-crawler', 'image-grid', 'pose-match']],
     ['Video', ['clip-extractor']],
     ['LLM', ['llm-suite', 'coding-agent']],
-    ['ComfyUI', ['comfyui-launcher', 'model-merger']]
+    ['ComfyUI', ['comfyui-launcher', 'model-merger', 'rulz-studio']]
   ])('%s holds exactly these apps', (name, ids) => {
     expect(idsIn(name).sort()).toEqual([...ids].sort())
     expect(idsIn(name)).toHaveLength(ids.length)

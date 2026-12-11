@@ -1,5 +1,7 @@
 import { promptTriggers } from '../../lib/create'
 import { useCreate } from '../../stores/create'
+import { usePromptHelperBusy } from '../../stores/promptHelper'
+import { PromptHelperBar } from '../PromptHelperBar'
 import { Card, Field, Textarea } from '../ui'
 import { useRecipe } from './useRecipe'
 
@@ -8,6 +10,9 @@ export function PromptFields() {
   const values = useCreate((s) => s.values)
   const loras = useCreate((s) => s.loras)
   const setValue = useCreate((s) => s.setValue)
+  const helperBusy = usePromptHelperBusy((s) => s.busy)
+  const count = useCreate((s) => s.count)
+  const generateVariations = useCreate((s) => s.generateVariations)
   const prompt = String(values.prompt ?? '')
   const words = promptTriggers(loras, prompt)
   const hasNegative = cur?.params.some((p) => p.key === 'negative')
@@ -31,9 +36,18 @@ export function PromptFields() {
             rows={5}
             placeholder="Describe the picture"
             value={prompt}
+            readOnly={helperBusy}
             onChange={(e) => setValue('prompt', e.target.value)}
           />
         </Field>
+        <PromptHelperBar
+          prompt={prompt}
+          setPrompt={(t) => setValue('prompt', t)}
+          style={cur?.recipe.promptStyle}
+          kind="image"
+          defaultCount={count}
+          onGenerate={generateVariations}
+        />
         {hasNegative && (
           <Field label="Negative prompt">
             <Textarea

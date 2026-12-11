@@ -1,0 +1,198 @@
+# RulZ Studio
+
+Render pictures with your own models and LoRAs on your own ComfyUI servers, without building workflows. Pick a
+recipe, write a prompt, stack LoRAs, choose how many pictures and on which card, and Studio queues the work over your
+servers, shows live previews and files every result in a gallery that remembers exactly how it was made.
+
+Windows, Electron. Install it from RulZ AI Tools Suite's launcher (category ComfyUI), or from the GitHub release
+(`RulZ-Studio-Setup-<version>.exe`). Version 0.5.0 adds Ideogram 4.6 and MOSS Image, the prompt helper and the
+launcher entry.
+
+## What it needs
+
+- One or more running ComfyUI servers, version 0.48.0 or newer. Studio never starts, stops or restarts them.
+- The models each recipe uses, in the server's model folders (Studio checks before it sends anything and says which
+  file or node is missing).
+- For combined adapter files (OFT + LoRA and the other RulZ layouts): the `RulZOFTLoRALoader` node from
+  ComfyUI-RulZnodes. Plain LoRA, LoKr, LoHa, OFT and BOFT files use ComfyUI's own loader.
+
+## Recipes
+
+| Recipe | Model family | Default size | Notes |
+| --- | --- | --- | --- |
+| Krea 2 Turbo | Krea 2 | 1024 x 1024, 8 steps | Prefers an RTX 50 card (nvfp4) |
+| Qwen-Image 2.1 | Qwen-Image 2.1 | 1024 x 1024, 25 steps | Has a negative prompt |
+| Qwen-Image 2.1 Turbo | Qwen-Image 2.1 | 1024 x 1024 | Has a negative prompt |
+| MiniMax H3 Image | MiniMax H3 Image | 1440 x 1440, 6 steps | Needs about 36 GiB of free RAM to load |
+| Ideogram 4.6 | Ideogram 4.6 | 1024 x 1024, 12 steps | Text to image only; no negative prompt; about 19 GiB of RAM (estimate) |
+| MOSS Image (SFT and Base) | MOSS Image | 1024 x 1024, 25 steps | Text to image only; has a negative prompt; skip-layer guidance on, as in ComfyUI's template; about 14 GiB of RAM (estimate) |
+| MiniMax H3 video, text | MiniMax H3 Video | 1024 x 1024, 5 s (124 frames), 6 steps | Video page; RTX 50 card only; about 40 GiB of RAM; has sound |
+| MiniMax H3 video, reference picture | MiniMax H3 Video | 1024 x 1024, 5 s (124 frames), 6 steps | Video page; same needs, plus one reference picture |
+
+Each recipe names default model files; the **Model** picker on the Create page lists the other files the server has.
+The Ideogram 4.6 and MOSS Image recipes follow ComfyUI's own templates and were rendered in a live test on an RTX 5060
+Ti (Ideogram 4.6 about 7 s of sampling, MOSS Image about 18 s, at 1024 x 1024). Their RAM numbers are estimates from
+the file sizes.
+
+## Prompt helper
+
+Next to the prompt on the Create and Video pages are three buttons that ask a model in RulZ LLM Suite (on this PC):
+
+- **Expand** adds detail to a short prompt.
+- **Rewrite for this model** words the prompt the way the recipe's model likes it (each recipe carries a short note).
+- **Variations** asks for 2 to 8 different wordings (the number field beside it). Untick the ones you do not want and
+  press **Generate variations**: Studio queues one picture (or clip) per prompt as one batch, with the other settings
+  unchanged.
+
+Expand and Rewrite replace the prompt text and offer **Undo** until you edit it again. While a request runs the
+buttons are off and **Cancel** stops it. Requests have a two minute limit.
+
+Start LLM Suite's server and share a model in its Developer tab (Studio asks `http://127.0.0.1:1234` by default).
+**Settings, Prompt helper** shows whether it is running, lists the shared models (**Refresh**), and lets you pick the
+model or change the address. With no model picked Studio uses the first local model that is loaded in LLM Suite;
+if none is loaded it says so instead of using another one. The picker lists loaded local models first, then local
+ones that are not loaded (LLM Suite loads them on first use), then cloud ones such as OpenRouter. Only the address in
+Settings is ever asked (a redirect to another address is refused), from Studio's main process, and the prompts and
+answers are not stored. Nothing leaves this PC unless you pick a cloud model yourself: then the prompt goes to that
+provider. If LLM Suite is not running, the buttons say so in one sentence.
+
+Edit recipes (used by the Edit page):
+
+| Edit | Krea 2 Turbo | Qwen-Image 2.1 and Turbo | MiniMax H3 Image | Model only |
+| --- | --- | --- | --- | --- |
+| Image to image | Yes | Yes | Yes | |
+| Inpaint | Yes | Yes | Yes (weak quality) | |
+| Upscale | Yes | Yes | Yes | 4x-UltraSharpV2, no model pass |
+| Edit with a prompt | | Yes | | |
+
+**Edit with a prompt** is Qwen-Image 2.1 only: Krea 2 ignores the reference picture. Every edit above was rendered in
+a live test. MiniMax H3 Image inpaint keeps every pixel outside the mask, but what it draws inside often strays from
+the prompt (other clothes, extra jewellery).
+
+## Pages
+
+- **Create:** recipe, models, prompt (and negative where the recipe has one), size, seed, steps and sampler, the LoRA
+  stack, batch size (1 to 64), seed mode (random, fixed or counting up) and which card: one server or **Both**. The
+  LoRA list shows only LoRAs that fit the recipe's model family. Each LoRA's trigger words come from Studio's own
+  list, RulZ Model Library or the LoRA's training notes; switch single words off, or edit the list. Trigger words go
+  in front of the prompt, once each.
+- **Edit:** change a picture from the gallery (**Edit** in the detail view) or from a file (**Open a picture...**).
+  Four tabs:
+  - **Image to image:** redraw the whole picture from a prompt. **Denoise** sets how much changes (low keeps more).
+  - **Inpaint:** paint a mask with the brush (eraser, brush size, Undo, Invert, Clear) and only the painted part is
+    redrawn. Studio crops around the mask, renders the crop, and pastes it back with a soft edge. **Grow the mask**
+    (8 px) and **Soft edge** (32 px) set how far the change reaches; every pixel further out stays exactly as it was.
+  - **Upscale:** 4x-UltraSharpV2 scaled to 2x, then a short model pass (about 0.3 denoise) to add detail. Switch the
+    pass off for the model upscale alone. Output is capped at about 4.2 megapixels.
+  - **Edit with a prompt:** describe the change ("make the t-shirt bright red") and Qwen-Image 2.1 edits the picture.
+
+  Results go to the gallery tagged `edit` and `edit: <kind>`, linked to the picture they came from. The Edit page has its own LoRA stack,
+  seed, picture count and card choice; it starts on the card that made the picture.
+- **Video:** make a clip with MiniMax H3. See [Video](#video) below.
+- **Test:** try a LoRA in a grid. Four kinds:
+  - **Strength sweep:** one LoRA at several strengths (0, 0.25, 0.5, 0.75, 1.0, 1.25 by default), same seeds.
+  - **Checkpoint compare:** the files a training run saved (grouped by the step number at the end of the name), or
+    files you pick, as columns.
+  - **X/Y grid:** columns and optional rows over LoRA file, LoRA strength, recipe variant, steps, guidance, sampler,
+    seed, or prompt find-and-replace.
+  - **Prompt set:** a saved list of prompts adds rows (each prompt with each seed). Save, edit and reuse sets.
+
+  The Test page shows the picture count first, asks above 64 and refuses above 400. A test runs on one card (the RTX
+  50 card by default). When it ends, Studio draws one labelled grid picture (columns, rows, test name, recipe, LoRAs
+  and seeds) and files it in the gallery; every cell picture is filed too, tagged with the test. If a picture cannot
+  be loaded, the grid is not saved and the test shows **Draw grid again**. Trash a grid to get a new one.
+- **Queue:** every job with its server, state, live preview and why it is waiting. Cancel one job, one batch or
+  everything.
+- **Gallery:** filter by prompt text, recipe, model family, model file, LoRA, tag, rating and date. The detail view
+  shows every setting. **Use these settings** puts them back on the Create page; **New seed** does the same with a
+  new seed. Rate (stars), tag, move to the Recycle Bin, send pictures to RulZ Image Tournament or RulZ Image Grid,
+  or **Open in ComfyUI** (opens the server's page and shows the file, which carries its workflow, in Explorer).
+  Grids have a badge and their own filter (**Grids only**); **Show pictures** lists a test's cells, and **Test these
+  settings** opens a picture's settings on the Test page. Clips have a film badge with their length and their own
+  filter (**Videos only**); see Video below for what the detail view does with them.
+- **Settings:** servers, library folder, RAM safety margin, prompt helper (LLM Suite address and model), default card,
+  theme.
+
+## Video
+
+The **Video** page (between Edit and Test) makes a clip with MiniMax H3, using the Pika H3 Flex adapter and six
+sampling steps. A 5 second clip took about four minutes in the live tests (231 s for text mode). Two modes:
+
+- **Text:** the prompt alone.
+- **Reference picture:** one picture the clip starts from and keeps the look of. Open a file, or press **Make a
+  video** on a picture in the Gallery. There is no first-frame mode and no extending of a clip.
+
+**Length** is in seconds (1 to 15, default 5). The model takes lengths of 17 k + 5 frames at 24 frames per second, so
+the page rounds up and shows the frames: 5 s is 124 frames, 15 s is 362. The other settings are size presets, a seed
+(random, fixed, or **Same as last**), LoRAs trained for MiniMax H3 video (the adapter file is never offered as a
+LoRA), and under **Advanced** the knots (the six sigma steps, `1000, 750, 500, 250, 100, 40, 0`) and the adapter
+file. The preview pane shows the latest preview frame, the step and the time left; once sampling is over the
+clip is decoded, which is silent for about a minute and shows **Decoding**. The finished clip plays in the pane,
+with its sound.
+
+What it needs:
+
+- An **RTX 50 card** (the text encoder is nvfp4). Studio never sends a clip to another card: a job waits, and a job
+  pinned to another card fails with a message that says so.
+- About **52 GiB of free WSL RAM**: 40 GiB for the models plus the RAM safety margin in Settings (12 GiB by default).
+- On the server: the **WAS node suite** (the `WASPikaH3FlexLoRA` and `WASPikaH3FlexSampling` nodes) and the **Pika H3
+  Flex adapter** file in the server's `loras` folder. The recipe check names whatever is missing.
+
+In the Gallery a clip has a player (with sound), its settings, **Use these settings** and **Same with a new seed** (both
+go back to the Video page), rating, tags and the Recycle Bin. Image Tournament, Image Grid, Edit and Test take
+pictures only, so they are switched off for clips. A clip has no thumbnail file: the tile shows its first frame in a
+small muted player, and shows it only once it scrolls into view. Create, Edit and Test never list the video recipes.
+
+## Servers
+
+Studio reads the servers set up in RulZ ComfyUI Launcher, and you can add others by address. Servers inside WSL
+(and on this PC) are treated as sharing one pool of RAM.
+
+## How jobs are shared out
+
+- **One job at a time per server.** Studio keeps at most one of its jobs waiting in each server's queue, so it can
+  still choose the best server for the next one, and your own ComfyUI jobs are never pushed back by a long list.
+- **RAM rule.** All WSL servers share the WSL VM's memory, and two servers loading big models at once can crash
+  WSL. Before a job that makes a server load models, Studio checks that free WSL RAM covers what the recipe needs
+  plus the safety margin (12 GiB by default), counting what other loads Studio just started still need. If not, the
+  job waits, and the Queue page says why.
+- **Models already loaded.** A server that just finished a Studio job with the same models gets the next one first,
+  but only when the server shows it ran nothing else in between.
+- **Free VRAM is not a rule.** ComfyUI keeps the last models on the card and frees them only when the next job asks,
+  so free VRAM is shown on the Queue page but never makes a job wait.
+- **nvfp4 recipes** (Krea 2 Turbo, MiniMax H3 Image) prefer an RTX 50 card; after that, the server measured faster
+  for that recipe, then the one with fewer jobs. **Video recipes** are stricter: only an RTX 50 card, never another.
+
+## Where things are kept
+
+- Settings, the job list, tests (`tests.json`), prompt sets (`prompt-sets.json`) and Studio's trigger-word list:
+  `%APPDATA%\RulZ Studio\`. A damaged entry in the test or prompt-set file is kept in a `.bad` file next to it.
+- Pictures: the library folder (default: `RulZ Studio` in your Pictures folder), in `Library\<date>\`, each with a
+  `.json` file holding every setting needed to make it again. The gallery's index can be rebuilt from those files
+  (Settings, **Rebuild index**).
+- ComfyUI also keeps its own copy of each picture in its output folder, under `RulZ Studio\`.
+- Pictures and masks an edit reads: the library folder's `Inputs\` folder, one PNG (named by its content hash) plus a
+  `.json` file each. Before an edit runs, Studio uploads them into each server's ComfyUI **input** folder, under
+  `rulz-studio\`. Studio never removes them from there: clear that folder yourself when it gets big.
+- When you change the library folder, Studio **copies** (never moves) the `Inputs\` folder to the new one in the
+  background. The copy resumes after a restart, and quitting waits up to 5 seconds for it. If the old folder is gone
+  or unreadable (an unplugged drive), its inputs are not copied, and a job that needs one fails with "The picture to
+  edit is gone from Studio's input folder": open the picture on the Edit page again.
+
+## Restarts
+
+Jobs are saved before and after each one is sent. After a restart, or if Studio was closed mid-batch, it finds
+finished pictures on the servers and files them, resends jobs a server never received, and carries on with the rest.
+
+## Development
+
+```
+npm install
+npm run dev        # app with hot reload
+npm test           # vitest
+npm run typecheck
+npm run build      # electron-vite build
+npm run build:win  # Windows installer
+```
+
+`STUDIO_NO_SERVERS=1` starts the app without contacting any server.

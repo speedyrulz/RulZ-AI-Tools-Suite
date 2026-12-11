@@ -94,6 +94,68 @@ describe('recipe specifics (hand-checked against the templates)', () => {
     expect(r.loraChain.to).toEqual([{ node: '459:490', input: 'model' }])
   })
 
+  it('every generation recipe has a promptStyle for the prompt helper, and it fits the limit', () => {
+    for (const id of GOLDEN_IDS) {
+      const s = recipe(id).promptStyle
+      expect(typeof s, id).toBe('string')
+      expect(s!.length, id).toBeGreaterThan(40)
+      expect(s!.length, id).toBeLessThanOrEqual(800)
+    }
+  })
+
+  it('Ideogram 4.6: guider takes the model, the scheduler profile is the 4.6 one, size is written to the latent and the scheduler', () => {
+    const r = recipe('ideogram46-t2i')
+    const g = r.graph
+    expect(r.family).toBe('ideogram-4.6')
+    expect(g['2'].inputs.type).toBe('ideogram4')
+    expect(g['12']).toMatchObject({ class_type: 'BasicGuider', inputs: { model: ['1', 0], conditioning: ['9', 0] } })
+    expect(g['15'].inputs).toMatchObject({ steps: 12, mu: 1.25, std: 2.25, alpha: 0.25 })
+    expect(g['10'].inputs.sampler_name).toBe('euler')
+    expect(r.loraChain).toEqual({ from: ['1', 0], to: [{ node: '12', input: 'model' }] })
+    expect(r.params.map((p) => p.key)).toEqual(['prompt', 'seed', 'steps', 'sampler', 'width', 'height'])
+    // no Magic Prompt path and no negative prompt
+    expect(Object.values(g).map((n) => n.class_type).sort()).toEqual(
+      ['BasicGuider', 'CLIPLoader', 'CLIPTextEncode', 'EmptyFlux2LatentImage', 'Ideogram4Scheduler', 'KSamplerSelect', 'RandomNoise', 'SamplerCustomAdvanced', 'SaveImage', 'UNETLoader', 'VAEDecode', 'VAELoader']
+    )
+    const built = recipes.build({ ...goldenSettings(r, 'plain'), values: { prompt: 'x', seed: 1, width: 1248, height: 832, steps: 10 } }, 'job-1', loraInfoFor('plain'))
+    expect(built.graph['17'].inputs).toMatchObject({ width: 1248, height: 832 })
+    expect(built.graph['15'].inputs).toMatchObject({ width: 1248, height: 832, steps: 10 })
+    for (const [w, h] of r.sizes) {
+      expect(w % 16).toBe(0)
+      expect(h % 16).toBe(0)
+      expect((w * h) / 1e6).toBeGreaterThan(0.9)
+      expect((w * h) / 1e6).toBeLessThan(1.3)
+    }
+    expect(r.sizes[0]).toEqual([1024, 1024])
+  })
+
+  it('MOSS Image: skip-layer guidance sits between the model (with LoRAs) and the sampler, as in the templates; SFT and Base differ in the diffusion file only', () => {
+    const r = recipe('moss-image-t2i')
+    const g = r.graph
+    expect(r.family).toBe('moss-image')
+    expect(g['18:2'].inputs.type).toBe('moss_image')
+    expect(g['18:15']).toMatchObject({
+      class_type: 'SkipLayerGuidanceDiTSimple',
+      inputs: { model: ['18:1', 0], double_layers: '', single_layers: '22', start_percent: 0, end_percent: 0.5 }
+    })
+    expect(g['18:7'].inputs).toMatchObject({ steps: 25, cfg: 2.5, sampler_name: 'er_sde', scheduler: 'simple', denoise: 1, model: ['18:15', 0] })
+    expect(g['18:5'].inputs.text).toBe('nsfw, worst quality, bad anatomy, watermark, jpeg artifact')
+    expect(r.loraChain).toEqual({ from: ['18:1', 0], to: [{ node: '18:15', input: 'model' }] })
+    expect(r.variants.map((v) => v.id)).toEqual(['sft', 'base'])
+    expect(r.variants[0].models.diffusion).toBe('moss_image_sft_int8_convrot.safetensors')
+    expect(r.variants[1].models.diffusion).toBe('moss_image_base_int8_convrot.safetensors')
+    const { diffusion: _a, ...sft } = r.variants[0].models
+    const { diffusion: _b, ...base } = r.variants[1].models
+    expect(sft).toEqual(base)
+    const built = recipes.build({ ...goldenSettings(r, 'plain'), variantId: 'base' }, 'job-1', loraInfoFor('plain'))
+    expect(built.graph['18:1'].inputs.unet_name).toBe('moss_image_base_int8_convrot.safetensors')
+    for (const [w, h] of r.sizes) {
+      expect(w % 16).toBe(0)
+      expect(h % 16).toBe(0)
+    }
+    expect(r.sizes[0]).toEqual([1024, 1024])
+  })
+
   it('MiniMax H3 Image: 2 MP-ish default, sizes are multiples of 32, 1 to 4 MP on offer', () => {
     const r = recipe('minimax-h3-image-t2i')
     expect(r.sizes[0]).toEqual([1440, 1440])

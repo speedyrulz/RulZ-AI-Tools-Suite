@@ -12,6 +12,9 @@ import {
   type LoraInfo,
   type ParamKey,
   type PreviewFrame,
+  type PromptHelperRequest,
+  type PromptHelperResult,
+  type PromptHelperStatus,
   type PromptSet,
   type RecipeCheck,
   type RecipeParam,
@@ -96,6 +99,7 @@ export const FAKE_RECIPES: RecipeSummary[] = [
     family: 'krea2',
     label: 'Krea 2 Turbo',
     task: 'text-to-image',
+    promptStyle: 'Krea 2 reads natural sentences: subject, setting, light and mood.',
     params: commonParams(8, 1, 'euler', 'simple'),
     modelSlots: SLOTS,
     variants: [
@@ -289,7 +293,8 @@ const DEFAULT_SETTINGS: StudioSettings = {
   manualServers: [],
   disabledServerIds: [],
   ramMarginGiB: 12,
-  defaultGpu: 'both'
+  defaultGpu: 'both',
+  promptHelper: { url: 'http://127.0.0.1:1234', model: '' }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -498,6 +503,18 @@ export interface FakeState {
   inputs: Record<string, InputInfo>
   /** What the next inputs.pickFile() returns (null = the dialog was cancelled). */
   nextPick: InputInfo | null
+  /** M5: batches sent by queue.submitList. */
+  submittedLists: { jobs: { settings: JobSettings }[]; gpu: string }[]
+  /** M5: the prompt helper. `answer` makes the prompts of a request (or throws a sentence); `hold` keeps requests
+   *  waiting until released (to see the spinner and Cancel); `requests` lists what was asked. */
+  helper: {
+    status: PromptHelperStatus
+    answer: (req: PromptHelperRequest) => string[]
+    error: string | null
+    hold: boolean
+    requests: PromptHelperRequest[]
+    waiting: { req: PromptHelperRequest; release: () => void; cancel: () => void }[]
+  }
 }
 
 export interface FakeControls {
@@ -660,7 +677,27 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
     ],
     savedGrids: {},
     inputs: {},
-    nextPick: null
+    nextPick: null,
+    submittedLists: [],
+    helper: {
+      status: {
+        state: 'running',
+        models: [
+          { id: 'example-model-8b', loaded: true, cloud: false },
+          { id: 'example-model-3b', loaded: false, cloud: false },
+          { id: 'openrouter/example/free-model', loaded: true, cloud: true }
+        ],
+        message: 'Running at http://127.0.0.1:1234, 1 local model loaded.'
+      },
+      answer: (req) =>
+        req.action === 'variations'
+          ? Array.from({ length: req.count ?? 4 }, (_, i) => `${req.prompt}, variation ${i + 1}`)
+          : [req.action === 'expand' ? `${req.prompt}, in rich detail` : `${req.prompt} (rewritten)`],
+      error: null,
+      hold: false,
+      requests: [],
+      waiting: []
+    }
   }
   state.loras.push(...structuredClone(CHECKPOINT_LORAS))
   if (opts.withVideo) {
@@ -852,7 +889,53 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
         return svgDataUrl(ref.slice(6, 18))
       }
     },
+    promptHelper: {
+      async status() {
+        return structuredClone(state.helper.status)
+      },
+      async run(req): Promise<PromptHelperResult> {
+        state.helper.requests.push(structuredClone(req))
+        if (state.helper.hold) {
+          await new Promise<void>((resolve, reject) => {
+            state.helper.waiting.push({
+              req,
+              release: () => resolve(),
+              cancel: () => reject(new Error('Cancelled.'))
+            })
+          })
+          state.helper.waiting = state.helper.waiting.filter((w) => w.req.id !== req.id)
+        }
+        if (state.helper.error) throw new Error(state.helper.error)
+        return { prompts: state.helper.answer(req) }
+      },
+      async cancel(requestId) {
+        state.helper.waiting.find((w) => w.req.id === requestId)?.cancel()
+      }
+    },
     queue: {
+      async submitList(req) {
+        state.submittedLists.push(structuredClone(req))
+        counter++
+        const batchId = `batch-${counter}`
+        const jobIds: string[] = []
+        req.jobs.forEach((j, i) => {
+          const id = `20261210-130000-${String(counter)}${i}`
+          jobIds.push(id)
+          state.jobs.push({
+            id,
+            batchId,
+            index: i,
+            settings: structuredClone(j.settings),
+            sentPrompt: String(j.settings.values.prompt ?? ''),
+            state: 'queued',
+            pinnedServerId: req.gpu === 'both' ? undefined : req.gpu,
+            createdAt: Date.now() + i,
+            resultIds: []
+          })
+        })
+        emitJobs()
+        return { batchId, jobIds }
+      },
       async submit(req) {
         state.submitted.push(structuredClone(req))
         counter++

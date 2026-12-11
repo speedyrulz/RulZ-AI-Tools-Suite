@@ -46,8 +46,8 @@ export function seedForBatch(mode: SeedMode, current: number, rng: () => number 
 /** What the seed field shows after a batch: increment moves past the seeds just used. */
 export function seedAfterBatch(mode: SeedMode, used: number, count: number): number {
   if (mode !== 'increment') return used
-  const next = used + count
-  return next > MAX_SEED ? next % (MAX_SEED + 1) : next
+  // BigInt: used + count can pass Number.MAX_SAFE_INTEGER (MAX_SEED), where a double rounds
+  return Number((BigInt(used) + BigInt(count)) % (BigInt(MAX_SEED) + 1n))
 }
 
 export function clampCount(n: number): number {
@@ -62,7 +62,9 @@ const FAMILY_NAMES: Record<string, string> = {
   krea2: 'Krea 2',
   'qwen-image-2.1': 'Qwen-Image 2.1',
   'minimax-h3-image': 'MiniMax H3 Image',
-  'minimax-h3-video': 'MiniMax H3 Video'
+  'minimax-h3-video': 'MiniMax H3 Video',
+  'ideogram-4.6': 'Ideogram 4.6',
+  'moss-image': 'MOSS Image'
 }
 
 export function familyLabel(family: Family | undefined): string {
@@ -127,7 +129,7 @@ export function defaultValues(recipe: RecipeSummary, variant: RecipeVariant): Pa
 
 // ComfyUI's own names: only a fallback for recipes whose params list no choices.
 export const FALLBACK_CHOICES: Partial<Record<ParamKey, string[]>> = {
-  sampler: ['euler', 'euler_ancestral', 'heun', 'dpmpp_2m', 'dpmpp_2m_sde', 'dpmpp_sde', 'uni_pc', 'lcm', 'ddim'],
+  sampler: ['euler', 'euler_ancestral', 'heun', 'dpmpp_2m', 'dpmpp_2m_sde', 'dpmpp_sde', 'er_sde', 'uni_pc', 'lcm', 'ddim'],
   scheduler: ['simple', 'normal', 'karras', 'exponential', 'sgm_uniform', 'beta', 'ddim_uniform']
 }
 

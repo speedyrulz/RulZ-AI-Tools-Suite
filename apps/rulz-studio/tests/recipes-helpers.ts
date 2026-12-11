@@ -12,7 +12,7 @@ export const FIXTURES_DIR = join(here, 'fixtures')
 export const recipes = createRecipes(RECIPES_DIR)
 export const objectInfo = JSON.parse(readFileSync(join(FIXTURES_DIR, 'object_info.json'), 'utf8')) as Record<string, unknown>
 
-export const RECIPE_IDS = ['krea2-turbo-t2i', 'minimax-h3-image-t2i', 'qwen21-t2i', 'qwen21-turbo-t2i']
+export const RECIPE_IDS = ['ideogram46-t2i', 'krea2-turbo-t2i', 'minimax-h3-image-t2i', 'moss-image-t2i', 'qwen21-t2i', 'qwen21-turbo-t2i']
 /** M4: the two video recipes (text, and one reference picture). */
 export const VIDEO_IDS = ['minimax-h3-video-r2v', 'minimax-h3-video-t2v']
 export const GOLDEN_IDS = [...RECIPE_IDS, ...VIDEO_IDS]

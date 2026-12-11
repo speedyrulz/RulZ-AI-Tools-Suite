@@ -43,9 +43,14 @@ describe('video logic', () => {
     const job = (patch: Partial<Job>): Job => ({ id: 'j', batchId: 'b', index: 0, settings: FAKE_RECIPES[0] as never, sentPrompt: '', state: 'running', createdAt: 0, resultIds: [], ...patch })
     expect(videoTimeLeft(job({ state: 'queued' }), 0)).toBeNull()
     expect(videoTimeLeft(job({}), 0)).toBe('Starting')
-    // 2 of 6 steps in 60 s: 4 more steps at 30 s each
-    expect(videoTimeLeft(job({ sampling: { startedAt: 0 }, progress: { value: 2, max: 6 } }), 60_000)).toBe('2 min left')
-    expect(videoTimeLeft(job({ sampling: { startedAt: 0 }, progress: { value: 5, max: 6 } }), 50_000)).toBe('10 s left')
+    // startedAt is when step 1 had finished: the first report (value 1) has no speed yet
+    expect(videoTimeLeft(job({ sampling: { startedAt: 0 }, progress: { value: 1, max: 6 } }), 5_000)).toBe('Estimating')
+    // report 2 of 6 came 60 s after step 1: 60 s a step, 4 steps left, plus the 60 s decode
+    expect(videoTimeLeft(job({ sampling: { startedAt: 0 }, progress: { value: 2, max: 6 } }), 60_000)).toBe('5 min left')
+    // report 5 of 6 after 50 s: 4 steps done in 50 s (12.5 s each), 1 step left, plus the 60 s decode
+    expect(videoTimeLeft(job({ sampling: { startedAt: 0 }, progress: { value: 5, max: 6 } }), 50_000)).toBe('73 s left')
+    // the case that read 48 s for a 284 s job: 25 steps, step 2 reported 6 s after step 1, now 23 steps left (6 s each) plus the decode
+    expect(videoTimeLeft(job({ sampling: { startedAt: 0 }, progress: { value: 2, max: 25 } }), 6_000)).toBe('3 min left')
     expect(videoTimeLeft(job({ sampling: { startedAt: 0, doneAt: 70_000 }, progress: { value: 6, max: 6 } }), 90_000)).toBe('Decoding')
     expect(videoTimeLeft(job({ state: 'collecting' }), 0)).toBe('Saving')
     expect(formatLeft(0)).toBe('1 s left')

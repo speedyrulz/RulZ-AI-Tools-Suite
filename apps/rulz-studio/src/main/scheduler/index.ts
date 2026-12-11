@@ -1634,6 +1634,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       throw new Error(`A test queues 1 to ${TEST_MAX_CELLS} pictures, not ${entries.length}.`)
     }
     for (const entry of entries) checkInputs(entry.settings)
+    // like submit(): a picture trashed since the clip began only drops the link
+    const sourceItemId =
+      typeof req.sourceItemId === 'string' && req.sourceItemId && deps.library.get(req.sourceItemId) ? req.sourceItemId : undefined
     const t = now()
     const batchId = makeId(t, random, usedBatchIds)
     // the test's own id names its grid picture ('<testId>-1'): no job may get the same id
@@ -1655,7 +1658,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         createdAt: t,
         resultIds: [],
         ...(req.testId ? { testId: req.testId } : {}),
-        ...(tags ? { tags: [...tags] } : {})
+        ...(tags ? { tags: [...tags] } : {}),
+        ...(sourceItemId ? { sourceItemId } : {})
       })
       jobIds.push(id)
     })

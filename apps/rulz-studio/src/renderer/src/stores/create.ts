@@ -1,7 +1,8 @@
-import type {
-  BatchRequest,
-  GpuChoice,
-  JobSettings,
+import {
+  MAX_SEED,
+  type BatchRequest,
+  type GpuChoice,
+  type JobSettings,
   LibraryItem,
   LoraInfo,
   ParamKey,
@@ -34,6 +35,7 @@ import {
   type LoraEntry
 } from '../lib/create'
 import { guard, notifyError, notifyInfo } from '../lib/notify'
+import { variationSeeds } from '../lib/promptHelper'
 import { useApp } from './app'
 import { useCatalog } from './catalog'
 import { isVideoTask } from '@shared/video'
@@ -90,6 +92,8 @@ interface CreateState {
   runCheck: () => Promise<RecipeCheck[] | null>
   scheduleCheck: () => void
   generate: () => Promise<boolean>
+  /** M5: one picture per prompt (the prompt helper's variations), as one batch; the other settings stay. */
+  generateVariations: (prompts: string[]) => Promise<boolean>
   applyItem: (item: LibraryItem) => void
   sameWithNewSeed: (item: LibraryItem) => Promise<boolean>
   variations: (item: LibraryItem) => Promise<boolean>
@@ -300,6 +304,42 @@ export const useCreate = create<CreateState>()((set, get) => {
         const res = await api().queue.submit(req)
         update({ batchId: res.batchId, seed: seedAfterBatch(req.seedMode, seed, req.count), note: null })
         await get().flushSave()
+        return true
+      } catch (e) {
+        notifyError(e)
+        return false
+      } finally {
+        set({ submitting: false })
+      }
+    },
+
+    generateVariations: async (prompts) => {
+      const s = get()
+      if (s.submitting || prompts.length === 0) return false
+      const recipe = currentRecipe(s.recipeId)
+      if (!recipe) return false
+      set({ submitting: true })
+      try {
+        const checks = (await get().runCheck()) ?? get().checks
+        const online = selectOnlineIds(useServers.getState())
+        const gpu = effectiveGpu(get().gpu, online)
+        if (!canGenerate(checks, gpu)) {
+          notifyError(new Error('No server can run this model right now. See the list under the button.'))
+          return false
+        }
+        const first = seedForBatch(get().seedMode, get().seed)
+        const seeds = variationSeeds(get().seedMode, first, prompts.length, MAX_SEED)
+        const jobs: { settings: JobSettings }[] = []
+        for (let i = 0; i < prompts.length; i++) {
+          const settings = get().buildSettings(seeds[i])
+          if (!settings) return false
+          settings.values.prompt = prompts[i]
+          jobs.push({ settings })
+        }
+        const res = await api().queue.submitList({ jobs, gpu })
+        update({ batchId: res.batchId, seed: seedAfterBatch(get().seedMode, first, prompts.length), note: null })
+        await get().flushSave()
+        notifyInfo(`Queued ${prompts.length} ${prompts.length === 1 ? 'picture' : 'pictures'}, one for each prompt. They are in the Queue.`)
         return true
       } catch (e) {
         notifyError(e)

@@ -1,0 +1,392 @@
+{
+  "id": "moss-image-t2i",
+  "version": 1,
+  "family": "moss-image",
+  "task": "text-to-image",
+  "label": "MOSS Image",
+  "promptStyle": "MOSS Image takes long, detailed English prompts (up to about 4000 tokens). Start with the medium and the subject (for example studio photograph of, anime-style illustration of), then describe the subject, the action, the setting, the light and the camera. Put any text that must appear in quotation marks, with real line breaks where lines should break. It also reads tag lists.",
+  "source": "comfyui templates image_moss_image_t2i (SFT) and image_moss_image_base_t2i (Base) (comfyui_workflow_templates 0.11.131), pruned to plain text-to-image: the subgraph's prompt-enhancer branch (TextGenerateV2, its system prompt, the string switch and PreviewAny) and ResolutionSelector removed; the prompt, the negative prompt, the size and the seed are literal inputs. Both templates switch skip-layer guidance on by default (the second ComfySwitchNode is True), so SkipLayerGuidanceDiTSimple stays in the model path with the template's values (double layers empty, single layers 22, start 0, end 0.5). The default negative prompt is the template's. Sampler settings are the template's: 25 steps, cfg 2.5, er_sde, simple, denoise 1 (the model's authors use 50 steps and cfg 3). SFT is the default variant; Base differs only in the diffusion file.",
+  "$comment": "ramGiB: files 5.04 GiB + 6.84 GiB + 0.23 GiB = 12.11 GiB, rounded up, plus 1. ESTIMATE from file sizes, not measured: a live test must correct it. vramMiB is informational and never makes a job wait (dynamic VRAM).",
+  "graph": {
+    "9": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "RulZ Studio/preview",
+        "images": [
+          "18:8",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Save Image"
+      }
+    },
+    "18:1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "moss_image_sft_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "_meta": {
+        "title": "Load Diffusion Model"
+      }
+    },
+    "18:2": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3.5_9b_w4a8_gptq.safetensors",
+        "type": "moss_image",
+        "device": "default"
+      },
+      "_meta": {
+        "title": "Load CLIP"
+      }
+    },
+    "18:3": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "flux2-vae_small.safetensors"
+      },
+      "_meta": {
+        "title": "Load VAE"
+      }
+    },
+    "18:4": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "",
+        "clip": [
+          "18:2",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "CLIP Text Encode (Prompt)"
+      }
+    },
+    "18:5": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "nsfw, worst quality, bad anatomy, watermark, jpeg artifact",
+        "clip": [
+          "18:2",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "CLIP Text Encode (Negative)"
+      }
+    },
+    "18:6": {
+      "class_type": "EmptyFlux2LatentImage",
+      "inputs": {
+        "width": 1024,
+        "height": 1024,
+        "batch_size": 1
+      },
+      "_meta": {
+        "title": "Empty Flux 2 Latent"
+      }
+    },
+    "18:7": {
+      "class_type": "KSampler",
+      "inputs": {
+        "seed": 0,
+        "steps": 25,
+        "cfg": 2.5,
+        "sampler_name": "er_sde",
+        "scheduler": "simple",
+        "denoise": 1,
+        "model": [
+          "18:15",
+          0
+        ],
+        "positive": [
+          "18:4",
+          0
+        ],
+        "negative": [
+          "18:5",
+          0
+        ],
+        "latent_image": [
+          "18:6",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "KSampler"
+      }
+    },
+    "18:8": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "18:7",
+          0
+        ],
+        "vae": [
+          "18:3",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE Decode"
+      }
+    },
+    "18:15": {
+      "class_type": "SkipLayerGuidanceDiTSimple",
+      "inputs": {
+        "model": [
+          "18:1",
+          0
+        ],
+        "double_layers": "",
+        "single_layers": "22",
+        "start_percent": 0,
+        "end_percent": 0.5
+      },
+      "_meta": {
+        "title": "Skip Layer Guidance DiT Simple"
+      }
+    }
+  },
+  "params": [
+    {
+      "key": "prompt",
+      "label": "Prompt",
+      "kind": "text",
+      "targets": [
+        {
+          "node": "18:4",
+          "input": "text"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "key": "negative",
+      "label": "Negative prompt",
+      "kind": "text",
+      "targets": [
+        {
+          "node": "18:5",
+          "input": "text"
+        }
+      ],
+      "default": "nsfw, worst quality, bad anatomy, watermark, jpeg artifact",
+      "advanced": true
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "kind": "seed",
+      "targets": [
+        {
+          "node": "18:7",
+          "input": "seed"
+        }
+      ],
+      "default": 0
+    },
+    {
+      "key": "steps",
+      "label": "Steps",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "18:7",
+          "input": "steps"
+        }
+      ],
+      "default": 25,
+      "min": 1,
+      "max": 100,
+      "step": 1
+    },
+    {
+      "key": "guidance",
+      "label": "Guidance (CFG)",
+      "kind": "float",
+      "targets": [
+        {
+          "node": "18:7",
+          "input": "cfg"
+        }
+      ],
+      "default": 2.5,
+      "min": 0,
+      "max": 30,
+      "step": 0.1,
+      "advanced": true
+    },
+    {
+      "key": "sampler",
+      "label": "Sampler",
+      "kind": "choice",
+      "targets": [
+        {
+          "node": "18:7",
+          "input": "sampler_name"
+        }
+      ],
+      "default": "er_sde",
+      "advanced": true
+    },
+    {
+      "key": "scheduler",
+      "label": "Scheduler",
+      "kind": "choice",
+      "targets": [
+        {
+          "node": "18:7",
+          "input": "scheduler"
+        }
+      ],
+      "default": "simple",
+      "advanced": true
+    },
+    {
+      "key": "width",
+      "label": "Width",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "18:6",
+          "input": "width"
+        }
+      ],
+      "default": 1024,
+      "min": 256,
+      "max": 4096,
+      "step": 16
+    },
+    {
+      "key": "height",
+      "label": "Height",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "18:6",
+          "input": "height"
+        }
+      ],
+      "default": 1024,
+      "min": 256,
+      "max": 4096,
+      "step": 16
+    }
+  ],
+  "modelSlots": [
+    {
+      "slot": "diffusion",
+      "label": "Diffusion model",
+      "target": {
+        "node": "18:1",
+        "input": "unet_name"
+      },
+      "folder": "diffusion_models",
+      "filter": "^moss_image_"
+    },
+    {
+      "slot": "textEncoder",
+      "label": "Text encoder",
+      "target": {
+        "node": "18:2",
+        "input": "clip_name"
+      },
+      "folder": "text_encoders",
+      "filter": "^qwen3\\.5_9b_w4a8"
+    },
+    {
+      "slot": "vae",
+      "label": "VAE",
+      "target": {
+        "node": "18:3",
+        "input": "vae_name"
+      },
+      "folder": "vae",
+      "filter": "^flux2-vae_small"
+    }
+  ],
+  "variants": [
+    {
+      "id": "sft",
+      "label": "SFT (int8)",
+      "models": {
+        "diffusion": "moss_image_sft_int8_convrot.safetensors",
+        "textEncoder": "qwen3.5_9b_w4a8_gptq.safetensors",
+        "vae": "flux2-vae_small.safetensors"
+      },
+      "defaults": {
+        "steps": 25,
+        "guidance": 2.5,
+        "sampler": "er_sde",
+        "scheduler": "simple"
+      },
+      "ramGiB": 14,
+      "vramMiB": 4096
+    },
+    {
+      "id": "base",
+      "label": "Base (int8)",
+      "models": {
+        "diffusion": "moss_image_base_int8_convrot.safetensors",
+        "textEncoder": "qwen3.5_9b_w4a8_gptq.safetensors",
+        "vae": "flux2-vae_small.safetensors"
+      },
+      "defaults": {
+        "steps": 25,
+        "guidance": 2.5,
+        "sampler": "er_sde",
+        "scheduler": "simple"
+      },
+      "ramGiB": 14,
+      "vramMiB": 4096
+    }
+  ],
+  "loraChain": {
+    "from": [
+      "18:1",
+      0
+    ],
+    "to": [
+      {
+        "node": "18:15",
+        "input": "model"
+      }
+    ]
+  },
+  "output": {
+    "node": "9",
+    "input": "filename_prefix",
+    "kind": "image"
+  },
+  "sizes": [
+    [
+      1024,
+      1024
+    ],
+    [
+      832,
+      1248
+    ],
+    [
+      1248,
+      832
+    ],
+    [
+      896,
+      1152
+    ],
+    [
+      1152,
+      896
+    ],
+    [
+      1408,
+      1408
+    ]
+  ],
+  "previewMethod": "auto"
+}
