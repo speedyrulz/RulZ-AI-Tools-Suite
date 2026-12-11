@@ -214,3 +214,29 @@ def test_manual_delete_with_a_draft_keeps_what_the_draft_needs(world, monkeypatc
     r = world.client.post("/api/v1/models/delete", json=body, headers=world.token)
     assert r.status_code == 200 and r.json()["deleted"] == ["models:acme__two"]
     assert folder.exists() and not other.exists()
+
+
+def test_a_raw_manual_delete_still_keeps_the_servers_draft_model(world, monkeypatch):
+    folder = world.model("acme__one")
+    seen = []
+
+    def needed(configs, *a, **k):
+        seen.append(len(list(configs)))
+        return ({"models:acme__one": "the new model"} if configs else {}), []
+
+    monkeypatch.setattr(ms, "needed_reasons", needed)
+    r = world.client.post("/api/v1/models/delete", json={"ids": ["models:acme__one"], "manual": True}, headers=world.token)
+    assert r.status_code == 200 and r.json()["deleted"] == [] and folder.exists()
+    assert seen and all(n >= 1 for n in seen)
+    out = world.client.get("/api/v1/models/downloaded").json()
+    assert out["entries"][0]["selectable"] is False and out["draft_unreadable"] is False
+
+
+def test_an_unreadable_server_draft_refuses_manual_delete_and_freezes_the_list(world, monkeypatch):
+    folder = world.model("acme__one")
+    monkeypatch.setattr(type(world.ui.draft()), "config_checked", lambda self, i, rev: (_ for _ in ()).throw(ValueError("bad")))
+    r = world.client.post("/api/v1/models/delete", json={"ids": ["models:acme__one"], "manual": True}, headers=world.token)
+    assert r.status_code == 409 and "could not be read" in r.json()["message"] and folder.exists()
+    out = world.client.get("/api/v1/models/downloaded").json()
+    assert out["draft_unreadable"] is True and out["ticked_bytes"] == 0
+    assert all(not e["selectable"] and not e["ticked"] for e in out["entries"])

@@ -1048,8 +1048,8 @@ class CleanupGuard:
 
     def _make(self, modelstore, wait: float):
         if self.activity and hasattr(modelstore, "activity"):
-            return modelstore.activity(f"{self.what} (rulz_agent)", wait=wait)
-        return modelstore.start_guard(wait=wait)
+            return modelstore.activity(f"{self.what} (rulz_agent)", wait=wait, patient=True)
+        return modelstore.start_guard(wait=wait, patient=True)
 
     def __enter__(self):
         try:
@@ -1068,7 +1068,7 @@ class CleanupGuard:
                 self.guard.__enter__()
             except modelstore.CleanupBusy:
                 self.guard = None
-                raise Refused(f"Not started: {modelstore.BUSY_MESSAGE}") from None
+                raise Refused(f"Not started: {modelstore.busy_message()}") from None
         return self
 
     def __exit__(self, *exc):

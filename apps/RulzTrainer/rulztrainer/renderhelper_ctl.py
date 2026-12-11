@@ -214,7 +214,7 @@ class RenderHelpers:
             guard = modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT)
             guard.__enter__()
         except modelstore.CleanupBusy as e:
-            raise Refused(f"The helper did not start: {modelstore.BUSY_MESSAGE}") from e
+            raise Refused(f"The helper did not start: {e}") from e
         try:
             return self._start_locked(iid, cmd, picked, indices)
         finally:
