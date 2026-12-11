@@ -435,39 +435,51 @@ export const useEdit = create<EditState>()((set, get) => {
         notifyError(new Error(EMPTY_MASK_MESSAGE))
         return false
       }
+      // Everything the job is made of is taken now; what changes while we wait must not leak into it.
+      const snap = {
+        source: s.source,
+        mask: s.mask,
+        tab: s.tab,
+        recipeId: s.recipeId,
+        variantId: s.variantId,
+        values: { ...s.values },
+        models: { ...s.models },
+        loras: toLoraPicks(s.loras),
+        seed: s.seed,
+        seedMode: s.seedMode,
+        count: s.count,
+        gpu: s.gpu,
+        upscaleFactor: s.upscaleFactor,
+        secondPass: s.secondPass
+      }
+      const unchanged = (): boolean => {
+        const c = get()
+        return c.source?.ref === snap.source.ref && c.source === snap.source && c.tab === snap.tab && c.recipeId === snap.recipeId && c.variantId === snap.variantId && c.mask === snap.mask
+      }
+      // Fails early (before any upload) when the size cannot be made.
+      const early = buildEditRequest({ ...snap, recipe, maskRef: snap.tab === 'inpaint' ? 'input:' + '0'.repeat(64) : null, sourceItemId: snap.source.itemId ?? undefined })
+      if (!early.ok) {
+        notifyError(new Error(early.message))
+        return false
+      }
       set({ submitting: true })
       try {
         const checks = (await get().runCheck()) ?? get().checks
+        if (!unchanged()) return false
         const online = selectOnlineIds(useServers.getState())
-        const gpu = effectiveGpu(get().gpu, online)
+        const gpu = effectiveGpu(snap.gpu, online)
         if (!canGenerate(checks, gpu)) {
           notifyError(new Error('No server can run this model right now. See the list under the button.'))
           return false
         }
         let maskRef: string | null = null
-        if (s.tab === 'inpaint' && s.mask) {
-          const info = await api().inputs.add(await exportMask(s.mask), 'mask')
+        if (snap.tab === 'inpaint' && snap.mask) {
+          const info = await api().inputs.add(await exportMask(snap.mask), 'mask')
           maskRef = info.ref
+          if (!unchanged()) return false
         }
-        const cur = get()
-        const seed = seedForBatch(cur.seedMode, cur.seed)
-        const built = buildEditRequest({
-          tab: cur.tab,
-          recipe,
-          variantId: cur.variantId,
-          values: cur.values,
-          models: cur.models,
-          loras: toLoraPicks(cur.loras),
-          source: cur.source,
-          maskRef,
-          seed,
-          seedMode: cur.seedMode,
-          count: cur.count,
-          gpu,
-          sourceItemId: cur.source?.itemId ?? undefined,
-          upscaleFactor: cur.upscaleFactor,
-          secondPass: cur.secondPass
-        })
+        const seed = seedForBatch(snap.seedMode, snap.seed)
+        const built = buildEditRequest({ ...snap, recipe, maskRef, seed, gpu, sourceItemId: snap.source.itemId ?? undefined })
         if (!built.ok) {
           notifyError(new Error(built.message))
           return false

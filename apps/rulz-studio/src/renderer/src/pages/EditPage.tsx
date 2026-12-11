@@ -43,6 +43,7 @@ export function EditPage() {
   const recipes = useCatalog((s) => s.recipes)
   const loaded = useCatalog((s) => s.loaded)
   const recipeId = useEdit((s) => s.recipeId)
+  const submitting = useEdit((s) => s.submitting)
 
   // The recipe of the tab, once the catalog is there.
   useEffect(() => {
@@ -66,21 +67,25 @@ export function EditPage() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-3 border-b border-border px-4 py-3">
-        <Segmented
-          label="What to do"
-          value={tab}
-          options={tabs.map((t) => ({ value: t, label: TAB_LABELS[t] }))}
-          onChange={setTab}
-        />
+        <fieldset disabled={submitting} className="m-0 border-0 p-0">
+          <Segmented
+            label="What to do"
+            value={tab}
+            options={tabs.map((t) => ({ value: t, label: TAB_LABELS[t] }))}
+            onChange={setTab}
+          />
+        </fieldset>
       </div>
       <div className="flex min-h-0 flex-1">
         <div className="flex w-[440px] shrink-0 flex-col border-r border-border">
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
             {loaded ? (
               <>
-                <SourceCard />
-                <TabSettings />
-                <EditModelPicker />
+                <fieldset disabled={submitting} className="m-0 min-w-0 space-y-4 border-0 p-0">
+                  <SourceCard />
+                  <TabSettings />
+                  <EditModelPicker />
+                </fieldset>
                 {recipeId && (
                   <>
                     <EditPromptFields />

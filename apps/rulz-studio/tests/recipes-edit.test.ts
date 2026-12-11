@@ -211,7 +211,8 @@ describe('the edit recipes: graph shapes', () => {
       expect(maskLoad.inputs.channel).toBe('red')
       const [cropId, crop] = only(r, 'InpaintCropImproved')
       expect(crop.inputs).toMatchObject({
-        image: [loadId, 0], mask: [maskLoadId, 0], preresize: false, mask_fill_holes: true, mask_invert: false,
+        image: [loadId, 0], mask: [maskLoadId, 0], // mask_fill_holes off: a painted ring must not redraw the unpainted inside (pixels outside the mask never change)
+        preresize: false, mask_fill_holes: false, mask_invert: false,
         mask_expand_pixels: 8, mask_blend_pixels: 32, output_target_width: 1024, output_target_height: 1024
       })
       expect(cls(r, 'ImageScale'), id).toEqual([])

@@ -47,6 +47,8 @@ export interface SchedulerExtras {
   stopWaitMs?: number
   /** Wait before a job whose input upload failed (network, 5xx) is tried again, ms (default 10 s). */
   uploadRetryMs?: number
+  /** Longest time all of one job's input uploads may take before the job goes back to waiting, ms (default 120 s). */
+  uploadTimeoutMs?: number
 }
 
 /** The scheduler as created here: stop() resolves once work in flight has settled (or after stopWaitMs), so the caller
@@ -137,6 +139,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   const postTimeoutMs = deps.postTimeoutMs ?? 10_000
   const stopWaitMs = deps.stopWaitMs ?? 5000
   const uploadRetryMs = deps.uploadRetryMs ?? 10_000
+  const uploadTimeoutMs = deps.uploadTimeoutMs ?? 120_000
 
   let jobs: Job[] = []
   let speeds: Record<string, Speed> = {}
@@ -168,6 +171,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   /** Per server: sha256 of the inputs uploaded to it in this run of Studio (never saved). Forgotten when the server
    *  goes offline, restarts or is replaced, so a resend after that uploads again. */
   const uploaded = new Map<string, Set<string>>()
+  /** Per server: bumped by every forgetUploads, so an upload that was in flight across a forget is not recorded. */
+  const uploadEpoch = new Map<string, number>()
   /** Per job whose input upload failed: not tried again before this time (ms, deps.now clock). */
   const uploadRetryAt = new Map<string, number>()
   let dispatchSeq = 0
@@ -372,6 +377,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   /** The server may have lost its input folder's files (restart, another process, offline): upload again next time. */
   function forgetUploads(serverId: string): void {
     uploaded.delete(serverId)
+    uploadEpoch.set(serverId, (uploadEpoch.get(serverId) ?? 0) + 1)
   }
 
   /** Studio no longer knows what the server holds. Jobs that went there because it held their models will load them
@@ -1256,10 +1262,17 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       cold.add(job.id)
     }
     if (cand.ramNeedGiB > 0) setReserve(job.id, rt.handle.config.id, cand.ramNeedGiB)
-    if ((built.inputs ?? []).length > 0) {
-      const epoch = rt.heldEpoch
-      emitJobs()
-      if (!(await uploadInputs(job, rt, built.inputs ?? []))) return
+    const inputs = built.inputs ?? []
+    if (inputs.length === 0) {
+      await post(job, rt, built, recipe)
+      return
+    }
+    // Uploads run beside the dispatch pass, so one slow upload does not hold back the other servers: the job stays
+    // queued on rt in memory (its feed slot and reservation keep other jobs off it) until it is posted or put back.
+    const epoch = rt.heldEpoch
+    emitJobs()
+    const p = (async () => {
+      if (!(await uploadInputs(job, rt, inputs))) return
       if (cand.holds && (rt.heldEpoch !== epoch || !rt.online)) {
         // the warm pick was proven before the upload; the server may have restarted or run another prompt since,
         // and a cold load was never checked against the RAM line: decide again
@@ -1268,7 +1281,14 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       }
       // a poll that began during the upload has a snapshot from before the POST: it must not count a miss
       queuedSeq.set(job.id, ++dispatchSeq)
-    }
+      await post(job, rt, built, recipe)
+    })().catch((e) => console.warn(`RulZ Studio: sending ${job.id} failed: ${errMsg(e)}`))
+    running.add(p) // stop() waits for it (bounded)
+    void p.finally(() => running.delete(p))
+  }
+
+  /** POST /prompt with Studio's own prompt id (the job is already claimed on rt and its inputs are there). */
+  async function post(job: Job, rt: ServerRt, built: Built, recipe: Recipe): Promise<void> {
     uploadRetryAt.delete(job.id)
     const promptId = randomUUID()
     job.promptId = promptId
@@ -1286,6 +1306,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         // a definite no: nothing was queued
         unconfirmed.delete(job.id)
         for (const st of stops.filter((x) => x.jobId === job.id && x.promptId === promptId)) stops.splice(stops.indexOf(st), 1)
+        // the refusal may be about an input the server no longer has (its input folder cleaned): upload again next time
+        if ((built.inputs ?? []).length > 0) forgetUploads(rt.handle.config.id)
         if (!TERMINAL.has(job.state)) finish(job, 'failed', describeComfyError(e))
         writeNow()
         return
@@ -1357,6 +1379,26 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   async function uploadInputs(job: Job, rt: ServerRt, refs: InputRef[]): Promise<boolean> {
     const serverId = rt.handle.config.id
     const serverName = rt.handle.config.name
+    const epoch0 = uploadEpoch.get(serverId) ?? 0
+    /** The server restarted, went offline or was replaced since the uploads began: what is there is unknown. */
+    const changed = (): boolean => rts.get(serverId) !== rt || (uploadEpoch.get(serverId) ?? 0) !== epoch0
+    const deadline = Date.now() + uploadTimeoutMs
+    const TIMED_OUT = Symbol('timeout')
+    /** Resolves with TIMED_OUT once the job's whole upload time is used up (the late answer is ignored). */
+    const bounded = <T>(work: Promise<T>): Promise<T | typeof TIMED_OUT> => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const late = new Promise<typeof TIMED_OUT>((r) => {
+        timer = unref(setTimeout(() => r(TIMED_OUT), Math.max(0, deadline - Date.now())))
+      })
+      work.catch(() => undefined) // a loser that fails later must not be an unhandled rejection
+      return Promise.race([work, late]).finally(() => clearTimeout(timer))
+    }
+    const timedOut = (): false => {
+      if (stillUploading(job, serverId)) {
+        uploadRollback(job, rt, `Sending the picture to ${serverName} took longer than ${Math.round(uploadTimeoutMs / 1000)} s; trying again`, true)
+      }
+      return false
+    }
     for (const ref of refs) {
       const want = inputUploadName(ref) // 'rulz-studio/<sha>.png'
       const sha = ref.slice('input:'.length)
@@ -1368,7 +1410,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       }
       let bytes: Uint8Array | null
       try {
-        bytes = await store.read(ref)
+        const got = await bounded(store.read(ref))
+        if (got === TIMED_OUT) return timedOut()
+        bytes = got
       } catch (e) {
         if (!stillUploading(job, serverId)) return false
         uploadRollback(job, rt, `Could not read the picture to edit: ${errMsg(e)}; trying again`, true)
@@ -1381,10 +1425,14 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       }
       let res: { name: string; subfolder: string }
       try {
-        res = await rt.handle.client.uploadImage(want.slice(UPLOAD_SUBFOLDER.length + 1), bytes, {
-          subfolder: UPLOAD_SUBFOLDER,
-          overwrite: true
-        })
+        const answer = await bounded(
+          rt.handle.client.uploadImage(want.slice(UPLOAD_SUBFOLDER.length + 1), bytes, {
+            subfolder: UPLOAD_SUBFOLDER,
+            overwrite: true
+          })
+        )
+        if (answer === TIMED_OUT) return timedOut()
+        res = answer
       } catch (e) {
         if (!stillUploading(job, serverId)) return false
         if (e instanceof ComfyHttpError && e.status >= 400 && e.status < 500) {
@@ -1401,13 +1449,18 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         finish(job, 'failed', `${serverName} stored the picture to edit as "${got}" instead of "${want}", so the job was not sent`)
         return false
       }
+      if (changed()) {
+        // restarted, offline or replaced meanwhile: the file may be gone and the cache was just cleared, so it is
+        // not recorded; choose again (a cold load also gets its RAM check again)
+        uploadRollback(job, rt, `${serverName} changed while the picture was sent; choosing again`, false)
+        return false
+      }
       let set = uploaded.get(serverId)
       if (!set) uploaded.set(serverId, (set = new Set()))
       set.add(sha)
     }
-    if (rts.get(serverId) !== rt) {
-      // switched off or replaced while uploading: choose again
-      uploadRollback(job, rt, `${serverName} was switched off while the picture was sent; choosing again`, false)
+    if (changed()) {
+      uploadRollback(job, rt, `${serverName} changed while the picture was sent; choosing again`, false)
       return false
     }
     return true
@@ -1519,7 +1572,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   function submit(req: BatchRequest): { batchId: string; jobIds: string[] } {
     checkInputs(req.settings)
     const tags = tagsFor(req.settings, undefined)
-    const sourceItemId = typeof req.sourceItemId === 'string' && req.sourceItemId ? req.sourceItemId : undefined
+    // the picture may have been trashed since the edit began: the job is kept, the link is dropped
+    const sourceItemId =
+      typeof req.sourceItemId === 'string' && req.sourceItemId && deps.library.get(req.sourceItemId) ? req.sourceItemId : undefined
     const t = now()
     const count = Math.min(64, Math.max(1, Math.floor(Number(req.count)) || 1))
     const batchId = makeId(t, random, usedBatchIds)

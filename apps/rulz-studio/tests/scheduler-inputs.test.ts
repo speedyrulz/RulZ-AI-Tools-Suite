@@ -36,7 +36,8 @@ const edit = (image: InputRef, mask: InputRef, over: Partial<JobSettings> = {}):
 
 /** Runs the queued job on a fake to the end. */
 async function runToDone(f: FakeComfy, id: string, hh: Harness = h as Harness): Promise<void> {
-  await waitState(id, 'queued', hh)
+  // queued with a prompt id: posted (an edit is 'queued' without one while it uploads)
+  await waitFor(() => hh.job(id).state === 'queued' && !!hh.job(id).promptId, 4000, `job ${id} to be posted`)
   f.startNext()
   f.finishRunning()
   await waitState(id, 'done', hh)
@@ -222,8 +223,77 @@ describe('scheduler: input uploads', () => {
     await waitFor(() => /needs 28\.0 GiB free WSL RAM, has 5\.0/.test(h!.job(b).waitReason ?? ''), 4000, 'cold RAM wait')
     expect(state(b)).toBe('waiting')
     expect(h!.job(b).promptId).toBeUndefined()
-    expect(f.log.uploads.length).toBe(2) // the upload itself went through
+    expect(f.log.uploads.length).toBe(1) // the picture went through, then the change was seen before the mask
     expect(f.log.queued.length).toBe(1) // only the first job was posted
+  })
+
+  it('an upload that finishes after a server restart is not cached: the job is decided again and uploads anew', async () => {
+    const { image, mask } = await setup({ servers: [{ name: 'fast' }] })
+    const f = h!.fakes[0]
+    let open!: () => void
+    f.uploadGate = new Promise((r) => (open = r))
+    await h!.scheduler.start()
+    const a = h!.submit({ settings: edit(image, mask) }).jobIds[0] // a cold dispatch
+    await waitState(a, 'queued')
+    f.restart() // forgets the cache while the first upload is in flight
+    f.uploadGate = undefined
+    open()
+    await runToDone(f, a)
+    const imageUploads = (): number => f.log.uploads.filter((u) => u.name === `${sha(image)}.png`).length
+    expect(imageUploads()).toBe(2) // the one in flight across the restart did not count
+    expect(f.log.queued.length).toBe(1)
+    await runToDone(f, h!.submit({ settings: edit(image, mask) }).jobIds[0])
+    expect(imageUploads()).toBe(2) // cached from the second, clean upload
+  })
+
+  it('a server that is replaced while the second input uploads gets both uploaded again', async () => {
+    const { image, mask } = await setup({ servers: [{ name: 'fast' }] })
+    const f = h!.fakes[0]
+    let open!: () => void
+    const orig = f.uploadImage.bind(f)
+    let calls = 0
+    f.uploadImage = async (name, bytes, o) => {
+      if (++calls === 2) await new Promise<void>((r) => (open = r)) // hold the mask upload
+      return orig(name, bytes, o)
+    }
+    await h!.scheduler.start()
+    const a = h!.submit({ settings: edit(image, mask) }).jobIds[0]
+    await waitFor(() => calls === 2, 4000, 'second upload')
+    f.restart()
+    open()
+    await runToDone(f, a)
+    expect(f.log.uploads.map((u) => u.name)).toEqual([`${sha(image)}.png`, `${sha(mask)}.png`, `${sha(image)}.png`, `${sha(mask)}.png`])
+  })
+
+  it('a 4xx from POST /prompt for an edit forgets the server cache, so the next edit uploads again', async () => {
+    const { image, mask } = await setup({ servers: [{ name: 'fast' }] })
+    const f = h!.fakes[0]
+    await h!.scheduler.start()
+    await runToDone(f, h!.submit({ settings: edit(image, mask) }).jobIds[0])
+    expect(f.log.uploads.length).toBe(2)
+    f.rejectNext = new ComfyHttpError('bad', 400, { error: { message: 'Invalid image file: rulz-studio/x.png' } })
+    const b = h!.submit({ settings: edit(image, mask) }).jobIds[0]
+    await waitState(b, 'failed')
+    expect(f.log.uploads.length).toBe(2) // b itself used the cache
+    await runToDone(f, h!.submit({ settings: edit(image, mask) }).jobIds[0])
+    expect(f.log.uploads.length).toBe(4)
+  })
+
+  it('a slow upload does not hold back other servers, and times out back to waiting', async () => {
+    const { image, mask } = await setup({ servers: [{ name: 'fast' }, { name: 'slow' }], uploadTimeoutMs: 300, uploadRetryMs: 60_000 })
+    const [fast, slow] = h!.fakes
+    fast.uploadGate = new Promise(() => undefined) // never answers
+    await h!.scheduler.start()
+    const a = h!.submit({ settings: edit(image, mask), gpu: 'test:fast' }).jobIds[0]
+    await waitState(a, 'queued')
+    const b = h!.submit({ gpu: 'test:slow' }).jobIds[0]
+    await waitState(b, 'queued') // dispatched while a's upload is still in flight
+    expect(slow.log.queued.length).toBe(1)
+    expect(h!.job(a).state).toBe('queued')
+    await waitFor(() => /took longer than 0 s; trying again/.test(h!.job(a).waitReason ?? ''), 4000, 'upload timeout')
+    expect(h!.job(a).state).toBe('waiting')
+    expect(h!.job(a).serverId).toBeUndefined()
+    expect(fast.log.queued).toEqual([])
   })
 
   it('while uploading, jobs.json never holds a prompt id; after a Studio restart the job is uploaded again', async () => {
@@ -271,7 +341,9 @@ describe('scheduler: submit checks, tags and source', () => {
   it('copies sourceItemId and the edit tags to each job and to the library item', async () => {
     const { image, mask } = await setup({ servers: [{ name: 'fast' }] })
     await h!.scheduler.start()
-    const src = '20261210-110000-abcd-1'
+    const first = h!.submit({}).jobIds[0]
+    await runToDone(h!.fakes[0], first)
+    const src = h!.job(first).resultIds[0] // a picture in the gallery
     const ids = h!.submit({ settings: edit(image, mask), count: 2, sourceItemId: src }).jobIds
     for (const id of ids) {
       expect(h!.job(id).sourceItemId).toBe(src)
@@ -285,6 +357,13 @@ describe('scheduler: submit checks, tags and source', () => {
     const t = h!.submit({}).jobIds[0]
     expect(h!.job(t).tags).toBeUndefined()
     expect(h!.job(t).sourceItemId).toBeUndefined()
+  })
+
+  it('drops a sourceItemId the library does not know (trashed since) and keeps the job', async () => {
+    const { image, mask } = await setup({ servers: [{ name: 'fast' }] })
+    const id = h!.submit({ settings: edit(image, mask), sourceItemId: '20261210-110000-abcd-1' }).jobIds[0]
+    expect(h!.job(id).state).toBe('waiting')
+    expect('sourceItemId' in h!.job(id)).toBe(false)
   })
 
   it('submitJobs merges the edit tags with the given ones', async () => {

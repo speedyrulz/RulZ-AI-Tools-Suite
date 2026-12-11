@@ -7,6 +7,7 @@ import {
   UPSCALE_FACTORS,
   renderSize,
   secondPassChoices,
+  sizeLimits,
   upscaleSize
 } from '../../lib/edit'
 import { useCatalog } from '../../stores/catalog'
@@ -112,14 +113,15 @@ export function TabSettings() {
     />
   )
   // Shown only for a recipe that takes a size (the Qwen edit recipe follows the picture itself).
-  const size = source && cur.params.some((p) => p.key === 'width') ? renderSize(tab, source, factor, secondPass) : null
+  const size = source && cur.params.some((p) => p.key === 'width') ? renderSize(tab, source, factor, secondPass, cur.recipe) : null
 
   if (tab === 'image-to-image') {
     return (
       <Card title="Image to image">
         <div className="space-y-4">
           {denoiseParam && denoise}
-          {size && (
+          {size?.error && <p className="text-xs text-danger-text">{size.error}</p>}
+          {size && !size.error && (
             <p className="text-xs text-faint">
               Renders at <span className="tabular-nums text-body">{size.width} x {size.height}</span>, the picture&apos;s size, at most {EDIT_MAX_MP} megapixels.
             </p>
@@ -161,7 +163,7 @@ export function TabSettings() {
 
   if (tab === 'upscale') {
     const choices = secondPassChoices(recipes)
-    const result = source ? upscaleSize(source.width, source.height, factor, secondPass) : null
+    const result = source ? upscaleSize(source.width, source.height, factor, secondPass, sizeLimits(cur.recipe)) : null
     return (
       <Card title="Upscale">
         <div className="space-y-4">
@@ -174,7 +176,8 @@ export function TabSettings() {
               ))}
             </div>
           </Field>
-          {result && (
+          {result?.error && <p className="text-xs text-danger-text">{result.error}</p>}
+          {result && !result.error && (
             <p className="text-xs text-faint">
               Result <span className="tabular-nums text-body">{result.width} x {result.height}</span>
             </p>
@@ -205,7 +208,8 @@ export function TabSettings() {
     <Card title="Edit with a prompt">
       <div className="space-y-3">
         <p className="text-xs text-muted">The picture is given to the model as the reference, and the instruction says what to change.</p>
-        {size && (
+        {size?.error && <p className="text-xs text-danger-text">{size.error}</p>}
+        {size && !size.error && (
           <p className="text-xs text-faint">
             Renders at <span className="tabular-nums text-body">{size.width} x {size.height}</span>, the picture&apos;s size, at most {EDIT_MAX_MP} megapixels.
           </p>

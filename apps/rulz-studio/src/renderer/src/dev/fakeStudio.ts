@@ -208,7 +208,10 @@ function editParams(kind: 'i2i' | 'inpaint' | 'upscale' | 'edit', steps: number)
       param('maskGrow', 'Grow the mask', 'int', 8, { min: 0, max: 64, step: 1 }),
       param('maskBlend', 'Soft edge', 'int', 32, { min: 0, max: 128, step: 1 })
     ]
-  if (kind === 'upscale') return [...common, image, param('denoise', 'Denoise', 'float', 0.3, { min: 0.05, max: 1, step: 0.05 }), ...size]
+  if (kind === 'upscale') {
+    const big = [param('width', 'Width', 'int', 1024, { min: 64, max: INPUT_MAX_SIDE, step: 16 }), param('height', 'Height', 'int', 1024, { min: 64, max: INPUT_MAX_SIDE, step: 16 })]
+    return [...common, image, param('denoise', 'Denoise', 'float', 0.3, { min: 0.05, max: 1, step: 0.05 }), ...big]
+  }
   return [...common, image, ...size]
 }
 

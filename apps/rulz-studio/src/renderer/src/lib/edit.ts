@@ -122,17 +122,70 @@ export function familyOf(recipes: RecipeSummary[], recipeId: string): Family | u
 // Sizes
 // ---------------------------------------------------------------------------------------------
 function floorStep(n: number, step = EDIT_SIZE_STEP): number {
-  return Math.max(step, Math.floor(n / step) * step)
+  return Math.max(step, Math.floor(n / step + 1e-9) * step)
+}
+function ceilStep(n: number, step = EDIT_SIZE_STEP): number {
+  return Math.max(step, Math.ceil(n / step - 1e-9) * step)
+}
+
+/** The width and height a recipe accepts. */
+export interface SizeLimits {
+  minW: number
+  maxW: number
+  minH: number
+  maxH: number
+}
+
+/** Limits from the recipe's own width and height parameters (nothing hard-coded); a missing parameter has none. */
+export function sizeLimits(recipe: Pick<RecipeSummary, 'params'>): SizeLimits {
+  const w = recipe.params.find((p) => p.key === 'width')
+  const h = recipe.params.find((p) => p.key === 'height')
+  return {
+    minW: w?.min ?? EDIT_SIZE_STEP,
+    maxW: w?.max ?? INPUT_MAX_SIDE,
+    minH: h?.min ?? EDIT_SIZE_STEP,
+    maxH: h?.max ?? INPUT_MAX_SIDE
+  }
+}
+
+/**
+ * Scales (aspect kept) into the limits, then rounds to the step. null when no size with this aspect fits, e.g. 8192 x 16
+ * with a minimum height of 256.
+ */
+export function clampToLimits(width: number, height: number, lim: SizeLimits): { width: number; height: number } | null {
+  let w = width
+  let h = height
+  if (w > lim.maxW || h > lim.maxH) {
+    const k = Math.min(lim.maxW / w, lim.maxH / h)
+    w *= k
+    h *= k
+  }
+  if (w < lim.minW || h < lim.minH) {
+    const k = Math.max(lim.minW / w, lim.minH / h)
+    w *= k
+    h *= k
+  }
+  const fw = Math.max(floorStep(w), ceilStep(lim.minW))
+  const fh = Math.max(floorStep(h), ceilStep(lim.minH))
+  if (fw > lim.maxW || fh > lim.maxH) return null
+  return { width: fw, height: fh }
+}
+
+export function tooThinMessage(width: number, height: number): string {
+  return `This picture is too long and thin for this recipe (${width} x ${height})`
 }
 function roundStep(n: number, step = EDIT_SIZE_STEP): number {
   return Math.max(step, Math.round(n / step) * step)
 }
 
 /** Source size scaled down (never up) to at most EDIT_MAX_MP megapixels, then each side rounded down to EDIT_SIZE_STEP. */
-export function fitEditSize(width: number, height: number, maxMp = EDIT_MAX_MP): { width: number; height: number } {
+export function fitEditSize(width: number, height: number, maxMp = EDIT_MAX_MP, lim?: SizeLimits): { width: number; height: number; error?: string } {
   const mp = (width * height) / 1e6
   const scale = mp > maxMp ? Math.sqrt(maxMp / mp) : 1
-  return { width: floorStep(width * scale), height: floorStep(height * scale) }
+  if (!lim) return { width: floorStep(width * scale), height: floorStep(height * scale) }
+  const fit = clampToLimits(width * scale, height * scale, lim)
+  if (!fit) return { width: floorStep(width * scale), height: floorStep(height * scale), error: tooThinMessage(width, height) }
+  return fit
 }
 
 export interface UpscaleSize {
@@ -142,13 +195,25 @@ export interface UpscaleSize {
   lowered: boolean
   /** The sentence to show when lowered. */
   message: string | null
+  /** Set when the recipe's limits cannot be met with this aspect: the job must not be sent. */
+  error?: string
 }
 
 /**
  * Source x factor, each side rounded to EDIT_SIZE_STEP. With the second pass the picture is also lowered (aspect kept)
  * to at most UPSCALE_MAX_OUTPUT_MP megapixels; without it only INPUT_MAX_SIDE limits a side.
  */
-export function upscaleSize(width: number, height: number, factor: number, secondPass: boolean): UpscaleSize {
+export function upscaleSize(width: number, height: number, factor: number, secondPass: boolean, lim?: SizeLimits): UpscaleSize {
+  const base = upscaleSizeUnlimited(width, height, factor, secondPass)
+  if (!lim) return base
+  const fit = clampToLimits(base.width, base.height, lim)
+  if (!fit) return { ...base, error: tooThinMessage(width, height) }
+  if (fit.width === base.width && fit.height === base.height) return base
+  const lowered = fit.width < base.width || fit.height < base.height
+  return { ...fit, lowered: lowered || base.lowered, message: lowered ? `Lowered to ${fit.width} x ${fit.height} (the recipe takes at most ${lim.maxW} x ${lim.maxH})` : base.message }
+}
+
+function upscaleSizeUnlimited(width: number, height: number, factor: number, secondPass: boolean): UpscaleSize {
   const w = roundStep(width * factor)
   const h = roundStep(height * factor)
   if (secondPass) {
@@ -202,10 +267,22 @@ export interface EditInput {
 export type EditBuild = { ok: true; request: BatchRequest } | { ok: false; message: string }
 
 /** The width and height a tab renders at, or null when the tab does not set them (inpaint never rescales). */
-export function renderSize(tab: EditTab, source: EditSource, factor: number, secondPass: boolean): { width: number; height: number } | null {
+export function renderSize(
+  tab: EditTab,
+  source: EditSource,
+  factor: number,
+  secondPass: boolean,
+  recipe?: Pick<RecipeSummary, 'params'>
+): { width: number; height: number; error?: string } | null {
   if (tab === 'inpaint') return null
-  if (tab === 'upscale') return upscaleSize(source.width, source.height, factor, secondPass)
-  return fitEditSize(source.width, source.height)
+  const lim = recipe ? sizeLimits(recipe) : undefined
+  if (tab === 'upscale') return upscaleSize(source.width, source.height, factor, secondPass, lim)
+  return fitEditSize(source.width, source.height, EDIT_MAX_MP, lim)
+}
+
+/** "Same with a new seed" and "Variations" only make sense for a recipe with a seed (upscale-model has none). */
+export function canReseed(recipe: Pick<RecipeSummary, 'params'> | undefined): boolean {
+  return !recipe || recipe.params.some((p) => p.key === 'seed')
 }
 
 /** Everything the recipe needs, or the plain-words reason it cannot be sent. */
@@ -226,7 +303,8 @@ export function buildEditRequest(input: EditInput): EditBuild {
   }
   values.image = source.ref
   if (tab === 'inpaint' && input.maskRef) values.mask = input.maskRef
-  const size = renderSize(tab, source, input.upscaleFactor, input.secondPass)
+  const size = renderSize(tab, source, input.upscaleFactor, input.secondPass, recipe)
+  if (size?.error) return { ok: false, message: size.error }
   if (size) {
     if (shown.has('width')) values.width = size.width
     if (shown.has('height')) values.height = size.height

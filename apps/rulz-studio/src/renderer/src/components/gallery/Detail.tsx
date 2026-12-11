@@ -19,7 +19,7 @@ import {
 import { useState } from 'react'
 import { api } from '../../lib/api'
 import { splitFile, cn, formatDateTime, formatSeconds, secondsBetween } from '../../lib/format'
-import { TAB_LABELS, visibleTabs } from '../../lib/edit'
+import { TAB_LABELS, canReseed, visibleTabs } from '../../lib/edit'
 import { detailRows } from '../../lib/gallery'
 import { guard } from '../../lib/notify'
 import { useApp } from '../../stores/app'
@@ -192,6 +192,7 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
   const variations = useCreate((s) => s.variations)
   const recipes = useCatalog((s) => s.recipes)
   const openEdit = useEdit((s) => s.openWithItem)
+  const reseed = canReseed(recipes.find((r) => r.id === item.settings.recipeId))
   const [editOpen, setEditOpen] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const trash = useGallery((s) => s.trash)
@@ -217,13 +218,13 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
           <Wand2 size={16} />
           Use these settings
         </Button>
-        {!isGrid && (
+        {!isGrid && reseed && (
           <Button onClick={() => void sameNew(item)}>
             <Dices size={16} />
             Same with a new seed
           </Button>
         )}
-        {!isGrid && (
+        {!isGrid && reseed && (
           <Button onClick={() => void variations(item)}>
             <Layers size={16} />
             Variations

@@ -6,6 +6,9 @@ import {
   EMPTY_MASK_MESSAGE,
   NO_SOURCE_MESSAGE,
   buildEditRequest,
+  canReseed,
+  sizeLimits,
+  tooThinMessage,
   effectiveSecondPass,
   factorFromSizes,
   fitEditSize,
@@ -19,7 +22,7 @@ import {
   type EditInput,
   type EditTab
 } from '@renderer/lib/edit'
-import { groupRecipes } from '@renderer/lib/create'
+import { groupRecipes, newSeedRequest, variationsRequest } from '@renderer/lib/create'
 
 const recipe = (id: string): RecipeSummary => FAKE_RECIPES.find((r) => r.id === id)!
 const SRC = { ref: fakeRef('source'), width: 1000, height: 800 }
@@ -281,5 +284,59 @@ describe('the mask paint buffer', () => {
     m.load([0, 255, 200, 10, 0, 0, 255, 255])
     expect(Array.from(m.data)).toEqual([0, 255, 255, 0, 0, 0, 255, 255])
     expect(() => m.load([1, 2, 3])).toThrow()
+  })
+})
+
+describe('sizes inside the recipe limits', () => {
+  const i2i = sizeLimits(recipe('krea2-turbo-i2i'))
+  const up = sizeLimits(recipe('krea2-turbo-upscale'))
+  it('reads the limits from the recipe parameters', () => {
+    expect(i2i).toMatchObject({ minW: 256, maxW: 4096, minH: 256, maxH: 4096 })
+  })
+  it('raises a small picture to the recipe minimum', () => {
+    expect(fitEditSize(200, 200, EDIT_MAX_MP, i2i)).toEqual({ width: 256, height: 256 })
+  })
+  it('lowers a wide picture to the recipe maximum, aspect kept', () => {
+    const s = fitEditSize(5000, 400, EDIT_MAX_MP, i2i)
+    expect(s.width).toBe(4096)
+    expect(s.height).toBeGreaterThanOrEqual(256)
+    expect(s.error).toBeUndefined()
+  })
+  it('reports a picture whose aspect cannot fit', () => {
+    const s = fitEditSize(8192, 16, EDIT_MAX_MP, i2i)
+    expect(s.error).toBe(tooThinMessage(8192, 16))
+  })
+  it('keeps an upscale with the second pass inside 64..8192', () => {
+    const s = upscaleSize(8192, 256, 4, true, up)
+    expect(s.error).toBeUndefined()
+    expect(s.width).toBeLessThanOrEqual(8192)
+    expect(s.height).toBeGreaterThanOrEqual(64)
+    expect(s.width * s.height).toBeLessThanOrEqual(UPSCALE_MAX_OUTPUT_MP * 1e6)
+  })
+  it('refuses to build a request for a picture that is too long and thin', () => {
+    const res = buildEditRequest(input('image-to-image', 'krea2-turbo-i2i', { source: { ...SRC, width: 8192, height: 16 } }))
+    expect(res).toEqual({ ok: false, message: tooThinMessage(8192, 16) })
+  })
+  it('builds a request at the limit size', () => {
+    const res = buildEditRequest(input('image-to-image', 'krea2-turbo-i2i', { source: { ...SRC, width: 200, height: 200 } }))
+    expect(res.ok && res.request.settings.values).toMatchObject({ width: 256, height: 256 })
+  })
+})
+
+describe('Same with a new seed and Variations on an edit', () => {
+  const item = (extra: object = {}) =>
+    ({ settings: { recipeId: 'krea2-turbo-i2i', recipeVersion: 1, variantId: 'int8', values: { image: SRC.ref, seed: 1 }, models: {}, loras: [] }, server: { id: 's1' }, sourceItemId: 'orig', ...extra }) as never
+  it('keep the source item and the stored input refs', () => {
+    for (const req of [newSeedRequest(item(), ['s1'], () => 0.5), variationsRequest(item(), ['s1'], () => 0.5)]) {
+      expect(req.sourceItemId).toBe('orig')
+      expect(req.settings.values.image).toBe(SRC.ref)
+    }
+  })
+  it('add no sourceItemId to a picture without one', () => {
+    expect('sourceItemId' in newSeedRequest(item({ sourceItemId: undefined }), ['s1'])).toBe(false)
+  })
+  it('are offered only for recipes with a seed', () => {
+    expect(canReseed(recipe('krea2-turbo-i2i'))).toBe(true)
+    expect(canReseed(recipe('upscale-model'))).toBe(false)
   })
 })

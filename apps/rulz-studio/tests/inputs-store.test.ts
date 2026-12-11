@@ -89,10 +89,47 @@ describe('input store', () => {
     const a = await s.add(png(10, 10), 'image')
     const other = join(root, 'moved')
     libraryDir = other
-    expect(s.info(a.ref)).toBeNull()
-    const b = await s.add(png(10, 10), 'image')
-    expect(b.ref).toBe(a.ref)
+    const b = await s.add(png(11, 10), 'image') // new inputs go to the new folder
+    expect(existsSync(join(other, 'Inputs', `${b.ref.slice(6)}.png`))).toBe(true)
+    expect(existsSync(join(root, 'lib', 'Inputs', `${b.ref.slice(6)}.png`))).toBe(false)
+    await s.whenCopied()
     expect(existsSync(join(other, 'Inputs', `${a.ref.slice(6)}.png`))).toBe(true)
+  })
+
+  it('copies stored inputs to a new library folder and finds them in the old one meanwhile', async () => {
+    const errors: string[] = []
+    const s = createInputStore({
+      getSettings: () => ({ libraryDir }) as StudioSettings,
+      decodeImage: fakeDecode,
+      toPng: () => null,
+      onCopyError: (m) => errors.push(m)
+    })
+    const a = await s.add(png(30, 20, 1), 'image')
+    const m = await s.add(png(30, 20, 2), 'mask')
+    const old = libraryDir
+    libraryDir = join(root, 'new')
+    // before the copy has run, the old folder still answers
+    expect(s.info(a.ref)).toMatchObject({ width: 30, height: 20 })
+    expect(s.path(a.ref)).toBe(join(old, 'Inputs', `${a.ref.slice(6)}.png`))
+    expect(await s.read(a.ref)).not.toBeNull()
+    await s.whenCopied()
+    expect(s.path(a.ref)).toBe(join(libraryDir, 'Inputs', `${a.ref.slice(6)}.png`))
+    expect(s.path(m.ref)).toBe(join(libraryDir, 'Inputs', `${m.ref.slice(6)}.png`))
+    expect(s.info(m.ref)).toMatchObject({ kind: 'mask' })
+    // nothing is moved or deleted
+    expect(readdirSync(join(old, 'Inputs'))).toHaveLength(4)
+    expect(readdirSync(join(libraryDir, 'Inputs'))).toHaveLength(4)
+    expect(errors).toEqual([])
+  })
+
+  it('copies on a library change nobody asked the store about, and does not fail when the old folder is gone', async () => {
+    const errors: string[] = []
+    const s = createInputStore({ getSettings: () => ({ libraryDir }) as StudioSettings, decodeImage: fakeDecode, toPng: () => null, onCopyError: (m) => errors.push(m) })
+    libraryDir = join(root, 'never-used')
+    await s.add(png(5, 5), 'image') // first call after the change
+    await s.whenCopied()
+    expect(errors).toEqual([])
+    expect(readdirSync(join(libraryDir, 'Inputs'))).toHaveLength(2)
   })
 
   it('converts a JPEG file with toPng and stores a PNG file as it is', async () => {

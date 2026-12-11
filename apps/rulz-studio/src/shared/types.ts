@@ -229,7 +229,7 @@ export interface BatchRequest {
   count: number // 1..64
   seedMode: SeedMode
   gpu: GpuChoice
-  /** M3: the gallery picture an edit started from (must exist in the library when given). */
+  /** M3: the gallery picture an edit started from (dropped by the scheduler when the library no longer has it). */
   sourceItemId?: string
 }
 

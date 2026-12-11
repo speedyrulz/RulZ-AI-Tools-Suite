@@ -2,7 +2,7 @@
 // Content-addressed, outside 'Library/' (the gallery index never sees it), and never deleted by Studio.
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { INPUT_MAX_SIDE, INPUT_REF_RE, type InputInfo, type InputRef, type StudioSettings } from '@shared/types'
 import type { InputStore } from './contracts'
@@ -16,7 +16,11 @@ export interface InputStoreOptions {
   decodeImage: (bytes: Uint8Array) => { width: number; height: number } | null
   /** Re-encodes a picture (PNG or JPEG) as PNG, or null when it cannot be read. */
   toPng: (bytes: Uint8Array) => Uint8Array | null
+  /** Told about a failed copy to a new library folder (default: console.error). */
+  onCopyError?: (message: string) => void
 }
+
+export type CopyingInputStore = InputStore & { /** Resolves when the copies started so far are done (never rejects). */ whenCopied(): Promise<void> }
 
 function isPng(b: Uint8Array): boolean {
   return b.length >= 8 && PNG_SIGNATURE.every((v, i) => b[i] === v)
@@ -39,13 +43,69 @@ export function inputRefFromMediaUrl(url: URL): InputRef | null {
   return /^[0-9a-f]{64}$/.test(sha) ? `input:${sha}` : null
 }
 
-export function createInputStore(opts: InputStoreOptions): InputStore {
-  const dir = (): string => join(opts.getSettings().libraryDir, 'Inputs')
+export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
+  // Library folders used earlier in this run, newest first. When the folder changes, the old Inputs are copied (never
+  // moved) to the new one in the background, and until a file has been copied it is still found in the old folder.
+  let seen = opts.getSettings().libraryDir
+  const previous: string[] = []
+  let copying: Promise<void> = Promise.resolve()
+
+  const copyInputs = async (from: string, to: string): Promise<void> => {
+    try {
+      const names = (await readdir(from)).filter((n) => /^[0-9a-f]{64}\.(png|json)$/.test(n))
+      await mkdir(to, { recursive: true })
+      // pictures before their descriptions, so a description is never there without its picture
+      for (const n of names.sort((a, b) => (a.endsWith('.png') ? 0 : 1) - (b.endsWith('.png') ? 0 : 1))) {
+        const dest = join(to, n)
+        if (existsSync(dest)) continue
+        const tmp = `${dest}.${randomBytes(6).toString('hex')}.tmp`
+        try {
+          await copyFile(join(from, n), tmp)
+          await rename(tmp, dest)
+        } catch (e) {
+          await rm(tmp, { force: true }).catch(() => undefined)
+          throw e
+        }
+      }
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return // nothing stored there
+      const msg = `Stored pictures could not be copied to the new library folder: ${e instanceof Error ? e.message : String(e)}`
+      if (opts.onCopyError) opts.onCopyError(msg)
+      else console.error(msg)
+    }
+  }
+
+  /** Notices a changed library folder. Called at the start of every operation. */
+  const follow = (): string => {
+    const cur = opts.getSettings().libraryDir
+    if (cur !== seen) {
+      const old = seen
+      seen = cur
+      const at = previous.indexOf(cur)
+      if (at >= 0) previous.splice(at, 1)
+      if (!previous.includes(old)) previous.unshift(old)
+      const [from, to] = [join(old, 'Inputs'), join(cur, 'Inputs')]
+      copying = copying.then(() => copyInputs(from, to))
+    }
+    return join(cur, 'Inputs')
+  }
+  const dir = (): string => follow()
 
   const filePaths = (stem: string): { png: string; json: string } => ({
     png: join(dir(), `${stem}.png`),
     json: join(dir(), `${stem}.json`)
   })
+
+  /** Where a stored picture is now: the current folder, else an earlier one the copy has not left yet. */
+  const locate = (stem: string): { png: string; json: string } => {
+    const cur = filePaths(stem)
+    if (existsSync(cur.png)) return cur
+    for (const d of previous) {
+      const p = { png: join(d, 'Inputs', `${stem}.png`), json: join(d, 'Inputs', `${stem}.json`) }
+      if (existsSync(p.png)) return p
+    }
+    return cur
+  }
 
   const writeAtomic = async (target: string, data: Uint8Array | string): Promise<void> => {
     const tmp = `${target}.${randomBytes(6).toString('hex')}.tmp`
@@ -60,7 +120,7 @@ export function createInputStore(opts: InputStoreOptions): InputStore {
 
   const readMeta = (stem: string): { kind: InputInfo['kind']; width: number; height: number } | null => {
     try {
-      const m = JSON.parse(readFileSync(filePaths(stem).json, 'utf8')) as Record<string, unknown>
+      const m = JSON.parse(readFileSync(locate(stem).json, 'utf8')) as Record<string, unknown>
       if ((m.kind !== 'image' && m.kind !== 'mask') || !Number.isInteger(m.width) || !Number.isInteger(m.height)) return null
       return { kind: m.kind, width: m.width as number, height: m.height as number }
     } catch {
@@ -72,7 +132,7 @@ export function createInputStore(opts: InputStoreOptions): InputStore {
     const meta = readMeta(stem)
     if (!meta) return null
     try {
-      const st = statSync(filePaths(stem).png)
+      const st = statSync(locate(stem).png)
       if (!st.isFile()) return null
       return { ref: `input:${stem}`, kind: kind ?? meta.kind, width: meta.width, height: meta.height, bytes: st.size }
     } catch {
@@ -80,7 +140,9 @@ export function createInputStore(opts: InputStoreOptions): InputStore {
     }
   }
 
-  const store: InputStore = {
+  const store: CopyingInputStore = {
+    whenCopied: () => copying,
+
     async add(png, kind) {
       if (kind !== 'image' && kind !== 'mask') throw new Error('The input kind must be image or mask.')
       if (!(png instanceof Uint8Array)) throw new Error('The picture must be PNG bytes.')
@@ -126,7 +188,7 @@ export function createInputStore(opts: InputStoreOptions): InputStore {
     path(ref) {
       const stem = stemOf(ref)
       if (!stem) return null
-      const p = filePaths(stem).png
+      const p = locate(stem).png
       return existsSync(p) ? p : null
     },
 

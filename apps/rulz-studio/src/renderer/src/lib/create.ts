@@ -404,7 +404,9 @@ export function newSeedRequest(item: LibraryItem, onlineIds: string[], rng?: () 
     settings: withSeed(plan.settings, randomSeed(rng)),
     count: 1,
     seedMode: 'random',
-    gpu: plan.gpu
+    gpu: plan.gpu,
+    // An edit keeps its stored input refs (they are in the cloned settings) and the picture it started from.
+    ...(item.sourceItemId ? { sourceItemId: item.sourceItemId } : {})
   }
 }
 

@@ -276,6 +276,41 @@ describe('starting an edit', () => {
     expect(req.settings.values).toMatchObject({ image: edit().source!.ref, maskGrow: 8, maskBlend: 32 })
   })
 
+  it('sends nothing when the source changes while the mask is being saved', async () => {
+    edit().setSource(info('first'))
+    edit().setTab('inpaint')
+    const m = edit().mask!
+    m.beginStroke()
+    m.stamp(100, 100, 20, false)
+    m.endStroke()
+    edit().markMask()
+    let release: () => void = () => undefined
+    setMaskExporter(async (mask) => {
+      await new Promise<void>((res) => (release = res))
+      const png = new Uint8Array(33)
+      const dv = new DataView(png.buffer)
+      dv.setUint32(16, mask.width)
+      dv.setUint32(20, mask.height)
+      return png
+    })
+    const run = edit().start()
+    await vi.waitFor(() => expect(edit().submitting).toBe(true))
+    await vi.waitFor(() => expect(typeof release).toBe('function'))
+    edit().setSource(info('second'))
+    release()
+    expect(await run).toBe(false)
+    expect(h.fake.fake.state.submitted).toHaveLength(0)
+    expect(edit().submitting).toBe(false)
+  })
+
+  it('refuses a picture too long and thin for the recipe before sending', async () => {
+    edit().setSource(info('thin', 8192, 16))
+    edit().ensureRecipe()
+    expect(await edit().start()).toBe(false)
+    expect(h.errors[0]).toContain('too long and thin')
+    expect(h.fake.fake.state.submitted).toHaveLength(0)
+  })
+
   it('refuses without a picture', async () => {
     edit().ensureRecipe()
     expect(await edit().start()).toBe(false)

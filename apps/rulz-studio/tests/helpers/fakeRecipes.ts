@@ -225,6 +225,7 @@ export interface HarnessOptions {
   /** M3: the input store the scheduler reads uploads from (none: jobs with inputs are refused). */
   inputs?: InputStore
   uploadRetryMs?: number
+  uploadTimeoutMs?: number
 }
 
 export interface Harness {
@@ -349,7 +350,8 @@ export function createHarness(o: HarnessOptions = {}): Harness {
     postTimeoutMs: o.postTimeoutMs,
     stopWaitMs: o.stopWaitMs,
     inputs: o.inputs,
-    uploadRetryMs: o.uploadRetryMs
+    uploadRetryMs: o.uploadRetryMs,
+    uploadTimeoutMs: o.uploadTimeoutMs
   })
   return h
 }
