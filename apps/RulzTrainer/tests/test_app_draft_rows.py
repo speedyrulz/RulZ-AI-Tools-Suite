@@ -333,7 +333,9 @@ def test_the_single_file_box_label_follows_the_model_as_on_the_page(tmp_path):
     assert "label" not in d.get()["fields"]["transformer_file"]
     on = patch(d, {"model_preset": A14B})
     assert on["fields"]["transformer_file"]["label"] == "High-noise expert file (optional)"
-    assert all("label" not in f for k, f in on["fields"].items() if k != "transformer_file")
+    # (the run_as keys are the draft's own, not the form's: they always carry their label)
+    assert all("label" not in f for k, f in on["fields"].items()
+               if k != "transformer_file" and k not in draft.RUN_AS_KEYS)
     assert "label" not in patch(d, {"model_preset": OTHER})["fields"]["transformer_file"]
 
 
