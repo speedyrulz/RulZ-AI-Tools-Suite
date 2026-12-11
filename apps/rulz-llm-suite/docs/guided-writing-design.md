@@ -3972,8 +3972,8 @@ never move.
 
 **Owed (not in S4)**
 
-- Recording of guided work for training data (12.8): moved to 0.56.0 by the cut line (12.11). Until then no guided
-  approval is recorded, whatever the project's Recording switch says.
+- Recording of guided work for training data (12.8): moved to 0.56.0 by the cut line (12.11), and built there
+  (12.13).
 
 - The real-model run (the owner skipped it again): S3's and S4's prompts, the rerun on a real model, `beatText`'s
   lines, the swap cost.
@@ -4026,3 +4026,114 @@ orchestrator to check)
 **Questions only the owner can answer**
 
 None open. The four questions of the first draft were answered on 2026-12-10 (decisions 1, 2, 3 and 6 above).
+
+### 12.13 0.56.0 additions: recording switched on
+
+0.56.0 enables the recorder that 12.11's cut line held back. What is built, and the decisions taken while building
+it. Where this section and 12.8 differ, this section is what the code does.
+
+**Files**
+
+- `src/main/guided/training.ts` (new): the request ids in `training.json`, the pure builders (`locateFinal`,
+  `placeParts`, `approvedLine`, `approvalLines`) and `GuidedTraining`, the enabled `GuidedRecorder`. One instance per
+  app run, built by the guided handlers when `src/main/index.ts` passes `recordLines` (NovelStore.record and the app
+  version). A test recorder that is not enabled turns the request lines and outcomes off too.
+- `sceneRuns.ts`: a job remembers, when it starts, whether its request came from the computer's window
+  (`currentOrigin()` in `novel/store.ts`). A draft collects what each prose request sent (messages, sampling,
+  adapters, seed) and its own text; a selected-part change collects its one request.
+- `scenes.ts`: `decideChange` links a selected-part change's outcome in its own step and appends the outcome line
+  after it. A whole-scene change is not recorded (its reply is a list of edits, not prose).
+- `records.ts` / `store.ts`: the `guided` field and the `choice` line are validated; the export builds guided pairs
+  (`GuidedPairs`) after the other rows. The manifest gains `guided: { choices, pairs: { <action>: n } }` and
+  `options.guidedPairs`; guided drops are counted in `dropped`.
+- `ProjectPanel.tsx`: the export dialog's second check box, "Pair versions written from the same plan, even with a
+  different note" (`guidedPairs: 'samePlan'`; unchecked = `'strict'`).
+
+**`training.json` requests** (format stays 1; unknown keys kept). Next to `approvals`, a map `requests` from record
+id to `{ versionId, changeId, beat, region, state, outcome?, outcomeState? }`. `state` is `pending` (allocated, line
+not yet confirmed), `written` (NovelStore.record took it) or `lost` (it refused: Recording off, I/O; the request counts
+as never recorded). A draft request names its version and beat (0-based; null for a whole draft); a part change names
+its change, then, once decided, the version it became and its outcome.
+
+**Write order** (this corrects 12.8, which had the request lines appended before the version is listed). At a draft's
+end, in the step that lists the version: the index (and the rename of the version file) first, then the request ids
+into `training.json` as `pending`. A crash between leaves a version with no ids: never recorded. After the step,
+while the job is still live (an Approve of the scene is refused busy meanwhile), the request lines are appended, then
+one step marks each id `written` or `lost`. A part change allocates its id in the step that stores the change, and
+appends after it in the same way. Recording never fails a job: every recording read and write is caught, and the
+version is listed whatever happens to its ids. Nothing is allocated when the recorder is not enabled, the job came
+from a phone, or Recording is not `on` at the job's end.
+
+**A stopped or cut draft** records the requests that returned prose, each with its finish (`stopped`, `length`,
+`error`). Regions are measured against the text actually kept in the version; a part that cannot be found exactly
+(a stopped draft's text taken from the stream, a cut) gets region null, so its final is `outside`.
+
+**A. No incomplete line sets.** The ids are allocated in the same step that lists the version (or stores the change).
+`writeApproval` tells "never recorded" (no ids, or `lost`) from "allocated but not confirmed" (`pending`): when a
+request on the approved line is `pending`, it returns `retry`, never `done`, and the entry's three tries (12.8) end it
+`failed` if the ids are never confirmed. A rejected version whose ids are still `pending` is left out of the choice
+line (the approval does not wait for it). The export tolerates an outcome or a choice that names a request it does
+not have, and counts it (`noRequest`, `guidedNoChosen`, `guidedNoRejected`).
+
+**B. The newest choice per scene wins in the export**: by `at`, ties broken by line order (the later line). Older
+choices of the scene are counted as `guidedSuperseded` and make no pairs. The same root approved twice makes one set
+of pairs; a choice id read twice counts once.
+
+**C. Orphans.** Guided requests are joined to a choice by scene id and version id together (never a version id
+alone); change requests (`changeId` set) are never a side of a pair. When the chosen root has no request, or only
+requests with no outcome line, the choice makes no pairs and is counted as `guidedNoChosen`.
+
+**D. A version taken from the file has no parent.** Update continuity, and Reopen after an Editor edit, list the
+file's text as a version `file` with `parent: null`. The approved line walks parents back to the root; at a `file`
+version with no parent it continues on the version of the approval this one replaced (`earlier[].supersededBy`
+equal to the approval being walked), when the `file` version is not older than that earlier approval. The choice
+then names the walked root (the original draft), and the finals are measured against the new approved text. Built
+in the recorder's line walk (`approvedLine`); no index field was added.
+
+**E. Outcomes are recorded whichever screen approves**; requests started on a phone are never recorded (the job
+records its origin when it starts).
+
+**Finals.** Stage 4's rule is kept as it is: a final is found only when the text before and after the request's region
+is unchanged in the approved text. In a beat-by-beat draft an edit of one beat therefore makes the finals of the
+beats before and after it `outside`, not just its own; the edited beat's final is its new text. This is conservative
+(no wrong finals, fewer finals) and can be widened later. No training row is lost by it: an accepted request whose final is `outside` (text null) is exported with its generated text, as in Stage 4 (`meta.final: false`).
+
+**After the reviews** (2026-12-11):
+
+- `writeApproval` answers `wait` (not `retry`) when a request on the line is unconfirmed while a job of the scene is
+  live. `wait` spends no try (`applyRecordTry`); on a supersede try it fails like `retry`.
+- `decideChange` links a part change's request to the version it became whatever the Recording switch says
+  (`training.json` is not the records file). Only the outcome line depends on Recording: off at decide time, or
+  turned off before the append (an explicit `off` only), it is `lost`; `unavailable`, or any other failed append,
+  leaves it unconfirmed, and the next approval of
+  a line holding it writes it again. A rejected change's unconfirmed outcome is not written again (it is on no line).
+- A mark step (written / lost) that fails is tried up to three times, so a line that was appended is not later swept.
+- A job keeps no prompts once it ends (`sent` is cleared after its lines are appended, and at its end).
+- A changing call whose leftover intent is settled in the recording pass sends `guided:sceneChanged` even when its own
+  step then writes nothing. So do Reopen, Update continuity and Approve after Reopen when their old-record settle
+  finishes an intent and the call is then refused.
+- Known gap: `decideChange` writes the index (and renames the version) before it links the request, in one step. A
+  crash between leaves the change's request with no version, so it is never on an approved line (its request line
+  stays without outcome: `noOutcome` in the export). No cheap link exists afterwards (the change file is gone).
+
+**The choice line** is written for every recorded approval (with an entry), even when the chosen root has no request;
+its rejected list holds the `draft` and `again` versions of the scene made before the approval, not on its line,
+with a confirmed request.
+
+**Tests.** `tests/guided-training.test.ts` (end to end on the real stores, and the pure builders),
+`tests/novel-records.test.ts` (the new lines, a frozen 0.55.0 copy of `records.ts` in `tests/fixtures` reading them:
+a choice line is `badShape`, a guided request loses its `guided` field and exports as before, and `GuidedPairs`),
+and the S4 suites run once per recorder mode (`vitest.config.ts` projects `recorder-enabled`, `-slow`, `-retry`,
+`-off`, `-throwing`; the `unit` project runs them with the recorder disabled, as in 0.55.0). A plain `vitest run`
+(`npm test`, CI) runs `unit` and `recorder-enabled` only; `npm run test:recorders` runs every recorder project and
+is run before shipping. Two kill-rule tests
+skip `writeTraining` when they count an action's writes: a pending recording's try is written before the action's
+own step and its failure is caught.
+
+**The sweep of pending ids** (decided 2026-12-11). A crash between the request append and its confirm would leave
+ids `pending` for good, and every approval of that line would end `failed`. So `writeApproval`, in its read step,
+turns every `pending` request id of the scene into `lost` when no job of the scene is live in this app run (the scene
+jobs' registry, `sceneRuns.live`). The job that allocated ids appends and confirms them before it ends, so a pending
+id with no live job belongs to a dead job (a crash, or an earlier app run). A live job's ids are never swept: the
+approval then retries as above. Swept requests count as never recorded (no outcome, no final, not in the choice's
+rejected list).

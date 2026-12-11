@@ -53,7 +53,7 @@ import { listHistory, takeSnapshot } from './history'
 import { deleteJournal, discardJournal, readJournal, writeJournal } from './journal'
 import { finalizeTrashOp, findTrashOp, listTrash, moveToTrash, readManifest, removeTrashFolder, restorableFrom, restoreFiles, returnToTrash, trashRoot, undoTrash, type TrashManifest, type TrashOutline } from './trash'
 import { ProjectWatcher } from './watch'
-import { LineSink, MAX_RECORD_BYTES, appendRecordText, bump, exportRequest, isCardAction, localDate, localStamp, parseRecordBytes, readRawLines, RecordJoin, retryLock, validateRecordLine } from './records'
+import { GuidedPairs, LineSink, MAX_RECORD_BYTES, appendRecordText, bump, exportRequest, isCardAction, localDate, localStamp, parseRecordBytes, readRawLines, RecordJoin, retryLock, validateRecordLine } from './records'
 import { applyStateOps, emptyChecks, emptyDoc, parseChecksBytes, parseStateBytes, serializeChecks, serializeDoc, stateFileOf, type ChecksDoc, type StateDoc } from './state'
 
 export interface StoreOptions {
@@ -190,6 +190,11 @@ const originStore = new AsyncLocalStorage<string | undefined>()
 /** Runs `fn` as the request of `owner`: changes it makes are announced with that origin. */
 export function runAs<T>(owner: string | undefined, fn: () => T): T {
   return originStore.run(owner, fn)
+}
+
+/** The owner the current request runs as (runAs), or undefined outside one (0.56.0: whose guided job it is). */
+export function currentOrigin(): string | undefined {
+  return originStore.getStore()
 }
 
 /** Refusal while a project folder is being moved to the Recycle Bin. */
@@ -1854,7 +1859,7 @@ export class NovelStore {
   async exportRecords(folder: string, outDir: string, opts: RecordsExportOptions): Promise<RecordsExportResult> {
     const p = this.get(folder)
     if (typeof outDir !== 'string' || !isAbsolute(outDir)) throw new Error('Choose a folder to export to.')
-    const options: RecordsExportOptions = { editPairs: opts?.editPairs === true }
+    const options: RecordsExportOptions = { editPairs: opts?.editPairs === true, guidedPairs: opts?.guidedPairs === 'samePlan' ? 'samePlan' : 'strict' }
     const outReal = await fs.realpath(outDir).catch(() => null)
     if (!outReal || !(await fs.stat(outReal)).isDirectory()) throw new Error('That export folder does not exist.')
     const projectReal = await fs.realpath(p.folder).catch(() => resolve(p.folder))
@@ -1878,6 +1883,8 @@ export class NovelStore {
 
     const dropped: Record<string, number> = {}
     const joined = new RecordJoin()
+    // S4 (12.8): the choice lines of guided approvals and the draft requests they name.
+    const guided = new GuidedPairs()
     const tag = Math.random().toString(16).slice(2, 10)
     const train = new LineSink(join(sub, 'train.jsonl'), join(sub, `.train.jsonl.${tag}.tmp`))
     const pairs = new LineSink(join(sub, 'pairs.jsonl'), join(sub, `.pairs.jsonl.${tag}.tmp`))
@@ -1891,9 +1898,11 @@ export class NovelStore {
           const r = parseRecordBytes(raw)
           if (r.ok === 'blank') continue
           if (!r.ok) bump(dropped, r.reason)
+          else if (r.line.type === 'choice') guided.addChoice(r.line)
           else joined.add(r.line)
         }
       }
+      guided.seal()
       // Pass 2: request lines, one at a time.
       await train.open()
       await pairs.open()
@@ -1913,7 +1922,9 @@ export class NovelStore {
             bump(dropped, 'cards')
             continue
           }
-          const row = exportRequest(req, joined.get(req.id), options)
+          const meta = joined.get(req.id)
+          guided.addRequest(req, !!meta?.outcome)
+          const row = exportRequest(req, meta, options)
           if (row.drop) bump(dropped, row.drop)
           const a = (actions[req.action] ??= { train: 0, pairs: 0 })
           if (row.train) {
@@ -1928,6 +1939,14 @@ export class NovelStore {
       }
       const orphans = joined.ids().filter((id) => !seen.has(id)).length
       if (orphans) bump(dropped, 'noRequest', orphans)
+      // S4 guided pairs: written after the request rows (the join needs every request line first).
+      const guidedPairs: Record<string, number> = {}
+      for (const g of guided.pairs(options.guidedPairs ?? 'strict', dropped)) {
+        await pairs.write(JSON.stringify(g.row))
+        const a = (actions[g.action] ??= { train: 0, pairs: 0 })
+        a.pairs++
+        bump(guidedPairs, g.action)
+      }
       for (const k of Object.keys(actions)) if (!actions[k].train && !actions[k].pairs) delete actions[k]
       await train.commit()
       await pairs.commit()
@@ -1939,6 +1958,9 @@ export class NovelStore {
         dateRange: { from: files[0]?.name.replace(/\.jsonl$/i, '') ?? null, to: files.length ? files[files.length - 1].name.replace(/\.jsonl$/i, '') : null },
         files: { 'train.jsonl': train.count, 'pairs.jsonl': pairs.count },
         actions,
+        // S4 (12.8): guided pairs per action, and `choices` = the scenes with a choice line, whose newest is used for pairs (one per
+        // scene, 12.13 B; older choices are counted in `dropped` as guidedSuperseded).
+        guided: { choices: guided.choices, pairs: guidedPairs },
         dropped,
         options
       }

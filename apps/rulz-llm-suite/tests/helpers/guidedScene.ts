@@ -17,7 +17,7 @@ import { guidedHandlers } from '../../src/main/guided/ipc'
 import { GuidedRuns } from '../../src/main/guided/runs'
 import { SceneBusy, type ApprovePoint } from '../../src/main/guided/scenes'
 import { GuidedStore, guidedSceneFiles, guidedWorkOf } from '../../src/main/guided/store'
-import type { GuidedRecorder } from '../../src/main/guided/trainingEntries'
+import { recorderDeps, type RecorderOpts } from './recorderModes'
 import { ModelGate } from '../../src/main/modelGate'
 import { sha256 } from '../../src/main/novel/files'
 import { NovelStore } from '../../src/main/novel/store'
@@ -60,7 +60,7 @@ export interface Wiring {
 }
 
 /** Builds the stores for `documents` (a fresh app run on the same disk when called again). */
-export function wire(base: string, opts: { recorder?: GuidedRecorder } = {}): Wiring {
+export function wire(base: string, opts: RecorderOpts = {}): Wiring {
   const busy = new SceneBusy()
   const novel = new NovelStore({
     rootSetting: () => '',
@@ -94,7 +94,7 @@ export function wire(base: string, opts: { recorder?: GuidedRecorder } = {}): Wi
     crashPoint: (p) => {
       if (crash.at === p) throw new Error(`crash at ${p}`)
     },
-    ...(opts.recorder ? { recorder: opts.recorder } : {})
+    ...recorderDeps(novel, store, opts)
   })
   const callAs = <T>(owner: string, channel: keyof typeof h, ...args: unknown[]): Promise<T> => h[channel](owner, ...args) as Promise<T>
   const call = <T>(channel: keyof typeof h, ...args: unknown[]): Promise<T> => callAs<T>('window', channel, ...args)
@@ -102,7 +102,7 @@ export function wire(base: string, opts: { recorder?: GuidedRecorder } = {}): Wi
 }
 
 /** A project "Lantern" with two chapters: c1 (scenes A, B), c2 (scene C); scene A's file holds some words. */
-export async function project(opts: { recorder?: GuidedRecorder } = {}) {
+export async function project(opts: RecorderOpts = {}) {
   const base = mkdtempSync(join(tmpdir(), 'guided-s3-'))
   dirs.push(base)
   const w = wire(base, opts)

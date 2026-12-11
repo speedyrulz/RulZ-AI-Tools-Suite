@@ -29,8 +29,11 @@ export interface GuidedTrainingFile {
   [unknownKey: string]: unknown
 }
 
-/** What the recorder answers for one try of an approval's lines (12.8 step 6). */
-export type GuidedRecordTry = 'done' | 'off' | 'retry'
+/**
+ * What the recorder answers for one try of an approval's lines (12.8 step 6). 0.56.0: 'wait' = not yet (a live job of
+ * the scene may still confirm a request on the line); it spends no try, except on a supersede try (as 'retry').
+ */
+export type GuidedRecordTry = 'done' | 'off' | 'retry' | 'wait'
 
 /**
  * Step 6 and every try of a pending entry call this one interface (12.11). `enabled: false` (the phase 1 shipping
@@ -125,6 +128,7 @@ export function namedApprovals(ix: { approved: { id: string } | null; reopened?:
 export function applyRecordTry(entry: GuidedTrainingApproval, result: GuidedRecordTry, supersede: boolean): { entry: GuidedTrainingApproval; warn: boolean } {
   if (result === 'done') return { entry: { ...entry, state: 'done' }, warn: false }
   if (result === 'off') return { entry: { ...entry, state: 'off' }, warn: false }
+  if (result === 'wait' && !supersede) return { entry, warn: false }
   const tries = entry.tries + 1
   if (supersede || tries >= GUIDED_RECORD_TRIES) return { entry: { ...entry, state: 'failed', tries }, warn: true }
   return { entry: { ...entry, tries }, warn: false }

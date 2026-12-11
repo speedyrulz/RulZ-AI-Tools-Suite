@@ -65,6 +65,8 @@ export function ProjectPanel() {
   const [records, setRecords] = useState<RecordsInfo | null>(null)
   const [exportDir, setExportDir] = useState<string | null>(null)
   const [editPairs, setEditPairs] = useState(false)
+  // 0.56.0 (guided-writing-design.md 12.8): guided pairs from the same plan, not only from identical prompts.
+  const [samePlan, setSamePlan] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const refreshRecords = useCallback(async (): Promise<void> => {
@@ -123,6 +125,7 @@ export function ProjectPanel() {
       const dir = await invoke('dialog:pickFolder', { title: 'Folder for the training data' })
       if (dir) {
         setEditPairs(false)
+        setSamePlan(false)
         setExportDir(dir)
       }
     } catch (e) {
@@ -133,7 +136,7 @@ export function ProjectPanel() {
     if (!folder || !exportDir) return
     setExporting(true)
     try {
-      const r = await invoke('novel:exportRecords', folder, exportDir, { editPairs })
+      const r = await invoke('novel:exportRecords', folder, exportDir, { editPairs, guidedPairs: samePlan ? 'samePlan' : 'strict' })
       const dropped = Object.entries(r.dropped)
         .map(([why, n]) => `${n} × ${why}`)
         .join('\n')
@@ -310,6 +313,9 @@ export function ProjectPanel() {
             <p className="text-[13px] break-all text-body">Export to {exportDir}</p>
             <label className="flex items-center gap-2 text-[13px] text-body">
               <input type="checkbox" checked={editPairs} onChange={(e) => setEditPairs(e.target.checked)} /> Also make pairs from my edits
+            </label>
+            <label className="flex items-center gap-2 text-[13px] text-body">
+              <input type="checkbox" checked={samePlan} onChange={(e) => setSamePlan(e.target.checked)} /> Pair versions written from the same plan, even with a different note
             </label>
             <div className="flex items-center justify-end gap-2">
               <Button size="sm" variant="ghost" disabled={exporting} onClick={() => setExportDir(null)}>

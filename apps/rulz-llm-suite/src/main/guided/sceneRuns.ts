@@ -71,8 +71,10 @@ import type {
   NovelStatePatchResult,
   OutlineExpect,
   OutlineOp,
+  RecordMessage,
   StateOp
 } from '@shared/novel'
+import type { SamplingParams } from '@shared/types'
 import { findScene } from '@shared/novelOutline'
 import { dedupeFindings, finishText, fitRequest, makeIpcCounter, resolveSceneRefs, scenePath, seedsFor, startGeneration, templateOverheadWith, wholeSceneProblem, type FitOutcome, type GenBackend, type GenResult, type RunContext } from '@shared/novelRun'
 import { stateBefore } from '@shared/novelState'
@@ -86,6 +88,7 @@ import type { WritingChat, WritingModels } from '../writing/runs'
 import { runContinuity, type ContinuityEnd } from './continuity'
 import type { GuidedScenes, RecordTried, SceneBusy, StepCtx, StepOutcome } from './scenes'
 import { appendPart, readVersionFile, type GuidedStore } from './store'
+import { finishOf, type Allocated, type GuidedTraining, type SentRequest } from './training'
 
 const errText = (e: unknown): string => {
   const msg = e instanceof Error ? e.message : String(e)
@@ -128,6 +131,10 @@ export interface SceneRunsDeps {
   flushMs?: number
   /** Tests only: a throw here stops the draft's end as a crash would ('draftIndexed': index written, not renamed). */
   crashPoint?: (point: 'draftIndexed') => void
+  /** 0.56.0 (12.8): recording for training data; absent = nothing recorded. */
+  training?: GuidedTraining | null
+  /** 0.56.0: whether the request starting a job comes from the computer's window (read once, at the start). */
+  fromWindow?: () => boolean
 }
 
 /** Thrown to end a job as stopped. */
@@ -174,6 +181,10 @@ export interface SceneJobRec {
   /** Resolves when the job's run has ended (its last writes done). */
   ended: Promise<void>
   markEnded: () => void
+  /** 0.56.0 (12.8): started from the computer's window (a phone's jobs record nothing). */
+  fromWindow: boolean
+  /** 0.56.0: the prose requests a draft or part change sent, in order, for its request lines. */
+  sent: SentRequest[]
 }
 
 /** The job a continuity job starts when it ends saved or partial (11.4 `then`; S4 12.2: the plan with skipQuestions). */
@@ -217,6 +228,8 @@ export interface SceneRequest {
 export interface SceneReply {
   fit: FitOutcome
   res: GenResult
+  /** What was sent (0.56.0, for the request lines); absent when nothing was sent (the request did not fit). */
+  sent?: { messages: RecordMessage[]; sampling: SamplingParams; adapters: { name: string; scale: number }[]; seed: number }
 }
 
 const RUNNING = new Set(['queued', 'waiting', 'writing'])
@@ -398,6 +411,8 @@ export class GuidedSceneRuns {
   private finish(r: SceneJobRec, status: 'done' | 'stopped' | 'error', over: Partial<GuidedSceneJob> = {}): void {
     if (!RUNNING.has(r.job.status)) return
     r.abort = null
+    // 0.56.0: an ended job keeps no prompts (its lines were written by now, or never will be).
+    r.sent = []
     this.releaseGate(r)
     this.setStatus(r, status, { endedAt: this.now(), ...over })
   }
@@ -511,6 +526,13 @@ export class GuidedSceneRuns {
     if (!validSceneId(sceneId)) return { ok: false, reason: 'error', error: 'The scene is missing.' }
     const root = resolve(folder)
     const jobId = this.newId()
+    // 0.56.0 (12.8): whose request this is, read once now (a phone's jobs record nothing).
+    let fromWindow = false
+    try {
+      fromWindow = this.d.fromWindow?.() === true
+    } catch {
+      fromWindow = false
+    }
     let gate = inherited
     if (!gate) {
       const why = this.d.busyReason?.() ?? null
@@ -575,7 +597,9 @@ export class GuidedSceneRuns {
       lastFlush: this.now(),
       partChain: Promise.resolve(),
       ended: Promise.resolve(),
-      markEnded: () => undefined
+      markEnded: () => undefined,
+      fromWindow,
+      sent: []
     }
     rec.ended = new Promise<void>((res) => (rec.markEnded = res))
     this.trim(root)
@@ -1050,17 +1074,21 @@ export class GuidedSceneRuns {
     if (estimated.value) this.warn(r, 'The model could not count tokens, so sizes are estimates.')
     for (const w of fit.built.result.warnings) this.warn(r, w)
     if (fit.tooBig) return { fit, res: { text: '', error: null, stopped: false } }
+    const seed = seedsFor(project.sampling.seed, 1)[0]
     const res = await this.generate(r, {
       modelId: m.modelId,
       messages: fit.built.result.messages,
       sampling: project.sampling,
       adapters: project.adapters,
       action: q.action,
-      seed: seedsFor(project.sampling.seed, 1)[0],
+      seed,
       maxTokens: q.replyTokens,
       ...(q.schema ? { schema: q.schema } : {})
     }, q.onText)
-    return { fit, res }
+    // The project's adapters as asked for (their ids; the line records the name of each and its strength).
+    const adapters = (project.adapters ?? []).map((a) => ({ name: a.id, scale: a.scale }))
+    const messages: RecordMessage[] = fit.built.result.messages.map((x) => ({ role: x.role, content: typeof x.content === 'string' ? x.content : JSON.stringify(x.content) }))
+    return { fit, res, sent: { messages, sampling: project.sampling, adapters, seed } }
   }
 
   private backend(): GenBackend {
@@ -1362,7 +1390,7 @@ export class GuidedSceneRuns {
       const action: NovelAction = method === 'beats' && k > 0 ? 'continue' : 'draftScene'
       const so = done.join('\n\n')
       const replyTokens = method === 'beats' ? GUIDED_REPLY_TOKENS.beat(per) : GUIDED_REPLY_TOKENS.whole(target)
-      const { fit, res } = await this.ask(r, { ...l, st: { ...l.st, outline } }, m, {
+      const { fit, res, sent } = await this.ask(r, { ...l, st: { ...l.st, outline } }, m, {
         action,
         replyTokens,
         over: { text: action === 'continue' ? so : '', cursor: action === 'continue' ? so.length : 0, note, previousText: action === 'draftScene' ? prev.text : '' },
@@ -1372,6 +1400,10 @@ export class GuidedSceneRuns {
       if (res.error && !res.text.trim()) throw new Error(res.error)
       const clean = finishText(action, res.text)
       if (clean.trim()) done.push(clean.trim())
+      // 0.56.0 (12.8): what this request sent and its own text (one line per beat, or one for the whole draft).
+      if (sent && clean.trim()) {
+        r.sent.push({ action, ...sent, modelId: m.modelId, generated: clean.trim(), finish: finishOf(res), beat: method === 'beats' ? k : null, at: new Date(this.now()).toISOString(), chapterId: scene.chapter.id })
+      }
       if (k === 0 && looksLikeRefusal(res.text)) refused = true
       if (res.stopReason === 'length') cut = true
       if (res.stopped || r.stopRequested) throw new SceneJobStopped()
@@ -1402,6 +1434,9 @@ export class GuidedSceneRuns {
     const text = out ? out.text : finishText('draftScene', r.buffer)
     const stopped = out === null || out.cut || r.stopRequested
     let made = false
+    // 0.56.0 (12.8, 12.13 A): a window job with Recording on links its requests in the step that lists the version.
+    const training = this.recording(r)
+    let allocated: Allocated | null = null
     await this.d.store.scene(r.job.folder, r.job.sceneId, async (tx) => {
       const d = await tx.read()
       const ix = d.index
@@ -1437,9 +1472,24 @@ export class GuidedSceneRuns {
       this.d.crashPoint?.('draftIndexed')
       await tx.finishPart(p.versionId)
       made = true
+      // After the index lists the version (a crash before this leaves a version with no ids: never recorded). Never
+      // throws: recording does not fail the draft.
+      if (training) allocated = await training.allocateDraft(tx, { versionId: p.versionId, planId: p.planId, kept, sent: r.sent })
     })
+    // Between steps, while the job is still live (an Approve of this scene is refused busy meanwhile).
+    const al = allocated as Allocated | null
+    if (training && al) await training.appendAllocated(al)
+    // The prompts are not kept once their lines are written (a kept job would hold them).
+    r.sent = []
     await this.d.scenes.announce(r.job.folder, r.job.sceneId)
     return made
+  }
+
+  /** The recorder for this job's request lines: a window job, with Recording on (12.8); else null. */
+  private recording(r: SceneJobRec): GuidedTraining | null {
+    const t = this.d.training ?? null
+    if (!t || !r.fromWindow || r.sent.length === 0) return null
+    return t.on(r.job.folder) ? t : null
   }
 
   // ---- Tracked changes (11.4)
@@ -1470,7 +1520,7 @@ export class GuidedSceneRuns {
       const range = p.range as { from: number; to: number; first: number; last: number }
       const count = this.countText(m.modelId)
       const selTokens = await count(p.text.slice(range.from, range.to))
-      const { fit, res } = await this.ask(r, l, m, {
+      const { fit, res, sent } = await this.ask(r, l, m, {
         action: 'rewrite',
         replyTokens: GUIDED_REPLY_TOKENS.part(selTokens),
         over: { text: p.text, cursor: range.to, selection: { from: range.from, to: range.to }, note: p.note, variant: 'custom' }
@@ -1483,8 +1533,12 @@ export class GuidedSceneRuns {
       if (res.stopReason === 'length') this.warn(r, GUIDED_REPLY_CUT_WARNING)
       if (looksLikeRefusal(res.text)) this.warn(r, GUIDED_PROSE_REFUSAL_WARNING)
       edits = [{ paragraph: range.first, from: range.from, to: range.to, newText: text }]
+      // 0.56.0 (12.8): the selected-part change is recorded (the whole-scene change is not: its reply is a list of edits).
+      if (sent) r.sent.push({ action: 'rewrite', ...sent, modelId: m.modelId, generated: text.replace(/\r\n/g, '\n'), finish: finishOf(res), beat: null, at: new Date(this.now()).toISOString(), chapterId: findScene(l.st.outline, r.job.sceneId)?.chapter.id ?? null })
     }
     const id = newGuidedId('x')
+    const training = this.recording(r)
+    let allocated: Allocated | null = null
     await this.store(r, async (tx) => {
       const d = await tx.read()
       const ix = d.index as GuidedSceneIndex
@@ -1493,7 +1547,13 @@ export class GuidedSceneRuns {
       for (const old of d.changeIds) await tx.remove(`changes/${old}.json`)
       await tx.writeChange({ id, at: tx.now(), jobId: r.job.id, modelId: m.modelId, kind: p.scope, baseVersionId: p.versionId, baseTextHash: p.textHash, note: p.note, edits, warnings: [...r.job.warnings], ...(p.findingKey ? { findingKey: p.findingKey } : {}) })
       await tx.writeIndex(ix)
+      // After the change is stored (12.13 A): its request id, in the same step. Never throws.
+      if (training && p.scope === 'part' && r.sent.length > 0) allocated = await training.allocateChange(tx, { changeId: id, sent: r.sent[r.sent.length - 1] })
     })
+    const al = allocated as Allocated | null
+    if (training && al) await training.appendAllocated(al)
+    // The prompts are not kept once their lines are written (a kept job would hold them).
+    r.sent = []
     this.unmark(r)
     this.finish(r, 'done', { result: { changeId: id } })
   }

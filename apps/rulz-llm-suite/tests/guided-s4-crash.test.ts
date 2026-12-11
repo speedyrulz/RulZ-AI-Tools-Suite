@@ -12,6 +12,7 @@ import { wordCount } from '../src/shared/novelText'
 import type { ApprovePoint } from '../src/main/guided/scenes'
 import * as S3 from './helpers/s3GuidedScene'
 import { cleanDirs } from './helpers/guidedScene'
+import { recorderOn } from './helpers/recorderModes'
 import { ended, indexOf, recordOf, restart, s4Project, waitFor, type Answers, type S4Project } from './helpers/s4Harness'
 
 afterEach(cleanDirs)
@@ -175,8 +176,11 @@ describe('Undo of a replacing item, stopped at each of its three writes (12.5)',
               // first pass: count the Undo's writes without stopping
               const r = await p.w.call<GuidedSceneResult>('guided:undoItem', { folder: p.folder, sceneId: p.A.id, approvalId: rec.approvalId, itemId: target.id, itemRev: target.rev })
               expect(r.ok, JSON.stringify(r)).toBe(true)
+              // The Undo's own three writes. 0.56.0: under a recorder that leaves the approval's entry pending, the
+              // call also writes training.json first (a recording try); those writes are stopped at too.
+              expect(p.w.killer.log.slice(m0).filter((c) => c.name !== 'writeTraining').length).toBe(3)
               count = p.w.killer.log.length - m0
-              expect(count).toBe(3)
+              if (!recorderOn()) expect(count).toBe(3)
               i = -1
               break
             }
@@ -335,6 +339,8 @@ describe('an S3 (0.54.0) reader over the files at each S4 crash point (12.10)', 
 
   it('a first approval with Recording off, stopped at afterApproving: S3 reads the index and its replay rows apply', async () => {
     const p = await s4Project(run1())
+    // 0.56.0: Recording off for real (under an enabled recorder an "on" first approval writes format 2, 12.8).
+    await p.w.novel.projectPatch(p.folder, { recording: false } as never)
     const v = await seed(p, 'Mara rowed out at dawn.\n')
     p.w.crash.at = 'afterApproving'
     await p.w.call('guided:approve', { folder: p.folder, sceneId: p.A.id, versionId: v.versionId, textHash: v.textHash, force: false }).catch(() => undefined)
