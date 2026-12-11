@@ -140,8 +140,16 @@ same show/hide and greyed-out rules as the classic Train tab, a summary of what 
 Add to queue, the config menu (load, upload, save, download, Undo, reset, and moving the settings to and from the classic
 page), the dataset rows, the configuration race editor, and the model link with its Check button and the Civitai token
 box. On the Runs page, Run again opens a run's settings on Train under a new name. The settings you edit are kept on
-the Trainer itself, so a second tab or your phone sees the same ones. The Guided view, recipes and the setup Wizard's
-steps come later. Compare, Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
+the Trainer itself, so a second tab or your phone sees the same ones. Since 4.94.0 Train also has a **Guided** view
+(the switch at the top: Guided / All settings), the new UI's version of the setup Wizard and run by the same code: pick
+what you train (character, style or object) and, for a character, what the likeness covers; the app sets the
+recommended values and lists every other recommendation with its reason and a **Use** button (**Apply recommended**
+takes them all as one Undo). A value you set yourself is never changed unless you ask. The experimental extras each show
+how well they were tested (a badge) and a **What is this?** panel. **Recipes** start you from a saved set of settings:
+the three built-in ones (the goals) and your own (**Save as recipe** in the config menu; one file each in the Trainer's
+settings folder, without your folders, files, datasets, trigger word or any token). **Check probe noise** beside Start
+runs the probe noise check of the listed LoRA files. **Try the new UI** now opens the new UI's start page. Several seeds
+as one run set and the time, disk and VRAM estimates come in a later release. Compare, Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
 exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
 (comma-separated). Its rules for developers are in [docs/new-ui-contract.md](docs/new-ui-contract.md).
