@@ -13,6 +13,8 @@ import {
   isGuidedTemplateId,
   type GuidedApplyRequest,
   type GuidedApplyResult,
+  type GuidedBookResult,
+  type GuidedBookTextResult,
   type GuidedChapterText,
   type GuidedDocRef,
   type GuidedGetResult,
@@ -53,6 +55,9 @@ import type { GuidedRuns } from './runs'
 import { GuidedSceneRuns, type SceneJobNovel, type SceneRunsDeps } from './sceneRuns'
 import { GuidedScenes, type ApprovePoint } from './scenes'
 import { bibleFileTexts, checkSetupPatch, GuidedStaleError, guidedWorkOf, NOT_GUIDED_MESSAGE, readReplyFile, readVersionFile, type GuidedStore } from './store'
+import type { GuidedRecorder } from './trainingEntries'
+import { bookPreview, bookText, exportBook, type BookDeps } from './book'
+import type { BookFilesHooks } from './bookFiles'
 
 export type GuidedHandler = (ownerId: string, ...args: unknown[]) => Promise<unknown>
 
@@ -73,6 +78,8 @@ export interface GuidedNovel {
   outlinePatch?(folder: string, ops: OutlineOp[], expect?: OutlineExpect[]): Promise<NovelProjectState>
   /** With `guard`: `expect` checked and (ifUnwritten) words or a journal refused, under the store's lock with the trash. */
   deleteScene?(folder: string, sceneId: string, guard?: { expect?: OutlineExpect[]; ifUnwritten?: boolean }): Promise<NovelProjectState>
+  /** S4 (12.8): whether Recording is on (NovelStore.recordingState); read between steps only. */
+  recordingState?(folder: string): 'on' | 'off' | 'unavailable'
 }
 
 export interface GuidedHandlerDeps {
@@ -90,6 +97,10 @@ export interface GuidedHandlerDeps {
   sceneJob?: (folder: string, sceneId: string) => GuidedSceneJob | null
   /** Tests only: Approve's crash points (scenes.ts). */
   crashPoint?: (point: ApprovePoint) => void
+  /** S4 (12.8): the recorder of approvals' training lines; missing = not enabled (the phase 1 shipping state). */
+  recorder?: GuidedRecorder
+  /** Tests only: the book export's file hooks (bookFiles.ts). */
+  bookFileHooks?: BookFilesHooks
   /**
    * S3 phase 2: what the scene jobs need (sceneRuns.ts). Absent: the job channels answer "That is not available yet."
    * and Write this scene stops after the outline step (as in phase 1).
@@ -411,6 +422,8 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
     emit: d.emitScene,
     crashPoint: d.crashPoint,
     jobs: () => sceneRuns,
+    ...(d.recorder ? { recorder: d.recorder } : {}),
+    ...(novel.recordingState ? { recordingState: (folder: string) => (novel.recordingState as (f: string) => 'on' | 'off' | 'unavailable')(folder) } : {}),
     ...(sj ? { items: sj.novel, announceScenes: (folder: string) => store.announceScenes(folder) } : {})
   })
   if (sj) {
@@ -459,6 +472,23 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
       return { ok: false, reason: 'error', error: errText(e) }
     }
     return serial(folder, () => runAs(origin(owner), () => fn({ ...raw, folder, sceneId })))
+  }
+
+  // S4 (12.7): the book channels.
+  const bookDeps: BookDeps = { novel, store, list: (folder) => scenes.list(folder), ...(d.bookFileHooks ? { fileHooks: d.bookFileHooks } : {}) }
+  const bookCall = async <T extends GuidedBookResult | GuidedBookTextResult>(owner: string, raw: unknown, fn: (root: string) => Promise<T>): Promise<T | GuidedBookResult> => {
+    let folder: string
+    try {
+      folder = folderArg(isRecord(raw) ? raw.folder : undefined)
+    } catch (e) {
+      return { ok: false, reason: 'error', error: errText(e), saved: null }
+    }
+    return serial(folder, () =>
+      runAs(origin(owner), async () => {
+        const st = await novel.projectState(folder)
+        return fn(st.folder)
+      })
+    )
   }
 
   const writable = async (folder: string): Promise<NovelProjectState> => {
@@ -891,6 +921,16 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
     'guided:backToPlan': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.backToPlan(r.folder, r.sceneId, r.versionId)),
     'guided:approve': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.approve(r.folder, r.sceneId, r.versionId, r.textHash, r.force === true)),
     'guided:stopContinuity': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.stopContinuity(r.folder, r.sceneId, r.approvalId)),
+    // ---- S4 phase 1 (docs/guided-writing-design.md 12.3, 12.4)
+    'guided:reopen': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.reopen(r.folder, r.sceneId, r.approvalId, r.fileHash)),
+    'guided:cancelReopen': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.cancelReopen(r.folder, r.sceneId, r.approvalId)),
+    'guided:updateContinuity': async (owner, raw) => sceneCall(owner, raw, (r) => scenes.updateContinuity(r.folder, r.sceneId, r.approvalId, r.fileHash)),
+    'guided:supersededRecord': async (_owner, folder, sceneId, approvalId) => scenes.supersededRecord(folderArg(folder), sceneIdArg(sceneId), approvalId),
+    // ---- S4 phase 2: the book (docs/guided-writing-design.md 12.7). guided:book reads; exportBook and bookText run on
+    // the project's serial queue (no Reopen or Approve of the project lands halfway through their read of the scenes).
+    'guided:book': async (_owner, folder) => bookPreview(bookDeps, folderArg(folder)),
+    'guided:exportBook': async (owner, raw) => bookCall(owner, raw, (root) => exportBook(bookDeps, root, raw, owner !== WINDOW_OWNER)),
+    'guided:bookText': async (owner, raw) => bookCall(owner, raw, (root) => bookText(bookDeps, root, raw, owner !== WINDOW_OWNER)),
     // Phase 2 (docs/guided-writing-design.md 11.9): the jobs, streaming catch-up, and Undo and Edit of items.
     'guided:versionText': async (_owner, folder, sceneId, versionId, from) => {
       const f = resolve(folderArg(folder))

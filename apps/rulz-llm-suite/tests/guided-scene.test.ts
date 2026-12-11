@@ -77,6 +77,35 @@ import type { NovelChapter, NovelOutline, NovelScene, StateFact } from '@shared/
 import { checkOutlineExpect } from '@shared/novelOutline'
 import { hashText } from '@shared/novelRun'
 import { splitParagraphs } from '@shared/novelText'
+// S4 (section 12).
+import {
+  carryItems,
+  carryPlan,
+  GUIDED_APPROVING_MESSAGE,
+  GUIDED_REOPENED_MESSAGE,
+  GUIDED_SCENE_BASE_FORMAT,
+  GUIDED_UPDATE_EMPTY_MESSAGE,
+  guidedCarryTooLongMessage,
+  guidedNotRecordedWarning,
+  guidedOlderValuesNote,
+  indexFormatFor,
+  matchRerunState,
+  parseSnapshotName,
+  parseSupersededRecord,
+  recordApprovalId,
+  recordFormatFor,
+  rerunChapterNeeded,
+  rerunStateFacts,
+  restoreReplaced,
+  sceneCheckOf,
+  settleNewApproval,
+  snapshotName,
+  snapshotRole,
+  summaryChangedOutside,
+  writtenBefore,
+  type GuidedApproving,
+  type GuidedCheck
+} from '@shared/guidedScene'
 
 const AT = '2026-12-10T10:00:00.000Z'
 const R1 = 'r-0000000001'
@@ -215,11 +244,12 @@ describe('the scene step rules (11.2)', () => {
 
   it('review: Approve, Edit, Ask for changes, decide a change, Write it again, Show another version, Change the plan', () => {
     const base = { step: 'review' as const, versions: [version(V1), version(V2)], activeVersion: V2, planSaved: { planId: P1, beats: '1. x', pov: null, present: [], targetWords: null } }
+    // S4 (12.2) adds Check at review.
     expect(sorted(allowed(facts(ix(base), { pendingChange: true })))).toEqual(
-      sorted(['approve', 'saveVersion', 'askForChanges', 'decideChange', 'writeAgain', 'selectVersion', 'backToPlan'])
+      sorted(['approve', 'saveVersion', 'askForChanges', 'decideChange', 'writeAgain', 'selectVersion', 'backToPlan', 'check'])
     )
     // No change waiting and no plan saved (an imported file): no decideChange, no Write it again.
-    expect(sorted(allowed(facts(ix({ ...base, planSaved: null }))))).toEqual(sorted(['approve', 'saveVersion', 'askForChanges', 'selectVersion', 'backToPlan']))
+    expect(sorted(allowed(facts(ix({ ...base, planSaved: null }))))).toEqual(sorted(['approve', 'saveVersion', 'askForChanges', 'selectVersion', 'backToPlan', 'check']))
     // An Approve in progress (approving set): not again.
     const approving = ix({ ...base, approving: { approvalId: A1, versionId: V2, textHash: 'h', baseHash: '', at: AT } })
     expect(allowed(facts(approving))).not.toContain('approve')
@@ -227,15 +257,16 @@ describe('the scene step rules (11.2)', () => {
 
   it('approved: continuity and items by the record status', () => {
     const ap = ix({ step: 'approved', versions: [version(V1)], activeVersion: V1, approved: { id: A1, versionId: V1, textHash: 'h', fileHash: 'f', at: AT } })
+    // S4 (12.2) adds Reopen in every status but running.
     const expectFor: Record<GuidedContinuityStatus, GuidedSceneAction[]> = {
-      waiting: ['retryContinuity', 'undoItem', 'editItem'],
+      waiting: ['retryContinuity', 'undoItem', 'editItem', 'reopen'],
       running: [],
-      saved: ['retryContinuity', 'undoItem', 'editItem'], // retry is ok with nothing to run
-      partial: ['retryContinuity', 'stopContinuity', 'undoItem', 'editItem'],
-      failed: ['retryContinuity', 'stopContinuity', 'undoItem', 'editItem'],
-      blocked: ['stopContinuity', 'undoItem', 'editItem'],
-      ended: ['retryContinuity', 'undoItem', 'editItem'],
-      damaged: ['stopContinuity']
+      saved: ['retryContinuity', 'undoItem', 'editItem', 'reopen'], // retry is ok with nothing to run
+      partial: ['retryContinuity', 'stopContinuity', 'undoItem', 'editItem', 'reopen'],
+      failed: ['retryContinuity', 'stopContinuity', 'undoItem', 'editItem', 'reopen'],
+      blocked: ['stopContinuity', 'undoItem', 'editItem', 'reopen'],
+      ended: ['retryContinuity', 'undoItem', 'editItem', 'reopen'],
+      damaged: ['stopContinuity', 'reopen']
     }
     for (const [status, list] of Object.entries(expectFor)) {
       expect(sorted(allowed(facts(ap, { continuity: status as GuidedContinuityStatus }))), status).toEqual(sorted(list))
@@ -308,11 +339,12 @@ describe('the scene step rules (11.2)', () => {
     expect(sceneActions(v(q), { status: 'done' })).not.toContain('stop')
     const ap = ix({ step: 'approved', versions: [version(V1)], activeVersion: V1, approved: { id: A1, versionId: V1, textHash: 'h', fileHash: 'f', at: AT } })
     const rec = newContinuityRecord(A1, V1, 'f')
-    expect(sceneActions(v(ap, { continuity: { ...rec, status: 'saved' } }), null)).toEqual(['undoItem', 'editItem'])
+    // S4 (12.2) adds Reopen to an approved scene.
+    expect(sceneActions(v(ap, { continuity: { ...rec, status: 'saved' } }), null)).toEqual(['undoItem', 'editItem', 'reopen'])
     // Blocked and damaged panels offer only Stop continuity (plus the saved items' Undo and Edit for blocked).
-    expect(sceneActions(v(ap, { continuity: { ...rec, status: 'blocked' } }), null)).toEqual(['stopContinuity', 'undoItem', 'editItem'])
-    expect(sceneActions(v(ap, { continuity: null }), null)).toEqual(['stopContinuity'])
-    expect(sceneActions(v(ap, { continuity: { ...rec, approvalId: A2 } }), null)).toEqual(['stopContinuity'])
+    expect(sceneActions(v(ap, { continuity: { ...rec, status: 'blocked' } }), null)).toEqual(['stopContinuity', 'undoItem', 'editItem', 'reopen'])
+    expect(sceneActions(v(ap, { continuity: null }), null)).toEqual(['stopContinuity', 'reopen'])
+    expect(sceneActions(v(ap, { continuity: { ...rec, approvalId: A2 } }), null)).toEqual(['stopContinuity', 'reopen'])
     expect(isLiveSceneJob({ status: 'queued' })).toBe(true)
     expect(isLiveSceneJob({ status: 'error' })).toBe(false)
     expect(isLiveSceneJob(null)).toBe(false)
@@ -618,8 +650,9 @@ describe('continuity record helpers (11.5)', () => {
   })
 
   it('makes a new waiting record with every step todo', () => {
+    // S4: new records are still written as format 1 (GUIDED_SCENE_FORMAT, the newest readable, is 2).
     expect(newContinuityRecord(A1, V1, 'fh')).toEqual({
-      format: GUIDED_SCENE_FORMAT,
+      format: 1,
       rev: 0,
       approvalId: A1,
       versionId: V1,
@@ -919,7 +952,8 @@ describe('parsers (never throw; damaged gives the reason)', () => {
 
   it('reports a damaged, newer, foreign or oversized record (damaged is never a stored status)', () => {
     expect(parseContinuity(serializeSceneJson(record()), A2)).toEqual({ damaged: 'The continuity record is for another approval.' })
-    expect(parseContinuity(serializeSceneJson({ ...record(), format: 2 }))).toEqual({ damaged: GUIDED_SCENE_NEWER_MESSAGE })
+    // S4 (12.1): format 2 is read now; 3 is newer.
+    expect(parseContinuity(serializeSceneJson({ ...record(), format: 3 }))).toEqual({ damaged: GUIDED_SCENE_NEWER_MESSAGE })
     expect(parseContinuity(serializeSceneJson({ ...record(), status: 'damaged' }))).toHaveProperty('damaged')
     expect(parseContinuity(serializeSceneJson({ ...record(), steps: { summary: 'done' } }))).toHaveProperty('damaged')
     expect(parseContinuity(serializeSceneJson({ ...record(), items: [item({ id: 'k-1' })] }))).toHaveProperty('damaged')
@@ -945,5 +979,377 @@ describe('the file OutlineExpect (novel.ts, novelOutline.ts)', () => {
     expect(() => checkOutlineExpect(o, [{ file: 'manuscript/s1.md' } as never])).toThrow('needs the hash')
     // Mixed with a field expectation, the field is still checked.
     expect(() => checkOutlineExpect(o, [{ file: 'manuscript/s1.md', hash: 'x' }, { scene: 's1', field: 'beats', value: 'Other.' }])).toThrow()
+  })
+})
+
+// ---------------------------------------------------------------------------------------------
+// S4 (section 12)
+// ---------------------------------------------------------------------------------------------
+
+describe('S4 formats and files (12.1)', () => {
+  const APPROVAL = { id: A1, versionId: V1, textHash: 'h', fileHash: 'f', at: AT }
+  const intent = (over: Partial<GuidedApproving> = {}): GuidedApproving => ({ approvalId: A2, versionId: V2, textHash: 'h2', baseHash: 'b', at: AT, ...over })
+
+  it('reads format 2, refuses 3, and still writes new files as format 1', () => {
+    expect(GUIDED_SCENE_FORMAT).toBe(2)
+    expect(GUIDED_SCENE_BASE_FORMAT).toBe(1)
+    expect(newSceneIndex('s1', 'questions', AT).format).toBe(1)
+    expect(newContinuityRecord(A1, V1, 'f').format).toBe(1)
+  })
+
+  it('indexFormatFor: 2 only with an S4-only field, 1 again once it is gone', () => {
+    const base = ix({ step: 'approved', approved: APPROVAL })
+    expect(indexFormatFor(base)).toBe(1)
+    // S3's own intent and a check alone stay format 1.
+    expect(indexFormatFor({ ...base, approving: intent() })).toBe(1)
+    expect(indexFormatFor(ix({ ...base, check: null }))).toBe(1)
+    expect(indexFormatFor({ ...base, approving: intent({ record: { choiceId: '0123456789abcdef', at: AT } }) })).toBe(2)
+    expect(indexFormatFor({ ...base, approving: intent({ previous: A1 }) })).toBe(2)
+    expect(indexFormatFor({ ...base, approving: intent({ kind: 'update' }) })).toBe(2)
+    expect(indexFormatFor(ix({ ...base, approved: null, step: 'review', reopened: { approval: APPROVAL, at: AT } }))).toBe(2)
+    expect(indexFormatFor({ ...base, earlier: [] })).toBe(1)
+    expect(indexFormatFor({ ...base, earlier: [{ ...APPROVAL, supersededBy: A2, snapshot: true }] })).toBe(2)
+    expect(indexFormatFor({ ...base, reopened: null, approving: null })).toBe(1)
+  })
+
+  it('recordFormatFor: 2 for a rerun record only', () => {
+    expect(recordFormatFor({})).toBe(1)
+    expect(recordFormatFor({ mode: 'first' })).toBe(1)
+    expect(recordFormatFor({ mode: 'rerun' })).toBe(2)
+  })
+
+  it('names snapshots by the two approval ids and tells published, provisional and leftover apart', () => {
+    expect(snapshotName(A1, A2)).toBe(`${A1}--${A2}.json`)
+    expect(() => snapshotName('../x', A2)).toThrow()
+    expect(() => snapshotName(A1, 'k-0000000001')).toThrow()
+    expect(parseSnapshotName(`${A1}--${A2}.json`)).toEqual({ oldId: A1, newId: A2 })
+    expect(parseSnapshotName('a-1--a-2.json')).toBeNull()
+    const A3 = 'a-0000000003'
+    const index = { approving: intent({ approvalId: A3, previous: A2 }), earlier: [{ ...APPROVAL, supersededBy: A2, snapshot: true }] }
+    expect(snapshotRole(snapshotName(A1, A2), index)).toBe('published')
+    expect(snapshotRole(snapshotName(A2, A3), index)).toBe('provisional')
+    expect(snapshotRole(snapshotName(A1, A3), index)).toBe('leftover')
+    // An earlier entry without a snapshot does not publish a file of that name.
+    expect(snapshotRole(snapshotName(A1, A2), { approving: null, earlier: [{ ...APPROVAL, supersededBy: A2, snapshot: false }] })).toBe('leftover')
+    expect(snapshotRole('other.json', index)).toBe('leftover')
+  })
+
+  it('the trash pattern takes continuity-old snapshots and training.json', () => {
+    expect(GUIDED_TRASH_PATH.test(`.rulz/guided/scenes/s-1/continuity-old/${A1}--${A2}.json`)).toBe(true)
+    expect(GUIDED_TRASH_PATH.test('.rulz/guided/scenes/s-1/training.json')).toBe(true)
+    expect(GUIDED_TRASH_PATH.test('.rulz/guided/scenes/s-1/continuity-old/../index.json')).toBe(false)
+    expect(GUIDED_TRASH_PATH.test(`.rulz/guided/scenes/s-1/continuity-old/${A1}.json`)).toBe(false)
+  })
+
+  it('parses the S4 index fields and refuses bad ones', () => {
+    const ok = ix({ step: 'review', versions: [version(V1)], activeVersion: V1, reopened: { approval: APPROVAL, at: AT }, earlier: [{ ...APPROVAL, supersededBy: A2, snapshot: true }], format: 2 })
+    expect(parseSceneIndex(serializeSceneJson(ok), 's1')).toEqual({ index: ok })
+    const withIntent = ix({ format: 2, approving: intent({ kind: 'update', previous: A1, record: { choiceId: '0123456789abcdef', at: AT } }) })
+    expect(parseSceneIndex(serializeSceneJson(withIntent))).toEqual({ index: withIntent })
+    const bad = (over: Record<string, unknown>): unknown => parseSceneIndex(serializeSceneJson({ ...ok, ...over }))
+    expect(bad({ reopened: { approval: { id: 'x' }, at: AT } })).toHaveProperty('damaged')
+    expect(bad({ step: 'approved' })).toHaveProperty('damaged') // reopened is only ever at review (or drafting)
+    expect(bad({ step: 'drafting' })).toHaveProperty('index') // Write it again on a reopened scene
+    expect(bad({ approved: APPROVAL })).toHaveProperty('damaged')
+    expect(bad({ earlier: [{ ...APPROVAL, supersededBy: 'nope', snapshot: true }] })).toHaveProperty('damaged')
+    expect(bad({ earlier: [{ ...APPROVAL, supersededBy: A2 }] })).toHaveProperty('damaged')
+    expect(bad({ approving: intent({ kind: 'redo' as never }) })).toHaveProperty('damaged')
+    expect(bad({ approving: intent({ previous: '../a' }) })).toHaveProperty('damaged')
+    expect(bad({ approving: intent({ record: { choiceId: 'XYZ', at: AT } }) })).toHaveProperty('damaged')
+    expect(bad({ format: 3 })).toEqual({ damaged: GUIDED_SCENE_NEWER_MESSAGE })
+  })
+
+  it('a check that is not a GuidedCheck is kept and read as no check', () => {
+    const check: GuidedCheck = {
+      id: 'c-0000000001',
+      versionId: V1,
+      textHash: 'h',
+      at: AT,
+      modelId: 'm',
+      findings: [{ type: 'continuity', quote: 'q', problem: 'p', conflictsWith: 'c', suggestion: 's', key: 'k1' }],
+      warnings: []
+    }
+    expect(sceneCheckOf(ix({ check }))).toEqual(check)
+    const odd = ix({ check: { kept: true } as never })
+    expect(parseSceneIndex(serializeSceneJson(odd))).toEqual({ index: odd })
+    expect(sceneCheckOf(odd)).toBeNull()
+    expect(sceneCheckOf(null)).toBeNull()
+  })
+
+  it('parses rerun records, carried items and superseded records', () => {
+    const rec: GuidedContinuityRecord = {
+      ...newContinuityRecord(A2, V2, 'f2'),
+      format: 2,
+      mode: 'rerun',
+      previous: { approvalId: A1 },
+      items: [
+        item({ carriedFrom: A1 }),
+        item({ id: 'k-0000000002', status: 'replaced', replacedFrom: 'edited', carriedFrom: A1 }),
+        item({ id: 'k-0000000003', kind: 'stateEdit', target: { kind: 'fact', factId: 'f1' }, before: FACT, after: { ...FACT, value: 'x' }, replaces: 'k-0000000002' })
+      ]
+    }
+    expect(parseContinuity(serializeSceneJson(rec), A2)).toEqual({ record: rec })
+    expect(parseContinuity(serializeSceneJson({ ...rec, mode: 'third' }))).toHaveProperty('damaged')
+    expect(parseContinuity(serializeSceneJson({ ...rec, previous: { approvalId: 'x' } }))).toHaveProperty('damaged')
+    expect(parseContinuity(serializeSceneJson({ ...rec, items: [item({ replacedFrom: 'undone' as never })] }))).toHaveProperty('damaged')
+    expect(parseContinuity(serializeSceneJson({ ...rec, items: [item({ carriedFrom: 'k-0000000001' })] }))).toHaveProperty('damaged')
+    const old = { ...newContinuityRecord(A1, V1, 'f'), supersededBy: A2, supersededAt: AT, sourceRev: 4 }
+    expect(parseSupersededRecord(serializeSceneJson(old), A1, A2)).toEqual({ record: old })
+    expect(parseSupersededRecord(serializeSceneJson(old), A1, 'a-0000000009')).toHaveProperty('damaged')
+    expect(parseSupersededRecord(serializeSceneJson({ ...old, sourceRev: -1 }))).toHaveProperty('damaged')
+    expect(parseSupersededRecord(serializeSceneJson(old), A2)).toEqual({ damaged: 'The continuity record is for another approval.' })
+  })
+})
+
+describe('S4 state machine rows (12.2)', () => {
+  const APPROVAL = { id: A1, versionId: V1, textHash: 'h', fileHash: 'f', at: AT }
+  const approved = ix({ step: 'approved', versions: [version(V1)], activeVersion: V1, approved: APPROVAL })
+  const reopened = ix({ step: 'review', versions: [version(V1)], activeVersion: V1, approved: null, reopened: { approval: APPROVAL, at: AT } })
+  const s4intent = { approvalId: A2, versionId: V1, textHash: 'h', baseHash: 'b', at: AT, previous: A1 }
+
+  it('approved: Reopen; Update continuity only when the file changed and has words', () => {
+    expect(allowed(facts(approved, { continuity: 'saved' }))).toContain('reopen')
+    expect(allowed(facts(approved, { continuity: 'saved' }))).not.toContain('updateContinuity')
+    expect(allowed(facts(approved, { continuity: 'blocked', fileChanged: true, fileWords: 40 }))).toContain('updateContinuity')
+    expect(checkSceneAction(facts(approved, { continuity: 'saved', fileChanged: true, fileWords: 0 }), 'updateContinuity', false)).toEqual({
+      ok: false,
+      reason: 'stale',
+      message: GUIDED_UPDATE_EMPTY_MESSAGE
+    })
+    expect(checkSceneAction(facts(approved, { continuity: 'running' }), 'reopen', false)).toEqual({ ok: false, reason: 'busy', message: GUIDED_SCENE_BUSY_MESSAGE })
+    expect(checkSceneAction(facts(approved, { continuity: 'running', fileChanged: true, fileWords: 9 }), 'updateContinuity', false)).toMatchObject({ reason: 'busy' })
+    expect(checkSceneAction(facts(approved, { continuity: 'saved', fileChanged: true, fileWords: 9, journal: true }), 'updateContinuity', false)).toMatchObject({
+      reason: 'conflict',
+      cause: 'journal'
+    })
+    expect(checkSceneAction(facts(approved, { continuity: 'saved', fileChanged: true, fileWords: 9, carryRefused: guidedCarryTooLongMessage(700) }), 'updateContinuity', false)).toEqual({
+      ok: false,
+      reason: 'conflict',
+      cause: 'size',
+      message: guidedCarryTooLongMessage(700)
+    })
+    // A live job refuses the new actions like every other.
+    expect(checkSceneAction(facts(approved, { continuity: 'saved' }), 'reopen', true)).toMatchObject({ reason: 'busy' })
+  })
+
+  it('reopened: Review, Cancel reopen, Check, Undo and Edit on the old record; no continuity runs and no Back to plan', () => {
+    const f = facts(reopened, { continuity: 'saved' })
+    const list = allowed(f)
+    for (const a of ['approve', 'askForChanges', 'saveVersion', 'selectVersion', 'cancelReopen', 'check', 'undoItem', 'editItem'] as const) expect(list, a).toContain(a)
+    for (const a of ['backToPlan', 'reopen', 'updateContinuity', 'retryContinuity', 'stopContinuity'] as const) expect(list, a).not.toContain(a)
+    // Write it again stays (the scene drafts and comes back to review, still reopened).
+    expect(allowed(facts({ ...reopened, planSaved: { planId: P1, beats: '1. x', pov: null, present: [], targetWords: null } }))).toContain('writeAgain')
+    expect(checkSceneAction(f, 'retryContinuity', false)).toEqual({ ok: false, reason: 'stale', message: GUIDED_REOPENED_MESSAGE })
+    expect(checkSceneAction(f, 'stopContinuity', false)).toEqual({ ok: false, reason: 'stale', message: GUIDED_REOPENED_MESSAGE })
+    expect(checkSceneAction(facts(reopened, { continuity: 'running' }), 'undoItem', false)).toMatchObject({ reason: 'busy' })
+    // Approve of a reopened scene over the size limit.
+    expect(checkSceneAction(facts(reopened, { continuity: 'saved', carryRefused: 'too long' }), 'approve', false)).toEqual({ ok: false, reason: 'conflict', cause: 'size', message: 'too long' })
+    // The record belongs to the reopened approval.
+    expect(recordApprovalId(reopened)).toBe(A1)
+    expect(continuityStatusOf(reopened, { ...newContinuityRecord(A1, V1, 'f'), status: 'saved' })).toBe('saved')
+    expect(continuityStatusOf(reopened, newContinuityRecord(A2, V1, 'f'))).toBe('damaged')
+    // A plain review has no Cancel reopen and no Undo.
+    const review = ix({ step: 'review', versions: [version(V1)], activeVersion: V1 })
+    expect(allowed(facts(review))).not.toContain('cancelReopen')
+    expect(allowed(facts(review, { continuity: 'saved' }))).not.toContain('undoItem')
+  })
+
+  it('an approval being saved refuses Undo, Edit, Cancel reopen, Reopen and Update continuity with busy', () => {
+    for (const a of ['undoItem', 'editItem', 'cancelReopen'] as const) {
+      expect(checkSceneAction(facts({ ...reopened, approving: s4intent }, { continuity: 'saved' }), a, false), a).toEqual({ ok: false, reason: 'busy', message: GUIDED_APPROVING_MESSAGE })
+    }
+    for (const a of ['undoItem', 'editItem', 'reopen', 'updateContinuity'] as const) {
+      expect(checkSceneAction(facts({ ...approved, approving: { ...s4intent, kind: 'update' } }, { continuity: 'saved', fileChanged: true, fileWords: 5 }), a, false), a).toMatchObject({
+        reason: 'busy',
+        message: GUIDED_APPROVING_MESSAGE
+      })
+    }
+  })
+
+  it('Fix and Dismiss need a check; Check needs an active version', () => {
+    const check: GuidedCheck = { id: 'c-0000000001', versionId: V1, textHash: 'h', at: AT, modelId: 'm', findings: [], warnings: [] }
+    const review = ix({ step: 'review', versions: [version(V1)], activeVersion: V1 })
+    expect(allowed(facts(review))).not.toContain('fix')
+    expect(allowed(facts(review))).not.toContain('dismiss')
+    expect(allowed(facts({ ...review, check }))).toEqual(expect.arrayContaining(['check', 'fix', 'dismiss']))
+    expect(allowed(facts(ix({ step: 'review' })))).not.toContain('check')
+  })
+
+  it('sceneActionFacts fills fileChanged and journal from the view', () => {
+    const view: GuidedSceneView = {
+      folder: 'F',
+      sceneId: 's1',
+      chapterId: 'c1',
+      index: approved,
+      damaged: null,
+      rounds: [],
+      plan: null,
+      change: null,
+      continuity: { ...newContinuityRecord(A1, V1, 'f'), status: 'saved' },
+      damagedParts: [],
+      staleBasis: [],
+      file: { hash: 'other', words: 12, journal: false },
+      job: null
+    }
+    expect(sceneActions(view, null)).toEqual(['undoItem', 'editItem', 'reopen', 'updateContinuity'])
+    expect(sceneActions({ ...view, file: { hash: 'f', words: 12, journal: false } }, null)).not.toContain('updateContinuity')
+    // Unsaved Editor edits keep the button; main answers with the journal conflict.
+    expect(sceneActions({ ...view, file: { hash: 'other', words: 12, journal: true } }, null)).toContain('updateContinuity')
+  })
+})
+
+describe('S4 continuity runs again (12.4, 12.5)', () => {
+  const live = (id: string, over: Partial<GuidedContinuityItem> = {}): GuidedContinuityItem => item({ id, ...over })
+  const fact = (id: string, over: Partial<StateFact> = {}): StateFact => ({ ...FACT, id, ...over })
+  const stateAdd = (id: string, f: StateFact, over: Partial<GuidedContinuityItem> = {}): GuidedContinuityItem =>
+    item({ id, kind: 'stateAdd', target: { kind: 'fact', factId: f.id }, before: null, after: f, ...over })
+
+  it('restoreReplaced goes back to the recorded status', () => {
+    expect(restoreReplaced({ replacedFrom: 'edited' })).toBe('edited')
+    expect(restoreReplaced({ replacedFrom: 'saved' })).toBe('saved')
+    expect(restoreReplaced({})).toBe('saved')
+  })
+
+  it('carryItems: saved, edited and replaced items, same ids, carriedFrom kept from the first record, pending null', () => {
+    const items = [
+      live('k-0000000001', { pending: pendingOpFor(item(), 'undo', AT) }),
+      live('k-0000000002', { status: 'edited', carriedFrom: 'a-0000000009' }),
+      live('k-0000000003', { status: 'replaced', replacedFrom: 'saved' }),
+      live('k-0000000004', { status: 'undone' }),
+      live('k-0000000005', { status: 'skipped' }),
+      live('k-0000000006', { status: 'planned' }),
+      live('k-0000000007', { status: 'notSaved' }),
+      live('k-0000000008', { status: 'abandoned' })
+    ]
+    const out = carryItems({ approvalId: A1, items })
+    expect(out.map((i) => i.id)).toEqual(['k-0000000001', 'k-0000000002', 'k-0000000003'])
+    expect(out.map((i) => i.carriedFrom)).toEqual([A1, 'a-0000000009', A1])
+    expect(out.every((i) => i.pending === null)).toBe(true)
+  })
+
+  it('carryPlan refuses over 600 live items or 2.5 MB of live items, never dropping a live item', () => {
+    const many = Array.from({ length: 601 }, (_, n) => live(`k-${String(n).padStart(10, '0')}`))
+    const p = carryPlan({ approvalId: A1, items: many })
+    expect(p.refused).toBe(guidedCarryTooLongMessage(601))
+    expect(p.items).toHaveLength(601)
+    expect(carryPlan({ approvalId: A1, items: many.slice(0, 600) }).refused).toBeNull()
+    const big = 'x'.repeat(700_000)
+    const heavy = [0, 1, 2, 3].map((n) => live(`k-000000000${n}`, { after: { summary: big, summaryOf: '' } }))
+    expect(carryPlan({ approvalId: A1, items: heavy }).refused).toContain('(4 items)')
+    expect(guidedCarryTooLongMessage(1200)).toBe(
+      "This scene's continuity list is too long to run again (1,200 items). Undo items you no longer need in the continuity panel, then try again."
+    )
+  })
+
+  it('carryPlan trims replaced items oldest first past 2.5 MB and unlinks them', () => {
+    const big = 'x'.repeat(900_000)
+    const items = [
+      live('k-0000000001', { status: 'replaced', savedAt: '2026-12-01T00:00:00.000Z', after: { summary: big, summaryOf: '' } }),
+      live('k-0000000002', { status: 'replaced', savedAt: '2026-12-02T00:00:00.000Z', after: { summary: big, summaryOf: '' } }),
+      live('k-0000000003', { status: 'replaced', savedAt: '2026-12-03T00:00:00.000Z', after: { summary: big, summaryOf: '' } }),
+      live('k-0000000004', { replaces: 'k-0000000001' }),
+      live('k-0000000005', { replaces: 'k-0000000002' }),
+      live('k-0000000006', { replaces: 'k-0000000003' })
+    ]
+    const p = carryPlan({ approvalId: A1, items })
+    expect(p.refused).toBeNull()
+    expect(p.dropped).toBe(1)
+    expect(p.note).toBe(guidedOlderValuesNote(1))
+    expect(p.items.map((i) => i.id)).toEqual(['k-0000000002', 'k-0000000003', 'k-0000000004', 'k-0000000005', 'k-0000000006'])
+    expect(p.items.find((i) => i.id === 'k-0000000004')?.replaces).toBeNull()
+    expect(p.carriedBytes).toBeLessThanOrEqual(GUIDED_SCENE_LIMITS.carryBytes)
+    expect(guidedOlderValuesNote(3)).toBe('Older values of 3 items are no longer listed.')
+  })
+
+  it('rerunStateFacts shows the facts as if the earlier run had not happened', () => {
+    const added = fact('f1')
+    const ended = fact('f2', { until: 's1' })
+    const other = fact('f3')
+    const carried = [
+      stateAdd('k-0000000001', added),
+      item({ id: 'k-0000000002', kind: 'stateEnd', target: { kind: 'fact', factId: 'f2' }, before: { ...ended, until: null }, after: ended }),
+      // An undone stateAdd is not live: its fact (if still there) stays listed.
+      stateAdd('k-0000000003', other, { status: 'undone' })
+    ]
+    expect(rerunStateFacts([added, ended, other], carried)).toEqual([{ ...ended, until: null }, other])
+  })
+
+  it('matchRerunState pairs by entity + kind + about, equal values first, folding case and spaces', () => {
+    const a = fact('f1', { value: 'The lighthouse' })
+    const b = fact('f2', { value: 'the ferry' })
+    const carried = [
+      stateAdd('k-0000000001', a),
+      stateAdd('k-0000000002', b),
+      item({ id: 'k-0000000003', kind: 'stateEnd', target: { kind: 'fact', factId: 'f9' }, before: null, after: null })
+    ]
+    const { matches, kept } = matchRerunState(carried, [
+      { op: 'add', entity: 'mara', kind: 'location', value: '  the FERRY ', about: null },
+      { op: 'add', entity: 'mara', kind: 'location', value: 'the dock', about: null },
+      { op: 'add', entity: 'oskar', kind: 'location', value: 'home', about: null },
+      { op: 'end', factId: 'f9', reason: '' },
+      { op: 'end', factId: 'f7', reason: '' }
+    ])
+    expect(matches[0]).toEqual({ index: 0, kind: 'same', itemId: 'k-0000000002' })
+    expect(matches[1]).toMatchObject({ index: 1, kind: 'edit', itemId: 'k-0000000001', factId: 'f1', before: a, after: { ...a, value: 'the dock' } })
+    expect(matches[2]).toEqual({ index: 2, kind: 'add' })
+    expect(matches[3]).toEqual({ index: 3, kind: 'endSame', itemId: 'k-0000000003' })
+    expect(matches[4]).toEqual({ index: 4, kind: 'end' })
+    expect(kept).toEqual([])
+    // A carried fact with no proposal is kept.
+    expect(matchRerunState(carried, []).kept).toEqual(['k-0000000001', 'k-0000000002', 'k-0000000003'])
+  })
+
+  it('rerunChapterNeeded: every scene approved and unchanged, and the last scene or a chapter summary already there', () => {
+    expect(rerunChapterNeeded({ allApprovedUnchanged: true, isLastScene: true, chapterHasSummary: false })).toBe(true)
+    expect(rerunChapterNeeded({ allApprovedUnchanged: true, isLastScene: false, chapterHasSummary: true })).toBe(true)
+    expect(rerunChapterNeeded({ allApprovedUnchanged: true, isLastScene: false, chapterHasSummary: false })).toBe(false)
+    expect(rerunChapterNeeded({ allApprovedUnchanged: false, isLastScene: true, chapterHasSummary: true })).toBe(false)
+  })
+
+  it('summaryChangedOutside: only against a live carried item', () => {
+    const c = item()
+    expect(summaryChangedOutside(c, { summary: 'New.', summaryOf: 'n' })).toBe(false)
+    expect(summaryChangedOutside(c, { summary: 'Typed.', summaryOf: 'n' })).toBe(true)
+    expect(summaryChangedOutside({ ...c, status: 'undone' }, { summary: 'Typed.', summaryOf: 'n' })).toBe(false)
+    expect(summaryChangedOutside(null, 'x')).toBe(false)
+  })
+
+  it('settleNewApproval: the 12.4 replay rows', () => {
+    const base: GuidedApproving = { approvalId: A2, versionId: V2, textHash: 'h2', baseHash: 'b', at: AT }
+    const seen = (approving: GuidedApproving, over: { recordApprovalId?: string | null; fileHash?: string; fileIsVersion?: boolean } = {}) =>
+      settleNewApproval({ approving, recordApprovalId: A1, fileHash: 'b', fileIsVersion: false, ...over })
+    expect(seen(base)).toEqual({ settle: 's3' })
+    expect(seen({ ...base, record: { choiceId: '0123456789abcdef', at: AT } })).toEqual({ settle: 's3' })
+    const after = { ...base, previous: A1 }
+    expect(seen(after, { recordApprovalId: A2 })).toEqual({ settle: 'mark' })
+    expect(seen(after, { fileHash: 'new', fileIsVersion: true })).toEqual({ settle: 'finish', fileHash: 'new' })
+    expect(seen(after)).toEqual({ settle: 'clear', stays: 'reopened', conflict: null })
+    expect(seen(after, { fileHash: 'typed' })).toEqual({ settle: 'clear', stays: 'reopened', conflict: 'file' })
+    const update = { ...base, previous: A1, kind: 'update' as const }
+    expect(seen(update, { recordApprovalId: A2 })).toEqual({ settle: 'mark' })
+    expect(seen(update)).toEqual({ settle: 'finish', fileHash: 'b' })
+    expect(seen(update, { fileHash: 'typed' })).toEqual({ settle: 'clear', stays: 'approved', conflict: null })
+  })
+
+  it('the not-recorded warning names the reason', () => {
+    expect(guidedNotRecordedWarning('the training file is damaged.')).toBe('This approval was not recorded for training: the training file is damaged.')
+  })
+})
+
+describe('S4 later scenes (12.2 writtenBefore)', () => {
+  const o: NovelOutline = { format: 1, chapters: [chapter('c1', [scene('s1'), scene('s2')]), chapter('c2', [scene('s3')])] }
+
+  it('lists later scenes approved before an earlier scene was approved again', () => {
+    const lines = writtenBefore(o, {
+      s1: { approvedAt: '2026-12-10T12:00:00.000Z', reapproved: true },
+      s2: { approvedAt: '2026-12-10T11:00:00.000Z', reapproved: false },
+      s3: { approvedAt: '2026-12-10T13:00:00.000Z', reapproved: false }
+    })
+    expect(lines).toEqual({ s2: [{ sceneId: 's1', label: 'Written before Chapter 1, Scene 1 was approved again.' }] })
+  })
+
+  it('says nothing without a re-approval or for unapproved scenes', () => {
+    expect(writtenBefore(o, { s1: { approvedAt: AT, reapproved: false }, s2: { approvedAt: '2026-01-01T00:00:00.000Z', reapproved: false } })).toEqual({})
+    expect(writtenBefore(o, { s1: { approvedAt: AT, reapproved: true }, s2: { approvedAt: null, reapproved: false } })).toEqual({})
   })
 })

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { templateOfKind } from '@shared/guidedTemplates'
 import type { GuidedContinuityItem, GuidedItemEdit } from '@shared/guidedScene'
-import { continuityModel, type ContinuityModel, type ItemRow } from '../../../lib/guidedSceneView'
+import { continuityModel, earlierRows, shortTime, supersededModel, type ContinuityModel, type ContinuitySection, type EarlierRow, type ItemRow } from '../../../lib/guidedSceneView'
 import { useGuided } from '../../../stores/guided'
 import { useGuidedScene, useSceneCan } from '../../../stores/guidedScene'
 import { useNovel } from '../../../stores/novel'
@@ -78,13 +78,14 @@ function ItemLine({ row }: { row: ItemRow }) {
         {row.settling && <LoaderCircle size={14} className="animate-spin text-muted" aria-label="Settling" />}
       </div>
       {row.reason && <p className="text-xs text-warn-text">{row.reason}</p>}
+      {row.replacesLine && <p className="text-xs break-words text-muted">{row.replacesLine}</p>}
       {editing && (row.editKind === 'text' || row.editKind === 'fact') ? (
         <ItemEditor item={item} kind={row.editKind} />
       ) : (
         <div className="flex flex-wrap gap-2">
           {row.canUndo && (
             <Button size="sm" disabled={off} onClick={() => void store.undoItem(item)}>
-              Undo
+              {row.undoLabel}
             </Button>
           )}
           {row.canEdit && (
@@ -148,7 +149,93 @@ function FailureLine({ failure: f }: { failure: ContinuityModel['failures'][numb
   )
 }
 
-/** After approval: what continuity saved (summary, new entries, facts, chapter summary), with Undo and Edit per item. */
+function GroupList({ groups }: { groups: ContinuitySection['groups'] }) {
+  return (
+    <>
+      {groups.map((g) => (
+        <div key={g.step} className="space-y-1.5">
+          <h4 className="text-xs font-semibold text-faint">{g.label}</h4>
+          <ul className="space-y-1.5">
+            {g.rows.map((r) => (
+              <ItemLine key={r.item.id} row={r} />
+            ))}
+          </ul>
+        </div>
+      ))}
+    </>
+  )
+}
+
+/** One earlier approval, read only: the record is read when it is unfolded (guided:supersededRecord). */
+function EarlierItem({ row }: { row: EarlierRow }) {
+  const entry = useGuidedScene((s) => s.superseded[row.approvalId])
+  const model = entry && entry !== 'loading' && entry.record ? supersededModel(entry.record) : null
+  return (
+    <details className="rounded-lg border border-border p-2.5" onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && void useGuidedScene.getState().loadSuperseded(row.approvalId)}>
+      <summary className="cursor-pointer text-[13px]">
+        Approved {shortTime(row.at)} <span className="text-xs text-faint">· {row.replacedBy}</span>
+      </summary>
+      <div className="mt-2 space-y-2">
+        {!row.hasRecord && <p className="text-xs text-muted">This approval has no saved record.</p>}
+        {row.hasRecord && entry === 'loading' && <p className="text-xs text-muted">Reading the record.</p>}
+        {row.hasRecord && entry && entry !== 'loading' && !entry.record && <p className="text-xs text-danger-text">{entry.damaged ?? 'The record could not be read.'}</p>}
+        {model && (
+          <>
+            <ul className="flex flex-wrap gap-1.5 text-xs">
+              {model.steps.map((s) => (
+                <li key={s.name} className="rounded-full border border-border px-2 py-0.5 text-muted">
+                  {s.label}: {s.stateLabel}
+                </li>
+              ))}
+            </ul>
+            {model.groups.map((g) => (
+              <div key={g.step} className="space-y-1">
+                <h4 className="text-xs font-semibold text-faint">{g.label}</h4>
+                <ul className="space-y-1">
+                  {g.rows.map((i) => (
+                    <li key={i.id} className="flex flex-wrap items-center gap-2 text-[13px]">
+                      <span className="min-w-0 flex-1 break-words">{i.label}</span>
+                      <Badge tone={i.tone}>{i.statusLabel}</Badge>
+                      {i.reason && <span className="basis-full text-xs text-warn-text">{i.reason}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+            {model.notes.map((n, i) => (
+              <p key={i} className="text-xs text-muted">
+                {n}
+              </p>
+            ))}
+          </>
+        )}
+      </div>
+    </details>
+  )
+}
+
+/** Earlier approvals (12.9): folded and read only. */
+function EarlierApprovals() {
+  const view = useGuidedScene((s) => s.view)
+  const rows = earlierRows(view)
+  if (rows.length === 0) return null
+  return (
+    <details className="space-y-2">
+      <summary className="cursor-pointer text-xs font-semibold text-faint">Earlier approvals ({rows.length})</summary>
+      <div className="mt-2 space-y-2">
+        {rows.map((r) => (
+          <EarlierItem key={r.approvalId} row={r} />
+        ))}
+      </div>
+    </details>
+  )
+}
+
+/**
+ * After approval: what continuity saved (summary, new entries, facts, chapter summary), with Undo and Edit per item. After an
+ * approval that ran again: this run, what was kept from the earlier approval, what was replaced (folded) and the earlier approvals.
+ * While a scene is reopened it shows the record of the approval it was reopened from: Undo and Edit only.
+ */
 export function ContinuityPanel() {
   const view = useGuidedScene((s) => s.view)
   const refused = useGuidedScene((s) => s.refusedUndo)
@@ -156,12 +243,12 @@ export function ContinuityPanel() {
   const conflict = useGuidedScene((s) => s.conflict)
   const can = useSceneCan()
   const store = useGuidedScene.getState()
-  if (!view?.index?.approved) return null
+  if (!view?.index?.approved && !view?.index?.reopened) return null
   const model = continuityModel(view, can, new Set(Object.keys(refused)))
   if (!model.status) return null
   const off = calling > 0
   return (
-    <Section title="Continuity" hint={model.statusLabel}>
+    <Section title={model.reopened ? 'Continuity of the earlier approval' : 'Continuity'} hint={model.reopened ? 'Undo and Edit still work. Approve to run continuity again for the new text.' : model.statusLabel}>
       {model.explanation && <p className="text-[13px] text-body">{model.explanation}</p>}
       {conflict?.action === 'item' && (
         <p role="alert" className="text-[13px] text-warn-text">
@@ -177,16 +264,23 @@ export function ContinuityPanel() {
           ))}
         </ul>
       )}
-      {model.groups.map((g) => (
-        <div key={g.step} className="space-y-1.5">
-          <h4 className="text-xs font-semibold text-faint">{g.label}</h4>
-          <ul className="space-y-1.5">
-            {g.rows.map((r) => (
-              <ItemLine key={r.item.id} row={r} />
-            ))}
-          </ul>
-        </div>
-      ))}
+      {model.sections.map((s) =>
+        s.folded ? (
+          <details key={s.id} className="space-y-1.5">
+            <summary className="cursor-pointer text-xs font-semibold text-faint">
+              {s.title} ({s.groups.reduce((n, g) => n + g.rows.length, 0)})
+            </summary>
+            <div className="mt-1.5 space-y-1.5">
+              <GroupList groups={s.groups} />
+            </div>
+          </details>
+        ) : (
+          <div key={s.id} className="space-y-1.5">
+            {s.title && <h3 className="text-[13px] font-semibold">{s.title}</h3>}
+            <GroupList groups={s.groups} />
+          </div>
+        )
+      )}
       {model.notes.map((n, i) => (
         <p key={i} className="text-xs text-muted">
           {n}
@@ -209,6 +303,7 @@ export function ContinuityPanel() {
           )}
         </div>
       )}
+      <EarlierApprovals />
     </Section>
   )
 }

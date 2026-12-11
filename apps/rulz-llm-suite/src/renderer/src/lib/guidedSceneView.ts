@@ -3,19 +3,32 @@
 // sheet, the plan card's fields, versions, tracked changes, the continuity panel and the step marks.
 // Design: docs/guided-writing-design.md, section 11 (11.2, 11.3, 11.6, 11.7).
 import type { GuidedSceneResult } from '@shared/guided'
+import { locateQuote } from '@shared/novelChecks'
 import {
+  GUIDED_CHECK_OTHER_VERSION_MESSAGE,
   GUIDED_CONTINUITY_DAMAGED_MESSAGE,
+  GUIDED_QUOTE_NOT_FOUND,
+  GUIDED_REPLACED_LABEL,
   GUIDED_SCENE_ACTIONS,
   GUIDED_SCENE_LIMITS,
+  GUIDED_STEP_ORDER,
+  GUIDED_SUPERSEDED_PLANNED_LABEL,
   GUIDED_TOO_MANY_CHANGES,
   GUIDED_TOO_MANY_ENTRIES,
+  GUIDED_UPDATE_EMPTY_MESSAGE,
   applyParagraphEdits,
   continuityBlockedMessage,
   continuityStatusOf,
+  guidedReplacedByLine,
   isLiveSceneJob,
   paragraphSpans,
   sceneActions,
+  sceneCheckOf,
   widenToParagraphs,
+  type GuidedCheck,
+  type GuidedSceneCheckFinding,
+  type GuidedSceneIndex,
+  type GuidedSupersededRecord,
   type GuidedAnswer,
   type GuidedContinuityItem,
   type GuidedEntryValue,
@@ -70,7 +83,10 @@ export function acceptView(open: OpenScene | null, shown: GuidedSceneView | null
   if (!shown || shown.sceneId !== incoming.sceneId || !sameFolder(shown.folder, incoming.folder)) return true
   const a = viewRevs(shown)
   const b = viewRevs(incoming)
-  return b.rev >= a.rev && b.continuity >= a.continuity
+  // S4: every approval writes index.json, so a higher index rev wins even when the continuity record is a new one
+  // (a rerun's record starts at rev 0). continuity.json's rev only orders two views of the same index rev.
+  if (b.rev !== a.rev) return b.rev > a.rev
+  return b.continuity >= a.continuity
 }
 
 /** A job event or answer: take it when it is for the open scene and is not older than the job followed. */
@@ -103,8 +119,10 @@ export function sceneChangeAction(
   if (!open || !sameFolder(open.folder, change.folder)) return { row: 'ignore', reload: false }
   const mine = open.sceneId === change.sceneId
   if (!change.summary) return { row: 'remove', reload: mine }
-  if (row && (change.summary.rev < row.rev || change.summary.continuityRev < row.continuityRev)) return { row: 'ignore', reload: false }
-  const newer = !shown || !mine ? mine : change.summary.rev > (shown.index?.rev ?? -1) || change.summary.continuityRev > (shown.continuity?.rev ?? -1)
+  // S4: a higher index rev wins whatever the continuity rev (a rerun's new record starts again at 0).
+  if (row && (change.summary.rev < row.rev || (change.summary.rev === row.rev && change.summary.continuityRev < row.continuityRev))) return { row: 'ignore', reload: false }
+  const shownRev = shown?.index?.rev ?? -1
+  const newer = !shown || !mine ? mine : change.summary.rev > shownRev || (change.summary.rev === shownRev && change.summary.continuityRev > (shown.continuity?.rev ?? -1))
   return { row: 'set', reload: mine && newer }
 }
 
@@ -183,6 +201,21 @@ export function resultView(res: GuidedSceneResult | null | undefined): GuidedSce
 export interface Banner {
   tone: 'danger' | 'warn' | 'info'
   text: string
+  /** A button the banner offers beside its words (the scene's file opens in the Editor). */
+  action?: 'openInEditor'
+}
+
+/**
+ * How a refused Update continuity is shown, once: a real hash conflict (cause 'file', reading the scene again helps) gets
+ * the conflict panel only; the unsaved Editor edits, the empty file and the size check get the banner only, with
+ * Open in the Editor. Null for an answer that went through.
+ */
+export function updateRefusalView(res: GuidedSceneResult): { banner: Banner | null; panel: boolean } | null {
+  if (res.ok) return null
+  const banner = resultBanner(res)
+  if (res.reason === 'conflict' && (res.cause as string) === 'file') return { banner: null, panel: true }
+  if (banner && (res.reason === 'conflict' || res.reason === 'stale')) return { banner: { ...banner, action: 'openInEditor' }, panel: false }
+  return { banner, panel: false }
 }
 
 /** The sentence a result that did not go through shows (null for ok). */
@@ -233,6 +266,21 @@ export function parseSheet(json: string, questions: number): AnswerSheet {
   }
 }
 
+/** How many boxes a stored sheet holds (a round may ask 1 to 8 questions, S4); 0 when it cannot be read. */
+export function storedBoxCount(json: string): number {
+  try {
+    const v = JSON.parse(json) as Partial<AnswerSheet>
+    return Array.isArray(v.boxes) ? v.boxes.length : 0
+  } catch {
+    return 0
+  }
+}
+
+/** A stored sheet read with as many boxes as it holds, so text in box 6 to 8 is never cut away. */
+export function parseStoredSheet(json: string): AnswerSheet {
+  return parseSheet(json, storedBoxCount(json))
+}
+
 /** Has the author typed or chosen anything? A sheet with nothing is not worth keeping or conflicting. */
 export function sheetHasText(sheet: AnswerSheet): boolean {
   return sheet.extra.trim() !== '' || sheet.boxes.some((b) => b.decide || b.text.trim() !== '')
@@ -273,9 +321,10 @@ export function answerText(a: GuidedAnswer | undefined): string {
  * The kinds of typed text. The id after the kind says what it was typed for: answers = the round, planNote and planEdit =
  * the plan, versionEdit / changeNote / againNote = the version, itemEdit = "<approvalId>/<itemId>".
  */
-export type TypedKind = 'answers' | 'planNote' | 'planEdit' | 'versionEdit' | 'changeNote' | 'againNote' | 'itemEdit'
+export type TypedKind = 'answers' | 'planNote' | 'planEdit' | 'versionEdit' | 'changeNote' | 'againNote' | 'itemEdit' | 'fixNote'
 
 export const TYPED_LABELS: Record<TypedKind, string> = {
+  fixNote: 'Your note for Fix',
   answers: 'Your answers',
   planNote: 'Your note for Change something',
   planEdit: 'Your edits to the scene plan',
@@ -308,6 +357,13 @@ export function typedOwnerGone(kind: TypedKind, id: string, view: Pick<GuidedSce
       const [approvalId, itemId] = id.split('/')
       return !view.continuity || view.continuity.approvalId !== approvalId || !view.continuity.items.some((i) => i.id === itemId)
     }
+    case 'fixNote': {
+      // "<versionId>/<finding key>": gone with its version, or when the check was replaced by one without that finding.
+      const [versionId, key] = id.split('/')
+      if (!ix.versions.some((v) => v.id === versionId)) return true
+      const check = sceneCheckOf(ix)
+      return !check || !check.findings.some((f) => f.key === key)
+    }
   }
 }
 
@@ -315,7 +371,7 @@ export function typedOwnerGone(kind: TypedKind, id: string, view: Pick<GuidedSce
 export function typedReadable(kind: TypedKind, id: string, text: string, view: Pick<GuidedSceneView, 'rounds'> | null): string {
   if (kind === 'answers') {
     const round = view?.rounds.find((r) => r.id === id)
-    const sheet = parseSheet(text, round?.questions.length ?? 5)
+    const sheet = parseSheet(text, round?.questions.length ?? storedBoxCount(text))
     const parts = sheet.boxes.map((b, i) => (b.decide ? `${i + 1}. You decide` : b.text.trim() ? `${i + 1}. ${b.text.trim()}` : '')).filter(Boolean)
     if (sheet.extra.trim()) parts.push(`Anything else: ${sheet.extra.trim()}`)
     return parts.join('\n')
@@ -374,6 +430,9 @@ export function sceneCan(view: GuidedSceneView | null, job: GuidedSceneJob | nul
   if (active && view.damagedParts.includes(active)) {
     can.approve = false
     can.askForChanges = false
+    // S4: a damaged version cannot be checked, and a Fix is an Ask for changes.
+    can.check = false
+    can.fix = false
   }
   if (!ctx.mineForLastRound) can.useMyAnswers = false
   if (can.stop && !(job && isLiveSceneJob(job))) can.stop = false
@@ -385,7 +444,7 @@ export function hasMineForLastRound(view: Pick<GuidedSceneView, 'index' | 'round
   const last = lastRound(view)
   if (!view || !last || typed === '') return false
   const round = view.rounds.find((r) => r.id === last.id)
-  return sheetHasText(parseSheet(typed, round?.questions.length ?? 5))
+  return sheetHasText(parseSheet(typed, round?.questions.length ?? storedBoxCount(typed)))
 }
 
 /** Is a given version one the author may select, approve or change (readable)? */
@@ -431,6 +490,8 @@ export type SceneMarkTone = 'neutral' | 'accent' | 'warn' | 'danger' | 'ok'
 export function sceneMark(summary: GuidedSceneSummary | undefined): { label: string; tone: SceneMarkTone } {
   if (!summary || summary.step === 'none') return { label: 'Not started', tone: 'neutral' }
   if (summary.damaged) return { label: 'Damaged', tone: 'danger' }
+  // S4: a reopened scene is at Review but is not approved (12.2).
+  if (summary.reopened) return { label: 'Reopened', tone: 'warn' }
   if (summary.step === 'approved') return summary.changedSinceApproval ? { label: 'Changed since approval', tone: 'warn' } : { label: 'Approved', tone: 'ok' }
   const labels: Record<Exclude<GuidedSceneStep, 'approved'>, string> = { questions: 'Questions', plan: 'Plan', drafting: 'Drafting', review: 'Review' }
   return { label: labels[summary.step], tone: 'accent' }
@@ -459,7 +520,8 @@ const WORKING: Record<GuidedSceneJob['kind'], string> = {
   plan: 'Writing the scene plan',
   draft: 'Writing the scene',
   change: 'Working on the changes',
-  continuity: 'Saving what the scene changed'
+  continuity: 'Saving what the scene changed',
+  check: 'Checking the scene'
 }
 
 /** The strip's sentence: "Writing the scene. Beat 2 of 5." */
@@ -774,7 +836,7 @@ export const CONTINUITY_STATUS_LABELS: Record<GuidedContinuityStatus, string> = 
   damaged: 'Record damaged'
 }
 
-const ITEM_STEP: Record<GuidedItemKind, GuidedStepName> = { summary: 'summary', entry: 'entries', stateAdd: 'state', stateEnd: 'state', chapterSummary: 'chapter' }
+const ITEM_STEP: Record<GuidedItemKind, GuidedStepName> = { summary: 'summary', entry: 'entries', stateAdd: 'state', stateEnd: 'state', stateEdit: 'state', chapterSummary: 'chapter' }
 
 export const stepOfItem = (item: Pick<GuidedContinuityItem, 'kind'>): GuidedStepName => ITEM_STEP[item.kind]
 
@@ -793,6 +855,12 @@ export interface ItemRow {
   add: { name: string; description: string; template: 'character' | 'place' | 'group' | 'item' } | null
   /** An Undo or Edit is written down and not settled yet. */
   settling: boolean
+  /** S4: kept from an earlier approval (carriedFrom). */
+  carried: boolean
+  /** S4: "Replaces: <the old value>" of an item that replaces a carried one in this record; null otherwise. */
+  replacesLine: string | null
+  /** S4: the Undo button's words: "Undo (back to the earlier value)" when the item replaces another. */
+  undoLabel: string
 }
 
 const ITEM_STATUS_LABEL: Record<GuidedContinuityItem['status'], string> = {
@@ -802,7 +870,8 @@ const ITEM_STATUS_LABEL: Record<GuidedContinuityItem['status'], string> = {
   undone: 'Undone',
   skipped: 'Skipped',
   notSaved: 'Not saved',
-  abandoned: 'Dropped'
+  abandoned: 'Dropped',
+  replaced: GUIDED_REPLACED_LABEL
 }
 
 const ITEM_TONE: Record<GuidedContinuityItem['status'], SceneMarkTone> = {
@@ -812,7 +881,8 @@ const ITEM_TONE: Record<GuidedContinuityItem['status'], SceneMarkTone> = {
   undone: 'neutral',
   skipped: 'warn',
   notSaved: 'warn',
-  abandoned: 'neutral'
+  abandoned: 'neutral',
+  replaced: 'neutral'
 }
 
 const rec = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {})
@@ -832,13 +902,44 @@ export function entryAddOf(item: Pick<GuidedContinuityItem, 'kind' | 'label' | '
 /** What an item's Edit means: summary text, fact fields, or the entry's own wizard. */
 export function editKindOf(item: Pick<GuidedContinuityItem, 'kind'>): ItemEditKind | null {
   if (item.kind === 'summary' || item.kind === 'chapterSummary') return 'text'
-  if (item.kind === 'stateAdd') return 'fact'
+  // S4: a stateEdit is a fact Edit, as a stateAdd is (12.5).
+  if (item.kind === 'stateAdd' || item.kind === 'stateEdit') return 'fact'
   if (item.kind === 'entry') return 'entry'
   return null
 }
 
+export const GUIDED_UNDO_BACK_LABEL = 'Undo (back to the earlier value)'
+
+/** An item's value as a short line: a summary's text, a fact's value, an entry's name. Empty when it cannot be read. */
+export function itemValueText(item: Pick<GuidedContinuityItem, 'kind' | 'after'>): string {
+  const a = rec(item.after)
+  if (item.kind === 'summary' || item.kind === 'chapterSummary') return typeof a.summary === 'string' ? a.summary.trim() : ''
+  if (item.kind === 'stateAdd' || item.kind === 'stateEdit') {
+    const value = typeof a.value === 'string' ? a.value.trim() : ''
+    const entity = typeof a.entity === 'string' ? a.entity.trim() : ''
+    const kind = typeof a.kind === 'string' ? a.kind : ''
+    return [entity, kind, value].filter(Boolean).join(': ')
+  }
+  if (item.kind === 'entry') return typeof a.name === 'string' ? a.name : ''
+  return ''
+}
+
+/**
+ * The replaced item's value for the "Replaces:" line. A fact's label is made by the engine with the entity's display name
+ * ("Adds: Oskar — carries: ..."), while its stored value holds the lower-case key, so the label (minus its verb) is used.
+ */
+export function replacedValueText(old: Pick<GuidedContinuityItem, 'kind' | 'after' | 'label'>): string {
+  if (old.kind === 'stateAdd' || old.kind === 'stateEdit') {
+    const named = typeof old.label === 'string' ? old.label.replace(/^(Adds|Changes):\s*/, '').trim() : ''
+    if (named) return named
+  }
+  return itemValueText(old)
+}
+
 /** The item's Undo and Edit buttons: from the step rules (sceneCan), then what only this item decides. */
-export function itemRow(item: GuidedContinuityItem, can: Pick<SceneCan, 'undoItem' | 'editItem'>, refusedUndo: boolean): ItemRow {
+export function itemRow(item: GuidedContinuityItem, can: Pick<SceneCan, 'undoItem' | 'editItem'>, refusedUndo: boolean, items: readonly GuidedContinuityItem[] = []): ItemRow {
+  const old = item.replaces ? items.find((i) => i.id === item.replaces) : undefined
+  const oldText = old ? replacedValueText(old) : ''
   const applied = item.status === 'saved' || item.status === 'edited'
   const settling = item.pending !== null
   const noop = sameJson(item.before, item.after)
@@ -853,12 +954,32 @@ export function itemRow(item: GuidedContinuityItem, can: Pick<SceneCan, 'undoIte
     canEdit: can.editItem && applied && !settling && editKind !== null && (editKind !== 'entry' || (item.target.kind === 'entry' && item.target.entryId !== null)),
     editKind,
     add: item.status === 'notSaved' && item.kind === 'entry' ? entryAddOf(item) : null,
-    settling
+    settling,
+    carried: !!item.carriedFrom,
+    replacesLine: old ? (oldText ? `Replaces: ${oldText}` : 'Replaces an earlier value') : null,
+    // Undo of a replacing item brings the replaced one back (12.5); with the old one trimmed away it still restores by value.
+    undoLabel: item.replaces ? GUIDED_UNDO_BACK_LABEL : 'Undo'
   }
 }
 
 function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
+}
+
+export interface ContinuitySection {
+  id: 'run' | 'kept' | 'replaced'
+  /** null: no title (a record of one run). */
+  title: string | null
+  folded: boolean
+  groups: { step: GuidedStepName; label: string; rows: ItemRow[] }[]
+}
+
+export const CONTINUITY_RUN_TITLE = 'This run'
+export const CONTINUITY_KEPT_TITLE = 'Kept from the earlier approval'
+export const CONTINUITY_REPLACED_TITLE = 'Replaced'
+
+function groupRows(rows: ItemRow[]): ContinuitySection['groups'] {
+  return GUIDED_STEP_ORDER.map((step) => ({ step, label: STEP_LABELS[step], rows: rows.filter((r) => stepOfItem(r.item) === step) })).filter((g) => g.rows.length > 0)
 }
 
 export interface ContinuityModel {
@@ -872,6 +993,13 @@ export interface ContinuityModel {
   canStop: boolean
   steps: { name: GuidedStepName; label: string; state: GuidedStepState; stateLabel: string }[]
   groups: { step: GuidedStepName; label: string; rows: ItemRow[] }[]
+  /**
+   * S4 (12.9): the same rows in the panel's groups. After a first approval only `run` exists and is not titled; after a
+   * rerun: This run, Kept from the earlier approval, and Replaced (folded).
+   */
+  sections: ContinuitySection[]
+  /** The record belongs to the approval the scene was reopened from (Undo and Edit only). */
+  reopened: boolean
   notes: string[]
   /** `replyId`: the kept whole reply of the step (guided:replyText); `raw` is the cut one in the record. */
   failures: { step: GuidedStepName; label: string; error: string; raw: string; replyId: string | null }[]
@@ -884,13 +1012,25 @@ export interface ContinuityModel {
 export function continuityModel(view: GuidedSceneView | null, can: SceneCan, refusedUndo: ReadonlySet<string>): ContinuityModel {
   const status = view ? continuityStatusOf(view.index, view.continuity) : null
   const record: GuidedContinuityRecord | null = view?.continuity ?? null
-  const base: ContinuityModel = { status, statusLabel: status ? CONTINUITY_STATUS_LABELS[status] : '', explanation: null, retry: null, canStop: can.stopContinuity, steps: [], groups: [], notes: [], failures: [] }
+  const reopened = !!view?.index?.reopened
+  const base: ContinuityModel = { status, statusLabel: status ? CONTINUITY_STATUS_LABELS[status] : '', explanation: null, retry: null, canStop: can.stopContinuity, steps: [], groups: [], sections: [], reopened, notes: [], failures: [] }
   if (!status) return base
   if (status === 'damaged' || !record) return { ...base, explanation: GUIDED_CONTINUITY_DAMAGED_MESSAGE }
   const steps = (['summary', 'entries', 'state', 'chapter'] as GuidedStepName[]).map((name) => ({ name, label: STEP_LABELS[name], state: record.steps[name], stateLabel: STEP_STATE_LABELS[record.steps[name]] }))
-  const groups = steps
-    .map((s) => ({ step: s.name, label: s.label, rows: record.items.filter((i) => stepOfItem(i) === s.name).map((i) => itemRow(i, can, refusedUndo.has(i.id))) }))
-    .filter((g) => g.rows.length > 0)
+  const allRows = record.items.map((i) => itemRow(i, can, refusedUndo.has(i.id), record.items))
+  const groups = groupRows(allRows)
+  // S4 (12.9): carried items that are live are "kept"; a replaced item is folded away; everything else is this run.
+  const replacedRows = allRows.filter((r) => r.item.status === 'replaced')
+  const keptRows = allRows.filter((r) => r.item.status !== 'replaced' && r.carried)
+  const runRows = allRows.filter((r) => r.item.status !== 'replaced' && !r.carried)
+  const rerun = record.mode === 'rerun' || keptRows.length > 0 || replacedRows.length > 0
+  const sections: ContinuitySection[] = rerun
+    ? [
+        { id: 'run' as const, title: CONTINUITY_RUN_TITLE, folded: false, groups: groupRows(runRows) },
+        { id: 'kept' as const, title: CONTINUITY_KEPT_TITLE, folded: false, groups: groupRows(keptRows) },
+        { id: 'replaced' as const, title: CONTINUITY_REPLACED_TITLE, folded: true, groups: groupRows(replacedRows) }
+      ].filter((s) => s.groups.length > 0)
+    : [{ id: 'run' as const, title: null, folded: false, groups }]
   const retry = can.retryContinuity && status !== 'blocked' ? { label: status === 'waiting' ? ('Save continuity now' as const) : ('Retry continuity' as const) } : null
   const explanation =
     status === 'blocked'
@@ -910,6 +1050,7 @@ export function continuityModel(view: GuidedSceneView | null, can: SceneCan, ref
     retry,
     steps,
     groups,
+    sections,
     notes: record.notes,
     failures: record.failures.map((f) => ({ step: f.step, label: STEP_LABELS[f.step], error: f.error, raw: f.raw, replyId: record.replies?.[f.step] ?? null }))
   }
@@ -925,4 +1066,165 @@ export const CEILING_REASONS: readonly string[] = [GUIDED_TOO_MANY_ENTRIES, GUID
 /** Ask me more at the plan step. The contract has no request of its own, so it is Use my answers' shape on the last round. */
 export function askMoreFromPlanRequest(folder: string, sceneId: string, round: GuidedRound): GuidedSceneJobRequest {
   return { folder, sceneId, kind: 'questions', mode: 'more', submit: { roundId: round.id, answers: round.answers ?? [], extra: round.extra, asNewRound: true } }
+}
+
+// ---------------------------------------------------------------------------------------------
+// S4 (section 12): Reopen, Update continuity, Check, earlier approvals
+// ---------------------------------------------------------------------------------------------
+
+export const GUIDED_REOPEN_HINT = 'Continuity runs again when you approve it again.'
+export const GUIDED_UPDATE_HINT = 'Uses the text in the scene file now as the approved text, and runs continuity again with Undo.'
+export const GUIDED_FIX_NOT_FOUND_HINT = `${GUIDED_QUOTE_NOT_FOUND}. Select a paragraph in the text, then ask for the change.`
+
+/** The line under the step marks while a scene is reopened (12.9), or null. */
+export function reopenedLine(index: Pick<GuidedSceneIndex, 'reopened'> | null | undefined): string | null {
+  if (!index?.reopened) return null
+  return `Reopened from the approval of ${shortTime(index.reopened.approval.at)}. Approve to save it again; continuity then runs again with Undo.`
+}
+
+export interface ApprovedActions {
+  /** Changed since approval: the scene file is not the approved text any more. */
+  changed: boolean
+  reopen: boolean
+  updateContinuity: boolean
+  /** Open in the Editor is offered next to Update continuity. */
+  openInEditor: boolean
+  /** The file was emptied after approval: the engine's sentence (Update continuity is hidden then); null otherwise. */
+  emptyLine: string | null
+}
+
+/** The approved scene's buttons (12.9): each only when the step rules (sceneCan) allow it. */
+export function approvedActions(view: GuidedSceneView | null, can: Pick<SceneCan, 'reopen' | 'updateContinuity'>): ApprovedActions {
+  const approved = view?.index?.step === 'approved' ? view.index.approved : null
+  const changed = !!view && !!approved && view.file.hash !== approved.fileHash
+  const emptied = changed && view?.file.words === 0
+  return { changed, reopen: can.reopen, updateContinuity: can.updateContinuity, openInEditor: changed, emptyLine: emptied ? GUIDED_UPDATE_EMPTY_MESSAGE : null }
+}
+
+/** The "Written before ... was approved again." lines of a scene (12.2), from the view; empty from an S3 computer. */
+export function writtenBeforeLines(view: Pick<GuidedSceneView, 'writtenBefore'> | null): { sceneId: string; line: string }[] {
+  return (view?.writtenBefore ?? []).map((w) => ({ sceneId: w.sceneId, line: w.label }))
+}
+
+// ---- Check (12.6)
+
+export interface CheckFindingRow {
+  finding: GuidedSceneCheckFinding
+  key: string
+  dismissed: boolean
+  /** Where the quote sits in the version text (the text's own offsets); null = "Not found in the text". */
+  range: { from: number; to: number } | null
+  /** A Fix of this finding was sent from this window and its change still waits. */
+  waiting: boolean
+}
+
+export interface CheckModel {
+  check: GuidedCheck | null
+  /** The check was made for the version in use, with the same text. */
+  current: boolean
+  /** "This check was made for another version." (with Check again); null when current or there is no check. */
+  otherVersion: string | null
+  rows: CheckFindingRow[]
+  /** Dismissed findings that are not listed (Show dismissed brings them back). */
+  hidden: number
+  warnings: string[]
+}
+
+/**
+ * The findings the panel lists: the check's, minus the scene's dismissed keys unless `showDismissed`. A check made for another
+ * version lists nothing (its offsets belong to another text): only Check again is offered.
+ */
+export function checkModel(view: GuidedSceneView | null, text: string | null, showDismissed: boolean): CheckModel {
+  const ix = view?.index ?? null
+  // "Fix waiting": the change file of the version in use names the finding it was asked for (it survives a reload).
+  const waitingKeys = new Set<string>(view?.change?.findingKey && view.change.baseVersionId === ix?.activeVersion ? [view.change.findingKey] : [])
+  const check = sceneCheckOf(ix)
+  const none: CheckModel = { check, current: false, otherVersion: null, rows: [], hidden: 0, warnings: [], }
+  if (!view || !ix || !check) return none
+  const meta = ix.versions.find((v) => v.id === ix.activeVersion)
+  const current = !!meta && check.versionId === meta.id && check.textHash === meta.textHash
+  if (!current) return { ...none, otherVersion: GUIDED_CHECK_OTHER_VERSION_MESSAGE, warnings: check.warnings }
+  const dismissedKeys = new Set(view.dismissed ?? [])
+  const all = check.findings.map((f): CheckFindingRow => ({
+    finding: f,
+    key: f.key,
+    dismissed: dismissedKeys.has(f.key),
+    range: text === null ? null : locateQuote(text, f.quote),
+    waiting: waitingKeys.has(f.key)
+  }))
+  const rows = showDismissed ? all : all.filter((r) => !r.dismissed)
+  return { check, current: true, otherVersion: null, rows, hidden: all.filter((r) => r.dismissed).length, warnings: check.warnings }
+}
+
+/**
+ * What Fix does with a finding (12.6): the quote's range widened to whole paragraphs (null when the quote is not in the text,
+ * the author then picks a paragraph), and the note box: the suggestion, appended to what the author already typed.
+ */
+export function fixPlan(
+  text: string,
+  finding: Pick<GuidedSceneCheckFinding, 'quote' | 'suggestion' | 'problem'>,
+  typedNote: string
+): { part: { from: number; to: number; first: number; last: number } | null; note: string } {
+  const found = locateQuote(text, finding.quote)
+  const part = found ? widenToParagraphs(text, found) : null
+  const suggestion = (finding.suggestion.trim() || finding.problem.trim()).trim()
+  const typed = typedNote.trim()
+  const note = typed === '' ? suggestion : suggestion === '' || typed.includes(suggestion) ? typedNote : `${typedNote.replace(/\s+$/, '')}\n\n${suggestion}`
+  return { part, note }
+}
+
+/** The id of a Fix note box: "<versionId>/<finding key>". */
+export const fixNoteId = (versionId: string, key: string): string => `${versionId}/${key}`
+
+export function parseFixNoteId(id: string): { versionId: string; key: string } {
+  const at = id.indexOf('/')
+  return at < 0 ? { versionId: id, key: '' } : { versionId: id.slice(0, at), key: id.slice(at + 1) }
+}
+
+// ---- Earlier approvals (12.5, 12.9)
+
+export interface EarlierRow {
+  approvalId: string
+  at: string
+  /** "Replaced by the approval of <time>". */
+  replacedBy: string
+  hasRecord: boolean
+}
+
+/** view.earlier (newest first) as rows: each is replaced by the next newer approval, the newest by the one in force. */
+export function earlierRows(view: Pick<GuidedSceneView, 'earlier' | 'index'> | null): EarlierRow[] {
+  const list = view?.earlier ?? []
+  const ix = view?.index
+  const current = ix?.approved?.at ?? ix?.reopened?.approval.at ?? null
+  return list.map((e, i) => {
+    const by = i === 0 ? current : list[i - 1].at
+    return { approvalId: e.approvalId, at: e.at, replacedBy: by ? guidedReplacedByLine(shortTime(by)) : 'Replaced by a later approval', hasRecord: e.hasRecord }
+  })
+}
+
+export interface SupersededItem {
+  id: string
+  label: string
+  statusLabel: string
+  tone: SceneMarkTone
+  reason: string | null
+}
+
+export interface SupersededModel {
+  steps: { name: GuidedStepName; label: string; stateLabel: string }[]
+  groups: { step: GuidedStepName; label: string; rows: SupersededItem[] }[]
+  notes: string[]
+}
+
+/** An earlier approval's record, read only: its steps and items as they were; a planned item reads "Not saved (replaced by a later approval)". */
+export function supersededModel(record: GuidedSupersededRecord): SupersededModel {
+  const rows = (step: GuidedStepName): SupersededItem[] =>
+    record.items
+      .filter((i) => stepOfItem(i) === step)
+      .map((i) => ({ id: i.id, label: i.label, statusLabel: i.status === 'planned' ? GUIDED_SUPERSEDED_PLANNED_LABEL : ITEM_STATUS_LABEL[i.status], tone: ITEM_TONE[i.status], reason: i.reason }))
+  return {
+    steps: GUIDED_STEP_ORDER.map((name) => ({ name, label: STEP_LABELS[name], stateLabel: STEP_STATE_LABELS[record.steps[name]] })),
+    groups: GUIDED_STEP_ORDER.map((step) => ({ step, label: STEP_LABELS[step], rows: rows(step) })).filter((g) => g.rows.length > 0),
+    notes: record.notes
+  }
 }

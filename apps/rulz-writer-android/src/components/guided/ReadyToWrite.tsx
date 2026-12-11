@@ -1,6 +1,6 @@
 import { Check, Circle, Sparkles } from 'lucide-react'
 import { useMemo } from 'react'
-import { GUIDED_PHONE_UPDATE_MESSAGE } from '@shared/guided'
+import { GUIDED_PHONE_UPDATE_MESSAGE, guidedSkipQuestions } from '@shared/guided'
 import { readiness } from '@shared/guidedPlan'
 import { checkRequest, findingLabel, pendingMessage, PLAN_UPDATE_MESSAGE, START_BLOCKED_MESSAGE } from '../../lib/guidedPlan'
 import { nextOf, sceneWhere } from '../../lib/guidedScene'
@@ -12,6 +12,7 @@ import { useProject } from '../../stores/project'
 import { useUi } from '../../stores/ui'
 import { Badge, Button } from '../ui'
 import { JobStrip } from './JobStrip'
+import { StoryFinishedSection } from './StoryFinishedSection'
 import { Header } from './parts'
 
 /** Ready to write: a checklist without AI, Story check with AI, and Start writing (design 10.5, 10.6). */
@@ -45,6 +46,9 @@ export function ReadyScreen() {
   const next = useMemo(() => nextOf(state, list), [state, list])
   const target = next?.sceneId ?? ready.start?.sceneId ?? null
   const nextLabel = target ? sceneWhere(state.outline, target) : null
+  const finished = loop && !!list?.finished
+  const setSettingsOpen = useGuidedScene((s) => s.setSettingsOpen)
+  const skipAll = guidedSkipQuestions(story.setup)
   const nextDamaged = !next && !!list && Object.values(list.scenes).some((s) => s.damaged)
 
   const startWriting = (): void => {
@@ -54,6 +58,7 @@ export function ReadyScreen() {
   }
   const startScene = (): void => {
     if (!ready.ready || !target) return
+    // With skipQuestions on, Start this scene opens the scene; its own Start makes the plan (12.2).
     void openScene(target)
   }
 
@@ -88,6 +93,7 @@ export function ReadyScreen() {
             </div>
           )}
 
+          {finished && <StoryFinishedSection />}
           <section className="space-y-3 rounded-2xl border border-border bg-panel p-3">
             <div>
               <h2 className="text-[15px] font-medium">Story check</h2>
@@ -137,9 +143,12 @@ export function ReadyScreen() {
             {nextLabel && <p className="text-center text-[14px] text-muted">Next: {nextLabel}</p>}
             {nextDamaged && <p className="text-center text-[12.5px] text-warn">A scene's guided file is damaged. Open it from the chapter guide.</p>}
             <Button variant="primary" className="w-full" disabled={!ready.ready || !target} onClick={startScene}>
-              Start this scene
+              Start this scene{skipAll ? ' (no questions)' : ''}
             </Button>
-            <Button className="w-full" variant="ghost" disabled={!ready.ready || !ready.start} onClick={startWriting}>
+            <Button className="w-full" variant="ghost" onClick={() => setSettingsOpen(true)}>
+              Scene settings
+            </Button>
+              <Button className="w-full" variant="ghost" disabled={!ready.ready || !ready.start} onClick={startWriting}>
               Write in the Editor instead
             </Button>
           </>

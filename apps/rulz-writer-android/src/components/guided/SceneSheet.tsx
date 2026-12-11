@@ -2,7 +2,7 @@ import { Check, Copy, Square, X } from 'lucide-react'
 import { useMemo, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { findScene } from '@shared/novelOutline'
-import { GUIDED_PHONE_UPDATE_MESSAGE } from '@shared/guided'
+import { GUIDED_PHONE_UPDATE_MESSAGE, guidedSkipQuestions } from '@shared/guided'
 import {
   GUIDED_SCENE_BAD_ID_MESSAGE,
   GUIDED_SCENE_HAS_TEXT_MESSAGE,
@@ -24,16 +24,18 @@ import {
   type DraftField
 } from '../../lib/guidedScene'
 import { cn } from '../../lib/format'
+import { useGuided } from '../../stores/guided'
 import { useGuidedScene } from '../../stores/guidedScene'
 import { useProject } from '../../stores/project'
 import { useUi } from '../../stores/ui'
 import { Badge, Button, IconButton, Sheet, Spinner, Textarea } from '../ui'
 import { ChangeSheet } from './ChangeSheet'
-import { ContinuitySection } from './ContinuitySection'
+import { ContinuitySection, EarlierSheet } from './ContinuitySection'
 import { DraftSection } from './DraftSection'
 import { PlanSection } from './PlanSection'
 import { QaSection } from './QaSection'
 import { ReviewSection } from './ReviewSection'
+import { SettingsSheet } from './SettingsSheet'
 import { VersionsSheet } from './VersionsSheet'
 
 // The scene loop on the phone (guided writing S3, design 11.7): one full sheet over the Guided tab with a section for
@@ -175,6 +177,8 @@ export function SceneSheet() {
       </Sheet>
       <ChangeSheet />
       <VersionsSheet />
+      <EarlierSheet />
+      <SettingsSheet />
       <ReplySheet />
       <ApproveConflictSheet />
       <OutlineConflictSheet />
@@ -265,6 +269,8 @@ function NotStarted() {
   const startQuestions = useGuidedScene((s) => s.startQuestions)
   const skipQuestions = useGuidedScene((s) => s.skipQuestions)
   const reviewFile = useGuidedScene((s) => s.reviewFile)
+  const setSettingsOpen = useGuidedScene((s) => s.setSettingsOpen)
+  const skipAll = useGuided((s) => (s.story ? guidedSkipQuestions(s.story.setup) : false))
   const openInEditor = useOpenInEditor()
   const { view, can } = ctx
   const hasText = can('reviewFileText')
@@ -287,14 +293,19 @@ function NotStarted() {
       ) : (
         <>
           <p className="text-[15px] font-medium">Start this scene</p>
-          <Line>The AI asks a few questions first, then shows a plan for the scene. Nothing is written until you say so.</Line>
-          <Button variant="primary" className="w-full" disabled={!can('startQuestions')} onClick={() => void startQuestions()}>
-            Start questions
+          <Line>{skipAll ? 'Questions are skipped for this story: the AI makes the plan for the scene straight away. Nothing is written until you say so.' : 'The AI asks a few questions first, then shows a plan for the scene. Nothing is written until you say so.'}</Line>
+          <Button variant="primary" className="w-full" disabled={!can(skipAll ? 'skipQuestions' : 'startQuestions')} onClick={() => void startQuestions(skipAll)}>
+            {skipAll ? 'Start this scene' : 'Start questions'}
           </Button>
         </>
       )}
-      <Button className="w-full" variant={hasText ? 'ghost' : 'secondary'} disabled={!can('skipQuestions')} onClick={() => void skipQuestions()}>
-        Skip questions
+      {!skipAll && (
+        <Button className="w-full" variant={hasText ? 'ghost' : 'secondary'} disabled={!can('skipQuestions')} onClick={() => void skipQuestions()}>
+          Skip questions
+        </Button>
+      )}
+      <Button className="w-full" variant="ghost" onClick={() => setSettingsOpen(true)}>
+        Scene settings
       </Button>
     </Card>
   )

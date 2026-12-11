@@ -20,6 +20,15 @@ import {
   type GuidedDocRef,
   type GuidedStory
 } from '@shared/guided'
+// S4 (section 12).
+import {
+  guidedBookAuthor,
+  guidedBookLanguage,
+  guidedQuestionsPerRound,
+  guidedSkipQuestions,
+  type GuidedBookResult,
+  type GuidedBookTextResult
+} from '@shared/guided'
 import type { BibleEntry, BibleKind, NovelOutline, NovelProjectState } from '@shared/novel'
 import { defaultProject, systemText } from '@shared/novelPrompts'
 import { buildRequest, type RunContext } from '@shared/novelRun'
@@ -128,7 +137,15 @@ describe('channels and messages', () => {
         'guided:stopContinuity',
         'guided:undoItem',
         'guided:editItem',
-        'guided:replyText'
+        'guided:replyText',
+        // S4 (12.3)
+        'guided:reopen',
+        'guided:cancelReopen',
+        'guided:updateContinuity',
+        'guided:supersededRecord',
+        'guided:book',
+        'guided:exportBook',
+        'guided:bookText'
       ].sort()
     )
     expect(new Set(PHONE_GUIDED_CHANNELS).size).toBe(PHONE_GUIDED_CHANNELS.length)
@@ -136,9 +153,17 @@ describe('channels and messages', () => {
   })
 
   it('S3: sorts the scene channels into the folder-first and folder-in-request sets', () => {
-    expect([...GUIDED_SCENE_FOLDER_FIRST].sort()).toEqual(['guided:replyText', 'guided:scene', 'guided:sceneJobs', 'guided:scenes', 'guided:versionText'])
+    // S4 (12.3): supersededRecord and book are folder-first; the other new channels carry the folder in the request.
+    expect([...GUIDED_SCENE_FOLDER_FIRST].sort()).toEqual(
+      ['guided:replyText', 'guided:scene', 'guided:sceneJobs', 'guided:scenes', 'guided:versionText', 'guided:supersededRecord', 'guided:book'].sort()
+    )
     expect([...GUIDED_SCENE_FOLDER_IN_REQUEST].sort()).toEqual(
       [
+        'guided:reopen',
+        'guided:cancelReopen',
+        'guided:updateContinuity',
+        'guided:exportBook',
+        'guided:bookText',
         'guided:sceneJob',
         'guided:writeScene',
         'guided:savePlan',
@@ -364,5 +389,63 @@ describe('guidedChecklist', () => {
 
   it('works without a story', () => {
     expect(guidedChecklist(state([]), [], null).items).toHaveLength(9)
+  })
+})
+
+describe('S4 story settings and book types (12.1, 12.3)', () => {
+  it('reads the four new keys with their defaults', () => {
+    expect(guidedSkipQuestions({})).toBe(false)
+    expect(guidedSkipQuestions({ skipQuestions: true })).toBe(true)
+    expect(guidedQuestionsPerRound({})).toBe(5)
+    expect(guidedQuestionsPerRound({ questionsPerRound: 8 })).toBe(8)
+    expect(guidedQuestionsPerRound({ questionsPerRound: 9 })).toBe(5)
+    expect(guidedBookAuthor({})).toBeNull()
+    expect(guidedBookAuthor({ bookAuthor: '  A. Writer ' })).toBe('A. Writer')
+    expect(guidedBookLanguage({})).toBe('en')
+    expect(guidedBookLanguage({ bookLanguage: 'pt-BR' })).toBe('pt-BR')
+    expect(guidedBookLanguage({ bookLanguage: 'not a tag' })).toBe('en')
+  })
+
+  it('cleanSetup keeps missing keys missing and reads wrong values as null', () => {
+    expect(cleanSetup(STORY.setup)).toEqual(STORY.setup)
+    expect(serializeGuidedStory(STORY)).not.toContain('skipQuestions')
+    const c = cleanSetup({ ...STORY.setup, skipQuestions: 'yes', questionsPerRound: 0, bookAuthor: 'a\nb', bookLanguage: 'english' })
+    expect(c).toMatchObject({ skipQuestions: null, questionsPerRound: null, bookAuthor: null, bookLanguage: null })
+    const ok = cleanSetup({ ...STORY.setup, skipQuestions: true, questionsPerRound: 1, bookAuthor: ' Me ', bookLanguage: 'de' })
+    expect(ok).toMatchObject({ skipQuestions: true, questionsPerRound: 1, bookAuthor: 'Me', bookLanguage: 'de' })
+  })
+
+  it('checkSetupPatch takes the new keys and refuses wrong values with a sentence', () => {
+    expect(checkSetupPatch({ skipQuestions: true, questionsPerRound: 8, bookAuthor: ' Me ', bookLanguage: 'zh-Hant-TW' })).toEqual({
+      skipQuestions: true,
+      questionsPerRound: 8,
+      bookAuthor: 'Me',
+      bookLanguage: 'zh-Hant-TW'
+    })
+    expect(checkSetupPatch({ bookAuthor: '   ' })).toEqual({ bookAuthor: null })
+    expect(checkSetupPatch({ questionsPerRound: null, bookLanguage: null })).toEqual({ questionsPerRound: null, bookLanguage: null })
+    expect(() => checkSetupPatch({ questionsPerRound: 9 })).toThrow('Questions per round must be a whole number from 1 to 8.')
+    expect(() => checkSetupPatch({ questionsPerRound: 2.5 })).toThrow('Questions per round must be a whole number from 1 to 8.')
+    expect(() => checkSetupPatch({ bookAuthor: 'x'.repeat(201) })).toThrow('The author name must be 1 to 200 characters on one line.')
+    expect(() => checkSetupPatch({ bookAuthor: 'a\nb' })).toThrow('The author name must be 1 to 200 characters on one line.')
+    expect(() => checkSetupPatch({ bookLanguage: 'e' })).toThrow('The language must be a language tag such as en, de or pt-BR.')
+    expect(() => checkSetupPatch({ skipQuestions: 'on' })).toThrow()
+  })
+
+  it('an older computer refusing a new key counts as a refusal', () => {
+    expect(isGuidedRefusal('"bookLanguage" is not a guided story setting.')).toBe(true)
+  })
+
+  it('every book result carries saved (structural)', () => {
+    const results: GuidedBookResult[] = [
+      { ok: true, files: ['Book.epub'], warnings: [], saved: null },
+      { ok: false, reason: 'error', error: 'x', saved: STORY }
+    ]
+    const text: GuidedBookTextResult = { ok: false, reason: 'tooLong', message: 'm', chars: 9, saved: null }
+    expect(results.map((r) => r.saved)).toEqual([null, STORY])
+    expect(text.saved).toBeNull()
+    // @ts-expect-error saved is required on every variant
+    const missing: GuidedBookResult = { ok: true, files: [], warnings: [] }
+    expect(missing.ok).toBe(true)
   })
 })

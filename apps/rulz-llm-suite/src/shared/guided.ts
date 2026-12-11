@@ -17,7 +17,8 @@ import type {
   GuidedSceneList,
   GuidedScenePlan,
   GuidedSceneSummary,
-  GuidedSceneView
+  GuidedSceneView,
+  GuidedSupersededRecord
 } from './guidedScene'
 
 // ---------------------------------------------------------------------------------------------
@@ -48,7 +49,50 @@ export interface GuidedSetup {
   autoQuestions?: boolean | null
   /** S3: how a scene is drafted. null (or missing) = 'beats'. Read it with guidedDraftMethod(). */
   draftMethod?: GuidedDraftMethod | null
+  /** S4: skip the questions for every scene (Start this scene makes the plan). null or missing = off. */
+  skipQuestions?: boolean | null
+  /** S4: questions per round, a whole number 1-8. null or missing = 5. */
+  questionsPerRound?: number | null
+  /** S4: the author name written into the book (12.7). 1-200 characters, one line; null or missing = none. */
+  bookAuthor?: string | null
+  /** S4: the book's language tag (GUIDED_LANGUAGE_TAG). null or missing = "en". */
+  bookLanguage?: string | null
 }
+
+/** S4 (12.1): limits and defaults of the new setup keys. */
+export const GUIDED_QUESTIONS_PER_ROUND = { min: 1, max: 8, default: 5 } as const
+export const GUIDED_BOOK_AUTHOR_MAX = 200
+export const GUIDED_LANGUAGE_TAG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/
+export const GUIDED_DEFAULT_LANGUAGE = 'en'
+
+const validQuestionsPerRound = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= GUIDED_QUESTIONS_PER_ROUND.min && v <= GUIDED_QUESTIONS_PER_ROUND.max
+const validAuthor = (v: unknown): v is string => typeof v === 'string' && !/[\r\n]/.test(v) && v.trim().length >= 1 && v.trim().length <= GUIDED_BOOK_AUTHOR_MAX
+const validLanguage = (v: unknown): v is string => typeof v === 'string' && GUIDED_LANGUAGE_TAG.test(v)
+
+/** S4: skip the questions for every scene (null or missing = off). */
+export function guidedSkipQuestions(setup: Pick<GuidedSetup, 'skipQuestions'>): boolean {
+  return setup.skipQuestions === true
+}
+
+/** S4: questions per round (null, missing or wrong = 5). */
+export function guidedQuestionsPerRound(setup: Pick<GuidedSetup, 'questionsPerRound'>): number {
+  return validQuestionsPerRound(setup.questionsPerRound) ? setup.questionsPerRound : GUIDED_QUESTIONS_PER_ROUND.default
+}
+
+/** S4: the book's author name, trimmed (null, missing or wrong = null). */
+export function guidedBookAuthor(setup: Pick<GuidedSetup, 'bookAuthor'>): string | null {
+  return validAuthor(setup.bookAuthor) ? setup.bookAuthor.trim() : null
+}
+
+/** S4: the book's language tag (null, missing or wrong = "en"). */
+export function guidedBookLanguage(setup: Pick<GuidedSetup, 'bookLanguage'>): string {
+  return validLanguage(setup.bookLanguage) ? setup.bookLanguage : GUIDED_DEFAULT_LANGUAGE
+}
+
+export const GUIDED_QUESTIONS_PER_ROUND_MESSAGE = 'Questions per round must be a whole number from 1 to 8.'
+export const GUIDED_BOOK_AUTHOR_MESSAGE = 'The author name must be 1 to 200 characters on one line.'
+export const GUIDED_BOOK_LANGUAGE_MESSAGE = 'The language must be a language tag such as en, de or pt-BR.'
 
 /** S3: beat by beat (the default) or one request for the whole scene (guided-writing-design.md 11.4). */
 export type GuidedDraftMethod = 'beats' | 'whole'
@@ -138,7 +182,12 @@ export function cleanSetup(raw: unknown): GuidedSetup & Record<string, unknown> 
     scenesPerChapter: inSizeRange('scenesPerChapter', o.scenesPerChapter) ? o.scenesPerChapter : null,
     wordsPerScene: inSizeRange('wordsPerScene', o.wordsPerScene) ? o.wordsPerScene : null,
     ...('autoQuestions' in o ? { autoQuestions: typeof o.autoQuestions === 'boolean' ? o.autoQuestions : null } : {}),
-    ...('draftMethod' in o ? { draftMethod: o.draftMethod === 'beats' || o.draftMethod === 'whole' ? o.draftMethod : null } : {})
+    ...('draftMethod' in o ? { draftMethod: o.draftMethod === 'beats' || o.draftMethod === 'whole' ? o.draftMethod : null } : {}),
+    // S4 (12.1): the same rule as the S3 keys.
+    ...('skipQuestions' in o ? { skipQuestions: typeof o.skipQuestions === 'boolean' ? o.skipQuestions : null } : {}),
+    ...('questionsPerRound' in o ? { questionsPerRound: validQuestionsPerRound(o.questionsPerRound) ? o.questionsPerRound : null } : {}),
+    ...('bookAuthor' in o ? { bookAuthor: validAuthor(o.bookAuthor) ? o.bookAuthor.trim() : null } : {}),
+    ...('bookLanguage' in o ? { bookLanguage: validLanguage(o.bookLanguage) ? o.bookLanguage : null } : {})
   }
 }
 
@@ -175,6 +224,19 @@ export function checkSetupPatch(raw: unknown): Partial<GuidedSetup> {
     } else if (key === 'draftMethod') {
       if (value !== null && value !== 'beats' && value !== 'whole') throw new Error('The draft method must be "beats" or "whole".')
       out.draftMethod = value as GuidedDraftMethod | null
+    } else if (key === 'skipQuestions') {
+      if (value !== null && typeof value !== 'boolean') throw new Error('Skip questions must be on, off or the default.')
+      out.skipQuestions = value as boolean | null
+    } else if (key === 'questionsPerRound') {
+      if (value !== null && !validQuestionsPerRound(value)) throw new Error(GUIDED_QUESTIONS_PER_ROUND_MESSAGE)
+      out.questionsPerRound = value as number | null
+    } else if (key === 'bookAuthor') {
+      // Trimmed; an empty name is saved as null (12.1).
+      if (value !== null && (typeof value !== 'string' || (value.trim() !== '' && !validAuthor(value)))) throw new Error(GUIDED_BOOK_AUTHOR_MESSAGE)
+      out.bookAuthor = typeof value === 'string' && value.trim() ? value.trim() : null
+    } else if (key === 'bookLanguage') {
+      if (value !== null && !validLanguage(value)) throw new Error(GUIDED_BOOK_LANGUAGE_MESSAGE)
+      out.bookLanguage = value as string | null
     } else {
       throw new Error(`"${key}" is not a guided story setting.`)
     }
@@ -707,16 +769,126 @@ export interface GuidedIpcInvoke {
     itemRev: number
     value: GuidedItemEdit
   }) => GuidedSceneResult
+
+  // ---- S4 (12.3)
+  'guided:reopen': (req: { folder: string; sceneId: string; approvalId: string; fileHash: string }) => GuidedSceneResult
+  'guided:cancelReopen': (req: { folder: string; sceneId: string; approvalId: string }) => GuidedSceneResult
+  'guided:updateContinuity': (req: { folder: string; sceneId: string; approvalId: string; fileHash: string }) => GuidedSceneResult
+  /** One superseded record, read-only (12.5); found only through the index's `earlier`. damaged = why it cannot be read. */
+  'guided:supersededRecord': (
+    folder: string,
+    sceneId: string,
+    approvalId: string
+  ) => { record: GuidedSupersededRecord | null; damaged: string | null }
+  'guided:book': (folder: string) => GuidedBookPreview
+  /** to.kind 'folder' = a folder the author picked on the computer (window only); 'project' = <project>/Exports. */
+  'guided:exportBook': (req: GuidedExportBookRequest) => GuidedBookResult
+  /** The whole book as one Markdown or plain text, for Copy on the desktop and Share on the phone. */
+  'guided:bookText': (req: GuidedBookTextRequest) => GuidedBookTextResult
 }
 
-/** S3: the result of every changing scene call (11.3). */
+// ---------------------------------------------------------------------------------------------
+// S4: the book (12.7). The assembly and the writers live in guidedBook.ts (desktop and main only).
+// ---------------------------------------------------------------------------------------------
+
+export type GuidedBookFormat = 'markdown' | 'docx' | 'epub' | 'text'
+export const GUIDED_BOOK_FORMATS: readonly GuidedBookFormat[] = ['markdown', 'docx', 'epub', 'text']
+
+/** approved: the approved version is readable and the file still matches it. changed: Changed since approval.
+ * unreadable: the approved version file is missing, damaged or no longer matches approved.textHash. */
+export type GuidedBookSource = 'approved' | 'changed' | 'unreadable'
+
+export interface GuidedBookPreview {
+  folder: string
+  title: string
+  finished: boolean
+  /** Only non-blank chapters, in outline order. */
+  chapters: {
+    chapterId: string
+    /** "Chapter 3: Night crossing", or "Chapter 3". */
+    heading: string
+    scenes: {
+      sceneId: string
+      /** "Chapter 3, Scene 2". */
+      label: string
+      source: GuidedBookSource
+      approvalId: string
+      fileHash: string
+      /** Of the approved text, or of the file for 'unreadable'. */
+      words: number
+      /** The scene file has unsaved Editor edits (a journal that differs from the file). The book never uses them;
+       * the export dialog says so (12.7). Missing from an older computer = false. */
+      journal?: boolean
+    }[]
+  }[]
+  words: number
+  chars: number
+  /** Why the book cannot be exported now ("Chapter 2, Scene 3 is not approved."); empty when it can. */
+  problems: string[]
+}
+
+/** What the screen showed when the author pressed Export: every scene's approval id and file hash. */
+export type GuidedBookShown = Record<string, { approvalId: string; fileHash: string }>
+
+export interface GuidedBookRequest {
+  folder: string
+  /** For scenes that are 'changed' or 'unreadable': which text goes into the book. */
+  changed: 'approved' | 'file'
+  shown: GuidedBookShown
+  /** The dialog's author name (null = none) and language tag, checked like the setup keys and saved first (12.7). */
+  author: string | null
+  language: string
+  /** The story's rev the dialog read the two fields from, for that save. */
+  rev: number
+}
+
+export type GuidedBookTarget = { kind: 'folder'; path: string } | { kind: 'project' }
+
+export type GuidedExportBookRequest = GuidedBookRequest & { formats: GuidedBookFormat[]; to: GuidedBookTarget }
+export type GuidedBookTextRequest = GuidedBookRequest & { format: 'markdown' | 'text' }
+
+/** Every book result carries `saved`: the story with its new rev when this call saved the author / language (12.7),
+ * else null. Set even when the book step failed after the save. */
+export interface GuidedBookSaved {
+  saved: GuidedStory | null
+}
+
+export type GuidedBookResult = GuidedBookSaved &
+  (
+    | { ok: true; files: string[]; warnings: string[] } // file names only, never a full path
+    | { ok: false; reason: 'stale'; message: string; preview: GuidedBookPreview }
+    | { ok: false; reason: 'notReady'; message: string; preview: GuidedBookPreview }
+    /** The author / language save failed: story = the guided story now when its rev was stale, null when a value was
+     * refused (message = the setup sentence). Nothing was exported. */
+    | { ok: false; reason: 'settings'; message: string; story: GuidedStory | null }
+    | { ok: false; reason: 'error'; error: string }
+  )
+
+export type GuidedBookTextResult = GuidedBookSaved &
+  (
+    | { ok: true; text: string; name: string; chars: number; warnings: string[] }
+    | { ok: false; reason: 'stale' | 'notReady'; message: string; preview: GuidedBookPreview }
+    | { ok: false; reason: 'settings'; message: string; story: GuidedStory | null }
+    | { ok: false; reason: 'tooLong'; message: string; chars: number }
+    | { ok: false; reason: 'error'; error: string }
+  )
+
+/** 12.3: a phone may export only into the project's Exports folder. */
+export const GUIDED_PHONE_EXPORT_FOLDER_MESSAGE = 'Choose a folder on the computer.'
+
+/**
+ * S3: the result of every changing scene call (11.3). S4: a refused result may carry `warnings` too (the old record's
+ * settle before Reopen, Update continuity or Approve after Reopen ran, e.g. a recording that became failed).
+ */
 export type GuidedSceneResult =
   | { ok: true; view: GuidedSceneView; job: GuidedSceneJob | null; warnings: string[] }
-  | { ok: false; reason: 'stale'; message: string; view: GuidedSceneView }
-  /** The gate, another job on this scene, or the project is busy; nothing was stored. */
-  | { ok: false; reason: 'busy'; message: string }
-  | { ok: false; reason: 'gone'; message: string }
-  | { ok: false; reason: 'damaged'; message: string }
+  | { ok: false; reason: 'stale'; message: string; view: GuidedSceneView; warnings?: string[] }
+  /** The gate, another job on this scene, or the project is busy; nothing of the call was stored. S4: an old record's
+   * settle that refused (12.4) may have written its own earlier steps (an intent settled, an op closed, items
+   * reconciled), never anything of the new approval. */
+  | { ok: false; reason: 'busy'; message: string; warnings?: string[] }
+  | { ok: false; reason: 'gone'; message: string; warnings?: string[] }
+  | { ok: false; reason: 'damaged'; message: string; warnings?: string[] }
   | {
       ok: false
       reason: 'conflict'
@@ -727,8 +899,9 @@ export type GuidedSceneResult =
       disk?: { hash: string; words: number; text: string }
       /** Approve: "Use this version" (force) is possible (cause 'file' only). */
       canForce: boolean
+      warnings?: string[]
     }
-  | { ok: false; reason: 'error'; error: string }
+  | { ok: false; reason: 'error'; error: string; warnings?: string[] }
 
 /** S3 event `guided:sceneChanged`; summary null = the scene's guided folder is gone. */
 export interface GuidedSceneChange {
@@ -768,11 +941,27 @@ export const GUIDED_SCENE_CHANNELS = [
   'guided:stopContinuity',
   'guided:undoItem',
   'guided:editItem',
-  'guided:replyText'
+  'guided:replyText',
+  // S4 (12.3)
+  'guided:reopen',
+  'guided:cancelReopen',
+  'guided:updateContinuity',
+  'guided:supersededRecord',
+  'guided:book',
+  'guided:exportBook',
+  'guided:bookText'
 ] as const satisfies readonly (keyof GuidedIpcInvoke)[]
 
-/** S3 channels whose first argument is the project folder (the phone registry's folder-first set). */
-export const GUIDED_SCENE_FOLDER_FIRST = ['guided:scenes', 'guided:scene', 'guided:versionText', 'guided:sceneJobs', 'guided:replyText'] as const satisfies readonly (typeof GUIDED_SCENE_CHANNELS)[number][]
+/** S3 channels whose first argument is the project folder (the phone registry's folder-first set); S4 adds two. */
+export const GUIDED_SCENE_FOLDER_FIRST = [
+  'guided:scenes',
+  'guided:scene',
+  'guided:versionText',
+  'guided:sceneJobs',
+  'guided:replyText',
+  'guided:supersededRecord',
+  'guided:book'
+] as const satisfies readonly (typeof GUIDED_SCENE_CHANNELS)[number][]
 
 /** S3 channels whose first argument is a request object with a `folder` (the registry's FOLDER_IN_REQUEST). */
 export const GUIDED_SCENE_FOLDER_IN_REQUEST = GUIDED_SCENE_CHANNELS.filter(
@@ -801,7 +990,8 @@ export const GUIDED_PHONE_UPDATE_MESSAGE = 'Update RulZ LLM Suite on the compute
 
 /** An older PC answers a channel it does not know with "That is not available from the phone." / "... yet." */
 export function isGuidedRefusal(message: string): boolean {
-  return /That is not available (from the phone|yet)\./i.test(message)
+  // S4: an older PC refuses a setup key it does not know ("... is not a guided story setting.").
+  return /That is not available (from the phone|yet)\./i.test(message) || /is not a guided story setting\./i.test(message)
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 // phones. The window's own handlers are not touched; the phone is held to these rules here (design:
 // docs/phone-access-design.md).
 import { isAbsolute, resolve } from 'node:path'
-import { GUIDED_SCENE_FOLDER_FIRST, GUIDED_SCENE_FOLDER_IN_REQUEST } from '@shared/guided'
+import { GUIDED_PHONE_EXPORT_FOLDER_MESSAGE, GUIDED_SCENE_FOLDER_FIRST, GUIDED_SCENE_FOLDER_IN_REQUEST } from '@shared/guided'
 import { PHONE_INVOKE, type PhoneInvoke, type PhoneInvokeChannel } from '@shared/phone'
 
 /**
@@ -109,6 +109,10 @@ export class PhoneHandlers {
       // A phone never overwrites: it must say which version its text is based on, and a conflict stays a conflict.
       if (typeof req.baseHash !== 'string') throw new Error('The phone must say which version its text is based on.')
       if (req.force) throw new Error('The phone cannot overwrite a changed file.')
+    } else if (channel === 'guided:exportBook') {
+      // S4 (12.3): a phone exports only into the project's Exports folder, never a folder it names on the computer.
+      const to = (args[0] as { to?: { kind?: unknown } } | null | undefined)?.to
+      if (!to || to.kind !== 'project') throw new Error(GUIDED_PHONE_EXPORT_FOLDER_MESSAGE)
     }
   }
 }

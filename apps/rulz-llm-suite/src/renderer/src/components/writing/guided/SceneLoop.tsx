@@ -5,12 +5,14 @@ import { useGuided } from '../../../stores/guided'
 import { useNovel } from '../../../stores/novel'
 import { useGuidedScene, useSceneCan } from '../../../stores/guidedScene'
 import { Button } from '../../ui'
+import { ApprovedActions } from './ApprovedActions'
 import { ContinuityPanel } from './ContinuityPanel'
 import { DraftView } from './DraftView'
 import { PlanCard } from './PlanCard'
 import { QaStep } from './QaStep'
 import { ReviewStep } from './ReviewStep'
 import { SceneHeader } from './SceneHeader'
+import { StoryFinished } from './StoryFinished'
 import { Orphans, Section, SceneBanner } from './SceneParts'
 
 /** Not started: ask questions, or (a scene that already has text) review that text first. */
@@ -49,7 +51,7 @@ function WriteConflict() {
   const conflict = useGuidedScene((s) => s.conflict)
   const calling = useGuidedScene((s) => s.calling)
   const store = useGuidedScene.getState()
-  if (!conflict || (conflict.action !== 'write' && conflict.action !== 'import')) return null
+  if (!conflict || (conflict.action !== 'write' && conflict.action !== 'import' && conflict.action !== 'update')) return null
   return (
     <div role="alert" className="space-y-2 rounded-xl border border-warn/30 bg-warn/10 p-3 text-[13px] text-warn-text">
       <p>{conflict.message}</p>
@@ -66,6 +68,11 @@ function WriteConflict() {
         </div>
       )}
       <div className="flex gap-2">
+        {conflict.action === 'update' && (
+          <Button size="sm" variant="primary" disabled={calling > 0} onClick={() => void store.reload()}>
+            Read the scene again
+          </Button>
+        )}
         {conflict.action === 'write' && (
           <Button size="sm" variant="primary" disabled={calling > 0} onClick={() => void store.writeScene()}>
             Write this scene anyway
@@ -87,6 +94,8 @@ function NextSceneCard({ current }: { current: string }) {
   const next = list.next && list.next.sceneId !== current ? list.next : null
   const loc = next ? sceneLocation(outline, next.sceneId) : null
   return (
+    <>
+    {!next && list.finished && <StoryFinished />}
     <Section title={next ? 'Next scene' : list.finished ? 'Every planned scene is approved' : 'Next scene'}>
       {next && loc ? (
         <div className="flex flex-wrap items-center gap-2">
@@ -108,6 +117,7 @@ function NextSceneCard({ current }: { current: string }) {
         <p className="text-[13px] text-muted">The next scene cannot be chosen: a scene&apos;s guided file is damaged. Open the Chapter guide to find it.</p>
       )}
     </Section>
+    </>
   )
 }
 
@@ -157,6 +167,7 @@ function Body({ sceneId }: { sceneId: string }) {
       return (
         <div className="space-y-4">
           <ReviewStep />
+          <ApprovedActions sceneId={sceneId} />
           <ContinuityPanel />
           <NextSceneCard current={sceneId} />
         </div>

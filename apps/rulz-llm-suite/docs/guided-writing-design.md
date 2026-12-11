@@ -1096,7 +1096,7 @@ starts). That is why every multi-step call has a written replay rule.
 
 ```ts
 // src/shared/guidedScene.ts (synced to the phone)
-export const GUIDED_SCENE_FORMAT = 1
+export const GUIDED_SCENE_FORMAT = 1 // S3; S4 makes it 2 (12.1), and S3-shaped files are still written as format 1
 
 export type GuidedSceneStep = 'questions' | 'plan' | 'drafting' | 'review' | 'approved'
 
@@ -2283,7 +2283,8 @@ switches.
   in its file. The guided folder then stays behind with no scene, and 0.54.0 ignores it.
 - This is only possible by running an older app on the same project, and is accepted (11.10).
 
-**Format checks.** `GUIDED_SCENE_FORMAT` is 1. A newer `format` in `index.json` or `continuity.json` blocks that
+**Format checks.** `GUIDED_SCENE_FORMAT` is 1 in S3 (S4 makes it 2 and writes format 2 only where an S4 field needs
+it, 12.1 and 12.10). A newer `format` in `index.json` or `continuity.json` blocks that
 scene for writing, with "This scene was saved by a newer RulZ LLM Suite." (the damaged path, 11.1).
 
 ### 11.9 Builders, files and tests
@@ -2430,3 +2431,1598 @@ Undo, Edit, Approve's guards and every replay never move.
 10. Every guided event, S1 and S2 included, goes only to phones that hold its project (engine phase 1).
 
 No questions for the owner are open.
+
+## 12. Stage S4: finishing touches
+
+S4 ships as **LLM Suite 0.55.0** and **Writer Android 0.8.0**, desktop and phone together. It adds:
+
+1. **Reopen** an approved scene: back to Review on its approved version, new versions allowed, approve again.
+2. **Update continuity** for a scene marked Changed since approval: the current file text becomes a new approval.
+3. On every new approval of a scene, **continuity runs again, with Undo** (the owner's choice for 1 and 2).
+4. **Check before approve**: the Writing consistency check on the version under review, with Open, Fix and Dismiss.
+5. **Story finished** and **Export the book** in Markdown, Word (.docx), EPUB and plain text.
+6. **Recording** of guided drafts and approvals for training data when the project's Recording switch is on.
+7. **Settings per story**: start the next scene by itself, questions per round, skip the questions for every scene,
+   the draft method.
+
+The real-model run is skipped again (the owner's choice); the off-screen app run with a fake model stays required
+(12.11). Everything in section 11 still holds unless this section says otherwise: the lock order (11.1), the
+`serial` queue and step-by-step writes (11.3), compare-and-set on what the screen showed, typed text never lost
+(11.7), a damaged file blocking only its scene, and guided events going only to phones that hold the project.
+
+**What S4 replaces in earlier text.**
+
+- 11.7's hooks named a new step `reopened` and a new value `'fix'`. S4 uses neither: a reopened scene is in step
+  `review` with a `reopened` field (12.2 says why), and Fix is a part change (12.6).
+- Plan 5.7 said Reopen undoes the scene's continuity items. The owner chose instead that continuity runs again on
+  the new approval, with Undo per item (12.5). Reopen itself undoes nothing.
+- Plan 5.7 and plan 14 had one Markdown file for the export and Word / EPUB "later". The owner wants all four
+  formats in S4 (12.7).
+- The plan's channel list kept `guided:export` off the phone (a save dialog). S4 gives the phone two safe forms of
+  export instead (12.7, "Phone").
+- Plan stage S4 lists "scene length per story" among the settings. That is S2's `wordsPerScene`, already stored and
+  shown; S4 adds the draft method switch in its place, as the brief asks.
+
+### 12.1 Files and data
+
+#### Layout (additions to 11.1)
+
+```
+<project>/.rulz/guided/scenes/<sceneId>/
+  index.json                        gains reopened, earlier, check; approving gains kind and previous (12.2)
+  continuity.json                   the record of the current (or, while reopened, the last) approval
+  continuity-old/<oldId>--<newId>.json  a superseded record, named by the approval it belonged to and the approval
+                                    that replaced it (12.4); provisional until that new approval is marked, then
+                                    never rewritten, read-only (at most 10)
+  training.json                     which records lines belong to which version and approval, and each approval's
+                                    recording decision (12.8); its own rev
+<project>/Exports/                  books saved by "Save on the computer" (12.7); not under .rulz
+```
+
+- `continuity-old/` files and `training.json` are written with `writeBytesAtomic` like the rest (11.1, "Writes"),
+  inside `withScene`, and their names are checked by pattern (two `a-` ids, fixed name) before any path is built.
+- **A snapshot counts as history only when the index names it**: an `earlier` entry whose `id` and `supersededBy`
+  give its file name. The file of the intent still set (`<approving.previous>--<approving.approvalId>.json`) is that
+  intent's provisional snapshot, used only by its own replay. Any other file in `continuity-old/` is left by an
+  intent that did not complete. It is removed in the same step that clears that intent (12.4), or, after a crash in
+  between, by the next changing call on the scene once the intent is settled. Nothing ever reads it as history.
+  `guided:supersededRecord` finds a file only through `earlier`.
+- **At most 10** published superseded records per scene. A new one past 10 removes the oldest after the approval is
+  marked (12.4, "Pruning"), which loses only read-only history: nothing in it can be undone any more (12.5).
+- Deleting and restoring a scene moves these files with its guided folder (11.1, "Delete and restore"): they are
+  inside it.
+
+#### `index.json` (additions)
+
+```ts
+// src/shared/guidedScene.ts (synced to the phone)
+export interface GuidedSceneIndex {
+  // ... every S3 field (11.1)
+  /** Set by Reopen, cleared by Approve or Cancel reopen (12.2). The step is 'review' while it is set. */
+  reopened?: { approval: GuidedApproval; at: string } | null
+  /** Earlier approvals of this scene, oldest first; pushed in the write that marks the approval replacing it.
+   *  supersededBy names that approval, so continuity-old/<id>--<supersededBy>.json is its snapshot (when it had one). */
+  earlier?: (GuidedApproval & { supersededBy: string; snapshot: boolean })[]
+  /** The intent of an Approve; S4 adds two optional fields (12.4). */
+  approving: {
+    approvalId: string; versionId: string; textHash: string; baseHash: string; at: string
+    /** 'update' = Update continuity (no manuscript write). Missing = 'approve'. */
+    kind?: 'approve' | 'update'
+    /** The approval this one replaces (Approve after Reopen, Update continuity). Missing = a first approval. */
+    previous?: string | null
+    /** S4: set only when Recording was ON at the intent write (12.8), in that same write. Missing = nothing is
+     *  recorded for this approval: Recording was off or unavailable, or 0.54.0 wrote the intent. A missing record
+     *  and Recording off behave the same everywhere (no entry, no lines), so "off" is never stored. */
+    record?: { choiceId: string; at: string } | null
+  } | null
+  /** The last check of a version under review (12.6). Kept by S3 as an unknown key. */
+  check?: GuidedCheck | null
+}
+```
+
+**Format 2, only where it is needed, and in the same write that brings in any S4 field.** `GUIDED_SCENE_FORMAT`
+becomes 2. `indexFormatFor(index)` (pure) gives 2 when the index holds **any** S4-only field:
+- `reopened` set;
+- a non-empty `earlier`;
+- an `approving` with `kind`, `previous` or `record`.
+
+So a **first approval with Recording on** is format 2 while its intent is set, and format 1 again once 3.2 clears
+it (12.4). A **first approval with Recording off** writes no `record`: its intent is format 1, byte for byte S3's,
+and takes S3's exact crash-tested path. Approve after Reopen and Update continuity are format 2 either way.
+
+Main writes the index with that format in **every** write, so the format changes in the same atomic write that adds
+the field. It stays 2 until a later write has removed every such field: a cleared intent on a scene with no
+`earlier` and no `reopened` goes back to 1.
+
+A `continuity.json` is format 2 when it is a rerun record (`mode: 'rerun'`, 12.5). Every other file is still
+written as format 1, byte for byte as S3 writes it. So:
+
+- A project whose scenes were only approved once reads exactly as before in 0.54.0.
+- A 0.54.0 desktop opening a scene that S4 reopened, approved again, or left with an unfinished S4 intent (a crash
+  in the middle of Update continuity, Approve after Reopen, or a first approval with Recording on) sees a newer format and blocks that scene for
+  writing ("This scene was saved by a newer RulZ LLM Suite.", 11.8). That is on purpose.
+  - For a first approval, S3's replay would mark it approved (`settleApproving`, `scenes.ts`, when the manuscript
+    already holds the version) without the recording entry, so its outcomes and choice would be lost.
+  - S3 accepts any format up to 1 (`checkFormat` refuses only higher ones), and its Approve replay would otherwise
+    act on an S4 intent it does not understand. Update continuity imports the file as the version, so S3's row "the
+    file's text equals the version text → do step 3" would match and replace `continuity.json` with no snapshot
+    and no carried items.
+  - S3's Approve also replaces `continuity.json` without keeping the old record (11.5 step 3.1). An S3 write would
+    throw away the Undo of every item of the earlier run, and S3's continuity would add the facts of the new text
+    beside the old ones.
+- The pure parsers read both formats. A parser of format 2 refuses `format > 2`.
+- Cancel reopen of a scene that has no `earlier` writes format 1 again.
+
+The version `from` list is unchanged (`'fix'` is not added, 12.6), so an S3 copy of the rules never meets an unknown
+version kind.
+
+#### Continuity record (additions)
+
+```ts
+export type GuidedItemKind = 'summary' | 'entry' | 'stateAdd' | 'stateEnd' | 'chapterSummary'
+  | 'stateEdit' // S4: a fact the earlier approval added, changed in place to fit the new text (12.5)
+export type GuidedItemStatus = 'planned' | 'saved' | 'edited' | 'undone' | 'skipped' | 'notSaved' | 'abandoned'
+  | 'replaced' // S4: carried from the earlier approval and replaced by an item of this run; no Undo or Edit
+
+export interface GuidedContinuityItem {
+  // ... every S3 field (11.5)
+  /** S4: carried from this earlier approval's record (the item keeps its id, so an entry's guided_item still matches). */
+  carriedFrom?: string | null
+  /** S4: the item of this record that this one replaces (a carried summary, chapter summary, stateAdd or stateEdit). */
+  replaces?: string | null
+  /** S4, set with status 'replaced': the status it goes back to when the replacing item is undone. */
+  replacedFrom?: 'saved' | 'edited' | null
+}
+
+export interface GuidedContinuityRecord {
+  // ... every S3 field (11.5)
+  /** S4: 'rerun' for every approval after the first. Missing = 'first'. */
+  mode?: 'first' | 'rerun'
+  /** S4, rerun only: the superseded record, continuity-old/<approvalId>--<this approval's id>.json. */
+  previous?: { approvalId: string } | null
+}
+
+/** S4: a superseded record as written into continuity-old/ (provisional until its new approval is marked, 12.4). */
+export interface GuidedSupersededRecord extends GuidedContinuityRecord {
+  supersededBy: string // the new approval's id
+  supersededAt: string
+  /** The rev of continuity.json it was copied from. For diagnosis and tests only: no replay needs it, because 3.0
+   *  copies the record again on every replay while the record still belongs to the old approval (12.4). */
+  sourceRev: number
+}
+```
+
+`stateEdit`: `target` is `{ kind: 'fact', factId }`; `before` is the whole fact as it stood (the earlier run's
+value); `after` is the whole fact as written (same id, `from` and `until`, the new `value` and `about`).
+
+#### Story settings (`guided.json` `setup`, additions)
+
+```ts
+// src/shared/guided.ts
+export interface GuidedSetup {
+  // ... every S1-S3 key
+  /** S3, unchanged: start the next scene by itself after an Approve. null or missing = on. */
+  autoQuestions?: boolean | null
+  /** S4: skip the questions for every scene (Start this scene makes the plan straight away). null or missing = off. */
+  skipQuestions?: boolean | null
+  /** S4: questions per round, a whole number 1-8. null or missing = 5. */
+  questionsPerRound?: number | null
+  /** S3, unchanged. */
+  draftMethod?: GuidedDraftMethod | null
+  /** S4: the author name written into the book (12.7). 1-200 characters, no line breaks; null or missing = none. */
+  bookAuthor?: string | null
+  /** S4: the book's language, a BCP 47 tag ("en", "de", "pt-BR"): /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/
+   *  (so at most 30 characters). null or missing = "en". */
+  bookLanguage?: string | null
+}
+```
+
+- **The two switches** (the owner confirmed, 2026-12-10). The brief mapped "skip Q&A for every scene" to S3's
+  `autoQuestions`, but in the S3 code that key means "start the next scene's questions by itself after an Approve"
+  (`guidedAutoQuestions`, default on), which is the brief's other switch. So `autoQuestions` keeps its S3 meaning
+  and label, and "skip Q&A for every scene" is the new key `skipQuestions`.
+- **Author and language** (the owner's answer, 2026-12-10): the export dialog shows both, prefilled from these keys,
+  and saves them here. They go into the Word and EPUB metadata and the Markdown and text title block (12.7). The
+  author name is only what the author typed; nothing is taken from the PC's user account.
+- `cleanSetup` and `checkSetupPatch` take the four new keys exactly like S3's: a missing key stays missing when the
+  file is written again, a wrong value in the file reads as null, and a wrong value in a patch is refused with a
+  sentence ("Questions per round must be a whole number from 1 to 8.", "The author name must be 1 to 200
+  characters on one line.", "The language must be a language tag such as en, de or pt-BR."). An author name is
+  trimmed; an empty one is saved as null. They are saved by S1's `guided:setSetup` with the story's `rev`, as every
+  setup key is.
+- `guidedSkipQuestions(setup)`, `guidedQuestionsPerRound(setup)`, `guidedBookAuthor(setup)` and
+  `guidedBookLanguage(setup)` are the readers (pure, `guided.ts`).
+- `GUIDED_SCENE_LIMITS.questions` becomes 8. Main's answers check (`sceneRuns.ts`) uses it. `parseRound` never
+  limited the count, so a round with 8 questions reads everywhere.
+
+#### Migration
+
+Nothing is migrated. An S3 scene becomes format 2 only in the write that brings in an S4 field (`reopened`,
+`earlier`, or an S4 intent). `training.json` is created by the first recorded request of a scene.
+
+### 12.2 The state machine (additions to 11.2)
+
+**Why Reopen goes to step `review` and not to a new step.** A 0.7.0 phone knows five steps. Its copy of the rules
+would show nothing for an unknown step. With step `review` and a `reopened` field, an old phone shows a normal
+Review (versions, Ask for changes, Approve), and main, which holds the S4 rules, does the right thing when it
+approves. Only the new buttons (Cancel reopen, Check) are missing there.
+
+New and changed rows of the 11.2 table (`sceneActions` / `checkSceneAction`, pure, `guidedScene.ts`):
+
+| From | Action | Who | Checked on fresh data | Stored | To |
+| --- | --- | --- | --- | --- | --- |
+| approved | **Reopen** | either screen | `approvalId` is `approved.id`; `fileHash` is the scene file's byte hash now; no job; no `approving`; continuity not `running`; open Undo or Edit ops settled first (11.5) | when the file differs from the approved text: a version `file` with the file text (made active); then `index.json`: `reopened`, `approved: null`, step `review`, `activeVersion`, `fileBase` (12.4) | review (reopened) |
+| review, reopened | **Cancel reopen** | either screen | `approvalId` is `reopened.approval.id`; no job; no `approving` | `index.json`: `approved` = `reopened.approval`, `reopened: null`, step `approved` (versions made meanwhile stay) | approved |
+| review, reopened | **Approve** | either screen | as S3 (version, `textHash`, no job, `file` and `journal` conflicts) | 12.4: the intent with `previous`, the manuscript, the snapshot, the rerun record, then `approved` and `earlier` | approved (continuity runs again) |
+| approved, Changed since approval (continuity in any status but `running`, `blocked` included) | **Update continuity** | either screen | `approvalId` is `approved.id`; `fileHash` is the file's byte hash now and is not `approved.fileHash`; no journal for the file; no job; open ops settled first | 12.4: a version `file` with the intent `kind: 'update'`, the snapshot, the rerun record, then `approved` and `earlier` | approved (continuity runs again) |
+| review | **Check** | either screen | `versionId` and its `textHash`; no job | `index.json` `check` when the job ends | review |
+| review | **Fix** (a finding) | either screen | as **Ask for changes**, the selected part (11.3) | a change file, scope `part`, the suggestion as its note | review |
+| review | **Dismiss** / bring back a finding | either screen | none (S3's `novel:dismissFinding`) | `.rulz/checks.json` | review |
+| review, reopened (the record of `reopened.approval`) | Undo or Edit an item | either screen | as S3, with `approvalId` = the record's approval | as S3 | unchanged |
+| any step, `approving` set with an S4 intent | Undo, Edit, Cancel reopen | either screen | refused with `busy` ("An approval of this scene is being saved. Try again in a moment."), nothing stored | | unchanged |
+| review, reopened, or approved with Changed since approval | **Approve** / **Update continuity** when `carryPlan` is over the size limit | either screen | refused with `conflict`, cause `size`, before anything is written (12.4, "Size check") | nothing | unchanged |
+
+The rows "approved, continuity `blocked` → Update continuity from the changed text", "approved → Reopen" and
+"review → Check" that 11.2 marked S4 are these rows.
+
+**Rules that go with them.**
+
+- **The record's approval.** While a scene is reopened, its `continuity.json` still belongs to
+  `reopened.approval.id`. Undo and Edit name that id, and main accepts it as "the current approval" for those two
+  calls only. **Retry continuity**, **Save continuity now** and **Stop continuity** are refused while reopened
+  ("This scene is reopened. Approve it, or cancel the reopen, first."), because the record's approval is no longer
+  in force.
+- **Review actions while reopened.** Every Review action stays (Ask for changes, Write it again, versions, Check)
+  except **Back to plan**, which is refused so a reopened scene never leaves review for the plan. Write it again
+  passes through step `drafting` and comes back to `review`, still reopened; the parser accepts `reopened` with
+  step `review` or `drafting` (never `approved`, never with `approved` set).
+- **Next scene.** A reopened scene is not approved, so `nextScene` stops at it and `GuidedSceneList.finished` is
+  false until it is approved again. That is the point of reopening.
+- **Continuity first.** `earlierContinuityFirst` (11.5 step 5) looks only at approved scenes, so a reopened scene's
+  `waiting` record never runs before a later scene's job. It is superseded at the next approval, or runs again after
+  Cancel reopen.
+- **Later scenes.** Scenes after the reopened one keep their text, their approval and their continuity (plan 5.7).
+  When a scene has `earlier` approvals, every approved scene after it in outline order whose `approved.at` is older
+  than that scene's `approved.at` shows a line: "Written before Chapter 1, Scene 2 was approved again." It is worked
+  out on read (`writtenBefore`, pure), never stored, opens that scene, and blocks nothing.
+- **Busy, two screens, crash safety** are 11.2's rules. The new rows' crash points are in 12.4.
+
+**`skipQuestions` and `autoQuestions` together.**
+
+| `skipQuestions` | `autoQuestions` | **Start this scene** (button) | After continuity of an Approve (`then`) |
+| --- | --- | --- | --- |
+| off (default) | on (default) | questions `first` | the next scene's questions (S3) |
+| off | off | questions `first` | nothing; the screen offers **Start this scene** |
+| on | on | plan `skip` | the next scene's **plan** job, mode `skip` (`then: { kind: 'plan', sceneId }`) |
+| on | off | plan `skip` | nothing |
+
+- With `skipQuestions` on, the plan card still offers **Ask more questions**, so a single scene can still have a Q&A.
+- The rule "a `waiting` continuity of an earlier scene runs first" (11.5 step 5) applies to the plan job as it does
+  to questions.
+- `then` stays S3's: only after continuity ends `saved` or `partial`, only for the next scene in the same chapter or
+  in the next chapter whose scene list is accepted (11.7).
+- Continuity of a rerun (12.5) ends with the same `then` rule, worked out as S3 does (`scenes.list().next` with
+  11.7's chapter limits). In a finished story there is no next scene, so re-approving a scene there starts nothing.
+
+### 12.3 Channels, events and conflict rules
+
+```ts
+// ---- src/shared/guidedScene.ts (synced to the phone)
+export type GuidedSceneJobKind = 'questions' | 'plan' | 'draft' | 'change' | 'continuity' | 'check'
+
+// Named GuidedSceneCheckFinding: guided.ts already has a GuidedCheckFinding (S2's Story check).
+export interface GuidedSceneCheckFinding extends CheckFinding { // CheckFinding from novel.ts: type, quote, problem, conflictsWith, suggestion
+  /** findingKey(type + normalised quote), the key .rulz/checks.json dismisses (Stage 3). */
+  key: string
+}
+
+export interface GuidedCheck {
+  id: string // 'c-' + 10 characters
+  versionId: string
+  textHash: string
+  at: string
+  modelId: string
+  /** At most 20, after dedupeFindings; quote cut to 500 characters, the other fields to 1,000. */
+  findings: GuidedSceneCheckFinding[]
+  warnings: string[]
+}
+
+// GuidedSceneView gains (worked out on read, never stored):
+//   dismissed: string[]                  this scene's dismissed finding keys from .rulz/checks.json
+//   writtenBefore: { sceneId: string; label: string }[]   the "Written before ... was approved again" lines (12.2)
+//   earlier: { approvalId: string; at: string; versionId: string; hasRecord: boolean }[]
+//                                        superseded approvals, newest first; the records themselves are read one at a
+//                                        time with guided:supersededRecord (a view never carries up to 10 × 4 MB)
+// GuidedSceneSummary gains (all optional): reopened: boolean; approvalId: the approval in force (or reopened.approval);
+//   fileHash: the scene file's byte hash now; reapproved: has earlier approvals; writtenBefore: the 12.2 lines (only
+//   in guided:scenes' list, not in a single guided:sceneChanged summary)
+// GuidedTrackedChange gains an optional findingKey (a Fix's finding, kept on the change file: "Fix waiting")
+// GuidedSceneConflictCause gains 'size': the continuity list is too long to run again (12.4, "Size check"); the
+// message names the item count. An S3 phone shows a conflict's message as it does for any cause.
+
+// ---- requests (GuidedSceneJobRequest gains)
+  | (SceneRef & { kind: 'check'; versionId: string; textHash: string })
+// The part change (kind 'change', scope 'part') gains an optional findingKey; it is stored on the change file and
+// the version's note holds the suggestion (12.6). An S3 computer ignores the extra field.
+
+// ---- the book: these types in src/shared/guided.ts (synced); the assembly and the writers in the new
+// src/shared/guidedBook.ts (desktop and main only; the phone gets the preview and text, never that file)
+export type GuidedBookFormat = 'markdown' | 'docx' | 'epub' | 'text'
+export type GuidedBookSource = 'approved' | 'changed' | 'unreadable'
+
+export interface GuidedBookPreview {
+  folder: string
+  title: string
+  finished: boolean
+  /** Only non-blank chapters, in outline order. */
+  chapters: {
+    chapterId: string
+    heading: string // "Chapter 3: Night crossing", or "Chapter 3"
+    scenes: {
+      sceneId: string
+      label: string // "Chapter 3, Scene 2"
+      /** approved: the approved version is readable and the file still matches it. changed: Changed since approval.
+       *  unreadable: the approved version file is missing, damaged or no longer matches approved.textHash. */
+      source: GuidedBookSource
+      approvalId: string
+      fileHash: string
+      words: number // of the approved text, or of the file for 'unreadable'
+    }[]
+  }[]
+  words: number
+  chars: number
+  /** Why the book cannot be exported now ("Chapter 2, Scene 3 is not approved."); empty when it can. */
+  problems: string[]
+}
+
+/** What the screen showed when the author pressed Export: every scene's approval id and file hash. */
+export type GuidedBookShown = Record<string, { approvalId: string; fileHash: string }>
+
+export interface GuidedBookRequest {
+  folder: string
+  /** For scenes that are 'changed' or 'unreadable': which text goes into the book (asked when any exists, 12.7). */
+  changed: 'approved' | 'file'
+  shown: GuidedBookShown
+  /** S4, the owner's answer: the dialog's author name (null = none) and language tag, checked like the setup keys
+   *  (12.1). Main saves them into the story settings before it builds the book (12.7). */
+  author: string | null
+  language: string
+  /** The story's rev the dialog read the two fields from, for that save. */
+  rev: number
+}
+
+/** Every book result (both channels, every variant below) also carries `saved: GuidedStory | null`: the story with
+ *  its new rev when this call saved the author / language (12.7), else null. The screen takes it as its story, so
+ *  its next settings save is not stale. It is set even when the book step failed after the save. It is part of
+ *  the types: each union is intersected with GuidedBookSaved. */
+export interface GuidedBookSaved { saved: GuidedStory | null }
+export type GuidedBookResult = GuidedBookSaved & (
+  | { ok: true; files: string[]; warnings: string[] } // file names only, never a full path
+  | { ok: false; reason: 'stale'; message: string; preview: GuidedBookPreview }
+  | { ok: false; reason: 'notReady'; message: string; preview: GuidedBookPreview }
+  /** The author / language save failed (12.7): story = the guided story now when its rev was stale (the dialog shows
+   *  its values), null when a value was refused (message = the setup sentence). Nothing was exported. */
+  | { ok: false; reason: 'settings'; message: string; story: GuidedStory | null }
+  | { ok: false; reason: 'error'; error: string }
+)
+
+export type GuidedBookTextResult = GuidedBookSaved & (
+  | { ok: true; text: string; name: string; chars: number; warnings: string[] }
+  | { ok: false; reason: 'stale' | 'notReady'; message: string; preview: GuidedBookPreview }
+  | { ok: false; reason: 'settings'; message: string; story: GuidedStory | null }
+  | { ok: false; reason: 'tooLong'; message: string; chars: number }
+  | { ok: false; reason: 'error'; error: string }
+)
+
+// ---- GuidedIpcInvoke gains
+'guided:reopen': (req: { folder: string; sceneId: string; approvalId: string; fileHash: string }) => GuidedSceneResult
+'guided:cancelReopen': (req: { folder: string; sceneId: string; approvalId: string }) => GuidedSceneResult
+'guided:updateContinuity': (req: { folder: string; sceneId: string; approvalId: string; fileHash: string }) => GuidedSceneResult
+/** One superseded record, read-only (12.5); damaged = why it cannot be read. */
+'guided:supersededRecord': (folder: string, sceneId: string, approvalId: string) =>
+  { record: GuidedSupersededRecord | null; damaged: string | null }
+'guided:book': (folder: string) => GuidedBookPreview
+/** to.kind 'folder' = a folder the author picked on the computer (window only); 'project' = <project>/Exports. */
+'guided:exportBook': (req: GuidedBookRequest & { formats: GuidedBookFormat[]; to: { kind: 'folder'; path: string } | { kind: 'project' } }) => GuidedBookResult
+/** The whole book as one Markdown or plain text, for Copy on the desktop and Share on the phone. */
+'guided:bookText': (req: GuidedBookRequest & { format: 'markdown' | 'text' }) => GuidedBookTextResult
+```
+
+No new events.
+- Reopen, Cancel reopen and Update continuity send `guided:sceneChanged` for the scene and `guided:changed` with
+  kind `scenes`, as Approve does.
+- A check job sends `guided:sceneJob` like every scene job.
+- The settings change sends S1's `guided:changed` with the new story (kind missing, which means `story`), as every
+  `setSetup` does.
+- An export or a book text that **saved the author or language** sends the same `guided:changed` (kind `story`,
+  the new story) right after that save, before the book is built, so it is sent even when the book step then
+  fails. The result also carries the story (`saved`). An export that saved nothing changes no guided file and sends
+  nothing.
+
+#### Ownership, queue and checks
+
+- **Phone.** Every new channel goes into `PHONE_GUIDED_CHANNELS`. `guided:book` and `guided:supersededRecord` go
+  into the registry's folder-first set; the other new channels go into `FOLDER_IN_REQUEST`.
+  - `guided:exportBook` from a phone is refused unless `to.kind` is `'project'` ("Choose a folder on the
+    computer."). The phone dispatcher checks this, as it checks Adventure's `worldFolder`.
+  - Handlers are wrapped in `asPhone` and `runAs(owner)`, as in S3.
+- **Queue.** Reopen, Cancel reopen, Update continuity and the check job's store step run on the ipc per-project
+  `serial` queue, each write a step of its own (11.3). `guided:exportBook` and `guided:bookText` also run on the
+  `serial` queue. They write no guided file, but this way no Reopen or Approve of the same project can run halfway
+  through the read of the scenes. They read the versions and files under no store lock, with `readBytes`.
+- **Compare-and-set, by what each new call names:**
+
+  | Call | Refused as `stale` unless | Other conflict |
+  | --- | --- | --- |
+  | `reopen` | `approvalId` is `approved.id` and `fileHash` is the scene file's byte hash now | `busy` while a job runs or continuity is `running` |
+  | `cancelReopen` | the scene is reopened and `approvalId` is `reopened.approval.id` | `busy` while `approving` is set |
+  | `updateContinuity` | `approvalId` is `approved.id`, and `fileHash` is the file's byte hash now and differs from `approved.fileHash` | `journal`: "This scene has unsaved edits in the Editor on the computer. Save or discard them there first."; `conflict` cause `size` (12.4) |
+  | `approve` of a reopened scene | as S3 | S3's conflicts; `conflict` cause `size` (12.4) |
+  | `sceneJob check` | the version exists, is readable, and its `textHash` matches; step `review` | |
+  | `undoItem`, `editItem` | `approvalId` is `approved.id`, or `reopened.approval.id` while reopened; `itemRev` is the item's rev; the item is in `continuity.json` (never in a superseded record) | `changed` (11.5); `busy` while `approving` is set |
+  | `exportBook`, `bookText` | every scene of `shown` has the same `approvalId` and `fileHash` now, and the preview has the same scene set | `notReady` while `problems` is not empty |
+
+- **Late answers.** The screens drop a result or event for a folder, scene or job they do not show (11.7). A book
+  result is dropped when the Story finished view is no longer open.
+
+### 12.4 Reopen, Update continuity and the new approval, step by step
+
+All three run on the `serial` queue, as the caller's origin. Each numbered write is a step of its own (11.1, "Lock
+order"); none is nested in another.
+
+**Before any of them: settle the old record.** In its own steps, before step 1:
+
+- every open Undo or Edit op of `continuity.json` is settled by 11.5's settle table (always concludes: it only
+  closes or clears `pending`);
+- a record that is `running` with a live job: the call returns `busy`;
+- every `pending` recording entry of the scene is tried once, between steps, and becomes `failed` if it still
+  fails (12.8, "Before an approval is superseded");
+- then the record is read again and **reconciled** (below), read again, and the call decides.
+
+**Reconcile.** Nothing is replayed or applied. Each `planned` item, whatever the record's status or `runId`
+(stopped, blocked, failed, partial, saved, or left running by a crash), is checked against the novel as it is now:
+
+| The novel holds | The item becomes |
+| --- | --- |
+| the item's new value (its apply ran, its mark was lost) | `saved`, live, with Undo and Edit; a replacing item makes the carried item it replaces `replaced`, as the apply does |
+| the item's earlier value (proven not applied) | stays `planned` (not carried, 12.5) |
+| neither (changed outside since) | `skipped`, with the kind's changed-outside reason (its Undo would be refused anyway) |
+
+Every kind can be decided from the item alone, because Record writes the earlier value and every id before the
+apply: summary and chapter summary (the outline fields), `stateAdd` (the fact id chosen at Record), `stateEdit` and
+`stateEnd` (the fact by id), and a new entry (the bible file whose front matter carries `guided_item: <item id>`; the
+entry id is its file name and the hash is of the text Record stored, as `createGuidedEntry`'s marker answer gives
+it). A fact item compares only the fields it set itself (`stateAdd`: entity, kind, value, about, from; `stateEdit`:
+value and about), so a later item that changed another field (a `stateEnd`'s `until`) does not make it read as
+changed. A record whose run is no live job also ends here: its status from its steps and items, `runId` null.
+
+The reconcile is one scene step: it holds the project chain (`withScene`), reads the outline, `state.json` and the
+bible inside it, and writes its verdicts before any outline or state change sent meanwhile can land, so a verdict
+always matches the novel at the time it is written. The bible is read holding the entry files' own locks too (after
+the chain, sorted, as `withFileLocks` takes them), so an in-app save of an entry is never seen half-way. A read that fails is never counted as "absent": a bible folder
+that cannot be listed (anything but "does not exist"), or a damaged `state.json` when a fact item is planned,
+refuses the reconcile.
+
+The decision reads neither status nor `runId`: the supersede goes on for every state, `blocked` included (Update
+continuity is the author's way out of a blocked record). It is refused only when a read or a write fails (or an
+op stayed open), with `busy`, "Continuity for this scene could not be finished: <reason>. Try again.". A refusal
+writes nothing of the **new** action (no intent, no snapshot, no new approval or record), but the settles before
+it are their own steps and stay done: a leftover intent settled, a pending op closed, a recording marked `failed`,
+items reconciled before a later step failed. The reconcile runs before, and apart from, the call's own check of
+the scene file. The warnings of the settle (a recording that became `failed`) come with every result, refused ones
+included.
+
+**A replay checks again when it runs.** A replay queued by a read (a view of a crashed record) runs after any call
+queued before it. When it runs it does nothing unless the record still belongs to the same approval, the scene is
+approved and not `approving`, the record's `runId` is the one it was queued for, and the record is still an
+interrupted run (`running`, or a `runId` with planned items). So a Reopen or Update continuity that reconciled the
+record first is never followed by an apply of an item it left planned. A replay keeps the interrupted run's `runId`
+while it runs, so a crash during the replay is replayed again by the next app run. A record left `running` with no
+`runId` (by an older app's replay that crashed) is not replayed: the first read ends it as the reconcile ends a
+crashed run (nothing applied, status from its steps), so Retry and Stop work on it again.
+
+The same reconcile runs at the two other places planned items are dropped: **Stop continuity** (before they become
+`abandoned`) and **Retry's Record of a step** (before the step's planned items are replaced). A run that fails
+while applying ends as S3 says (`runId` null); its item applied without a mark is found by the next reconcile, or
+recognized by Retry's apply.
+
+So the snapshot of step 3.0 never holds a `pending` op or a half-applied item.
+
+**While an S4 intent is set, the old record does not change.** Undo and Edit are refused while `approving` is set
+("An approval of this scene is being saved. Try again in a moment."). The intent is settled before any other
+changing call on the scene (12.4 "Replay"), so this refusal is seen only in the moment between two steps of the
+same call.
+
+**Order.** Settle a leftover `approving` intent (12.4 "Replay"), then pending recordings and the old record (above,
+their own steps, which may write), then the size check (reads only), then step 1 (12.8 gives the same order). A refusal by the size check leaves the files exactly as the settle left them.
+
+**Size check, before anything of the approval is written** (Approve after Reopen and Update continuity). `carryPlan(record)` (pure,
+12.5) works out what the new record would carry. When the **live** items alone would be over 2.5 MB or over 600
+items, the call is refused with `conflict`, cause `size`, and nothing is written: "This scene's continuity list is too long to run again (712
+items). Undo items you no longer need in the continuity panel, then try again." Replaced items never cause the
+refusal: they are trimmed instead (12.5, "Size"). So a new record always fits under the 4 MB guard with a full
+run's new items, and every item that is kept keeps its Undo.
+
+#### Reopen
+
+1. **One `withScene` step.**
+   - When the scene file's byte hash is still `approved.fileHash`: one write of `index.json`: `reopened: { approval:
+     approved, at }`, `approved: null`, step `review`, `activeVersion: approved.versionId`, `fileBase:
+     approved.fileHash`, format 2.
+   - When the file differs (Changed since approval): the file text becomes a new version `file` first, with S3's
+     crash-safe version add: stage the `.part`, then the `index.json` write that lists the version **and** sets the
+     fields above (with `activeVersion` = the new version and `fileBase` = the file's byte hash now), then the
+     rename. So the author reviews what the file holds now, and the text edited in the Editor is never lost. The
+     approved version stays in Versions.
+   - The file is decoded as strict UTF-8, as `importFile` does. A file that does not decode refuses the Reopen with
+     `importFile`'s sentence.
+   - A scene with 100 versions whose file differs is refused with the S3 sentence ("This scene has 100 versions.
+     ..."). A scene whose file still matches never needs a version.
+   - **A missing or empty scene file** counts as changed (11.6), but there is no text to keep. Reopen then imports
+     nothing: it reopens on the approved version, with `fileBase` = the file's hash now (`''` when missing). Approve
+     then writes the approved text back into the file.
+2. Nothing else. Reopen undoes no continuity item, writes no manuscript and starts no job.
+
+| Crash point | On disk | Settle (next changing call on the scene, while no job owns it) |
+| --- | --- | --- |
+| after staging the `.part`, before the index write | an unlisted `.part`; the scene still approved | The `.part` is removed: an approved scene never drafts, so an unlisted `.part` there can only be a Reopen or Update continuity that did not finish. The file still holds the text. The author presses Reopen again |
+| after the index write, before the rename | a listed `.part`; the scene reopened | S3's `settleParts` renames it (a listed `.part` is not damaged) |
+
+#### Cancel reopen
+
+One `withScene` write of `index.json`: `approved` = `reopened.approval`, `reopened: null`, step `approved`,
+`activeVersion` unchanged. Format 1 again when `earlier` is empty. It needs no crash rule. The scene then shows
+Changed since approval if its file differs from the restored approval, and its continuity record carries on in
+whatever status it had.
+
+#### Approve after Reopen
+
+S3's Approve (11.5), with these changes:
+
+1. **Record the intent.** `approving` gains `previous: reopened.approval.id` (and no `kind`, meaning `approve`),
+   and, when Recording is on, `record` (12.8), in the same atomic write. The index is format 2 (it holds
+   `reopened` and `previous`).
+2. **Write the manuscript.** Unchanged.
+3. **Mark it approved.** One `withScene` step, four writes in this order:
+   0. **The snapshot (provisional).** `continuity-old/<previous>--<new id>.json` is the current `continuity.json`
+      (which belongs to `previous`), plus `supersededBy` (the new approval id), `supersededAt` and `sourceRev` (the
+      record's `rev`).
+      - The name ties it to this exact intent, so a snapshot of an intent that was cleared can never be taken for
+        the snapshot of a later one.
+      - While `continuity.json` still belongs to `previous`, 3.0 always writes the snapshot again from it,
+        overwriting a copy left by a crash. Nothing can change the record meanwhile (Undo and Edit are refused
+        while the intent is set), so the copy is the same, and a stale copy is never used.
+      - Once 3.1 has run, the snapshot is never written again.
+      - When `continuity.json` is missing, damaged or for another approval, there is no snapshot. A damaged file is
+        moved aside as 11.5 does (`continuity.damaged-<time>.json`, at most 5).
+   1. **The new record** (`continuity.json`, format 2, `mode: 'rerun'`, `previous: { approvalId }`, status
+      `waiting`, every step `todo`, `fileHash`). Its items are the old record's live and replaced items, carried by
+      `carryItems(snapshot)` (pure, 12.5) from this intent's snapshot. Without a snapshot it carries nothing and
+      gets the note "The earlier continuity record was missing or damaged, so its items cannot be undone from
+      here."
+   - **1b. The recording entry** (`training.json`, 12.8), only when `approving.record` is set: the approval's entry,
+     copied from it. Skipped when an entry with that `choiceId` exists, so a replay writes it once. It always comes
+     right before 3.2: **no write and no replay row marks an approval with a `record` approved without doing 1b
+     first.** Without `record` there is no 1b.
+     - **Recording never blocks an approval.** When 1b cannot write the entry (`training.json` is damaged, or the
+       write fails), 3.2 still finalizes the approval: it writes the index without `approving` (so without `record`)
+       and no entry exists. That approval is never recorded and never replayed (no `record` = no entry). The result
+       carries the warning "This approval was not recorded for training: <reason>." (`guidedNotRecordedWarning`).
+       A crash before 3.2 replays 1b once more by the same rule.
+   2. **The index.** `approved: { id, versionId, textHash, fileHash, at }`, `earlier` gains `reopened.approval` with
+      `supersededBy` = the new id and `snapshot` = whether 3.0 wrote one, `reopened: null`, `approving: null`, step
+      `approved`, format 2. **This write publishes the snapshot as history**: from now on the index names it.
+   - **Pruning**, after 3.2, its own `withScene` step: when more than 10 `earlier` entries have `snapshot: true`,
+     the index is written first with the oldest of them set to `snapshot: false`, then that file is removed. A crash
+     between leaves a file the index no longer names, removed as a leftover (12.1). The `earlier` entry itself stays
+     (metadata only, `hasRecord: false` in the view).
+4. **Scene status.** Unchanged (S3 step 4).
+5. **Start continuity.** The rerun job (12.5), with `then` by 12.2's table.
+6. **Recording** (12.8), when there is an entry.
+
+**A first approval** (S3's Approve, no `previous`):
+- **Recording on:** the same two additions: `approving.record` in its intent write, and 1b between S3's step 3.1
+  (`continuity.json`) and 3.2 (the index). Because `record` is an S4 field, **its intent is format 2** (12.1) until
+  3.2 clears it. So a crash before 3.2 leaves a scene that 0.54.0 refuses to write, and S3's own replay can never
+  mark it approved without the entry. Once 3.2 has run, nothing S4-only is left and the index is format 1 again.
+- **Recording off (or unavailable):** no `record`, no 1b. The intent and every write are S3's, byte for byte, at
+  format 1, with S3's crash rules unchanged; a 0.54.0 desktop may finish it, and loses nothing, because nothing is
+  recorded for it.
+
+**Clearing an intent** (any "Clear `approving`" row below, and the `file` / `journal` conflicts of step 2) is one
+`withScene` step that, in this order, removes this intent's provisional snapshot
+(`continuity-old/<previous>--<approvalId>.json`), drops its `training.json` entry, and then writes the index
+without `approving`. A crash between leaves only files that no index names, which the next changing call removes
+(12.1).
+
+#### Update continuity
+
+1. **The intent and the version, one `withScene` step.** Main reads the scene file with `readBytes` and decodes it
+   as strict UTF-8. Then, with S3's crash-safe version add: it stages the `.part`, then writes `index.json`, which
+   lists the version (`from: 'file'`, made active) **and** sets `approving: { approvalId: 'a-...', versionId,
+   textHash, baseHash: <the file's byte hash>, at, kind: 'update', previous: approved.id }`, then renames. The scene
+   stays approved, on its old approval, until step 3.2.
+   - **That index write is format 2** (`indexFormatFor`: an `approving` with `kind`). So a crash anywhere before
+     step 3.2 leaves a scene that 0.54.0 refuses to write. S3's own Approve replay never sees this intent.
+   - `approving.record` is in the same write when Recording is on, as in Approve after Reopen.
+   - **A missing or empty scene file** is refused: "The scene file is empty, so there is no text to approve. Reopen
+     the scene to approve a version again." A file that does not decode as UTF-8 is refused with `importFile`'s
+     sentence.
+2. **No manuscript write.** The file already holds the text.
+3. **Mark it approved.** As "Approve after Reopen" step 3 (snapshot, new record, recording entry, index), with `fileHash` =
+   `approving.baseHash` and `earlier` gaining the old `approved`.
+   - **The file is read again first, in the same step,** holding the scene file's own lock (the one `saveFile` and
+     every other in-app manuscript write take; the project chain first, then the file lock). A file changed since
+     step 1 clears the intent (the replay's row for `kind: 'update'`) and the call answers stale: "The scene file
+     was changed again while continuity was being updated. Look at it and try again."
+   - An in-app save is ordered against this step: before it, the read sees it; after it, the scene shows Changed
+     since approval. **An outside program's write** between the read and the 3.2 write cannot be locked out: the
+     approval then names the old hash, the scene shows Changed since approval, and Update continuity is offered
+     again.
+4. to 6. As above.
+
+#### Replay of a new approval
+
+For `approving` without `kind` and without `previous` (a first approval), S3's replay table (11.5) is used with one
+change: **when `approving.record` is set, every row that marks the approval approved does 1b first.** An intent
+without `record` (Recording off, or written by 0.54.0) gets no entry, and S3's rows run unchanged. For the S4
+intents, the rows are checked **in this order, first match wins** ("Do 3.2" means 1b when `record` is set, then
+3.2):
+
+| On disk | Crash point | Settle |
+| --- | --- | --- |
+| `continuity.json` belongs to `approving.approvalId` | between 3.1 and 3.2 (before or after 1b) | Do 1b (skipped when the entry exists) and 3.2 with the record's `fileHash` (the snapshot of this intent, if any, is the one 3.1 used) |
+| `kind: 'update'`; the file's byte hash is `approving.baseHash` | after step 1 or 3.0 | Do 3.0 (written again from `continuity.json`), 3.1, 1b and 3.2 |
+| `kind: 'update'`; anything else | the file was changed again before the approval was marked | Clear the intent (above). The new version stays in Versions; the scene stays approved on its old approval and shows Changed since approval. The author presses Update continuity again, which is a new intent with a new id and a new snapshot |
+| `previous` set (Approve after Reopen); the file's decoded text equals the version text | after the manuscript write, or after 3.0 | Do 3.0 (written again), 3.1, 1b and 3.2 with the file's byte hash |
+| `previous` set; the file's hash is still `approving.baseHash` | before the manuscript write | Clear the intent; the scene stays reopened in Review |
+| `previous` set; anything else | the file was changed elsewhere meanwhile | Clear the intent; the scene stays reopened; the next Approve reports the `file` conflict |
+
+**A missing snapshot.** When `continuity.json` was missing or damaged at 3.0, there is none, and 3.1 is built
+without it, as step 3.1 says. A replay of 3.1 builds the same items, because it reads the same snapshot or the same
+absence.
+
+**After an intent is cleared, the old approval is current again.** Its record can be undone and edited as usual.
+Its Undo history is never mixed with a later snapshot: a later Update continuity or Approve is a new intent, so it
+copies the record as it then is into a new file.
+
+**Cancel reopen** never meets a snapshot. Snapshots exist only between step 3.0 and the end of an approval intent,
+and Cancel reopen is refused while `approving` is set.
+
+**Why the update kind needs its own rows.** It writes no manuscript, so the file hash always equals `baseHash`. S3's
+row "hash still `baseHash` → clear `approving`" would wrongly cancel every interrupted Update continuity.
+
+### 12.5 Continuity runs again, with Undo
+
+The owner's rule: on a new approval, continuity runs again for the new text. What no longer fits (the scene summary,
+the chapter summary, tracked facts) is replaced and listed with Undo. Entries the earlier run created stay unless the
+author undoes them. Undo and Edit keep S3's compare-and-set: they never overwrite a later author edit.
+
+#### What the earlier record becomes
+
+- **It is superseded and read-only.** Step 3.0 copies it into `continuity-old/<oldId>--<newId>.json` with
+  `supersededBy`, `supersededAt` and `sourceRev`. The copy is provisional until step 3.2 names it in `earlier`, and
+  it is removed if the intent is cleared (12.4). Once published, it is never written again. No call accepts its approval id for Undo, Edit,
+  Retry or Stop (they name the current approval, 12.3). The panel shows it folded under **Earlier approvals**: its
+  steps, items and statuses as they were, with "Replaced by the approval of <time>".
+  - A `planned` item in it shows as "Not saved (replaced by a later approval)"; that is worked out on read.
+  - A `blocked`, `waiting`, `failed` or `partial` record is superseded the same way. What it did not save is never
+    applied: the new run works from the new text. Its planned items are reconciled first (12.4): one whose value is
+    already in the novel is marked `saved` and so carried with its Undo; one proven not applied stays `planned`.
+- **Its live and replaced items move to the new record.** `carryItems(snapshot)` (pure, `guidedScene.ts`) copies
+  every item whose status is `saved`, `edited` or `replaced` into the new record:
+  - the same id, kind, label, target, `before`, `after`, `savedAt`, status, rev, `replaces` and `replacedFrom`;
+  - `carriedFrom: <old approval id>` (kept from the first record it came from), `pending: null` (pending ops were
+    settled before the snapshot, 12.4).
+
+  Items that are `undone`, `skipped`, `notSaved`, `abandoned` or `planned` are not carried: their value is not in
+  the story and no Undo can bring it back.
+
+  **Why `replaced` items are carried too.** Undo of a replacing item revives the item it replaced (below). If that
+  item stayed behind in a snapshot, a fact or summary would come back into the story with no Undo anywhere. So the
+  current record always holds every guided value in force for this scene, each with its own Undo and Edit, and the
+  whole chain of replacements behind it. Undo works only from the current record.
+- **The same id is kept on purpose.** An entry's file carries `guided_item: <itemId>`. `createGuidedEntry` and the
+  entry Undo proof (11.5) find the entry by it, so a carried entry item still matches its file.
+
+#### The rerun job
+
+It is S3's continuity job (11.5) with the same steps, order, guards, replay and size ceilings. These differences
+are worked out by pure functions in `guidedScene.ts`, so they are tested without a model:
+
+| Step | First run (S3) | Rerun (S4) |
+| --- | --- | --- |
+| summary | writes the scene summary | the same request on the new text. The new `summary` item has `before` = the outline value read fresh, and `replaces` = the live carried `summary` item, if any. **Outside-edit rule at Record time:** when a live carried `summary` item exists and the fresh value is not its recorded `after`, the summary was changed outside guided writing since. The new item is then recorded as `skipped` and never applied (below). With no carried item, S3's rule applies (the summary is replaced, with Undo back to what it held) |
+| entries | every new entity | the same request; `known` includes the carried entries, so only names not already in the bible become items (11.5 drops a name match). Carried entries stay, each with its Undo. An entry the new text no longer mentions is **not** removed by itself |
+| state | the changes the model proposes | 12.5 "Facts", below |
+| chapter | only for the chapter's last scene, when every scene of the chapter is approved and unchanged | when every scene of the chapter is approved and unchanged, **and** this scene is the chapter's last scene **or** the chapter already has a summary. A re-approval of a middle scene makes that summary out of date, so it is written again. `replaces` = the live carried `chapterSummary` item, if any, with the same outside-edit rule as the summary |
+
+**When a replacing item is applied** (its guarded call succeeds), the same `continuity.json` write that marks it
+`saved` sets the carried item it `replaces` to `replaced`. That is one write, so no crash point lies between them.
+A `replaced` item shows "Replaced by the new text" and has no buttons.
+
+**When the new value cannot be written**, the carried item stays as it is, live, with its Undo.
+- An outside change, found at Record time (the rule above) or by the guarded compare-and-set at apply time, makes
+  the new item `skipped` with the reason "The scene's summary was changed outside guided writing; it was kept."
+  The proposed text stays readable in the item and in the reply file.
+- A failed or `notSaved` step writes nothing.
+
+#### Facts
+
+**What the model is shown.** The existing Update state request lists two things (`novelRun.ts`): the facts in force
+before the scene (`stateBefore`, which leaves out facts with `from` = this scene and keeps facts ended at it), and
+"already recorded at this scene" (`factsAtScene`). With the earlier run's facts listed as recorded, the model would
+propose only new changes and could never say an earlier fact is wrong. So the rerun builds the request's `facts` as
+if the earlier run had not happened:
+
+- facts that are targets of a live carried `stateAdd` or `stateEdit` item are left out;
+- facts that are targets of a live carried `stateEnd` item are listed with `until: null`.
+
+This is a copy made for the request; nothing is written. Facts added or ended at this scene outside guided writing
+are listed as they are.
+
+**Matching the new changes to the carried ones** (`matchRerunState(carried, proposed)`, pure). A fact's key is its
+entity, kind and `about`.
+
+| New proposal | Carried item | Result |
+| --- | --- | --- |
+| add, same key, same value (compared after trimming and folding case) | live `stateAdd` or `stateEdit` | Nothing new. The carried item stays, with its Undo |
+| add, same key, a different value | live `stateAdd` or `stateEdit` | A **`stateEdit`** item: the same fact id, `before` = the fact as it stands (the carried item's `after`), `after` = the fact with the new value and `about`, `replaces` = the carried item. Applied with `statePatch([{ op: 'edit', factId, changes: { value, about }, expect: <before without id> }], { file, hash })`, the real `StateOp` shape (`novel.ts`: `changes` and `expect` are `Partial<Omit<StateFact, 'id'>>`); the id is stripped from `before` as S3's Undo does (`scenes.ts`) |
+| add with no carried fact of that key | none | A new `stateAdd` item (S3) |
+| end of a fact | a live carried `stateEnd` of the same fact | Nothing new; the carried item stays |
+| end of a fact | none | A new `stateEnd` item (S3) |
+| (nothing) | a live carried `stateAdd`, `stateEdit` or `stateEnd` the new reply does not mention | **Kept**, with its Undo. Listed under "Kept from the earlier approval" |
+| several proposals of one key | several carried facts of that key | Equal values pair first; the rest pair in list order; what is left over is a new item or kept, by the rows above |
+
+- **Why an unmentioned fact is kept and not removed.** A model run is not repeatable: a second reading of almost
+  the same scene often leaves out facts that are still true. Removing them would lose good facts without the
+  author asking. The author can undo any kept fact. Decision 2 in 12.12 checks this.
+- **Why a replaced fact is edited in place and not ended and re-added.** The fact keeps its id, so later scenes'
+  records, `stateEnd` items and basis hashes that name it stay valid.
+
+**Edit-in-place guard.** The `stateEdit` apply compare-and-sets on `before`, which is the carried item's recorded
+`after`. That value includes any Edit the author made through guided writing, because S3's Edit writes the edited
+value into `after`.
+- A fact the author changed **outside** guided writing (state tab, phone) does not match. That proposal is `skipped`
+  with "This fact was changed outside guided writing; it was kept."
+- So an author edit is never overwritten without a recorded value to undo back to.
+
+**What the real store checks** (`applyStateOps` and `expectHolds` in `src/main/novel/state.ts`, read 2026-12-10).
+The op shapes above were checked against them:
+- `expect` may name only `entity`, `kind`, `value`, `about`, `from` and `until`. An `id` in it is refused as "The
+  expected fact is not valid.", so `before` / `after` are always passed without their id. A null and a missing
+  `about` / `until` count as equal.
+- `changes` fields equal to the fact's (after trimming `value`) are ignored. If nothing is left, the op is refused
+  ("There is nothing to change."). A `stateEdit` is made only when the folded values differ, so its apply always
+  has a change. An Undo whose `before` equals the fact now cannot happen while the fact is still `after`.
+- An edit that would make the fact equal to another recorded fact is refused ("That would repeat a fact that is
+  already recorded."), and so is a fact that fails `checkFact`.
+- **Any rejection of a `stateEdit` apply** (`rejected` not empty) makes the item `skipped`, with the store's reason
+  in its note: "This fact was changed meanwhile." for the `expect` refusal, and the store's own sentence for the
+  others. The carried item stays live, with its Undo. An Undo or Edit that the store rejects is refused with
+  `changed` and the store's sentence, as S3 does (`scenes.ts`, "Edit it instead.").
+
+**Replay rows for the new kind** (added to 11.5's table):
+
+| Kind | Apply | Already applied when |
+| --- | --- | --- |
+| `stateEdit` | `statePatch([{ op: 'edit', factId, changes: { value: after.value, about: after.about }, expect: <before without id> }], { file, hash })` | The fact equals `after`. If it equals neither `before` nor `after`, the item is `skipped`: "This fact was changed meanwhile." |
+
+#### Undo and Edit on a rerun record
+
+S3's three steps (pending op, guarded store write, close), its no-op refusals and its settle table, unchanged. What
+each item undoes:
+
+| Item | Undo (compare-and-set on `after`) | Undo also |
+| --- | --- | --- |
+| a new `summary` / `chapterSummary` that `replaces` a carried item | `setScene` / `setChapter` back to `before`, which is normally the earlier run's value | The close write (step 3) sets the replaced item back to its status before it was replaced (`saved` or `edited`), so it is live again with its own Undo |
+| a `stateEdit` | `statePatch([{ op: 'edit', factId, changes: { value: before.value, about: before.about }, expect: <after without id> }])`: back to the earlier run's value. Edit of a `stateEdit` uses S3's stateAdd Edit path (`changes` = the new fact without id, `expect` = `after` without id) | As above, for the carried `stateAdd` or `stateEdit` it replaced |
+| a new `stateAdd` / `stateEnd` / `entry` | as S3 | nothing |
+| a carried item (live) | exactly as S3: it is the same item | nothing |
+
+- **Edit** of a `stateEdit` is a fact Edit (`{ kind: 'fact', ... }`), as for `stateAdd`.
+- **Undo of a carried `stateAdd` or `stateEdit` that was replaced** is not offered: its status is `replaced`. The
+  author undoes the replacing item first, which makes it live again.
+- **The status a replaced item returns to** is kept on the item while it is replaced (`replacedFrom: 'saved' |
+  'edited'`, set in the same write that sets `replaced`), so the Undo close step needs no guess.
+- **Settle** of a pending Undo of a replacing item uses S3's table. When it closes the op, it also restores the
+  replaced item, in the same write.
+
+#### A third approval and beyond
+
+Each new approval supersedes the record before it and carries its live and replaced items. The current record
+therefore holds every guided value in force and the chain of replacements behind each one; the snapshots are only
+history.
+
+- Undo of run 3's replacing item restores run 2's value, and run 2's item becomes live again, with its Undo.
+- Undo of that run-2 item restores run 1's value, and run 1's item (carried as `replaced`) becomes live again, with
+  its Undo.
+- So any number of Undos walks back down the chain, and every value it restores has an item of its own.
+- At most 10 snapshots are kept (12.1). Undo never needs a snapshot.
+
+#### Size
+
+- The ceilings of 11.1 (60 new entries, 100 new state items per run) apply to the **new** items of a run. A full
+  set of new items stays under about 1.2 MB (11.1).
+- **The chain is trimmed, never the live items.** `carryItems` keeps every live item. Replaced items are kept
+  newest first, while the carried part stays under 2.5 MB. That leaves room for a full run's new items under the
+  4 MB guard.
+  - When an old replaced item is dropped, the item that replaced it keeps its Undo. Its `replaces` becomes null, so
+    an Undo there restores the older value by value, and that value then has no item of its own. The record notes
+    "Older values of 3 items are no longer listed."
+  - At the field limits this happens after about two replacements per item. With real text sizes it happens much
+    later.
+- **Live items grow with each rerun**: new entries and new facts are kept, and none is dropped by itself. So
+  `carryPlan(record)` (pure; it returns the live size, the live count and the trimmed replaced set) is checked
+  **before** an Approve after Reopen or an Update continuity writes anything (12.4, "Size check"). Over 2.5 MB or
+  600 live items, the approval is refused with a plain sentence, and nothing is written. The author can Undo items
+  they no longer need (an undone item is not carried) and try again. Nothing is ever dropped without the author,
+  and no kept item loses its Undo.
+- The candidate record's size (carried part plus the ceiling allowance of 1.2 MB for new items) is therefore always
+  under the 4 MB guard. The guard stays as the last check at Record time, as in 11.5.
+- The 4 MB guard and the reply files are unchanged (11.5, "Size"). The test list (12.11) has a rerun of a full record.
+
+#### Later scenes
+
+- S4 does not re-run continuity of later scenes by itself. Their summaries and facts were made from the old text.
+  They keep their own Undo, and their rows show 12.2's "Written before ... was approved again" line.
+- A later scene's `chapterSummary` item whose value a rerun replaced gives `changed` on Undo, by S3's
+  compare-and-set. It is never overwritten.
+- A scene not approved yet, whose round or plan used a summary or fact the rerun changed, shows **Redo with the
+  change** (11.6).
+
+### 12.6 Check before approve
+
+**It is the Writing consistency check, run on the version under review.** It uses the existing Stage 3 check
+(`writing-mode-design.md`, "Consistency check"): the same request, `CHECK_SCHEMA`, `parseCheckReplyResult`,
+`dedupeFindings` and at most 20 findings. A new guided prompt would need its own real-model check, and the
+existing one already reads the bible, the story so far and the state before the scene.
+
+| Job | Vehicle: `action` and context | Task | Reply budget | Schema and parser | Stores |
+| --- | --- | --- | --- | --- | --- |
+| **Check** | `checkScene`, the scene, `text` = the version text (not the file), cursor at the end, no selection, no note; `fitRequest` as `WritingRuns` builds it; `wholeSceneProblem` refuses a scene too long for the model | the existing check task | `max(1024, project replyTokens)`, as `WritingRuns` | `CHECK_SCHEMA`, `parseCheckReplyResult`, `dedupeFindings`; each finding gets `key = findingKey(f)` | `index.json` `check` |
+
+- **Model.** The project's model (as the Editor's Check), with 11.4's load rules, gate, hold and busy mark.
+- **Storing.** When the job ends `done`, one `withScene` write sets `check` (12.3), bound to `versionId` and
+  `textHash`. A newer check replaces the older one. Approve does not read it.
+- **Failure.** Stop, a reply that does not parse, a refusal or a cut reply stores nothing, by 11.4's rules (**Show
+  the reply**, **Retry**). Nothing needs replaying after a crash: the only write is that one step.
+- **Not recorded** for training data, as the Editor's Check is not (12.8).
+
+**The findings on the screen.**
+
+- The list shows the findings of `check` that are not in the scene's `dismissed` keys (from `.rulz/checks.json`, so
+  a finding dismissed in the Editor's Checks tab is hidden here too, and the other way round). **Show dismissed**
+  brings them back with **Bring back**.
+- When `check.versionId` is not the active version, or its text hash differs: "This check was made for another
+  version." with **Check again**.
+- Each finding shows its type, quote, problem, what it conflicts with and the suggestion, with:
+  - **Open**: `locateQuote(versionText, quote)` (Stage 3, pure). Desktop: the quote is selected and scrolled to in
+    the Review text. Phone: the paragraph that holds it is marked and scrolled to. A quote that is not found says
+    "Not found in the text", and Fix still works on a paragraph the author picks.
+  - **Fix**: the selected part (the quote's range, widened to whole paragraphs, 11.4) goes to **Ask for changes**,
+    with the suggestion in the note box. The author can change the note before sending. It is S3's part change
+    (`kind: 'change', scope: 'part'`), plus `findingKey`, so the result is a normal tracked change with
+    accept / reject. It makes a version `part`, whose note is the note that was sent.
+  - **Dismiss**: `novel:dismissFinding(folder, sceneId, key, true)` (Stage 3, already on the phone's list).
+- **Approve stays possible** with open findings. Approve shows no warning; the findings stay listed until the
+  version changes.
+
+**Why no `'fix'` kind.** A Fix is a part change with a note. A new `from` or change kind would make an S3 copy of the
+parser call the index damaged (`parseSceneIndex` checks `from` against its list). Versions shows the version's note
+(the suggestion as sent), which is enough to tell a Fix apart. `findingKey` lives only on the change file while it
+waits, so the finding can be marked "Fix waiting".
+
+### 12.7 Story finished and Export the book
+
+#### Story finished
+
+- **When.** `GuidedSceneList.finished` (S3): every scene of every non-blank chapter is approved. A reopened scene is
+  not approved, so a reopened story is not finished.
+- **The view** replaces the Ready to write card while the story is finished:
+  - "Story finished", the word count per chapter and in all;
+  - the scenes that show Changed since approval, each with **Update continuity** and **Open in the Editor**;
+  - **Export the book**, **Add a chapter** (S2's chapter guide action) and **Reopen a scene** (opens the chapter
+    guide).
+- `guided:book(folder)` gives the preview (12.3) on both screens. It reads the outline, each scene's index and its
+  approved version, and writes nothing. A scene that is not approved, reopened, or damaged so that its approval
+  cannot be read gives a line in `problems` ("Chapter 2, Scene 3 is not approved."), and Export is off while
+  `problems` is not empty. Each scene of the preview carries `journal` (added in S4 phase 2, optional): the scene
+  file has unsaved Editor edits, which the book never uses, so the dialog can say so.
+
+#### What goes into the book
+
+`buildBook(preview, texts, opts)` (pure, `guidedBook.ts`) makes one model of the book that all four writers use.
+
+- **Title**: the project's title.
+- **Author and language** (the owner's answer, 2026-12-10): the request's `author` and `language` (12.3), which
+  the dialog shows prefilled from the story settings `bookAuthor` and `bookLanguage` (12.1). Main checks them with
+  the same rules as `checkSetupPatch`.
+  - Author: optional, and written only when set. Nothing is taken from the PC's user account.
+  - Language: default `en`.
+- **Chapters**: non-blank chapters in outline order. The heading is "Chapter N: <title>", or "Chapter N" when the
+  title is empty or already reads "Chapter N". N counts non-blank chapters.
+- **Scenes**: in outline order, separated by a scene break (`* * *`). Scene titles are not printed, as in a printed
+  book (decision 5 in 12.12).
+- **Which text.**
+  - `approved`: the approved version's text (`versions/<approved.versionId>.md`, its `textHash` checked against
+    `approved.textHash`).
+  - `changed` (Changed since approval) and `unreadable` (the approved version is missing, damaged or does not match
+    its hash): **the author is asked**. When the preview has any such scene, Export asks once: "2 scenes were
+    changed in the Editor after approval: Chapter 1, Scene 2; Chapter 4, Scene 1." with **Use the approved text**
+    (the default) and **Use the text in the files**. For an `unreadable` scene, "approved text" is impossible: the
+    dialog says "The approved text of Chapter 3, Scene 1 cannot be read; its file text is used." and that scene
+    always uses its file.
+  - The file text is read with `readBytes` and decoded as strict UTF-8. A file that does not decode makes the export
+    fail with the scene's name. The desktop's unsaved edits (journal) are never used; the dialog says so when a
+    scene has a journal.
+- **The text itself** (`bookBlocks(text)`, pure). Scene files are Markdown-flavoured prose, so a small, fixed subset
+  is understood and everything else is literal text:
+
+  | In the scene text | Markdown file | Plain text | Word and EPUB |
+  | --- | --- | --- | --- |
+  | Blocks split by blank lines | kept as written | blank line between paragraphs | one paragraph each |
+  | A single line break inside a block | kept | kept | a line break (`<w:br/>`, `<br/>`) |
+  | A block that is only `***`, `* * *`, `---` or `___` (a break inside a scene) | kept | `* * *` | a scene break |
+  | A block starting with `#` to `######` and a space | kept | the text without the `#`s | a subheading (Word style `Heading2`, EPUB `<h3>`) |
+  | `**bold**`, `__bold__` | kept | the markers removed | bold |
+  | `*italic*`, `_italic_` (for `_`, only at word edges) | kept | the markers removed | italic |
+  | `\*`, `\_`, `\#` | kept | the character alone | the character alone |
+  | Anything else (lists, links, HTML, tables) | kept | literal | literal text, escaped |
+
+  - Line endings become LF in every output.
+  - A tab stays a tab in Markdown and plain text, and becomes `<w:tab/>` in Word and a space in EPUB.
+  - Unmatched markers are literal.
+- **Characters XML cannot hold** (U+0000-U+0008, U+000B, U+000C, U+000E-U+001F, U+FFFE, U+FFFF and lone
+  surrogates) are removed from Word and EPUB output, with one warning: "3 characters that Word and EPUB cannot hold
+  were left out." Markdown and plain text keep them. Every XML text is escaped (`&`, `<`, `>`, `"`, `'`).
+- **Limits.** A book over 20,000,000 characters is refused before anything is written: "The book is too long to
+  export in one file." It is refused before the texts are read in full: the approved versions' file sizes are summed
+  first (more than 3 bytes per character is impossible in UTF-8, so over 60,000,000 bytes is surely over), and then
+  the texts stop being read as soon as the running count passes the limit. The preview gives it as its problem.
+
+#### The four formats
+
+| Format | File | Contents |
+| --- | --- | --- |
+| Markdown | `<name>.md` | `# <title>`, then `by <author>` on its own line when an author is set, a blank line, then per chapter `## <heading>` and the scene texts as written, `* * *` between scenes; UTF-8 without BOM, LF. The language is not written (Markdown has no standard place for it) |
+| Plain text | `<name>.txt` | The title, `by <author>` when set, a blank line, then per chapter the heading, a blank line and the paragraphs, `* * *` between scenes; UTF-8 without BOM, LF |
+| Word | `<name>.docx` | A minimal WordprocessingML package (below) |
+| EPUB | `<name>.epub` | EPUB 3 (below) |
+
+**Word (.docx) parts**, each hand-built XML from `guidedBook.ts`'s writers:
+
+- `[Content_Types].xml`: defaults for `rels` and `xml`, overrides for `/word/document.xml`, `/word/styles.xml`,
+  `/docProps/core.xml`;
+- `_rels/.rels`: officeDocument → `word/document.xml`, core-properties → `docProps/core.xml`;
+- `word/_rels/document.xml.rels`: styles → `styles.xml`;
+- `word/styles.xml`: `docDefaults` with `<w:lang w:val="<language>"/>` (so Word's spelling check uses the book's
+  language), then `Normal` (12 pt, space after 8 pt, line 1.15), `Title`, `Subtitle` (the author line),
+  `Heading1` (`pageBreakBefore`, `keepNext`), `Heading2`, `SceneBreak` (centred);
+- `word/document.xml`: the title paragraph, a `Subtitle` paragraph "by <author>" when an author is set, then per
+  chapter a `Heading1` paragraph and the paragraphs. Each run is
+  `<w:r>` with `<w:b/>` / `<w:i/>` as needed, and the text in `<w:t xml:space="preserve">`. No `sectPr`: Word uses
+  its default page;
+- `docProps/core.xml`: `dc:title`, `dc:language`, `dc:creator` (only when an author is set), `dcterms:created` and
+  `dcterms:modified`. No last-modified-by, and nothing from the PC's user account.
+
+**EPUB 3 parts**, in this order in the zip:
+
+1. `mimetype`: the bytes `application/epub+zip` (no newline). The **first** entry, **stored** (compression level 0),
+   with no extra field.
+2. `META-INF/container.xml`: one `rootfile`, `full-path="OEBPS/content.opf"`,
+   `media-type="application/oebps-package+xml"`.
+3. `OEBPS/content.opf`: `<package version="3.0" unique-identifier="bookid" xml:lang="<language>">`.
+   - Metadata: `dc:identifier id="bookid"` (below), `dc:title`, `dc:creator` (only when an author is set),
+     `dc:language` (the book's language), and `<meta property="dcterms:modified">` in `CCYY-MM-DDThh:mm:ssZ`.
+   - Manifest: `nav.xhtml` with `properties="nav"`, `style.css`, `title.xhtml`, `chapter-NNN.xhtml`.
+   - Spine: `title.xhtml`, then the chapters in order.
+4. `OEBPS/nav.xhtml`: `<nav epub:type="toc" id="toc">` with an `<ol>` of the chapter headings linking to their
+   files.
+5. `OEBPS/title.xhtml`, `OEBPS/chapter-001.xhtml` and on: XHTML 5 (`<!DOCTYPE html>`, `xmlns` and `xmlns:epub`,
+   `xml:lang` and `lang` = the book's language, a `<title>`). The title page has the title and, when set, "by
+   <author>". A chapter is `<h2>` plus `<p>` paragraphs; a scene break is `<hr
+   class="break"/>`.
+6. `OEBPS/style.css`: a few rules (paragraph spacing, a centred break, headings).
+
+- **The identifier** is `urn:uuid:` plus a UUID made from a hash of `guided.json`'s `createdAt` and the words
+  "rulz-book". It is stable across exports of the same story, so a reader replaces the old copy, and it holds no
+  path or name.
+- **Author and language** come from the request (above). With no author set, no `dc:creator` and no "by" line are
+  written anywhere.
+- **No `toc.ncx`.** EPUB 3 does not require it; EPUB 2-only readers are not a target.
+
+#### The zip library: fflate
+
+**Choice: one small pure-JS zip library, [fflate](https://github.com/101arrowz/fflate), and hand-built XML for
+both Word and EPUB.** A library per format was turned down.
+
+| | fflate + hand-built XML | A library per format (e.g. a docx library and an EPUB library) |
+| --- | --- | --- |
+| Size | One package; the zip part is a few kB minified. LLM Suite bundles it into `out/main` (main's devDependencies are bundled, as `pdfjs-dist` is), so nothing is added to the installer's `node_modules` | Two packages, each with its own dependency tree; the common docx libraries pull in a zip library and more |
+| License | MIT | Varies; each must be checked, and its dependencies too |
+| Native code | None | Usually none, but each tree must be checked |
+| CI | Pure JS, runs in vitest on Windows and Linux; no binaries | More to install and update |
+| EPUB control | We decide the order and the stored `mimetype` (`zipSync` keeps the order of the object's keys, and a per-file `level: 0` stores) | Depends on the library |
+| Work | About 400 lines of XML writers and their tests | Less writing, more checking of what the libraries emit |
+
+- **Use.** `zipSync` (not the async `zip`, so the order is certain) with the entries in the order above,
+  `mimetype` given as `[bytes, { level: 0 }]`, the rest at level 6, and `mtime` set to the export time. This was
+  checked in fflate's documentation (2026-12-10). The builder checks two more things in the tests instead of
+  trusting it: that the `mimetype` entry has no extra field, and that the order is kept (12.11).
+- **Pinned** to an exact version, as every dependency of the app is. The **orchestrator** adds it to
+  `apps/rulz-llm-suite/package.json` (`devDependencies`) and installs it before phase 1, because worktree tests use
+  the shared `node_modules` (no `npm ci` per worktree).
+
+#### Where the files go
+
+- **Desktop: a folder the author picks.** **Export the book…** opens the export dialog: **Author name** (a text
+  box, empty allowed) and **Language** (a list of common languages with English first and selected by default, plus
+  "Other…" for a typed tag), both prefilled from the story settings; the four formats as checkboxes (all on); the ask
+  about changed scenes (when any); and **Choose a folder…** (`dialog:pickFolder`). Then
+  `guided:exportBook({ ..., author, language, rev, to: { kind: 'folder', path } })`.
+  - **Saving the two fields.** Before building, main saves `bookAuthor` and `bookLanguage` through the same code as
+    `guided:setSetup` (`GuidedStore.setSetup`), with the request's `rev`, as a step of its own; it is skipped when
+    both are unchanged. `setSetup` throws S1's stale error for an old rev; the handler turns it into the result
+    `reason: 'settings'` with `GUIDED_STALE_MESSAGE` and the story now, and nothing is exported. The dialog
+    **keeps what the author typed** in both fields and offers the story's saved values beside them with **Use
+    these** (typed text is never lost; both apps do it); the next Export sends the new `rev`. A wrong value gives `reason: 'settings'` with the setup sentence (12.1) and `story: null`.
+  - **After a save** main sends `guided:changed` (kind `story`) with the new story at once, and every result of
+    that call, success or failure of the book step, carries it as `saved` (12.3). Both screens and the other
+    screen then hold the new rev. `guided:bookText` takes the same three
+    fields and saves them the same way.
+  - The folder must exist, be absolute, and lie **outside the project**, or be the project's `Exports` folder or a
+    folder inside it. `.rulz`, `manuscript`, `bible` and the project folder itself are always refused
+    (realpath, case-insensitive, `isInside`, as `exportRecords` checks). The message is "Choose a folder outside the
+    project, or its Exports folder."
+- **Phone: the project's `Exports` folder** (`to: { kind: 'project' }`, 12.7 "Phone"). Main creates
+  `<project>/Exports` when missing. The store's watcher reports changes there, but `onExternalChange` ignores any
+  path outside `USER_PATH` (`style.md`, `bible/*.md`, `manuscript/*.md`), so these files never become entries or
+  scenes. A test keeps this true (12.11).
+- **Names.** `<name>` is the project title slugged (`slugify`, as the records export). When any of the chosen formats
+  already exists under that name, all of them get the same suffix: `<name> (2).md`, `<name> (2).epub`, ... So the
+  set matches. That first look only picks a likely-free suffix; what guarantees **nothing is ever overwritten** is
+  the publish below.
+- **Writing: publish without replace.** No check-then-rename (another program could create the name in between).
+  Every file is built in memory first. Then, per format:
+  1. Write it to `.~<name>.<tag>.tmp` in the same folder, opened with `'wx'` (exclusive create; `<tag>` is 8 random
+     hex characters), and fsync it.
+  2. Publish it with `fs.link(tmp, final)`, which fails with `EEXIST` when the name exists and never replaces a
+     file, then unlink the tmp.
+     - Where hard links are not supported (`EPERM`, `ENOTSUP`, `EXDEV`, for example on FAT or exFAT drives and
+       some network shares), it writes the final name directly with `fs.open(final, 'wx')` and fsyncs. That is
+       also an exclusive create.
+  3. Record what this export owns: the final name, the `dev` and `ino` from `fstat(fd, { bigint: true })` of its
+     own handle (or of the tmp, which the link shares), and the bytes' sha256. `bigint` because a Windows file id
+     can pass `Number.MAX_SAFE_INTEGER`, and a rounded number could match another file.
+  - **A name taken at the boundary** (`EEXIST` on publish): the whole set moves to the next suffix. The files of
+    this export already published are removed by the rollback rule below, and the export starts again at the next
+    suffix, at most 20 times ("Could not find a free file name in that folder.").
+  - **Rollback** on any failure removes only what this export owns. Each recorded final name is `lstat`ed
+    (`bigint`) and read, and unlinked only when its `dev`, its `ino` **and** its sha256 all still match. A file of
+    the same name that another program put there **before that check** is not touched.
+    - The hash is there because file ids are not dependable everywhere. On FAT and exFAT (where the fallback runs)
+      Windows makes the id from the directory entry, so a replaced file can get the same id. With the hash, a file
+      that passes the check holds exactly the bytes this export wrote.
+    - **The rule is not airtight.** Between the check and the unlink there is a short window (Node has no unlink by
+      handle). If another program deletes this export's file and puts its own under the same name inside that
+      window, the rollback removes the other program's file. That is accepted as a race the app cannot close on
+      Windows; it needs another program to replace a just-written export file within milliseconds of a failed export.
+    - Its own tmp files are removed the same way. The error names the format: "The export failed
+    while writing the EPUB: <reason>."
+  - **After a crash** (the app or the PC stops mid-export) there is no restart recovery, by design: what is left is
+    clearly named and never damages anything.
+    - Leftovers are some published files of the set. On the link path they are complete, because each was fsynced
+      before it got its name.
+    - **On the `'wx'` fallback a crash can leave a partial file under its final name**, because that path writes
+      the final name directly. The app cannot tell it from a finished file afterwards. It is accepted: the fallback
+      runs only where hard links fail, the next export still uses a new suffix, and the result of every finished
+      export lists its files, so a file not listed there was not finished.
+    - Also possibly a tmp file `.~<name>.<tag>.tmp`.
+    - The next export to that folder picks a new suffix for its whole set, so it never mixes with them.
+    - **Nothing is removed automatically after a crash.** A name and an age do not prove that this app made a file
+      in a folder the author chose, so the app never deletes a file there that it cannot prove it made in the same
+      export. Leftovers stay until the author removes them.
+    - The author is told: an export after a crash looks for files matching the tmp pattern (`.~`, the slug, a dot,
+      8 hex characters, `.tmp`) in the chosen folder and, when there are any, adds a warning to the result: "This
+      folder has 2 unfinished export files from an earlier export (names starting with .~). You can delete them."
+      It only lists them; it deletes nothing.
+  - The result lists file names only, never a full path.
+
+#### Phone
+
+The phone can do two things, and the PC does the work in both:
+
+1. **Share the book as Markdown or plain text** (`guided:bookText`). The phone passes the text to Android's share
+   sheet (`navigator.share({ title, text })`), or copies it when sharing is not available. This is what Adventure
+   already does with `adventure:exportMarkdown` on the phone. It is the format a phone can use at once: a notes
+   app, an e-mail, a chat.
+   - **Limit: 300,000 characters** (about 50,000 words). Android's share sheet passes the text through a system
+     message that fails at about 1 MB, and the phone link takes 4 MB per message. Over the limit: "The book is too
+     long to share from the phone (412,000 characters). Save it on the computer instead."
+2. **Save on the computer** (`guided:exportBook` with `to: { kind: 'project' }`). All four formats are written into
+   `<project>/Exports`, and the result lists the file names. This is how a phone author gets the Word and EPUB files:
+   the phone cannot pick a folder on the computer, and the files land somewhere fixed and easy to find from the PC,
+   or through whatever sync the author uses for the project folder.
+
+Both show the same **Author name** and **Language** fields as the desktop dialog, prefilled from the story
+settings, and send them with the request. (A 0.7.0 phone has no book channels at all, 12.10, so every caller sends
+the three fields; they are required.)
+
+The phone never receives a .docx or .epub over the link: building them is the PC's job, and sending binary files to
+the phone's share sheet would need a file plugin the app does not have.
+
+### 12.8 Recording for training data
+
+**It uses the existing Stage 4 recording** (`writing-mode-design.md`, "Stage 4 design"): `.rulz/records/<date>.jsonl`,
+`NovelStore.record` (which checks the project's **Recording** switch on every line, and validates the line), and
+`novel:exportRecords` (`train.jsonl`, `pairs.jsonl`, `manifest.json`). Guided writing adds lines; it adds no file
+of its own beside the records.
+
+#### When something is recorded
+
+- **Only when the project's Recording switch is on** (`project.recording !== false`, on by default). Main checks it
+  through `NovelStore.record` on every line; with the switch off, every call returns false and nothing is written.
+  Turning it on later does not record what happened before.
+  - **For an approval, the switch is read once**, when its intent is written (step 1 of 12.4). When it is on,
+    `approving.record` is saved in that same write and copied into `training.json` before the approval becomes
+    final (below). When it is off, nothing is saved, and an approval without `record` is never recorded, even after
+    a crash and even when the switch is on by the time it is replayed. An approval decided "on" whose lines are not yet
+    written stops for good if the switch is turned off before they are written (below).
+- **Only requests started from the computer's window.** A job whose owner is a phone is not recorded, which is
+  today's rule: the phone cannot call `novel:record`, and its Writing jobs record nothing.
+  - **Outcomes are written whichever screen approves.** An approval is the author's choice about requests that
+    were already recorded on the computer, not a new request. So approving from the phone still turns them into
+    training rows. Decision 4 in 12.12 checks this.
+  - A version drafted on the phone has no request line, so it is never chosen or rejected in the data.
+- **What is recorded:** model-written prose. That means drafts (beat by beat or whole), Write it again, and the
+  selected-part change (with Fix).
+- **Not recorded**, like the Editor's structured actions: Q&A, plans, the whole-scene change (its reply is a JSON list
+  of edits, not prose), Check and continuity.
+
+#### The lines
+
+Every request line gets a new optional field (record format stays 1; an older app drops the field and still reads
+the line):
+
+```ts
+// src/shared/novel.ts
+export interface RecordRequestLine {
+  // ... every Stage 4 field
+  /** S4 guided writing: where the request belongs. variant is 'guided'. */
+  guided?: { sceneId: string; versionId: string | null; planId: string | null; beat: number | null; changeId: string | null }
+}
+
+/** S4: written at an approval; joins chosen and rejected versions for the pairs (12.8). */
+export interface RecordChoiceLine {
+  format: 1
+  type: 'choice'
+  id: string // 16 hex
+  at: string
+  sceneId: string
+  approvalId: string
+  chosenVersionId: string
+  /** Versions of this scene the approval replaced: drafted from a plan by the model (draft, again) and not on the
+   *  approved version's line. */
+  rejectedVersionIds: string[]
+}
+```
+
+| When | Line(s) | Content |
+| --- | --- | --- |
+| A draft or Write it again ends, **whole** method | one `request` | `action: 'draftScene'`, `variant: 'guided'`, the messages exactly as sent, model, sampling, adapters, `alts: [{ index: 0, seed, generated: <the version text>, finish }]` (`stop`, `stopped`, or `length` for a cut reply), `guided: { sceneId, versionId, planId, beat: null }` |
+| A draft or Write it again ends, **beat by beat** | one `request` **per beat** | Beat 1: `action: 'draftScene'`; beat k > 1: `action: 'continue'`. `generated` = that beat's text only, `guided.beat` = k - 1 |
+| A selected-part change job ends | one `request` | `action: 'rewrite'`, `variant: 'guided'`, `generated` = the new text of the range, `guided.changeId` |
+| The author decides a part change (`decideChange`) | one `outcome` | `accepted` (the edit kept) with `region` = the new text's offsets in the new version and `replaced` = the base range's text; or `rejected` |
+| Approve (also Approve after Reopen and Update continuity) | `outcome` + `final` per request of the approved version's line; one `choice` | below |
+
+**At an approval.** The approved version's **line** is the version and its parents (`parent`) back to the root
+draft or again version it was made from (via edits, whole changes, part changes), plus the part changes on that
+line.
+
+- **Root draft requests on the line: `accepted`, alt 0.**
+  - Whole method: `region: { start: 0, end: <root length> }`, `replaced: ''`.
+  - Beat by beat: each beat's region is its span in the root version text, `replaced: ''`.
+  - Then a `final` line with reason `action`, worked out by Stage 4's rule against the approved text. A whole draft
+    always locates, so `final.text` is the approved text, and the author's edits on the line become the training
+    target (`meta.final: true`, and an edit pair with the export's **Edit pairs** option). A beat locates when the
+    text before and after its span is unchanged, else `final` is null with reason `outside`, and the beat's own
+    text is used (`meta.final: false`). This is Stage 4's rule as it stands.
+- **Part-change requests on the line** already have their outcome. They get a `final` the same way.
+- **Root draft requests of other versions of this scene** get **no** outcome line. With no outcome, the export
+  already makes no train row from them (`noOutcome`), and their part in the data is the `choice` line's rejected
+  side. Writing `rejected` would lock them out for good, because the first outcome per id wins: a draft passed
+  over at one approval and chosen after a Reopen could then never become a train row.
+- **One `choice` line**: the approved root version, and every replaced root version (draft or again) of the scene
+  that has a recorded request.
+
+**`training.json`** (scene folder, `withScene`, its own rev) keeps the request ids per version and per change, and
+per approval:
+
+```ts
+approvals[approvalId]: {
+  /** Copied from approving.record (which exists only when Recording was on): every replay writes the same lines,
+   *  with the choice line's id and the time on every line. */
+  choiceId: string; at: string
+  /** The approved version, so the lines can be built even after a later approval replaced this one. */
+  versionId: string
+  /** 'off' = the switch was turned off before step 6 wrote the lines; final, like 'done' and 'failed'. */
+  state: 'pending' | 'done' | 'off' | 'failed'
+  tries: number
+}
+```
+
+- **Write order at a job's end.** The version is listed first (S3), then the request line, then `training.json`. A
+  crash between leaves a request line with no version link. It gets no outcome, and the export already drops such
+  lines as `noOutcome`.
+- **The decision, in the intent (step 1 of 12.4).** Main reads the switch (`NovelStore.recordingState(folder)`, a
+  new reader: `'on' | 'off' | 'unavailable'`) just before the intent write. **Only when it is `'on'`** does it put
+  `approving.record = { choiceId, at }` into that write. `'off'` and `'unavailable'` (the records are blocked, being
+  deleted, or the project is closing) write no `record`: a missing `record` and "off" behave the same everywhere
+  (no entry, no lines, nothing replayed), so "off" is not stored. There is no crash point between the intent and the
+  decision: they are one atomic write.
+- **The entry (write 1b of 12.4), right before the index marks the approval, only when `record` is set.**
+  `training.json` gets `approvals[approvalId]` from `approving.record` and `approving.versionId`, with `state:
+  'pending'`, `tries: 0`. It is skipped when an entry with that `choiceId` exists. Every write and replay row that
+  marks an approval with a `record` approved does 1b first (12.4), so such an approval is never final without its
+  entry **unless 1b failed**: a damaged `training.json` or a failed write never blocks the approval. Write 3.2 then
+  finalizes it without the entry (and without `record`), the approval is never recorded, and the result carries
+  "This approval was not recorded for training: <reason>." A crash before 3.2 tries 1b once more.
+- A first approval with Recording on is format 2 while its intent is set (12.1), so 0.54.0 cannot replay it
+  without the entry; its index is format 1 again after 3.2. A first approval with Recording off writes S3's exact
+  format-1 intent and path. An intent without `record` (Recording off, or written by 0.54.0) gets no entry.
+- **Step 6, after the approval is final.** For a `pending` entry, the lines are built (they depend only on the
+  entry's `versionId`, the versions, the stored request ids, `choiceId` and `at`) and appended.
+  Then:
+  - all appended → `done`;
+  - an append returned false → main asks `recordingState`: `'off'` → `off` (final: the author turned recording off
+    before these lines were written, and nothing more is written for this approval, ever); otherwise (an I/O error,
+    the project closing) → it stays `pending`, `tries` + 1, and is tried again by the next changing call on the
+    scene. After 3 tries it becomes `failed`, with one warning: "Training data for this approval could not be saved."
+- **Replay.** Only `pending` entries are ever replayed. An entry is replayed when the index names its approval: as
+  `approved.id`, as `reopened.approval.id`, or in `earlier`. An entry for an id the index does not name belongs to
+  an intent that was cleared, and is dropped (12.4, "Clearing an intent"). Repeating is safe: for an id, the first
+  outcome wins and the last final wins (Stage 4's join), and the export takes a choice id once, so lines a crashed
+  try already appended do no harm.
+- **Before an approval is superseded, its recording is settled.** Reopen, Update continuity and Approve after
+  Reopen, in their "settle the old record" phase (12.4), try every `pending` entry of the scene once. One that
+  still fails becomes `failed` (with the warning) and is never tried again, so nothing waits on an approval that is
+  no longer in force. An entry left `pending` by a crash after that phase is still named in `reopened` or
+  `earlier`, so the next changing call tries it once by the same rule, and then it is `done`, `off` or `failed`.
+- **Order inside one changing call:** first the leftover `approving` intent is settled (12.4 "Replay", which may
+  finish an approval and write its entry), then `pending` recordings are tried (one try each, the supersede rule
+  above when the call is Reopen, Update continuity or Approve after Reopen, otherwise the 3-try rule), then the
+  old record's settle and the size check, then the call's own step 1. Recording never blocks the call: a failed
+  try only counts.
+- **Nothing is lost between the approval and step 6**: the entry exists before the index marks the approval, so a
+  crash between them leaves a `pending` entry that the next changing call writes.
+- **Lock order.** `NovelStore.record` is called only between steps, never inside `withScene` or any store step. It
+  takes only the records file's own `serialized` lock, and 11.5 already lists `record` among the users of that lock
+  that never take the project chain. So recording adds no lock path.
+- A damaged `training.json` stops recording for that scene, with one warning, and blocks nothing; at write 1b that
+  means the approval completes without an entry (12.4, "Recording never blocks an approval").
+- Recording never fails a guided action: `NovelStore.record` returns false instead of throwing, and guided writing
+  logs it once.
+
+**A re-approval** (Reopen or Update continuity) writes a new `choice` and outcomes for the new line's requests.
+Stage 4's join keeps the **first** outcome per request, so a draft accepted at the first approval stays accepted
+in `train.jsonl` even when a later approval replaces it. The new `choice` still lists it as rejected, so the pairs
+show the later preference. This is a limit of the existing format, accepted here (12.12).
+
+#### The export (`novel:exportRecords`)
+
+- **Train rows:** no change. Guided requests are ordinary prose requests (`draftScene`, `continue`, `rewrite`) with
+  outcomes and finals, so `exportRequest` makes their rows.
+- **Pairs: a new source, `guided`.** The approved version is chosen, and the versions it replaced are rejected.
+  - Pass 1 also collects `choice` lines (by id, once).
+  - Pass 2 keeps, for the requests those choices name, their messages, generated text, finish, plan and beat.
+  - Then one pair per (chosen request, rejected request) that answer the same task: the same scene, the same beat
+    index (`null` for whole), both `finish: 'stop'`, texts that differ, and both at least 20 characters.
+- **Which requests count as the same task** (decision 3 in 12.12):
+  - **strict (default):** the two requests' messages are exactly equal. That holds for a draft and a Write it again
+    with an empty note, written while nothing they read changed, and for beat 1 of such versions. Later beats differ
+    by the draft so far, and a note changes the prompt.
+  - **from the same plan (an option, off by default):** the same `planId` and beat. The prompt in the pair is the
+    chosen request's messages, so a rejected text written with another note is paired with a prompt it did not
+    see.
+- **Expected yield.** Under the strict rule, few pairs. Usually one or two per scene where the author pressed
+  Write it again without a note, and none where they asked for changes. Most of guided writing's value lands in
+  `train.jsonl` (approved and edited text) and in edit pairs. The option raises the yield at the cost of
+  mismatched prompts.
+- `RecordsExportOptions` gains `guidedPairs: 'strict' | 'samePlan'` (default `'strict'`), shown in the desktop's
+  export dialog as "Pair versions written from the same plan, even with a different note". Pair rows get
+  `meta.source: 'guided'`. The manifest counts guided pairs per action and their drop reasons (`guidedNoMatch`,
+  `guidedCut`, `guidedSame`, `guidedShort`).
+- An older app reading these records: `validateRecordLine` refuses the unknown type `choice` (counted as
+  `badShape`) and drops the unknown field `guided`. Everything else exports as before.
+
+### 12.9 Screens
+
+#### Desktop
+
+| Where | What S4 adds |
+| --- | --- |
+| `SceneHeader` | "Reopened" mark beside the step marks while reopened, with **Cancel reopen** |
+| `ReviewStep` | **Check** (and **Check again**), the `CheckPanel` below the text; while reopened, the line "Reopened from the approval of <time>. Approve to save it again; continuity then runs again with Undo." |
+| `CheckPanel` (new) | The findings (12.6) with **Open**, **Fix**, **Dismiss**; **Show dismissed**; "made for another version"; the job strip while it runs |
+| `ContinuityPanel` | Groups: **This run** (new items), **Kept from the earlier approval** (live carried items, each with Undo / Edit), **Replaced** (folded; "Replaced by the new text"); a replacing item shows "Replaces: <the old value>" and its Undo says "Undo (back to the earlier value)"; **Earlier approvals** (folded, read-only: the list from `view.earlier`, each record read with `guided:supersededRecord` when unfolded) |
+| The approved scene's actions | **Reopen** (asks nothing: it undoes nothing; the line under it says "Continuity runs again when you approve it again."); with Changed since approval: **Update continuity** (says "Uses the text in the scene file now as the approved text, and runs continuity again with Undo.") and **Open in the Editor** |
+| `ChapterGuide` rows | "Reopened" step mark; the "Written before ... was approved again" line (12.2) |
+| `StoryFinished` (new, in `ReadyToWrite.tsx`'s place when finished) | 12.7's view |
+| `ExportBookDialog` (new) | **Author name** and **Language** (English by default, prefilled from the story settings and saved with them, 12.7), formats, the changed-scenes question, **Choose a folder…**, the result (file names, **Show in folder** with the chosen folder, which the window already knows), **Copy as Markdown** (`guided:bookText`) |
+| Story settings (S1's setup form) | Two switches, a number and a choice: **Start the next scene by itself** (`autoQuestions`), **Skip the questions for every scene** (`skipQuestions`), **Questions per round** 1-8 (`questionsPerRound`), **Draft method**: Beat by beat / In one go (`draftMethod`); saved with the story's `rev` |
+| `ProjectPanel` (Writing, existing) | The export option "Pair versions written from the same plan, even with a different note" (12.8) |
+
+- **Two screens.** Every new call names the ids and hashes of 12.3. A `stale` answer reloads the view; typed text
+  stays (11.7).
+- **The export dialog's "shown".** It sends the `GuidedBookShown` of the preview it displays. A `stale` answer
+  shows the fresh preview and asks again.
+
+#### Phone
+
+- `ReviewSection`: **Check**, the findings list (Open marks the paragraph, Fix opens Ask for changes with that
+  paragraph selected and the suggestion in the note, Dismiss), **Cancel reopen** while reopened.
+- `ContinuitySection`: the same groups as the desktop's panel; Earlier approvals as a read-only sheet.
+- The scene sheet's approved state: **Reopen**; with Changed since approval: **Update continuity**.
+- `StoryFinishedSection` (new): the word counts, **Author name** and **Language** (as the desktop dialog), **Share
+  as Markdown**, **Share as text**, **Save on the computer** (lists the file names it wrote in the project's Exports
+  folder), the changed-scenes question before each.
+- Story settings sheet: the same four settings.
+- The pure logic comes from the synced `guidedScene.ts` and `guided.ts`. The phone's `lib/guidedScene.ts` gains the
+  view rules for the new buttons, `sceneJobTitle` gains `check` ("Checking the scene…").
+
+#### Typed text
+
+S3's rules apply to the new boxes: the Fix note box (a `DraftCore` keyed by the finding and the version) and the
+settings form (S1's rules). A `stale` Reopen or Update continuity loses no typed text, because neither takes any.
+
+### 12.10 Old and new versions together
+
+| Phone | Computer | What happens |
+| --- | --- | --- |
+| 0.8.0 | 0.55.0 | Everything in this section |
+| 0.8.0 | 0.54.0 (S3) | The new channels are refused ("That is not available from the phone."). `isGuidedRefusal` catches it, and the phone shows `GUIDED_PHONE_UPDATE_MESSAGE` in place of Reopen, Update continuity, Check, Story finished and the export. A settings patch with a new key is refused with `"skipQuestions" is not a guided story setting.`; S4 adds that sentence to `isGuidedRefusal`, so the settings sheet shows the update line, and the phone sends only S3 keys after the refusal. The view fields S4 adds (`dismissed`, `earlier`, `writtenBefore`, `reopened`, `check`) are missing in an S3 computer's answers, and the phone reads them as empty. The S3 loop keeps working |
+| 0.7.0 (S3) | 0.55.0 | The phone never calls the new channels. A reopened scene shows as a normal Review (step `review`, 12.2) and can be approved; main does the re-approval. A check job's events show with an empty title in its job strip (its `sceneJobTitle` has no `check` case; nothing breaks). Carried and `stateEdit` items show their labels. The status `replaced` shows whatever the old phone shows for a status it does not know (the phone builder checks that it does not throw, and adds a 0.7.0-shaped test fixture). Any Undo or Edit the old phone offers that does not fit is refused by main with its sentence. Rounds with up to 8 questions show and submit (the phone lists them all, and main checks the count). It receives no S4 event it does not know |
+| 0.6.0 or older | 0.55.0 | As in 11.8 |
+
+**Desktop with desktop.** A 0.54.0 LLM Suite on a project that 0.55.0 wrote:
+- Scenes that S4 reopened or approved again, or that hold an unfinished S4 intent (Update continuity or Approve
+  after Reopen cut off by a crash), are format 2. 0.54.0 blocks them for writing with "This scene was saved
+  by a newer RulZ LLM Suite." (12.1 says why). Its `nextScene` stops at such a scene.
+- Every other scene works as before.
+- `guided.json` keeps the new setup keys (S3's `cleanSetup` keeps unknown keys).
+- Its records export counts `choice` lines as dropped.
+- The `Exports` folder means nothing to it.
+
+**Format checks.** `GUIDED_SCENE_FORMAT` is 2. A format above 2 blocks the scene for writing, as in 11.8.
+
+### 12.11 Builders, files and tests
+
+Four builders, and no two of them edit the same file. Paths are relative to `apps/rulz-llm-suite/` unless they start
+with `apps/rulz-writer-android/`.
+
+- **Engine:** one **Opus** builder for all of main, in two phases, as in S3. The orchestrator checks phase 1 (diff,
+  tests, Codex review and a second provider's review) before phase 2 starts.
+- **Export:** **Sonnet**. It owns the book assembly and the file writers, which touch no project data. It starts
+  after phase 0, in parallel with engine phase 1.
+- **Desktop:** Sonnet.
+- **Phone:** Sonnet.
+
+The orchestrator adds `fflate` (exact version, `devDependencies`) to `package.json` and installs it before phase 1.
+It also keeps the versions (`package.json` of both apps), `ship.json` and the wiki.
+
+#### Phase 0: the contract (engine builder, before anyone else starts)
+
+| File | What |
+| --- | --- |
+| `src/shared/guidedScene.ts` (synced) | The types of 12.1 and 12.3 (`reopened`, `earlier`, `approving.kind` / `previous`, `GuidedCheck`, `stateEdit`, `replaced`, `carriedFrom`, `replaces`, `replacedFrom`, record `mode` / `previous`, `GuidedSupersededRecord`); `GUIDED_SCENE_FORMAT` 2 with `indexFormatFor(index)` / `recordFormatFor(record)` (format 2 for any S4 field, the S4 intent fields included, 12.1); `carryPlan` (the size check of 12.4 and 12.5); `snapshotName(oldId, newId)` and the pattern that tells published from provisional snapshots; `parseSceneIndex` and `parseContinuity` reading formats 1 and 2, `parseSupersededRecord`; the 12.2 rows in `sceneActions` / `checkSceneAction`; `GUIDED_SCENE_LIMITS.questions` 8; pure `carryItems`, `rerunStateFacts` (the copy of the facts the rerun's request lists), `matchRerunState`, `rerunChapterNeeded`, `settleNewApproval` (12.4's replay table, from what main read), `restoreReplaced` (the status a replaced item returns to), `writtenBefore`; the messages and labels of this section |
+| `src/shared/guided.ts` (synced) | The channels and result types of 12.3 (the book types included); `skipQuestions`, `questionsPerRound`, `bookAuthor`, `bookLanguage` in `GuidedSetup`, `cleanSetup`, `checkSetupPatch`, `guidedSkipQuestions`, `guidedQuestionsPerRound`, `guidedBookAuthor`, `guidedBookLanguage`; `author` / `language` / `rev` in `GuidedBookRequest`; `isGuidedRefusal` also matching "is not a guided story setting" |
+| `src/shared/novel.ts` | `RecordRequestLine.guided`, `RecordChoiceLine`, `RecordLine` union, `RecordsExportOptions.guidedPairs` |
+| `src/shared/phone.ts` | The new channels in `PHONE_GUIDED_CHANNELS` |
+| `tests/guided-scene.test.ts`, `tests/guided-contract.test.ts` (extend) | The pure functions above |
+
+#### Engine phase 1: Reopen, Update continuity, the rerun, Check, settings (Opus)
+
+| Files | What |
+| --- | --- |
+| `src/main/guided/scenes.ts` | Reopen, Cancel reopen, Update continuity, Approve after Reopen; the old-record settle before them; snapshot, rerun record and index writes; 12.4's replays; the unlisted-`.part` rule of approved scenes; `earlier` and `writtenBefore` in the view; Undo / Edit with `replaces` (the replaced item restored in the close write and in the settle); the record's approval while reopened |
+| `src/main/guided/continuity.ts` | The rerun: carried items, the rerun facts copy, `matchRerunState`, `stateEdit` apply and replay, the chapter rule, `replaced` set in the apply write, `skipped` when an outside change blocks a replacement |
+| `src/main/guided/sceneRuns.ts`, `src/shared/guidedScenePrompts.ts` | The check job; `qaTask(n)` / `QA_SCHEMA(n)` with `questionsPerRound`; the questions reply budget `1536 + 256 × max(0, n - 5)`; `skipQuestions` in Start this scene and in `then` (12.2's table); the answers check at 8 |
+| `src/main/guided/store.ts` | Snapshot (provisional per intent, published by the index, removed on clear, at most 10 published; unnamed leftovers removed), the format rule on every index write, the Undo / Edit refusal while `approving` is set, main's copy of `checkSetupPatch` with the new keys |
+| `src/main/guided/ipc.ts`, `src/main/phone/registry.ts` | Phase 1 channels, routing, folder sets |
+| `src/main/guided/scenes.ts`, `src/main/guided/trainingEntries.ts` (new) | **The recording parts that sit inside the approval write sequence** (12.4, 12.8), built and crash-tested with it: `approving.record` in every approval's intent write (only when Recording is on) and its format rule; write 1b (the `training.json` approval entry, before every write or replay row that marks an approval with a `record` approved, S3's rows included); the `training.json` approval-entry read / write, the drop on "Clearing an intent", and the settle of `pending` entries before a supersede (one try, then `failed`) and in the order of 12.8. Step 6 after an approval and every try call one interface, `GuidedRecorder.writeApproval(entry)` (returns `'done' \| 'off' \| 'retry'`; phase 1 applies the result to the entry). Phase 1 ships a recorder that is **not enabled** (`enabled: false`): `scenes.ts` then treats Recording as off for guided approvals, so no `record` is written and no entry exists. Phase 1's tests use a fake enabled recorder |
+| `src/main/novel/store.ts` | `NovelStore.recordingState(folder)` (`'on' \| 'off' \| 'unavailable'`, the same tests as `recordsLive`) |
+
+#### Engine phase 2: recording, book channels (Opus)
+
+Phase 2 changes **nothing in `scenes.ts`' approval sequence**: it plugs into the recorder interface and the job ends.
+
+| Files | What |
+| --- | --- |
+| `src/main/guided/training.ts` (new), `sceneRuns.ts` | Request lines at job end (window jobs only) and their `training.json` request ids, outcomes at `decideChange`, the enabled `GuidedRecorder`: step 6 of an approval (outcomes, finals, `choice`) built from an entry, its replay, the 3-try rule and the `off` / `failed` ends |
+| `src/main/novel/records.ts`, `src/main/novel/store.ts` | `validateRecordLine` for `guided` and `choice`; `exportRecords`: the guided pairs (12.8), the option, the manifest counts |
+| `src/main/guided/ipc.ts`, `src/main/phone/registry.ts` | `guided:book`, `guided:exportBook` (the phone's `to.kind` check), `guided:bookText`, on the `serial` queue; the author and language save before building (12.7); calls the export builder's functions |
+
+#### Export builder (Sonnet)
+
+| Files | What |
+| --- | --- |
+| `src/shared/guidedBook.ts` (new, not synced) | `buildBook`, `bookBlocks` and the inline subset (12.7), the Markdown and text writers, the Word and EPUB XML writers, the identifier, `xmlText` (escape and drop illegal characters, counted) |
+| `src/main/guided/bookFiles.ts` (new) | Zipping with fflate (order, stored `mimetype`), the folder rules, names with a shared suffix, the no-replace publish (`'wx'` tmp, `fs.link`, the `'wx'` fallback), owned-file rollback by `dev` / `ino` / sha256, the leftover-tmp warning (no deletion); plain functions taking paths main already checked, no Electron |
+| `tests/guided-book.test.ts`, `tests/guided-book-files.test.ts`, `tests/helpers/xmlWellFormed.ts` (new) | Below |
+
+#### Desktop builder (Sonnet)
+
+| Files | What |
+| --- | --- |
+| `src/renderer/src/stores/guidedScene.ts`, `src/renderer/src/lib/guidedSceneView.ts` | The new actions and view rules, the check findings state, the Fix note `DraftCore` |
+| `src/renderer/src/components/writing/guided/` | `SceneHeader`, `ReviewStep`, `ContinuityPanel`, `ChapterGuide` (and its row), `ReadyToWrite`; new `CheckPanel`, `StoryFinished`, `ExportBookDialog`; S1's setup form (the four settings) |
+| `src/renderer/src/components/writing/ProjectPanel.tsx`, `src/renderer/src/stores/novel.ts` | The guided pairs option of the records export |
+| The off-screen app run with a fake model | **Required** (below) |
+
+#### Phone builder (Sonnet)
+
+| Files | What |
+| --- | --- |
+| `apps/rulz-writer-android/src/stores/guidedScene.ts`, `src/lib/guidedScene.ts`, `src/stores/guided.ts` | New actions, view rules, `sceneJobTitle` `check`, the update-line handling of 12.10 |
+| `apps/rulz-writer-android/src/components/guided/` | `ReviewSection`, `ContinuitySection`, `SceneSheet`, `ReadyToWrite`; new `CheckList`, `StoryFinishedSection`, the settings sheet |
+| The synced `src/shared` copies | Only by running `sync-shared.mjs` |
+
+Every build is reviewed by Codex. A second reviewer from another provider takes the engine's phase 1 and phase 2
+diffs (core data: continuity, facts, records).
+
+#### Tests
+
+Crash tests stop the work at the named point with a fake store or a thrown error, then build a fresh store on the
+same folder and read the scene (as in 11.9).
+
+| Who | Test file | Cases |
+| --- | --- | --- |
+| Contract | `tests/guided-scene.test.ts` (extend) | Every new 12.2 row allowed, everything else refused (a reopened scene: Retry / Stop continuity refused, Undo allowed on its record); `indexFormatFor` (format 1 unless `reopened`, `earlier`, `approving.kind`, `approving.previous` or `approving.record`; an index with only an S4 intent is 2, a first approval's intent with `record` included, and a first approval's intent without `record` is 1; a cleared intent with nothing else back to 1; Cancel reopen with no `earlier` back to 1); `carryPlan` (live size and count, the refusal threshold, replaced items trimmed and never counted toward the refusal); `snapshotName` and the published / provisional rule; both parsers on format 1, 2 and 3; `carryItems` (`saved`, `edited` and `replaced` carried, the rest not; ids, `replaces` and `replacedFrom` kept; the chain trimmed oldest-replaced-first past 2.5 MB, never a live item); `rerunStateFacts`; `matchRerunState` for every row of 12.5's table (same value, other value, unmentioned, end matched, several of one key); `rerunChapterNeeded`; `settleNewApproval` for every row of 12.4's table, the update kind's "hash is `baseHash`" row in particular; `restoreReplaced`; `writtenBefore`; `checkSetupPatch` / `cleanSetup` with the new keys (refused values, missing keys kept missing; `bookAuthor` trimmed, empty saved as null, over 200 characters or with a line break refused; `bookLanguage` `en`, `de`, `pt-BR`, `zh-Hant-TW` accepted, `english`, `e`, `en_US`, `en-a-b`, a tag with four subtags refused; missing reads as `en`) |
+| Contract | `tests/guided-contract.test.ts` (extend) | Channels in `PHONE_GUIDED_CHANNELS` and the folder sets; `isGuidedRefusal` on the settings sentence |
+| Engine 1 | `tests/guided-reopen.test.ts` (new) | Reopen unchanged and changed (file imported as a version, nothing lost); refused while continuity runs, with a stale approval id or file hash; open ops settled first; Cancel reopen; Approve after Reopen and Update continuity end to end; **a crash on both sides of every write** of 12.4 (staging, index, rename; intent, manuscript, snapshot, record, index), each settled as the tables say; Update continuity's interrupted intent is **not** cancelled by S3's `baseHash` row; the file changed again before 3.2 (the update is cleared, the version kept); a damaged old record (moved aside, the note, nothing carried); journal refusal; two screens (the second is `stale`, nothing lost); a 0.54.0-shaped reader sees format 2 and blocks only that scene; **a 0.54.0-shaped reader (S3's `parseSceneIndex` and Approve replay, run on the files) at every Update continuity and Approve-after-Reopen crash point** (after the intent write, after 3.0, after 3.1, after 1b), and the same for a **first approval with Recording on** after its intent write and after the manuscript write (before 1b), sees format 2 and blocks the scene, so S3's replay never runs on an S4 intent; **stale snapshot**: Update writes the snapshot and crashes, the file changes, the replay clears the intent (the provisional snapshot removed), the author undoes and edits items of the old record, a second Update copies the record as it is now (its own file name), and its carried items, Undo history and `supersededBy` match the second intent, never the first; the same with a provisional snapshot left by a crash between its removal and the index write (removed by the next call, never read); Undo and Edit refused while `approving` is set; **size refusal**: repeated reruns that each add distinct live entries and facts until `carryPlan` is over 2.5 MB or 600 items, then Approve after Reopen and Update continuity are refused with `conflict` cause `size` and the sentence, nothing written (index, record, snapshots and `training.json` byte-identical to their state after the settle step, which runs first), and after the author undoes items the next approval goes through |
+| Engine 1 | `tests/guided-continuity-rerun.test.ts` (new) | A published snapshot is never rewritten; **against the real `NovelStore` (no fake)**: the `stateEdit` apply op is `{ op: 'edit', factId, changes: { value, about }, expect }` with no `id` in `expect` or `changes`, it applies, and a fact changed meanwhile is rejected (`rejected` non-empty → `skipped`); a `stateEdit` whose new value equals another recorded fact of that key is rejected by the store's repeat rule and becomes `skipped` with the store's sentence, the carried item still live; its Undo and Edit ops have the same shape and are rejected when the fact is no longer `after`; carried items with Undo and Edit; a new summary replaces a carried one and its Undo restores the earlier value and revives the carried item; `stateEdit` in place (same fact id), its Undo back to the earlier value; an outside change to a fact or summary is kept (`skipped`), never overwritten; an author's guided Edit is the recorded value and is replaced with Undo back to it; unmentioned facts kept; entries never removed by the rerun; a carried entry's Undo by the entry proof; the request lists the facts as if the earlier run had not happened (no "already recorded" lines for carried facts); chapter summary rewritten for a middle scene of a finished chapter; a third approval (Undo chain by value, run 1's item not revived); a full record rerun stays under the size guard; crash at every rerun point including the apply write that sets `replaced`; Undo of a replacing item crashing on both sides of its three writes |
+| Engine 1 | `tests/guided-training-entries.test.ts` (new; a fake enabled `GuidedRecorder`) | **Recording off: a first approval writes no `record`**, its intent and every write byte-identical to S3's at format 1, S3's crash rows unchanged, no `training.json` entry; Recording off, the switch turned on, a replay and later approvals never record that approval; **Recording on**: `record` in the intent write, the index format 2 until 3.2 and format 1 after; **a first approval crashing before 1b** (after the intent, after the manuscript write, after 3.1): S4's replay does 1b before 3.2, and a 0.54.0-shaped reader blocks the scene instead of marking it approved; an intent without `record` (0.54.0-written) is finished by S3's rows with no entry; **a crash between the index marking the approval and step 6**: the `pending` entry is handed to the recorder by the next call; **a pending entry and a supersede**: the fake returns `retry`, then Reopen (and separately Update continuity and Approve after Reopen) tries it once before its own step 1 and marks it `failed`; a crash after that phase leaves the entry named in `reopened` / `earlier`, tried once by the next call; the order intent settle → pending recordings → old record → size check → step 1 in one call; an entry of a cleared intent is dropped; **1b cannot write** (a damaged `training.json`, and a failing write, each with a crash before and after 1b): without a crash the approval completes, the index has no `approving` and no `record`, no entry exists, nothing is ever replayed, and the result carries "This approval was not recorded for training: <reason>."; a crash before 3.2 (before or after 1b) tries 1b once more on the replay, as 12.4 says: a damaged `training.json` still gives no entry, a write that now works writes the entry once, and either way the approval completes; **the not-enabled recorder** (the phase 1 shipping state): no `record`, no entry, every scene at S3's format 1 path |
+| Engine 1 | `tests/guided-check.test.ts` (new) | Check on the version text (not the file); stored with its version and hash; dismissed keys from `checks.json` hidden; "made for another version"; Stop / bad reply / refusal store nothing; Fix sends a part change with the suggestion as note |
+| Engine 1 | `tests/guided-scene-runs.test.ts` (extend) | `questionsPerRound` 1 and 8 (schema, budget, answers check); `skipQuestions` × `autoQuestions` (12.2's table), the plan `then` after a rerun and in a finished story (none) |
+| Engine 2 | `tests/guided-training.test.ts` (new) | Nothing recorded with the switch off; nothing for phone-owned jobs; outcomes written when the phone approves; whole and beat requests; part changes and their outcome at `decideChange`; the approved line (edits, changes, parts) accepted with finals, the other drafts given no outcome (a draft passed over, then chosen after a Reopen, becomes a train row); `choice` lines; with the real recorder: replay of an approval left `pending` (no duplicate rows at export); the lines of an entry use its stored `versionId`, not a later approval's; **switch turned off after 1b, before step 6**: `writeApproval` returns `off` and the entry ends `off`, never written later even with the switch on again; **a retryable failure** (`record` false while `recordingState` is `on`): `retry`, stays `pending`, `failed` after 3 tries with one warning; replayed lines are byte-identical (same `choiceId` and `at`); a damaged `training.json` blocks nothing; **phase 2 leaves `scenes.ts` untouched** (the approval sequence tests of Engine 1 pass unchanged with the real recorder plugged in) |
+| Engine 2 | `tests/novel-records.test.ts`, `tests/novel-records-store.test.ts` (extend) | `choice` and `guided` validated; guided pairs strict and same-plan; drop reasons; an S3-era records folder exports exactly as before |
+| Engine 2 | `tests/guided-scene-ipc.test.ts` (extend) | Phone routing of every new channel; `exportBook` with `to.kind: 'folder'` refused from a phone; compare-and-set of 12.3 per call; book `stale` and `notReady`; author and language saved into the setup before the build (skipped when unchanged; a stale `rev` returns `reason: 'settings'` with the story now and exports nothing; a wrong value returns `reason: 'settings'` with the setup sentence; a request missing any of the three fields is refused); after a save the result carries `saved` (the new story and rev) and one `guided:changed` kind `story` is sent, on success, on `stale` / `notReady`, and when the file writing fails after the save, for `exportBook` and `bookText` alike; no save, no event and `saved: null` |
+| Export | `tests/guided-book.test.ts` (new) | `buildBook`: headings, blank chapters, scene breaks, which text per source and choice; `bookBlocks` and the inline subset row by row (unmatched markers, escapes, `_` inside words); illegal characters removed and counted; the four writers on a fixture book, compared with expected files, with and without an author and with language `de` (Markdown and text "by" line only when set; no language in Markdown); an author name with `&`, `<` and quotes escaped in every XML part; the identifier is stable and holds no path |
+| Export | `tests/guided-book-files.test.ts` (new) | **EPUB bytes:** the first local header is `mimetype` (name length 8, extra length 0, method 0) and its data is exactly `application/epub+zip`; the entry order is as 12.7 lists; every XML part (EPUB and Word) is well-formed by the test helper and has the required elements (`rootfile`, `dc:identifier` / `dc:title` / `dc:language`, `dcterms:modified`, `properties="nav"`, the spine); `dc:language` / `xml:lang` / `lang` / `w:lang` carry the chosen language; `dc:creator` in `content.opf` and `docProps/core.xml` exactly when an author is set, and no last-modified-by ever; folder rules (inside `.rulz` / `manuscript` / `bible` / the project root refused, `Exports` allowed, outside allowed); names with a shared suffix and nothing overwritten; **a name taken at the boundary**: a test hook creates the final name (as an outside program) between the tmp write and the publish, so the publish gets `EEXIST`, the outside file is byte-identical afterwards, and the set moves to the next suffix; the same with the `'wx'` fallback (link forced to fail with `ENOTSUP`); **rollback ownership**: a failure halfway removes only this export's files, and a file an outside program put in place of one of them (other `ino`, or the same `ino` with other bytes, as FAT can give) is not removed; leftover `.~<slug>.<hex8>.tmp` files, old and new, are never deleted and are listed in one warning, a non-matching name not listed; `onExternalChange` ignores `Exports/` |
+| Desktop | `tests/renderer-guided-scene.test.ts` (extend) | Button states of the new actions; check list filtering and "another version"; continuity groups; the export dialog's ask; the author and language fields prefilled from the setup, English by default, "Other…" with a typed tag, the setup sentence shown on a refused value; typed Fix note kept on `stale` |
+| Desktop | **Off-screen app run with a fake model** (required), on the **built** app (`electron-vite build` output, not the dev server) | Clicked through: Check, Open, Fix, Dismiss; Approve; Reopen (unchanged, and after an Editor edit); Cancel reopen; Approve again with continuity rerun, Undo of a replacing summary and of a `stateEdit`; an Editor edit, Update continuity; settings (skip questions, questions per round, draft method); **the S3 gaps**: a draft with the `whole` draft method, **Write it again**, and **Retry** after a job the fake model makes fail; Story finished; **export of all four formats from the built app** into a temp folder (this proves fflate is bundled), with an author name and a language other than `en`; the EPUB unzipped and checked by the test helper; then, **when the tool exists on the PC**, `epubcheck` on the EPUB (must report no errors) and LibreOffice headless (`soffice --headless --convert-to pdf`) on the `.docx` (must convert without error). A tool that is not there is reported as "not opened in a real reader", never as passed |
+| Phone | `apps/rulz-writer-android/tests/guided-scene.test.ts` (extend) | The new view rules; the update line against a 0.54.0 refusal (channels and the settings sentence); share over and under 300,000 characters; Save on the computer result; author and language sent with both |
+
+**Manual, owed (not in CI):**
+- open the `.docx` in Word;
+- `epubcheck` and LibreOffice, only where the off-screen run reported "not opened in a real reader";
+- open the `.epub` in one phone reader.
+
+The orchestrator does them once before the merge, or lists them as owed in the release notes.
+
+#### The cut line: recording to 0.56.0
+
+**If the phase 1 reviews find real bugs in the approval path** (the intent, snapshot, record and index writes, the
+replays, the supersede settle), phase 2's recording part moves to 0.56.0, and S4 ships with the phase 1 recorder
+not enabled. That cut is clean by construction:
+- with the recorder not enabled, no approval writes `record`, so no `training.json` entry exists and first
+  approvals take S3's exact format-1 path;
+- "no `record` = no entry = nothing recorded" is a rule phase 1 already builds and tests, so 0.56.0 only enables
+  the recorder and adds its own code; it changes no approval write and needs no migration (approvals made by 0.55.0
+  are simply not recorded, as with Recording off).
+
+What moves with the cut: request lines at job end, outcomes at `decideChange`, step 6, the guided pairs and the
+export option. The book channels stay in S4.
+
+**The cut was taken (2026-12-11).** The fourth review of the phase 1 approval path still found real bugs (the
+reconcile's read errors, a queued replay after a supersede, the reconcile's read and write in separate steps, fact
+items compared on every field), so recording moved to 0.56.0. S4 (0.55.0) ships:
+- phase 1 as built, with its recorder **not enabled**: the intent's `record`, write 1b, the settle of `pending`
+  entries and their tests stay in the code, and no approval writes a `record` or a `training.json` entry;
+- phase 2's book part only: `guided:book` (with the per-scene `journal` flag, 12.3), `guided:exportBook` and
+  `guided:bookText` in `src/main/guided/book.ts`, routed in `ipc.ts` and `phone/registry.ts`, and the test that
+  `onExternalChange` ignores `Exports/` (`tests/guided-book-ipc.test.ts`).
+
+Not in S4, and not built: `src/main/guided/training.ts`, request lines, outcomes, step 6 and the enabled recorder,
+`choice` lines, and the guided pairs in `records.ts` / `store.ts` (`tests/guided-training.test.ts` and the
+`novel-records` extensions go with them).
+
+#### If S4 has to shrink (S4.1)
+
+Order of removal:
+
+1. Recording's guided pairs (`choice` lines and the export source). Request, outcome and final lines stay.
+2. The phone's Save on the computer (Share stays).
+3. The "Written before ... was approved again" line.
+
+Reopen, Update continuity, the rerun with Undo, the snapshot, every replay, Check, and the four export formats
+never move.
+
+### 12.12 Risks, what is owed, and decisions
+
+**Risks**
+
+- **The rerun is the riskiest part.** It changes facts and summaries that later scenes were planned on.
+  - Facts are edited in place only when the model contradicts them; everything else is kept.
+  - Every change has Undo back to the recorded value.
+  - Outside changes are never overwritten.
+  - The tests in 12.11 cover each match row and every crash point.
+- **Model variance.** A rerun on almost the same text can still propose different wordings for the same fact
+  ("at the lighthouse" vs "in the lighthouse"). Values are compared after trimming and folding case only, so such a
+  pair becomes a `stateEdit` with Undo. That is noisy, not harmful.
+- **A damaged earlier record** cannot be carried. Its items stay in the story without Undo from the new record, and
+  the rerun may add a fact beside one the earlier run added (the note says so).
+- **An older desktop** blocks scenes that S4 reopened or approved again, or left with an unfinished S4 intent
+  (format 2). This is on purpose (12.1). Its `nextScene` stops there.
+- **A long-lived scene can reach the size refusal** after many reruns that each add new entries and facts (12.5).
+  The author then has to Undo items before approving again; nothing is dropped for them.
+- **Export leftovers after a crash** are possible by design: clearly named files of a partial set (complete on the
+  hard-link path, possibly partial on the `'wx'` fallback used where links fail), and tmp files that later exports
+  list in a warning but never delete (12.7). A rollback can, in a millisecond race, remove a file another program
+  put in place of this export's own (12.7, "Rollback").
+- **Training data from re-approvals.** The first outcome per request wins in the existing join, so an earlier
+  acceptance stays in `train.jsonl` after a re-approval replaces it (12.8).
+- **Guided pairs are few** under the strict rule (12.8).
+- **Share size on the phone.** Books over 300,000 characters cannot be shared from the phone; Save on the computer
+  covers them.
+- **Word and EPUB checked by tests, not by the real readers in CI.** The manual checks are owed (12.11).
+- **The versions cap.** A scene with 100 versions cannot be reopened after an Editor edit or updated (each needs a
+  version `file`); the S3 sentence says how to go on.
+
+**Owed (not in S4)**
+
+- Recording of guided work for training data (12.8): moved to 0.56.0 by the cut line (12.11). Until then no guided
+  approval is recorded, whatever the project's Recording switch says.
+
+- The real-model run (the owner skipped it again): S3's and S4's prompts, the rerun on a real model, `beatText`'s
+  lines, the swap cost.
+- A real phone over Tailscale for S3's and S4's screens.
+- The manual Word / LibreOffice / epubcheck / phone-reader checks, unless the orchestrator runs them before the
+  merge.
+
+**Decisions taken in this design** (1, 2, 3 and 6 confirmed by the owner, 2026-12-10; the rest for the owner or the
+orchestrator to check)
+
+1. "Skip Q&A for every scene" is a new key `skipQuestions`. S3's `autoQuestions` keeps its meaning, "start the next
+   scene by itself", which is the brief's other switch. Owner: two switches, as designed.
+2. A rerun keeps facts the new reply does not mention; it replaces only facts it contradicts, in place. Owner: kept,
+   as designed.
+3. Guided pairs use the strict rule (identical prompts) by default. Pairing within the same plan is an export option.
+   Owner: as designed.
+4. Outcomes are recorded whichever screen approves. Requests started on the phone are never recorded. Whether an
+   approval is recorded is decided once, in its intent write; only "on" is stored (`approving.record`), so a first
+   approval with Recording off stays on S3's exact format-1 path (12.8).
+5. Scene titles are not printed in the book; chapters are "Chapter N: <title>".
+6. The export dialog has an author name (optional) and a language (English by default), saved in the story settings
+   and written into the Word and EPUB metadata and the Markdown and text title block (the language only where the
+   format has a place for it). Owner: as asked.
+7. Reopen goes to step `review` with a `reopened` field, not a new step, so 0.7.0 phones keep working.
+8. Fix is a part change, not a new `'fix'` kind.
+9. The earlier record becomes a snapshot named by the old and the new approval. It is provisional until the new
+   approval is marked, removed if that intent is cleared, then never rewritten. Its live and replaced items are
+   carried into the new record with the same ids and their Undo, so Undo can walk back through every earlier value;
+   at most 10 snapshots per scene. A rerun skips (never overwrites) a summary changed outside guided writing since
+   its carried item. A rerun whose live items would pass 2.5 MB or 600 items is refused before anything is written.
+10. Format 2 is written into any scene that holds an S4 field (reopened, earlier approvals, or an unfinished S4
+    intent), in the same write that adds it.
+11. Check is the existing Writing check on the version text; Dismiss shares `.rulz/checks.json` with the Editor.
+12. Export: fflate plus hand-built XML; any folder outside the project, or `<project>/Exports`; never overwrite,
+    guaranteed by an exclusive-create publish (hard link, or `'wx'` where links are not supported), with rollback
+    only of files this export owns and no restart recovery; changed scenes are asked once per export (approved text
+    by default).
+13. The phone shares Markdown or text (up to 300,000 characters) and can save all four formats into
+    `<project>/Exports` on the computer.
+14. Questions per round: 1 to 8, default 5.
+15. Reopen asks nothing (it undoes nothing); Cancel reopen exists.
+16. One Opus engine builder in two phases, plus a Sonnet export builder. Phase 1 builds every recording part that
+    sits inside the approval write sequence (`record`, write 1b, the entries, the supersede settle) behind a recorder
+    interface; phase 2 adds the recorder and touches no approval write.
+17. **The cut line**: if the phase 1 reviews find real approval-path bugs, recording (phase 2's part) moves to
+    0.56.0 and S4 ships with the recorder not enabled. No `record` = no entry keeps that cut clean (12.11).
+    **Taken on 2026-12-11** after the fourth review of phase 1 (12.11, "The cut line"): S4 ships the book channels
+    and no recording; decisions 3 and 4 (guided pairs, outcomes) apply from 0.56.0.
+
+**Questions only the owner can answer**
+
+None open. The four questions of the first draft were answered on 2026-12-10 (decisions 1, 2, 3 and 6 above).

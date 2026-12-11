@@ -72,6 +72,11 @@ function SceneBlock({
           <Trash2 size={14} />
         </IconButton>
       </div>
+      {(summary?.writtenBefore ?? []).map((w) => (
+        <p key={w.sceneId} className="px-3 pb-1.5 text-xs text-muted">
+          {w.label}
+        </p>
+      ))}
       {open && (
         <div className="space-y-3 border-t border-border px-3 py-3">
           <Field label="Title">

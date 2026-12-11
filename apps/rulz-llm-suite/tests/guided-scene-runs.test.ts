@@ -7,7 +7,7 @@ import type { GuidedSceneResult } from '../src/shared/guided'
 import { GUIDED_REPLY_CUT_WARNING, type GuidedSceneIndex, type GuidedSceneView } from '../src/shared/guidedScene'
 import { GUIDED_CUT_OFF, GUIDED_DECLINED } from '../src/shared/guidedScenePrompts'
 import { cleanDirs } from './helpers/guidedScene'
-import { jobEnd, jobOf, jobsProject, json, planReply, qaReply, until, type JobsProject } from './helpers/guidedJobs'
+import { jobEnd, jobOf, jobsProject, json, planReply, qaReply, seedVersion, until, type JobsProject } from './helpers/guidedJobs'
 
 afterEach(cleanDirs)
 
@@ -308,5 +308,57 @@ describe('then: the next scene after continuity (11.4)', () => {
     expect(indexOf(p, p.B.id).rounds).toHaveLength(1)
     // Every holder of the gate was a guided job, and it is free at the end.
     expect(p.w.gate.busyReason()).toBeNull()
+  })
+})
+
+// ---- S4 (docs/guided-writing-design.md 12.1, 12.2): questions per round, skip questions and the plan `then`
+
+const s4Setup = (over: Record<string, unknown> = {}) => ({ planning: 'chapters', length: 'novel', continuityModelId: null, chapters: null, scenesPerChapter: null, wordsPerScene: null, ...over })
+
+describe('S4: questionsPerRound and skipQuestions', () => {
+  for (const n of [1, 8]) {
+    it(`questionsPerRound ${n}: the task, the schema, the reply budget and the round`, async () => {
+      const p = await jobsProject([qaReply(n)])
+      await p.w.call('guided:start', p.folder, s4Setup({ questionsPerRound: n }))
+      const end = await jobEnd(p.w, jobOf(await p.w.call('guided:sceneJob', { folder: p.folder, sceneId: p.A.id, kind: 'questions', mode: 'first' })).id)
+      expect(end.status, JSON.stringify(end)).toBe('done')
+      const req = p.w.script.requests[0] as unknown as { sampling: { maxTokens: number; jsonSchema: string } }
+      expect(JSON.stringify(req)).toContain(`Ask up to ${n} questions`)
+      expect(req.sampling.maxTokens).toBe(1536 + 256 * Math.max(0, n - 5))
+      expect(JSON.parse(req.sampling.jsonSchema).properties.questions.maxItems).toBe(n)
+      expect(indexOf(p, p.A.id).rounds).toHaveLength(1)
+      const v = await view(p, p.A.id)
+      expect(v.rounds[0].questions).toHaveLength(n)
+    })
+  }
+
+  it('skipQuestions: Start this scene makes the plan straight away, with no questions request', async () => {
+    const p = await jobsProject([planReply()])
+    await p.w.call('guided:start', p.folder, s4Setup({ skipQuestions: true }))
+    const j = jobOf(await p.w.call('guided:sceneJob', { folder: p.folder, sceneId: p.A.id, kind: 'questions', mode: 'first' }))
+    expect(j.kind).toBe('plan')
+    expect((await jobEnd(p.w, j.id)).status).toBe('done')
+    const ix = indexOf(p, p.A.id)
+    expect(ix).toMatchObject({ step: 'plan' })
+    expect(ix.rounds).toHaveLength(0)
+    expect(JSON.stringify(p.w.script.requests[0])).not.toContain('Ask up to')
+  })
+
+  it('skipQuestions × autoQuestions: the next scene gets the plan as `then`; autoQuestions off gives none', async () => {
+    const sum = json({ summary: 'S.' })
+    const p = await jobsProject([sum, json({ newEntities: [] }), json({ changes: [] }), planReply()])
+    await p.w.call('guided:start', p.folder, s4Setup({ skipQuestions: true }))
+    const v = await seedVersion(p, p.A.id, 'Mara rowed out at dawn.')
+    const j = jobOf(await p.w.call<GuidedSceneResult>('guided:approve', { folder: p.folder, sceneId: p.A.id, versionId: v.versionId, textHash: v.textHash }))
+    expect(j.then).toEqual({ kind: 'plan', sceneId: p.B.id })
+    expect((await jobEnd(p.w, j.id)).status).toBe('done')
+    await until(() => p.w.jobEvents.some((e) => e.sceneId === p.B.id && e.kind === 'plan' && e.status === 'done'))
+    expect(indexOf(p, p.B.id)).toMatchObject({ step: 'plan' })
+    expect(indexOf(p, p.B.id).rounds).toHaveLength(0)
+
+    const q = await jobsProject([sum, json({ newEntities: [] }), json({ changes: [] })])
+    await q.w.call('guided:start', q.folder, s4Setup({ skipQuestions: true, autoQuestions: false }))
+    const v2 = await seedVersion(q, q.A.id, 'Mara rowed out at dawn.')
+    expect(jobOf(await q.w.call<GuidedSceneResult>('guided:approve', { folder: q.folder, sceneId: q.A.id, versionId: v2.versionId, textHash: v2.textHash })).then).toBeNull()
   })
 })

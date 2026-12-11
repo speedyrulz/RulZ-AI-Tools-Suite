@@ -11,6 +11,7 @@ import { Button } from '../../ui'
 import { PlanJobPanel } from './ChapterGuide'
 import { JobStrip } from './JobStrip'
 import { StoryCheck } from './StoryCheck'
+import { StoryFinished } from './StoryFinished'
 
 /** Which scene Start writing opens: "Chapter 2, Scene 1: Title". */
 export function NextSceneLine() {
@@ -103,6 +104,7 @@ export function WritePane() {
       {!list && !listError && <p className="text-[13px] text-muted">Finding the next scene.</p>}
       {listError && <p role="alert" className="text-[13px] text-danger-text">{listError}</p>}
       {list && !next && list.finished && <p className="text-[13px] text-muted">Every scene of the planned chapters is approved. Plan the next chapter in the Chapter guide, or read the story in the Editor.</p>}
+      {list && !next && list.finished && <StoryFinished />}
       {list && !next && !list.finished && <p className="text-[13px] text-muted">The next scene cannot be chosen: a scene&apos;s guided file is damaged. Open the Chapter guide to find it, or write in the Editor.</p>}
       <div className="flex flex-wrap gap-2">
         <Button onClick={() => useGuided.getState().openChapters()}>Chapter guide</Button>

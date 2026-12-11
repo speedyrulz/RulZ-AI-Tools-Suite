@@ -65,6 +65,7 @@ export function ChapterGuideScreen() {
   const sceneList = useGuidedScene((s) => s.list)
   const sceneLoop = useGuidedScene((s) => s.supported) && sceneList !== null
   const openScene = useGuidedScene((s) => s.open)
+  const setSettingsOpen = useGuidedScene((s) => s.setSettingsOpen)
   const sceneLines = useMemo(
     () =>
       sceneLoop && sceneList
@@ -146,6 +147,11 @@ export function ChapterGuideScreen() {
               </Button>
             )}
           </div>
+          {sceneLoop && (
+            <Button variant="ghost" onClick={() => setSettingsOpen(true)}>
+              Scene settings
+            </Button>
+          )}
           <JobStrip />
           {sceneLines.map((l) => (
             <div key={l.sceneId} className="flex items-center gap-2 rounded-xl border border-border bg-panel-2 p-3">
@@ -342,6 +348,11 @@ function ChapterCard({
                         {cont && <Badge tone={cont.tone}>{cont.label}</Badge>}
                       </span>
                     )}
+                    {loop && (summary?.writtenBefore ?? []).map((b) => (
+                      <span key={b.sceneId + b.label} className="mt-1 block text-[12.5px] text-warn">
+                        {b.label}
+                      </span>
+                    ))}
                   </button>
                   {loop && (
                     <Button size="sm" variant="outline" onClick={() => onWrite(scene.id)}>

@@ -1,7 +1,14 @@
 import { toast } from 'sonner'
 import { create } from 'zustand'
 import { findScene } from '@shared/novelOutline'
-import { GUIDED_PHONE_UPDATE_MESSAGE, type GuidedSceneChange, type GuidedSceneResult } from '@shared/guided'
+import {
+  GUIDED_PHONE_UPDATE_MESSAGE,
+  type GuidedBookFormat,
+  type GuidedBookPreview,
+  type GuidedSceneChange,
+  type GuidedSceneResult,
+  type GuidedStory
+} from '@shared/guided'
 import {
   GUIDED_SCENE_STALE_MESSAGE,
   planToBeats,
@@ -11,15 +18,23 @@ import {
   type GuidedSceneJobRequest,
   type GuidedSceneList,
   type GuidedScenePlan,
-  type GuidedSceneView
+  type GuidedSceneView,
+  type GuidedSupersededRecord
 } from '@shared/guidedScene'
 import {
   activeRound,
   askKey,
+  BOOK_SHARE_LIMIT,
+  bookFields,
+  bookShown,
+  bookTooLongMessage,
   buildAnswers,
   catchUpText,
+  bookDraftKey,
+  settingsDraftKey,
   draftKey,
   draftPrefix,
+  earlierKey,
   isHere,
   isSceneJobLive,
   itemNoOp,
@@ -74,6 +89,8 @@ interface SceneStore {
   folder: string | null
   /** False once the computer refused a scene channel (0.53.0 or older): the loop shows the update line (11.8). */
   supported: boolean
+  /** False once the computer refused an S4 call (0.54.0): Reopen, Update continuity, Check and the book show the update line. */
+  s4: boolean
   list: GuidedSceneList | null
   listLoaded: boolean
   openId: string | null
@@ -99,6 +116,22 @@ interface SceneStore {
   outlineConflict: OutlineConflict | null
   /** Ended jobs the author has dismissed from the strip. */
   hidden: string[]
+  /** S4: the story settings sheet. */
+  settingsOpen: boolean
+  /** S4: choosing the paragraphs of a part (Ask for changes, Fix). */
+  picking: boolean
+  /** S4: Show dismissed findings. */
+  showDismissed: boolean
+  /** S4: the approval whose earlier record is open (Earlier approvals), and the records read so far. */
+  earlierOpen: string | null
+  superseded: Record<string, { record: GuidedSupersededRecord | null; damaged: string | null }>
+  /** S4: Story finished and the book. ookOpen = the view is on screen: a book result is dropped otherwise. */
+  bookOpen: boolean
+  book: GuidedBookPreview | null
+  bookLoading: boolean
+  bookBusy: boolean
+  bookError: string
+  bookResult: { files: string[]; warnings: string[] } | null
 
   reset: () => void
   loadList: (folder: string) => Promise<void>
@@ -126,7 +159,8 @@ interface SceneStore {
   clearApproveConflict: () => void
   clearOutlineConflict: () => void
 
-  startQuestions: () => Promise<boolean>
+  /** skip = the story's skipQuestions setting: Start this scene then makes the plan (12.2). */
+  startQuestions: (skip?: boolean) => Promise<boolean>
   skipQuestions: () => Promise<boolean>
   reviewFile: () => Promise<boolean>
   submit: (next: 'more' | 'plan', asNew?: boolean) => Promise<boolean>
@@ -148,11 +182,48 @@ interface SceneStore {
   stopContinuity: () => Promise<boolean>
   undoItem: (itemId: string) => Promise<boolean>
   editItem: (itemId: string, text: string) => Promise<boolean>
+
+  // S4 (design 12)
+  setSettingsOpen: (open: boolean) => void
+  setShowDismissed: (show: boolean) => void
+  setPicking: (picking: boolean) => void
+  reopen: () => Promise<boolean>
+  cancelReopen: () => Promise<boolean>
+  updateContinuity: () => Promise<boolean>
+  check: () => Promise<boolean>
+  /** Fix of a finding: the selected part (whole paragraphs, offsets in the version text), the suggestion as the note. */
+  fixFinding: (findingKey: string, index: number, note: string) => Promise<boolean>
+  dismissFinding: (key: string, dismissed: boolean) => Promise<boolean>
+  openEarlier: (approvalId: string | null) => Promise<void>
+  setBookOpen: (open: boolean) => void
+  /** The typed author / language of the book sheet: kept until saved, or Use saved. */
+  setBookDraft: (field: 'bookAuthor' | 'bookLanguage', text: string) => void
+  discardBookDrafts: () => void
+  /** Clears a typed field only when it still equals what was sent; newer typing stays. */
+  clearBookDraftsIf: (sent: { author: string; language: string }, folder?: string) => void
+  setSettingsDraft: (text: string) => void
+  /** Without only: Discard. With it: only if the draft still is exactly that text (after a save of those values). */
+  clearSettingsDraft: (only?: string, folder?: string) => boolean
+  loadBook: () => Promise<void>
+  exportBook: (req: { changed: 'approved' | 'file'; author: string; language: string; formats?: GuidedBookFormat[] }) => Promise<boolean>
+  /** The whole book as Markdown or text for the share sheet; 'shared', 'copied', 'cancelled' or null when it did not work. */
+  shareBook: (req: { format: 'markdown' | 'text'; changed: 'approved' | 'file'; author: string; language: string }) => Promise<'shared' | 'copied' | 'cancelled' | null>
+}
+
+/** What the store needs from the guided story (it lives in the guided store, which imports this one). */
+export interface StoryAccess {
+  get: () => GuidedStory | null
+  adopt: (story: GuidedStory) => void
+}
+let storyAccess: StoryAccess = { get: () => null, adopt: () => undefined }
+export function setStoryAccess(access: StoryAccess): void {
+  storyAccess = access
 }
 
 const FRESH = {
   folder: null as string | null,
   supported: true,
+  s4: true,
   list: null as GuidedSceneList | null,
   listLoaded: false,
   openId: null as string | null,
@@ -171,7 +242,18 @@ const FRESH = {
   versionsOpen: false,
   approveConflict: null as ApproveConflict | null,
   outlineConflict: null as OutlineConflict | null,
-  hidden: [] as string[]
+  hidden: [] as string[],
+  settingsOpen: false,
+  picking: false,
+  showDismissed: false,
+  earlierOpen: null as string | null,
+  superseded: {} as Record<string, { record: GuidedSupersededRecord | null; damaged: string | null }>,
+  bookOpen: false,
+  book: null as GuidedBookPreview | null,
+  bookLoading: false,
+  bookBusy: false,
+  bookError: '',
+  bookResult: null as { files: string[]; warnings: string[] } | null
 }
 
 const clamp = (s: string, n: number): string => s.trim().slice(0, n)
@@ -183,15 +265,18 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
   let viewSeq = 0
   let textSeq = 0
   let replySeq = 0
+  let bookSeq = 0
+  let earlierSeq = 0
   let catching = ''
   const dismissed = new Set<string>()
 
   const here = (folder: string, sceneId: string): boolean => isHere({ folder: get().folder, sceneId: get().openId }, folder, sceneId)
   const sameProject = (folder: string): boolean => get().folder !== null && sameFolder(get().folder!, folder)
 
-  const failed = (e: unknown): string => {
+  // An S4 call a 0.54.0 computer refuses only turns the S4 parts off (s4); the S3 loop keeps working (12.10).
+  const failed = (e: unknown, s4 = false): string => {
     const message = sceneError(e)
-    if (message === GUIDED_PHONE_UPDATE_MESSAGE) set({ supported: false })
+    if (message === GUIDED_PHONE_UPDATE_MESSAGE) set(s4 ? { s4: false } : { supported: false })
     toast.error(message)
     return message
   }
@@ -319,7 +404,7 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
    */
   const call = async (
     build: (view: GuidedSceneView) => Promise<GuidedSceneResult> | null,
-    opts: { sent?: Sent[]; onConflict?: (res: Extract<GuidedSceneResult, { reason: 'conflict' }>) => void | Promise<void> } = {}
+    opts: { sent?: Sent[]; s4?: boolean; onConflict?: (res: Extract<GuidedSceneResult, { reason: 'conflict' }>) => void | Promise<void> } = {}
   ): Promise<boolean> => {
     const { folder, openId, view } = get()
     if (!folder || !openId || !view || get().busy) return false
@@ -344,6 +429,8 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
         void refreshList()
         return true
       }
+      // A refused result may carry warnings too (shown before the refusal itself).
+      for (const w of new Set(res.warnings ?? [])) toast.warning(w)
       if (res.reason === 'stale') {
         applyView(res.view)
         toast.error(res.message || GUIDED_SCENE_STALE_MESSAGE)
@@ -372,7 +459,7 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       void get().loadView()
       return false
     } catch (e) {
-      failed(e)
+      failed(e, opts.s4)
       return false
     } finally {
       set({ busy: false })
@@ -394,6 +481,8 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       listSeq++
       viewSeq++
       textSeq++
+      bookSeq++
+      earlierSeq++
       dismissed.clear()
       catching = ''
       // Typed texts are kept (they are keyed by project and scene): leaving a project must not lose them.
@@ -434,13 +523,14 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       if (!get().folder) return
       viewSeq++
       textSeq++
-      set({ openId: sceneId, view: null, viewLoading: true, loadError: '', texts: {}, live: null, selection: null, raw: null, changeOpen: false, versionsOpen: false, approveConflict: null, outlineConflict: null })
+      set({ openId: sceneId, view: null, viewLoading: true, loadError: '', texts: {}, live: null, selection: null, raw: null, changeOpen: false, versionsOpen: false, approveConflict: null, outlineConflict: null, earlierOpen: null, showDismissed: false })
       await get().loadView()
     },
 
     close: () => {
       viewSeq++
-      set({ openId: null, view: null, viewLoading: false, live: null, selection: null, raw: null, changeOpen: false, versionsOpen: false, approveConflict: null, outlineConflict: null })
+      earlierSeq++
+      set({ earlierOpen: null, openId: null, view: null, viewLoading: false, live: null, selection: null, raw: null, changeOpen: false, versionsOpen: false, approveConflict: null, outlineConflict: null })
     },
 
     loadView: async () => {
@@ -523,7 +613,11 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
           const { [change.sceneId]: _gone, ...rest } = list.scenes
           set({ list: { ...list, scenes: rest } })
         } else if (newerSummary(list.scenes[change.sceneId], change.summary)) {
-          set({ list: { ...list, scenes: { ...list.scenes, [change.sceneId]: change.summary } } })
+          // An event leaves writtenBefore out: the row keeps what the list gave it, and the list is read again when the approval changed.
+          const had = list.scenes[change.sceneId]
+          const row = change.summary.writtenBefore === undefined && had?.writtenBefore ? { ...change.summary, writtenBefore: had.writtenBefore } : change.summary
+          set({ list: { ...list, scenes: { ...list.scenes, [change.sceneId]: row } } })
+          if (had && (had.approved?.at !== change.summary.approved?.at || had.reapproved !== change.summary.reapproved)) void refreshList()
         }
       }
       if (get().openId !== change.sceneId) return
@@ -601,8 +695,12 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
     // The loop
     // ---------------------------------------------------------------------------------------------
 
-    startQuestions: () =>
-      call((v) => (allowed(v, 'startQuestions') ? link.invoke('guided:sceneJob', { ...ref(v), kind: 'questions', mode: 'first' }) : null)),
+    startQuestions: (skip = false) =>
+      call((v) => {
+        // The story skips the questions: Start this scene makes the plan (the same request as Skip, 12.2).
+        if (skip && allowed(v, 'skipQuestions')) return link.invoke('guided:sceneJob', { ...ref(v), kind: 'plan', mode: 'skip' })
+        return allowed(v, 'startQuestions') ? link.invoke('guided:sceneJob', { ...ref(v), kind: 'questions', mode: 'first' }) : null
+      }),
 
     skipQuestions: () => call((v) => (allowed(v, 'skipQuestions') ? link.invoke('guided:sceneJob', { ...ref(v), kind: 'plan', mode: 'skip' }) : null)),
 
@@ -866,6 +964,274 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
         },
         { sent }
       )
+    },
+
+    // ---------------------------------------------------------------------------------------------
+    // S4 (design 12): Reopen, Update continuity, Check, the earlier records, the book
+    // ---------------------------------------------------------------------------------------------
+
+    setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+    setShowDismissed: (showDismissed) => set({ showDismissed }),
+    setPicking: (picking) => set({ picking }),
+
+    // Each call names the approval and the scene file's hash the screen showed; a stale answer brings the fresh view in.
+    reopen: () =>
+      call((v) => {
+        const a = v.index?.approved
+        return a && allowed(v, 'reopen') ? link.invoke('guided:reopen', { ...ref(v), approvalId: a.id, fileHash: v.file.hash }) : null
+      }, { s4: true }),
+
+    cancelReopen: () =>
+      call((v) => {
+        const r = v.index?.reopened
+        return r && allowed(v, 'cancelReopen') ? link.invoke('guided:cancelReopen', { ...ref(v), approvalId: r.approval.id }) : null
+      }, { s4: true }),
+
+    updateContinuity: () =>
+      call((v) => {
+        const a = v.index?.approved
+        return a && allowed(v, 'updateContinuity') ? link.invoke('guided:updateContinuity', { ...ref(v), approvalId: a.id, fileHash: v.file.hash }) : null
+      }, { s4: true }),
+
+    check: () =>
+      call((v) => {
+        const id = v.index?.activeVersion
+        const meta = v.index?.versions.find((x) => x.id === id)
+        if (!id || !meta || !allowed(v, 'check')) return null
+        return link.invoke('guided:sceneJob', { ...ref(v), kind: 'check', versionId: id, textHash: meta.textHash })
+      }, { s4: true }),
+
+    fixFinding: async (findingKey, index, note) => {
+      const { folder, openId } = get()
+      if (!folder || !openId) return false
+      const sent = sentOf(folder, openId, [['fixNote', index]])
+      const text = get().view?.index?.activeVersion ? get().texts[get().view!.index!.activeVersion!] : undefined
+      const ok = await call(
+        (v) => {
+          const id = v.index?.activeVersion
+          const meta = v.index?.versions.find((x) => x.id === id)
+          const d = get().drafts[draftKey(folder, openId, 'fixNote', index)]
+          if (!id || !meta || !allowed(v, 'fix') || d?.conflict || note.trim() === '') return null
+          // The check was made for this version and text (a stale finding is not fixed).
+          const range = text !== undefined ? rangeOffsets(text, get().selection) : null
+          if (!range) return null
+          return link.invoke('guided:sceneJob', { ...ref(v), kind: 'change', versionId: id, textHash: meta.textHash, scope: 'part', note: clamp(note, NOTE_MAX), range, findingKey })
+        },
+        { sent }
+      )
+      if (ok) set({ selection: null, picking: false })
+      return ok
+    },
+
+    dismissFinding: async (key, dismissedNow) => {
+      const { folder, openId } = get()
+      if (!folder || !openId) return false
+      try {
+        await useProject.getState().dismissFinding(openId, key, dismissedNow)
+        if (!here(folder, openId)) return false
+        await get().loadView()
+        return true
+      } catch (e) {
+        failed(e)
+        return false
+      }
+    },
+
+    openEarlier: async (approvalId) => {
+      set({ earlierOpen: approvalId })
+      const { folder, openId } = get()
+      if (!approvalId || !folder || !openId) return
+      const key = earlierKey(folder, openId, approvalId)
+      if (get().superseded[key]) return
+      const mine = ++earlierSeq
+      try {
+        const res = await link.invoke('guided:supersededRecord', folder, openId, approvalId)
+        if (mine !== earlierSeq || !here(folder, openId)) return
+        set((s) => ({ superseded: { ...s.superseded, [key]: res } }))
+      } catch (e) {
+        if (mine === earlierSeq) failed(e)
+      }
+    },
+
+    // The book belongs to the project, not to a scene. A result that arrives after Story finished was closed is dropped,
+    // except the story the computer saved the author and language into: the next settings save needs its rev.
+    setBookDraft: (field, text) => {
+      const folder = get().folder
+      if (!folder) return
+      const key = bookDraftKey(folder, field)
+      set((s) => ({ drafts: { ...s.drafts, [key]: { field, index: 0, ownerId: '', text, youDecide: false, conflict: false, label: field === 'bookAuthor' ? 'The book author' : 'The book language' } } }))
+    },
+
+    discardBookDrafts: () => {
+      const folder = get().folder
+      if (!folder) return
+      const keys = [bookDraftKey(folder, 'bookAuthor'), bookDraftKey(folder, 'bookLanguage')]
+      set((s) => ({ drafts: Object.fromEntries(Object.entries(s.drafts).filter(([k]) => !keys.includes(k))) }))
+    },
+
+    clearBookDraftsIf: (sent, forFolder) => {
+      // The project the request was sent for, not the one open now.
+      const folder = forFolder ?? get().folder
+      if (!folder) return
+      const ka = bookDraftKey(folder, 'bookAuthor')
+      const kl = bookDraftKey(folder, 'bookLanguage')
+      set((s) => {
+        const next = { ...s.drafts }
+        if (next[ka] && next[ka].text === sent.author) delete next[ka]
+        if (next[kl] && next[kl].text === sent.language) delete next[kl]
+        return { drafts: next }
+      })
+    },
+
+    setSettingsDraft: (text) => {
+      const folder = get().folder
+      if (!folder) return
+      set((s) => ({ drafts: { ...s.drafts, [settingsDraftKey(folder)]: { field: 'settingsDraft', index: 0, ownerId: '', text, youDecide: false, conflict: false, label: 'Your unsaved scene settings' } } }))
+    },
+
+    clearSettingsDraft: (only, forFolder) => {
+      const folder = forFolder ?? get().folder
+      if (!folder) return false
+      const k = settingsDraftKey(folder)
+      const d = get().drafts[k]
+      if (!d) return true
+      if (only !== undefined && d.text !== only) return false
+      set((s) => {
+        const { [k]: _gone, ...rest } = s.drafts
+        return { drafts: rest }
+      })
+      return true
+    },
+
+    setBookOpen: (bookOpen) => {
+      if (!bookOpen) bookSeq++
+      set(bookOpen ? { bookOpen } : { bookOpen, bookBusy: false, bookLoading: false, bookResult: null })
+    },
+
+    loadBook: async () => {
+      const folder = get().folder
+      if (!folder) return
+      const mine = ++bookSeq
+      set({ bookLoading: true, bookError: '' })
+      try {
+        const preview = await link.invoke('guided:book', folder)
+        if (mine !== bookSeq || !get().bookOpen || !sameProject(folder)) return
+        set({ book: preview })
+      } catch (e) {
+        if (mine !== bookSeq || !sameProject(folder)) return
+        const message = sceneError(e)
+        if (message === GUIDED_PHONE_UPDATE_MESSAGE) set({ s4: false })
+        set({ bookError: message })
+      } finally {
+        if (mine === bookSeq) set({ bookLoading: false })
+      }
+    },
+
+    exportBook: async ({ changed, author, language, formats }) => {
+      const typed = { author, language }
+      const folder = get().folder
+      const preview = get().book
+      const story = storyAccess.get()
+      if (!folder || !preview || !story || !get().bookOpen || get().bookBusy) return false
+      const fields = bookFields(author, language)
+      if ('problem' in fields) {
+        toast.error(fields.problem)
+        return false
+      }
+      const mine = ++bookSeq
+      set({ bookBusy: true, bookResult: null })
+      try {
+        const res = await link.invoke('guided:exportBook', {
+          folder,
+          changed,
+          shown: bookShown(preview),
+          author: fields.author,
+          language: fields.language,
+          rev: story.rev,
+          formats: formats ?? ['markdown', 'docx', 'epub', 'text'],
+          to: { kind: 'project' }
+        })
+        // The story the computer saved the two fields into is the story now, whatever happened to the book.
+        if (res.saved && sameProject(folder)) {
+          storyAccess.adopt(res.saved)
+          get().clearBookDraftsIf(typed, folder)
+        }
+        if (mine !== bookSeq || !get().bookOpen || !sameProject(folder)) return false
+        if (res.ok) {
+          set({ bookResult: { files: res.files, warnings: res.warnings } })
+          return true
+        }
+        if (res.reason === 'stale' || res.reason === 'notReady') {
+          set({ book: res.preview })
+          toast.error(res.message)
+        } else if (res.reason === 'settings') {
+          if (res.story && sameProject(folder)) storyAccess.adopt(res.story)
+          toast.error(res.message)
+        } else toast.error(res.error)
+        return false
+      } catch (e) {
+        if (mine === bookSeq) failed(e, true)
+        return false
+      } finally {
+        if (mine === bookSeq) set({ bookBusy: false })
+      }
+    },
+
+    shareBook: async ({ format, changed, author, language }) => {
+      const typed = { author, language }
+      const folder = get().folder
+      const preview = get().book
+      const story = storyAccess.get()
+      if (!folder || !preview || !story || !get().bookOpen || get().bookBusy) return null
+      const fields = bookFields(author, language)
+      if ('problem' in fields) {
+        toast.error(fields.problem)
+        return null
+      }
+      const mine = ++bookSeq
+      set({ bookBusy: true })
+      try {
+        const res = await link.invoke('guided:bookText', { folder, changed, shown: bookShown(preview), author: fields.author, language: fields.language, rev: story.rev, format })
+        if (res.saved && sameProject(folder)) {
+          storyAccess.adopt(res.saved)
+          get().clearBookDraftsIf(typed, folder)
+        }
+        if (mine !== bookSeq || !get().bookOpen || !sameProject(folder)) return null
+        if (!res.ok) {
+          if (res.reason === 'stale' || res.reason === 'notReady') {
+            set({ book: res.preview })
+            toast.error(res.message)
+          } else if (res.reason === 'settings') {
+            if (res.story && sameProject(folder)) storyAccess.adopt(res.story)
+            toast.error(res.message)
+          } else if (res.reason === 'tooLong') toast.error(bookTooLongMessage(res.chars))
+          else if ('error' in res) toast.error(res.error)
+          return null
+        }
+        // The computer may be able to build more than the share sheet can take.
+        if (res.text.length > BOOK_SHARE_LIMIT) {
+          toast.error(bookTooLongMessage(res.text.length))
+          return null
+        }
+        for (const w of new Set(res.warnings)) toast.warning(w)
+        try {
+          if (typeof navigator !== 'undefined' && navigator.share) {
+            await navigator.share({ title: res.name, text: res.text })
+            return 'shared'
+          }
+          await navigator.clipboard.writeText(res.text)
+          toast.success('Copied the book')
+          return 'copied'
+        } catch (e) {
+          if (e instanceof Error && e.name === 'AbortError') return 'cancelled'
+          throw e
+        }
+      } catch (e) {
+        if (mine === bookSeq) failed(e, true)
+        return null
+      } finally {
+        if (mine === bookSeq) set({ bookBusy: false })
+      }
     }
   }
 })

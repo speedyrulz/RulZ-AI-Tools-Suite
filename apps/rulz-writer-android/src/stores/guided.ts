@@ -13,6 +13,7 @@ import {
   type GuidedLength,
   type GuidedOpenTarget,
   type GuidedPlanJob,
+  type GuidedSetup,
   type GuidedSizeKey,
   type GuidedStory,
   type GuidedTemplateId,
@@ -38,7 +39,7 @@ import {
 import { routeFor } from '../lib/guidedPlan'
 import { link } from '../lib/remote'
 import { listenForGuidedPlanChanges, useGuidedPlan } from './guidedPlan'
-import { listenForGuidedSceneChanges, useGuidedScene } from './guidedScene'
+import { listenForGuidedSceneChanges, setStoryAccess, useGuidedScene } from './guidedScene'
 import { useProject } from './project'
 
 /** What the phone shows for a refusal: an older computer does not know the guided channels. */
@@ -138,6 +139,13 @@ interface GuidedStore {
   fillFromAnswers: () => Promise<void>
   job: (job: GuidedJob) => void
   change: (change: GuidedChange) => void
+  /** S4: take a story the computer saved (the book dialog's author and language) as the story now, if it is not older. */
+  adopt: (story: GuidedStory) => void
+  /** S4: false once the computer refused a new settings key (a 0.54.0 computer): only the S3 keys are sent then. */
+  settingsS4: boolean
+  settingsSaving: boolean
+  /** Saves the story settings with the story's rev; a stale rev reloads the story. */
+  saveSettings: (patch: Partial<GuidedSetup>) => Promise<boolean>
 }
 
 const FRESH = {
@@ -166,7 +174,9 @@ const FRESH = {
   answers: [],
   lastRequest: null,
   assistOpen: false,
-  starting: false
+  starting: false,
+  settingsS4: true,
+  settingsSaving: false
 }
 
 export const useGuided = create<GuidedStore>((set, get) => {
@@ -604,6 +614,38 @@ export const useGuided = create<GuidedStore>((set, get) => {
       }
     },
 
+    adopt: (story) => {
+      const have = get().story
+      if (have && story.rev < have.rev) return
+      set({ story })
+    },
+
+    saveSettings: async (patch) => {
+      const folder = folderOf()
+      const story = get().story
+      if (!folder || !story || get().settingsSaving || Object.keys(patch).length === 0) return false
+      set({ settingsSaving: true })
+      try {
+        const saved = await link.invoke('guided:setSetup', folder, story.rev, patch)
+        // The answer belongs to the project it was sent for.
+        if (get().folder === folder) set({ story: saved })
+        return true
+      } catch (e) {
+        const message = guidedError(e)
+        if (get().folder !== folder) return false
+        if (message === GUIDED_PHONE_UPDATE_MESSAGE) {
+          // A 0.54.0 computer does not know the new keys: say so, and send only the S3 keys from now on (12.10).
+          set({ settingsS4: false })
+        } else if (errorMessage(e).includes(GUIDED_STALE_MESSAGE) || /changed on another screen/i.test(errorMessage(e))) {
+          await get().refresh()
+        }
+        toast.error(message)
+        return false
+      } finally {
+        set({ settingsSaving: false })
+      }
+    },
+
     change: (change) => {
       const folder = get().folder
       if (!folder || !sameFolder(folder, change.folder)) return
@@ -635,3 +677,6 @@ export function listenForGuidedChanges(): void {
   // S3: a computer without the scene loop never sends these (11.8).
   listenForGuidedSceneChanges()
 }
+
+// S4: the book channels save the author and language into the story; the scene store reads and replaces it through these.
+setStoryAccess({ get: () => useGuided.getState().story, adopt: (story) => useGuided.getState().adopt(story) })
