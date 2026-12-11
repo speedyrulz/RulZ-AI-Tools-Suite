@@ -289,6 +289,47 @@ def test_released_training_adapter_fits_the_port_names():
     assert all(".alpha" not in k for k in adapter)  # alpha = rank: the adapter applies at scale 1
 
 
+def test_fizgigs_training_adapter_fits_the_port_names(tmp_path):
+    """Fizgig's adapter (the default since 4.93.0): kohya names, alpha 16 at rank 16, the 200 block layers; each name,
+    once flattened back, is one Linear of the port with those shapes, and attach_training_adapter finds every one."""
+    from safetensors.torch import save_file
+
+    state = C.original_to_port(meta_state({k: v for k, v in HEADERS["dit_bf16"].items()}), interleaved=False,
+                               heads=0, head_dim=0)
+    with torch.device("meta"):
+        model = MiniMaxH3Transformer.from_config(C.config_from_state(state))
+    modules = dict(model.named_modules())
+    adapter = HEADERS["adapter_fizgig"]
+    stems = {k.split(".")[0][len("lora_unet_"):] for k in adapter}
+    assert len(stems) == 200 and len(adapter) == 600  # 50 blocks x 4 Linears, each down + up + alpha
+    flat = L.flattened_module_names(modules)
+    for stem in stems:
+        hits = flat.get(stem, [])
+        assert len(hits) == 1 and not hits[0].startswith("token_refiner."), stem
+        m = modules[hits[0]]
+        assert tuple(adapter[f"lora_unet_{stem}.lora_down.weight"][1]) == (16, m.in_features), stem
+        assert tuple(adapter[f"lora_unet_{stem}.lora_up.weight"][1]) == (m.out_features, 16), stem
+    # the same layers ostris' adapter names (its 208 less the token refiner's 8)
+    ostris = {k.split(".lora_")[0][len("diffusion_model."):] for k in HEADERS["adapter"]}
+    assert {flat[s][0] for s in stems} == {n for n in ostris if not n.startswith("token_refiner.")}
+    # attach on a small stand-in with the same nesting: kohya names land, the scale is alpha / rank
+    tiny = nn.Module()
+    tiny.blocks = nn.ModuleList([nn.Module()])
+    tiny.blocks[0].attn = nn.Module()
+    tiny.blocks[0].attn.out_proj = nn.Linear(8, 6, bias=False)
+    tiny.blocks[0].mlp = nn.Module()
+    tiny.blocks[0].mlp.fc2 = nn.Linear(6, 8, bias=False)
+    f = tmp_path / "fizgig_minimax_h3_image_training_adapter.safetensors"
+    save_file({"lora_unet_blocks_0_attn_out_proj.lora_down.weight": torch.ones(2, 8),
+               "lora_unet_blocks_0_attn_out_proj.lora_up.weight": torch.ones(6, 2),
+               "lora_unet_blocks_0_attn_out_proj.alpha": torch.tensor(2.0),
+               "lora_unet_blocks_0_mlp_fc2.lora_down.weight": torch.ones(2, 6),
+               "lora_unet_blocks_0_mlp_fc2.lora_up.weight": torch.ones(8, 2),
+               "lora_unet_blocks_0_mlp_fc2.alpha": torch.tensor(2.0)}, str(f))
+    assert L.attach_training_adapter(tiny, str(f)) == 2
+    assert isinstance(tiny.blocks[0].attn.out_proj, L.LoRALinear) and tiny.blocks[0].attn.out_proj.train_up is not None
+
+
 def test_released_folder_shards_map_onto_the_port():
     """MiniMaxAI's transformer/ (original names, full AdaLN, its own single output head) and transformer_diffusers/
     (pdd_proj_out.0-5), by the first and last shard of each, and pdd_fused_heads.safetensors."""
@@ -859,8 +900,12 @@ def test_detection_downloads_and_caches(tmp_path):
     # circlestone-labs' image training adapter is H3's own, whatever its name
     assert family_named_in("circlestone-labs/MiniMax-H3-Image-Training-Adapter") == "minimax_h3"
     assert family_named_in("minimax_h3_image_training_adapter.safetensors") == "minimax_h3"
-    # ostris' adapter for MiniMax-H3-Image carries a version, and is this model's
+    # ostris' adapter for MiniMax-H3-Image carries a version, and is this model's; so is Fizgig's (the default)
     assert family_named_in("minimax_h3_image_training_adapter_v1.safetensors") == "minimax_h3_image"
+    assert family_named_in("fizgig_minimax_h3_image_training_adapter.safetensors") == "minimax_h3_image"
+    assert family_named_in("ShootTheSound/Fizgig-MiniMax-H3-Image-Training-Adapter") == "minimax_h3_image"
+    TrainConfig(model_path="MiniMaxAI/MiniMax-H3-Image",
+                training_adapter="D:/loras/fizgig_minimax_h3_image_training_adapter.safetensors").validate()
     assert family_named_in("ostris/minimax_h3_training_adapter") == "minimax_h3"
     TrainConfig(model_path="MiniMaxAI/MiniMax-H3-Image",
                 training_adapter="D:/loras/minimax_h3_image_training_adapter_v1.safetensors").validate()
@@ -884,8 +929,9 @@ def test_detection_downloads_and_caches(tmp_path):
         # MiniMax H3's own text encoder file (the same bytes in both repos): one download serves both models
         "text_encoder_file": ("Comfy-Org/MiniMax-H3", "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors"),
         "vae_file": ("Comfy-Org/MiniMax-H3-Image", "vae/minimax_h3_image_vae_fp16.safetensors"),
-        # ostris' adapter, what ai-toolkit trains the model with
-        "training_adapter": ("ostris/minimax_h3_training_adapter", "minimax_h3_image_training_adapter_v1.safetensors")}
+        # Fizgig's adapter (since 4.93.0; ostris', what ai-toolkit trains the model with, by path)
+        "training_adapter": ("ShootTheSound/Fizgig-MiniMax-H3-Image-Training-Adapter",
+                             "fizgig_minimax_h3_image_training_adapter.safetensors")}
     assert "minimax_h3_image" not in ARCH_TURBO
     assert ARCH_TRAINING_ADAPTER["minimax_h3_image"]["file"] in HEADERS["source"]  # the file the header test reads
     assert "training_adapter" not in {f for f, _, _ in planned_downloads(TrainConfig(
@@ -915,7 +961,7 @@ def test_wizard_recommends_the_h3_image_setup():
     two = webui.wizard_recommendations(cfg, "character", [{"total": 16311}, {"total": 16380}], None)
     assert two["multi_gpu"][0] == "model_split" and two["block_swap"][0] == 0
     assert two["model_file_quant"][0] == "int8_convrot" and two["text_encoder_file_quant"][0] == "int8_convrot"
-    assert two["adapter_mode"][0] == "auto" and "ostris" in two["adapter_mode"][1]
+    assert two["adapter_mode"][0] == "auto" and "Fizgig" in two["adapter_mode"][1]
     assert two["timestep_sampling"][0] == "reference" and two["resolutions"][0] == [1.0]
     assert (two["lora_rank"][0], two["lora_alpha"][0], two["learning_rate"][0]) == (16, 16.0, 1e-4)
     assert (two["sample_steps"][0], two["sample_cfg"][0]) == (6, 1.0)

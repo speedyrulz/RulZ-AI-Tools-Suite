@@ -39,7 +39,7 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
 - **P-H3-Image** (33B, PrunaAI): experimental text-to-image LoRAs for PrunaAI's 8-step, guidance-free H3 image model,
   with ostris' P-H3-Image training adapter; two 16 GB cards or one with block swap ([details](#p-h3-image)).
 - **MiniMax-H3-Image** (33B, MiniMax): experimental text-to-image LoRAs for MiniMax's own 6-step, guidance-free image
-  model (4 to 20 MP), with ostris' MiniMax-H3-Image training adapter; two 16 GB cards or one with block swap
+  model (4 to 20 MP), with Fizgig's MiniMax-H3-Image training adapter; two 16 GB cards or one with block swap
   ([details](#minimax-h3-image)).
 - **PAN 2** (29B video model, IFM): experimental LoRAs trained on still images as one-frame videos and on video
   clips, for use in PAN 2 video generation; the LoRA loads in a ComfyUI build with PAN 2 support ([details](#pan-2),
@@ -4906,8 +4906,8 @@ layer before the final norm, and its own RGBA VAE: 16x, 64 channels). Pick **Qwe
   MiniMax-H3-Image have their own too (see their sections); the other families have none, and a path works on them
   too. Since 4.88.0 a full fine-tune of Qwen-Image 2.1 keeps it on too, as Fizgig's trainer does (frozen while the
   weights train, never in the saved changes or the extracted LoRA; not measured on a fine-tune: the fine-tune results
-  below were made without it). Ideogram 4.6, MiniMax H3 (since 4.89.0) and Z-Image Turbo fine-tunes keep theirs as
-  well.
+  below were made without it). Ideogram 4.6, MiniMax H3 (since 4.89.0), MiniMax-H3-Image and P-H3-Image (since
+  4.92.0) and Z-Image Turbo fine-tunes keep theirs as well.
 - **Recipe** (Fizgig's, which the setup wizard suggests): 0.5 MP (it keeps more of the model's sharpness than 1 MP and
   is quicker), rank 8 at learning rate 2e-4 (rank 16 at half the rate for big or mixed datasets; 1.5e-4 for styles),
   EMA 0.98. Fizgig found identity sits in blocks 10-14 (`lora_blocks: 10-14` trains only those).
@@ -5577,7 +5577,8 @@ fits one card while the captions cache.
 [ostris/minimax_h3_training_adapter](https://huggingface.co/ostris/minimax_h3_training_adapter)
 `p_h3_image_training_adapter_v1.safetensors` (rank 16, 0.16 GB, `diffusion_model.*.lora_A/B`, no alpha), the adapter
 ai-toolkit trains P-H3-Image with by default. The model is step- and guidance-distilled, so a LoRA trained on it bare
-drifts. The adapter is on while your LoRA trains, off for samples and probes, and never saved into your file. Quality
+drifts. The adapter is on while your LoRA trains, off for samples and probes, and never saved into your file. Since
+4.92.0 a full fine-tune keeps it on too, as on the other H3 models (Fizgig has no P-H3-Image to compare with). Quality
 with it has not been evaluated here.
 
 **Recipe** (what the setup wizard suggests): H3's (rank 16, 32 for styles, alpha = rank, learning rate 1e-4,
@@ -5656,12 +5657,21 @@ from diffusers' `minimax_h3_image` modular pipeline, ComfyUI's `MiniMaxH3ImageMo
   and the backgrounds stayed clean; Automagic 4 at its ceiling beat Automagic 3 and Muon most on a set with few
   headshots, and 0.5 MP did not hold up against 0.25 MP. **Not measured here yet**: the race above (1 MP, AdamW) is
   the only H3 Image comparison RulZ AI Trainer has.
-- **Training adapter.** The model is step- and guidance-distilled, so `training_adapter: auto` downloads ostris'
-  [minimax_h3_training_adapter](https://huggingface.co/ostris/minimax_h3_training_adapter)
+- **Training adapter.** The model is step- and guidance-distilled, so `training_adapter: auto` downloads, since
+  4.93.0, Fizgig's
+  [Fizgig-MiniMax-H3-Image-Training-Adapter](https://huggingface.co/ShootTheSound/Fizgig-MiniMax-H3-Image-Training-Adapter)
+  (`fizgig_minimax_h3_image_training_adapter.safetensors`, rank 16, alpha 16, 0.15 GB, kohya names, on the 200 block
+  layers). Fizgig trained it on 7.6k photos plus 1k of the model's own 6-step renders; in Fizgig's check (by eye) a
+  16-epoch LoRA on a 53-photo set drew caricatures without it, and photographic skin and a clear likeness with it.
+  Its 200 layers are the same layers, with the same shapes, as ostris' adapter's block layers (checked on both files'
+  headers, 10 December 2026); it has not yet been loaded on the real model here. Before 4.93.0 `auto` downloaded
+  ostris' [minimax_h3_training_adapter](https://huggingface.co/ostris/minimax_h3_training_adapter)
   `minimax_h3_image_training_adapter_v1.safetensors` (rank 16, 0.16 GB, `diffusion_model.*.lora_A/B`, no alpha, on
   the 200 block layers and the 8 token-refiner layers), the adapter ai-toolkit trains MiniMax-H3-Image with by
-  default (since v3.7.0; before, none existed). It is on while the LoRA trains and off for samples and probes, and
-  never saved. It matched all 208 of its modules on the real model (11 November 2026).
+  default (since v3.7.0; before, none existed); it matched all 208 of its modules on the real model (11 November
+  2026) and still works as a path. The two have not been compared here. The adapter is on while the LoRA trains and
+  off for samples and probes, and never saved. Since 4.92.0 a full fine-tune keeps it on too, as Fizgig fine-tunes
+  this model.
   circlestone-labs' *MiniMax-H3-Image-Training-Adapter* (`minimax_h3_image_training_adapter.safetensors`, no version
   in the name) is an image adapter for H3 itself, despite its name, and is refused here.
 - **What ai-toolkit does that this trainer does not**: edit training (reference images, labelled `Picture 1: ` and

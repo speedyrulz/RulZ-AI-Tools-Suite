@@ -10704,8 +10704,8 @@ MODEL_NOTES = {
                                          "Trains on Comfy-Org's files (int8 21.0 GB, the same size as H3's: two 16 GB "
                                          "cards in model split, or one with block swap) with H3's Qwen3-VL-32B text "
                                          "encoder (27.1 GB int8, 15.7 GB NVFP4; an H3 download is reused) and a small "
-                                         "image VAE (1.2 GB), with ostris' MiniMax-H3-Image training adapter on by "
-                                         "default. Text-to-image only here (no edit training). "
+                                         "image VAE (1.2 GB), with Fizgig's MiniMax-H3-Image training adapter on by "
+                                         "default (ostris' by file). Text-to-image only here (no edit training). "
                                          "MiniMax-H3-Image Community License: it excludes the USA, EU, UK and South "
                                          "Korea unless MiniMax authorizes it (platform.minimax.io/license), which "
                                          "is also required above 1 million USD of annual revenue or to offer it as "
@@ -11550,9 +11550,9 @@ def h3image_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: l
     r["timestep_sampling"] = ("reference", "only the 6 noise levels the model samples at, picked evenly, each "
                                            "through its own output head, as ai-toolkit trains MiniMax-H3-Image (the "
                                            "other choices train at noise levels its sampling never uses)")
-    if not cfg.finetune:
-        r["adapter_mode"] = ("auto", "ostris' MiniMax-H3-Image training adapter (what ai-toolkit trains it with): the "
-                                     "model is step- and guidance-distilled, and a LoRA trained on it bare may drift")
+    r["adapter_mode"] = ("auto", "Fizgig's MiniMax-H3-Image training adapter: the model is step- and "
+                                 "guidance-distilled, and without it Fizgig's LoRAs drew people as caricatures"
+                         + ("; a fine-tune keeps it on too, as Fizgig fine-tunes this model" if cfg.finetune else ""))
     r["sample_steps"] = (6, "MiniMax-H3-Image's own 6-step schedule (one output head per step)")
     r["sample_cfg"] = (1.0, "MiniMax-H3-Image is guidance-distilled: no CFG")
     # community reports (banodoco Discord), not measured here: the model is tuned for 16 MP and renders badly at 1 MP
@@ -11580,9 +11580,9 @@ def ph3_recommendations(cfg: TrainConfig, r: dict, goal: str | None, gpus: list[
     r["text_encoder_device"] = ("auto", "the small Qwen3-VL-4B fits one card")
     r["timestep_sampling"] = ("reference", "H3's own: one uniform base time per step on the shift-12 curve, as "
                                            "ai-toolkit trains P-H3-Image")
-    if not cfg.finetune:
-        r["adapter_mode"] = ("auto", "ostris' P-H3-Image training adapter (what ai-toolkit trains it with): the model "
-                                     "is step- and guidance-distilled, and a LoRA trained on it bare drifts")
+    r["adapter_mode"] = ("auto", "ostris' P-H3-Image training adapter (what ai-toolkit trains it with): the model "
+                                 "is step- and guidance-distilled, and a LoRA trained on it bare drifts"
+                         + ("; a fine-tune keeps it on too, as on the other H3 models" if cfg.finetune else ""))
     r["sample_steps"] = (8, "P-H3-Image's own 8-step sigma grid (it is distilled for 8 steps)")
     r["sample_cfg"] = (1.0, "P-H3-Image is guidance-distilled: no CFG")
     if character:
@@ -28055,8 +28055,10 @@ The model has one output head for each of its 6 sampling steps, each made for th
 *Reference* timesteps (the wizard's suggestion) train on exactly those 6 noise levels, picked evenly, each through
 its own head, as ai-toolkit trains the model; timestep shift, the sigma range and clean share do not move them. The
 other timestep choices train at noise levels in between, which sampling never uses. The model is step- and
-guidance-distilled, so the **training adapter** is on by default: ostris' MiniMax-H3-Image adapter (0.16 GB,
-downloaded), the one ai-toolkit trains it with. It is on while the LoRA trains and off for samples and probes.
+guidance-distilled, so the **training adapter** is on by default: since 4.93.0 Fizgig's MiniMax-H3-Image adapter
+(0.15 GB, downloaded; without it Fizgig's LoRAs drew people as caricatures). ostris' adapter, the one ai-toolkit trains
+it with, still works as a file. It is on while the LoRA trains and off for samples and probes, and stays on in a full
+fine-tune.
 
 Samples render its own 6 steps at CFG 1. MiniMax's pipeline renders anything under 4 MP on a 4 MP canvas and scales
 it down; here a preview renders at the size you set, so set the sample resolution to 4 MP to judge the LoRA at the
