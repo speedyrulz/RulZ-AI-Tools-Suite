@@ -166,7 +166,7 @@ describe('story size', () => {
     expect(storySize({ ...DEFAULT_GUIDED_SETUP, length: 'short' })).toEqual(lengthDefaults('short'))
     expect(storySize({ length: 'novella' })).toEqual(lengthDefaults('novella'))
     expect(storySize({ length: 'novel', chapters: 6, scenesPerChapter: null, wordsPerScene: 900 })).toEqual({ chapters: 6, scenesPerChapter: 2, wordsPerScene: 900 })
-    expect(storySize({ length: 'short', chapters: 41, scenesPerChapter: 2.5, wordsPerScene: 299 })).toEqual(lengthDefaults('short'))
+    expect(storySize({ length: 'short', chapters: 101, scenesPerChapter: 2.5, wordsPerScene: 299 })).toEqual(lengthDefaults('short'))
   })
 
   it('reads an S1 setup without the keys as null, and wrong values as null', () => {
@@ -178,7 +178,7 @@ describe('story size', () => {
       scenesPerChapter: null,
       wordsPerScene: null
     })
-    for (const bad of [0, 41, 2.5, '8', true, -1, Number.NaN]) {
+    for (const bad of [0, 101, 2.5, '8', true, -1, Number.NaN]) {
       expect(cleanSetup({ chapters: bad }).chapters).toBeNull()
     }
     expect(cleanSetup({ scenesPerChapter: 13 }).scenesPerChapter).toBeNull()
@@ -197,11 +197,11 @@ describe('story size', () => {
   })
 
   it('names the limits for a value that cannot be saved', () => {
-    expect(GUIDED_SIZE_LIMITS).toEqual({ chapters: [1, 40], scenesPerChapter: [1, 12], wordsPerScene: [300, 10_000] })
+    expect(GUIDED_SIZE_LIMITS).toEqual({ chapters: [1, 100], scenesPerChapter: [1, 12], wordsPerScene: [300, 10_000] })
     expect(guidedSizeProblem('chapters', null)).toBeNull()
-    expect(guidedSizeProblem('chapters', 40)).toBeNull()
-    expect(guidedSizeProblem('chapters', 0)).toBe('Chapters must be a whole number from 1 to 40.')
-    expect(guidedSizeProblem('chapters', 41)).toBe('Chapters must be a whole number from 1 to 40.')
+    expect(guidedSizeProblem('chapters', 100)).toBeNull()
+    expect(guidedSizeProblem('chapters', 0)).toBe('Chapters must be a whole number from 1 to 100.')
+    expect(guidedSizeProblem('chapters', 101)).toBe('Chapters must be a whole number from 1 to 100.')
     expect(guidedSizeProblem('scenesPerChapter', 2.5)).toBe('Scenes per chapter must be a whole number from 1 to 12.')
     expect(guidedSizeProblem('wordsPerScene', 'lots')).toBe('Words per scene must be a whole number from 300 to 10,000.')
   })

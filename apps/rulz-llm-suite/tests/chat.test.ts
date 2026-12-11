@@ -139,9 +139,12 @@ describe('buildRequestBody', () => {
   it('turns thinking off, including when a handoff asks for it', () => {
     const off = buildRequestBody('m', [], { ...DEFAULT_SAMPLING, thinking: 'off', reasoningEffort: 'high', thinkingBudget: 10 })
     expect(off.chat_template_kwargs).toEqual({ enable_thinking: false })
-    expect(off).not.toHaveProperty('reasoning_effort')
+    // "none" keeps a server started with --reasoning-effort from refusing the request; the chosen effort is not sent.
+    expect(off.reasoning_effort).toBe('none')
     expect(off).not.toHaveProperty('thinking_budget_tokens')
-    expect(buildRequestBody('m', [], { ...DEFAULT_SAMPLING, thinking: 'on' }, true).chat_template_kwargs).toEqual({ enable_thinking: false })
+    const handoff = buildRequestBody('m', [], { ...DEFAULT_SAMPLING, thinking: 'on', reasoningEffort: 'high' }, true)
+    expect(handoff.chat_template_kwargs).toEqual({ enable_thinking: false })
+    expect(handoff.reasoning_effort).toBe('none')
   })
 })
 

@@ -28,7 +28,8 @@ import {
   resolveModel,
   type RemoteLoadPatch,
   SAMPLING_PATHS,
-  UsageReader
+  UsageReader,
+  withThinkingOffEffort
 } from './helpers'
 import { ChatReplyCapture } from './reCapture'
 
@@ -700,6 +701,13 @@ export class ApiServer {
       if (json && inst.config.sampling.override && SAMPLING_PATHS.has(path)) {
         json = overrideSampling(json, inst.config.sampling)
         rewritten = true
+      }
+      if (json && path === '/v1/chat/completions' && !model.cloud) {
+        const fixed = withThinkingOffEffort(json)
+        if (fixed) {
+          json = fixed
+          rewritten = true
+        }
       }
       if (json && rewritten) body = Buffer.from(JSON.stringify(json), 'utf8')
 

@@ -180,7 +180,7 @@ function Editor({ modelId, model, remote, rentalId, scope, onScope, allView }: P
             </Field>
             {view.ownLoad && view.load ? (
               <>
-                <LoadSettingsForm model={model} config={view.load} onChange={(c) => edit({ load: c })} estimate={estimate} remote={remote} hideApiSampling />
+                <LoadSettingsForm model={model} config={view.load} onChange={(c) => edit({ load: c })} estimate={estimate} remote={remote} hideApiSampling mode={mode} />
                 <EstimateView estimate={estimate} />
               </>
             ) : (

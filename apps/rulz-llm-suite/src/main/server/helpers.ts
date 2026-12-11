@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { adapterBaseMatch, adapterChoices, clampScale } from '@shared/adapters'
 import { isCloudModelId } from '@shared/cloud'
 import { draftFiles, fileName } from '@shared/draft'
-import { KV_CACHE_TYPES, type AdapterEntry, type DraftKind, type LoadAdapter, type LoadConfig, type ModelEntry, type ModelSampling } from '@shared/types'
+import { KV_CACHE_TYPES, REASONING_EFFORTS, type AdapterEntry, type DraftKind, type LoadAdapter, type LoadConfig, type ModelEntry, type ModelSampling } from '@shared/types'
 
 /**
  * The id a model is listed under in GET /v1/models: its name, or its path when names collide. An OpenRouter model is
@@ -264,6 +264,9 @@ const remoteLoadPatchSchema = z
       .max(256, { abort: true })
       .regex(/^\s*(?:\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?){0,15}\s*)?$/, 'must be numbers separated by commas'),
     useDraft: z.boolean(),
+    thinking: z.enum(['auto', 'on', 'off']),
+    reasoningEffort: z.enum(REASONING_EFFORTS as [string, ...string[]]),
+    thinkingBudget: z.number().int().min(0).max(1000000).nullable(),
     mmprojOnCpu: z.boolean(),
     draftTokens: z.number().int().min(1).max(64).nullable(),
     draftMinTokens: z.number().int().min(0).max(64).nullable(),
@@ -312,6 +315,9 @@ const REMOTE_LOAD_KEYS = [
   'mainGpu',
   'tensorSplit',
   'useDraft',
+  'thinking',
+  'reasoningEffort',
+  'thinkingBudget',
   'mmprojOnCpu',
   'draftTokens',
   'draftMinTokens',
@@ -432,6 +438,19 @@ export const SAMPLING_PATHS = new Set([
   '/completion',
   '/completions'
 ])
+
+/**
+ * A chat completions body that turns thinking off through the template kwargs, with `reasoning_effort: 'none'` added
+ * when it sets no effort itself. A server started with --reasoning-effort puts that level into every request's template
+ * kwargs, and templates such as Qwen4's refuse thinking off next to it; llama-server reads "none" as thinking off and
+ * drops the level. Returns null when the body needs no change.
+ */
+export function withThinkingOffEffort(body: Record<string, unknown>): Record<string, unknown> | null {
+  const kwargs = body.chat_template_kwargs
+  if (!kwargs || typeof kwargs !== 'object' || (kwargs as Record<string, unknown>).enable_thinking !== false) return null
+  if ('reasoning_effort' in body) return null
+  return { ...body, reasoning_effort: 'none' }
+}
 
 /**
  * A request body with the model's set sampling values written over the client's, for models whose

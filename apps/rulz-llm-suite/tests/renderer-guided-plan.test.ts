@@ -405,7 +405,7 @@ describe('the Plan dialogs', () => {
     expect(dialogRequest(FOLDER, { kind: 'scenes', chapterId: null }, 4, '')).toBeNull()
     expect(dialogProblem({ kind: 'redo', chapterId: 'c2' }, null, '  ')).toMatch(/what to change/i)
     expect(dialogProblem({ kind: 'redo', chapterId: 'c2' }, null, 'sharper')).toBeNull()
-    expect(dialogProblem({ kind: 'chapters', chapterId: null }, 41, '')).toMatch(/1 to 40/)
+    expect(dialogProblem({ kind: 'chapters', chapterId: null }, 101, '')).toMatch(/1 to 100/)
     expect(dialogProblem({ kind: 'scenes', chapterId: 'c2' }, 13, '')).toMatch(/1 to 12/)
     expect(dialogProblem({ kind: 'scenes', chapterId: 'c2' }, 12, '')).toBeNull()
   })
@@ -496,8 +496,8 @@ describe('story size in the overview form', () => {
   it('refuses a number outside the limits before Save and names the limits', () => {
     const saved = overviewForm()
     for (const [key, text, sentence] of [
-      ['chapters', '0', 'Chapters must be a whole number from 1 to 40.'],
-      ['chapters', '41', 'Chapters must be a whole number from 1 to 40.'],
+      ['chapters', '0', 'Chapters must be a whole number from 1 to 100.'],
+      ['chapters', '101', 'Chapters must be a whole number from 1 to 100.'],
       ['scenesPerChapter', '2.5', 'Scenes per chapter must be a whole number from 1 to 12.'],
       ['wordsPerScene', 'lots', 'Words per scene must be a whole number from 300 to 10,000.'],
       ['wordsPerScene', '299', 'Words per scene must be a whole number from 300 to 10,000.'],
@@ -845,10 +845,10 @@ describe('story size through the store', () => {
   it('refuses a number out of range without calling the PC', async () => {
     useGuided.getState().openWizard('overview')
     await flush()
-    useGuided.getState().setSize('overview', 'chapters', '41')
+    useGuided.getState().setSize('overview', 'chapters', '101')
     expect(await useGuided.getState().save('overview')).toBe(false)
     expect(saved).toHaveLength(0)
-    expect(useGuided.getState().drafts.overview.message?.text).toBe('Chapters must be a whole number from 1 to 40.')
+    expect(useGuided.getState().drafts.overview.message?.text).toBe('Chapters must be a whole number from 1 to 100.')
   })
 
   it('picking a length through the store fills the numbers and Use default clears one', async () => {

@@ -158,7 +158,7 @@ export function sizeValue(text: string | null): number | null {
   return text === null ? null : parseSizeText(text)
 }
 
-/** A sentence when the field's text cannot be saved ("Chapters must be a whole number from 1 to 40."), else null. */
+/** A sentence when the field's text cannot be saved ("Chapters must be a whole number from 1 to 100."), else null. */
 export function sizeProblem(form: Pick<GuidedForm, 'size'>, key: GuidedSizeKey): string | null {
   return guidedSizeProblem(key, sizeValue(form.size[key]))
 }

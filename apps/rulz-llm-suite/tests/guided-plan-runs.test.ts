@@ -210,7 +210,7 @@ describe('Plan chapters', () => {
     const other = t.gate.take('adventure:x')
     await expect(t.runs.planJob({ kind: 'planChapters', folder: t.folder, note: '' })).rejects.toThrow('Try again when it has finished.')
     if (typeof other !== 'string') other()
-    await expect(t.runs.planJob({ kind: 'planChapters', folder: t.folder, count: 41, note: '' })).rejects.toThrow('from 1 to 40')
+    await expect(t.runs.planJob({ kind: 'planChapters', folder: t.folder, count: 101, note: '' })).rejects.toThrow('from 1 to 100')
     await expect(t.runs.planJob({ kind: 'redoChapter', folder: t.folder, chapterId: 'c-x', note: '' })).rejects.toThrow('note')
     expect(t.requests).toHaveLength(0)
   })

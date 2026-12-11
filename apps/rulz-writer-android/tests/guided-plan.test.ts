@@ -364,7 +364,7 @@ describe('phone chapter guide: jobs', () => {
   it('Redo needs a note; counts are kept inside the limits', () => {
     expect(plan.redoRequest(FOLDER, 'c1', '   ')).toBeNull()
     expect(plan.redoRequest(FOLDER, 'c1', 'darker')).toEqual({ kind: 'redoChapter', folder: FOLDER, chapterId: 'c1', note: 'darker' })
-    expect(plan.planChaptersRequest(FOLDER, 99, '')).toMatchObject({ count: 40 })
+    expect(plan.planChaptersRequest(FOLDER, 199, '')).toMatchObject({ count: 100 })
     expect(plan.planScenesRequest(FOLDER, 'c1', 0, '')).toMatchObject({ count: 1 })
     expect(plan.planScenesRequest(FOLDER, 'c1', 50, '')).toMatchObject({ count: 12 })
     expect(plan.planAllRequest(FOLDER, 'x'.repeat(5000)).kind).toBe('planAll')
@@ -542,10 +542,10 @@ describe('phone story size fields on the overview form', () => {
 
   it('refuses a value out of range or not a whole number before Save, and names the limits', () => {
     const cases: [Parameters<typeof form.setSizeText>[1], string, string][] = [
-      ['chapters', '41', 'Chapters must be a whole number from 1 to 40.'],
-      ['chapters', '0', 'Chapters must be a whole number from 1 to 40.'],
-      ['chapters', '2.5', 'Chapters must be a whole number from 1 to 40.'],
-      ['chapters', '', 'Chapters must be a whole number from 1 to 40.'],
+      ['chapters', '101', 'Chapters must be a whole number from 1 to 100.'],
+      ['chapters', '0', 'Chapters must be a whole number from 1 to 100.'],
+      ['chapters', '2.5', 'Chapters must be a whole number from 1 to 100.'],
+      ['chapters', '', 'Chapters must be a whole number from 1 to 100.'],
       ['scenesPerChapter', '13', 'Scenes per chapter must be a whole number from 1 to 12.'],
       ['wordsPerScene', '299', 'Words per scene must be a whole number from 300 to 10,000.'],
       ['wordsPerScene', 'lots', 'Words per scene must be a whole number from 300 to 10,000.']
@@ -591,11 +591,11 @@ describe('phone story size fields on the overview form', () => {
     // Nothing typed is sent again.
     expect(form.buildSaveRequest(FOLDER, useGuided.getState().form!).setupPatch).toBeUndefined()
     // An invalid number is not sent at all.
-    useGuided.getState().setSize('chapters', '99')
+    useGuided.getState().setSize('chapters', '199')
     const before = sent('guided:saveDoc').length
     expect(await useGuided.getState().save()).toBe(false)
     expect(sent('guided:saveDoc')).toHaveLength(before)
-    expect(useGuided.getState().formError).toBe('Chapters must be a whole number from 1 to 40.')
+    expect(useGuided.getState().formError).toBe('Chapters must be a whole number from 1 to 100.')
   })
 })
 
@@ -686,7 +686,7 @@ describe('a story change from another screen on a dirty form', () => {
 
   it('the plan sheet count text is clamped only when asked for', () => {
     expect(plan.planChaptersRequest(FOLDER, 30, '')).toMatchObject({ count: 30 })
-    expect(plan.planChaptersRequest(FOLDER, 130, '')).toMatchObject({ count: 40 })
+    expect(plan.planChaptersRequest(FOLDER, 130, '')).toMatchObject({ count: 100 })
   })
 })
 

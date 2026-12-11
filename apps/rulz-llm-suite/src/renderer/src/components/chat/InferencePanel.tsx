@@ -102,7 +102,7 @@ export function SamplingFields({
   )
 }
 
-const EFFORT_LABELS: Record<ReasoningEffort, string> = {
+export const EFFORT_LABELS: Record<ReasoningEffort, string> = {
   default: "Model's default",
   minimal: 'Minimal',
   low: 'Low',

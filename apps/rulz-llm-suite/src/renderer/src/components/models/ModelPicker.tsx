@@ -356,7 +356,7 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
             ))}
           </Select>
         </Field>
-        <LoadSettingsForm model={model} config={config} onChange={setConfig} estimate={estimate} remote={model.remote} hideApiSampling={!!scope} />
+        <LoadSettingsForm model={model} config={config} onChange={setConfig} estimate={estimate} remote={model.remote} hideApiSampling={!!scope} mode={scope ?? undefined} />
         <EstimateView estimate={estimate} />
         {scope && (
           <OwnSampling

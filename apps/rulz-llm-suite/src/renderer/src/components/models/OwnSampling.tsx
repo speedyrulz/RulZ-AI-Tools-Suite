@@ -98,6 +98,16 @@ export function OwnSampling({
           </button>
           {varietyOpen && <VarietyFields sampling={sampling} onChange={editSampling} supports={supports} />}
           {honoursThinking && <ThinkingFields sampling={sampling} onChange={editSampling} supports={supports} />}
+          {mode === 'writing' && (
+            <p className="text-xs text-muted">
+              Writing always runs with thinking off: a thinking model can spend the whole reply on reasoning and send back nothing.
+            </p>
+          )}
+          {mode === 'adventure' && (
+            <p className="text-xs text-muted">
+              Adventure always runs with thinking off: a thinking model can spend the whole reply on reasoning and send back nothing.
+            </p>
+          )}
         </div>
       ) : (
         <>

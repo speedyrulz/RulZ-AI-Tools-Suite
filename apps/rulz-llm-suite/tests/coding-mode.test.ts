@@ -190,10 +190,10 @@ describe('the chat request and the sampling fields of a mode', () => {
     }
     expect(sampling).toMatchObject({ temperature: DEFAULT_SAMPLING.temperature, dry_multiplier: 0.8, dry_penalty_last_n: 64, xtc_probability: 0.3 })
     expect(thinking).toEqual({ chat_template_kwargs: { enable_thinking: true }, reasoning_effort: 'high', thinking_budget_tokens: 512, reasoning_budget_message: 'wrap up' })
-    // Thinking off sends neither effort nor budget; auto sends nothing at all.
-    expect(samplingRequestFields({ ...busy, thinking: 'off' }).thinking).toEqual({ chat_template_kwargs: { enable_thinking: false } })
+    // Thinking off sends neither effort nor budget (only effort "none"); auto sends nothing at all.
+    expect(samplingRequestFields({ ...busy, thinking: 'off' }).thinking).toEqual({ chat_template_kwargs: { enable_thinking: false }, reasoning_effort: 'none' })
     expect(samplingRequestFields(DEFAULT_SAMPLING).thinking).toEqual({})
-    expect(samplingRequestFields(busy, true).thinking).toEqual({ chat_template_kwargs: { enable_thinking: false } })
+    expect(samplingRequestFields(busy, true).thinking).toEqual({ chat_template_kwargs: { enable_thinking: false }, reasoning_effort: 'none' })
   })
 })
 
