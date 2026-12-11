@@ -213,7 +213,10 @@ describe('the edit recipes: graph shapes', () => {
       expect(crop.inputs).toMatchObject({
         image: [loadId, 0], mask: [maskLoadId, 0], // mask_fill_holes off: a painted ring must not redraw the unpainted inside (pixels outside the mask never change)
         preresize: false, mask_fill_holes: false, mask_invert: false,
-        mask_expand_pixels: 8, mask_blend_pixels: 32, output_target_width: 1024, output_target_height: 1024
+        mask_expand_pixels: 8, mask_blend_pixels: 32, output_target_width: 1024, output_target_height: 1024,
+        // live test 2026-12-10: at 1.2 the crop was almost all mask and both families drew a whole new scene in it;
+        // at 3 the model sees the person around the mask and fills it to match
+        context_from_mask_extend_factor: 3
       })
       expect(cls(r, 'ImageScale'), id).toEqual([])
       const [encId, enc] = only(r, 'VAEEncode')

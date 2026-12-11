@@ -58,6 +58,25 @@ describe('ipc validation', () => {
     expect(calls.submit).toHaveLength(1)
   })
 
+  it('passes edit settings and the source picture through, and refuses refs that are not stored pictures', () => {
+    const { h, calls } = makeDeps()
+    const ref = 'input:' + 'a'.repeat(64)
+    const edit = {
+      ...batch,
+      sourceItemId: 'j-1',
+      settings: { ...settings, values: { prompt: 'cat', seed: 5, image: ref, mask: '', denoise: 0.6, maskGrow: 8, maskBlend: 32 } }
+    }
+    h['queue.submit'](edit)
+    const sent = calls.submit[0][0] as { sourceItemId?: string; settings: { values: Record<string, unknown> } }
+    expect(sent.sourceItemId).toBe('j-1')
+    expect(sent.settings.values).toMatchObject({ image: ref, mask: '', denoise: 0.6, maskGrow: 8, maskBlend: 32 })
+    for (const bad of ['C:/x.png', '../a.png', 'input:' + 'A'.repeat(64), 5]) {
+      expect(() => h['queue.submit']({ ...edit, settings: { ...edit.settings, values: { image: bad } } })).toThrow()
+    }
+    expect(() => h['queue.submit']({ ...edit, sourceItemId: '../x' })).toThrow()
+    expect(calls.submit).toHaveLength(1)
+  })
+
   it('checks ids, ratings and lists', () => {
     const { h } = makeDeps()
     expect(() => h['queue.cancel']('../x')).toThrow()
