@@ -618,7 +618,7 @@ export function actKey(name: string): string {
 /**
  * Why an act guide cannot be stored, as a sentence, or null when it can: split 'model' or 'author'; 1-20 acts; each
  * with a valid unique id ("" too with `newIds`: an act main gives an id), a name of 1-120 characters on one line (unique
- * by actKey) and a summary of 1-2,000 characters (both trimmed); with split 'author' a whole-number count 1-100 (with
+ * by actKey) and a summary of 1-4,000 characters (both trimmed; 1-2,000 in 0.59.0); with split 'author' a whole-number count 1-100 (with
  * 'model' the counts are not read). The sum of the counts is not checked here (authorPlanCheck does, when planning).
  */
 export function actGuideProblem(raw: unknown, opts: { newIds?: boolean } = {}): string | null {

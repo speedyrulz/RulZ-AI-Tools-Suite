@@ -724,7 +724,7 @@ export interface GuidedPlanFile {
 // ---------------------------------------------------------------------------------------------
 
 /** 1-20 acts; a name is one line of 1-120 characters, unique (trimmed, case folded); a summary 1-2,000; a count 1-100. */
-export const GUIDED_ACT_LIMITS = { acts: 20, name: 120, summary: 2000, chapters: 100 } as const
+export const GUIDED_ACT_LIMITS = { acts: 20, name: 120, summary: 4000, chapters: 100 } as const
 
 /** 'model' = the model divides the story's chapters among the acts; 'author' = each act has a count. */
 export type GuidedActSplit = 'model' | 'author'

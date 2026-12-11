@@ -4273,7 +4273,8 @@ the files, so an older desktop keeps the new keys and ignores them.
   ids) and the rules the check was made with; left out when there were neither.
 
 Limits (`GUIDED_ACT_LIMITS`, `GUIDED_CANON_LIMITS`): 1-20 acts; a name of 1-120 characters on one line, unique after
-trim and case folding; a summary of 1-2,000 characters; up to 50 rules, each one line of 1-500 characters, 10,000
+trim and case folding; a summary of 1-4,000 characters (1-2,000 in 0.59.0: Writer 0.11.0 reads a guide with a longer
+summary as no guide, so it shows none until it is updated); up to 50 rules, each one line of 1-500 characters, 10,000
 characters in all.
 
 Reading is lenient, writing strict. The files keep a stored value as it is (parsePlanFile and cleanSetup pass the keys
@@ -4480,7 +4481,7 @@ run time is the guard.
 `actGuideProblem` refuses with: "The act guide is missing.", 'Chapters per act must be "model" or "author".', "An act
 guide has 1 to 20 acts.", "An act is not valid.", "An act id is not valid.", "An act is listed twice.", "Every act
 needs a name of 1 to 120 characters on one line.", "Two acts have the same name: {name}.", "Say what happens in every
-act, in 1 to 2,000 characters.", "Each act's chapters must be a whole number from 1 to 100."
+act, in 1 to 4,000 characters." (2,000 in 0.59.0), "Each act's chapters must be a whole number from 1 to 100."
 
 Job warnings: "Two acts were called "{name}"; the second was left out.", "The act "{name}" has no description yet.",
 "{n} act(s) without a name was/were left out.", "The model gave {n} acts; the first {max} were kept.", "A chapter named

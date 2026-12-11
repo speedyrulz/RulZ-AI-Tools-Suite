@@ -206,8 +206,8 @@ describe('the act guide: validation and reading', () => {
       [{ split: 'model', list: [act(A1, 'x'.repeat(121))] }, 'Every act needs a name of 1 to 120 characters on one line.'],
       [{ split: 'model', list: [act(A1, 'Two\nlines')] }, 'Every act needs a name of 1 to 120 characters on one line.'],
       [{ split: 'model', list: [act(A1, 'Storm'), act(A2, ' storm ')] }, 'Two acts have the same name: storm.'],
-      [{ split: 'model', list: [act(A1, 'X', null, ' ')] }, 'Say what happens in every act, in 1 to 2,000 characters.'],
-      [{ split: 'model', list: [act(A1, 'X', null, 'x'.repeat(2001))] }, 'Say what happens in every act, in 1 to 2,000 characters.'],
+      [{ split: 'model', list: [act(A1, 'X', null, ' ')] }, 'Say what happens in every act, in 1 to 4,000 characters.'],
+      [{ split: 'model', list: [act(A1, 'X', null, 'x'.repeat(4001))] }, 'Say what happens in every act, in 1 to 4,000 characters.'],
       [{ split: 'author', list: [act(A1, 'X', null)] }, "Each act's chapters must be a whole number from 1 to 100."],
       [{ split: 'author', list: [act(A1, 'X', 0)] }, "Each act's chapters must be a whole number from 1 to 100."],
       [{ split: 'author', list: [act(A1, 'X', 101)] }, "Each act's chapters must be a whole number from 1 to 100."],
@@ -217,6 +217,9 @@ describe('the act guide: validation and reading', () => {
     // A new act ("" id) only where main gives ids; split 'model' does not read the counts.
     expect(actGuideProblem({ split: 'model', list: [act('', 'X')] }, { newIds: true })).toBeNull()
     expect(actGuideProblem({ split: 'model', list: [act(A1, 'X', 'many' as never)] })).toBeNull()
+    // What happens in an act: up to 4,000 characters since 0.60.0 (2,000 in 0.59.0), counted after trimming.
+    expect(actGuideProblem({ split: 'model', list: [act(A1, 'X', null, 'x'.repeat(4000))] })).toBeNull()
+    expect(actGuideProblem({ split: 'model', list: [act(A1, 'X', null, ` ${'x'.repeat(4000)} `)] })).toBeNull()
     expect(newActId()).toMatch(/^a-[0-9a-z]{10}$/)
   })
 
