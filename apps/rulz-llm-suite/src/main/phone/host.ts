@@ -29,7 +29,8 @@ export interface PhoneService {
   /** What the phone server talks to (tests build their own server on it). */
   host: PhoneHost
   /** Sends an event to every connected phone (only PHONE_EVENTS channels are delivered). */
-  emit<K extends PhoneEventChannel>(channel: K, payload: PhoneEvents[K]): void
+  /** `folder`: a guided:* event's project (S3); its payload's `folder` is used when it is left out. */
+  emit<K extends PhoneEventChannel>(channel: K, payload: PhoneEvents[K], folder?: string): void
   /** `fn(owner)` runs when a phone connection ends (owner = 'phone:<clientId>'); for services holding per-phone state. */
   onRelease(fn: (owner: string) => void | Promise<void>): void
 }
@@ -41,7 +42,7 @@ export function createPhoneService(setup: PhoneSetup): PhoneService {
   })
   handlers.registerAll(novelPhoneHandlers(setup.novel))
 
-  const listeners = new Set<(channel: string, payload: unknown) => void>()
+  const listeners = new Set<(channel: string, payload: unknown, folder?: string) => void>()
   const releasers: ((owner: string) => void | Promise<void>)[] = [(owner) => setup.novel.releaseOwner(owner)]
 
   /** Owners whose connection has ended; ids are never reused. */
@@ -66,6 +67,8 @@ export function createPhoneService(setup: PhoneSetup): PhoneService {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
+    // S3: guided events go only to the phones holding their project (server.ts send).
+    ownsProject: (owner, folder) => setup.novel.ownersOf(folder).includes(owner),
     release: async (owner) => {
       closed.add(owner)
       await release(owner)
@@ -77,7 +80,7 @@ export function createPhoneService(setup: PhoneSetup): PhoneService {
     handlers,
     access,
     host,
-    emit: (channel, payload) => listeners.forEach((l) => l(channel, payload)),
+    emit: (channel, payload, folder) => listeners.forEach((l) => l(channel, payload, folder)),
     onRelease: (fn) => void releasers.push(fn)
   }
 }

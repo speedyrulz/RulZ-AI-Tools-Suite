@@ -1,6 +1,6 @@
 // Outline logic for the Writing mode: ids, file names and the ops that change outline.json. Pure, so the
 // main process applies them and the tests can run them without files (data safety rule 7, 10).
-import { NOVEL_FORMAT, type NovelChapter, type NovelOutline, type NovelScene, type OutlineOp, type SceneStatus } from './novel'
+import { NOVEL_FORMAT, type NovelChapter, type NovelOutline, type NovelScene, type OutlineExpect, type OutlineOp, type SceneStatus } from './novel'
 
 const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz'
 
@@ -67,6 +67,125 @@ export function findScene(
 export function findChapter(outline: NovelOutline, chapterId: string): { chapter: NovelChapter; chapterIndex: number } | null {
   const chapterIndex = outline.chapters.findIndex((c) => c.id === chapterId)
   return chapterIndex >= 0 ? { chapter: outline.chapters[chapterIndex], chapterIndex } : null
+}
+
+// ---------------------------------------------------------------------------------------------
+// Blank placeholders (guided-writing-design.md 10.1)
+// ---------------------------------------------------------------------------------------------
+
+/** The scene file's key in NovelProjectState.words. */
+function wordsKey(scene: Pick<NovelScene, 'file'>): string {
+  return `manuscript/${scene.file}`
+}
+
+/**
+ * A blank scene: no beats, summary or summaryOf, no pov, nobody present, nothing sticky, and no words in its file
+ * (`words`, the same count as NovelProjectState.words). The title does not count. The store adds one check pure code
+ * cannot make: a scene whose file has an unsaved-edit journal is not blank.
+ */
+export function isBlankScene(scene: NovelScene, words: number): boolean {
+  return (
+    scene.beats.trim() === '' &&
+    scene.summary.trim() === '' &&
+    scene.summaryOf === '' &&
+    scene.pov === null &&
+    scene.present.length === 0 &&
+    scene.sticky.length === 0 &&
+    !(words > 0)
+  )
+}
+
+const DEFAULT_CHAPTER_TITLE = /^(chapter \d+|untitled chapter)$/i
+
+/**
+ * A blank chapter: no synopsis (summary) or act, a default title ("Chapter 3", "Untitled chapter") and only blank
+ * scenes. `words` is NovelProjectState.words (keys "manuscript/<file>").
+ * S3: a scene in `started` (guided work: a version, a submitted round or an approval; guided-writing-design.md 11.1)
+ * is never blank, so its chapter is not blank either.
+ */
+export function isBlankChapter(chapter: NovelChapter, words: Record<string, number>, started?: ReadonlySet<string>): boolean {
+  return (
+    chapter.summary.trim() === '' &&
+    chapter.act.trim() === '' &&
+    DEFAULT_CHAPTER_TITLE.test(chapter.title.trim()) &&
+    chapter.scenes.every((s) => !started?.has(s.id) && isBlankScene(s, words[wordsKey(s)] ?? 0))
+  )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Compare-and-set (guided-writing-design.md 10.2)
+// ---------------------------------------------------------------------------------------------
+
+export const OUTLINE_CONFLICT_MESSAGE = 'This part of the outline was changed on another screen. It has been reloaded.'
+
+/** A failed OutlineExpect, or a removeBlank* target that is not blank. The message starts with OUTLINE_CONFLICT_MESSAGE. */
+export class OutlineConflictError extends Error {
+  constructor(detail: string) {
+    super(detail ? `${OUTLINE_CONFLICT_MESSAGE} ${detail}` : OUTLINE_CONFLICT_MESSAGE)
+    this.name = 'OutlineConflictError'
+  }
+}
+
+/** For callers over IPC, which get only the message (often with a prefix such as "Error invoking remote method"). */
+export function isOutlineConflict(message: string): boolean {
+  return typeof message === 'string' && message.includes(OUTLINE_CONFLICT_MESSAGE)
+}
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    return a.every((v, i) => deepEqual(v, b[i]))
+  }
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  const ka = Object.keys(a)
+  const kb = Object.keys(b)
+  if (ka.length !== kb.length) return false
+  return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+}
+
+const SCENE_FIELDS = new Set(['title', 'beats', 'summary', 'summaryOf', 'status', 'pov', 'present', 'sticky', 'targetWords'])
+const CHAPTER_FIELDS = new Set(['title', 'act', 'summary', 'summaryOf'])
+
+/**
+ * Checks every expectation against the outline. Throws OutlineConflictError on the first one that does not hold
+ * (a scene or chapter that is gone counts as changed), and a plain Error for a malformed expectation.
+ */
+export function checkOutlineExpect(outline: NovelOutline, expect: OutlineExpect[]): void {
+  for (const e of expect) {
+    const x = e as Record<string, unknown>
+    if (typeof x.scene === 'string') {
+      if (typeof x.field !== 'string' || !SCENE_FIELDS.has(x.field)) throw new Error(`"${String(x.field)}" is not a scene field.`)
+      const f = findScene(outline, x.scene)
+      if (!f) throw new OutlineConflictError(`The scene "${x.scene}" is no longer in the outline.`)
+      if (!deepEqual((f.scene as unknown as Record<string, unknown>)[x.field], x.value)) {
+        throw new OutlineConflictError(`The ${x.field} of the scene "${f.scene.title}" changed.`)
+      }
+    } else if (typeof x.chapter === 'string') {
+      if (typeof x.field !== 'string' || !CHAPTER_FIELDS.has(x.field)) throw new Error(`"${String(x.field)}" is not a chapter field.`)
+      const f = findChapter(outline, x.chapter)
+      if (!f) throw new OutlineConflictError(`The chapter "${x.chapter}" is no longer in the outline.`)
+      if (!deepEqual((f.chapter as unknown as Record<string, unknown>)[x.field], x.value)) {
+        throw new OutlineConflictError(`The ${x.field} of the chapter "${f.chapter.title}" changed.`)
+      }
+    } else if (typeof x.chapterScenes === 'string') {
+      if (!Array.isArray(x.sceneIds) || x.sceneIds.some((id) => typeof id !== 'string')) throw new Error('sceneIds must be a list of ids.')
+      const f = findChapter(outline, x.chapterScenes)
+      if (!f) throw new OutlineConflictError(`The chapter "${x.chapterScenes}" is no longer in the outline.`)
+      if (!deepEqual(f.chapter.scenes.map((s) => s.id), x.sceneIds)) {
+        throw new OutlineConflictError(`The scenes of the chapter "${f.chapter.title}" changed.`)
+      }
+    } else if (typeof x.file === 'string') {
+      // S3 file expectation: only its shape is checked here. The store compares the byte hash itself, holding the
+      // file's lock (guided-writing-design.md 11.5); pure code cannot read the file.
+      if (!/^manuscript\/[^/\\]+$/.test(x.file) || !validSceneFile(x.file.slice('manuscript/'.length))) {
+        throw new Error(`"${x.file}" is not a scene file.`)
+      }
+      if (typeof x.hash !== 'string') throw new Error('A file expectation needs the hash.')
+    } else {
+      throw new Error('That is not an outline expectation.')
+    }
+  }
 }
 
 const STATUSES: SceneStatus[] = ['idea', 'beats', 'draft', 'revised']
@@ -166,12 +285,32 @@ function setChapterField(chapter: NovelChapter, field: string, value: unknown): 
 
 /**
  * Applies `ops` in order to a copy of the outline. `existingFiles` are the file names in manuscript\ (used
- * to keep new scene names unique and to check adoptFile). Returns the new outline and the names of the empty
- * scene files the caller must create. Throws Error with a plain message on a bad op; the input is untouched.
+ * to keep new scene names unique and to check adoptFile). Returns the new outline, the names of the empty
+ * scene files the caller must create, and the file names of the scenes removeBlankScene / removeBlankChapter took
+ * out (the caller deletes each one that is still 0 bytes). Throws Error with a plain message on a bad op; the input
+ * is untouched.
+ *
+ * `opts.nonEmptyFiles`: scene file names (as in `existingFiles`, compared ignoring case) whose file has words or an
+ * unsaved-edit journal. A removeBlank* target with such a file is not blank: the whole call throws
+ * OutlineConflictError.
  */
-export function applyOutlineOps(outline: NovelOutline, ops: OutlineOp[], existingFiles: string[]): { outline: NovelOutline; createdFiles: string[] } {
+export function applyOutlineOps(
+  outline: NovelOutline,
+  ops: OutlineOp[],
+  existingFiles: string[],
+  opts?: { nonEmptyFiles?: ReadonlySet<string> }
+): { outline: NovelOutline; createdFiles: string[]; removedFiles: string[] } {
   const out: NovelOutline = structuredClone(outline)
   const createdFiles: string[] = []
+  const removedFiles: string[] = []
+  const nonEmpty = new Set([...(opts?.nonEmptyFiles ?? [])].map((f) => f.toLowerCase()))
+  const wordsOf = (scene: NovelScene): number => (nonEmpty.has(scene.file.toLowerCase()) ? 1 : 0)
+  const dropFile = (file: string): void => {
+    // A scene added and removed in the same call: its file was never made, so it is neither created nor removed.
+    const made = createdFiles.indexOf(file)
+    if (made >= 0) createdFiles.splice(made, 1)
+    else removedFiles.push(file)
+  }
   const usedNames = (): string[] => [...existingFiles, ...createdFiles, ...allSceneFiles(out)]
   const needScene = (id: string): NonNullable<ReturnType<typeof findScene>> => {
     const f = findScene(out, id)
@@ -243,13 +382,30 @@ export function applyOutlineOps(outline: NovelOutline, ops: OutlineOp[], existin
         chapter.scenes.splice(clampIndex(op.index, chapter.scenes.length), 0, scene)
         break
       }
+      case 'removeBlankScene': {
+        const f = needScene(op.sceneId)
+        if (!isBlankScene(f.scene, wordsOf(f.scene))) throw new OutlineConflictError(`The scene "${f.scene.title}" is no longer empty.`)
+        if (f.chapter.scenes.length === 1) throw new Error('A chapter needs at least one scene, so its last scene cannot be removed.')
+        f.chapter.scenes.splice(f.sceneIndex, 1)
+        dropFile(f.scene.file)
+        break
+      }
+      case 'removeBlankChapter': {
+        const f = needChapter(op.chapterId)
+        const words: Record<string, number> = {}
+        for (const s of f.chapter.scenes) words[wordsKey(s)] = wordsOf(s)
+        if (!isBlankChapter(f.chapter, words)) throw new OutlineConflictError(`The chapter "${f.chapter.title}" is no longer empty.`)
+        out.chapters.splice(f.chapterIndex, 1)
+        for (const s of f.chapter.scenes) dropFile(s.file)
+        break
+      }
       default: {
         const unknown = (op as { op?: unknown }).op
         throw new Error(`"${String(unknown)}" is not an outline operation.`)
       }
     }
   }
-  return { outline: out, createdFiles }
+  return { outline: out, createdFiles, removedFiles }
 }
 
 /** Removes a scene (the last scene of a chapter is refused: delete the chapter). Used by the trash. */

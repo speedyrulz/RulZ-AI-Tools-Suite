@@ -1,0 +1,130 @@
+// Studio's settings file: <userData>/settings.json. Read once at start, written atomically at every change.
+import { randomBytes, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import type { StudioSettings } from '@shared/types'
+import { isRecord, parseGpu, parseJobSettings } from './validate'
+
+export const DEFAULT_RAM_MARGIN_GIB = 12
+
+export interface SettingsDeps {
+  /** <Pictures>\RulZ Studio */
+  defaultLibraryDir: string
+  newClientId?: () => string
+  now?: () => number
+}
+
+function clamp(v: unknown, min: number, max: number, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback
+}
+
+function manualList(v: unknown): StudioSettings['manualServers'] {
+  if (!Array.isArray(v)) return []
+  const out: StudioSettings['manualServers'] = []
+  for (const raw of v) {
+    if (!isRecord(raw) || typeof raw.url !== 'string' || !raw.url) continue
+    const s: StudioSettings['manualServers'][number] = {
+      name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 80) : raw.url,
+      url: raw.url
+    }
+    if (typeof raw.wslComfyRoot === 'string' && raw.wslComfyRoot) s.wslComfyRoot = raw.wslComfyRoot
+    if (typeof raw.wslDistro === 'string' && raw.wslDistro) s.wslDistro = raw.wslDistro
+    if (!out.some((o) => o.url === s.url)) out.push(s)
+  }
+  return out
+}
+
+function lastOf(v: unknown): StudioSettings['last'] {
+  if (!isRecord(v)) return undefined
+  try {
+    const seedMode = v.seedMode
+    if (seedMode !== 'random' && seedMode !== 'fixed' && seedMode !== 'increment') return undefined
+    const count = typeof v.count === 'number' && Number.isInteger(v.count) && v.count >= 1 && v.count <= 64 ? v.count : 1
+    return {
+      recipeId: String(v.recipeId),
+      settings: parseJobSettings(v.settings),
+      count,
+      seedMode,
+      gpu: parseGpu(v.gpu)
+    }
+  } catch {
+    return undefined // a damaged "last used" is simply forgotten
+  }
+}
+
+/** Fills defaults and clamps every field of an untrusted settings object. */
+export function normalizeSettings(raw: unknown, deps: SettingsDeps): StudioSettings {
+  const r = isRecord(raw) ? raw : {}
+  const out: StudioSettings = {
+    theme: r.theme === 'light' ? 'light' : 'dark',
+    libraryDir: typeof r.libraryDir === 'string' && r.libraryDir.trim() ? r.libraryDir : deps.defaultLibraryDir,
+    clientId: typeof r.clientId === 'string' && r.clientId.length >= 8 ? r.clientId : (deps.newClientId ?? randomUUID)(),
+    manualServers: manualList(r.manualServers),
+    disabledServerIds: Array.isArray(r.disabledServerIds)
+      ? r.disabledServerIds.filter((x): x is string => typeof x === 'string').slice(0, 200)
+      : [],
+    ramMarginGiB: clamp(r.ramMarginGiB, 0, 512, DEFAULT_RAM_MARGIN_GIB),
+    defaultGpu: 'both'
+  }
+  try {
+    out.defaultGpu = parseGpu(r.defaultGpu ?? 'both')
+  } catch {
+    /* keep 'both' */
+  }
+  const last = lastOf(r.last)
+  if (last) out.last = last
+  return out
+}
+
+export interface SettingsStore {
+  /** True when no settings file existed at load (the first start). */
+  readonly firstStart: boolean
+  get(): StudioSettings
+  set(patch: Partial<StudioSettings>): StudioSettings
+}
+
+function writeAtomic(file: string, text: string): void {
+  mkdirSync(dirname(file), { recursive: true })
+  const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`
+  writeFileSync(tmp, text, 'utf8')
+  renameSync(tmp, file)
+}
+
+export function loadSettings(file: string, deps: SettingsDeps): SettingsStore {
+  const now = deps.now ?? Date.now
+  let raw: unknown
+  let firstStart = false
+  if (!existsSync(file)) firstStart = true
+  else {
+    try {
+      raw = JSON.parse(readFileSync(file, 'utf8'))
+    } catch {
+      // Keep the unreadable file for the user, then start with defaults.
+      try {
+        renameSync(file, `${file}.bad-${now()}`)
+      } catch {
+        /* nothing more to do */
+      }
+    }
+  }
+  let current = normalizeSettings(raw, deps)
+  const write = (s: StudioSettings): void => writeAtomic(file, `${JSON.stringify(s, null, 2)}\n`)
+  // The client id is made once and kept: write it (and everything else) right away.
+  if (firstStart || !isRecord(raw) || raw.clientId !== current.clientId) {
+    try {
+      write(current)
+    } catch {
+      /* read-only profile: carry on in memory */
+    }
+  }
+  return {
+    firstStart,
+    get: () => structuredClone(current),
+    set(patch) {
+      const next = normalizeSettings({ ...current, ...patch, clientId: current.clientId }, deps)
+      write(next) // memory changes only after the file is safely in place
+      current = next
+      return structuredClone(current)
+    }
+  }
+}

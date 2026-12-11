@@ -26,7 +26,7 @@ from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, Plain
                                  Response)
 from starlette.websockets import WebSocket
 
-from . import linkroutes, live, runactions, runroutes, runview, schema, security, state, trainroutes
+from . import linkroutes, live, modelroutes, runactions, runroutes, runview, schema, security, state, trainroutes
 from .draft import MAX_BODY, Draft
 from .runlist import RunLister
 from .runs import Resolver, contained
@@ -302,6 +302,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
     trainroutes.register(api, ui, json_body=json_body, read_json=read_json, no_store=NO_STORE)
     runactions.register(api, ui, json_body=json_body, no_store=NO_STORE)
     linkroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
+    modelroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
 
     @api.api_route("/{rest:path}", methods=ALL_METHODS, include_in_schema=False)
     def api_unknown(rest: str) -> Response:

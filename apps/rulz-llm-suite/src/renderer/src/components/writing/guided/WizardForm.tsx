@@ -1,6 +1,6 @@
 import { ArrowLeft, CircleCheck, FileText, LoaderCircle, MessageCircleQuestion, Save, Sparkles, TriangleAlert, Wand2, X } from 'lucide-react'
-import { useState } from 'react'
-import type { GuidedLength, GuidedPlanning } from '@shared/guided'
+import { useEffect, useState } from 'react'
+import { GUIDED_SIZE_KEYS, GUIDED_SIZE_LABELS, GUIDED_SIZE_LIMITS, type GuidedLength, type GuidedPlanning } from '@shared/guided'
 import { GUIDED_TEMPLATES, type GuidedEndingChoice, type GuidedField } from '@shared/guidedTemplates'
 import {
   ENDING_LABELS,
@@ -8,10 +8,13 @@ import {
   PLANNING_LABELS,
   emptyFieldIds,
   isDirty,
-  needsName
+  longSceneNote,
+  needsName,
+  shownSize,
+  sizeProblem
 } from '../../../lib/guidedForm'
 import { cn } from '../../../lib/format'
-import { activeJobOf, useGuided, type GuidedDraft } from '../../../stores/guided'
+import { activeJobOf, activePlanJobOf, useGuided, type GuidedDraft } from '../../../stores/guided'
 import { useNovel } from '../../../stores/novel'
 import { Button, Field, Input, Select, Textarea } from '../../ui'
 import { JobStrip } from './JobStrip'
@@ -157,10 +160,22 @@ function DescribeStyle({ d, busy }: { d: GuidedDraft; busy: boolean }) {
 
 export function WizardForm({ draftKey }: { draftKey: string }) {
   const d = useGuided((s) => s.drafts[draftKey])
-  const busy = useGuided((s) => activeJobOf(s.jobs, s.folder) !== null)
+  const busy = useGuided((s) => activeJobOf(s.jobs, s.folder) !== null || activePlanJobOf(s.planJobs, s.folder) !== null)
+  const focusField = useGuided((s) => s.focusField)
   const storyRev = useGuided((s) => s.story?.rev ?? null)
   const scenesWritten = useNovel((s) => (s.state ? Object.values(s.state.words).some((n) => n > 0) : false))
   const blocked = useNovel((s) => s.state?.blocked ?? null)
+  const ready = !!d && !d.loading && !d.loadError
+  // Fix it and Open name a field: scroll to it and focus it once the form is shown.
+  useEffect(() => {
+    if (!ready || !focusField || focusField.key !== draftKey) return
+    const el = document.getElementById(`${draftKey}-${focusField.fieldId}`)
+    if (el) {
+      el.scrollIntoView({ block: 'center' })
+      el.focus()
+    }
+    useGuided.getState().clearFocusField()
+  }, [ready, focusField, draftKey])
   if (!d) return null
   const store = useGuided.getState()
   const tpl = GUIDED_TEMPLATES[d.template]
@@ -275,7 +290,7 @@ export function WizardForm({ draftKey }: { draftKey: string }) {
                 <Input aria-label="Point of view and tense" value={d.form.povTense} disabled={locked} placeholder="Close third, past tense" onChange={(e) => store.setForm(d.key, { povTense: e.target.value })} />
               </Field>
               <Field label="Story length">
-                <Select aria-label="Story length" value={d.form.length} disabled={locked} onChange={(e) => store.setForm(d.key, { length: e.target.value as GuidedLength })}>
+                <Select aria-label="Story length" value={d.form.length} disabled={locked} onChange={(e) => store.setLength(d.key, e.target.value as GuidedLength)}>
                   {(Object.keys(LENGTH_LABELS) as GuidedLength[]).map((k) => (
                     <option key={k} value={k}>
                       {LENGTH_LABELS[k]}
@@ -283,6 +298,43 @@ export function WizardForm({ draftKey }: { draftKey: string }) {
                   ))}
                 </Select>
               </Field>
+              <div className="space-y-1.5" role="group" aria-label="Story size">
+                <div className="grid grid-cols-3 gap-3">
+                  {GUIDED_SIZE_KEYS.map((key) => {
+                    const problem = sizeProblem(d.form, key)
+                    const own = d.form.size[key] !== null
+                    const [min, max] = GUIDED_SIZE_LIMITS[key]
+                    return (
+                      <div key={key} className="space-y-1">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <label htmlFor={`${d.key}-size-${key}`} className="text-[13px]">
+                            {GUIDED_SIZE_LABELS[key]}
+                          </label>
+                          {own && (
+                            <button type="button" className="text-[11px] text-link hover:underline disabled:opacity-45" disabled={locked} onClick={() => store.resetSize(d.key, key)}>
+                              Use default
+                            </button>
+                          )}
+                        </div>
+                        <Input
+                          id={`${d.key}-size-${key}`}
+                          inputMode="numeric"
+                          className="tabular-nums"
+                          value={shownSize(d.form, key)}
+                          disabled={locked}
+                          aria-invalid={problem ? true : undefined}
+                          aria-describedby={`${d.key}-size-${key}-hint`}
+                          onChange={(e) => store.setSize(d.key, key, e.target.value)}
+                        />
+                        <div id={`${d.key}-size-${key}-hint`} className={cn('text-[11px]', problem ? 'text-danger-text' : 'text-faint')}>
+                          {problem ?? `${min.toLocaleString('en-US')} to ${max.toLocaleString('en-US')}${own ? '' : ', from the length'}`}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+                {longSceneNote(d.form) && <p className="text-xs text-faint">{longSceneNote(d.form)}</p>}
+              </div>
               <Field label="Planning style" hint={scenesWritten ? 'Fixed once a scene has words' : undefined}>
                 <Select aria-label="Planning style" value={d.form.planning} disabled={locked || scenesWritten} onChange={(e) => store.setForm(d.key, { planning: e.target.value as GuidedPlanning })}>
                   {(Object.keys(PLANNING_LABELS) as GuidedPlanning[]).map((k) => (

@@ -16,7 +16,7 @@ export function registerNovelIpc(store: NovelStore, onFlushDone: () => void): vo
   handle('novel:saveFile', (req) => win(() => store.saveFile(req)))
   handle('novel:journal', (folder, path, text, baseHash) => store.journal(folder, path, text, baseHash))
   handle('novel:discardJournal', (folder, path) => store.discardJournal(folder, path))
-  handle('novel:outlinePatch', (folder, ops) => win(() => store.outlinePatch(folder, ops)))
+  handle('novel:outlinePatch', (folder, ops, expect) => win(() => store.outlinePatch(folder, ops, expect)))
   handle('novel:projectPatch', (folder, patch) => win(() => store.projectPatch(folder, patch)))
   handle('novel:createEntry', (folder, name, kind) => win(() => store.createEntry(folder, name, kind)))
   handle('novel:deleteScene', (folder, sceneId) => win(() => store.deleteScene(folder, sceneId)))

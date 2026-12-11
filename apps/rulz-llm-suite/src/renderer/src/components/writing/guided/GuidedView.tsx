@@ -2,10 +2,14 @@ import { FolderOpen, LoaderCircle, TriangleAlert } from 'lucide-react'
 import { useEffect } from 'react'
 import { invoke } from '../../../lib/api'
 import { useGuided } from '../../../stores/guided'
+import { useGuidedScene } from '../../../stores/guidedScene'
 import { useNovel } from '../../../stores/novel'
 import { Button } from '../../ui'
+import { ChapterGuide } from './ChapterGuide'
 import { Checklist } from './Checklist'
 import { EntryList } from './EntryList'
+import { ReadyToWrite, WritePane } from './ReadyToWrite'
+import { SceneLoop } from './SceneLoop'
 import { WizardForm } from './WizardForm'
 
 /** Path of guided.json with the separator the folder uses, for Show in folder. */
@@ -31,6 +35,11 @@ export function GuidedView() {
   useEffect(() => {
     if (story && !pane) useGuided.getState().ensurePane()
   }, [story, pane])
+
+  // The scene store follows the open project; its events and list are ready before a scene is opened.
+  useEffect(() => {
+    void useGuidedScene.getState().init()
+  }, [])
 
   if (!folder) return null
   if (!loaded)
@@ -84,6 +93,14 @@ export function GuidedView() {
           </div>
         )}
         {pane?.kind === 'wizard' && <WizardForm key={pane.key} draftKey={pane.key} />}
+        {pane?.kind === 'chapters' && <ChapterGuide />}
+        {pane?.kind === 'ready' && <ReadyToWrite />}
+        {pane?.kind === 'write' && <WritePane />}
+        {pane?.kind === 'scene' && (
+          <div className="h-full overflow-y-auto">
+            <SceneLoop key={pane.sceneId} sceneId={pane.sceneId} />
+          </div>
+        )}
       </div>
     </div>
   )

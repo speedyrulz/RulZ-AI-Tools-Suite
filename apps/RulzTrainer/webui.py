@@ -40,12 +40,13 @@ from rulztrainer.config import (AUTOMAGIC, KEEL, SCHEDULE_FREE, alpha_differs, a
                                 PRESET_PROBE_PROMPTS, TrainConfig, mp_to_side, side_to_mp)
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
-from rulztrainer.train_queue import TrainQueue
+from rulztrainer.train_queue import StartDeferred, TrainQueue
 from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
 from rulztrainer import modellink
+from rulztrainer import modelstore  # deleting downloaded models on a rental: every start holds its lock briefly
 from rulztrainer.dataset import skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
 from rulztrainer.pictures import to_rgb
@@ -226,7 +227,16 @@ def size_aspect(width: int, height: int) -> tuple[str, float]:
 
 
 def download_files(cfg: TrainConfig) -> str:
-    """Download (or find in the cache) the single files and turbo LoRA a config leaves to Comfy-Org. Runs in a worker."""
+    """Download (or find in the cache) the single files and turbo LoRA a config leaves to Comfy-Org. Runs in a worker.
+    Marked as model work (rulztrainer.modelstore.activity): no deletion of downloaded models runs beside it."""
+    try:
+        with modelstore.activity("a model download from the WebUI"):
+            return _download_files(cfg)
+    except modelstore.CleanupBusy as e:
+        return f"Download not started: {e}"
+
+
+def _download_files(cfg: TrainConfig) -> str:
     from rulztrainer.comfy_files import planned_downloads, resolve_downloads
 
     try:
@@ -262,6 +272,7 @@ NOTIFIER = None  # rulz_notify.Notifier, created by notifier() on first use
 _FLEET_READER = None  # rulz_notify.FleetEventReader for fleet().home
 _slow_sent: dict = {"key": None}  # (job folder, level, step) of the last run_slow message sent
 _queue_empty: dict = {"was": None}  # was the queue empty on the last tick (None: not seen yet; no message at startup)
+_cleanup_waited: dict = {"said": False}  # the queue's "models are being deleted, waiting" line was printed
 
 
 def notify_settings() -> dict:
@@ -700,9 +711,16 @@ def keep_earlier_logs(job_dir: Path) -> str | None:
     return None
 
 
-def start_training(cfg: TrainConfig) -> str:
-    with JOB.start_lock:
-        return _start_training(cfg)
+def start_training(cfg: TrainConfig, defer: bool = False) -> str:
+    """defer: the queue's start (StartDeferred while models are being deleted: _start_run). The model cleanup lock is
+    taken before the start lock (the order every holder of both takes: _start_run)."""
+    try:
+        with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT), JOB.start_lock:
+            return _start_training(cfg, defer=defer)
+    except modelstore.CleanupBusy as e:
+        if defer:
+            raise StartDeferred(str(e)) from None
+        return f"Not started: {e}"
 
 
 def start_training_result(cfg: TrainConfig) -> dict:
@@ -710,17 +728,25 @@ def start_training_result(cfg: TrainConfig) -> dict:
     "message": start_training's text, "job_dir": the started run's folder or None}. The same checks and the same
     start, under the same lock. An exception after the process was started (recording the job) does not hide that it
     started: {"ok": True, ..., "notice": what failed}; one before it passes to the caller."""
-    with JOB.start_lock:
-        before = JOB.proc
-        try:
-            return _start_run(cfg)
-        except Exception as e:
-            proc = JOB.proc
-            if proc is None or proc is before:
-                raise
-            return {"ok": True, "message": f"Started job '{cfg.job_name}' (pid {proc.pid}).",
-                    "job_dir": JOB.job_dir, "notice": f"The run started, but recording it failed: "
-                                                      f"{type(e).__name__}: {e}"}
+    try:
+        guard = modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT)
+        guard.__enter__()  # (before the start lock: the order every holder of both takes)
+    except modelstore.CleanupBusy as e:
+        return {"ok": False, "message": f"Not started: {e}", "job_dir": None}
+    try:
+        with JOB.start_lock:
+            before = JOB.proc
+            try:
+                return _start_run(cfg)
+            except Exception as e:
+                proc = JOB.proc
+                if proc is None or proc is before:
+                    raise
+                return {"ok": True, "message": f"Started job '{cfg.job_name}' (pid {proc.pid}).",
+                        "job_dir": JOB.job_dir, "notice": f"The run started, but recording it failed: "
+                                                          f"{type(e).__name__}: {e}"}
+    finally:
+        guard.__exit__(None, None, None)
 
 
 def start_checks(cfg: TrainConfig, recovery_note: str | None = None, *, reattach: bool = True, merge_issues=None,
@@ -811,14 +837,29 @@ def start_refusal(cfg: TrainConfig, recovery_note: str | None = None, **kw) -> s
     return next(start_checks(cfg, recovery_note, **kw), None)
 
 
-def _start_training(cfg: TrainConfig, recovery_note: str | None = None) -> str:
+def _start_training(cfg: TrainConfig, recovery_note: str | None = None, defer: bool = False) -> str:
     """Start a run. recovery_note: the start is out-of-memory recovery's (oom_recovery), and the new train.log opens
-    with this note; any other start begins with no recovery tries."""
-    return _start_run(cfg, recovery_note)["message"]
+    with this note; any other start begins with no recovery tries. defer: see _start_run."""
+    return _start_run(cfg, recovery_note, defer=defer)["message"]
 
 
-def _start_run(cfg: TrainConfig, recovery_note: str | None = None) -> dict:
-    """_start_training with the started run's folder: {"ok", "message", "job_dir"} (start_training_result)."""
+def _start_run(cfg: TrainConfig, recovery_note: str | None = None, defer: bool = False) -> dict:
+    """_start_training with the started run's folder: {"ok", "message", "job_dir"} (start_training_result). The checks
+    and the start hold the model cleanup lock (rulztrainer.modelstore), so a deletion of downloaded models on a rental
+    never runs beside a run's start. Every caller takes that lock before the start lock (it is re-entrant, so this
+    hold is then a no-op); taken here first it could only wait while holding the start lock. While a deletion runs
+    the start waits a few seconds, then refuses; defer=True (the queue) raises StartDeferred instead, so the run stays
+    waiting and the queue is not paused."""
+    try:
+        with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT):
+            return _start_run_checked(cfg, recovery_note)
+    except modelstore.CleanupBusy as e:
+        if defer:
+            raise StartDeferred(str(e)) from None
+        return {"ok": False, "message": f"Not started: {e}", "job_dir": None}
+
+
+def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None) -> dict:
     from rulztrainer.runplan import carries_on
 
     refusal = start_refusal(cfg, recovery_note)
@@ -939,7 +980,9 @@ def when_valid(do, cfg: TrainConfig) -> dict:
 
 def _start_queued(config: dict) -> tuple[bool, str]:
     try:
-        msg = start_training(validated_config(TrainConfig.from_dict(config)))
+        msg = start_training(validated_config(TrainConfig.from_dict(config)), defer=True)
+    except StartDeferred:
+        raise  # (QUEUE.advance: the run stays first, the queue goes on later)
     except (TypeError, ValueError) as e:
         return False, f"A setting is invalid: {e}"
     except Exception as e:  # noqa: BLE001 - a full disk, a folder it cannot write: recorded, the queue pauses
@@ -1019,7 +1062,16 @@ def queue_add_result(cfg: TrainConfig) -> dict:
     """queue_run for a caller that needs the entry (the new UI's POST /draft/queue): {"ok", "message", "entry": the
     added queue entry or None}. The checks hold the start lock; the names in use are read and the run added under the
     queue's lock inside it, the order every other holder of both takes (queue_tick, kill_training): two adds of one
-    job name at once, or an add beside a start, cannot both pass the name check."""
+    job name at once, or an add beside a start, cannot both pass the name check. The model cleanup lock comes first
+    (a deletion keeps what the queued runs need, so none is added while one runs)."""
+    try:
+        with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT):
+            return _queue_add_locked(cfg)
+    except modelstore.CleanupBusy as e:
+        return {"ok": False, "message": f"Not queued: {e}", "entry": None}
+
+
+def _queue_add_locked(cfg: TrainConfig) -> dict:
     with JOB.start_lock:
         reattach_job()
         refusal = next(queue_checks(cfg), None)
@@ -1326,7 +1378,26 @@ def recover_after_oom(job_dir: Path, returncode: int | None = None, killed: bool
 def queue_tick() -> None:
     """One step of the queue: start the next waiting run when the job has ended (under the start lock, so a run the
     page starts in between is seen as running, not failed as "already running" with the queue paused). A watched run
-    that ran out of memory is started again first (recover_after_oom); it then holds the queue like any run."""
+    that ran out of memory is started again first (recover_after_oom); it then holds the queue like any run.
+    The tick holds the model cleanup lock (rulztrainer.modelstore) first, before the start lock and the queue's, the
+    order every holder takes: a start inside it (the queue's, out-of-memory recovery's) never waits for it under those
+    locks. While a deletion of downloaded models runs (a rental) the tick is skipped and the next one looks again."""
+    try:
+        guard = modelstore.start_guard(wait=1.0)
+        guard.__enter__()
+    except modelstore.CleanupBusy:
+        if not _cleanup_waited["said"] and modelstore.cleanup_running():
+            _cleanup_waited["said"] = True
+            print("[queue] models are being deleted to free disk: the queue waits until that ends", flush=True)
+        return
+    _cleanup_waited["said"] = False
+    try:
+        _queue_tick_locked()
+    finally:
+        guard.__exit__(None, None, None)
+
+
+def _queue_tick_locked() -> None:
     note = None
     ended = None  # the event for a watched run that ended (not one out-of-memory recovery started again)
     countdown = None
@@ -1660,7 +1731,16 @@ def undo_pair_copy(created: list[Path]) -> list[str]:
 
 
 def download_model(model_path: str, arch: str | None = None) -> str:
-    """Download (or verify) a model. `arch`: the family the form chose (cfg.arch_name()), else guessed from the path."""
+    """Download (or verify) a model. `arch`: the family the form chose (cfg.arch_name()), else guessed from the path.
+    Marked as model work (rulztrainer.modelstore.activity): no deletion of downloaded models runs beside it."""
+    try:
+        with modelstore.activity("a model download from the WebUI"):
+            return _download_model(model_path, arch)
+    except modelstore.CleanupBusy as e:
+        return f"Failed: {e}"
+
+
+def _download_model(model_path: str, arch: str | None = None) -> str:
     from rulztrainer.moss.loading import resolve_model_dir
 
     arch = arch or TrainConfig(model_path=model_path).arch_name()
@@ -10249,8 +10329,8 @@ MODEL_NOTES = {
                                          "Trains on Comfy-Org's files (int8 21.0 GB, the same size as H3's: two 16 GB "
                                          "cards in model split, or one with block swap) with H3's Qwen3-VL-32B text "
                                          "encoder (27.1 GB int8, 15.7 GB NVFP4; an H3 download is reused) and a small "
-                                         "image VAE (1.2 GB), with ostris' MiniMax-H3-Image training adapter on by "
-                                         "default. Text-to-image only here (no edit training). "
+                                         "image VAE (1.2 GB), with Fizgig's MiniMax-H3-Image training adapter on by "
+                                         "default (ostris' by file). Text-to-image only here (no edit training). "
                                          "MiniMax-H3-Image Community License: it excludes the USA, EU, UK and South "
                                          "Korea unless MiniMax authorizes it (platform.minimax.io/license), which "
                                          "is also required above 1 million USD of annual revenue or to offer it as "
@@ -10887,6 +10967,334 @@ def model_fit_text(family: str, vram_gb: float) -> str | None:
     return "Needs block swap"
 
 
+# ---------------------------------------------------------------- model cleanup on a vast.ai rental
+# (rulztrainer.modelstore): the "Free disk space?" dialog when the user picks another model, and the "Downloaded
+# models" list on Monitor. The helpers up to ModelCleanup are plain functions so tests need no browser.
+
+CLEANUP_GB = 1024 ** 3  # the same GB as machine.disks
+
+
+def cleanup_gb(n: int | float) -> str:
+    return f"{(n or 0) / CLEANUP_GB:.1f} GB"
+
+
+def cleanup_rows(chk: dict, unreadable: bool = False, new_model_as: str = "") -> list[dict]:
+    """The checklist's entries as rows to draw. can_tick: the box may be ticked at all (not needed, not downloading,
+    nothing unresolved, no run or test going now)."""
+    blocked = bool(chk.get("busy")) or bool(chk.get("unresolved")) or unreadable
+    rows = []
+    for e in chk.get("entries", []):
+        note = e.get("note") or ""
+        if not e.get("redownloadable", True) and "cannot be downloaded" not in note:
+            note = (note + "; " if note else "") + "cannot be downloaded again"
+        can = bool(e.get("selectable")) and not blocked
+        rows.append({"id": e["id"], "label": e.get("label") or e["id"], "size_bytes": int(e.get("size_bytes") or 0),
+                     "size": cleanup_gb(e.get("size_bytes")), "note": note,
+                     "status": (e.get("status") or "").replace("needed by the new model", new_model_as or "needed by the new model"),
+                     "can_tick": can, "ticked": can and bool(e.get("ticked"))})
+    return rows
+
+
+def cleanup_total(rows: list[dict], ticked_ids) -> tuple[int, int]:
+    """(how many, bytes) of the ticked rows; a row that cannot be ticked never counts."""
+    chosen = [r for r in rows if r["id"] in set(ticked_ids) and r["can_tick"]]
+    return len(chosen), sum(r["size_bytes"] for r in chosen)
+
+
+def cleanup_total_text(count: int, size_bytes: int) -> str:
+    return f"{count} ticked, {cleanup_gb(size_bytes)}" if count else "Nothing ticked"
+
+
+CLEANUP_UNREADABLE = "Your Train settings could not be read, so nothing is ticked."
+
+
+def cleanup_banner(chk: dict, unreadable: bool = False) -> list[str]:
+    """Why nothing can be deleted now (a run or test going; some needs not worked out), one line each."""
+    lines = [CLEANUP_UNREADABLE] if unreadable else []
+    if chk.get("busy"):
+        lines.append("Nothing can be deleted while this is going on: " + "; ".join(chk["busy"]) + ".")
+    if chk.get("unresolved"):
+        lines.append("Cannot tell what the run needs, so nothing can be ticked: " + "; ".join(chk["unresolved"]) + ".")
+    return lines
+
+
+def cleanup_should_ask(chk: dict | None, ask_setting: bool) -> bool:
+    """The dialog on a pick: a rental, the setting on, no run or test going, and at least one downloaded model that
+    the new pick does not need itself."""
+    if not chk or not ask_setting or not chk.get("on_rental") or chk.get("busy"):
+        return False
+    return any(e.get("needed_by") != "the new model" for e in chk.get("entries", []))
+
+
+def cleanup_result_lines(res, rows: list[dict]) -> list[str]:
+    """What a deletion did: 'Freed X GB', then each entry that was refused or failed with its reason."""
+    names = {r["id"]: r["label"] for r in rows}
+    lines = []
+    if res.error:
+        lines.append(res.error)
+    else:
+        lines.append(f"Freed {cleanup_gb(res.freed_bytes)}")
+    lines += [f"{names.get(i, i)}: not deleted, {why}" for i, why in res.refused]
+    lines += [f"{names.get(i, i)}: failed, {why}" for i, why in res.failed]
+    return lines
+
+
+class ModelCleanup:
+    """One per page (form.cleanup). picked() runs only from a user's action on the model controls (a client event:
+    the select's update:model-value, a card click, the custom path box on blur or Enter), never from a value set in
+    Python (draft restore, config or preset load, page load)."""
+
+    def __init__(self, form):
+        self.f = form
+        self.asked: set = set()  # picks already shown the dialog this page session (Keep all: not asked again)
+        self.dialog_open = False
+        self.listeners: list = []  # called after a deletion (the disk chip)
+        self.card: dict = {}
+
+    # -- what was picked
+    def pick_key(self):
+        w = self.f.w
+        preset = w["model_preset"].value
+        if preset == CUSTOM:
+            path = (w["model_path"].value or "").strip()
+            return (CUSTOM, path) if path else None
+        return (preset, "")
+
+    def configs(self) -> list | None:
+        """The new pick's config, or None when the form cannot build one (e.g. an emptied number box): then no dialog
+        is offered, since nothing would protect the model just picked."""
+        try:
+            return [self.f.to_config()]
+        except Exception as exc:  # noqa: BLE001
+            print(f"[model cleanup] no dialog: the form has no valid config yet ({exc})", file=sys.stderr)
+            return None
+
+    async def load(self, configs) -> dict | None:
+        try:
+            return await run.io_bound(modelstore.checklist, configs)
+        except Exception as exc:  # noqa: BLE001
+            ui.notify(f"Could not list the downloaded models: {exc}", type="warning")
+            return None
+
+    def watch_path(self, box) -> None:
+        """The Custom path box: a pick when the user leaves it (blur) or presses Enter with a changed value. The value
+        is compared with the one at focus, so a value set from Python and then left alone asks nothing."""
+        seen = {"v": None}
+
+        def focus(_):
+            seen["v"] = box.value
+
+        async def commit(_):
+            now = box.value
+            if seen["v"] is None or now == seen["v"]:
+                return
+            seen["v"] = now
+            await self.picked()
+
+        box.on("focus", focus)
+        box.on("blur", commit)
+        box.on("keydown.enter", commit)
+
+    async def picked(self, _=None) -> None:
+        if VAST_INSTANCE is None or self.dialog_open:
+            return
+        await asyncio.sleep(0.3)  # the form's own rules for the new model run first
+        key = self.pick_key()
+        if key is None or key in self.asked:
+            return
+        configs = self.configs()
+        if configs is None:
+            return
+        chk = await self.load(configs)
+        if self.pick_key() != key:  # another pick came while the list was read
+            return
+        settings = await run.io_bound(modelstore.load_settings)
+        if not cleanup_should_ask(chk, settings["ask_on_model_change"]):
+            return
+        self.asked.add(key)
+        await self.ask(chk, configs)
+
+    # -- the rows, shared by the dialog and the list
+    def draw_rows(self, rows: list[dict], on_change) -> dict:
+        boxes = {}
+        for r in rows:
+            with ui.row().classes("w-full items-center gap-2 no-wrap" + ("" if r["can_tick"] else " opacity-60")):
+                cb = ui.checkbox(value=r["ticked"]).props("dense")
+                cb.set_enabled(r["can_tick"])
+                cb.on_value_change(on_change)
+                boxes[r["id"]] = cb
+                with ui.column().classes("gap-0 flex-1 min-w-0"):
+                    ui.label(r["label"]).classes("text-sm rz-strong")
+                    sub = " · ".join(x for x in (r["note"], r["status"]) if x)
+                    if sub:
+                        ui.label(sub).classes("rz-tile-sub rz-wrap")
+                ui.label(r["size"]).classes("rz-tile-sub").style("font-variant-numeric: tabular-nums")
+        return boxes
+
+    async def delete(self, ids: list, rows: list[dict], configs: list) -> list[str]:
+        try:
+            res = await run.io_bound(lambda: modelstore.delete(ids, needed_configs=configs))
+        except Exception as exc:  # noqa: BLE001
+            return [f"Could not delete: {exc}"]
+        for fn in list(self.listeners):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                pass
+        return cleanup_result_lines(res, rows)
+
+    # -- the dialog on a pick
+    async def ask(self, chk: dict, configs: list) -> None:
+        rows = cleanup_rows(chk)
+        self.dialog_open = True
+        try:
+            with ui.dialog().props("persistent") as dlg, ui.card().classes("w-[40rem] max-w-full gap-3") \
+                    .style("border-radius: 12px"):
+                ui.label("Free disk space?").classes("text-base font-medium")
+                ui.label("These models are downloaded on this rental. Tick the ones to delete; the new model's "
+                         "files and anything a queued run needs stay.").classes("rz-hint")
+                for line in cleanup_banner(chk):
+                    ui.label(line).classes("rz-hint rz-warn")
+                total = ui.label("").classes("rz-tile-sub")
+                holder: dict = {}
+
+                def refresh_total(_=None):
+                    ticked = [i for i, cb in holder.get("boxes", {}).items() if cb.value]
+                    total.text = cleanup_total_text(*cleanup_total(rows, ticked))
+                    delete_btn.set_enabled(bool(ticked))
+
+                with ui.column().classes("w-full gap-1 max-h-96 overflow-auto"):
+                    holder["boxes"] = self.draw_rows(rows, refresh_total)
+                never = ui.checkbox("Don't ask again when I change models").props("dense")
+                result = ui.label("").classes("rz-hint")
+                result.visible = False
+                with ui.row().classes("w-full justify-end gap-2"):
+                    keep_btn = ui.button("Keep all", on_click=lambda: dlg.submit("keep")).props("flat no-caps")
+                    delete_btn = ui.button("Delete ticked", icon="delete",
+                                           on_click=lambda: dlg.submit("delete")) \
+                        .props("flat no-caps").classes("rz-danger")
+                refresh_total()
+            while True:
+                answer = await dlg
+                if never.value:
+                    try:
+                        await run.io_bound(modelstore.save_settings, {"ask_on_model_change": False})
+                    except OSError as exc:
+                        ui.notify(f"Could not save the setting: {exc}", type="warning")
+                if answer != "delete":
+                    break
+                ids = [i for i, cb in holder["boxes"].items() if cb.value]
+                delete_btn.set_enabled(False)
+                keep_btn.set_enabled(False)
+                lines = await self.delete(ids, rows, configs)
+                ui.notify(lines[0], type="positive" if lines[0].startswith("Freed") else "warning")
+                if len(lines) > 1:  # something was refused or failed: show it, and let the user read it
+                    result.text = "\n".join(lines)
+                    result.classes("whitespace-pre-line")
+                    result.visible = True
+                    keep_btn.text = "Close"
+                    keep_btn.set_enabled(True)
+                    dlg.open()
+                    continue
+                break
+            dlg.close()
+            dlg.delete()
+        finally:
+            self.dialog_open = False
+
+    # -- the "Downloaded models" list on Monitor
+    def build_card(self) -> None:
+        """Rendered only on a rental; the list is read when the card is opened and on Refresh (it sizes folders)."""
+        c = self.card
+        with ui.expansion("Downloaded models", icon="storage").classes("w-full rz-card") as c["exp"]:
+            c["note"] = ui.label("Models downloaded on this rental. Deleting frees disk; a model a run needs again "
+                                 "downloads again.").classes("rz-hint")
+            c["banner"] = ui.column().classes("w-full gap-0")
+            c["rows"] = ui.column().classes("w-full gap-1")
+            with ui.row().classes("w-full items-center gap-3"):
+                c["total"] = ui.label("").classes("rz-tile-sub")
+                ui.space()
+                c["ask"] = ui.switch("Ask when I change models", value=True)
+                c["refresh"] = ui.button("Refresh", icon="refresh", on_click=self.refresh_card) \
+                    .props("flat no-caps")
+                c["delete"] = ui.button("Delete ticked", icon="delete", on_click=self.confirm_card) \
+                    .props("flat no-caps").classes("rz-danger")
+            c["result"] = ui.label("").classes("rz-hint whitespace-pre-line")
+        c["rows_data"], c["boxes"], c["chk"], c["loaded"] = [], {}, None, False
+        c["delete"].set_enabled(False)
+
+        async def on_ask(e):
+            try:
+                await run.io_bound(modelstore.save_settings, {"ask_on_model_change": bool(e.value)})
+            except OSError as exc:
+                ui.notify(f"Could not save the setting: {exc}", type="warning")
+
+        c["ask"].on_value_change(on_ask)
+        c["exp"].on_value_change(lambda e: self.refresh_card() if e.value and not c["loaded"] else None)
+        self.listeners.append(lambda: background_tasks.create(self.refresh_card()) if c["loaded"] else None)
+
+    def card_ticked(self) -> list:
+        return [i for i, cb in self.card["boxes"].items() if cb.value]
+
+    def card_total(self, _=None) -> None:
+        c = self.card
+        ticked = self.card_ticked()
+        c["total"].text = cleanup_total_text(*cleanup_total(c["rows_data"], ticked))
+        c["delete"].set_enabled(bool(ticked))
+
+    async def refresh_card(self) -> None:
+        c = self.card
+        configs = self.configs()  # the model set on the Train page stays protected
+        c["configs"] = configs
+        unreadable = configs is None
+        chk = await self.load(configs or [])
+        if chk is None:
+            return
+        if not chk.get("on_rental"):
+            c["exp"].visible = False
+            return
+        settings = await run.io_bound(modelstore.load_settings)
+        c["loaded"], c["chk"] = True, chk
+        c["ask"].value = settings["ask_on_model_change"]
+        c["rows_data"] = cleanup_rows(chk, unreadable, "set on the Train page")
+        c["banner"].clear()
+        with c["banner"]:
+            for line in cleanup_banner(chk, unreadable):
+                ui.label(line).classes("rz-hint rz-warn")
+        c["rows"].clear()
+        with c["rows"]:
+            c["boxes"] = self.draw_rows(c["rows_data"], self.card_total)
+            if not c["rows_data"]:
+                ui.label("No downloaded models to list.").classes("rz-hint")
+        self.card_total()
+
+    async def confirm_card(self) -> None:
+        c = self.card
+        ids = self.card_ticked()
+        count, size = cleanup_total(c["rows_data"], ids)
+        if not count:
+            return
+        with ui.dialog() as dlg, ui.card().classes("w-[30rem] max-w-full gap-3").style("border-radius: 12px"):
+            ui.label(f"Delete {count} model{'s' if count != 1 else ''} ({cleanup_gb(size)})?") \
+                .classes("text-base font-medium")
+            ui.label("They are removed from this rental's disk.").classes("rz-hint")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat no-caps")
+                ui.button("Delete", icon="delete", on_click=lambda: dlg.submit(True)) \
+                    .props("flat no-caps").classes("rz-danger")
+        ok = await dlg
+        dlg.delete()
+        if not ok:
+            return
+        c["delete"].set_enabled(False)
+        configs = self.configs()  # read again now: the Train page may have changed since the list was drawn
+        if configs is None:
+            c["result"].text = CLEANUP_UNREADABLE
+            return
+        lines = await self.delete(ids, c["rows_data"], configs)
+        c["result"].text = "\n".join(lines)
+
+
 class Wizard(Guide):
     """Guided setup on its own tab for a character / person LoRA: seven short pages with the basics filled in, every
     other setting behind the Advanced switch, the experimental extras offered on the sixth page, each with what it
@@ -11385,6 +11793,14 @@ class Wizard(Guide):
             c.classes(add="selected") if key == self.focus else c.classes(remove="selected")
 
     # ---- 2 model
+    async def pick_model(self, name: str):
+        """A click on a model card (the browser's event, so a user's pick): set it, then offer to free disk."""
+        if self.w["model_preset"].value == name:
+            return
+        self.w["model_preset"].value = name
+        if getattr(self.f, "cleanup", None) is not None:
+            await self.f.cleanup.picked()
+
     def step_model(self):
         self.heading("Which model?", "The base model the LoRA is made for: it only works with that model. The files "
                                      "download on the first run.")
@@ -11404,14 +11820,16 @@ class Wizard(Guide):
                         ui.space()
                         ui.icon("check_circle").classes("rz-check")
                     ui.label(text).classes("rz-hint")
-                c.on("click", lambda _, n=name: setattr(self.w["model_preset"], "value", n))
+                c.on("click", lambda _, n=name: self.pick_model(n))
                 if name == CUSTOM or badge == "Not for training":  # Advanced only (unless it is the one picked)
                     self.show_when(c, lambda n=name: self.adv or self.w["model_preset"].value == n)
                 self.model_cards[name] = c
         with self.setting(None, "Custom model", "A local folder in diffusers layout, or a Hugging Face repo id "
                                                 "such as OpenMOSS-Team/MOSS-Image-Base.",
                           show_if=("model_preset", lambda p: p == CUSTOM)):
-            self.bind(ui.input("Path or repo id"), "model_path").classes("w-full")
+            path_box = self.bind(ui.input("Path or repo id"), "model_path").classes("w-full")
+            if getattr(self.f, "cleanup", None) is not None:
+                self.f.cleanup.watch_path(path_box)
         with self.setting(None, "Where the model comes from",
                           "Single files (the default) downloads Comfy-Org's ComfyUI files for the model: the diffusion "
                           "model and text encoder in the format you pick (int8 ConvRot: about half of bf16) and the "
@@ -13758,26 +14176,34 @@ def lt_start(spec: dict, held: dict[str, str], base: Path | None = None, launch=
     again inside it (held_fn() gives the GPUs a training job holds right now; else `held` is used): a test and a
     training run cannot both start in the same moment. A second test is not started beside a live one."""
     base = Path(base) if base is not None else ROOT
-    with JOB.start_lock:
-        live = lt_live_test(loratest.tests_root(base))
-        if live:
-            return None, f"Not started: test {live} is still running. Stop it or wait for it to finish."
-        busy = held_fn() if held_fn is not None else held
-        clash = [d for d in spec.get("devices") or [] if d in busy]
-        if clash:
-            return None, f"Not started: {clash[0]} is busy ({busy[clash[0]]}). Pick another GPU."
-        try:
-            tid = loratest.cmd_new(json.dumps(spec), base)
-        except loratest.SpecError as e:
-            return None, f"Not started: {e}"
-        test_dir = loratest.tests_root(base) / tid
-        try:
-            (launch or lt_launch)(test_dir, base)
-        except OSError as e:
-            loratest.write_json(test_dir / "status.json", {"state": "failed", "test_id": tid, "pid": None,
-                                                             "error": f"could not start: {e}"})
-            return tid, f"The test was saved but did not start: {e}"
-        return tid, f"Started test {tid}."
+    try:  # a deletion of downloaded models (a rental) must not run beside a test's start; its lock comes first
+        with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT), JOB.start_lock:
+            return _lt_start_checked(spec, held, base, launch, held_fn)
+    except modelstore.CleanupBusy as e:
+        return None, f"Not started: {e}"
+
+
+def _lt_start_checked(spec: dict, held: dict[str, str], base: Path, launch, held_fn) -> tuple[str | None, str]:
+    """lt_start's checks and start (the caller holds the start lock and the model cleanup lock)."""
+    live = lt_live_test(loratest.tests_root(base))
+    if live:
+        return None, f"Not started: test {live} is still running. Stop it or wait for it to finish."
+    busy = held_fn() if held_fn is not None else held
+    clash = [d for d in spec.get("devices") or [] if d in busy]
+    if clash:
+        return None, f"Not started: {clash[0]} is busy ({busy[clash[0]]}). Pick another GPU."
+    try:
+        tid = loratest.cmd_new(json.dumps(spec), base)
+    except loratest.SpecError as e:
+        return None, f"Not started: {e}"
+    test_dir = loratest.tests_root(base) / tid
+    try:
+        (launch or lt_launch)(test_dir, base)
+    except OSError as e:
+        loratest.write_json(test_dir / "status.json", {"state": "failed", "test_id": tid, "pid": None,
+                                                         "error": f"could not start: {e}"})
+        return tid, f"The test was saved but did not start: {e}"
+    return tid, f"Started test {tid}."
 
 
 def lt_launch(test_dir: Path, base: Path | None = None) -> int:
@@ -14619,39 +15045,49 @@ def it_start(path, lambdas, top_k, threshold, lowrank: bool, device: str, held: 
     at a time; a busy GPU (held_fn() gives the busy GPUs now, else `held`), a file the tool refuses (check_file), a file
     without its run's config and an output that already exists (output_path) are refused."""
     root = Path(root) if root is not None else it_root()
-    with JOB.start_lock:
-        live = it_latest_run(root, now)
-        if live is not None:
-            return None, f"Not started: a run is still going ({live.name}). Stop it or wait for it to finish."
-        busy = held_fn() if held_fn is not None else held
-        if device != "cpu" and device in busy:
-            return None, f"Not started: {device} is busy ({busy[device]}). Pick another device."
-        try:
-            mod = _it_mod()
-        except ImportError:
-            return None, "Not started: the intruder tool (rulztrainer/intruders.py) is not in this install."
-        try:
-            info = mod.check_file(path)
-            if not (info or {}).get("run_config"):
-                return None, ("Not started: no config.yaml next to this file; the base model comes from the run's "
-                              "config.")
-            for lam in lambdas:
-                out = Path(mod.output_path(path, lam, top_k, threshold))
-                if out.exists():
-                    return None, f"Not started: {out.name} already exists. Move or delete it, or use other lambdas."
-        except mod.IntruderError as e:
-            return None, f"Not started: {e}"
-        folder = it_new_folder(path, root, now)
-        loratest.write_json(folder / "run.json", {"file": str(path), "format": (info or {}).get("format"),
-                                                  "lambdas": list(lambdas), "device": device, "top_k": int(top_k),
-                                                  "threshold": float(threshold)})
-        cmd = it_command(path, lambdas, top_k, threshold, lowrank, device, folder / "status.json")
-        try:
-            (launch or it_launch)(folder, cmd)
-        except OSError as e:
-            loratest.write_json(folder / "status.json", {"state": "failed", "error": f"could not start: {e}"})
-            return folder, f"The run was saved but did not start: {e}"
-        return folder, "Started."
+    try:  # a deletion of downloaded models (a rental) must not run beside the run's start; its lock comes first
+        with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT), JOB.start_lock:
+            return _it_start_checked(path, lambdas, top_k, threshold, lowrank, device, held, root, launch, now,
+                                     held_fn)
+    except modelstore.CleanupBusy as e:
+        return None, f"Not started: {e}"
+
+
+def _it_start_checked(path, lambdas, top_k, threshold, lowrank, device, held, root, launch, now,
+                      held_fn) -> tuple[Path | None, str]:
+    """it_start's checks and start (the caller holds the start lock and the model cleanup lock)."""
+    live = it_latest_run(root, now)
+    if live is not None:
+        return None, f"Not started: a run is still going ({live.name}). Stop it or wait for it to finish."
+    busy = held_fn() if held_fn is not None else held
+    if device != "cpu" and device in busy:
+        return None, f"Not started: {device} is busy ({busy[device]}). Pick another device."
+    try:
+        mod = _it_mod()
+    except ImportError:
+        return None, "Not started: the intruder tool (rulztrainer/intruders.py) is not in this install."
+    try:
+        info = mod.check_file(path)
+        if not (info or {}).get("run_config"):
+            return None, ("Not started: no config.yaml next to this file; the base model comes from the run's "
+                          "config.")
+        for lam in lambdas:
+            out = Path(mod.output_path(path, lam, top_k, threshold))
+            if out.exists():
+                return None, f"Not started: {out.name} already exists. Move or delete it, or use other lambdas."
+    except mod.IntruderError as e:
+        return None, f"Not started: {e}"
+    folder = it_new_folder(path, root, now)
+    loratest.write_json(folder / "run.json", {"file": str(path), "format": (info or {}).get("format"),
+                                              "lambdas": list(lambdas), "device": device, "top_k": int(top_k),
+                                              "threshold": float(threshold)})
+    cmd = it_command(path, lambdas, top_k, threshold, lowrank, device, folder / "status.json")
+    try:
+        (launch or it_launch)(folder, cmd)
+    except OSError as e:
+        loratest.write_json(folder / "status.json", {"state": "failed", "error": f"could not start: {e}"})
+        return folder, f"The run was saved but did not start: {e}"
+    return folder, "Started."
 
 
 def it_option_for(options: list[dict], path) -> tuple[dict, dict] | None:
@@ -16160,7 +16596,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             ui.notify(str(e), type="warning")
             return
         if target != "fleet":
-            done = queue_again_here(picked, state["runs"], seeds_text, experiment)
+            done = await run.io_bound(queue_again_here, picked, state["runs"], seeds_text, experiment)
             refused = done["refused"]
             ui.notify(done["message"], type="warning" if refused else "positive", multi_line=True,
                       timeout=12000 if refused else 5000)
@@ -19479,6 +19915,7 @@ def build_page(local: bool = True):
     d = TrainConfig()
     gpus = _gpus()
     f = Form()
+    f.cleanup = ModelCleanup(f)  # the "Free disk space?" dialog on a rental (user picks only)
     w = f.w
     theme_colors()
     ui.page_title("RulZ AI Trainer")
@@ -19578,11 +20015,11 @@ def build_page(local: bool = True):
             ui.notify(emptied_notice(cfg, f.emptied), type="warning", multi_line=True)
         return cfg
 
-    def queue_job() -> bool:
+    async def queue_job() -> bool:
         cfg = form_config()
         if cfg is None:
             return False
-        ok, status_msg.text = queue_run(cfg)
+        ok, status_msg.text = await run.io_bound(queue_run, cfg)  # (off the event loop: it may wait for a lock)
         ui.notify(status_msg.text, type="positive" if ok else "warning")
         return ok
 
@@ -19606,7 +20043,7 @@ def build_page(local: bool = True):
             dlg.delete()
             if not go:
                 return False
-        status_msg.text = start_training(cfg)
+        status_msg.text = await run.io_bound(start_training, cfg)  # (off the event loop: it may wait for a lock)
         started = status_msg.text.startswith("Started")
         ui.notify(status_msg.text, type="positive" if started else "warning")
         if started:
@@ -19822,6 +20259,10 @@ def build_page(local: bool = True):
                             w["model_path"] = ui.input("Custom path or HF repo id", value=d.model_path) \
                                 .classes("w-96 max-w-full") \
                                 .bind_visibility_from(w["model_preset"], "value", lambda p: p == CUSTOM)
+                            # a user's pick only: update:model-value comes from the browser, never from a value set
+                            # in Python (draft restore, config or preset load)
+                            w["model_preset"].on("update:model-value", f.cleanup.picked)
+                            f.cleanup.watch_path(w["model_path"])
                             # the one source the model show/hide sites follow (ModelShowHide): set from the form's
                             # controls now on each of its three inputs, the preset's and the path's changes (their
                             # first handlers, before the Model rules') and an assignment of the loaded model type
@@ -20279,7 +20720,8 @@ def build_page(local: bool = True):
                                                                        value=d.sample_int8_attention) \
                                     .tooltip("MiniMax-H3-Image files whose blocks ask for it (the int8 file): samples, "
                                              "probes and LoRA tests render with the INT8 attention ComfyUI uses for "
-                                             "them (comfy-kitchen, pip install comfy-kitchen; NVIDIA GPU of compute "
+                                             "them (comfy-kitchen: install.sh and vast.ai rentals install it, on "
+                                             "Windows pip install comfy-kitchen; NVIDIA GPU of compute "
                                              "7.5 or newer), so a sample matches the same seed in ComfyUI more "
                                              "closely. Training attention is unchanged. Without the package or on an "
                                              "unsupported GPU the log says so and normal attention runs. Not yet "
@@ -23230,6 +23672,8 @@ def build_page(local: bool = True):
                             gpu2_sub = ui.label("").classes("rz-tile-sub rz-wrap")
                         gpu2_tile.visible = False
                     sys_box = ui.element("div").classes("rz-machine-sys")
+                if VAST_INSTANCE is not None:  # rental only: the home PC never offers deleting models
+                    f.cleanup.build_card()
                 # one part of the run at a time instead of one long page
                 monitor_view = ViewSwitch(MONITOR_VIEWS, "overview")
                 # Steps / Time: the charts against the step or against training time (the run's clock)
@@ -24456,6 +24900,7 @@ def build_page(local: bool = True):
             lines.append(f"vast.ai instance {inst['id']}: it bills while it is running, with or without a job.")
         machine_tip.text = " | ".join(lines)
 
+    f.cleanup.listeners.append(machine_tick)  # the header chip shows the space a deletion freed
     ui.timer(0.5, while_connected(task_tick))
     ui.timer(2.0, while_connected(pill_tick))
     ui.timer(10.0, while_connected(machine_tick))
@@ -25615,8 +26060,10 @@ The model has one output head for each of its 6 sampling steps, each made for th
 *Reference* timesteps (the wizard's suggestion) train on exactly those 6 noise levels, picked evenly, each through
 its own head, as ai-toolkit trains the model; timestep shift, the sigma range and clean share do not move them. The
 other timestep choices train at noise levels in between, which sampling never uses. The model is step- and
-guidance-distilled, so the **training adapter** is on by default: ostris' MiniMax-H3-Image adapter (0.16 GB,
-downloaded), the one ai-toolkit trains it with. It is on while the LoRA trains and off for samples and probes.
+guidance-distilled, so the **training adapter** is on by default: since 4.93.0 Fizgig's MiniMax-H3-Image adapter
+(0.15 GB, downloaded; without it Fizgig's LoRAs drew people as caricatures). ostris' adapter, the one ai-toolkit trains
+it with, still works as a file. It is on while the LoRA trains and off for samples and probes, and stays on in a full
+fine-tune.
 
 Samples render its own 6 steps at CFG 1. MiniMax's pipeline renders anything under 4 MP on a 4 MP canvas and scales
 it down; here a preview renders at the size you set, so set the sample resolution to 4 MP to judge the LoRA at the

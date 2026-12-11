@@ -7,7 +7,8 @@ import type { NovelChange, NovelProjectState } from '@shared/novel'
 import { defaultProject } from '@shared/novelPrompts'
 import { decodeBytes, encodeText } from '../src/main/novel/files'
 import { stampOf, thinSnapshots } from '../src/main/novel/history'
-import { NovelStore } from '../src/main/novel/store'
+import { OutlineConflictError } from '@shared/novelOutline'
+import { NovelStore, SceneNotBlankError } from '../src/main/novel/store'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -652,5 +653,141 @@ describe('the sampling of a new project', () => {
       throw new Error('boom')
     }).createProject('Safe')
     expect(st.project.sampling).toEqual(defaultProject('Safe').sampling)
+  })
+})
+
+describe('outline compare-and-set and blank removal (guided S2)', () => {
+  it('an expect conflict writes nothing; a matching one applies', async () => {
+    const s = setup()
+    const st = await newProject(s)
+    const ch = st.outline.chapters[0]
+    const before = readFileSync(join(st.folder, 'outline.json'))
+    await expect(
+      s.store.outlinePatch(st.folder, [{ op: 'setChapter', chapterId: ch.id, field: 'title', value: 'New' }], [{ chapter: ch.id, field: 'title', value: 'Old' }])
+    ).rejects.toThrow(/changed on another screen/)
+    expect(readFileSync(join(st.folder, 'outline.json')).equals(before)).toBe(true)
+    const next = await s.store.outlinePatch(st.folder, [{ op: 'setChapter', chapterId: ch.id, field: 'title', value: 'New' }], [{ chapter: ch.id, field: 'title', value: 'Chapter 1' }])
+    expect(next.outline.chapters[0].title).toBe('New')
+    await expect(s.store.outlinePatch(st.folder, [], 'nope' as never)).rejects.toThrow(/must be a list/)
+  })
+
+  it('checks the expectation again after a retry on fresh data', async () => {
+    const s = setup()
+    const st = await newProject(s)
+    const ch = st.outline.chapters[0]
+    const store = s.store as unknown as { manuscriptFiles: (p: unknown) => Promise<string[]> }
+    const real = store.manuscriptFiles.bind(s.store)
+    let calls = 0
+    store.manuscriptFiles = async (p) => {
+      calls++
+      if (calls === 1) {
+        // Another program changes the title after the check, before the write.
+        const path = join(st.folder, 'outline.json')
+        const oj = JSON.parse(readFileSync(path, 'utf8'))
+        oj.chapters[0].title = 'Changed outside'
+        writeFileSync(path, JSON.stringify(oj, null, 2))
+      }
+      return real(p)
+    }
+    await expect(
+      s.store.outlinePatch(st.folder, [{ op: 'setChapter', chapterId: ch.id, field: 'act', value: 'Act I' }], [{ chapter: ch.id, field: 'title', value: 'Chapter 1' }])
+    ).rejects.toThrow(/changed on another screen/)
+    expect(calls).toBeGreaterThan(0)
+    const oj = JSON.parse(readFileSync(join(st.folder, 'outline.json'), 'utf8'))
+    expect(oj.chapters[0]).toMatchObject({ title: 'Changed outside', act: '' })
+  })
+
+  it('removes a blank placeholder scene and deletes its file only while it is 0 bytes', async () => {
+    const s = setup()
+    const st = await newProject(s)
+    const ch = st.outline.chapters[0]
+    const blank = ch.scenes[0]
+    const next = await s.store.outlinePatch(st.folder, [
+      { op: 'addScene', chapterId: ch.id, sceneId: 's-new0001', title: 'Arrival', index: null, beats: 'She lands.' },
+      { op: 'removeBlankScene', sceneId: blank.id }
+    ])
+    expect(next.outline.chapters[0].scenes.map((x) => x.id)).toEqual(['s-new0001'])
+    expect(existsSync(join(st.folder, 'manuscript', blank.file))).toBe(false)
+    expect(s.events.some((e) => e.kind === 'deleted' && e.path === `manuscript/${blank.file}`)).toBe(true)
+  })
+
+  it('removes a whitespace-only scene but leaves its file as an orphan', async () => {
+    const s = setup()
+    const st = await newProject(s)
+    const ch = st.outline.chapters[0]
+    const blank = ch.scenes[0]
+    writeFileSync(join(st.folder, 'manuscript', blank.file), '  \n\n')
+    const next = await s.store.outlinePatch(st.folder, [
+      { op: 'addScene', chapterId: ch.id, sceneId: 's-new0001', title: 'Arrival', index: null },
+      { op: 'removeBlankScene', sceneId: blank.id }
+    ])
+    expect(next.outline.chapters[0].scenes.map((x) => x.id)).toEqual(['s-new0001'])
+    expect(readFileSync(join(st.folder, 'manuscript', blank.file), 'utf8')).toBe('  \n\n')
+    expect(next.orphans).toContain(`manuscript/${blank.file}`)
+  })
+
+  it('refuses the whole patch when a removeBlank target has words or an unsaved journal', async () => {
+    const s = setup()
+    const st = await newProject(s)
+    const ch = st.outline.chapters[0]
+    const blank = ch.scenes[0]
+    const rel = `manuscript/${blank.file}`
+    await s.store.journal(st.folder, rel, 'Typed but not saved.', '')
+    const before = readFileSync(join(st.folder, 'outline.json'))
+    const ops = [
+      { op: 'addScene' as const, chapterId: ch.id, sceneId: 's-new0001', title: 'Arrival', index: null },
+      { op: 'removeBlankScene' as const, sceneId: blank.id }
+    ]
+    await expect(s.store.outlinePatch(st.folder, ops)).rejects.toThrow(/no longer empty/)
+    expect(readFileSync(join(st.folder, 'outline.json')).equals(before)).toBe(true)
+    await s.store.discardJournal(st.folder, rel)
+    writeFileSync(join(st.folder, 'manuscript', blank.file), 'Words now.')
+    await expect(s.store.outlinePatch(st.folder, ops)).rejects.toThrow(/no longer empty/)
+    await expect(s.store.outlinePatch(st.folder, [{ op: 'removeBlankChapter', chapterId: ch.id }])).rejects.toThrow(/no longer empty/)
+    expect(readFileSync(join(st.folder, 'manuscript', blank.file), 'utf8')).toBe('Words now.')
+  })
+
+  it('removes a blank chapter with its files, keeping the new chapter and its file', async () => {
+    const s = setup()
+    const st = await newProject(s)
+    const ch = st.outline.chapters[0]
+    const next = await s.store.outlinePatch(st.folder, [
+      { op: 'addChapter', chapterId: 'c-new0001', sceneId: 's-new0001', title: 'The Harbour', index: null },
+      { op: 'setChapter', chapterId: 'c-new0001', field: 'summary', value: 'They arrive.' },
+      { op: 'removeBlankChapter', chapterId: ch.id }
+    ])
+    expect(next.outline.chapters.map((c) => c.id)).toEqual(['c-new0001'])
+    expect(existsSync(join(st.folder, 'manuscript', ch.scenes[0].file))).toBe(false)
+    expect(existsSync(join(st.folder, 'manuscript', next.outline.chapters[0].scenes[0].file))).toBe(true)
+  })
+})
+
+describe('guarded scene delete (guided Replace)', () => {
+  it('refuses a scene with words or an unsaved journal, and an expectation that fails, changing nothing', async () => {
+    const s = setup()
+    const st = await newProject(s)
+    const ch = st.outline.chapters[0]
+    const two = await s.store.outlinePatch(st.folder, [{ op: 'addScene', chapterId: ch.id, sceneId: 's-old0001', title: 'Old', index: null, beats: 'Old beats.' }])
+    const old = two.outline.chapters[0].scenes[1]
+    const file = join(st.folder, 'manuscript', old.file)
+    const outline = (): Buffer => readFileSync(join(st.folder, 'outline.json'))
+    const before = outline()
+    const guard = { expect: [{ scene: old.id, field: 'beats' as const, value: 'Old beats.' }], ifUnwritten: true }
+
+    await s.store.journal(st.folder, `manuscript/${old.file}`, 'Typed, not saved.', '')
+    await expect(s.store.deleteScene(st.folder, old.id, guard)).rejects.toThrow(SceneNotBlankError)
+    await s.store.discardJournal(st.folder, `manuscript/${old.file}`)
+    writeFileSync(file, 'Some words.')
+    await expect(s.store.deleteScene(st.folder, old.id, guard)).rejects.toThrow('The scene "Old" has text now, so it was kept.')
+    writeFileSync(file, '')
+    await expect(s.store.deleteScene(st.folder, old.id, { ...guard, expect: [{ scene: old.id, field: 'beats', value: 'Other.' }] })).rejects.toThrow(OutlineConflictError)
+    expect(outline().equals(before)).toBe(true)
+    expect(existsSync(file)).toBe(true)
+
+    // Unchanged and unwritten: trashed.
+    const after = await s.store.deleteScene(st.folder, old.id, guard)
+    expect(after.outline.chapters[0].scenes.map((x) => x.id)).toEqual([ch.scenes[0].id])
+    expect(existsSync(file)).toBe(false)
+    expect((await s.store.trash(st.folder)).some((x) => x.label.includes('Old'))).toBe(true)
   })
 })

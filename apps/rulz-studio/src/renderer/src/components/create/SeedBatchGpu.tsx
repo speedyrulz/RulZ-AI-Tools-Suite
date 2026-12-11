@@ -1,0 +1,91 @@
+import { Dices } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { MAX_SEED } from '@shared/types'
+import { MAX_BATCH, SEED_MODE_LABELS, effectiveGpu, gpuOptions, parseSeed, serverSummary } from '../../lib/create'
+import { useCreate } from '../../stores/create'
+import { selectOnlineIds, useServers } from '../../stores/servers'
+import { Card, Field, IconButton, Input, NumberInput, Segmented } from '../ui'
+
+function SeedField() {
+  const seed = useCreate((s) => s.seed)
+  const setSeed = useCreate((s) => s.setSeed)
+  const rollSeed = useCreate((s) => s.rollSeed)
+  const [draft, setDraft] = useState(String(seed))
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    setDraft(String(seed))
+    setError(false)
+  }, [seed])
+  const commit = (): void => {
+    const n = parseSeed(draft)
+    if (n === null) setError(true)
+    else {
+      setError(false)
+      setSeed(n)
+    }
+  }
+  return (
+    <div className="flex items-start gap-2">
+      <div className="min-w-0 flex-1">
+        <Input
+          aria-label="Seed"
+          inputMode="numeric"
+          className="font-mono tabular-nums"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commit()
+          }}
+        />
+        {error && <p className="mt-1 text-xs text-danger-text">A whole number from 0 to {MAX_SEED}</p>}
+      </div>
+      <IconButton label="Roll a new random seed" className="border border-border bg-panel-2" onClick={rollSeed}>
+        <Dices size={16} />
+      </IconButton>
+    </div>
+  )
+}
+
+export function SeedBatchGpu() {
+  const seedMode = useCreate((s) => s.seedMode)
+  const setSeedMode = useCreate((s) => s.setSeedMode)
+  const count = useCreate((s) => s.count)
+  const setCount = useCreate((s) => s.setCount)
+  const gpu = useCreate((s) => s.gpu)
+  const setGpu = useCreate((s) => s.setGpu)
+  const servers = useServers((s) => s.servers)
+  const statuses = useServers((s) => s.statuses)
+  const online = selectOnlineIds({ servers, statuses })
+  const options = gpuOptions(servers, statuses)
+  const sum = serverSummary(servers, statuses)
+  return (
+    <Card title="Seed, batch and card">
+      <div className="space-y-4">
+        <Field label="Seed">
+          <SeedField />
+        </Field>
+        <Segmented
+          label="Seed mode"
+          value={seedMode}
+          options={(['random', 'fixed', 'increment'] as const).map((m) => ({ value: m, label: SEED_MODE_LABELS[m] }))}
+          onChange={setSeedMode}
+        />
+        <Field label="Pictures in this batch" hint={`1 to ${MAX_BATCH}`}>
+          <NumberInput ariaLabel="Pictures in this batch" className="w-24" value={count} min={1} max={MAX_BATCH} step={1} onCommit={setCount} />
+        </Field>
+        <Field
+          label="Card"
+          hint={online.length < sum.total ? `${sum.text}. Both quietly uses the one that is up.` : undefined}
+        >
+          <Segmented
+            label="Card"
+            value={effectiveGpu(gpu, online)}
+            options={options}
+            onChange={setGpu}
+          />
+        </Field>
+      </div>
+    </Card>
+  )
+}

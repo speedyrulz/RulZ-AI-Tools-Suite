@@ -393,10 +393,11 @@ def test_a_model_bucket_is_downloaded_in_the_background(instance):
 # ---------------------------------------------------------------- install.sh: uv first, pip next, then the core
 
 REQUIREMENTS = "# a comment\nnumpy\n\ninsightface\nonnxruntime-gpu\nmediapipe>=0.10\npillow\n"
-# stand-ins: each writes what it was asked to install, and fails as the test says (FULL: a file with insightface)
-INSTALLER = ('req="${@: -1}"\nkind=core; grep -q insightface "$req" && kind=full\n'
-             'echo "%s $kind $*" >> "$RULZ_TEST_LOG"\ncp "$req" "$RULZ_TEST_LOG.$kind"\n'
-             'echo "$req" > "$RULZ_TEST_LOG.$kind.path"\n'
+# stand-ins: each writes what it was asked to install, and fails as the test says (FULL: a file with insightface;
+# CK: a package named on the command line rather than a file, i.e. comfy-kitchen)
+INSTALLER = ('req="${@: -1}"\nif [ -f "$req" ]; then kind=core; grep -q insightface "$req" && kind=full; else kind=ck; fi\n'
+             'echo "%s $kind $*" >> "$RULZ_TEST_LOG"\n'
+             'if [ "$kind" != ck ]; then cp "$req" "$RULZ_TEST_LOG.$kind"; echo "$req" > "$RULZ_TEST_LOG.$kind.path"; fi\n'
              'var="%s_${kind}_EXIT"; exit "${!var:-0}"\n')
 
 
@@ -421,6 +422,12 @@ class Installer:
                 "PATH": f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin", **env}
         if "RULZ_NO_UV" not in env:
             full.pop("RULZ_NO_UV", None)
+        # the comfy-kitchen step has its own tests (comfy_kitchen=True); the others check the requirements alone
+        if env.pop("comfy_kitchen", None):
+            full.pop("comfy_kitchen", None)
+            full.pop("RULZ_NO_COMFY_KITCHEN", None)
+        elif "RULZ_NO_COMFY_KITCHEN" not in env:
+            full["RULZ_NO_COMFY_KITCHEN"] = "1"
         return subprocess.run(["bash", str(self.app / "install.sh"), "system"], capture_output=True, text=True,
                               env=full, timeout=60)
 
@@ -497,6 +504,48 @@ def test_pip_alone_installs_where_uv_is_switched_off_or_missing(tmp_path):
     r = missing.run()
     assert r.returncode == 0 and missing.calls() == ["pip full", "fix"], r.stdout + r.stderr
     assert "[WARN]" not in r.stdout
+
+
+CK_SPEC = "comfy-kitchen>=0.2.42,<0.3"
+
+
+@scripts
+def test_comfy_kitchen_is_installed_after_the_requirements_into_the_same_python(tmp_path):
+    """sample_int8_attention's kernel: rentals had no install that put it in, so the setting always fell back."""
+    installer = Installer(tmp_path)
+    r = installer.run(comfy_kitchen="1")
+    assert r.returncode == 0 and "Install complete." in r.stdout and "[WARN]" not in r.stdout, r.stdout + r.stderr
+    assert installer.calls() == ["uv full", "fix --uv", "uv ck"]
+    assert lines(installer.log)[2] == f"uv ck pip install --python {installer.python} {CK_SPEC}"
+
+
+@scripts
+def test_comfy_kitchen_goes_to_pip_when_uv_fails_and_a_failure_of_both_only_warns(tmp_path):
+    (tmp_path / "a").mkdir()
+    once = Installer(tmp_path / "a")
+    r = once.run(comfy_kitchen="1", UV_ck_EXIT="1")
+    assert r.returncode == 0 and "[WARN]" not in r.stdout, r.stdout + r.stderr
+    assert once.calls() == ["uv full", "fix --uv", "uv ck", "pip ck"]
+    assert lines(once.log)[3] == f"pip ck pip install {CK_SPEC}"
+    (tmp_path / "b").mkdir()
+    both = Installer(tmp_path / "b")
+    r = both.run(comfy_kitchen="1", UV_ck_EXIT="1", PIP_ck_EXIT="1")
+    assert r.returncode == 0 and "Install complete." in r.stdout, r.stdout + r.stderr
+    assert both.calls() == ["uv full", "fix --uv", "uv ck", "pip ck"]
+    assert "[WARN] comfy-kitchen could not be installed: sample_int8_attention will use normal attention." in r.stdout
+
+
+@scripts
+def test_comfy_kitchen_uses_pip_alone_without_uv_and_can_be_switched_off(tmp_path):
+    (tmp_path / "a").mkdir()
+    no_uv = Installer(tmp_path / "a")
+    r = no_uv.run(comfy_kitchen="1", RULZ_NO_UV="1")
+    assert r.returncode == 0 and no_uv.calls() == ["pip full", "fix", "pip ck"], r.stdout + r.stderr
+    (tmp_path / "b").mkdir()
+    off = Installer(tmp_path / "b")
+    r = off.run(RULZ_NO_COMFY_KITCHEN="1")
+    assert r.returncode == 0 and off.calls() == ["uv full", "fix --uv"], r.stdout + r.stderr
+    assert "comfy-kitchen" not in r.stdout
 
 
 # ---------------------------------------------------------------- rulztrainer.sh, the supervisor wrapper

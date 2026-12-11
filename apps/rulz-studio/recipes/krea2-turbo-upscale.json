@@ -1,0 +1,434 @@
+{
+  "id": "krea2-turbo-upscale",
+  "version": 1,
+  "family": "krea2",
+  "task": "upscale",
+  "label": "Krea 2 Turbo (upscale)",
+  "source": "built from krea2-turbo-t2i: the source goes through the 4x upscale model, is scaled to the chosen size (lanczos), VAE-encoded and given a light second pass (denoise 0.3) with the same model and LoRAs.",
+  "$comment": "ramGiB: files 13.49 GB + 4.03 GB = 16.3 GiB, rounded up, plus 1. vramMiB is informational and never makes a job wait: the servers use dynamic VRAM (weights stream in), measured peak 12.7 GB on a 16 GB card.",
+  "graph": {
+    "29": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "RulZ Studio/preview",
+        "images": [
+          "30:8",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Save Image"
+      }
+    },
+    "30:6": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "",
+        "clip": [
+          "30:11",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "CLIP Text Encode (Prompt)"
+      }
+    },
+    "30:3": {
+      "class_type": "KSampler",
+      "inputs": {
+        "seed": 594361197674106,
+        "steps": 8,
+        "cfg": 1,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "denoise": 1,
+        "model": [
+          "30:10",
+          0
+        ],
+        "positive": [
+          "30:6",
+          0
+        ],
+        "negative": [
+          "30:13",
+          0
+        ],
+        "latent_image": [
+          "30:44",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "KSampler"
+      }
+    },
+    "30:8": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "30:3",
+          0
+        ],
+        "vae": [
+          "30:12",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE Decode"
+      }
+    },
+    "30:10": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "krea2/krea2_turbo_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "_meta": {
+        "title": "Load Diffusion Model"
+      }
+    },
+    "30:11": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3_vl_4b_instruct_nvfp4.safetensors",
+        "type": "krea2",
+        "device": "default"
+      },
+      "_meta": {
+        "title": "Load CLIP"
+      }
+    },
+    "30:12": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "qwen_image_vae.safetensors"
+      },
+      "_meta": {
+        "title": "Load VAE"
+      }
+    },
+    "30:13": {
+      "class_type": "ConditioningZeroOut",
+      "inputs": {
+        "conditioning": [
+          "30:6",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Conditioning Zero Out"
+      }
+    },
+    "30:40": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": ""
+      },
+      "_meta": {
+        "title": "Load Image"
+      }
+    },
+    "30:41": {
+      "class_type": "UpscaleModelLoader",
+      "inputs": {
+        "model_name": "4x-UltraSharpV2.safetensors"
+      },
+      "_meta": {
+        "title": "Load Upscale Model"
+      }
+    },
+    "30:42": {
+      "class_type": "ImageUpscaleWithModel",
+      "inputs": {
+        "upscale_model": [
+          "30:41",
+          0
+        ],
+        "image": [
+          "30:40",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Upscale Image (using Model)"
+      }
+    },
+    "30:43": {
+      "class_type": "ImageScale",
+      "inputs": {
+        "image": [
+          "30:42",
+          0
+        ],
+        "upscale_method": "lanczos",
+        "width": 1024,
+        "height": 1024,
+        "crop": "disabled"
+      },
+      "_meta": {
+        "title": "Scale Image"
+      }
+    },
+    "30:44": {
+      "class_type": "VAEEncode",
+      "inputs": {
+        "pixels": [
+          "30:43",
+          0
+        ],
+        "vae": [
+          "30:12",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE Encode"
+      }
+    }
+  },
+  "params": [
+    {
+      "key": "image",
+      "label": "Source picture",
+      "kind": "image",
+      "targets": [
+        {
+          "node": "30:40",
+          "input": "image"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "key": "prompt",
+      "label": "Prompt",
+      "kind": "text",
+      "targets": [
+        {
+          "node": "30:6",
+          "input": "text"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "kind": "seed",
+      "targets": [
+        {
+          "node": "30:3",
+          "input": "seed"
+        }
+      ],
+      "default": 0
+    },
+    {
+      "key": "steps",
+      "label": "Steps",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "30:3",
+          "input": "steps"
+        }
+      ],
+      "default": 8,
+      "min": 1,
+      "max": 100,
+      "step": 1
+    },
+    {
+      "key": "guidance",
+      "label": "Guidance (CFG)",
+      "kind": "float",
+      "targets": [
+        {
+          "node": "30:3",
+          "input": "cfg"
+        }
+      ],
+      "default": 1,
+      "min": 0,
+      "max": 30,
+      "step": 0.1,
+      "advanced": true
+    },
+    {
+      "key": "sampler",
+      "label": "Sampler",
+      "kind": "choice",
+      "targets": [
+        {
+          "node": "30:3",
+          "input": "sampler_name"
+        }
+      ],
+      "default": "euler",
+      "advanced": true
+    },
+    {
+      "key": "scheduler",
+      "label": "Scheduler",
+      "kind": "choice",
+      "targets": [
+        {
+          "node": "30:3",
+          "input": "scheduler"
+        }
+      ],
+      "default": "simple",
+      "advanced": true
+    },
+    {
+      "key": "width",
+      "label": "Output width",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "30:43",
+          "input": "width"
+        }
+      ],
+      "default": 1024,
+      "min": 64,
+      "max": 8192,
+      "step": 16
+    },
+    {
+      "key": "height",
+      "label": "Output height",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "30:43",
+          "input": "height"
+        }
+      ],
+      "default": 1024,
+      "min": 64,
+      "max": 8192,
+      "step": 16
+    },
+    {
+      "key": "denoise",
+      "label": "Denoise",
+      "kind": "float",
+      "targets": [
+        {
+          "node": "30:3",
+          "input": "denoise"
+        }
+      ],
+      "default": 0.3,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    }
+  ],
+  "modelSlots": [
+    {
+      "slot": "diffusion",
+      "label": "Diffusion model",
+      "target": {
+        "node": "30:10",
+        "input": "unet_name"
+      },
+      "folder": "diffusion_models",
+      "filter": "^krea2/"
+    },
+    {
+      "slot": "textEncoder",
+      "label": "Text encoder",
+      "target": {
+        "node": "30:11",
+        "input": "clip_name"
+      },
+      "folder": "text_encoders",
+      "filter": "^qwen3[_-]?vl[_-]?4b"
+    },
+    {
+      "slot": "vae",
+      "label": "VAE",
+      "target": {
+        "node": "30:12",
+        "input": "vae_name"
+      },
+      "folder": "vae",
+      "filter": "^qwen_image_vae"
+    },
+    {
+      "slot": "upscale",
+      "label": "Upscale model",
+      "folder": "upscale_models",
+      "filter": "^4x-UltraSharpV2",
+      "target": {
+        "node": "30:41",
+        "input": "model_name"
+      }
+    }
+  ],
+  "variants": [
+    {
+      "id": "turbo",
+      "label": "Turbo (int8)",
+      "models": {
+        "diffusion": "krea2/krea2_turbo_int8_convrot.safetensors",
+        "textEncoder": "qwen3_vl_4b_instruct_nvfp4.safetensors",
+        "vae": "qwen_image_vae.safetensors",
+        "upscale": "4x-UltraSharpV2.safetensors"
+      },
+      "defaults": {
+        "steps": 8,
+        "guidance": 1,
+        "sampler": "euler",
+        "scheduler": "simple"
+      },
+      "ramGiB": 18,
+      "vramMiB": 4096,
+      "prefersNvfp4": true
+    }
+  ],
+  "loraChain": {
+    "from": [
+      "30:10",
+      0
+    ],
+    "to": [
+      {
+        "node": "30:3",
+        "input": "model"
+      }
+    ]
+  },
+  "output": {
+    "node": "29",
+    "input": "filename_prefix",
+    "kind": "image"
+  },
+  "sizes": [
+    [
+      1024,
+      1024
+    ],
+    [
+      832,
+      1216
+    ],
+    [
+      1216,
+      832
+    ],
+    [
+      768,
+      1344
+    ],
+    [
+      1344,
+      768
+    ]
+  ],
+  "previewMethod": "auto"
+}

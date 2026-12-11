@@ -37,7 +37,13 @@ export function originAllowed(origin: string | undefined): boolean {
 export interface PhoneHost {
   /** Answers one phone request. `owner` is 'phone:<clientId>'. Refusals and failures throw. */
   invoke(owner: string, channel: string, args: unknown[]): Promise<unknown>
-  subscribe(listener: (channel: string, payload: unknown) => void): () => void
+  /** `folder`: the project a guided event belongs to (S3, docs/guided-writing-design.md 11.3). */
+  subscribe(listener: (channel: string, payload: unknown, folder?: string) => void): () => void
+  /**
+   * S3: whether a phone holds a project open. Every guided:* event goes only to the connections that hold its folder,
+   * checked per event; without this hook no guided event is sent to any phone.
+   */
+  ownsProject?(owner: string, folder: string): boolean
   /** A phone's connection ended: release what it held (open projects). Must be safe to call twice. */
   release?(owner: string): void | Promise<void>
   version: string
@@ -103,7 +109,7 @@ export class PhoneServer {
       if (code === 'EADDRNOTAVAIL') throw new Error('The Tailscale address is not available. Is Tailscale connected?')
       throw e
     }
-    this.unsubscribe = this.host.subscribe((channel, payload) => this.send(channel, payload))
+    this.unsubscribe = this.host.subscribe((channel, payload, folder) => this.send(channel, payload, folder))
     this.pinger = setInterval(() => this.ping(), PING_MS)
   }
 
@@ -269,13 +275,31 @@ export class PhoneServer {
     if (conn.ws.readyState === WebSocket.OPEN) conn.ws.send(JSON.stringify(reply))
   }
 
-  private send(channel: string, payload: unknown): void {
+  private send(channel: string, payload: unknown, folder?: string): void {
     if (!PHONE_EVENTS.has(channel as PhoneEventChannel) || !this.conns.size) return
+    // S3 (11.3): guided events carry story text and raw replies, so each goes only to the phones that hold its
+    // project, checked per event and per connection. The folder is the one given, else the payload's own; an event
+    // with neither is not sent. Other events (novel:changed, writing:job, the Adventure events) go to every phone.
+    let guidedFolder: string | null = null
+    if (channel.startsWith('guided:')) {
+      const f = folder ?? (payload && typeof payload === 'object' ? (payload as { folder?: unknown }).folder : undefined)
+      if (typeof f !== 'string' || f === '' || !this.host.ownsProject) return
+      guidedFolder = f
+    }
     const text = JSON.stringify({ t: 'event', channel, payload })
     for (const c of this.conns.values()) {
       if (c.ws.readyState !== WebSocket.OPEN) continue
+      if (guidedFolder !== null && !this.ownsSafe(c.owner, guidedFolder)) continue
       if (c.ws.bufferedAmount > MAX_BUFFERED) c.ws.terminate()
       else c.ws.send(text)
+    }
+  }
+
+  private ownsSafe(owner: string, folder: string): boolean {
+    try {
+      return this.host.ownsProject?.(owner, folder) === true
+    } catch {
+      return false
     }
   }
 

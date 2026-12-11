@@ -1,0 +1,180 @@
+import { describe, expect, it, vi } from 'vitest'
+import { createHandlers, registerIpc, type IpcDeps } from '../src/main/ipc'
+
+function makeDeps() {
+  const calls: Record<string, unknown[][]> = {}
+  const spy = (name: string, ret: unknown = undefined) =>
+    vi.fn((...a: unknown[]) => {
+      ;(calls[name] ??= []).push(a)
+      return ret
+    })
+  const item = { id: 'j-1', file: 'C:/lib/a.png', server: { id: 'launcher:x', url: 'http://srv' } }
+  const deps = {
+    servers: { list: spy('s.list', []), config: vi.fn(() => ({ url: 'http://127.0.0.1:1' })), addManual: spy('addManual', []), removeManual: spy('rm', []), setEnabled: spy('en', []) },
+    scheduler: { submit: spy('submit', { batchId: 'b', jobIds: [] }), cancel: spy('cancel'), status: () => [{ id: 'launcher:x', online: true }], refresh: async () => [] },
+    recipes: { list: () => [] },
+    models: { list: spy('m.list', []), loras: spy('m.loras', []), check: spy('m.check', []), forgetLoras: () => undefined },
+    loras: { setTriggers: spy('triggers', {}) },
+    library: {
+      get: (id: string) => (id === 'j-1' ? item : null), query: spy('q', { items: [], total: 0 }), setRating: spy('rate'),
+      setTags: spy('tags'), trash: spy('trash'), filePath: (id: string) => (id === 'j-1' ? 'C:/lib/a.png' : null), rebuild: spy('rebuild')
+    },
+    handoff: { openInComfy: spy('openInComfy'), imageGrid: spy('grid') },
+    inputs: {
+      add: spy('in.add', Promise.resolve({ ref: 'input:x' })),
+      addFile: spy('in.addFile', Promise.resolve({ ref: 'input:y' })),
+      info: spy('in.info', null),
+      libraryChanged: spy('in.changed')
+    },
+    settings: { get: () => ({ theme: 'dark' }), set: spy('set', {}) },
+    version: '0.1.0',
+    chooseDirectory: async () => 'D:/new',
+    chooseInputFile: async (): Promise<string | null> => 'D:/pics/a.jpg',
+    openExternal: spy('open'),
+    serverUrls: () => ['http://127.0.0.1:8188'],
+    revealFile: spy('reveal'),
+    serversChanged: spy('changed')
+  }
+  return { deps, calls, h: createHandlers(deps as unknown as IpcDeps) }
+}
+
+const settings = { recipeId: 'r', recipeVersion: 1, variantId: 'v', values: { prompt: 'cat', seed: 5 }, models: { diffusion: 'a.safetensors' }, loras: [] }
+const batch = { settings, count: 4, seedMode: 'random', gpu: 'both' }
+
+describe('ipc validation', () => {
+  it('accepts a good batch and refuses bad ones', () => {
+    const { h, calls } = makeDeps()
+    h['queue.submit'](batch)
+    expect(calls.submit).toHaveLength(1)
+    for (const bad of [
+      { ...batch, count: 0 }, { ...batch, count: 65 }, { ...batch, count: 1.5 }, { ...batch, seedMode: 'x' },
+      { ...batch, gpu: 'evil' }, { ...batch, settings: { ...settings, values: { bogus: 1 } } },
+      { ...batch, settings: { ...settings, values: { seed: NaN } } },
+      { ...batch, settings: { ...settings, models: { diffusion: '../../etc/passwd' } } },
+      { ...batch, settings: { ...settings, models: { diffusion: 'C:/x.safetensors' } } },
+      { ...batch, settings: { ...settings, loras: [{ file: 'a', strength: 'high', triggers: [] }] } },
+      null, 'str'
+    ]) expect(() => h['queue.submit'](bad)).toThrow()
+    expect(calls.submit).toHaveLength(1)
+  })
+
+  it('passes edit settings and the source picture through, and refuses refs that are not stored pictures', () => {
+    const { h, calls } = makeDeps()
+    const ref = 'input:' + 'a'.repeat(64)
+    const edit = {
+      ...batch,
+      sourceItemId: 'j-1',
+      settings: { ...settings, values: { prompt: 'cat', seed: 5, image: ref, mask: '', denoise: 0.6, maskGrow: 8, maskBlend: 32 } }
+    }
+    h['queue.submit'](edit)
+    const sent = calls.submit[0][0] as { sourceItemId?: string; settings: { values: Record<string, unknown> } }
+    expect(sent.sourceItemId).toBe('j-1')
+    expect(sent.settings.values).toMatchObject({ image: ref, mask: '', denoise: 0.6, maskGrow: 8, maskBlend: 32 })
+    for (const bad of ['C:/x.png', '../a.png', 'input:' + 'A'.repeat(64), 5]) {
+      expect(() => h['queue.submit']({ ...edit, settings: { ...edit.settings, values: { image: bad } } })).toThrow()
+    }
+    expect(() => h['queue.submit']({ ...edit, sourceItemId: '../x' })).toThrow()
+    expect(calls.submit).toHaveLength(1)
+  })
+
+  it('checks ids, ratings and lists', () => {
+    const { h } = makeDeps()
+    expect(() => h['queue.cancel']('../x')).toThrow()
+    expect(() => h['queue.cancel'](5)).toThrow()
+    expect(() => h['library.setRating']('j-1', 6)).toThrow()
+    expect(() => h['library.setRating']('j-1', 2.5)).toThrow()
+    expect(() => h['library.setTags']('j-1', [1])).toThrow()
+    expect(() => h['library.trash']([])).toThrow()
+    expect(() => h['library.trash'](['a/b'])).toThrow()
+    expect(() => h['library.query']({ limit: 100000 })).toThrow()
+    expect(() => h['library.query']({ sort: 'random' })).toThrow()
+    expect(() => h['models.list']('../etc')).toThrow()
+    expect(() => h['models.list']('loras', 'http://x')).toThrow()
+    h['models.list']('loras', 'launcher:x')
+    expect(() => h['servers.setEnabled']('manual:http://a', 'yes')).toThrow()
+  })
+
+  it('opens only http(s) addresses and only known pictures', async () => {
+    const { h, calls } = makeDeps()
+    expect(() => h['app.openExternal']('file:///C:/Windows/System32/calc.exe')).toThrow()
+    expect(() => h['app.openExternal']('javascript:alert(1)')).toThrow()
+    expect(() => h['app.openExternal']('https://example.com')).toThrow()
+    expect(() => h['app.openExternal']('https://github.com/speedyrulz-evil/x')).toThrow()
+    expect(() => h['app.openExternal']('http://127.0.0.1:8188.evil.example/')).toThrow()
+    await h['app.openExternal']('http://127.0.0.1:8188/queue')
+    await h['app.openExternal']('https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki')
+    expect(calls.open).toHaveLength(2)
+    expect(() => h['library.reveal']('nope')).toThrow(/not in the library/)
+    h['library.reveal']('j-1')
+    expect(calls.reveal[0]).toEqual(['C:/lib/a.png'])
+  })
+
+  it('restricts which settings the renderer can change', async () => {
+    const { h, calls } = makeDeps()
+    for (const bad of [{ clientId: 'x' }, { libraryDir: 'C:/' }, { manualServers: [] }, { theme: 'blue' }, { ramMarginGiB: -1 }, 5]) {
+      expect(() => h['settings.set'](bad)).toThrow()
+    }
+    h['settings.set']({ theme: 'light', ramMarginGiB: 8 })
+    expect(calls.set[0]).toEqual([{ theme: 'light', ramMarginGiB: 8 }])
+    await h['settings.chooseLibraryDir']()
+    expect(calls.set[1]).toEqual([{ libraryDir: 'D:/new' }])
+    expect(calls.rebuild).toHaveLength(1)
+    expect(calls['in.changed']).toHaveLength(1) // the copy of stored inputs starts when the folder is saved
+  })
+
+  it('goes back to the old library folder when the rebuild fails', async () => {
+    const { h, deps, calls } = makeDeps()
+    deps.library.rebuild = vi.fn().mockRejectedValueOnce(new Error('disk gone')).mockResolvedValue({ items: 0, skipped: [] })
+    deps.settings.get = () => ({ libraryDir: 'C:/old' }) as never
+    await expect(h['settings.chooseLibraryDir']()).rejects.toThrow(/old one is kept.*disk gone/)
+    expect(calls.set).toEqual([[{ libraryDir: 'D:/new' }], [{ libraryDir: 'C:/old' }]])
+    expect(deps.library.rebuild).toHaveBeenCalledTimes(2)
+  })
+
+  it('opens in ComfyUI on the server that made the picture', async () => {
+    const { h, calls } = makeDeps()
+    await h['handoff.openInComfy']('j-1')
+    expect(calls.openInComfy[0][1]).toBe('http://127.0.0.1:1')
+    await expect(h['handoff.openInComfy']('zzz')).rejects.toThrow()
+  })
+
+  it('checks the input calls', async () => {
+    const { h, deps, calls } = makeDeps()
+    const bytes = new Uint8Array([1, 2, 3])
+    for (const bad of ['mask ', 'other', 5, undefined, null]) expect(() => h['inputs.add'](bytes, bad)).toThrow(/image or mask/)
+    for (const bad of ['abc', [1, 2], null, { length: 3 }]) expect(() => h['inputs.add'](bad, 'image')).toThrow(/PNG bytes/)
+    expect(calls['in.add']).toBeUndefined()
+    await h['inputs.add'](bytes, 'mask')
+    expect(calls['in.add'][0]).toEqual([bytes, 'mask'])
+    expect(() => h['inputs.info'](5)).toThrow()
+    h['inputs.info']('input:../x')
+    expect(calls['in.info'][0]).toEqual(['input:../x']) // the store answers null for a bad reference
+
+    await h['inputs.fromItem']('j-1')
+    expect(calls['in.addFile'][0]).toEqual(['C:/lib/a.png', 'image'])
+    expect(() => h['inputs.fromItem']('zzz')).toThrow(/not in the library/)
+    expect(() => h['inputs.fromItem']('../x')).toThrow()
+
+    await h['inputs.pickFile']()
+    expect(calls['in.addFile'][1]).toEqual(['D:/pics/a.jpg', 'image'])
+    deps.chooseInputFile = async () => null
+    expect(await h['inputs.pickFile']()).toBeNull()
+    expect(calls['in.addFile']).toHaveLength(2)
+  })
+
+  it('registers every handler as studio:<name> and passes the arguments, not the event', async () => {
+    const { h } = makeDeps()
+    const reg = new Map<string, (e: unknown, ...a: unknown[]) => unknown>()
+    let ok = true
+    registerIpc({ handle: (c, f) => void reg.set(c, f) }, h, () => ok)
+    expect(reg.has('studio:queue.submit')).toBe(true)
+    expect(reg.size).toBe(Object.keys(h).length)
+    expect(await reg.get('studio:app.version')!({ sender: 1 })).toBe('0.1.0')
+    ok = false
+    expect(() => reg.get('studio:app.version')!({})).toThrow(/did not come from/)
+    const names = [...reg.keys()].map((c) => c.replace('studio:', ''))
+    for (const n of ['servers.list', 'recipes.check', 'models.setTriggers', 'queue.clearFinished', 'library.rebuildIndex', 'handoff.targets', 'inputs.fromItem', 'inputs.add', 'inputs.pickFile', 'inputs.info']) {
+      expect(names).toContain(n)
+    }
+  })
+})

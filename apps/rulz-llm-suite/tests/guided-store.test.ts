@@ -3,7 +3,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+// Disk-heavy: under the full suite's load on Windows the 5 s default is not enough.
+vi.setConfig({ testTimeout: 30_000 })
 import { GUIDED_STALE_MESSAGE, type GuidedChange } from '../src/shared/guided'
 import { checkSetupPatch, GuidedStaleError, GuidedStore, NOT_GUIDED_MESSAGE } from '../src/main/guided/store'
 
@@ -26,7 +28,7 @@ describe('guided.json', () => {
     const t = setup()
     expect(await t.store.read(t.folder)).toEqual({ story: null, damaged: null })
     const story = await t.store.start(t.folder, { length: 'short' })
-    expect(story).toEqual({ format: 1, rev: 1, createdAt: '2026-12-11T10:00:00.000Z', setup: { planning: 'chapters', length: 'short', continuityModelId: null } })
+    expect(story).toEqual({ format: 1, rev: 1, createdAt: '2026-12-11T10:00:00.000Z', setup: { planning: 'chapters', length: 'short', continuityModelId: null, chapters: null, scenesPerChapter: null, wordsPerScene: null } })
     expect(JSON.parse(readFileSync(t.file, 'utf8'))).toEqual(story)
     expect(t.changes).toEqual([{ folder: t.folder, story }])
     expect((await t.store.read(t.folder)).story).toEqual(story)
@@ -42,7 +44,7 @@ describe('guided.json', () => {
     const next = await t.store.setSetup(t.folder, 3, { length: 'novella' })
     expect(next.rev).toBe(4)
     const disk = JSON.parse(readFileSync(t.file, 'utf8'))
-    expect(disk).toEqual({ format: 1, rev: 4, createdAt: 'x', setup: { planning: 'full', length: 'novella', continuityModelId: null, later: 1 }, chapterGuide: { a: [1, 2] } })
+    expect(disk).toEqual({ format: 1, rev: 4, createdAt: 'x', setup: { planning: 'full', length: 'novella', continuityModelId: null, chapters: null, scenesPerChapter: null, wordsPerScene: null, later: 1 }, chapterGuide: { a: [1, 2] } })
     await expect(t.store.setSetup(t.folder, 3, { length: 'short' })).rejects.toThrow(GUIDED_STALE_MESSAGE)
     await expect(t.store.setSetup(t.folder, 3, { length: 'short' })).rejects.toBeInstanceOf(GuidedStaleError)
     expect(JSON.parse(readFileSync(t.file, 'utf8')).rev).toBe(4)

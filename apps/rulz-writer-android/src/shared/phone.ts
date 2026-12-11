@@ -284,14 +284,30 @@ export const PHONE_INVOKE: ReadonlySet<string> = new Set<string>([
   ...PHONE_GUIDED_CHANNELS
 ])
 
-export type PhoneEventChannel = 'novel:changed' | 'writing:job' | 'adventure:job' | 'adventure:changed' | 'guided:job' | 'guided:changed'
+// S2 (chapter guide): an older phone ignores the two plan events.
+export type PhoneEventChannel =
+  | 'novel:changed'
+  | 'writing:job'
+  | 'adventure:job'
+  | 'adventure:changed'
+  | 'guided:job'
+  | 'guided:changed'
+  | 'guided:planJob'
+  | 'guided:planChanged'
+  // S3 (scene loop): an older phone has no listener for these and ignores them.
+  | 'guided:sceneJob'
+  | 'guided:sceneChanged'
 export const PHONE_EVENTS: ReadonlySet<string> = new Set<PhoneEventChannel>([
   'novel:changed',
   'writing:job',
   'adventure:job',
   'adventure:changed',
   'guided:job',
-  'guided:changed'
+  'guided:changed',
+  'guided:planJob',
+  'guided:planChanged',
+  'guided:sceneJob',
+  'guided:sceneChanged'
 ])
 
 /** Typed view of what the phone can call (for the phone's remote.invoke). */

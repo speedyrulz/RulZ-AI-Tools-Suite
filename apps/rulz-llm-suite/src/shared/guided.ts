@@ -1,8 +1,24 @@
 // Guided writing: the contract shared by the main process, the desktop window and Writer for Android.
-// Design: docs/guided-writing-design.md (sections 4 to 7). Pure; the phone copies this file with its
-// sync-shared script, so it may import only type-only from ./novel (and other files the phone already syncs),
-// never types.ts, frontMatter.ts or a Node-only module.
-import type { BibleEntry, BibleKind, NovelProjectState } from './novel'
+// Design: docs/guided-writing-design.md (sections 4 to 7, and 10 for S2). Pure; the phone copies this file with its
+// sync-shared script, so it may import only type-only from ./novel and files the phone already syncs (./novelOutline,
+// ./guidedPlan, and type-only ./guidedScene for S3, section 11), never types.ts, frontMatter.ts or a Node-only module.
+// guided.ts and guidedPlan.ts import each other (the checklist's Write item needs readiness()); both use the other's
+// values only inside functions, never at module top level, so either can be loaded first.
+import type { BibleEntry, BibleKind, NovelProjectState, NovelScene, SceneField } from './novel'
+import { isBlankChapter } from './novelOutline'
+import { chapterPlanState, readiness } from './guidedPlan'
+// S3: the scene loop's types (guidedScene.ts imports only types from this file, so the cycle is type-only).
+import type {
+  GuidedItemEdit,
+  GuidedOutlineShown,
+  GuidedSceneConflictCause,
+  GuidedSceneJob,
+  GuidedSceneJobRequest,
+  GuidedSceneList,
+  GuidedScenePlan,
+  GuidedSceneSummary,
+  GuidedSceneView
+} from './guidedScene'
 
 // ---------------------------------------------------------------------------------------------
 // Story file (<project>/.rulz/guided/guided.json)
@@ -19,9 +35,74 @@ export interface GuidedSetup {
   length: GuidedLength
   /** Model id, or null for the project's model. */
   continuityModelId: string | null
+  /** S2 story size. null (or missing in the file) = the length's default (guidedPlan.ts storySize). Whole number, 1-40. */
+  chapters: number | null
+  /** Whole number, 1-12; null = the length's default. */
+  scenesPerChapter: number | null
+  /** Whole number, 300-10,000; null = the length's default. */
+  wordsPerScene: number | null
+  /**
+   * S3: start the next scene's questions by itself after an Approve. null (or missing) = on. Missing in a file stays
+   * missing when it is written again (an S2 file keeps its exact text); read it with guidedAutoQuestions().
+   */
+  autoQuestions?: boolean | null
+  /** S3: how a scene is drafted. null (or missing) = 'beats'. Read it with guidedDraftMethod(). */
+  draftMethod?: GuidedDraftMethod | null
 }
 
-export const DEFAULT_GUIDED_SETUP: GuidedSetup = { planning: 'chapters', length: 'novel', continuityModelId: null }
+/** S3: beat by beat (the default) or one request for the whole scene (guided-writing-design.md 11.4). */
+export type GuidedDraftMethod = 'beats' | 'whole'
+
+/** S3: whether the next scene's questions start by themselves (null or missing = on). */
+export function guidedAutoQuestions(setup: Pick<GuidedSetup, 'autoQuestions'>): boolean {
+  return setup.autoQuestions !== false
+}
+
+/** S3: the draft method (null, missing or unknown = 'beats'). */
+export function guidedDraftMethod(setup: Pick<GuidedSetup, 'draftMethod'>): GuidedDraftMethod {
+  return setup.draftMethod === 'whole' ? 'whole' : 'beats'
+}
+
+export type GuidedSizeKey = 'chapters' | 'scenesPerChapter' | 'wordsPerScene'
+
+export const GUIDED_SIZE_KEYS: readonly GuidedSizeKey[] = ['chapters', 'scenesPerChapter', 'wordsPerScene']
+
+/** Inclusive [min, max] of each story-size number. */
+export const GUIDED_SIZE_LIMITS = {
+  chapters: [1, 40],
+  scenesPerChapter: [1, 12],
+  wordsPerScene: [300, 10_000]
+} as const satisfies Record<GuidedSizeKey, readonly [number, number]>
+
+export const GUIDED_SIZE_LABELS: Record<GuidedSizeKey, string> = {
+  chapters: 'Chapters',
+  scenesPerChapter: 'Scenes per chapter',
+  wordsPerScene: 'Words per scene'
+}
+
+function inSizeRange(key: GuidedSizeKey, value: unknown): value is number {
+  const [min, max] = GUIDED_SIZE_LIMITS[key]
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
+}
+
+/**
+ * Why a story-size value cannot be saved, as a sentence ("Chapters must be a whole number from 1 to 40."), or null
+ * when it can (null or a whole number within GUIDED_SIZE_LIMITS). Values are refused, never clamped.
+ */
+export function guidedSizeProblem(key: GuidedSizeKey, value: unknown): string | null {
+  if (value === null || inSizeRange(key, value)) return null
+  const [min, max] = GUIDED_SIZE_LIMITS[key]
+  return `${GUIDED_SIZE_LABELS[key]} must be a whole number from ${min.toLocaleString('en-US')} to ${max.toLocaleString('en-US')}.`
+}
+
+export const DEFAULT_GUIDED_SETUP: GuidedSetup = {
+  planning: 'chapters',
+  length: 'novel',
+  continuityModelId: null,
+  chapters: null,
+  scenesPerChapter: null,
+  wordsPerScene: null
+}
 
 /** guided.json. Unknown keys (also inside `setup`) are kept when the file is written again. */
 export interface GuidedStory {
@@ -39,15 +120,66 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function cleanSetup(raw: unknown): GuidedSetup & Record<string, unknown> {
+/**
+ * The setup as read from guided.json: a wrong planning or length is defaulted, and a story-size key that is missing,
+ * null or not a whole number in range reads as null (the length's default). Never throws. Unknown keys are kept.
+ * S3: autoQuestions and draftMethod read as null when wrong; when missing they stay missing (meaning null), so a file
+ * without them is written back unchanged.
+ */
+export function cleanSetup(raw: unknown): GuidedSetup & Record<string, unknown> {
   const o = isRecord(raw) ? raw : {}
   const model = typeof o.continuityModelId === 'string' && o.continuityModelId.trim() ? o.continuityModelId : null
   return {
     ...o,
     planning: o.planning === 'full' || o.planning === 'chapters' ? o.planning : DEFAULT_GUIDED_SETUP.planning,
     length: o.length === 'short' || o.length === 'novella' || o.length === 'novel' ? o.length : DEFAULT_GUIDED_SETUP.length,
-    continuityModelId: model
+    continuityModelId: model,
+    chapters: inSizeRange('chapters', o.chapters) ? o.chapters : null,
+    scenesPerChapter: inSizeRange('scenesPerChapter', o.scenesPerChapter) ? o.scenesPerChapter : null,
+    wordsPerScene: inSizeRange('wordsPerScene', o.wordsPerScene) ? o.wordsPerScene : null,
+    ...('autoQuestions' in o ? { autoQuestions: typeof o.autoQuestions === 'boolean' ? o.autoQuestions : null } : {}),
+    ...('draftMethod' in o ? { draftMethod: o.draftMethod === 'beats' || o.draftMethod === 'whole' ? o.draftMethod : null } : {})
   }
+}
+
+const SETUP_PLANNING: readonly GuidedPlanning[] = ['chapters', 'full']
+const SETUP_LENGTHS: readonly GuidedLength[] = ['short', 'novella', 'novel']
+
+/**
+ * Checks a setup patch from a client: only the known keys (planning, length, continuityModelId, the S2 story-size
+ * numbers and the S3 autoQuestions and draftMethod), each with an allowed value. Throws with a sentence (a wrong value
+ * is refused, never quietly replaced by the default or clamped). The pure copy of main's guided/store.ts
+ * checkSetupPatch, with the S3 keys (guided-writing-design.md 11.1, Migration).
+ */
+export function checkSetupPatch(raw: unknown): Partial<GuidedSetup> {
+  if (!isRecord(raw)) throw new Error('The guided story settings are missing.')
+  const out: Partial<GuidedSetup> = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined) continue
+    if (key === 'planning') {
+      if (!SETUP_PLANNING.includes(value as GuidedPlanning)) throw new Error('The planning style must be "chapters" or "full".')
+      out.planning = value as GuidedPlanning
+    } else if (key === 'length') {
+      if (!SETUP_LENGTHS.includes(value as GuidedLength)) throw new Error('The story length must be "short", "novella" or "novel".')
+      out.length = value as GuidedLength
+    } else if (key === 'continuityModelId') {
+      if (value !== null && (typeof value !== 'string' || value.length > 500)) throw new Error('The continuity model must be a model id or none.')
+      out.continuityModelId = typeof value === 'string' && value.trim() ? value : null
+    } else if ((GUIDED_SIZE_KEYS as readonly string[]).includes(key)) {
+      const problem = guidedSizeProblem(key as GuidedSizeKey, value)
+      if (problem) throw new Error(problem)
+      out[key as GuidedSizeKey] = value as number | null
+    } else if (key === 'autoQuestions') {
+      if (value !== null && typeof value !== 'boolean') throw new Error('Automatic questions must be on, off or the default.')
+      out.autoQuestions = value as boolean | null
+    } else if (key === 'draftMethod') {
+      if (value !== null && value !== 'beats' && value !== 'whole') throw new Error('The draft method must be "beats" or "whole".')
+      out.draftMethod = value as GuidedDraftMethod | null
+    } else {
+      throw new Error(`"${key}" is not a guided story setting.`)
+    }
+  }
+  return out
 }
 
 /** Reads guided.json. A file that does not parse is reported (never reset); a missing or wrong setup is defaulted. */
@@ -240,8 +372,8 @@ export interface GuidedSaveDocRequest {
   name?: string
   /** Overview and style: project.json keys. */
   projectPatch?: { title?: string; povTense?: string }
-  /** Overview: guided.json keys. */
-  setupPatch?: Partial<Pick<GuidedSetup, 'length' | 'planning'>>
+  /** Overview: guided.json keys (S2: also the three story-size keys, each null or a whole number in range). */
+  setupPatch?: Partial<Pick<GuidedSetup, 'length' | 'planning' | GuidedSizeKey>>
 }
 
 export type GuidedSaveDocResult =
@@ -272,6 +404,13 @@ export interface GuidedGetResult {
   /** Set when guided.json exists but does not parse. */
   damaged: string | null
   docs: GuidedDocRef[]
+  /**
+   * S2: plan.json, pruned (guidedPlan.ts prunePlan); an empty plan when the file is missing; null when the project is
+   * not a guided story or the file is damaged. An S1 computer does not send this key: a phone reads it as missing.
+   */
+  plan: GuidedPlanFile | null
+  /** S2: set when plan.json does not parse or has a newer format (never reset or written then). */
+  planDamaged: string | null
 }
 
 /** Event `guided:changed`. */
@@ -279,10 +418,229 @@ export interface GuidedChange {
   folder: string
   /** null when the project is no longer a guided story. */
   story: GuidedStory | null
+  /**
+   * S3 (11.6): 'scenes' = a continuity Undo or Edit changed saved details other scenes may have used; `story` is then
+   * the current story, unchanged. Missing = 'story' (an S1/S2 computer never sends it).
+   */
+  kind?: 'story' | 'scenes'
 }
 
 // ---------------------------------------------------------------------------------------------
-// Channels (section 7)
+// S2: plan file (<project>/.rulz/guided/plan.json, section 10.1). Parse, write and prune: guidedPlan.ts.
+// ---------------------------------------------------------------------------------------------
+
+export const GUIDED_PLAN_FORMAT = 1
+
+/** Size limits of planned content (main refuses an edited Accept over them, or cuts a model reply with a warning). */
+export const GUIDED_PLAN_LIMITS = {
+  chapters: 40,
+  scenes: 12,
+  title: 200,
+  synopsis: 4000,
+  beats: 8000,
+  note: 2000,
+  findings: 10
+} as const
+
+export interface GuidedPlanFile {
+  format: number
+  /** Rises on every write; used for events and reloads only, never sent by a client. */
+  rev: number
+  /** The latest Plan chapters result, until it is accepted or rejected. */
+  chapters: GuidedChaptersProposal | null
+  /** At most one per chapter. */
+  redo: GuidedRedoProposal[]
+  /** At most one per chapter. */
+  scenes: GuidedScenesProposal[]
+  check: GuidedStoryCheck | null
+  /** Reserved for S3: synopses kept when continuity replaces them with a recap (chapter id → synopsis). */
+  synopses?: Record<string, string>
+  [unknownKey: string]: unknown
+}
+
+export interface GuidedProposalBase {
+  /** Random, checked by pattern (guidedPlan.ts isProposalId). */
+  id: string
+  jobId: string
+  /** ISO time. */
+  at: string
+  modelId: string
+  /** The author's note it was made with. */
+  note: string
+  /** E.g. "3 story entries were shortened to fit the context." */
+  warnings: string[]
+}
+
+export interface GuidedPlannedChapter {
+  /** The chapter id it will get (newId('c'), chosen by main when the proposal is stored). */
+  key: string
+  /** The id of its first (blank) scene, newId('s'). */
+  sceneKey: string
+  title: string
+  act: string
+  summary: string
+}
+
+export interface GuidedChaptersProposal extends GuidedProposalBase {
+  kind: 'chapters'
+  chapters: GuidedPlannedChapter[]
+  /** The chapter ids that existed when it was planned (the new ones come after them). */
+  basisChapterIds: string[]
+}
+
+export interface GuidedChapterText {
+  title: string
+  act: string
+  summary: string
+}
+
+export interface GuidedRedoProposal extends GuidedProposalBase {
+  kind: 'redo'
+  chapterId: string
+  /** The chapter as it was when the job started (compare-and-set on Accept). */
+  basis: GuidedChapterText
+  chapter: GuidedChapterText
+}
+
+export interface GuidedPlannedScene {
+  /** The scene id it will get, newId('s'). */
+  key: string
+  title: string
+  beats: string
+  /** Bible entry id (resolved on the PC). */
+  pov: string | null
+  /** Bible entry ids. */
+  present: string[]
+  /** Names the model used that match no bible entry (resolved again on Accept). */
+  missingPov: string | null
+  missingPresent: string[]
+  /** From the story size (10.3), not from the model; Accept uses the setup's wordsPerScene read at Accept time. */
+  targetWords: number | null
+}
+
+/** One replaced scene as planned: id, title and beats always; the other SceneFields of NovelScene when stored. */
+export type GuidedReplaceBasis = { id: string; title: string; beats: string } & Partial<Pick<NovelScene, Exclude<SceneField, 'title' | 'beats'>>>
+
+export interface GuidedScenesProposal extends GuidedProposalBase {
+  kind: 'scenes'
+  chapterId: string
+  basis: {
+    /** The chapter's scene ids, in order, when the job started. */
+    sceneIds: string[]
+    /** guidedPlan.ts chapterKey() of the chapter's title, act and synopsis then. */
+    chapterKey: string
+  }
+  /** Unwritten, non-blank scenes this list replaces (they go to the project trash on Accept). */
+  replace: string[]
+  /**
+   * Each `replace` scene's outline fields when the job started (set by main; every SceneField, so everything the
+   * outline holds for the scene except its file name). Accept expects them unchanged, so an edit made between planning
+   * and Accept is a conflict, and after a crash a scene is trashed only while it still has them. Only `id`, `title` and
+   * `beats` are sure to be there (an entry may lack the other fields; those are then not compared). Missing as a whole
+   * in a file written before it existed: Accept then expects the values the scenes have at Accept time.
+   */
+  replaceBasis?: GuidedReplaceBasis[]
+  scenes: GuidedPlannedScene[]
+  /**
+   * Ids of pending scene proposals of earlier chapters this one was planned on (Plan all remaining). Kept by main:
+   * when one of them is accepted, its id is removed from this list; when one is rejected or replaced by a new plan,
+   * its id is removed and `staleBasis` is set.
+   */
+  usedPending: string[]
+  /** Set by main, e.g. "Chapter 2's scene list it was planned on was not kept."; null = fine. */
+  staleBasis: string | null
+}
+
+export type GuidedProposal = GuidedChaptersProposal | GuidedRedoProposal | GuidedScenesProposal
+
+export type GuidedOpenTarget =
+  | { kind: 'wizard'; template: GuidedTemplateId; entryId: string | null; fieldId: string | null }
+  /** A wizard's list, e.g. Characters, with Add. */
+  | { kind: 'list'; template: GuidedTemplateId }
+  | { kind: 'chapter'; chapterId: string | null; action: 'planChapters' | 'planScenes' | null }
+  | { kind: 'scene'; chapterId: string; sceneId: string }
+
+export interface GuidedCheckFinding {
+  kind: 'gap' | 'contradiction'
+  text: string
+  /** Where the model said it is, as written ("Mara", "chapter 3"). */
+  where: string
+  /** Resolved on the PC; null = no Open button. */
+  open: GuidedOpenTarget | null
+}
+
+export interface GuidedStoryCheck {
+  id: string
+  jobId: string
+  at: string
+  modelId: string
+  /** At most GUIDED_PLAN_LIMITS.findings (10). */
+  findings: GuidedCheckFinding[]
+  warnings: string[]
+}
+
+// ---------------------------------------------------------------------------------------------
+// S2: plan jobs, Accept and Reject (section 10.2, 10.3)
+// ---------------------------------------------------------------------------------------------
+
+export type GuidedPlanJobKind = 'planChapters' | 'redoChapter' | 'planScenes' | 'planAll' | 'storyCheck'
+
+export type GuidedPlanJobRequest =
+  /** count 1-40 (storySize().chapters by default). */
+  | { kind: 'planChapters'; folder: string; count: number; note: string }
+  /** note required. */
+  | { kind: 'redoChapter'; folder: string; chapterId: string; note: string }
+  /** count 1-12 (storySize().scenesPerChapter by default). */
+  | { kind: 'planScenes'; folder: string; chapterId: string; count: number; note: string }
+  | { kind: 'planAll'; folder: string; note: string }
+  | { kind: 'storyCheck'; folder: string }
+
+/** A separate type and event from S1's GuidedJob, so an S1 phone never receives a job it cannot read. */
+export interface GuidedPlanJob {
+  /** Unique across assist and plan jobs (guided:abort and guided:dismiss take both). */
+  id: string
+  folder: string
+  kind: GuidedPlanJobKind
+  chapterId: string | null
+  status: GuidedJobStatus
+  /** The current request's reply as it streams; after a reply that did not parse, the raw reply. */
+  text: string
+  /** planAll: chapters done of the chapters it set out to plan, and the chapter in progress. */
+  progress: { done: number; of: number; chapterId: string | null } | null
+  /** Proposals (or the Story check) this job has written so far. */
+  proposalIds: string[]
+  /** planAll: chapters whose reply could not be used. */
+  failed: { chapterId: string; error: string; raw: string }[]
+  error: string | null
+  warnings: string[]
+  startedAt: number
+  endedAt: number | null
+}
+
+export type GuidedApplyRequest =
+  /** The edited chapters, in order; removed ones left out. */
+  | { folder: string; proposalId: string; kind: 'chapters'; chapters: GuidedPlannedChapter[] }
+  | { folder: string; proposalId: string; kind: 'redo'; chapter: GuidedChapterText }
+  /** force: "Replace anyway" (offered when a conflict result has canForce). */
+  | { folder: string; proposalId: string; kind: 'scenes'; scenes: GuidedPlannedScene[]; force?: boolean }
+
+export type GuidedApplyResult =
+  | { ok: true; warnings: string[] }
+  /** Already accepted or rejected (on another screen); the screen reloads the plan. */
+  | { ok: false; reason: 'gone' }
+  /** The outline changed since the plan; canForce: "Replace anyway" is possible (scene lists only). */
+  | { ok: false; reason: 'conflict'; message: string; canForce: boolean }
+  | { ok: false; reason: 'error'; error: string }
+
+/** Event `guided:planChanged`. */
+export interface GuidedPlanChange {
+  folder: string
+  plan: GuidedPlanFile | null
+  damaged: string | null
+}
+
+// ---------------------------------------------------------------------------------------------
+// Channels (section 7, 10.2)
 // ---------------------------------------------------------------------------------------------
 
 export interface GuidedIpcInvoke {
@@ -295,15 +653,131 @@ export interface GuidedIpcInvoke {
   /** Starts an AI help job; refused while another model job runs anywhere on the computer. */
   'guided:assist': (req: GuidedAssistRequest) => GuidedJob
   'guided:jobs': (folder: string) => GuidedJob[]
+  /** Stops an assist or a plan job (ids are unique across both kinds). */
   'guided:abort': (jobId: string) => void
-  /** Forgets a finished job. */
+  /** Forgets a finished assist or plan job. */
   'guided:dismiss': (jobId: string) => void
+  /** S2: starts a planning job; refused while another model job runs anywhere on the computer. */
+  'guided:planJob': (req: GuidedPlanJobRequest) => GuidedPlanJob
+  'guided:planJobs': (folder: string) => GuidedPlanJob[]
+  /** S2: Accept (edited) proposal. */
+  'guided:applyProposal': (req: GuidedApplyRequest) => GuidedApplyResult
+  /** S2: Reject; idempotent. */
+  'guided:dropProposal': (folder: string, proposalId: string) => void
+  /** S2: forgets the last Story check. */
+  'guided:clearCheck': (folder: string) => void
+
+  // ---- S3: the scene loop (section 11.3). guided:abort and guided:dismiss take scene job ids too (ids are unique
+  // across all guided jobs).
+  'guided:scenes': (folder: string) => GuidedSceneList
+  'guided:scene': (folder: string, sceneId: string) => GuidedSceneView
+  /** A version's text; `from` = only the text after that offset (catch-up while streaming). */
+  'guided:versionText': (
+    folder: string,
+    sceneId: string,
+    versionId: string,
+    from?: number
+  ) => { text: string; from: number; length: number; live: boolean; textHash: string | null }
+  'guided:sceneJob': (req: GuidedSceneJobRequest) => GuidedSceneResult
+  'guided:sceneJobs': (folder: string) => GuidedSceneJob[]
+  /**
+   * S3 (11.5 "Show the full reply"): a kept raw reply, replies/<replyId>.txt of the scene (the record's `replies`
+   * names them). Read-only; `cut` = the reply was longer than 2 MB and was cut where it was kept.
+   */
+  'guided:replyText': (folder: string, sceneId: string, replyId: string) => { text: string; cut: boolean }
+  /** Saves the plan to the outline, then starts the draft. `shown`: the outline fields the screen showed. */
+  'guided:writeScene': (req: { folder: string; sceneId: string; planId: string; shown: GuidedOutlineShown }) => GuidedSceneResult
+  'guided:savePlan': (req: { folder: string; sceneId: string; basePlanId: string; plan: GuidedScenePlan }) => GuidedSceneResult
+  'guided:saveVersion': (req: { folder: string; sceneId: string; baseVersionId: string; text: string }) => GuidedSceneResult
+  'guided:selectVersion': (req: { folder: string; sceneId: string; versionId: string }) => GuidedSceneResult
+  /** Accept some of a change's edits (indexes into edits); [] = reject it all. */
+  'guided:decideChange': (req: { folder: string; sceneId: string; changeId: string; accepted: number[] }) => GuidedSceneResult
+  'guided:importFile': (req: { folder: string; sceneId: string; fileHash: string }) => GuidedSceneResult
+  /** Change the plan (review → plan). */
+  'guided:backToPlan': (req: { folder: string; sceneId: string; versionId: string | null }) => GuidedSceneResult
+  'guided:approve': (req: { folder: string; sceneId: string; versionId: string; textHash: string; force?: boolean }) => GuidedSceneResult
+  /** Continuity is blocked or damaged (11.5): stop the rest; saved items stay. */
+  'guided:stopContinuity': (req: { folder: string; sceneId: string; approvalId: string }) => GuidedSceneResult
+  'guided:undoItem': (req: { folder: string; sceneId: string; approvalId: string; itemId: string; itemRev: number }) => GuidedSceneResult
+  'guided:editItem': (req: {
+    folder: string
+    sceneId: string
+    approvalId: string
+    itemId: string
+    itemRev: number
+    value: GuidedItemEdit
+  }) => GuidedSceneResult
+}
+
+/** S3: the result of every changing scene call (11.3). */
+export type GuidedSceneResult =
+  | { ok: true; view: GuidedSceneView; job: GuidedSceneJob | null; warnings: string[] }
+  | { ok: false; reason: 'stale'; message: string; view: GuidedSceneView }
+  /** The gate, another job on this scene, or the project is busy; nothing was stored. */
+  | { ok: false; reason: 'busy'; message: string }
+  | { ok: false; reason: 'gone'; message: string }
+  | { ok: false; reason: 'damaged'; message: string }
+  | {
+      ok: false
+      reason: 'conflict'
+      cause: GuidedSceneConflictCause
+      message: string
+      view: GuidedSceneView
+      /** cause 'file': the scene file now. */
+      disk?: { hash: string; words: number; text: string }
+      /** Approve: "Use this version" (force) is possible (cause 'file' only). */
+      canForce: boolean
+    }
+  | { ok: false; reason: 'error'; error: string }
+
+/** S3 event `guided:sceneChanged`; summary null = the scene's guided folder is gone. */
+export interface GuidedSceneChange {
+  folder: string
+  sceneId: string
+  summary: GuidedSceneSummary | null
 }
 
 export interface GuidedIpcEvents {
   'guided:job': GuidedJob
   'guided:changed': GuidedChange
+  /** S2. */
+  'guided:planJob': GuidedPlanJob
+  /** S2. */
+  'guided:planChanged': GuidedPlanChange
+  /** S3. */
+  'guided:sceneJob': GuidedSceneJob
+  /** S3. */
+  'guided:sceneChanged': GuidedSceneChange
 }
+
+/** S3: the scene-loop channels (11.3). */
+export const GUIDED_SCENE_CHANNELS = [
+  'guided:scenes',
+  'guided:scene',
+  'guided:versionText',
+  'guided:sceneJob',
+  'guided:sceneJobs',
+  'guided:writeScene',
+  'guided:savePlan',
+  'guided:saveVersion',
+  'guided:selectVersion',
+  'guided:decideChange',
+  'guided:importFile',
+  'guided:backToPlan',
+  'guided:approve',
+  'guided:stopContinuity',
+  'guided:undoItem',
+  'guided:editItem',
+  'guided:replyText'
+] as const satisfies readonly (keyof GuidedIpcInvoke)[]
+
+/** S3 channels whose first argument is the project folder (the phone registry's folder-first set). */
+export const GUIDED_SCENE_FOLDER_FIRST = ['guided:scenes', 'guided:scene', 'guided:versionText', 'guided:sceneJobs', 'guided:replyText'] as const satisfies readonly (typeof GUIDED_SCENE_CHANNELS)[number][]
+
+/** S3 channels whose first argument is a request object with a `folder` (the registry's FOLDER_IN_REQUEST). */
+export const GUIDED_SCENE_FOLDER_IN_REQUEST = GUIDED_SCENE_CHANNELS.filter(
+  (c) => !(GUIDED_SCENE_FOLDER_FIRST as readonly string[]).includes(c)
+) as readonly Exclude<(typeof GUIDED_SCENE_CHANNELS)[number], (typeof GUIDED_SCENE_FOLDER_FIRST)[number]>[]
 
 /** The channels a phone may call (all of them; the folder is checked against the projects the phone opened). */
 export const PHONE_GUIDED_CHANNELS = [
@@ -314,7 +788,13 @@ export const PHONE_GUIDED_CHANNELS = [
   'guided:assist',
   'guided:jobs',
   'guided:abort',
-  'guided:dismiss'
+  'guided:dismiss',
+  'guided:planJob',
+  'guided:planJobs',
+  'guided:applyProposal',
+  'guided:dropProposal',
+  'guided:clearCheck',
+  ...GUIDED_SCENE_CHANNELS
 ] as const satisfies readonly (keyof GuidedIpcInvoke)[]
 
 export const GUIDED_PHONE_UPDATE_MESSAGE = 'Update RulZ LLM Suite on the computer to use guided writing from the phone.'
@@ -339,17 +819,18 @@ export type GuidedItemId =
   | 'chapterGuide'
   | 'write'
 
-export type GuidedItemStatus = 'done' | 'missing' | 'optional' | 'later'
+/** S2: 'ready' is the Write item once readiness().ready. 'later' is no longer produced (kept for older screens). */
+export type GuidedItemStatus = 'done' | 'missing' | 'optional' | 'later' | 'ready'
 
 export interface GuidedChecklistItem {
   id: GuidedItemId
   label: string
-  /** The wizard the item opens; null for the stages that come later. */
+  /** The wizard the item opens; null for Chapter guide and Write. */
   template: GuidedTemplateId | null
   status: GuidedItemStatus
-  /** done / optional / missing: entries (or 1 or 0 for overview and style). */
+  /** done / optional / missing: entries (or 1 or 0 for overview and style); Chapter guide: non-blank chapters. */
   count: number
-  /** Bible entry ids listed under the item (empty for style, overview has its id, later items none). */
+  /** Bible entry ids listed under the item (empty for style, overview has its id, Chapter guide and Write none). */
   entryIds: string[]
 }
 
@@ -363,27 +844,24 @@ function fallbackTemplate(kind: BibleKind): GuidedTemplateId | null {
   return kind === 'character' ? 'character' : kind === 'place' ? 'place' : null
 }
 
+/** The bible sorted into the wizards' lists, as the checklist shows them. */
+export interface GuidedEntryLists {
+  /** The entry `story-overview`, found by id; null when there is none. */
+  overview: BibleEntry | null
+  lists: Record<'character' | 'place' | 'world' | 'group' | 'item', string[]>
+  /** Lore and other entries without a `template:` key. */
+  otherEntries: string[]
+}
+
 /**
- * The checklist for a project. An entry belongs to a wizard by its `template:` key (`docs`); an entry without the
- * key is listed under Characters (kind character) or Places (kind place); lore and other entries without the key are
- * `otherEntries`. The overview is the entry `story-overview`, found by id; it is done when it has text. The style is
- * done when style.md has text. `story` is accepted for later stages (planning and length decide the next items).
+ * Sorts the bible into the wizards' lists. An entry belongs to a wizard by its `template:` key (`docs`); an entry
+ * without the key is listed under Characters (kind character) or Places (kind place); lore and other entries without
+ * the key, and entries whose key names no bible wizard, are `otherEntries`. The overview is found by id.
  */
-export function guidedChecklist(
-  state: Pick<NovelProjectState, 'bible' | 'style'>,
-  docs: GuidedDocRef[],
-  story?: GuidedStory | null
-): GuidedChecklist {
-  void story
+export function guidedEntryLists(state: Pick<NovelProjectState, 'bible'>, docs: GuidedDocRef[]): GuidedEntryLists {
   const keyOf = new Map<string, GuidedTemplateId>()
   for (const d of docs) keyOf.set(d.entryId, d.template)
-  const lists: Record<'character' | 'place' | 'world' | 'group' | 'item', string[]> = {
-    character: [],
-    place: [],
-    world: [],
-    group: [],
-    item: []
-  }
+  const lists: GuidedEntryLists['lists'] = { character: [], place: [], world: [], group: [], item: [] }
   const otherEntries: string[] = []
   let overview: BibleEntry | null = null
   for (const entry of state.bible) {
@@ -396,6 +874,33 @@ export function guidedChecklist(
     if (template && template !== 'overview' && template !== 'style') lists[template].push(entry.id)
     else otherEntries.push(entry.id)
   }
+  return { overview, lists, otherEntries }
+}
+
+/**
+ * The "At least one chapter" rule of Ready to write (10.5): some chapter is not blank, and the first chapter is not
+ * blank.
+ */
+export function hasFirstChapter(state: Pick<NovelProjectState, 'outline' | 'words'>): boolean {
+  const chapters = state.outline.chapters
+  return chapters.length > 0 && !isBlankChapter(chapters[0], state.words)
+}
+
+/**
+ * The checklist for a project (sections 8 and 10.5). The overview is done when it has text, the style when style.md
+ * has text, a list when it has an entry (World, Groups and Important items are optional).
+ * Chapter guide: done when the first chapter is not blank and, with planning 'full', every non-blank chapter is
+ * planned or written; otherwise missing. `count` is the number of non-blank chapters.
+ * Write: 'ready' when guidedPlan.ts readiness() is ready, otherwise missing (always missing without a story).
+ * Without a story the planning style reads as DEFAULT_GUIDED_SETUP's ('chapters'). `plan` only feeds readiness().
+ */
+export function guidedChecklist(
+  state: Pick<NovelProjectState, 'bible' | 'style' | 'outline' | 'words' | 'project'>,
+  docs: GuidedDocRef[],
+  story?: GuidedStory | null,
+  plan?: GuidedPlanFile | null
+): GuidedChecklist {
+  const { overview, lists, otherEntries } = guidedEntryLists(state, docs)
   const overviewDone = overview !== null && overview.body.trim() !== ''
   const styleDone = state.style.text.trim() !== ''
   const list = (
@@ -412,6 +917,16 @@ export function guidedChecklist(
     count: entryIds.length,
     entryIds
   })
+  const planning = story?.setup.planning ?? DEFAULT_GUIDED_SETUP.planning
+  const nonBlank = state.outline.chapters.filter((c) => !isBlankChapter(c, state.words))
+  const guideDone =
+    hasFirstChapter(state) &&
+    (planning !== 'full' ||
+      nonBlank.every((c) => {
+        const s = chapterPlanState(c, state.words)
+        return s === 'planned' || s === 'written'
+      }))
+  const ready = story ? readiness({ state, docs, story, plan: plan ?? null }).ready : false
   return {
     items: [
       {
@@ -435,8 +950,15 @@ export function guidedChecklist(
       list('world', 'World and rules', 'world', lists.world, 'optional'),
       list('groups', 'Groups', 'group', lists.group, 'optional'),
       list('items', 'Important items', 'item', lists.item, 'optional'),
-      { id: 'chapterGuide', label: 'Chapter guide', template: null, status: 'later', count: 0, entryIds: [] },
-      { id: 'write', label: 'Write', template: null, status: 'later', count: 0, entryIds: [] }
+      {
+        id: 'chapterGuide',
+        label: 'Chapter guide',
+        template: null,
+        status: guideDone ? 'done' : 'missing',
+        count: nonBlank.length,
+        entryIds: []
+      },
+      { id: 'write', label: 'Write', template: null, status: ready ? 'ready' : 'missing', count: 0, entryIds: [] }
     ],
     otherEntries
   }

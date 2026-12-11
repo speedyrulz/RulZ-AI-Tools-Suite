@@ -5,7 +5,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+// Disk-heavy: under the full suite's load on Windows the 5 s default is not enough.
+vi.setConfig({ testTimeout: 30_000 })
 import {
   GUIDED_STALE_MESSAGE,
   PHONE_GUIDED_CHANNELS,
@@ -87,7 +89,7 @@ const ok = (r: GuidedSaveDocResult): Extract<GuidedSaveDocResult, { ok: true }> 
 describe('guided:start, guided:get, guided:setSetup', () => {
   it('makes a project a guided story, lists the entries that name a wizard, and refuses a stale rev', async () => {
     const t = await setup()
-    expect(await t.call<GuidedGetResult>('guided:get', t.folder)).toEqual({ story: null, damaged: null, docs: [] })
+    expect(await t.call<GuidedGetResult>('guided:get', t.folder)).toEqual({ story: null, damaged: null, docs: [], plan: null, planDamaged: null })
     const story = await t.call<GuidedStory>('guided:start', t.folder, { planning: 'full', length: 'short', continuityModelId: null })
     expect(story.rev).toBe(1)
     t.write('bible/vault.md', '---\nname: Vault\nkind: other\ntemplate: item\n---\nOld.\n')

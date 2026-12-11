@@ -39,7 +39,7 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
 - **P-H3-Image** (33B, PrunaAI): experimental text-to-image LoRAs for PrunaAI's 8-step, guidance-free H3 image model,
   with ostris' P-H3-Image training adapter; two 16 GB cards or one with block swap ([details](#p-h3-image)).
 - **MiniMax-H3-Image** (33B, MiniMax): experimental text-to-image LoRAs for MiniMax's own 6-step, guidance-free image
-  model (4 to 20 MP), with ostris' MiniMax-H3-Image training adapter; two 16 GB cards or one with block swap
+  model (4 to 20 MP), with Fizgig's MiniMax-H3-Image training adapter; two 16 GB cards or one with block swap
   ([details](#minimax-h3-image)).
 - **PAN 2** (29B video model, IFM): experimental LoRAs trained on still images as one-frame videos and on video
   clips, for use in PAN 2 video generation; the LoRA loads in a ComfyUI build with PAN 2 support ([details](#pan-2),
@@ -412,6 +412,25 @@ instance number is in its tooltip), and
 the Monitor's *Disk* tile and a warning banner tell you before a rental's fixed-size disk fills up. While the bucket
 download is still going, the Monitor says so and how much has arrived. Browse buttons open a browser of the instance's
 files, and every download button hands the file to your browser.
+
+**Free disk space when you switch models.** On an instance, picking a different model (the Train page's model
+list, a Wizard model card, or a typed path or repo id once you leave the box or press Enter) opens *Free disk
+space?* when other models are already downloaded. It lists each one with its size: the diffusers folders in
+`models/`, single files in Hugging Face's cache, model-link downloads, files sent from your PC and the large files
+of a bucket download. Models the code knows are ticked; link downloads, sent files, bucket files and unknown
+folders are not. *Delete ticked* removes them, and *Keep all* leaves everything as it is. Never offered:
+- what the new model needs, including its sampling model, text encoder and VAE;
+- what a waiting run in the queue needs;
+- face and body scorers, tokenizers and the compile cache;
+- anything still downloading or uploading.
+
+While a run, a LoRA test or a probe is going, nothing is deleted. When the trainer cannot tell what a model or a
+queued run needs, nothing can be ticked. *Don't ask again* turns the question off. The same list, with *Ask
+when I change models* to turn it back on, is on the Monitor (*Downloaded models*) and in the new UI's Settings
+(the drive icon beside the disk chip opens it); there the model set on the Train page is kept. A sent file
+cannot be downloaded again, so it is never ticked for you. The home PC never shows any of this. Runs still
+waiting in your PC's Fleet queue are not known to the instance until they are sent, so their models are not
+kept for them.
 
 **CPU quota.** A vast.ai container can show every CPU of its host while its quota is smaller (24 CPUs shown, 11.5
 allowed). PyTorch starts one thread per CPU it sees, and with too many threads its work on the CPU crawls: embedding
@@ -1314,8 +1333,12 @@ matches the same seed in ComfyUI more closely. Fizgig measured 22 dB (PSNR) agai
 it; no such measurement has been made here yet. `scripts/check_int8_attention.py` renders once with and once without
 it and, given a ComfyUI render of the same seed, prints the PSNR of each: run it before turning the setting on.
 
-- Needs the optional package `comfy-kitchen` (`pip install comfy-kitchen`, version 0.2.42 has Windows and Linux CUDA
-  wheels) and an NVIDIA GPU of compute capability 7.5 or newer. Without them the log says so once and samples use
+- Needs the optional package `comfy-kitchen` (version 0.2.42 and later have Windows and Linux CUDA wheels) and an
+  NVIDIA GPU of compute capability 7.5 or newer. Since 4.91.0 `install.sh` installs it (`comfy-kitchen>=0.2.42,<0.3`)
+  as a separate step after the requirements, so vast.ai rentals have it: new ones at provisioning, running ones at
+  their next Update (the changed `install.sh` reruns the install). A failure there only prints a warning;
+  `RULZ_NO_COMFY_KITCHEN=1` skips the step. It does not depend on torch, so the image's torch stays. On Windows,
+  `install.bat` does not install it: `venv\Scripts\pip install comfy-kitchen`. Without them the log says so once and samples use
   normal attention; the run never fails because of it. A kernel error while rendering also drops back to normal
   attention for the rest of the process, with one warning.
 - Training is unchanged. Only the render path switches it on, for the length of one sample, on the block attention
@@ -4881,7 +4904,10 @@ layer before the final norm, and its own RGBA VAE: 16x, 64 channels). Pick **Qwe
   Fizgig's ([ShootTheSound/Fizgig-Qwen-Image-2.1-Training-Adapter](https://huggingface.co/ShootTheSound/Fizgig-Qwen-Image-2.1-Training-Adapter),
   80 MB); `""` trains without one, a path uses another, `training_adapter_strength` scales it. MiniMax H3, P-H3-Image and
   MiniMax-H3-Image have their own too (see their sections); the other families have none, and a path works on them
-  too. Not used by a full fine-tune.
+  too. Since 4.88.0 a full fine-tune of Qwen-Image 2.1 keeps it on too, as Fizgig's trainer does (frozen while the
+  weights train, never in the saved changes or the extracted LoRA; not measured on a fine-tune: the fine-tune results
+  below were made without it). Ideogram 4.6, MiniMax H3 (since 4.89.0), MiniMax-H3-Image and P-H3-Image (since
+  4.92.0) and Z-Image Turbo fine-tunes keep theirs as well.
 - **Recipe** (Fizgig's, which the setup wizard suggests): 0.5 MP (it keeps more of the model's sharpness than 1 MP and
   is quicker), rank 8 at learning rate 2e-4 (rank 16 at half the rate for big or mixed datasets; 1.5e-4 for styles),
   EMA 0.98. Fizgig found identity sits in blocks 10-14 (`lora_blocks: 10-14` trains only those).
@@ -5465,7 +5491,8 @@ v3 adapter for the base you train from [ostris/minimax_h3_training_adapter](http
 `minimax_h3_training_adapter_v3.safetensors` on FL2VA, `minimax_h3_ref2va_training_adapter_v3.safetensors` on Ref2VA
 (`MiniMaxAI/MiniMax-H3#ref2va`), rank 32, 0.31 GB each, the same 208 modules as the others. Fizgig 9.7.0 made these
 its only H3 adapters. It is on while your LoRA trains, off for samples and probes, and never saved into your file (the
-Qwen-Image 2.1 mechanism). Before 3.15.0 `auto` used circlestone-labs'
+Qwen-Image 2.1 mechanism). Since 4.89.0 a full fine-tune keeps it on too, as Fizgig does (never in the saved changes or
+the extracted LoRA; not measured on a fine-tune here). Before 3.15.0 `auto` used circlestone-labs'
 [MiniMax-H3-Image-Training-Adapter](https://huggingface.co/circlestone-labs/MiniMax-H3-Image-Training-Adapter) (rank
 64, 0.62 GB, made for image-only training on FL2VA, on both bases), the first of the three adapters musubi-tuner
 tested; it still works as a path (`training_adapter`). circlestone-labs advises against a guidance-preservation loss on
@@ -5550,7 +5577,8 @@ fits one card while the captions cache.
 [ostris/minimax_h3_training_adapter](https://huggingface.co/ostris/minimax_h3_training_adapter)
 `p_h3_image_training_adapter_v1.safetensors` (rank 16, 0.16 GB, `diffusion_model.*.lora_A/B`, no alpha), the adapter
 ai-toolkit trains P-H3-Image with by default. The model is step- and guidance-distilled, so a LoRA trained on it bare
-drifts. The adapter is on while your LoRA trains, off for samples and probes, and never saved into your file. Quality
+drifts. The adapter is on while your LoRA trains, off for samples and probes, and never saved into your file. Since
+4.92.0 a full fine-tune keeps it on too, as on the other H3 models (Fizgig has no P-H3-Image to compare with). Quality
 with it has not been evaluated here.
 
 **Recipe** (what the setup wizard suggests): H3's (rank 16, 32 for styles, alpha = rank, learning rate 1e-4,
@@ -5629,12 +5657,21 @@ from diffusers' `minimax_h3_image` modular pipeline, ComfyUI's `MiniMaxH3ImageMo
   and the backgrounds stayed clean; Automagic 4 at its ceiling beat Automagic 3 and Muon most on a set with few
   headshots, and 0.5 MP did not hold up against 0.25 MP. **Not measured here yet**: the race above (1 MP, AdamW) is
   the only H3 Image comparison RulZ AI Trainer has.
-- **Training adapter.** The model is step- and guidance-distilled, so `training_adapter: auto` downloads ostris'
-  [minimax_h3_training_adapter](https://huggingface.co/ostris/minimax_h3_training_adapter)
+- **Training adapter.** The model is step- and guidance-distilled, so `training_adapter: auto` downloads, since
+  4.93.0, Fizgig's
+  [Fizgig-MiniMax-H3-Image-Training-Adapter](https://huggingface.co/ShootTheSound/Fizgig-MiniMax-H3-Image-Training-Adapter)
+  (`fizgig_minimax_h3_image_training_adapter.safetensors`, rank 16, alpha 16, 0.15 GB, kohya names, on the 200 block
+  layers). Fizgig trained it on 7.6k photos plus 1k of the model's own 6-step renders; in Fizgig's check (by eye) a
+  16-epoch LoRA on a 53-photo set drew caricatures without it, and photographic skin and a clear likeness with it.
+  Its 200 layers are the same layers, with the same shapes, as ostris' adapter's block layers (checked on both files'
+  headers, 10 December 2026); it has not yet been loaded on the real model here. Before 4.93.0 `auto` downloaded
+  ostris' [minimax_h3_training_adapter](https://huggingface.co/ostris/minimax_h3_training_adapter)
   `minimax_h3_image_training_adapter_v1.safetensors` (rank 16, 0.16 GB, `diffusion_model.*.lora_A/B`, no alpha, on
   the 200 block layers and the 8 token-refiner layers), the adapter ai-toolkit trains MiniMax-H3-Image with by
-  default (since v3.7.0; before, none existed). It is on while the LoRA trains and off for samples and probes, and
-  never saved. It matched all 208 of its modules on the real model (11 November 2026).
+  default (since v3.7.0; before, none existed); it matched all 208 of its modules on the real model (11 November
+  2026) and still works as a path. The two have not been compared here. The adapter is on while the LoRA trains and
+  off for samples and probes, and never saved. Since 4.92.0 a full fine-tune keeps it on too, as Fizgig fine-tunes
+  this model.
   circlestone-labs' *MiniMax-H3-Image-Training-Adapter* (`minimax_h3_image_training_adapter.safetensors`, no version
   in the name) is an image adapter for H3 itself, despite its name, and is refused here.
 - **What ai-toolkit does that this trainer does not**: edit training (reference images, labelled `Picture 1: ` and

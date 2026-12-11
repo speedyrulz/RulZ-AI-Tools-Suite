@@ -1,4 +1,4 @@
-import type { BibleEntry, NovelOutline, NovelScene, OutlineOp, SceneStatus } from '@shared/novel'
+import type { BibleEntry, NovelChapter, NovelOutline, NovelScene, OutlineExpect, OutlineOp, SceneStatus } from '@shared/novel'
 import { findChapter, findScene, newId } from '@shared/novelOutline'
 import type { WritingResult } from '@shared/phone'
 import { mergeSticky } from './accept'
@@ -55,6 +55,77 @@ export function setStatusOps(sceneId: string, status: SceneStatus): OutlineOp[] 
 export function setBeatsOps(sceneId: string, beats: string): OutlineOp[] {
   return [{ op: 'setScene', sceneId, field: 'beats', value: beats }]
 }
+
+// ---------------------------------------------------------------------------------------------
+// Edits with a compare-and-set (guided writing S2, design 10.2 "Editor over guided"): a text or choice field is sent
+// with `expect` = the value shown when editing began, so a stale field cannot write over a plan applied meanwhile.
+// ---------------------------------------------------------------------------------------------
+
+/** The ops of an edit and what each field was when editing began (novel:outlinePatch's third argument). */
+export interface OutlineEdit {
+  ops: OutlineOp[]
+  expect: OutlineExpect[]
+}
+
+export interface SceneDraft {
+  title: string
+  beats: string
+  pov: string | null
+  present: string[]
+  targetWords: number | null
+}
+
+export interface ChapterDraft {
+  title: string
+  act: string
+  summary: string
+}
+
+export const sceneDraftOf = (scene: NovelScene): SceneDraft => ({ title: scene.title, beats: scene.beats, pov: scene.pov, present: [...scene.present], targetWords: scene.targetWords })
+export const chapterDraftOf = (chapter: NovelChapter): ChapterDraft => ({ title: chapter.title, act: chapter.act, summary: chapter.summary })
+
+const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
+
+const SCENE_FIELDS: (keyof SceneDraft)[] = ['title', 'beats', 'pov', 'present', 'targetWords']
+const CHAPTER_FIELDS: (keyof ChapterDraft)[] = ['title', 'act', 'summary']
+
+/** A title that is empty after trimming gets the same placeholder the rename ops use. */
+const sceneValue = (field: keyof SceneDraft, v: unknown): unknown => (field === 'title' ? String(v).trim() || 'Untitled scene' : v)
+const chapterValue = (field: keyof ChapterDraft, v: unknown): unknown => (field === 'title' ? String(v).trim() || 'Untitled chapter' : v)
+
+/**
+ * The edit of a scene: one setScene per field whose `draft` value differs from `base` (the value when editing began),
+ * each with `expect` = the value it is changed from. `current` (Use mine after a conflict) is the value on the
+ * computer now: the expectation is then based on it, and only the fields the author changed are sent again.
+ */
+export function sceneEdit(sceneId: string, base: Partial<SceneDraft>, draft: Partial<SceneDraft>, current?: Partial<SceneDraft>): OutlineEdit {
+  const edit: OutlineEdit = { ops: [], expect: [] }
+  for (const field of SCENE_FIELDS) {
+    if (!(field in draft) || !(field in base)) continue
+    const value = sceneValue(field, draft[field])
+    if (sameValue(value, sceneValue(field, base[field]))) continue
+    edit.ops.push({ op: 'setScene', sceneId, field, value })
+    edit.expect.push({ scene: sceneId, field, value: (current ?? base)[field] })
+  }
+  return edit
+}
+
+export function chapterEdit(chapterId: string, base: Partial<ChapterDraft>, draft: Partial<ChapterDraft>, current?: Partial<ChapterDraft>): OutlineEdit {
+  const edit: OutlineEdit = { ops: [], expect: [] }
+  for (const field of CHAPTER_FIELDS) {
+    if (!(field in draft) || !(field in base)) continue
+    const value = chapterValue(field, draft[field])
+    if (sameValue(value, chapterValue(field, base[field]))) continue
+    edit.ops.push({ op: 'setChapter', chapterId, field, value })
+    edit.expect.push({ chapter: chapterId, field, value: (current ?? base)[field] })
+  }
+  return edit
+}
+
+/** Rename, with the title the author saw when editing began. */
+export const renameSceneEdit = (sceneId: string, title: string, before: string): OutlineEdit => sceneEdit(sceneId, { title: before }, { title })
+export const renameChapterEdit = (chapterId: string, title: string, before: string): OutlineEdit => chapterEdit(chapterId, { title: before }, { title })
+export const setBeatsEdit = (sceneId: string, beats: string, before: string): OutlineEdit => sceneEdit(sceneId, { beats: before }, { beats })
 
 /** Moves a scene one place up or down inside its chapter; null at the ends. */
 export function moveSceneOps(outline: NovelOutline, sceneId: string, step: -1 | 1): OutlineOp[] | null {

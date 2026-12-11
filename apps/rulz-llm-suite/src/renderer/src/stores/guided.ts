@@ -12,8 +12,11 @@ import {
   type GuidedExtraBlock,
   type GuidedInterviewQuestion,
   type GuidedJob,
+  type GuidedPlanFile,
+  type GuidedPlanJob,
   type GuidedSaveDocResult,
   type GuidedSaveTarget,
+  type GuidedSizeKey,
   type GuidedStory,
   type GuidedSuggestCard,
   type GuidedTemplateId
@@ -35,18 +38,35 @@ import {
   newRequestId,
   refusedValue,
   sameFolder,
+  sizeTextOf,
+  sizeValue,
   suggestionsFrom,
+  useSizeDefault,
   withFieldText,
+  withLength,
+  withSizeText,
   type GuidedForm,
   type ProjectBits
 } from '../lib/guidedForm'
+import { activePlanJob } from '../lib/guidedPlanView'
 import { once } from '../lib/once'
 import { flushAll, useNovel } from './novel'
 
 export type GuidedMode = 'guided' | 'editor'
 
 /** What the right-hand side shows. */
-export type GuidedPane = { kind: 'list'; template: GuidedTemplateId | 'other' } | { kind: 'wizard'; key: string } | null
+export type GuidedPane =
+  | { kind: 'list'; template: GuidedTemplateId | 'other' }
+  | { kind: 'wizard'; key: string }
+  /** S2: the chapter guide. */
+  | { kind: 'chapters' }
+  /** S2: Ready to write. */
+  | { kind: 'ready' }
+  /** What Start writing opens: the scene loop of the next scene (S3). */
+  | { kind: 'write' }
+  /** S3: the scene loop of one scene. */
+  | { kind: 'scene'; sceneId: string }
+  | null
 
 export interface DraftMessage {
   tone: 'danger' | 'warn' | 'info'
@@ -110,6 +130,14 @@ interface GuidedState {
   story: GuidedStory | null
   damaged: string | null
   docs: GuidedDocRef[]
+  /** S2: plan.json as `guided:get` and `guided:planChanged` send it (pruned; null when not a guided story or damaged). */
+  plan: GuidedPlanFile | null
+  /** S2: set when plan.json is damaged (never written then). */
+  planDamaged: string | null
+  /** S2: planning jobs of this folder. */
+  planJobs: Record<string, GuidedPlanJob>
+  /** A wizard field to scroll to and focus once its form is shown (Fix it, Open). */
+  focusField: { key: string; fieldId: string } | null
   mode: GuidedMode
   modeChosen: boolean
   pane: GuidedPane
@@ -130,12 +158,28 @@ interface GuidedState {
   openList: (template: GuidedTemplateId | 'other') => void
   openWizard: (template: GuidedTemplateId, entryId?: string) => void
   openNew: (template: GuidedTemplateId, card?: GuidedSuggestCard) => void
+  openChapters: () => void
+  openReady: () => void
+  openWrite: () => void
+  /** S3: opens the scene loop of a scene (a scene row of the chapter guide, Start this scene). */
+  openScene: (sceneId: string) => void
+  /** Leaves guided view for the Editor on a scene (Open in the Editor). */
+  openInEditor: (sceneId: string | null) => Promise<void>
+  /** Shows a wizard field: opens the form and asks it to focus the field. */
+  focusWizardField: (template: GuidedTemplateId, entryId: string | null, fieldId: string | null) => void
+  clearFocusField: () => void
+  upsertPlanJob: (job: GuidedPlanJob) => void
+  forgetPlanJob: (id: string) => void
   ensurePane: () => void
   reloadDraft: (key: string) => Promise<void>
   discardAll: () => void
 
   setField: (key: string, fieldId: string, text: string) => void
   setForm: (key: string, patch: Partial<GuidedForm>) => void
+  /** The overview's Story length: picking one fills the three size numbers with its defaults (saved as null). */
+  setLength: (key: string, length: GuidedForm['length']) => void
+  setSize: (key: string, size: GuidedSizeKey, text: string) => void
+  resetSize: (key: string, size: GuidedSizeKey) => void
   save: (key: string) => Promise<boolean>
   resolveConflict: (key: string, how: 'reload' | 'mine') => Promise<void>
 
@@ -159,6 +203,11 @@ interface GuidedState {
 
 const RUNNING = ['queued', 'waiting', 'writing']
 export const isRunning = (job: GuidedJob | null | undefined): boolean => !!job && RUNNING.includes(job.status)
+
+/** The planning job that is running for this folder, if any. */
+export function activePlanJobOf(jobs: Record<string, GuidedPlanJob>, folder: string | null): GuidedPlanJob | null {
+  return activePlanJob(jobs, folder, sameFolder)
+}
 
 /** Jobs this window started: job id → the form (or list) that waits for the result. */
 const mine = new Map<string, { key: string | null; template: GuidedTemplateId }>()
@@ -376,6 +425,10 @@ export const useGuided = create<GuidedState>((set, get) => {
     story: null,
     damaged: null,
     docs: [],
+    plan: null,
+    planDamaged: null,
+    planJobs: {},
+    focusField: null,
     mode: 'editor',
     modeChosen: false,
     pane: null,
@@ -390,6 +443,14 @@ export const useGuided = create<GuidedState>((set, get) => {
         if (!sameFolder(job.folder, get().folder)) return
         set((s) => ({ jobs: { ...s.jobs, [job.id]: job } }))
         applyJob(job)
+      })
+      on('guided:planJob', (job) => {
+        if (!sameFolder(job.folder, get().folder)) return
+        get().upsertPlanJob(job)
+      })
+      on('guided:planChanged', (c) => {
+        if (!sameFolder(c.folder, get().folder)) return
+        set({ plan: c.plan, planDamaged: c.damaged })
       })
       on('guided:changed', (c) => {
         if (!sameFolder(c.folder, get().folder)) return
@@ -412,7 +473,7 @@ export const useGuided = create<GuidedState>((set, get) => {
       mine.clear()
       if (refreshTimer) clearTimeout(refreshTimer)
       refreshTimer = null
-      set({ folder, loaded: false, loadError: null, story: null, damaged: null, docs: [], mode: 'editor', modeChosen: false, pane: null, drafts: {}, jobs: {}, cards: {}, cardsError: {}, cardsJob: null })
+      set({ folder, loaded: false, loadError: null, story: null, damaged: null, docs: [], plan: null, planDamaged: null, planJobs: {}, focusField: null, mode: 'editor', modeChosen: false, pane: null, drafts: {}, jobs: {}, cards: {}, cardsError: {}, cardsJob: null })
       if (!folder) return
       void get()
         .refresh()
@@ -424,6 +485,12 @@ export const useGuided = create<GuidedState>((set, get) => {
           } catch {
             // No jobs shown.
           }
+          try {
+            const planJobs = await invoke('guided:planJobs', folder)
+            if (get().folder === folder && Array.isArray(planJobs)) set({ planJobs: Object.fromEntries(planJobs.map((j) => [j.id, j])) })
+          } catch {
+            // An older computer has no planning jobs.
+          }
         })
     },
 
@@ -433,7 +500,7 @@ export const useGuided = create<GuidedState>((set, get) => {
       try {
         const r = await invoke('guided:get', folder)
         if (get().folder !== folder) return
-        set((s) => ({ story: r.story, damaged: r.damaged, docs: r.docs, loaded: true, loadError: null, ...(!s.modeChosen && r.story ? { mode: 'guided' as GuidedMode } : {}) }))
+        set((s) => ({ story: r.story, damaged: r.damaged, docs: r.docs, plan: r.plan ?? null, planDamaged: r.planDamaged ?? null, loaded: true, loadError: null, ...(!s.modeChosen && r.story ? { mode: 'guided' as GuidedMode } : {}) }))
       } catch (e) {
         if (get().folder === folder) set({ loaded: true, loadError: errorMessage(e) })
       }
@@ -521,6 +588,52 @@ export const useGuided = create<GuidedState>((set, get) => {
       dropIfClean(before)
     },
 
+    openChapters: () => {
+      const before = paneKey()
+      set({ pane: { kind: 'chapters' } })
+      dropIfClean(before)
+    },
+
+    openReady: () => {
+      const before = paneKey()
+      set({ pane: { kind: 'ready' } })
+      dropIfClean(before)
+    },
+
+    openWrite: () => {
+      const before = paneKey()
+      set({ pane: { kind: 'write' } })
+      dropIfClean(before)
+    },
+
+    openScene: (sceneId) => {
+      const before = paneKey()
+      set({ pane: { kind: 'scene', sceneId } })
+      dropIfClean(before)
+    },
+
+    openInEditor: async (sceneId) => {
+      await get().setMode('editor')
+      if (sceneId) await useNovel.getState().selectScene(sceneId)
+    },
+
+    focusWizardField: (template, entryId, fieldId) => {
+      get().openWizard(template, entryId ?? undefined)
+      const pane = get().pane
+      if (fieldId && pane?.kind === 'wizard') set({ focusField: { key: pane.key, fieldId } })
+    },
+
+    clearFocusField: () => set({ focusField: null }),
+
+    upsertPlanJob: (job) => set((s) => ({ planJobs: { ...s.planJobs, [job.id]: job } })),
+
+    forgetPlanJob: (id) =>
+      set((s) => {
+        const { [id]: _gone, ...rest } = s.planJobs
+        void _gone
+        return { planJobs: rest }
+      }),
+
     ensurePane: () => {
       if (!get().pane && get().story) get().openWizard('overview')
     },
@@ -537,6 +650,12 @@ export const useGuided = create<GuidedState>((set, get) => {
     setField: (key, fieldId, text) => patchDraft(key, (d) => ({ form: withFieldText(d.form, fieldId, text), message: d.message?.tone === 'danger' ? null : d.message })),
 
     setForm: (key, patch) => patchDraft(key, (d) => ({ form: { ...d.form, ...patch }, message: d.message?.tone === 'danger' ? null : d.message })),
+
+    setLength: (key, length) => patchDraft(key, (d) => ({ form: withLength(d.form, length), message: d.message?.tone === 'danger' ? null : d.message })),
+
+    setSize: (key, size, text) => patchDraft(key, (d) => ({ form: withSizeText(d.form, size, text), message: d.message?.tone === 'danger' ? null : d.message })),
+
+    resetSize: (key, size) => patchDraft(key, (d) => ({ form: useSizeDefault(d.form, size), message: d.message?.tone === 'danger' ? null : d.message })),
 
     save: async (key) => {
       const folder = get().folder
@@ -592,7 +711,26 @@ export const useGuided = create<GuidedState>((set, get) => {
       if (res.ok) {
         wroteFile(res.hash, res.entryId, [])
         const rev = res.rev
-        if (rev !== null) set((s) => (s.story ? { story: { ...s.story, rev, setup: { ...s.story.setup, length: sent.length, planning: sent.planning } } } : s))
+        if (rev !== null) {
+          set((s) =>
+            s.story
+              ? {
+                  story: {
+                    ...s.story,
+                    rev,
+                    setup: {
+                      ...s.story.setup,
+                      length: sent.length,
+                      planning: sent.planning,
+                      chapters: sizeValue(sent.size.chapters),
+                      scenesPerChapter: sizeValue(sent.size.scenesPerChapter),
+                      wordsPerScene: sizeValue(sent.size.wordsPerScene)
+                    }
+                  }
+                }
+              : s
+          )
+        }
         void get().refresh()
         return true
       }
@@ -616,7 +754,7 @@ export const useGuided = create<GuidedState>((set, get) => {
         patchDraft(key, { saving: false, message: { tone: 'warn', text: res.message || GUIDED_STALE_MESSAGE } })
         await get().refresh()
         const fresh = get().story
-        if (fresh) patchDraft(key, (x) => ({ saved: { ...x.saved, length: fresh.setup.length, planning: fresh.setup.planning } }))
+        if (fresh) patchDraft(key, (x) => ({ saved: { ...x.saved, length: fresh.setup.length, planning: fresh.setup.planning, size: sizeTextOf(fresh.setup) } }))
         return false
       }
       // error: when the file was written first, the form keeps its values and Save retries the rest.
@@ -813,7 +951,7 @@ export const useGuided = create<GuidedState>((set, get) => {
     },
 
     abort: () => {
-      const job = activeJobOf(get().jobs, get().folder)
+      const job = activeJobOf(get().jobs, get().folder) ?? activePlanJobOf(get().planJobs, get().folder)
       if (job) void invoke('guided:abort', job.id).catch((e) => toast.error(errorMessage(e)))
     }
   }

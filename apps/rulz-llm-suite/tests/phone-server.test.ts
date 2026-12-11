@@ -238,7 +238,7 @@ describe('PhoneServer', () => {
     expect(await paired.next()).toEqual({ t: 'event', channel: 'novel:changed', payload: { kind: 'deleted', folder: 'f', path: 'p' } })
     expect(paired.messages).toEqual([])
     expect(unpaired.messages).toEqual([])
-    expect([...PHONE_EVENTS].sort()).toEqual(['adventure:changed', 'adventure:job', 'guided:changed', 'guided:job', 'novel:changed', 'writing:job'])
+    expect([...PHONE_EVENTS].sort()).toEqual(['adventure:changed', 'adventure:job', 'guided:changed', 'guided:job', 'guided:planChanged', 'guided:planJob', 'guided:sceneChanged', 'guided:sceneJob', 'novel:changed', 'writing:job'])
   })
 
   it('disconnects phones when the pairing code changes, and one phone on request', async () => {
@@ -425,6 +425,31 @@ describe('the phone service (allowlist and restrictions)', () => {
     const hash = (saved.value as { hash: string }).hash
     const heard = await b.next((m) => m.t === 'event')
     expect(heard).toEqual({ t: 'event', channel: 'novel:changed', payload: { kind: 'text', folder, path, hash } })
+  })
+
+  it('sends a guided event only to the phones holding its project, through the real host (S3)', async () => {
+    const t = await service()
+    const one = await t.folderOf('One')
+    const two = await t.folderOf('Two')
+    const a = await t.connect()
+    const b = await t.connect()
+    await a.invoke('novel:openProject', one)
+    await b.invoke('novel:openProject', two)
+    t.svc.emit('guided:sceneChanged', { folder: one, sceneId: 's-aaaaaaaaa', summary: null } as never)
+    t.svc.emit('guided:planChanged', { folder: two } as never, two)
+    t.svc.emit('novel:changed', { kind: 'deleted', folder: one, path: 'x' })
+    const evA = await a.next((m) => m.t === 'event' && m.channel === 'novel:changed')
+    await b.next((m) => m.t === 'event' && m.channel === 'novel:changed')
+    expect(evA).toMatchObject({ payload: { folder: one } })
+    expect(a.messages.filter((m) => m.t === 'event').map((m) => m.channel)).toEqual(['guided:sceneChanged'])
+    expect(b.messages.filter((m) => m.t === 'event').map((m) => m.channel)).toEqual(['guided:planChanged'])
+    // a phone that closed the project gets no more of its guided events
+    a.messages.splice(0)
+    await a.invoke('novel:closeProject', one)
+    t.svc.emit('guided:sceneChanged', { folder: one, sceneId: 's-aaaaaaaaa', summary: null } as never)
+    t.svc.emit('novel:changed', { kind: 'deleted', folder: one, path: 'y' })
+    await a.next((m) => m.t === 'event' && m.channel === 'novel:changed')
+    expect(a.messages.some((m) => m.t === 'event' && m.channel === 'guided:sceneChanged')).toBe(false)
   })
 })
 

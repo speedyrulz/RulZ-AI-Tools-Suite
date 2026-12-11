@@ -1,0 +1,240 @@
+// Every StudioApi call as an ipcMain handler on 'studio:<group>.<name>'. Arguments come from the renderer, so each is
+// checked here (types, ranges, ids) before it reaches a module; a path is never taken from the renderer.
+import type { BatchRequest, HandoffTargets, Job, LibraryItem, LoraInfo, ServerConfig, StudioSettings } from '@shared/types'
+import type { Handoff, InputStore, Library, LoraCatalog, RecipeService, Scheduler, TestService } from './contracts'
+import { isAllowedExternal } from './trust'
+import type { ModelService } from './models'
+import type { ServerRegistry } from './servers'
+import type { SettingsStore } from './settings'
+import {
+  id,
+  inputKind,
+  int,
+  isRecord,
+  modelFile,
+  modelFolder,
+  parseBatchRequest,
+  parseGpu,
+  parseLibraryQuery,
+  parsePromptSet,
+  parseTestSpec,
+  pngBytes,
+  serverId,
+  stringList,
+  text
+} from './validate'
+
+export type Handler = (...args: unknown[]) => unknown
+
+export interface IpcDeps {
+  servers: ServerRegistry
+  scheduler: Scheduler
+  recipes: RecipeService
+  models: ModelService
+  loras: LoraCatalog
+  library: Library
+  tests: TestService
+  handoff: Handoff
+  /** M3: the input store (edit pictures and masks). */
+  inputs: InputStore & { libraryChanged?: () => void }
+  settings: SettingsStore
+  version: string
+  /** Opens a folder dialog; null when cancelled. */
+  chooseDirectory: () => Promise<string | null>
+  /** Opens a picture file dialog (PNG or JPEG, one file); null when cancelled. */
+  chooseInputFile: () => Promise<string | null>
+  openExternal: (url: string) => Promise<void>
+  /** Addresses of the configured servers (their pages may be opened). */
+  serverUrls: () => string[]
+  revealFile: (path: string) => void
+  /** Called after the servers list changed, so the scheduler picks the change up. */
+  serversChanged: () => void
+}
+
+function allowedUrl(v: unknown, serverUrls: string[]): string {
+  const s = text(v, 'The address', 2000)
+  if (!isAllowedExternal(s, serverUrls)) throw new Error('Only the pages of your ComfyUI servers and the RulZ GitHub pages can be opened.')
+  return s
+}
+
+function idList(v: unknown, what: string, max: number): string[] {
+  if (!Array.isArray(v) || v.length === 0 || v.length > max) throw new Error(`${what} must be a list of 1 to ${max} items.`)
+  return v.map((x) => id(x, 'A picture id'))
+}
+
+function parseSettingsPatch(v: unknown): Partial<StudioSettings> {
+  if (!isRecord(v)) throw new Error('The settings change is missing.')
+  const out: Partial<StudioSettings> = {}
+  // clientId, libraryDir and the server lists are changed only by their own calls.
+  for (const k of Object.keys(v)) {
+    if (!['theme', 'ramMarginGiB', 'defaultGpu', 'last', 'disabledServerIds'].includes(k)) {
+      throw new Error(`The setting "${k}" cannot be changed this way.`)
+    }
+  }
+  if (v.theme !== undefined) {
+    if (v.theme !== 'dark' && v.theme !== 'light') throw new Error('The theme must be dark or light.')
+    out.theme = v.theme
+  }
+  if (v.ramMarginGiB !== undefined) out.ramMarginGiB = int(v.ramMarginGiB, 'The RAM margin', 0, 512)
+  if (v.defaultGpu !== undefined) out.defaultGpu = parseGpu(v.defaultGpu)
+  if (v.disabledServerIds !== undefined) out.disabledServerIds = v.disabledServerIds === null ? [] : stringList(v.disabledServerIds, 'The list', 200, 400)
+  if (v.last !== undefined && v.last !== null) {
+    if (!isRecord(v.last)) throw new Error('The last settings are not valid.')
+    const req: BatchRequest = parseBatchRequest({ ...v.last, gpu: v.last.gpu ?? 'both' })
+    out.last = { recipeId: req.settings.recipeId, settings: req.settings, count: req.count, seedMode: req.seedMode, gpu: req.gpu }
+  }
+  return out
+}
+
+export function createHandlers(d: IpcDeps): Record<string, Handler> {
+  const needItem = (itemId: string): LibraryItem => {
+    const item = d.library.get(itemId)
+    if (!item) throw new Error('That picture is not in the library.')
+    return item
+  }
+  const serversDone = (list: ServerConfig[]): ServerConfig[] => {
+    d.serversChanged()
+    return list
+  }
+
+  return {
+    'servers.list': () => d.servers.list(),
+    'servers.status': () => d.scheduler.status(),
+    'servers.refresh': () => d.scheduler.refresh(),
+    'servers.addManual': (name, url) => serversDone(d.servers.addManual(text(name, 'The server name', 80), text(url, 'The address', 300))),
+    'servers.removeManual': (sid) => serversDone(d.servers.removeManual(serverId(sid))),
+    'servers.setEnabled': (sid, enabled) => {
+      if (typeof enabled !== 'boolean') throw new Error('Enabled must be true or false.')
+      return serversDone(d.servers.setEnabled(serverId(sid), enabled))
+    },
+    'servers.openPage': async (sid) => {
+      const c = d.servers.config(serverId(sid))
+      if (!c) throw new Error('That server is not in the list.')
+      await d.openExternal(c.url)
+    },
+
+    'recipes.list': () =>
+      d.recipes.list().map((r) => ({
+        id: r.id,
+        version: r.version,
+        family: r.family,
+        label: r.label,
+        task: r.task,
+        params: r.params,
+        modelSlots: r.modelSlots,
+        variants: r.variants,
+        sizes: r.sizes
+      })),
+    'recipes.check': (recipeId, variantId, models) => {
+      const m: Record<string, string> = {}
+      if (!isRecord(models)) throw new Error('The model choices are not valid.')
+      for (const [slot, file] of Object.entries(models)) m[text(slot, 'A model slot', 60)] = modelFile(file)
+      return d.models.check(text(recipeId, 'The recipe id', 100), text(variantId, 'The variant id', 100), m)
+    },
+
+    'models.list': (folder, sid) => d.models.list(modelFolder(folder), sid === undefined ? undefined : serverId(sid)),
+    'models.loras': (sid) => d.models.loras(sid === undefined ? undefined : serverId(sid)),
+    'models.setTriggers': async (file, words): Promise<LoraInfo> => {
+      const info = await d.loras.setTriggers(modelFile(file, 'The LoRA file'), stringList(words, 'The trigger words', 50, 80))
+      d.models.forgetLoras()
+      return info
+    },
+
+    'queue.submit': (req) => d.scheduler.submit(parseBatchRequest(req)),
+    'queue.list': (): Job[] => d.scheduler.list(),
+    'queue.others': () => d.scheduler.others(),
+    'queue.cancel': (jobId) => d.scheduler.cancel(id(jobId, 'The job id')),
+    'queue.cancelBatch': (batchId) => d.scheduler.cancelBatch(id(batchId, 'The batch id')),
+    'queue.cancelAll': () => d.scheduler.cancelAll(),
+    'queue.clearFinished': () => d.scheduler.clearFinished(),
+
+    'library.query': (q) => d.library.query(parseLibraryQuery(q)),
+    'library.get': (itemId) => d.library.get(id(itemId, 'The picture id')),
+    'library.setRating': (itemId, rating) => d.library.setRating(id(itemId, 'The picture id'), int(rating, 'The rating', 0, 5)),
+    'library.setTags': (itemId, tags) => d.library.setTags(id(itemId, 'The picture id'), stringList(tags, 'The tags', 100, 100)),
+    'library.trash': (ids) => d.library.trash(idList(ids, 'The pictures', 1000)),
+    'library.reveal': (itemId) => {
+      const p = d.library.filePath(id(itemId, 'The picture id'))
+      if (!p) throw new Error('That picture is not in the library.')
+      d.revealFile(p)
+    },
+    'library.tags': () => d.library.tags(),
+    'library.rebuildIndex': () => d.library.rebuild(),
+
+    'inputs.fromItem': (itemId) => {
+      const p = d.library.filePath(id(itemId, 'The picture id'))
+      if (!p) throw new Error('That picture is not in the library.')
+      return d.inputs.addFile(p, 'image')
+    },
+    'inputs.add': (png, kind) => d.inputs.add(pngBytes(png), inputKind(kind)),
+    'inputs.pickFile': async () => {
+      const file = await d.chooseInputFile()
+      return file ? d.inputs.addFile(file, 'image') : null
+    },
+    'inputs.info': (ref) => d.inputs.info(text(ref, 'The input reference', 100)),
+
+    'handoff.targets': (): HandoffTargets => d.handoff.targets(),
+    'handoff.imageTournament': (ids) => d.handoff.imageTournament(idList(ids, 'The pictures', 500)),
+    'handoff.imageGrid': (ids) => d.handoff.imageGrid(idList(ids, 'The pictures', 500)),
+    'handoff.openInComfy': async (itemId) => {
+      const item = needItem(id(itemId, 'The picture id'))
+      const own = d.servers.config(item.server.id)
+      const fallback = d.scheduler.status().find((s) => s.online)
+      const url = own?.url ?? d.servers.config(fallback?.id ?? '')?.url ?? item.server.url
+      await d.handoff.openInComfy(item, url)
+    },
+
+    'tests.run': (spec) => d.tests.run(parseTestSpec(spec)),
+    'tests.preview': (spec) => d.tests.preview(parseTestSpec(spec)),
+    'tests.list': () => d.tests.list(),
+    'tests.saveGrid': (testId, png) => d.tests.saveGrid(id(testId, 'The test id'), pngBytes(png)),
+    'tests.cancel': (testId) => d.tests.cancel(id(testId, 'The test id')),
+    'tests.remove': (testId) => d.tests.remove(id(testId, 'The test id')),
+    'tests.checkpointGroups': (sid) => d.tests.checkpointGroups(sid === undefined ? undefined : serverId(sid)),
+
+    'promptSets.list': () => d.tests.promptSets(),
+    'promptSets.save': (set) => d.tests.savePromptSet(parsePromptSet(set)),
+    'promptSets.remove': (setId) => d.tests.removePromptSet(id(setId, 'The prompt set id')),
+
+    'settings.get': () => d.settings.get(),
+    'settings.set': (patch) => {
+      const next = d.settings.set(parseSettingsPatch(patch))
+      d.serversChanged()
+      return next
+    },
+    'settings.chooseLibraryDir': async () => {
+      const dir = await d.chooseDirectory()
+      if (!dir) return d.settings.get()
+      const before = d.settings.get().libraryDir
+      const next = d.settings.set({ libraryDir: text(dir, 'The folder', 1000) })
+      d.inputs.libraryChanged?.() // starts copying the stored edit pictures to the new folder now
+      try {
+        await d.library.rebuild() // the index follows the folder
+      } catch (e) {
+        d.settings.set({ libraryDir: before })
+        d.inputs.libraryChanged?.()
+        await d.library.rebuild().catch(() => undefined)
+        throw new Error(`The folder could not be read, so the old one is kept: ${e instanceof Error ? e.message : String(e)}`)
+      }
+      return next
+    },
+
+    'app.version': () => d.version,
+    'app.openExternal': (url) => d.openExternal(allowedUrl(url, d.serverUrls()))
+  }
+}
+
+/** Minimal slice of Electron's ipcMain, so tests can pass a fake. */
+export interface IpcMainLike {
+  handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void
+}
+
+/** `trusted(event)` must be true (the call comes from the main window's own page), else the call is refused. */
+export function registerIpc(ipcMain: IpcMainLike, handlers: Record<string, Handler>, trusted: (event: unknown) => boolean): void {
+  for (const [name, fn] of Object.entries(handlers)) {
+    ipcMain.handle(`studio:${name}`, (event, ...args) => {
+      if (!trusted(event)) throw new Error('This call did not come from the app window.')
+      return fn(...args)
+    })
+  }
+}

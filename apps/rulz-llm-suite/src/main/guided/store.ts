@@ -6,24 +6,57 @@
 import { promises as fs } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
+  checkSetupPatch,
   DEFAULT_GUIDED_SETUP,
   GUIDED_FORMAT,
   GUIDED_STALE_MESSAGE,
   parseGuidedStory,
   serializeGuidedStory,
   type GuidedChange,
-  type GuidedLength,
-  type GuidedPlanning,
+  type GuidedPlanChange,
+  type GuidedPlanFile,
   type GuidedSetup,
   type GuidedStory
 } from '@shared/guided'
-import { decodeBytes, readBytes, realInside, writeBytesAtomic } from '../novel/files'
+import { emptyPlan, parsePlanFile, prunePlan, serializePlanFile } from '@shared/guidedPlan'
+import {
+  continuityDamagedName,
+  GUIDED_SCENE_BAD_ID_MESSAGE,
+  GUIDED_SCENE_DAMAGED_MESSAGE,
+  GUIDED_SCENE_LIMITS,
+  GUIDED_TRASH_PATH,
+  guidedDamagedPartLabel,
+  parseContinuity,
+  parseRound,
+  parseSceneIndex,
+  parseScenePlanFile,
+  parseTrackedChange,
+  sceneFolderPath,
+  serializeSceneJson,
+  utf8Length,
+  validGuidedId,
+  validSceneId,
+  type GuidedContinuityRecord,
+  type GuidedRound,
+  type GuidedSceneIndex,
+  type GuidedScenePlanFile,
+  type GuidedTrackedChange
+} from '@shared/guidedScene'
+import type { NovelOutline } from '@shared/novel'
+import { assertAppPath, decodeBytes, readBytes, realInside, sha256, writeBytesAtomic } from '../novel/files'
+import type { GuidedSceneRef } from '../novel/store'
 
 /** Where the file lives, relative to the project folder. */
 export const GUIDED_FILE = ['.rulz', 'guided', 'guided.json'] as const
+/** S2: proposals waiting for approval and the last Story check (docs/guided-writing-design.md, 10.1). */
+export const PLAN_FILE = ['.rulz', 'guided', 'plan.json'] as const
 
 export const GUIDED_DAMAGED_PREFIX = 'The guided story file is damaged'
 export const NOT_GUIDED_MESSAGE = 'This project is not a guided story yet.'
+export const PLAN_DAMAGED_PREFIX = 'The plan file is damaged'
+
+/** plan.json does not parse (or has a newer format): it is never written, and planning, Accept and Reject are refused. */
+export class PlanDamagedError extends Error {}
 
 /** A changing call based on an old `rev`: the screen reloads the story. */
 export class GuidedStaleError extends Error {
@@ -38,43 +71,33 @@ export interface GuidedRead {
   damaged: string | null
 }
 
+export interface PlanRead {
+  /** The plan as on disk (not pruned); an empty plan when the file is missing; null when damaged. */
+  plan: GuidedPlanFile | null
+  damaged: string | null
+}
+
 export interface GuidedStoreDeps {
   /** Called after every write (guided:changed to the window and the phones). A failing listener never fails the write. */
   emit?: (change: GuidedChange) => void
+  /** Called after every plan.json write (guided:planChanged). */
+  emitPlan?: (change: GuidedPlanChange) => void
   now?: () => Date
+  /**
+   * S3: NovelStore.withScene (docs/guided-writing-design.md 11.1). Every scene-folder write runs inside it, on this
+   * store's chain; without it scene writes are refused.
+   */
+  withScene?<T>(folder: string, sceneId: string, fn: (ref: GuidedSceneRef) => Promise<T>): Promise<T>
 }
-
-const PLANNING: readonly GuidedPlanning[] = ['chapters', 'full']
-const LENGTHS: readonly GuidedLength[] = ['short', 'novella', 'novel']
 
 const keyOf = (folder: string): string => (process.platform === 'win32' ? resolve(folder).toLowerCase() : resolve(folder))
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 /**
- * Checks a setup patch from a client: only the three known keys, each with an allowed value. Throws with a sentence
- * (a wrong value is refused, never quietly replaced by the default).
+ * Checks a setup patch from a client. S3: the one copy is the shared, pure checkSetupPatch (src/shared/guided.ts), so
+ * the screens and main refuse the same values; it adds the S3 keys autoQuestions and draftMethod.
  */
-export function checkSetupPatch(raw: unknown): Partial<GuidedSetup> {
-  if (!isRecord(raw)) throw new Error('The guided story settings are missing.')
-  const out: Partial<GuidedSetup> = {}
-  for (const [key, value] of Object.entries(raw)) {
-    if (value === undefined) continue
-    if (key === 'planning') {
-      if (!PLANNING.includes(value as GuidedPlanning)) throw new Error('The planning style must be "chapters" or "full".')
-      out.planning = value as GuidedPlanning
-    } else if (key === 'length') {
-      if (!LENGTHS.includes(value as GuidedLength)) throw new Error('The story length must be "short", "novella" or "novel".')
-      out.length = value as GuidedLength
-    } else if (key === 'continuityModelId') {
-      if (value !== null && (typeof value !== 'string' || value.length > 500)) throw new Error('The continuity model must be a model id or none.')
-      out.continuityModelId = typeof value === 'string' && value.trim() ? value : null
-    } else {
-      throw new Error(`"${key}" is not a guided story setting.`)
-    }
-  }
-  return out
-}
+export { checkSetupPatch }
 
 /** The text of each bible file (by entry id), read without touching the Writing store's hashes or snapshots. */
 export async function bibleFileTexts(folder: string, ids: string[]): Promise<{ id: string; text: string }[]> {
@@ -114,6 +137,74 @@ export class GuidedStore {
     return next
   }
 
+  private planPath(folder: string): string {
+    return join(resolve(folder), ...PLAN_FILE)
+  }
+
+  private async readPlanNow(folder: string): Promise<PlanRead> {
+    const root = resolve(folder)
+    let bytes: Buffer | null
+    try {
+      bytes = await readBytes(root, this.planPath(root))
+    } catch (e) {
+      return { plan: null, damaged: `${PLAN_DAMAGED_PREFIX}: it could not be read (${errText(e)}).` }
+    }
+    if (!bytes) return { plan: emptyPlan(), damaged: null }
+    let text: string
+    try {
+      text = strictUtf8(bytes)
+    } catch (e) {
+      return { plan: null, damaged: `${PLAN_DAMAGED_PREFIX}. ${errText(e)}` }
+    }
+    const parsed = parsePlanFile(text)
+    if ('damaged' in parsed) return { plan: null, damaged: `${PLAN_DAMAGED_PREFIX}. ${parsed.damaged}` }
+    return { plan: parsed.plan, damaged: null }
+  }
+
+  /** plan.json as on disk (not pruned). Runs on the project's chain, so it never sees half of another write. */
+  readPlan(folder: string): Promise<PlanRead> {
+    return this.serial(folder, () => this.readPlanNow(folder))
+  }
+
+  /**
+   * Changes plan.json on the project's chain (the same chain as guided.json: two writers never lose each other's
+   * proposal). With `outline`, the plan is pruned first (prunePlan), so the pruned form is what gets written. `change`
+   * gets a copy and returns the next plan, or null for "no change" (nothing written); it must not call another
+   * GuidedStore method (that would wait for itself). Refused (PlanDamagedError) when the file is damaged, and with
+   * NOT_GUIDED_MESSAGE when the project is not a guided story. A write raises `rev` by one.
+   */
+  updatePlan<T = void>(
+    folder: string,
+    outline: NovelOutline | null,
+    change: (plan: GuidedPlanFile) => { plan: GuidedPlanFile | null; result: T } | Promise<{ plan: GuidedPlanFile | null; result: T }>
+  ): Promise<{ plan: GuidedPlanFile; result: T }> {
+    return this.serial(folder, async () => {
+      const g = await this.readNow(folder)
+      if (g.damaged) throw new Error(`${g.damaged} The plan was not changed.`)
+      if (!g.story) throw new Error(NOT_GUIDED_MESSAGE)
+      const now = await this.readPlanNow(folder)
+      if (!now.plan) throw new PlanDamagedError(`${now.damaged} It was not changed. Fix or remove it in the project's .rulz\\guided folder.`)
+      const pruned = outline ? prunePlan(now.plan, outline) : now.plan
+      const out = await change(structuredClone(pruned))
+      const next = out.plan ?? (pruned === now.plan ? null : pruned)
+      if (!next) return { plan: now.plan, result: out.result }
+      const written: GuidedPlanFile = { ...next, format: next.format, rev: now.plan.rev + 1 }
+      await this.writePlanNow(folder, written)
+      return { plan: written, result: out.result }
+    })
+  }
+
+  private async writePlanNow(folder: string, plan: GuidedPlanFile): Promise<void> {
+    const root = resolve(folder)
+    const bytes = Buffer.from(serializePlanFile(plan), 'utf8')
+    await writeBytesAtomic(root, this.planPath(root), join(root, '.rulz', 'tmp'), bytes)
+    try {
+      this.deps.emitPlan?.({ folder: root, plan, damaged: null })
+    } catch (e) {
+      console.warn('Guided: plan listener failed:', e)
+    }
+  }
+
   private async readNow(folder: string): Promise<GuidedRead> {
     const root = resolve(folder)
     let bytes: Buffer | null
@@ -123,7 +214,13 @@ export class GuidedStore {
       return { story: null, damaged: `${GUIDED_DAMAGED_PREFIX}: it could not be read (${errText(e)}).` }
     }
     if (!bytes) return { story: null, damaged: null }
-    const parsed = parseGuidedStory(bytes.toString('utf8'))
+    let text: string
+    try {
+      text = strictUtf8(bytes)
+    } catch (e) {
+      return { story: null, damaged: `${GUIDED_DAMAGED_PREFIX}: ${errText(e)}` }
+    }
+    const parsed = parseGuidedStory(text)
     if ('damaged' in parsed) return { story: null, damaged: `${GUIDED_DAMAGED_PREFIX}: ${parsed.damaged}` }
     return { story: parsed.story, damaged: null }
   }
@@ -186,4 +283,491 @@ export class GuidedStore {
       return next
     })
   }
+
+  // -------------------------------------------------------------------------------------------
+  // S3: the scene folders (docs/guided-writing-design.md 11.1)
+  // -------------------------------------------------------------------------------------------
+
+  /** A scene's guided folder as on disk, read on this store's chain (never half of another write). Writes nothing. */
+  readScene(folder: string, sceneId: string): Promise<SceneDisk> {
+    return this.serial(folder, () => readSceneDisk(resolve(folder), sceneId))
+  }
+
+  /**
+   * Runs `fn` with write access to one scene folder: on this store's chain, inside NovelStore.withScene (the scene must
+   * be in the fresh outline). `fn` must not call another GuidedStore or NovelStore method (it would wait for itself).
+   */
+  scene<T>(folder: string, sceneId: string, fn: (tx: SceneTx) => Promise<T>): Promise<T> {
+    const withScene = this.deps.withScene?.bind(this.deps)
+    if (!withScene) return Promise.reject(new Error('Guided scenes are not available.'))
+    if (!validSceneId(sceneId)) return Promise.reject(new Error(GUIDED_SCENE_BAD_ID_MESSAGE))
+    return this.serial(folder, () => withScene(folder, sceneId, (ref) => fn(new SceneTx(resolve(ref.folder), ref, this.now))))
+  }
+
+  /**
+   * S3 (11.6): guided:changed with kind 'scenes' after a continuity Undo or Edit, so screens look again at the basis of
+   * what they show. Carries the current story (unchanged; an S1/S2 phone reads it as a plain story event). Nothing is
+   * written; a project that is not (or no longer) a guided story sends nothing.
+   */
+  announceScenes(folder: string): Promise<void> {
+    return this.serial(folder, async () => {
+      const now = await this.readNow(folder)
+      if (!now.story) return
+      try {
+        this.deps.emit?.({ folder: resolve(folder), story: now.story, kind: 'scenes' })
+      } catch (e) {
+        console.warn('Guided: change listener failed:', e)
+      }
+    })
+  }
 }
+
+// ---------------------------------------------------------------------------------------------
+// S3 scene folders: reading (never throws for a damaged file), the disk tests of 11.1, and SceneTx (the writes)
+// ---------------------------------------------------------------------------------------------
+
+const PART_FILE = /^(v-[a-z0-9]{10})\.part$/
+const VERSION_FILE = /^(v-[a-z0-9]{10})\.(md|part)$/
+const CHANGE_FILE = /^(x-[a-z0-9]{10})\.json$/
+const DAMAGED_FILE = /^continuity\.damaged-[0-9]{8}T[0-9]{9}\.json$/
+
+/** The scene folder's absolute path. */
+function sceneDir(root: string, sceneId: string): string {
+  return join(root, ...sceneFolderPath(sceneId).split('/'))
+}
+
+/** The file names of a folder (none when it is missing or leads outside the project). */
+async function namesIn(root: string, dir: string): Promise<string[]> {
+  if (!(await realInside(root, dir))) return []
+  return (await fs.readdir(dir, { withFileTypes: true }).catch(() => [])).filter((e) => e.isFile()).map((e) => e.name)
+}
+
+/**
+ * Guided JSON as text, decoded strictly: invalid UTF-8 throws, so the file reads as damaged and is never rewritten
+ * with U+FFFD in place of its bytes (Buffer.toString would replace them silently).
+ */
+export function strictUtf8(bytes: Buffer): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    throw new Error('It is not valid UTF-8.')
+  }
+}
+
+async function readText(root: string, path: string): Promise<string | null> {
+  const bytes = await readBytes(root, path)
+  return bytes ? strictUtf8(bytes) : null
+}
+
+/** A scene folder as on disk. `index` null with `damaged` null = not started (no index.json). */
+export interface SceneDisk {
+  sceneId: string
+  index: GuidedSceneIndex | null
+  /** index.json does not parse, has a newer format or is over 256 KB: the scene is blocked (11.1 "Damaged index"). */
+  damaged: string | null
+  /** The rounds the index lists, oldest first (unreadable ones left out and named in damagedParts). */
+  rounds: GuidedRound[]
+  /** The active plan, or null. */
+  plan: GuidedScenePlanFile | null
+  /** The waiting tracked change (the newest when more than one is there), or null. */
+  change: GuidedTrackedChange | null
+  /** Every change file's id (a new change replaces the waiting one). */
+  changeIds: string[]
+  /** continuity.json as read: the record, or null with `continuityDamaged` when it exists and does not parse. */
+  continuity: GuidedContinuityRecord | null
+  continuityDamaged: string | null
+  continuityExists: boolean
+  /** Version ids that have a .part file (a draft that is streaming, or a leftover of a crash). */
+  parts: string[]
+  /** Version ids that have a finished .md file. */
+  mdVersions: string[]
+  /** Ids of round, plan, version or change files that are missing or could not be read. */
+  damagedParts: string[]
+  /** Labels of the damaged parts, by id (guidedDamagedPartLabel). */
+  damagedLabels: Record<string, string>
+}
+
+/** Reads a scene folder. Never writes; a damaged part is named, never thrown. */
+export async function readSceneDisk(root: string, sceneId: string): Promise<SceneDisk> {
+  const out: SceneDisk = {
+    sceneId,
+    index: null,
+    damaged: null,
+    rounds: [],
+    plan: null,
+    change: null,
+    changeIds: [],
+    continuity: null,
+    continuityDamaged: null,
+    continuityExists: false,
+    parts: [],
+    mdVersions: [],
+    damagedParts: [],
+    damagedLabels: {}
+  }
+  const dir = sceneDir(root, sceneId)
+  const bad = (id: string, kind: 'round' | 'plan' | 'version' | 'change'): void => {
+    if (!out.damagedParts.includes(id)) out.damagedParts.push(id)
+    out.damagedLabels[id] = guidedDamagedPartLabel(kind)
+  }
+  let indexText: string | null
+  try {
+    indexText = await readText(root, join(dir, 'index.json'))
+  } catch (e) {
+    out.damaged = `${GUIDED_SCENE_DAMAGED_MESSAGE} It could not be read (${errText(e)}).`
+    return out
+  }
+  for (const name of await namesIn(root, join(dir, 'versions'))) {
+    const m = VERSION_FILE.exec(name)
+    if (!m) continue
+    if (m[2] === 'part') out.parts.push(m[1])
+    else out.mdVersions.push(m[1])
+  }
+  if (indexText !== null) {
+    const parsed = parseSceneIndex(indexText, sceneId)
+    if ('damaged' in parsed) {
+      out.damaged = `${GUIDED_SCENE_DAMAGED_MESSAGE} ${parsed.damaged}`
+      return out
+    }
+    out.index = parsed.index
+  }
+  const ix = out.index
+  if (ix) {
+    for (const r of ix.rounds) {
+      const t = await readText(root, join(dir, 'rounds', `${r.id}.json`)).catch(() => null)
+      const p = t === null ? null : parseRound(t, r.id)
+      if (p && 'round' in p) out.rounds.push(p.round)
+      else bad(r.id, 'round')
+    }
+    for (const pl of ix.plans) {
+      if (pl.id !== ix.activePlan) continue
+      const t = await readText(root, join(dir, 'plans', `${pl.id}.json`)).catch(() => null)
+      const p = t === null ? null : parseScenePlanFile(t, pl.id)
+      if (p && 'plan' in p) out.plan = p.plan
+      else bad(pl.id, 'plan')
+    }
+    // A listed version still in its .part is a draft's end cut by a crash (index written, rename not yet): it is not
+    // damaged; the next changing call renames it (settleParts).
+    for (const v of ix.versions) if (!out.mdVersions.includes(v.id) && !out.parts.includes(v.id)) bad(v.id, 'version')
+  }
+  const changes = (await namesIn(root, join(dir, 'changes'))).map((n) => CHANGE_FILE.exec(n)?.[1]).filter((x): x is string => !!x)
+  out.changeIds = changes
+  for (const id of changes) {
+    const t = await readText(root, join(dir, 'changes', `${id}.json`)).catch(() => null)
+    const p = t === null ? null : parseTrackedChange(t, id)
+    if (p && 'change' in p) {
+      if (!out.change || p.change.at > out.change.at) out.change = p.change
+    } else bad(id, 'change')
+  }
+  let ct: string | null = null
+  try {
+    ct = await readText(root, join(dir, 'continuity.json'))
+  } catch (e) {
+    out.continuityExists = true
+    out.continuityDamaged = errText(e)
+  }
+  if (ct !== null) {
+    out.continuityExists = true
+    const p = parseContinuity(ct)
+    if ('record' in p) out.continuity = p.record
+    else out.continuityDamaged = p.damaged
+  }
+  return out
+}
+
+/** A finished version's text (.md), or a draft's (.part); null when neither file is there. LF line ends. */
+export async function readVersionFile(root: string, sceneId: string, versionId: string): Promise<{ text: string; part: boolean } | null> {
+  if (!validGuidedId('v', versionId)) return null
+  const dir = join(sceneDir(root, sceneId), 'versions')
+  const md = await readBytes(root, join(dir, `${versionId}.md`))
+  if (md) return { text: decodeBytes(md).text, part: false }
+  const part = await readBytes(root, join(dir, `${versionId}.part`))
+  if (part) return { text: decodeBytes(part).text, part: true }
+  return null
+}
+
+/**
+ * The project-relative paths of every file in these scenes' guided folders that a trash item can bring back
+ * (GUIDED_TRASH_PATH); anything else in a folder (a sync client's conflict copy, say) stays where it is, so it can
+ * never make the trash item unrestorable. Read from disk: takes no queue (NovelStore calls it inside its chain).
+ */
+export async function guidedSceneFiles(folder: string, sceneIds: string[]): Promise<string[]> {
+  const root = resolve(folder)
+  const out: string[] = []
+  for (const id of sceneIds) {
+    if (!validSceneId(id)) continue
+    const base = sceneFolderPath(id)
+    const walk = async (rel: string, depth: number): Promise<void> => {
+      const dir = join(root, ...rel.split('/'))
+      if (!(await realInside(root, dir))) return
+      for (const e of await fs.readdir(dir, { withFileTypes: true }).catch(() => [])) {
+        const child = `${rel}/${e.name}`
+        if (e.isDirectory() && depth < 1) await walk(child, depth + 1)
+        else if (e.isFile() && GUIDED_TRASH_PATH.test(child)) out.push(child)
+      }
+    }
+    await walk(base, 0)
+  }
+  return out
+}
+
+/**
+ * The scenes with guided work (11.1): `drafted` = a version (.md or .part) or an approval; `started` = drafted, or a
+ * submitted round. An index that cannot be read counts as started (damaged guided work is never thrown away), not as
+ * drafted (only text locks a chapter). Read from disk: takes no queue.
+ */
+export async function guidedWorkOf(folder: string, sceneIds: string[]): Promise<{ started: Set<string>; drafted: Set<string> }> {
+  const root = resolve(folder)
+  const started = new Set<string>()
+  const drafted = new Set<string>()
+  for (const id of sceneIds) {
+    if (!validSceneId(id)) continue
+    const dir = sceneDir(root, id)
+    if ((await namesIn(root, join(dir, 'versions'))).some((n) => VERSION_FILE.test(n))) drafted.add(id)
+    let text: string | null = null
+    let unreadable = false
+    try {
+      text = await readText(root, join(dir, 'index.json'))
+    } catch {
+      unreadable = true
+    }
+    if (text !== null) {
+      const p = parseSceneIndex(text, id)
+      if ('damaged' in p) unreadable = true
+      else {
+        if (p.index.approved || p.index.versions.length > 0) drafted.add(id)
+        if (p.index.rounds.some((r) => r.submitted)) started.add(id)
+      }
+    }
+    if (unreadable || drafted.has(id)) started.add(id)
+  }
+  return { started, drafted }
+}
+
+/** The byte hash of a file's bytes, '' when it does not exist (the NovelTextFile.hash and saveFile convention). */
+export const fileHashOf = (bytes: Buffer | null): string => (bytes ? sha256(bytes) : '')
+
+/** A scene-folder write refused because the index is damaged (11.1: the file is never reset or written). */
+export class SceneDamagedError extends Error {}
+
+/**
+ * The writes of one scene step (GuidedStore.scene). Every file goes through writeBytesAtomic into .rulz/tmp (LF, a
+ * trailing newline, unknown keys kept as the object holds them); `.part` appends are not here (they run outside the
+ * chain, 11.1).
+ */
+export class SceneTx {
+  readonly dir: string
+  constructor(
+    readonly root: string,
+    readonly ref: GuidedSceneRef,
+    private readonly clock: () => Date
+  ) {
+    this.dir = sceneDir(root, ref.sceneId)
+  }
+
+  get sceneId(): string {
+    return this.ref.sceneId
+  }
+
+  now(): string {
+    return this.clock().toISOString()
+  }
+
+  read(): Promise<SceneDisk> {
+    return readSceneDisk(this.root, this.ref.sceneId)
+  }
+
+  /** The scene file's bytes now (readBytes, no lock): byte hash ('' = no file) and LF text. */
+  async sceneFile(): Promise<{ hash: string; text: string; exists: boolean }> {
+    const path = join(this.root, 'manuscript', this.ref.file)
+    if (!(await realInside(this.root, path))) throw new Error('That path leads outside the project through a link, so it is not used.')
+    const bytes = await readBytes(this.root, path)
+    return { hash: fileHashOf(bytes), text: bytes ? decodeBytes(bytes).text : '', exists: !!bytes }
+  }
+
+  private async write(rel: string, text: string): Promise<void> {
+    const ok = await writeBytesAtomic(this.root, join(this.dir, ...rel.split('/')), join(this.root, '.rulz', 'tmp'), Buffer.from(text, 'utf8'))
+    if (!ok) throw new Error(`${rel} could not be written.`)
+  }
+
+  private async exists(rel: string): Promise<boolean> {
+    return !!(await fs.lstat(join(this.dir, ...rel.split('/'))).catch(() => null))
+  }
+
+  /** Writes index.json with rev + 1 (the given index's rev is the one read). Refused when over 256 KB. */
+  async writeIndex(index: GuidedSceneIndex): Promise<GuidedSceneIndex> {
+    if (index.sceneId !== this.ref.sceneId) throw new Error('The scene index is for another scene.')
+    const next: GuidedSceneIndex = { ...index, rev: index.rev + 1 }
+    const text = serializeSceneJson(next)
+    if (utf8Length(text) > GUIDED_SCENE_LIMITS.indexBytes) throw new Error("This scene's guided file would be larger than 256 KB, so it was not saved.")
+    await this.write('index.json', text)
+    return next
+  }
+
+  /** A round file: written when stored and once more when submitted (`rewrite`); never otherwise. */
+  async writeRound(round: GuidedRound, rewrite = false): Promise<void> {
+    if (!validGuidedId('r', round.id)) throw new Error('That round id is not valid.')
+    const rel = `rounds/${round.id}.json`
+    if (!rewrite && (await this.exists(rel))) throw new Error('That round is already stored.')
+    await this.write(rel, serializeSceneJson(round))
+  }
+
+  /** A plan file, written once. */
+  async writePlan(plan: GuidedScenePlanFile): Promise<void> {
+    if (!validGuidedId('p', plan.id)) throw new Error('That plan id is not valid.')
+    const rel = `plans/${plan.id}.json`
+    if (await this.exists(rel)) throw new Error('That plan is already stored.')
+    await this.write(rel, serializeSceneJson(plan))
+  }
+
+  /** A finished version's text (.md), written once. Text over 200,000 characters is refused. */
+  async writeVersion(versionId: string, text: string): Promise<void> {
+    if (!validGuidedId('v', versionId)) throw new Error('That version id is not valid.')
+    if (text.length > GUIDED_SCENE_LIMITS.versionChars) throw new Error('A version can hold at most 200,000 characters.')
+    const rel = `versions/${versionId}.md`
+    if (await this.exists(rel)) throw new Error('That version is already stored.')
+    await this.write(rel, text)
+  }
+
+  /**
+   * A new version's text as a .part, in one write (saveVersion, decideChange, importFile; 11.2): the index lists it
+   * next, then finishPart renames it. Refused when the .part or the .md is already there.
+   */
+  async stagePart(versionId: string, text: string): Promise<void> {
+    if (!validGuidedId('v', versionId)) throw new Error('That version id is not valid.')
+    if (text.length > GUIDED_SCENE_LIMITS.versionChars) throw new Error('A version can hold at most 200,000 characters.')
+    if ((await this.exists(`versions/${versionId}.part`)) || (await this.exists(`versions/${versionId}.md`))) throw new Error('That version is already stored.')
+    await this.write(`versions/${versionId}.part`, text)
+  }
+
+  /**
+   * A draft's final text written over its .part (the draft's end, 11.3), before the index lists the version and the
+   * .part is renamed: a crash in between leaves a .part, which the next changing call settles (11.2).
+   */
+  async rewritePart(versionId: string, text: string): Promise<void> {
+    if (!validGuidedId('v', versionId)) throw new Error('That version id is not valid.')
+    if (text.length > GUIDED_SCENE_LIMITS.versionChars) throw new Error('A version can hold at most 200,000 characters.')
+    if (!(await this.exists(`versions/${versionId}.part`))) throw new Error('The draft file is gone.')
+    if (await this.exists(`versions/${versionId}.md`)) throw new Error('That version is already stored.')
+    await this.write(`versions/${versionId}.part`, text)
+  }
+
+  /** A leftover draft becomes a finished version: versions/<id>.part renamed to .md (11.2). */
+  async finishPart(versionId: string): Promise<void> {
+    if (!validGuidedId('v', versionId)) throw new Error('That version id is not valid.')
+    const from = join(this.dir, 'versions', `${versionId}.part`)
+    const to = join(this.dir, 'versions', `${versionId}.md`)
+    await assertScenePath(this.root, from)
+    await assertScenePath(this.root, to)
+    if (await this.exists(`versions/${versionId}.md`)) throw new Error('That version is already stored.')
+    await fs.rename(from, to)
+  }
+
+  /** Removes one file of the scene folder (a .part with no text, a decided change). */
+  async remove(rel: string): Promise<void> {
+    if (!GUIDED_TRASH_PATH.test(`${sceneFolderPath(this.ref.sceneId)}/${rel}`)) throw new Error('That is not a guided scene file.')
+    const path = join(this.dir, ...rel.split('/'))
+    await assertScenePath(this.root, path)
+    await fs.rm(path, { force: true })
+  }
+
+  /** A new, empty versions/<id>.part (a draft starts; 11.3). The job appends to it outside the chain (appendPart). */
+  async createPart(versionId: string): Promise<void> {
+    if (!validGuidedId('v', versionId)) throw new Error('That version id is not valid.')
+    if ((await this.exists(`versions/${versionId}.part`)) || (await this.exists(`versions/${versionId}.md`))) throw new Error('That version is already stored.')
+    await this.write(`versions/${versionId}.part`, '')
+  }
+
+  /**
+   * A continuity step's raw reply, replies/<id>.txt (11.5 "Size"): written once, cut at 2 MB with a closing line, at
+   * most 10 kept per scene (the oldest by name removed). Returns whether it was cut.
+   */
+  async writeReply(replyId: string, text: string): Promise<boolean> {
+    if (!/^r-[a-z0-9]{10}$/.test(replyId)) throw new Error('That reply id is not valid.')
+    const rel = `replies/${replyId}.txt`
+    if (await this.exists(rel)) throw new Error('That reply is already stored.')
+    const max = GUIDED_SCENE_LIMITS.replyFileBytes
+    let body = text
+    let cut = false
+    if (utf8Length(body) > max) {
+      cut = true
+      let bytes = Buffer.from(body, 'utf8').subarray(0, max - 200)
+      // Do not end inside a UTF-8 sequence.
+      while (bytes.length > 0 && (bytes[bytes.length - 1] & 0xc0) === 0x80) bytes = bytes.subarray(0, bytes.length - 1)
+      if (bytes.length > 0 && bytes[bytes.length - 1] >= 0xc0) bytes = bytes.subarray(0, bytes.length - 1)
+      body = `${bytes.toString('utf8')}\n\n[The reply was longer than 2 MB and was cut here.]\n`
+    }
+    await this.write(rel, body)
+    const kept = (await namesIn(this.root, join(this.dir, 'replies'))).filter((n) => REPLY_FILE.test(n))
+    if (kept.length > GUIDED_SCENE_LIMITS.replyFiles) {
+      // The oldest first: by modification time, then by name.
+      const dated = await Promise.all(kept.map(async (n) => ({ n, t: (await fs.stat(join(this.dir, 'replies', n)).catch(() => null))?.mtimeMs ?? 0 })))
+      dated.sort((a, b) => a.t - b.t || (a.n < b.n ? -1 : 1))
+      for (const old of dated.slice(0, dated.length - GUIDED_SCENE_LIMITS.replyFiles)) if (old.n !== `${replyId}.txt`) await this.remove(`replies/${old.n}`)
+    }
+    return cut
+  }
+
+  /** A tracked change file, written once. */
+  async writeChange(change: GuidedTrackedChange): Promise<void> {
+    if (!validGuidedId('x', change.id)) throw new Error('That change id is not valid.')
+    const rel = `changes/${change.id}.json`
+    if (await this.exists(rel)) throw new Error('That change is already stored.')
+    await this.write(rel, serializeSceneJson(change))
+  }
+
+  /** continuity.json with rev + 1 (the given record's rev is the one read; a new record starts at 0). Over 4 MB refused. */
+  async writeContinuity(record: GuidedContinuityRecord): Promise<GuidedContinuityRecord> {
+    const next: GuidedContinuityRecord = { ...record, rev: record.rev + 1 }
+    const text = serializeSceneJson(next)
+    if (utf8Length(text) > GUIDED_SCENE_LIMITS.continuityBytes) throw new Error('The continuity record would be larger than 4 MB, so it was not saved.')
+    await this.write('continuity.json', text)
+    return next
+  }
+
+  /**
+   * Stop continuity on a damaged record (11.5): continuity.json is moved aside to continuity.damaged-<time>.json, never
+   * deleted; at most 5 such files are kept (the oldest removed). Nothing happens when there is no continuity.json.
+   */
+  async setDamagedContinuityAside(): Promise<string | null> {
+    const from = join(this.dir, 'continuity.json')
+    if (!(await this.exists('continuity.json'))) return null
+    let name = continuityDamagedName(this.clock())
+    for (let n = 1; await this.exists(name); n++) name = continuityDamagedName(new Date(this.clock().getTime() + n))
+    const to = join(this.dir, name)
+    await assertScenePath(this.root, from)
+    await assertScenePath(this.root, to)
+    await fs.rename(from, to)
+    const kept = (await namesIn(this.root, this.dir)).filter((n) => DAMAGED_FILE.test(n)).sort()
+    for (const old of kept.slice(0, Math.max(0, kept.length - GUIDED_SCENE_LIMITS.damagedBackups))) await this.remove(old)
+    return name
+  }
+}
+
+/** A path inside the project's .rulz with no link on the way (assertAppPath). */
+const assertScenePath = (root: string, path: string): Promise<void> => assertAppPath(root, path)
+
+const REPLY_FILE = /^r-[a-z0-9]{10}\.txt$/
+
+/**
+ * Appends streamed text to a draft's versions/<id>.part (11.1: the one scene-folder write outside the chain; the scene
+ * is busy while it runs). Refused when the .part is not there (the draft was settled or removed).
+ */
+export async function appendPart(root: string, sceneId: string, versionId: string, text: string): Promise<void> {
+  if (!validGuidedId('v', versionId)) throw new Error('That version id is not valid.')
+  const path = join(sceneDir(root, sceneId), 'versions', `${versionId}.part`)
+  await assertScenePath(root, path)
+  if (!(await fs.lstat(path).catch(() => null))?.isFile()) throw new Error('The draft file is gone.')
+  await fs.appendFile(path, text, 'utf8')
+}
+
+/** A kept raw reply (guided:replyText): the text, and whether it was cut at 2 MB. null when the file is not there. */
+export async function readReplyFile(root: string, sceneId: string, replyId: string): Promise<{ text: string; cut: boolean } | null> {
+  if (!validSceneId(sceneId) || typeof replyId !== 'string' || !REPLY_FILE.test(`${replyId}.txt`)) return null
+  const bytes = await readBytes(root, join(sceneDir(root, sceneId), 'replies', `${replyId}.txt`))
+  if (!bytes) return null
+  const text = bytes.toString('utf8')
+  return { text, cut: text.endsWith('[The reply was longer than 2 MB and was cut here.]\n') }
+}
+
+export { PART_FILE }
