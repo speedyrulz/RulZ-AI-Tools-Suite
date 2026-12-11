@@ -165,6 +165,12 @@ def scan_key(data) -> tuple | None:
             json.dumps(json_safe(data.get("counts") or {}), sort_keys=True))
 
 
+def same_folders(a, b) -> bool:
+    """Two lists of dataset folders that name the same folders (the picker's own key: case and spelling of a path as
+    Windows reads it, rules.DatasetsControl.key), in any order."""
+    return {rules.DatasetsControl.key(p) for p in a or ()} == {rules.DatasetsControl.key(p) for p in b or ()}
+
+
 def kinds_only(a, b) -> bool:
     """Two datasets lists (as served) that differ in no more than their rows' Kinds: what the Guide's goal Kinds
     change (Guide.apply_kind); whose the list is does not move with them."""
@@ -1453,6 +1459,12 @@ class Draft:
             return None
         paths = tuple(str(d.get("path") or "").strip() for d in rows if isinstance(d, dict)
                       and str(d.get("path") or "").strip())
+        # the same ticked folders as the scan held (a change of a row's repeats, weight, resolutions, Kind ...): no new
+        # scan, as the classic page rescans only on a change of the ticks (the scan lists the folders and opens up to
+        # 300 image headers: typing in Repeats must not wait for it). The scan reads only the paths (no control dirs).
+        known = self._data_paths
+        if known is not None and same_folders(paths, known):
+            return None
         return paths, self._read_scan(paths)
 
     def _read_scan(self, paths: tuple) -> dict | None:
@@ -1491,10 +1503,13 @@ class Draft:
             out["gpus"] = True
         g.smi = list(self._smi)
         ticked = self._ticked()
-        if scan is not None and set(scan[0]) == set(ticked) and scan_key(scan[1]) != scan_key(self._data):
+        if scan is not None and same_folders(scan[0], ticked):
+            # (the folders it was made for are noted even when nothing new came: the next PATCH of the same ticks
+            # does not scan again, _prescan)
+            changed = scan_key(scan[1]) != scan_key(self._data)
             self._data, self._data_paths = scan[1], ticked
-            out["scan"] = scan[1] is not None
-        elif self._data_paths is not None and set(self._data_paths) != set(ticked):
+            out["scan"] = changed and scan[1] is not None
+        elif self._data_paths is not None and not same_folders(self._data_paths, ticked):
             self._data, self._data_paths = None, None  # (the classic forget_scan: not the folders ticked now)
         g.data = self._data
         return out

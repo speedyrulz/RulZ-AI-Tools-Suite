@@ -1307,10 +1307,13 @@ same code. The classic page is unchanged apart from Try the new UI, which now op
   for the draft's goal and focus first when the draft is set up: the model-selecting keys and the datasets, then the
   set-up, then the owner's other drivers. Not set up: as release 2.
 - **Inputs that are not settings**: this machine's GPU rows (`Hooks.gpu_stats`) and the ticked folders' scan
-  (`Hooks.datasets_summary(paths, control_dirs)`, when the host gives one; not wired in `state.py` / `webui.py` yet,
-  so the app has no scan until it is). Both are kept in memory only. Requests read them outside the draft's lock;
+  (`Hooks.datasets_summary(paths, control_dirs)`: `webui.datasets_summary`, wired in the app's `Hooks(...)`; the
+  draft passes the paths only). Both are kept in memory only. Requests read them outside the draft's lock;
   the one exception is a draft restored set up, which reads the GPU rows once as it restores. The GPU rows are read
-  the first time the Guide needs them (a set-up, Use, a refresh, or that restore), never by opening the draft. New GPU rows give offers only. A scan that lands after the
+  the first time the Guide needs them (a set-up, Use, a refresh, or that restore), never by opening the draft. A
+  PATCH of `datasets` scans only when the ticked folders differ from the ones the last scan was for (compared as the
+  picker keys them), as the classic page rescans only on a tick: a change of a row's repeats, weight, resolutions or
+  Kind does not scan; `/draft/guide/refresh` always does. New GPU rows give offers only. A scan that lands after the
   set-up writes `steps`, `resolutions` and `look_warmup` over the app's values and says so in `notices` ("The photo
   scan set ..."); its new save, sample and keep-checkpoint numbers are offers ("New suggestions after the photo scan
   (Use takes them): ..."). Before the set-up a scan changes nothing (the classic Photos page comes after the set-up).
@@ -1372,7 +1375,10 @@ The built-in three are the goals (`character`, `style`, `object`): applying one 
 - **The file name** comes from the name: lower case, every run of other characters a `-`, at most 64 characters,
   matching `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`. A built-in id and the names Windows keeps for devices (`con`,
   `nul`, `com1` ...) are refused; a name has at most 120 characters. A name that looks like an access token or key
-  is refused (400 `bad_request`, the name not repeated), and a file whose name does is listed as unreadable.
+  is refused (400 `bad_request`, the name not repeated). A file whose `name` field does is listed as unreadable by
+  its file name. A file whose own file name looks like one is never named: `unreadable` holds the text "(a file
+  whose name looks like a key)" for it, and an apply or delete with that id is 400 `bad_request` without the id in
+  the answer (the file stays).
 - **What a recipe holds**: the draft's values that differ from a fresh draft's on this machine, without the run-bound
   keys (job, output folder, datasets, trigger word, references, holdout, resume, the model link, the race and merge
   rows, every file and folder setting, the sample start/end/reference pictures, the soup / noise / EMA files, the
