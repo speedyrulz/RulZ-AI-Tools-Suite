@@ -377,7 +377,8 @@ describe('recipes', () => {
     expect(byText('button', 'Apply recipe').hasAttribute('disabled')).toBe(true)
     await pick('fast-face')
     await click(byText('button', 'Apply recipe'))
-    expect(dialog()!.textContent).toContain('It replaces the settings it holds. Undo takes it back.')
+    expect(dialog()!.textContent).toContain("sets its 7 settings and puts every other setting back to the app's value")
+    expect(dialog()!.textContent).toContain('Your job, folders, datasets, trigger word and files stay. Undo takes it back.')
     expect(s.posted('/api/v1/draft/recipe/apply')).toHaveLength(0)
     await click(byText('.rz-dialog button', 'Apply the recipe'))
     expect(s.posted('/api/v1/draft/recipe/apply')[0].body).toMatchObject({ recipe: 'fast-face' })
@@ -430,7 +431,69 @@ describe('recipes', () => {
   })
 })
 
+describe('review fixes', () => {
+  it('says a built-in recipe is the goal\'s set-up', async () => {
+    const s = fresh({ set_up: true })
+    await mount(s)
+    await until(() => document.querySelectorAll('select[aria-label="Recipe"] option').length > 1, 'the recipes')
+    const sel = q<HTMLSelectElement>('select[aria-label="Recipe"]')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(sel, 'style')
+      sel.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await click(byText('button', 'Apply recipe'))
+    expect(dialog()!.textContent).toContain("This is the goal's set-up")
+    expect(dialog()!.textContent).not.toContain('every other setting back')
+  })
+  it('closes an open question when the draft moves on, and sends nothing for it', async () => {
+    const s = fresh({ set_up: true })
+    s.draft.fields.lora_rank = { ...s.draft.fields.lora_rank, yours: true }
+    await mount(s)
+    await click(byText('button', 'Apply recommended'))
+    expect(dialog()).not.toBeNull()
+    // another tab replaced the draft
+    s.bump('Replaced elsewhere', (d) => { d.offers = [] })
+    await act(async () => { await draftStore.load() })
+    await flush()
+    expect(dialog()).toBeNull()
+    expect(q('.gv-err').textContent).toContain('so it was closed')
+    expect(s.posted('/api/v1/draft/guide/use')).toHaveLength(0)
+  })
+  it('retries the opening refresh once after a 409 rev and shows its notice in the page note', async () => {
+    const s = fresh()
+    let n = 0
+    s.routes['POST /api/v1/draft/guide/refresh'] = () => {
+      n++
+      if (n === 1) return { status: 409, body: { error: 'rev', message: 'moved', draft: s.bump('Elsewhere') } }
+      const d = s.bump('refresh')
+      d.notices = [{ type: null, message: 'The photo scan set steps to 2400.' }]
+      s.draft = d
+      return { status: 200, body: { draft: d } }
+    }
+    await mount(s)
+    await until(() => s.posted('/api/v1/draft/guide/refresh').length >= 2, 'the retry')
+    await flush()
+    const posts = s.posted('/api/v1/draft/guide/refresh')
+    expect(posts).toHaveLength(2)
+    expect(posts[1].body.rev).toBe(posts[0].body.rev as number + 1)
+    expect(q('.tp-note').textContent).toContain('The photo scan set steps to 2400.')
+    expect(q('.tp-note').textContent).not.toContain('Undo')
+  })
+})
+
 describe('the probe noise check', () => {
+  it('is enabled by its own rule: LoRA files listed, even when the normal Start is blocked', async () => {
+    const s = fresh({ set_up: true })
+    s.draft.values.noise_files = 'a.safetensors'
+    s.summary = { ...s.summary, start: { can: false, why: 'No dataset: pick at least one.' } }
+    s.routes['POST /api/v1/draft/start'] = () => ({ status: 200, body: { started: true, run: 'live:n2', message: 'Started the noise check.' } })
+    await mount(s)
+    await summaryIn()
+    expect(q<HTMLButtonElement>('.sp-start').disabled).toBe(true)
+    expect(q<HTMLButtonElement>('.sp-noise').disabled).toBe(false)
+    await click(q('.sp-noise'))
+    expect(s.posted('/api/v1/draft/start')[0].body).toMatchObject({ noise_check: true })
+  })
   const sumBtn = () => q<HTMLButtonElement>('.sp-noise')
   it('shows only while LoRA files are listed, and not where the switch is hidden', async () => {
     const none = fresh({ set_up: true })

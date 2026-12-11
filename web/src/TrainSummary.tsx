@@ -149,8 +149,10 @@ export function Buttons({ g, a, later, noise }: { g: Gate; a: Actions; later?: s
         <ConfigMenu />
       </div>
       {!g.queueCan && g.queueWhy && !sameWhy && <p className="sp-why">{g.queueWhy}</p>}
+      {/* its own rule: LoRA files listed (the caller's `noise`) and nothing running; it needs no datasets and no steps, so the
+          normal Start's gate does not apply, and the server's 409 `refused` text explains anything else */}
       {noise && a.noise && (
-        <button type="button" className="rz-btn rz-btn--secondary sp-noise" disabled={!g.startCan || a.busy != null} onClick={a.noise}
+        <button type="button" className="rz-btn rz-btn--secondary sp-noise" disabled={a.busy != null} onClick={a.noise}
           title="Draws the probes of the LoRA files you listed, with no training, to measure how much the likeness score moves by chance.">
           <I.Activity className="rz-icon" aria-hidden />{a.busy === 'noise' ? 'Starting the check...' : 'Check probe noise'}
         </button>

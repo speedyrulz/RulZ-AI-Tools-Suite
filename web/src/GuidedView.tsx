@@ -10,6 +10,7 @@ import {
 } from './guideModel'
 import { ControlView, ItemView } from './TrainControls'
 import { useTrain } from './trainCtx'
+import { draftKey } from './trainModel'
 import { draftStore } from './trainData'
 import { showNote, type Call } from './trainActions'
 import type { Draft, GuideCatalog, GuideExtra, Offer, RecipeInfo } from './trainTypes'
@@ -80,41 +81,64 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
   const [recipe, setRecipe] = useState('')
   const lock = useRef(false)
 
-  // opening Guided reads the GPU rows (and the scan, once the host sends one) once
-  const asked = useRef(false)
+  // A question (confirm) belongs to the draft it was asked on: when the draft's id or rev moves on (another tab, a
+  // replacement) the question is closed, never answered against another draft. Deleting a recipe file does not depend on it.
+  const key = draftKey(draft)
+  const [confirmKey, setConfirmKey] = useState('')
+  const ask = (c: Confirm) => {
+    setConfirm(c)
+    setConfirmKey(key)
+  }
   useEffect(() => {
-    if (asked.current) return
-    asked.current = true
-    void guideCalls.refresh()
-  }, [])
+    if (confirm && confirm.kind !== 'delete' && confirmKey !== key) {
+      setConfirm(null)
+      setErr('The settings changed while the question was open, so it was closed. Ask again to see it for the settings now.')
+    }
+  }, [key, confirm, confirmKey])
 
   /** One Guide write: what waits is sent first, the answer's draft is taken, the note says what was done (with Undo). */
-  const run = async (call: () => Promise<Call<{ draft: Draft }>>, done: string): Promise<boolean> => {
+  const run = async (call: () => Promise<Call<{ draft: Draft }>>, done: string, quiet = false): Promise<boolean> => {
     if (lock.current) return false
     lock.current = true
     setBusy(true)
-    setErr(null)
-    const r = await call()
+    if (!quiet) setErr(null)
+    let r = await call()
+    // a draft that moved on under a read-only refresh: once more on the draft it brought
+    if (quiet && !r.ok && r.code === 'rev') r = await call()
     lock.current = false
     setBusy(false)
     if (r.ok) {
-      answerNote(r.data.draft, done)
+      if (quiet) {
+        // a refresh has no Undo: say what it did (the scan's notices), if anything
+        const ns = r.data.draft?.notices ?? []
+        if (ns.length) showNote({ tone: ns.some((n) => n.type === 'warning' || n.type === 'negative' || n.level === 'warning') ? 'warn' : 'ok', message: ns[0].message, lines: ns.slice(1).map((n) => n.message), lists: [] })
+      } else answerNote(r.data.draft, done)
       return true
     }
+    if (quiet) return false
     setErr(r.message)
     // a refusal about what the Guide holds now (no offer, not set up): the page's draft may be older than the server's
     if (r.status === 409 && r.code !== 'rev') void draftStore.load()
     return false
   }
 
-  const goalTitle = (id: string) => cat.goals.find((x) => x.id === id)?.title ?? id
+  // opening Guided reads the GPU rows (and the scan, once the host sends one) once, inside the same write lock
+  const asked = useRef(false)
+  useEffect(() => {
+    if (asked.current) return
+    asked.current = true
+    void run(() => guideCalls.refresh(), '', true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const goalTitle =(id: string) => cat.goals.find((x) => x.id === id)?.title ?? id
   const setUp = async (id: string) => {
     remember()
     await run(() => guideCalls.setup(id), `Set up: ${goalTitle(id)}`)
   }
   const pickGoal = (id: string) => {
     if (busy) return
-    if (g.set_up) setConfirm({ kind: 'goal', id, title: goalTitle(id) })
+    if (g.set_up) ask({ kind: 'goal', id, title: goalTitle(id) })
     else void setUp(id)
   }
   const offers = visibleOffers(draft)
@@ -124,7 +148,7 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
     if (busy || !pending.length) return
     const keys = pending.map((o) => o.key)
     const yours = pending.filter((o) => isYours(o.key, draft, changed)).map((o) => labelOf(o.key))
-    if (yours.length) setConfirm({ kind: 'apply', keys, yours })
+    if (yours.length) ask({ kind: 'apply', keys, yours })
     else void run(() => guideCalls.use(keys), 'Used the recommendations')
   }
   const recipes = useRecipes()
@@ -137,6 +161,8 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
     const c = confirm
     setConfirm(null)
     if (!c) return
+    // (the effect above closes a stale question; this is the same check at the click itself)
+    if (c.kind !== 'delete' && confirmKey !== key) return
     if (c.kind === 'goal') await setUp(c.id)
     else if (c.kind === 'apply') await run(() => guideCalls.use(c.keys), 'Used the recommendations')
     else if (c.kind === 'recipe') await run(() => guideCalls.applyRecipe(c.recipe.id), `Recipe: ${c.recipe.name}`)
@@ -162,7 +188,9 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
       case 'apply':
         return <Dialog title="Put the recommendations over your values?" desc={`You set ${confirm.yours.join(', ')}. Apply recommended puts the recommendation over ${confirm.yours.length === 1 ? 'it' : 'them'}. Undo takes it back.`} onClose={close} foot={<>{keep}{go('Apply anyway')}</>} />
       case 'recipe':
-        return <Dialog title={`Apply the recipe ${confirm.recipe.name}?`} desc="It replaces the settings it holds. Undo takes it back." onClose={close} foot={<>{keep}{go('Apply the recipe')}</>} />
+        return <Dialog title={`Apply the recipe ${confirm.recipe.name}?`} desc={confirm.recipe.builtin
+          ? `This is the goal's set-up: it puts the settings of ${confirm.recipe.name} back over the ones it sets. Undo takes it back.`
+          : `Applying ${confirm.recipe.name} sets its ${plural(confirm.recipe.count ?? 0, 'setting', 'settings')} and puts every other setting back to the app's value. Your job, folders, datasets, trigger word and files stay. Undo takes it back.`} onClose={close} foot={<>{keep}{go('Apply the recipe')}</>} />
       case 'extras-off':
         return <Dialog title="Switch every extra off?" desc="No switches every experimental extra off, including any you turned on yourself. Undo takes it back." onClose={close} foot={<>{keep}{go('Switch them off')}</>} />
       default:
@@ -270,11 +298,11 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
               </optgroup>
             )}
           </select>
-          <button type="button" className="rz-btn rz-btn--secondary" disabled={!chosen || busy} onClick={() => chosen && setConfirm({ kind: 'recipe', recipe: chosen })}>
+          <button type="button" className="rz-btn rz-btn--secondary" disabled={!chosen || busy} onClick={() => chosen && ask({ kind: 'recipe', recipe: chosen })}>
             <I.Download className="rz-icon" aria-hidden />Apply recipe
           </button>
           {chosen && !chosen.builtin && (
-            <button type="button" className="rz-iconbtn" aria-label={`Delete the recipe ${chosen.name}`} title="Delete this recipe" disabled={busy} onClick={() => setConfirm({ kind: 'delete', recipe: chosen })}>
+            <button type="button" className="rz-iconbtn" aria-label={`Delete the recipe ${chosen.name}`} title="Delete this recipe" disabled={busy} onClick={() => ask({ kind: 'delete', recipe: chosen })}>
               <I.Trash className="rz-icon" aria-hidden />
             </button>
           )}
@@ -319,14 +347,14 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
             <span className="gv-yn__q" id={`${idExtras}-q`}>{g.extras_yes === false ? 'You chose no: every extra is off. Use any?' : 'Use any extras?'}</span>
             <div className="gv-yn__btns" role="group" aria-labelledby={`${idExtras}-q`}>
               <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => void run(() => guideCalls.extras(true), 'Extras: yes')}>Yes, show them</button>
-              <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => setConfirm({ kind: 'extras-off' })}>No extras</button>
+              <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => ask({ kind: 'extras-off' })}>No extras</button>
             </div>
           </div>
         ) : (
           <>
             <div className="gv-yn gv-yn--open">
               <span className="gv-yn__q">Extras are open. Switch one on to use it.</span>
-              <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy} onClick={() => setConfirm({ kind: 'extras-off' })}>No extras</button>
+              <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy} onClick={() => ask({ kind: 'extras-off' })}>No extras</button>
             </div>
             {groups.length === 0 && <p className="gv-quiet">No extra applies to this model and goal.</p>}
             {groups.map((grp) => (
