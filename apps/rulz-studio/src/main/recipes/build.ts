@@ -28,7 +28,8 @@ const isInputParam = (p: RecipeParam): boolean => p.kind === 'image' || p.kind =
  *  server check builds every recipe with no values at all); the scheduler refuses such a job before it is queued. */
 const noInput = (v: unknown): boolean => v === undefined || v === ''
 
-const missingInputMessage = (p: RecipeParam): string => (p.kind === 'mask' ? 'Paint a mask first' : 'Pick a picture to edit first')
+const missingInputMessage = (p: RecipeParam): string =>
+  p.kind === 'mask' ? 'Paint a mask first' : /reference/i.test(p.label) ? 'Pick a reference picture first' : 'Pick a picture to edit first'
 
 /** The InputRef of an image or mask param, or a plain message when it is not a ref. */
 function checkInputRef(p: RecipeParam, v: unknown): InputRef {

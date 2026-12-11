@@ -3,7 +3,8 @@ import { constants, existsSync } from 'node:fs'
 import { copyFile, link, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path'
 
-export const PICTURE_EXTS = ['png', 'jpg', 'webp'] as const
+/** The files the library keeps next to a settings file: pictures, and (M4) videos. */
+export const PICTURE_EXTS = ['png', 'jpg', 'webp', 'mp4', 'webm'] as const
 
 const JOB_ID = /^\d{8}-\d{6}-[0-9a-z]{4}$/
 const ITEM_ID = /^(\d{8}-\d{6}-[0-9a-z]{4})-([1-9]\d{0,5})$/

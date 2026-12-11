@@ -1,4 +1,5 @@
 // Which server gets the next job: pure, so the rules can be tested without any server.
+import { isRtx50 } from '@shared/video'
 
 export interface PickCandidate {
   id: string
@@ -27,6 +28,8 @@ export interface PickRequest {
   vramNeedMiB: number
   ramMarginGiB: number
   prefersNvfp4: boolean
+  /** M4: a hard rule (the variant's nvfp4 text encoder runs only on an RTX 50 card): any other card is never picked. */
+  requiresRtx50?: boolean
 }
 
 export type PickResult = { id: string } | { reason: string }
@@ -36,6 +39,7 @@ const gib = (n: number): string => n.toFixed(1)
 /** Why a candidate cannot take the job right now, or undefined when it can. */
 export function blocker(c: PickCandidate, req: PickRequest): string | undefined {
   if (!c.online) return `${c.name} is offline`
+  if (req.requiresRtx50 && !isRtx50(c.gpuName)) return `${c.name} is not an RTX 50 card${c.gpuName ? ` (${c.gpuName})` : ''}, and this needs one`
   if (c.feedBusy) return `${c.name} busy`
   // held models load nothing big; LoRA files still do, so they keep the RAM rule (not the VRAM one)
   if (c.holds && c.ramNeedGiB <= 0) return undefined
@@ -48,8 +52,6 @@ export function blocker(c: PickCandidate, req: PickRequest): string | undefined 
   // therefore wait forever after any earlier job (seen live on 2026-12-10). RAM is the safety rule; VRAM is shown only.
   return undefined
 }
-
-const isRtx50 = (name?: string): boolean => /RTX\s*50/i.test(name ?? '')
 
 /** Order: holds the models, then (nvfp4 jobs) an RTX 50 card, then faster measured, then fewer jobs, then config order. */
 export function compareCandidates(req: PickRequest): (a: PickCandidate, b: PickCandidate) => number {

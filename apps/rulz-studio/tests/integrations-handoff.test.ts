@@ -13,7 +13,7 @@ function setup(opts: { files?: Record<string, string>; existing?: string[]; spaw
   const spawned: { command: string; args: string[]; options: unknown }[] = []
   const calls: string[] = []
   const deps: HandoffDeps = {
-    library: { filePath: (id) => (id.startsWith('missing') ? null : `D:\\lib\\${id}.png`) },
+    library: { filePath: (id) => (id.startsWith('missing') ? null : `D:\\lib\\${id}.${id.startsWith('clip') ? 'mp4' : 'png'}`) },
     openExternal: async (url) => void calls.push(`open ${url}`),
     showItemInFolder: (p) => void calls.push(`show ${p}`),
     spawn: (command, args, options) => {
@@ -93,5 +93,14 @@ describe('handoff', () => {
     const { handoff, calls } = setup()
     await handoff.openInComfy({ file: 'D:\\lib\\x.png' } as LibraryItem, 'http://127.0.0.1:8188')
     expect(calls).toEqual(['open http://127.0.0.1:8188', 'show D:\\lib\\x.png'])
+  })
+
+  it('refuses a video: the two programs open pictures only', async () => {
+    const exe = 'C:\\IG.exe'
+    const files = installedJson({ 'image-grid': { launchPath: exe }, 'image-tournament': { launchPath: exe } })
+    const { handoff, spawned } = setup({ files, existing: [exe] })
+    await expect(handoff.imageGrid(['a-1', 'clip-1'])).rejects.toThrow(/Videos cannot be sent to RulZ Image Grid/)
+    await expect(handoff.imageTournament(['clip-1'])).rejects.toThrow(/Videos cannot be sent to RulZ Image Tournament/)
+    expect(spawned).toHaveLength(0)
   })
 })

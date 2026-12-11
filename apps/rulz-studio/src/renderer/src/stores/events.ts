@@ -6,11 +6,13 @@ import { useGallery } from './gallery'
 import { useJobs } from './jobs'
 import { useServers } from './servers'
 import { useTests } from './tests'
+import { initVideo } from './video'
 
 /** Loads everything the pages start from. Create comes last: it reads the settings and the recipes. */
 export async function bootStores(): Promise<void> {
   await Promise.all([useApp.getState().init(), useServers.getState().load(), useCatalog.getState().load(), useJobs.getState().load()])
   await useCreate.getState().init()
+  initVideo()
   // After the recipes: a finished test without a grid picture is drawn as soon as its list arrives.
   await useTests.getState().load()
 }

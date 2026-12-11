@@ -178,3 +178,29 @@ describe('ipc validation', () => {
     }
   })
 })
+
+describe('ipc: video (M4)', () => {
+  it('takes the video settings (length, knots, the adapter file in a sub-folder) and the video kind filter', () => {
+    const { h, calls } = makeDeps()
+    const video = {
+      ...batch,
+      settings: {
+        ...settings,
+        values: { prompt: 'a gull', seed: 5, width: 1024, height: 1024, length: 124, knots: '1000, 750, 500, 250, 100, 40, 0', image: 'input:' + 'a'.repeat(64) },
+        models: { diffusion: 'minimax_h3_ref2va_pruned_int8_convrot.safetensors', adapter: 'h3video/pika_h3_flex_ref2va_v1_bf16.safetensors' }
+      }
+    }
+    h['queue.submit'](video)
+    expect(calls.submit).toHaveLength(1)
+    expect(() => h['queue.submit']({ ...video, settings: { ...video.settings, values: { ...video.settings.values, image: 'C:/x.png' } } })).toThrow()
+    h['library.query']({ kind: 'video' })
+    expect(calls.q[0]).toEqual([{ kind: 'video' }])
+    expect(() => h['library.query']({ kind: 'movie' })).toThrow(/Unknown picture kind/)
+  })
+
+  it('refuses a video as the source of a stored picture', async () => {
+    const { deps, h } = makeDeps()
+    ;(deps.library as { filePath: (id: string) => string | null }).filePath = (id) => (id === 'v-1' ? 'C:/lib/clip.mp4' : null)
+    await expect(Promise.resolve().then(() => h['inputs.fromItem']('v-1'))).rejects.toThrow(/video cannot be used as a picture/)
+  })
+})

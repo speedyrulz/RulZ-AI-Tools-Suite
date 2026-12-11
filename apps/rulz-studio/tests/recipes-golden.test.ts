@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { ApiGraph } from '@shared/types'
 import {
-  FIXTURES_DIR, GOLDEN_CASES, RECIPE_IDS, goldenSettings, loraInfoFor, modelListsFromFixture, objectInfo, recipe, recipes
+  FIXTURES_DIR, GOLDEN_CASES, GOLDEN_IDS, goldenSettings, loraInfoFor, modelListsFromFixture, objectInfo, recipe, recipes
 } from './recipes-helpers'
 
 function leafPaths(v: unknown, prefix = ''): Map<string, unknown> {
@@ -29,7 +29,7 @@ function changed(before: ApiGraph, after: ApiGraph): string[] {
 
 const update = process.env.UPDATE_GOLDEN === '1'
 
-describe.each(RECIPE_IDS)('golden jobs: %s', (id) => {
+describe.each(GOLDEN_IDS)('golden jobs: %s', (id) => {
   const r = recipe(id)
   for (const c of GOLDEN_CASES) {
     it(`${c}: builds the checked-in job and passes check`, () => {

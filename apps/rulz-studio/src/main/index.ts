@@ -6,6 +6,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, nativeTheme, pro
 import type { InputStore, Scheduler, Library } from './contracts'
 import { createInputStore, inputRefFromMediaUrl } from './inputs'
 import { createLibrary } from './library'
+import { isVideoPath, videoResponse } from './media'
 import { createRecipes } from './recipes'
 import { createScheduler } from './scheduler'
 import { createTestService, type TestServiceImpl } from './tests'
@@ -143,7 +144,8 @@ function createWindow(theme: 'dark' | 'light'): void {
 /** Answers with a local file; the app's own page (and no other) may read it, because the Test page and the edit
  *  tools draw these pictures onto a canvas and export it. */
 async function serveFile(path: string, request: Request, contentType?: string): Promise<Response> {
-  const res = await net.fetch(pathToFileURL(path).toString())
+  // a video needs byte ranges (206) to play and seek: answered here, not by the file protocol
+  const res = isVideoPath(path) ? await videoResponse(path, request.headers.get('Range')) : await net.fetch(pathToFileURL(path).toString())
   const headers = new Headers(res.headers)
   if (contentType) headers.set('Content-Type', contentType)
   headers.delete('Access-Control-Allow-Origin')

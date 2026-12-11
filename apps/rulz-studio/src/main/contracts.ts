@@ -52,6 +52,8 @@ export interface HistoryOutputFile {
   subfolder: string
   type: 'output' | 'temp' | 'input'
   kind: 'image' | 'video' | 'animated'
+  /** M4: the server's metadata of a video output (SaveVideo: width, height, duration, fps, frame_count), when given. */
+  meta?: { width?: number; height?: number; duration?: number; fps?: number; frames?: number }
 }
 
 export interface HistoryEntry {
@@ -160,7 +162,9 @@ export interface NewResult {
   job: Job
   outputIndex: number // 1-based
   bytes: Uint8Array
-  ext: 'png' | 'jpg' | 'webp'
+  ext: 'png' | 'jpg' | 'webp' | 'mp4' | 'webm'
+  /** M4: for a video, the facts the server gave (history metadata); the library fills the rest from the job. */
+  video?: { width?: number; height?: number; fps?: number; frames?: number; durationS?: number }
   apiPrompt: ApiGraph
   server: { id: string; name: string; url: string; gpuName?: string }
   recipeLabel: string

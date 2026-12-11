@@ -5,6 +5,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { HandoffTargets, LibraryItem } from '@shared/types'
+import { isVideoFile } from '@shared/video'
 import type { Handoff, Library } from '../contracts'
 
 export interface SpawnedChild {
@@ -86,7 +87,10 @@ export function createHandoff(deps: HandoffDeps): Handoff {
   async function open(t: Target, ids: string[]): Promise<void> {
     const found = find(t)
     if (!found) throw new Error(`${t.name} is not installed. Install it from the RulZ AI Tools launcher.`)
-    const paths = ids.map((id) => deps.library.filePath(id)).filter((p): p is string => !!p && exists(p))
+    const all = ids.map((id) => deps.library.filePath(id)).filter((p): p is string => !!p)
+    // M4: both programs open pictures only
+    if (all.some((p) => isVideoFile(p))) throw new Error(`Videos cannot be sent to ${t.name}. Pick pictures only.`)
+    const paths = all.filter((p) => exists(p))
     if (paths.length === 0) throw new Error('None of the pictures could be found on disk.')
     if (paths.reduce((n, p) => n + p.length + 3, 0) > MAX_COMMAND_CHARS) {
       throw new Error('Too many pictures to hand over at once. Pick fewer.')

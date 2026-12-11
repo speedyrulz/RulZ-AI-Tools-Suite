@@ -74,6 +74,9 @@ export type ParamKey =
   | 'denoise' // 0..1, how much of the source is redrawn (image-to-image, inpaint, upscale second pass)
   | 'maskGrow' // pixels the mask is grown by before inpainting
   | 'maskBlend' // pixels the inpainted area is blended into the original over (soft edge)
+  // M4 video
+  | 'length' // frames of the clip (17 k + 5, 22..362; 24 frames per second)
+  | 'knots' // the sampler's step knots on the 0..1000 grid, e.g. '1000, 750, 500, 250, 100, 40, 0'
 
 export interface RecipeParam {
   key: ParamKey
@@ -116,6 +119,9 @@ export interface RecipeVariant {
   vramMiB: number
   /** true when a model file is nvfp4: route to a card with native nvfp4 (RTX 50xx) when one is up. */
   prefersNvfp4?: boolean
+  /** M4: a hard rule, not a preference: the variant runs only on an RTX 50 card (its text encoder is nvfp4). The
+   *  scheduler never sends it to another card; the job waits ("needs an RTX 50 card") until one is up. */
+  requiresRtx50?: boolean
   /** Parameters this variant hides (e.g. negative for distilled models). */
   hide?: ParamKey[]
 }
@@ -145,7 +151,8 @@ export interface Recipe {
   modelSlots: ModelSlot[]
   variants: RecipeVariant[]
   loraChain: LoraChain
-  output: { node: string; input: 'filename_prefix'; kind: 'image' }
+  /** kind 'video' (M4): the node is a SaveVideo, and its .mp4 is filed in the library as a video. */
+  output: { node: string; input: 'filename_prefix'; kind: 'image' | 'video' }
   /** Size presets [w, h]; the first is the default. */
   sizes: [number, number][]
   /** Sent as extra_data.preview_method with every job (G3: without it the server sends no previews). */
@@ -153,9 +160,9 @@ export interface Recipe {
 }
 
 /** M3: edits are recipes too, one per family and task. The Create and Test pages list only 'text-to-image'. */
-export type RecipeTask = 'text-to-image' | 'image-to-image' | 'inpaint' | 'upscale' | 'edit'
+export type RecipeTask = 'text-to-image' | 'image-to-image' | 'inpaint' | 'upscale' | 'edit' | 'text-to-video' | 'reference-to-video'
 
-export type Family = 'krea2' | 'qwen-image-2.1' | 'minimax-h3-image' | (string & {})
+export type Family = 'krea2' | 'qwen-image-2.1' | 'minimax-h3-image' | 'minimax-h3-video' | (string & {})
 
 export interface RecipeSummary {
   id: string
@@ -252,6 +259,9 @@ export interface Job {
   startedAt?: number
   finishedAt?: number
   progress?: { value: number; max: number; node?: string }
+  /** M4: set at the job's first progress event (`startedAt`, ms) and when the last step is reported (`doneAt`). A video
+   *  job then spends about a minute decoding without any event, so the pages say "Decoding" from `doneAt` on. */
+  sampling?: { startedAt: number; doneAt?: number }
   error?: string
   resultIds: string[] // LibraryItem ids
   /** Set for the cells of a LoRA test (M2): the library files the result with this test id. */
@@ -293,7 +303,9 @@ export interface LibraryItem {
   sidecar: string // absolute path of the settings file (<same name>.json)
   /** 'grid' = the labelled picture of a LoRA test (id '<testId>-1', jobId = batchId = testId, promptId '',
    *  settings = the test's base settings, apiPrompt {}); its sidecar also holds `test` (the TestRun). */
-  kind: 'image' | 'grid'
+  kind: 'image' | 'grid' | 'video'
+  /** M4: a video's own facts (kind 'video': `file` is the .mp4, width and height are its picture size). */
+  video?: VideoInfo
   /** The LoRA test this picture belongs to (a cell or the grid itself). */
   testId?: string
   /** Grids only: the test as it was when the grid was saved (labels stay readable after the test is removed). */
@@ -320,6 +332,14 @@ export interface LibraryItem {
   apiPrompt: ApiGraph
 }
 
+/** What the library keeps about a video next to its settings: from the server's history metadata, or (when the
+ *  server gave none) from the job's own settings. */
+export interface VideoInfo {
+  fps: number
+  frames: number
+  durationS: number
+}
+
 export interface LibraryQuery {
   text?: string // in prompt
   family?: Family
@@ -327,7 +347,7 @@ export interface LibraryQuery {
   lora?: string // file name contains
   model?: string // diffusion file contains
   tag?: string
-  kind?: 'image' | 'grid'
+  kind?: 'image' | 'grid' | 'video'
   testId?: string
   minRating?: number
   from?: number // ms epoch

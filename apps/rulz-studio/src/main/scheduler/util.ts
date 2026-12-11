@@ -38,13 +38,16 @@ export function describeComfyError(e: ComfyHttpError): string {
   return parts.length > 4 ? `${shown}; and ${parts.length - 4} more` : shown
 }
 
-export function sniffExt(bytes: Uint8Array, filename: string): 'png' | 'jpg' | 'webp' {
+export function sniffExt(bytes: Uint8Array, filename: string): 'png' | 'jpg' | 'webp' | 'mp4' | 'webm' {
   if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'png'
+  // MP4: a box size, then 'ftyp'; WebM: the EBML header
+  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return 'mp4'
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'webm'
   if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'jpg'
   if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) return 'webp'
   const m = /\.([A-Za-z0-9]+)$/.exec(filename)
   const e = m ? m[1].toLowerCase() : 'png'
-  return e === 'jpeg' || e === 'jpg' ? 'jpg' : e === 'webp' ? 'webp' : 'png'
+  return e === 'jpeg' || e === 'jpg' ? 'jpg' : e === 'webp' ? 'webp' : e === 'mp4' ? 'mp4' : e === 'webm' ? 'webm' : 'png'
 }
 
 /** The RAM pool of every WSL server: all distros run in the one WSL VM. */

@@ -2,6 +2,7 @@
 // checked here (types, ranges, ids) before it reaches a module; a path is never taken from the renderer.
 import type { BatchRequest, HandoffTargets, Job, LibraryItem, LoraInfo, ServerConfig, StudioSettings } from '@shared/types'
 import type { Handoff, InputStore, Library, LoraCatalog, RecipeService, Scheduler, TestService } from './contracts'
+import { isVideoFile } from '@shared/video'
 import { isAllowedExternal } from './trust'
 import type { ModelService } from './models'
 import type { ServerRegistry } from './servers'
@@ -164,6 +165,7 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
     'inputs.fromItem': (itemId) => {
       const p = d.library.filePath(id(itemId, 'The picture id'))
       if (!p) throw new Error('That picture is not in the library.')
+      if (isVideoFile(p)) throw new Error('A video cannot be used as a picture. Pick a picture.')
       return d.inputs.addFile(p, 'image')
     },
     'inputs.add': (png, kind) => d.inputs.add(pngBytes(png), inputKind(kind)),

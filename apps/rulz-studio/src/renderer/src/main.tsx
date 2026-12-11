@@ -11,7 +11,7 @@ async function start(): Promise<void> {
   // Without the preload (a plain browser) the page runs on canned data.
   if (!window.studio) {
     const { createFakeStudio } = await import('./dev/fakeStudio')
-    const fake = createFakeStudio()
+    const fake = createFakeStudio({ withVideo: true })
     fake.fake.startAuto(1500)
     window.studio = fake
   }

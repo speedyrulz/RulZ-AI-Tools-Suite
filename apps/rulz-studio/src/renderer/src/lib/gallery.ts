@@ -15,6 +15,8 @@ export interface GalleryFilters {
   tag: string
   /** Only the labelled grid pictures of LoRA tests. */
   gridsOnly: boolean
+  /** Only the videos (M4). */
+  videosOnly: boolean
   /** Only the pictures (and the grid) of this test; '' for all. */
   testId: string
   minRating: number
@@ -31,6 +33,7 @@ export const EMPTY_FILTERS: GalleryFilters = {
   model: '',
   tag: '',
   gridsOnly: false,
+  videosOnly: false,
   testId: '',
   minRating: 0,
   from: '',
@@ -62,6 +65,7 @@ export function filtersToQuery(f: GalleryFilters, offset = 0, limit = PAGE_SIZE)
   if (f.model.trim()) q.model = f.model.trim()
   if (f.tag) q.tag = f.tag
   if (f.gridsOnly) q.kind = 'grid'
+  else if (f.videosOnly) q.kind = 'video'
   if (f.testId) q.testId = f.testId
   if (f.minRating > 0) q.minRating = f.minRating
   const from = startOfDay(f.from)
@@ -133,6 +137,7 @@ export function detailRows(item: LibraryItem): DetailRow[] {
   add('Negative prompt', v.negative)
   add('Seed', v.seed)
   if (v.width !== undefined && v.height !== undefined) add('Size', `${v.width} x ${v.height}`)
+  if (item.kind === 'video' && item.video) add('Length', `${item.video.durationS.toFixed(1)} s, ${item.video.frames} frames at ${item.video.fps} fps`)
   add('Steps', v.steps)
   add('Guidance', v.guidance)
   add('Sampler', v.sampler)

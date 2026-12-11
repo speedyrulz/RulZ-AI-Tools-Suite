@@ -7,13 +7,13 @@ import { describe, expect, it } from 'vitest'
 import type { ApiGraph, ParamKey, Recipe } from '@shared/types'
 import { checkGraph, validateRecipe } from '../src/main/recipes'
 import { getInputSpecs, isDynamicType, isLink } from '../src/main/recipes/objectInfo'
-import { RECIPES_DIR, RECIPE_IDS, objectInfo, recipe, recipes } from './recipes-helpers'
+import { RECIPES_DIR, RECIPE_IDS, VIDEO_IDS, objectInfo, recipe, recipes } from './recipes-helpers'
 
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T
 const raw = (id: string): Recipe => JSON.parse(readFileSync(join(RECIPES_DIR, `${id}.json`), 'utf8')) as Recipe
 
 const ALL = readdirSync(RECIPES_DIR).filter((f) => f.endsWith('.json')).map((f) => f.replace(/\.json$/, '')).sort()
-const EDITS = ALL.filter((id) => !RECIPE_IDS.includes(id))
+const EDITS = ALL.filter((id) => !RECIPE_IDS.includes(id) && !VIDEO_IDS.includes(id))
 const SHA = 'a'.repeat(64)
 const UPLOADED = `rulz-studio/${SHA}.png`
 
@@ -96,7 +96,7 @@ describe('the edit recipes: every graph conforms to the object info', () => {
         expect(v[1], `${where}: output index`).toBeLessThan(outputs.length)
         const spec = specs[input]
         // an input of the autogrow list ('images.image_1') takes a picture; others are looked up by name
-        const want = spec && !isDynamicType(spec.type) ? spec.type : input.startsWith('images.') ? 'IMAGE' : undefined
+        const want = spec && !isDynamicType(spec.type) ? spec.type : (input.startsWith('images.') || input.startsWith('ref_images.')) ? 'IMAGE' : undefined
         expect(want, `${where}: no input type`).toBeDefined()
         expect(outputs[v[1]], `${where}: type`).toBe(want)
       }

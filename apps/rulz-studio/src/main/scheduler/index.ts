@@ -33,6 +33,7 @@ import type { StudioComfyClient } from '../comfy/client'
 import { jobInputRefs } from '../recipes/build'
 import { makeId, normalizeSeed, seedFor } from './ids'
 import { loadState, saveState, type Persisted, type PersistedStop, type Speed } from './jobs'
+import { isRtx50 } from '@shared/video'
 import { blocker, pickServer, type PickCandidate } from './pick'
 import { cleanGpuName, describeComfyError, errMsg, hostKey, sleep, sniffExt, toGiB } from './util'
 
@@ -579,6 +580,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
           }
         }
         job.progress = { value: e.value, max: e.max, node: e.node }
+        // for the time-left estimate: when sampling began and ended (a video then decodes for about a minute in silence)
+        if (!job.sampling) job.sampling = { startedAt: now() }
+        if (e.max > 0 && e.value >= e.max && job.sampling.doneAt === undefined) job.sampling.doneAt = now()
         touch()
         break
       case 'execution_success':
@@ -638,11 +642,13 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     }
   }
 
+  /** The output files of the recipe's output node: pictures for an image recipe, the .mp4 for a video recipe. */
   function filesOf(entry: HistoryEntry | null, recipe: Recipe | undefined): HistoryOutputFile[] {
     if (!entry) return []
     const nodes = recipe ? [recipe.output.node] : Object.keys(entry.outputs)
+    const want = recipe?.output.kind === 'video' ? 'video' : 'image'
     const out: HistoryOutputFile[] = []
-    for (const n of nodes) for (const f of entry.outputs[n] ?? []) if (f.type === 'output' && f.kind === 'image') out.push(f)
+    for (const n of nodes) for (const f of entry.outputs[n] ?? []) if (f.type === 'output' && f.kind === want) out.push(f)
     return out
   }
 
@@ -650,14 +656,15 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   /** The output files by their name: the output node's prefix is 'RulZ Studio/<jobId>'. Outputs already in the
    *  library are not fetched again. */
-  async function probeByName(client: ComfyClient, jobId: string): Promise<{ file: HistoryOutputFile; bytes?: Uint8Array }[]> {
+  async function probeByName(client: ComfyClient, jobId: string, video: boolean): Promise<{ file: HistoryOutputFile; bytes?: Uint8Array }[]> {
     const found: { file: HistoryOutputFile; bytes?: Uint8Array }[] = []
-    for (let n = 1; n <= 16; n++) {
+    // SaveVideo with format auto writes <prefix>_00001_.mp4; a clip is one file
+    for (let n = 1; n <= (video ? 1 : 16); n++) {
       const file: HistoryOutputFile = {
-        filename: `${jobId}_${String(n).padStart(5, '0')}_.png`,
+        filename: `${jobId}_${String(n).padStart(5, '0')}_.${video ? 'mp4' : 'png'}`,
         subfolder: 'RulZ Studio',
         type: 'output',
-        kind: 'image'
+        kind: video ? 'video' : 'image'
       }
       if (filed(jobId, n)) {
         found.push({ file })
@@ -713,7 +720,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       let pics: { file: HistoryOutputFile; bytes?: Uint8Array }[] = filesOf(entry, recipe).map((file) => ({ file }))
       if (pics.length === 0) {
         try {
-          pics = await probeByName(client, job.id)
+          pics = await probeByName(client, job.id, recipe?.output.kind === 'video')
         } catch {
           rt.needsReconcile = true
           return
@@ -747,11 +754,15 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
           return
         }
         if (addsClosed) return // quitting: the library may be closed; the job stays collecting for the next start
+        const meta = pics[i].file.meta
         const item = await deps.library.add({
           job: { ...job },
           outputIndex: i + 1,
           bytes,
           ext: sniffExt(bytes, pics[i].file.filename),
+          ...(recipe?.output.kind === 'video'
+            ? { video: { width: meta?.width, height: meta?.height, fps: meta?.fps, frames: meta?.frames, durationS: meta?.duration } }
+            : {}),
           apiPrompt: built.graph,
           server: { id: cfg.id, name: cfg.name, url: cfg.url, gpuName: cleanGpuName(rt.stats?.gpuName) },
           recipeLabel: recipe?.label ?? job.settings.recipeId,
@@ -910,6 +921,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     job.serverId = undefined
     job.promptId = undefined
     job.queuedAt = undefined
+    job.sampling = undefined
     job.waitReason = 'Sending again: the server never received it'
     writeNow()
     emitJobs()
@@ -1174,9 +1186,15 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     const req = {
       vramNeedMiB: variant.vramMiB,
       ramMarginGiB: deps.getSettings().ramMarginGiB,
-      prefersNvfp4: !!variant.prefersNvfp4
+      prefersNvfp4: !!variant.prefersNvfp4,
+      requiresRtx50: !!variant.requiresRtx50
     }
-    const never = neverFits(cands, req.ramMarginGiB, built.modelKey)
+    if (req.requiresRtx50 && job.pinnedServerId && cands.length === 1 && cands[0].online && cands[0].gpuName && !isRtx50(cands[0].gpuName)) {
+      // pinned to a card this can never run on: waiting would be forever
+      finish(job, 'failed', `${cands[0].name} is an ${cands[0].gpuName}, and ${recipe?.label ?? 'this recipe'} needs an RTX 50 card. Pick a different card.`)
+      return
+    }
+    const never = neverFits(req.requiresRtx50 ? cands.filter((c) => !c.gpuName || isRtx50(c.gpuName)) : cands, req.ramMarginGiB, built.modelKey)
     if (never) {
       finish(job, 'failed', never)
       return
@@ -1360,6 +1378,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     job.serverId = undefined
     job.promptId = undefined
     job.queuedAt = undefined
+    job.sampling = undefined
     job.waitReason = reason
     if (pause) {
       const at = now() + uploadRetryMs
@@ -1565,7 +1584,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   /** 'edit' and 'edit: <task>' for edit recipes, before the given tags (no duplicates); undefined when none. */
   function tagsFor(settings: JobSettings, given: string[] | undefined): string[] | undefined {
     const task = deps.recipes.get(settings.recipeId)?.task
-    const edit = task && task !== 'text-to-image' ? ['edit', `edit: ${task}`] : []
+    // a video is tagged 'video' and 'video: text' / 'video: reference', never as an edit
+    const edit =
+      task === 'text-to-video' ? ['video', 'video: text'] : task === 'reference-to-video' ? ['video', 'video: reference'] : task && task !== 'text-to-image' ? ['edit', `edit: ${task}`] : []
     const out: string[] = []
     for (const t of [...edit, ...(given ?? [])]) if (!out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t)
     return out.length > 0 ? out : undefined

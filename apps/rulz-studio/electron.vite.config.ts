@@ -11,6 +11,8 @@ export const PROD_CSP = [
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: studio-media:",
+  // M4: the Video page and the Gallery play .mp4 files through the same scheme
+  "media-src 'self' blob: studio-media:",
   "font-src 'self' data:",
   // the grid drawing fetch()es library pictures through the studio-media: scheme
   "connect-src 'self' studio-media:"

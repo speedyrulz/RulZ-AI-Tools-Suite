@@ -2,7 +2,8 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { LibraryItem, LibraryPage, LibraryQuery, StudioSettings, TestRun } from '@shared/types'
+import type { LibraryItem, LibraryPage, LibraryQuery, StudioSettings, TestRun, VideoInfo } from '@shared/types'
+import { VIDEO_FPS } from '@shared/video'
 import type { Library, NewResult } from '../contracts'
 import { LibraryIndex } from './db'
 import {
@@ -94,11 +95,38 @@ function readSidecar(file: string): { item: LibraryItem } | { reason: string } {
   item.sentPrompt = typeof item.sentPrompt === 'string' ? item.sentPrompt : ''
   item.family = item.family ?? ''
   item.batchId = item.batchId ?? ''
-  item.kind = item.kind === 'grid' ? 'grid' : 'image'
+  item.kind = item.kind === 'grid' ? 'grid' : item.kind === 'video' ? 'video' : 'image'
+  if (item.kind === 'video') {
+    const v = (item as { video?: Partial<VideoInfo> }).video
+    item.video = {
+      fps: typeof v?.fps === 'number' && v.fps > 0 ? v.fps : VIDEO_FPS,
+      frames: typeof v?.frames === 'number' ? v.frames : 0,
+      durationS: typeof v?.durationS === 'number' ? v.durationS : 0
+    }
+  } else delete item.video
   if (typeof item.testId !== 'string' || !item.testId) delete item.testId
   // M3: the gallery picture an edit started from; settings files from before M3 have none
   if (typeof item.sourceItemId !== 'string' || !item.sourceItemId) delete item.sourceItemId
   return { item }
+}
+
+const posInt = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : undefined)
+
+/** Picture size of a video result: the server's metadata, else the job's width and height settings. */
+function videoSize(r: NewResult): { width: number; height: number } {
+  const v = r.job.settings.values
+  return {
+    width: posInt(r.video?.width) ?? posInt(v.width) ?? 0,
+    height: posInt(r.video?.height) ?? posInt(v.height) ?? 0
+  }
+}
+
+/** fps, frames and length of a video result: the server's metadata first, then the job's length setting at 24 fps. */
+function videoInfo(r: NewResult): VideoInfo {
+  const fps = r.video?.fps !== undefined && r.video.fps > 0 ? r.video.fps : VIDEO_FPS
+  const frames = posInt(r.video?.frames) ?? posInt(r.job.settings.values.length) ?? 0
+  const durationS = r.video?.durationS !== undefined && r.video.durationS > 0 ? r.video.durationS : frames / fps
+  return { fps, frames, durationS: Math.round(durationS * 1000) / 1000 }
 }
 
 function cleanTags(tags: string[]): string[] {
@@ -264,7 +292,10 @@ export function createLibrary(opts: LibraryOptions): Library {
     const base =
       `${timePrefix(created)}_${safeName(s.recipeId)}_${s.values.seed ?? 0}` +
       (r.outputIndex > 1 ? `_${r.outputIndex}` : '')
-    const { width, height } = imageSize(r.bytes)
+    const isVideo = r.ext === 'mp4' || r.ext === 'webm'
+    // a video's size comes from the server's metadata, else from the job's own settings; its bytes are never decoded here
+    const { width, height } = isVideo ? videoSize(r) : imageSize(r.bytes)
+    const video = isVideo ? videoInfo(r) : undefined
     const { queuedAt, startedAt, finishedAt } = r.job
     await mkdir(dir, { recursive: true })
     // written before, but the index did not take it: index that copy instead of writing a second one
@@ -284,7 +315,8 @@ export function createLibrary(opts: LibraryOptions): Library {
         id,
         file,
         sidecar,
-        kind: 'image',
+        kind: isVideo ? 'video' : 'image',
+        ...(video ? { video } : {}),
         width,
         height,
         createdAt: created,
@@ -483,6 +515,8 @@ export function createLibrary(opts: LibraryOptions): Library {
       const item = index.get(id)
       const dest = thumbFor(id)
       if (!item || !dest) return Promise.resolve(null)
+      // no frame grabber in the main process: the gallery shows a video's first frame from the file itself
+      if (item.kind === 'video') return Promise.resolve(null)
       if (existsSync(dest)) return Promise.resolve(dest)
       let p = inFlightThumbs.get(id)
       if (!p) {

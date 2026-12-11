@@ -36,7 +36,9 @@ import {
 import { guard, notifyError, notifyInfo } from '../lib/notify'
 import { useApp } from './app'
 import { useCatalog } from './catalog'
+import { isVideoTask } from '@shared/video'
 import { useEdit } from './edit'
+import { useVideo } from './video'
 import { selectOnlineIds, useServers } from './servers'
 
 type Values = Partial<Record<ParamKey, string | number>>
@@ -309,6 +311,11 @@ export const useCreate = create<CreateState>()((set, get) => {
 
     applyItem: (item) => {
       const recipe = currentRecipe(item.settings.recipeId)
+      // A video goes back to the Video page.
+      if (recipe && isVideoTask(recipe.task)) {
+        void useVideo.getState().applyItem(item)
+        return
+      }
       // An edit (image to image, inpaint, upscale, edit with a prompt) is opened on the Edit page.
       if (recipe && recipe.task !== 'text-to-image') {
         void useEdit.getState().openEditItem(item)
@@ -337,7 +344,10 @@ export const useCreate = create<CreateState>()((set, get) => {
       useApp.getState().setPage('create')
     },
 
-    sameWithNewSeed: async (item) => submitRequest(newSeedRequest(item, selectOnlineIds(useServers.getState())), 'Queued one picture'),
+    sameWithNewSeed: async (item) =>
+      isVideoTask(currentRecipe(item.settings.recipeId)?.task)
+        ? useVideo.getState().sameWithNewSeed(item)
+        : submitRequest(newSeedRequest(item, selectOnlineIds(useServers.getState())), 'Queued one picture'),
     variations: async (item) =>
       submitRequest(variationsRequest(item, selectOnlineIds(useServers.getState())), 'Queued 4 variations'),
 

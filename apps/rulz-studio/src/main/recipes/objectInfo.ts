@@ -29,6 +29,10 @@ export function parseSpec(raw: unknown, required: boolean): InputSpec | undefine
   if (first === 'COMBO') {
     return { type: 'COMBO', options: Array.isArray(config.options) ? config.options : [], config, required }
   }
+  // A combo that also takes typed text ('COMBO,STRING', as the WAS Pika adapter's lora_name is declared): still a combo.
+  if (/^COMBO\s*,/.test(first) && (config.widgetType === 'COMBO' || Array.isArray(config.options))) {
+    return { type: 'COMBO', options: Array.isArray(config.options) ? config.options : [], config, required }
+  }
   return { type: first, config, required }
 }
 

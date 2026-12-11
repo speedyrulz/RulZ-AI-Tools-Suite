@@ -78,7 +78,7 @@ function itemRow(item: LibraryItem): unknown[] {
     item.rating,
     item.sidecar,
     JSON.stringify(item),
-    item.kind === 'grid' ? 'grid' : 'image',
+    item.kind === 'grid' ? 'grid' : item.kind === 'video' ? 'video' : 'image',
     item.testId ?? ''
   ]
 }
@@ -217,7 +217,7 @@ export class LibraryIndex {
       where.push('id IN (SELECT id FROM tags WHERE tag_lc = ?)')
       args.push(q.tag.trim().toLowerCase())
     }
-    if (q.kind === 'image' || q.kind === 'grid') {
+    if (q.kind === 'image' || q.kind === 'grid' || q.kind === 'video') {
       where.push('kind = ?')
       args.push(q.kind)
     }

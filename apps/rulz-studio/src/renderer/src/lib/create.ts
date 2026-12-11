@@ -61,7 +61,8 @@ export function clampCount(n: number): number {
 const FAMILY_NAMES: Record<string, string> = {
   krea2: 'Krea 2',
   'qwen-image-2.1': 'Qwen-Image 2.1',
-  'minimax-h3-image': 'MiniMax H3 Image'
+  'minimax-h3-image': 'MiniMax H3 Image',
+  'minimax-h3-video': 'MiniMax H3 Video'
 }
 
 export function familyLabel(family: Family | undefined): string {

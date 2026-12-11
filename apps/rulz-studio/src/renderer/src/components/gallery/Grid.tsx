@@ -1,10 +1,43 @@
-import { Check } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import type { LibraryItem } from '@shared/types'
+import { Check, Film } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { cn } from '../../lib/format'
 import { itemTitle } from '../../lib/gallery'
 import { useGallery } from '../../stores/gallery'
 import { Badge } from '../ui'
+
+/**
+ * A video tile: no thumbnail file exists (the app has no decoder), so the tile mounts a muted `<video>` that shows
+ * the first frame, only when it scrolls into view, with a film badge and the length.
+ */
+export function VideoTile({ item }: { item: LibraryItem }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined')
+  useEffect(() => {
+    const el = ref.current
+    if (!el || visible || typeof IntersectionObserver === 'undefined') return
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        setVisible(true)
+        io.disconnect()
+      }
+    })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [visible])
+  return (
+    <div ref={ref} className="relative size-full">
+      {visible && (
+        <video src={`${api().library.mediaUrl(item.id)}#t=0.1`} muted preload="metadata" playsInline tabIndex={-1} className="size-full object-contain" />
+      )}
+      <span className="absolute bottom-2 left-2 flex items-center gap-1 rounded-full bg-scrim px-2 py-0.5 text-[11px] text-white tabular-nums">
+        <Film size={11} />
+        {item.video ? `${item.video.durationS.toFixed(1)} s` : 'Video'}
+      </span>
+    </div>
+  )
+}
 
 export function Grid() {
   const items = useGallery((s) => s.items)
@@ -42,7 +75,11 @@ export function Grid() {
                   isSelected ? 'border-accent' : 'border-border hover:border-border-strong'
                 )}
               >
-                <img src={api().library.mediaUrl(item.id, true)} alt="" loading="lazy" className="size-full object-contain" />
+                {item.kind === 'video' ? (
+                  <VideoTile item={item} />
+                ) : (
+                  <img src={api().library.mediaUrl(item.id, true)} alt="" loading="lazy" className="size-full object-contain" />
+                )}
                 {item.kind === 'grid' && (
                   <span className="absolute top-2 right-2">
                     <Badge tone="accent">Grid</Badge>

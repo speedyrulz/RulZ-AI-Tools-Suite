@@ -10,6 +10,7 @@ import { GalleryPage } from './pages/GalleryPage'
 import { QueuePage } from './pages/QueuePage'
 import { SettingsPage } from './pages/SettingsPage'
 import { TestPage } from './pages/TestPage'
+import { VideoPage } from './pages/VideoPage'
 import { useApp, type Page } from './stores/app'
 import { bootStores, startEvents } from './stores/events'
 
@@ -19,6 +20,8 @@ function CurrentPage({ page }: { page: Page }) {
       return <CreatePage />
     case 'edit':
       return <EditPage />
+    case 'video':
+      return <VideoPage />
     case 'test':
       return <TestPage />
     case 'queue':

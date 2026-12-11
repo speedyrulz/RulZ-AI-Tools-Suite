@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Recipe } from '@shared/types'
 import { createRecipes, parseRecipe, validateRecipe } from '../src/main/recipes'
-import { EXTRA_FILES, FIXTURES_DIR, RECIPES_DIR, RECIPE_IDS, objectInfo, recipe, recipes } from './recipes-helpers'
+import { EXTRA_FILES, FIXTURES_DIR, RECIPES_DIR, RECIPE_IDS, VIDEO_IDS, objectInfo, recipe, recipes } from './recipes-helpers'
 
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T
 /** M3: the edit recipes next to the four text-to-image ones. */
@@ -15,9 +15,9 @@ const EDIT_IDS = [
   'qwen21-turbo-edit', 'qwen21-turbo-i2i', 'qwen21-turbo-inpaint', 'qwen21-turbo-upscale',
   'upscale-model'
 ]
-const ALL_IDS = [...RECIPE_IDS, ...EDIT_IDS].sort()
+const ALL_IDS = [...RECIPE_IDS, ...EDIT_IDS, ...VIDEO_IDS].sort()
 /** The recipes that sample with a diffusion model: prompt, seed and three model files. */
-const diffusionRecipes = (): Recipe[] => recipes.list().filter((r) => r.family !== 'upscale-model')
+const diffusionRecipes = (): Recipe[] => recipes.list().filter((r) => r.family !== 'upscale-model' && r.family !== 'minimax-h3-video')
 const raw = (id: string): Recipe => JSON.parse(readFileSync(join(RECIPES_DIR, `${id}.json`), 'utf8')) as Recipe
 
 describe('recipes folder', () => {
