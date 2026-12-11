@@ -118,6 +118,10 @@ class Hooks:
     # before they read or write a typed path. None (production: the classic page and the real new UI): no such check.
     # scripts/demo_runs.py sets one that keeps every file inside its own folder.
     config_path_guard: Callable[[str, Any], str | None] | None = None
+    # Phase 4, release 4c (Test LoRAs): webui.lt_api(...), the tester's functions bound to their folders (the install
+    # folder, the Fleet downloads folder, the instances, the launch). The classic tab calls the same lt_* functions.
+    # None: the /api/v1/tests routes answer 503. scripts/demo_runs.py sets one rooted in its own folder.
+    tester: Any = None
 
 
 IDLE_RUN = {"id": None, "job": "", "state": "idle", "stage": None, "step": None, "total": None, "frac": None,

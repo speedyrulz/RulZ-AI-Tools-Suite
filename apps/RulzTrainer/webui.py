@@ -62,7 +62,8 @@ from rulztrainer.app.security import PROXY_HEADERS, is_local_viewer
 from rulztrainer.app.comparescale import COMMON_SCALE_KEYS, history_label, rescaled_runs  # noqa: F401
 # the Blind compare pair builders, shared with the new UI's /api/v1/compare/blind routes (the same vote records)
 from rulztrainer.app.blindpairs import (blind_pairs_from_history, blind_scores as _blind_scores, blind_steps,  # noqa: F401
-                                        default_blind_step, probe_images_at as _probe_images_at)
+                                        default_blind_step, probe_images_at as _probe_images_at,
+                                        blind_pairs_from_test)
 from rulztrainer.app.blind import vote_item_text  # the Your votes row text, shared with the new UI
 # the classic form's Model rules and the tables they read, shared with the headless form (the new UI's settings draft)
 from rulztrainer.app import rules as form_rules
@@ -6216,13 +6217,14 @@ class JobFiles:
                     f"{self.job_dir.name}_{kind}.zip")
 
 
-def history_job_dir(rec: dict, runs: list[dict]) -> Path | None:
+def history_job_dir(rec: dict, runs: list[dict], root: Path | None = None) -> Path | None:
     """The job folder of a Previous Runs record while it still holds that run's files: its status.json names the run
-    (runs since v2.29.0), or for older runs no later run of the same job name was saved."""
+    (runs since v2.29.0), or for older runs no later run of the same job name was saved. root: the install folder a
+    record without a job_dir is looked for in (ROOT; the demo passes its own)."""
     vast = (rec.get("source") or {}).get("kind") == "vast"
     if vast and not rec.get("job_dir"):
         return None  # a vast.ai run that was not downloaded has no folder here
-    d = Path(rec.get("job_dir") or ROOT / "output" / (rec.get("job") or ""))
+    d = Path(rec.get("job_dir") or Path(root if root is not None else ROOT) / "output" / (rec.get("job") or ""))
     try:
         status = json.loads((d / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -13415,37 +13417,8 @@ def blind_coin() -> bool:
 BLIND_REVEAL_SECONDS = 1.6  # how long "X was ..." shows after a vote before the next pair
 
 
-def blind_pairs_from_test(results: dict, col_a: dict, col_b: dict, test_dir) -> list[dict]:
-    """The pairs two Test LoRAs columns ({"contestant", "strength"}) can be compared on: the cells of the two columns
-    with the same prompt and seed whose pictures (cell["image"], under the test folder) are there. Same shape as
-    blind_pairs_from_history. The same column twice gives no pairs."""
-    test_dir = Path(test_dir)
-    key = lambda s: f"{float(s):.2f}"  # noqa: E731
-    ca, cb = (col_a["contestant"], key(col_a["strength"])), (col_b["contestant"], key(col_b["strength"]))
-    if ca == cb:
-        return []
-    labels = {c["id"]: c.get("label") or c["id"] for c in results.get("contestants") or []}
-    cells: dict = {ca: {}, cb: {}}
-    for c in results.get("cells") or []:
-        try:
-            k = (c["contestant"], key(c["strength"]))
-        except (KeyError, TypeError, ValueError):
-            continue
-        if k in cells and c.get("image") and (test_dir / c["image"]).is_file():
-            cells[k][(c.get("prompt"), c.get("seed"))] = c
-    tid = test_dir.name
-
-    def side(col, k, cell):
-        return {"item": votes.test_item(tid, col["contestant"], col["strength"]),
-                "label": f"{labels.get(col['contestant'], col['contestant'])} at strength {float(col['strength']):.2f}",
-                "path": test_dir / cell["image"], "scores": _blind_scores(cell)}
-
-    pairs = []
-    for pk in cells[ca]:
-        if pk in cells[cb]:
-            pairs.append({"a": side(col_a, ca, cells[ca][pk]), "b": side(col_b, cb, cells[cb][pk]),
-                          "prompt": str(pk[0]), "seed": pk[1]})
-    return pairs
+# blind_pairs_from_test (Test LoRAs columns) lives in rulztrainer/app/blindpairs.py with the other pair builders (imported
+# above), so the new UI's blind compare of test columns builds the same pairs and vote items.
 
 
 async def open_blind_dialog(pairs: list[dict], *, on_vote=None, reveal_seconds: float = BLIND_REVEAL_SECONDS) -> int:
@@ -13972,7 +13945,8 @@ LT_EXPORTS = {"grid": ("grid.jpg", "image/jpeg"),
 LT_SECONDS_PER_PICTURE = (20, 60)  # the estimate's range on one GPU; the running test reports its real speed
 LT_STATE_WORDS = {"queued": "Queued", "loading": "Loading the model", "rendering": "Rendering", "scoring": "Scoring",
                   "done": "Done", "stopped": "Stopped", "refused": "Refused", "failed": "Failed",
-                  "unknown": "Unknown"}
+                  "lost": "Lost on the instance", "unknown": "Unknown"}
+LT_LOST = "lost"  # an instance test the instance no longer has (written by the new UI's follower after a grace period)
 LT_ACTIVE_STATES = ("queued", "loading", "rendering", "scoring")
 
 
@@ -13981,8 +13955,13 @@ def lt_root() -> Path:
     return loratest.tests_root(ROOT)
 
 
-def lt_read_json(path):
+LT_JSON_MAX = 16 * 1024 * 1024  # bytes: a test file larger than this is not read (a pulled one came from an instance)
+
+
+def lt_read_json(path, max_bytes: int = LT_JSON_MAX):
     try:
+        if Path(path).stat().st_size > max_bytes:
+            return None
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
@@ -14034,12 +14013,12 @@ def lt_pulls_root() -> Path | None:
         return None
 
 
-def lt_tests_root(instance=None, pulls: Path | None = None) -> Path | None:
-    """The folder that holds test folders: output/_tests/ here, or for a test downloaded from an instance
-    <Fleet downloads folder>/<instance id>/_tests/ (the id must be digits and the folder must really lie under the
-    downloads folder). None for anything else."""
+def lt_tests_root(instance=None, pulls: Path | None = None, base: Path | None = None) -> Path | None:
+    """The folder that holds test folders: output/_tests/ here (of `base`, the install folder, when given), or for a
+    test downloaded from an instance <Fleet downloads folder>/<instance id>/_tests/ (the id must be digits and the
+    folder must really lie under the downloads folder). None for anything else."""
     if not instance:
-        return lt_root()
+        return lt_root() if base is None else loratest.tests_root(base)
     if not LT_INSTANCE.match(str(instance)):
         return None
     pulls = pulls if pulls is not None else lt_pulls_root()
@@ -14180,11 +14159,11 @@ def lt_lora_files(job_dir) -> list[dict]:
     return out
 
 
-def lt_job_dir_of(rec: dict, runs: list[dict], pulls: Path | None = None) -> Path | None:
-    """The folder that holds a Previous Runs record's LoRA files: history_job_dir's, else for a vast.ai run its
-    downloaded folder (the record's job_dir, or <Fleet downloads folder>/<instance>/<job>), the first that has
-    .safetensors files, else the first that exists."""
-    d = history_job_dir(rec, runs)
+def lt_job_dir_of(rec: dict, runs: list[dict], pulls: Path | None = None, base: Path | None = None) -> Path | None:
+    """The folder that holds a Previous Runs record's LoRA files: history_job_dir's (base: the install folder), else
+    for a vast.ai run its downloaded folder (the record's job_dir, or <Fleet downloads folder>/<instance>/<job>), the
+    first that has .safetensors files, else the first that exists."""
+    d = history_job_dir(rec, runs, base)
     if d is not None:
         return d
     src = rec.get("source") or {}
@@ -14515,24 +14494,35 @@ def lt_status_age(d) -> float | None:
         return None
 
 
-def lt_state(d, status: dict | None, age: float | None = None) -> str:
+def lt_state(d, status: dict | None, age: float | None = None, remote: bool | None = None) -> str:
     """The state readers show for a test folder: loratest.effective_state (a dead pid means failed), except for a test
-    of an instance (remote.json), whose pid is not a process here: its own state stands (test-status already turns a
-    dead process into failed)."""
-    if status is None:
+    of an instance (remote.json, or remote=True: a folder under the Fleet downloads folder), whose pid is not a process
+    here: its own state stands (test-status already turns a dead process into failed)."""
+    if not isinstance(status, dict):
         return "unknown"
-    if (Path(d) / LT_REMOTE_MARK).is_file():
-        return status.get("state") or "queued"
+    if remote or (Path(d) / LT_REMOTE_MARK).is_file():
+        state = status.get("state")
+        return state if isinstance(state, str) and state in LT_STATE_WORDS else "queued" if state is None else "unknown"
     return loratest.effective_state(status, age)
 
 
-def lt_remote_mark(dest: Path, instance, test_id: str, pulled: bool = False, run_ids: dict | None = None) -> None:
+def lt_remote_mark(dest: Path, instance, test_id: str, pulled: bool = False, run_ids: dict | None = None,
+                   loras: dict | None = None, unconfirmed: bool | None = None) -> None:
     """remote.json beside a downloaded test: which instance, whether it was pulled, and the run ids this PC chose for
-    the contestants (kept when rewritten): Pick trusts these, never the pulled spec.json."""
+    the contestants (kept when rewritten): Pick trusts these, never the pulled spec.json. `loras` ({contestant id:
+    the instance's file, output/<job>/<file>}, what this PC sent) and `unconfirmed` (the start's answer was lost and
+    the instance has not confirmed the test yet) are kept the same way, and written only when there are some."""
     old = lt_read_json(Path(dest) / LT_REMOTE_MARK) or {}
     keep = run_ids if run_ids is not None else old.get("run_ids")
-    loratest.write_json(Path(dest) / LT_REMOTE_MARK, {"instance": str(instance), "test_id": test_id, "pulled": pulled,
-                                                      "run_ids": keep if isinstance(keep, dict) else {}})
+    out = {"instance": str(instance), "test_id": test_id, "pulled": pulled,
+           "run_ids": keep if isinstance(keep, dict) else {}}
+    files = loras if loras is not None else old.get("loras")
+    if isinstance(files, dict) and files:
+        out["loras"] = files
+    flag = unconfirmed if unconfirmed is not None else old.get("unconfirmed")
+    if flag is True:
+        out["unconfirmed"] = True
+    loratest.write_json(Path(dest) / LT_REMOTE_MARK, out)
 
 
 def lt_remote_instances(fl) -> list[tuple[str, str]]:
@@ -14603,47 +14593,116 @@ def lt_remote_precheck(spec: dict) -> str | None:
     return None
 
 
-def lt_agent(remote, *args: str, config: bytes | None = None, retry: bool = True) -> tuple[bool, str]:
-    """rulz_remote's Remote.agent as (ok, text): the output on success, else the instance's own error text, verbatim."""
-    done = remote.agent(*args, config=config, retry=retry)
+def lt_agent(remote, *args: str, config: bytes | None = None, retry: bool = True,
+             timeout: float | None = None) -> tuple[bool, str]:
+    """rulz_remote's Remote.agent as (ok, text): the output on success, else the instance's own error text, verbatim.
+    timeout (seconds): passed on when given (Remote.agent's own "auto" otherwise)."""
+    done = (remote.agent(*args, config=config, retry=retry) if timeout is None
+            else remote.agent(*args, config=config, retry=retry, timeout=timeout))
     out = (done.stdout or b"").decode("utf-8", "replace").strip()
     err = (done.stderr or b"").decode("utf-8", "replace").strip()
     return done.returncode == 0, out if done.returncode == 0 else (err or out or f"{args[0]} failed")
 
 
+LT_START_TIMEOUT = 600  # seconds test-start may take on the instance (it validates the spec) before ssh is given up
+LT_NO_ANSWER = (255, 124)  # ssh could not connect or dropped (rulz_remote.SSH_FAILED), or gave no answer in time
+LT_NO_SUCH_TEST = "No test named"  # rulz_agent.test_dir's refusal for a test id it does not have
+
+
 def lt_remote_start(remote, instance, spec: dict, pulls: Path | None = None) -> tuple[str | None, str]:
-    """test-start on the instance (the spec piped to it). (test id, message); None when it was not started, with the
-    instance's refusal as it came. A folder for the test is made under the Fleet downloads folder at once (after the
-    same link and location checks as a download), so the tab can follow it and a restarted WebUI finds it."""
+    """lt_start_remote on one route (remote) as (test id or None, message): the id also when the start may have
+    happened (its answer was lost), so the caller follows that test."""
+    got = lt_start_remote(lambda _iid: remote, instance, spec, pulls)
+    return (got["test_id"] if got.get("folder") else None), got["message"]
+
+
+def lt_start_remote(remote_of, instance, spec: dict, pulls: Path | None = None) -> dict:
+    """Start a test on an instance (the classic Start test and POST /api/v1/tests). remote_of(instance) gives its ssh
+    route (blocking). {"test_id", "message", "started", "folder"}: started True (it runs there), False (it was not
+    started: the precheck, a download folder that cannot be used, no ssh route, the instance's refusal as it came), or
+    None (the start was sent and its answer was lost or could not be read, and the instance did not confirm the test:
+    "may have started"). folder: the test's folder here was made (False with a test id: it started or may have, but
+    the folder could not be used).
+
+    The test id is made here and sent in the spec, so the instance names the test the way this PC does: a start whose
+    answer was lost is looked up with test-status <id>. Found: started. Anything else, "No test named" included (the
+    instance checks the spec before it makes the test, and the start may still be on its way): "may have started",
+    with remote.json "unconfirmed" so the follower settles it. A folder for the test is made under the Fleet downloads
+    folder (after the same link and location checks as a download), so a page can follow it and a restarted WebUI
+    finds it; remote.json keeps the run ids and the instance files this PC chose."""
+    def no(message: str) -> dict:
+        return {"test_id": None, "message": message, "started": False, "folder": False}
+
     why = lt_remote_precheck(spec)
     if why:
-        return None, why
+        return no(why)
     root = lt_tests_root(instance, pulls)
     if root is None:
-        return None, f"Not started: this PC's download folder for instance {instance} cannot be used."
+        return no(f"Not started: this PC's download folder for instance {instance} cannot be used.")
     try:
         lt_check_dest(root / "t", pulls)
     except OSError as e:
-        return None, f"Not started: {e}"
-    ok, text = lt_agent(remote, "test-start", config=json.dumps(spec).encode("utf-8"), retry=False)
-    if not ok:
-        return None, f"Not started: {text}"
+        return no(f"Not started: {e}")
+    spec = dict(spec)
+    if not loratest.TEST_ID_RE.match(str(spec.get("test_id") or "")):
+        spec["test_id"] = loratest.new_test_id()
+    tid = spec["test_id"]
     try:
-        tid = json.loads(text)["test_id"]
-    except (ValueError, KeyError, TypeError):
-        return None, f"Not started: the instance answered {text!r}"
+        remote = remote_of(instance)
+    except (Exception, SystemExit) as e:  # noqa: BLE001  (no fleet, the instance gone: nothing was sent)
+        return no(f"Not started: instance {instance} did not answer: {e}")
+    code, text = None, ""
+    try:
+        done = remote.agent("test-start", config=json.dumps(spec).encode("utf-8"), retry=False,
+                            timeout=LT_START_TIMEOUT)
+        code = done.returncode
+        out = (done.stdout or b"").decode("utf-8", "replace").strip()
+        err = (done.stderr or b"").decode("utf-8", "replace").strip()
+        text = out if code == 0 else (err or out or "test-start failed")
+    except (Exception, SystemExit) as e:  # noqa: BLE001  (the connection broke while the start was on its way)
+        text = str(e) or type(e).__name__
+    unconfirmed = False
+    why_unsure = ""
+    if code == 0:
+        try:
+            got_id = json.loads(text)["test_id"]
+        except (ValueError, KeyError, TypeError):
+            got_id = None
+        if isinstance(got_id, str) and loratest.TEST_ID_RE.match(got_id):
+            tid = got_id
+        else:  # a success with an answer that cannot be read: the test may well run, under the id this PC sent
+            unconfirmed, why_unsure = True, f"its answer could not be read ({text[:120]!r})"
+    elif code is not None and code not in LT_NO_ANSWER:
+        return no(f"Not started: {text}")
+    else:  # the answer was lost: the instance may have the test
+        try:
+            ok, _ = lt_agent(remote, "test-status", tid)
+        except (Exception, SystemExit):  # noqa: BLE001
+            ok = None
+        if not ok:
+            # "No test named" right after a lost start proves nothing: the instance checks the spec before it makes the
+            # test's folder, and the start may still be on its way. The new UI's follower settles it later.
+            unconfirmed = True
+            why_unsure = f"the instance did not answer ({text})"
     dest = root / str(tid)
-    try:
-        if not loratest.TEST_ID_RE.match(str(tid)):
-            raise OSError("bad test id")
+    try:  # the test was sent: whatever goes wrong here, the answer still carries its id (never sent twice)
         lt_check_dest(dest, pulls)
-    except OSError as e:
-        return None, f"The test started on the instance as {tid}, but its folder here could not be used ({e})."
-    dest.mkdir(parents=True, exist_ok=True)
-    loratest.write_json(dest / "spec.json", {**spec, "test_id": tid})
-    loratest.write_json(dest / "status.json", {"state": "queued", "test_id": tid, "pid": None})
-    lt_remote_mark(dest, instance, tid, run_ids={c["id"]: c.get("run_id") for c in spec.get("contestants") or []})
-    return tid, f"Started test {tid} on instance {instance}."
+        dest.mkdir(parents=True, exist_ok=True)
+        loratest.write_json(dest / "spec.json", {**spec, "test_id": tid})
+        loratest.write_json(dest / "status.json", {"state": "queued", "test_id": tid, "pid": None})
+        contestants = spec.get("contestants") or []
+        lt_remote_mark(dest, instance, tid, run_ids={c["id"]: c.get("run_id") for c in contestants},
+                       loras={c["id"]: c.get("lora") for c in contestants if isinstance(c.get("lora"), str)},
+                       unconfirmed=unconfirmed)
+    except (OSError, ValueError, TypeError) as e:
+        return {"test_id": tid, "started": None if unconfirmed else True, "folder": False,
+                "message": f"The test {'may have started' if unconfirmed else 'started'} on instance {instance} as "
+                           f"{tid}, but its folder here could not be used ({e})."}
+    if unconfirmed:
+        return {"test_id": tid, "started": None, "folder": True,
+                "message": f"May have started on instance {instance} as test {tid}: {why_unsure}. Check that test "
+                           f"before starting again."}
+    return {"test_id": tid, "started": True, "folder": True, "message": f"Started test {tid} on instance {instance}."}
 
 
 def lt_remote_poll(remote, dest: Path, tid: str) -> tuple[dict | None, str]:
@@ -14659,6 +14718,9 @@ def lt_remote_poll(remote, dest: Path, tid: str) -> tuple[dict | None, str]:
     if not isinstance(status, dict):
         return None, f"The instance answered {text!r}"
     loratest.write_json(Path(dest) / "status.json", status)
+    mark = lt_read_json(Path(dest) / LT_REMOTE_MARK)
+    if mark is not None and mark.get("unconfirmed"):  # the instance has the test: a lost start answer is settled
+        lt_remote_mark(dest, mark.get("instance"), tid, pulled=bool(mark.get("pulled")), unconfirmed=False)
     return status, ""
 
 
@@ -14666,19 +14728,31 @@ def lt_remote_stop(remote, tid: str) -> tuple[bool, str]:
     return lt_agent(remote, "test-stop", tid)
 
 
+LT_EXPORT_CHECKED = "export-checked"  # testroutes.EXPORT_CHECKED_DIR: a pull never writes into it
+
+
+class LtPullRefused(OSError):
+    """A download of a test (or a folder for one) refused for what it is, not for a passing fault: a link on the way,
+    a folder outside the Fleet downloads folder, a listing entry that would leave the test folder, a bad test id. Trying
+    again does not help (the new UI's follower stops trying); any other OSError may pass."""
+
+
 def lt_check_dest(dest: Path, pulls: Path | None = None) -> Path:
-    """The folder a test of an instance is kept in, checked (OSError, with the reason): no link among dest, its _tests
-    parent and the instance folder, and inside the Fleet downloads folder. Returns dest resolved."""
+    """The folder a test of an instance is kept in, checked (OSError, with the reason; LtPullRefused for a link or a
+    folder outside): no link among dest, its _tests parent and the instance folder, and inside the Fleet downloads
+    folder. Returns dest resolved."""
     dest = Path(dest)
     pulls = pulls if pulls is not None else lt_pulls_root()
     if pulls is None:
         raise OSError("The Fleet's downloads folder could not be found.")
     try:
         if any(p.is_symlink() for p in (dest, dest.parent, dest.parent.parent)):
-            raise OSError("The test's download folder is a link; it is not used.")
+            raise LtPullRefused("The test's download folder is a link; it is not used.")
         base = dest.resolve()
         if not base.is_relative_to(Path(pulls).resolve()):
-            raise OSError("The test's download folder is outside the Fleet's downloads folder.")
+            raise LtPullRefused("The test's download folder is outside the Fleet's downloads folder.")
+    except LtPullRefused:
+        raise
     except (OSError, ValueError) as e:
         raise OSError(str(e) or "The test's download folder cannot be used.") from e
     return base
@@ -14694,21 +14768,23 @@ def lt_check_pull(dest: Path, files, pulls: Path | None = None) -> None:
 
     base = lt_check_dest(dest, pulls)
     if not isinstance(files, list):
-        raise OSError("Unsafe test file list: the instance's listing is not a list.")
+        raise LtPullRefused("Unsafe test file list: the instance's listing is not a list.")
     for entry in files:
         name = entry.get("path") if isinstance(entry, dict) else None
         if (not isinstance(name, str) or not name or "\n" in name or "\r" in name or "\x00" in name or
                 PurePosixPath(name).is_absolute() or PureWindowsPath(name).is_absolute() or
                 ".." in PurePosixPath(name).parts or ".." in PureWindowsPath(name).parts or
                 not safenames.safe_relative(name)):  # 4.14.1 review: alternate data streams, device names
-            raise OSError("Unsafe test file path in the instance's listing; nothing was downloaded.")
+            raise LtPullRefused("Unsafe test file path in the instance's listing; nothing was downloaded.")
         try:
             target = (base / name).resolve()
-            inside = target.is_relative_to(base) and target != (base / LT_REMOTE_MARK).resolve()
+            own = (base / LT_EXPORT_CHECKED).resolve()  # the new UI's exports of the checked data: made here only
+            inside = (target.is_relative_to(base) and target != (base / LT_REMOTE_MARK).resolve()
+                      and target != own and not target.is_relative_to(own))
         except (OSError, ValueError):
             inside = False
         if not inside:
-            raise OSError("Unsafe test file path in the instance's listing; nothing was downloaded.")
+            raise LtPullRefused("Unsafe test file path in the instance's listing; nothing was downloaded.")
 
 
 def lt_remote_pull(remote, dest: Path, tid: str, rr=None, pulls: Path | None = None) -> int:
@@ -14721,12 +14797,12 @@ def lt_remote_pull(remote, dest: Path, tid: str, rr=None, pulls: Path | None = N
     if rr.fleet_move_in_progress():
         raise OSError("The Fleet's downloads folder is being moved; try again when that is done.")
     if not loratest.TEST_ID_RE.match(str(tid)):
-        raise OSError("Bad test id")
+        raise LtPullRefused("Bad test id")
     listing = remote.agent_json("files", "--tests", tid)
     files = listing.get("files") if isinstance(listing, dict) else None
     lt_check_pull(dest, files, pulls)
     if not isinstance(listing.get("base"), str):
-        raise OSError("Unsafe test listing: no base folder.")
+        raise LtPullRefused("Unsafe test listing: no base folder.")
     todo = rr.pull_plan(files, Path(dest).resolve())
     if todo:
         rr.fetch(remote, listing["base"], [f["path"] for f in todo], Path(dest).resolve())
@@ -14756,10 +14832,11 @@ def lt_pull_once(remote, dest: Path, instance, tid: str, rr=None, pulls: Path | 
             _LT_PULLS.discard(key)
 
 
-def lt_list_tests(pulls: Path | None = None, limit: int = 300) -> list[dict]:
-    """Saved tests, newest first: this PC's (loratest.list_tests) and the ones downloaded from instances
-    (<Fleet downloads>/<instance>/_tests/<id>), each with "instance" (None for this PC) and the state readers show."""
-    out = [{**t, "instance": None} for t in loratest.list_tests(ROOT)]
+def lt_list_tests(pulls: Path | None = None, limit: int = 300, base: Path | None = None) -> list[dict]:
+    """Saved tests, newest first: this PC's (loratest.list_tests of `base`, the install folder) and the ones downloaded
+    from instances (<Fleet downloads>/<instance>/_tests/<id>), each with "instance" (None for this PC) and the state
+    readers show."""
+    out = [{**t, "instance": None} for t in loratest.list_tests(ROOT if base is None else base)]
     pulls = pulls if pulls is not None else lt_pulls_root()
     try:
         insts = [p for p in Path(pulls).iterdir() if p.is_dir() and LT_INSTANCE.match(p.name)] if pulls else []
@@ -14775,10 +14852,298 @@ def lt_list_tests(pulls: Path | None = None, limit: int = 300) -> list[dict]:
                 break
             spec = lt_read_json(d / "spec.json") or {}
             out.append({"id": d.name, "test_id": d.name, "name": spec.get("name"),
-                        "state": lt_state(d, lt_read_json(d / "status.json"), lt_status_age(d)), "created": spec.get("created"),
+                        "state": lt_state(d, lt_read_json(d / "status.json"), lt_status_age(d), remote=True),
+                        "created": spec.get("created"),
                         "instance": ip.name})
     out.sort(key=lambda t: (t["id"], t["instance"] or ""), reverse=True)
     return out[:limit]
+
+
+# ---------------------------------------------------------------- Test LoRAs: the actions both pages call
+# The classic tab's handlers and the new UI's routes (rulztrainer/app/testroutes.py, through Hooks.tester = lt_api())
+# call these, so the checks run in one order for both: the form's checks (lt_form_spec), the full validation
+# (lt_validate, or lt_remote_precheck for an instance), then the start under the model cleanup guard and the start lock
+# with the live-test and GPU checks made again inside them (lt_start_local / lt_start_remote).
+
+LT_STOPPING = "Stopping: the picture in hand finishes, then what is rendered is scored"
+
+
+def lt_number_list(values, what: str, whole: bool) -> list:
+    """A JSON list of numbers as seeds (whole numbers) or strengths; ValueError (lt_parse_numbers's sentence) for an
+    entry that is not one (true and false are not numbers)."""
+    if not isinstance(values, list):
+        raise ValueError(f"{what}: a list of numbers is needed")
+    out = []
+    for v in values:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or (whole and not isinstance(v, int)):
+            raise ValueError(f"{what}: {v!r} is not {'a whole number' if whole else 'a number'}")
+        out.append(int(v) if whole else float(v))
+    return out
+
+
+def lt_form_spec(name, picks: list[dict], prompts: list[dict], seeds, strengths, soups: list[list[int]],
+                 devices: list[str], base: Path | None = None) -> tuple[dict | None, str, int]:
+    """(spec or None, the refusal or "", pictures) from what a form holds: picks [{"path", "config", "label", "run_id"
+    (, "spec_lora", "spec_config" for an instance's file)}] in order (c1, c2, ...), prompts [{"text", "kind"}], seeds
+    and strengths as text ("1, 2", lt_parse_numbers) or lists of numbers (lt_number_list), soups as lists of indexes
+    into picks, devices the GPUs to render on (the classic page passes the ticked ones no job holds). The classic
+    form's current() and the new UI's check and Start build the spec here; the full validation comes after."""
+    try:
+        seeds = (lt_parse_numbers(seeds, "Seeds", True) if isinstance(seeds, str)
+                 else lt_number_list(seeds, "Seeds", True))
+        strengths = (lt_parse_numbers(strengths, "Strengths", False) if isinstance(strengths, str)
+                     else lt_number_list(strengths, "Strengths", False))
+    except ValueError as e:
+        return None, str(e), 0
+    soups = [list(s) for s in soups]
+    n = lt_count(len(picks), len(soups), strengths, prompts, seeds)
+    if not picks:
+        return None, "Pick at least one LoRA file.", n
+    if not prompts:
+        return None, "Add at least one prompt.", n
+    if any(len(i) < 2 for i in soups):
+        return None, "Each soup needs two or more LoRAs.", n
+    if not devices:
+        return None, "Pick a GPU that no training job is using.", n
+    return lt_build_spec(name, picks, prompts, seeds, strengths, soups, devices, base=base), "", n
+
+
+def lt_local_busy(gpus: list[str], intruders: Path | None = None) -> dict[str, str]:
+    """{gpu: reason} of this PC's GPUs a test must not use now: the training job's (lt_current_job_gpus) and a live
+    intruder reduction run's (it_busy_gpus; intruders: its folder, output/_intruders/ by default)."""
+    return {**lt_current_job_gpus(gpus), **it_busy_gpus(gpus, intruders)}
+
+
+def lt_start_local(spec: dict, gpus: list[str], base: Path | None = None, launch=None,
+                   intruders: Path | None = None) -> tuple[str | None, str]:
+    """Start a test on this PC (the classic Start test and POST /api/v1/tests): lt_start, with the GPUs a training job
+    or an intruder reduction run holds asked again inside the start lock (lt_local_busy over `gpus` and the spec's
+    devices). (test id, message) as lt_start: refused while another test is live, a picked GPU is held or the model
+    cleanup is busy."""
+    names = list(dict.fromkeys([*gpus, *(spec.get("devices") or [])]))
+    return lt_start(spec, {}, base=base, launch=launch, held_fn=lambda: lt_local_busy(names, intruders))
+
+
+def lt_stop_test(instance, tid: str, remote_of=None, base: Path | None = None) -> tuple[bool, str]:
+    """Stop a test (the classic Stop and POST /api/v1/tests/{where}/{id}/stop): STOP in its folder on this PC
+    (lt_stop), test-stop on the instance for a test there (remote_of(instance): its ssh route, blocking). (ok, the
+    message to show: LT_STOPPING, else why not)."""
+    if not isinstance(tid, str) or not loratest.TEST_ID_RE.match(tid):
+        return False, "No such test."
+    if instance:
+        try:
+            ok, text = lt_remote_stop(remote_of(instance), tid)
+        except (Exception, SystemExit) as e:  # noqa: BLE001  (unreachable, the instance gone)
+            ok, text = False, f"Instance {instance} did not answer: {e}"
+        return ok, LT_STOPPING if ok else text
+    d = lt_tests_root(None, base=base) / tid
+    if not d.is_dir():
+        return False, "That test is no longer on disk."
+    lt_stop(d)
+    return True, LT_STOPPING
+
+
+LT_PICK_NAME = re.compile(r"^[^/\\\x00\r\n]+\.safetensors$", re.IGNORECASE)
+LT_PART_PREFIX = ".rz-part-"  # Pick's copy from an instance in progress: <downloads>/<instance>/.rz-part-*/
+
+
+def lt_fetch_lora(remote, instance, job: str, name: str, pulls: Path | None = None, rr=None,
+                  progress=None, on_size=None) -> Path:
+    """Copy one LoRA file of a job on an instance into this PC's Fleet downloads folder, as
+    <downloads>/<instance>/<job>/<name> (where a Fleet download of that run puts it), with the job's config.yaml when
+    it is not here yet (Copy to ComfyUI reads the model from it). The new UI's Pick of a test column run on an instance.
+    Returns the file's path. OSError (the reason) for anything that cannot be done safely: a bad instance, job or
+    file name, a link on the way or a folder outside the downloads folder, a move of that folder going on, a file the
+    instance does not list (only the listed name of that job is fetched), a copy that came short (removed again).
+    rr: the rulz_remote module (tests pass a fake); progress(bytes, files) as rulz_remote.fetch's; on_size(bytes) is
+    told the file's size from the instance's listing before the copy starts."""
+    if not LT_INSTANCE.match(str(instance)):
+        raise OSError("Bad instance id.")
+    if (not isinstance(job, str) or not job or job.startswith(("_", ".")) or not safenames.safe_relative(job)
+            or "/" in job or "\\" in job or ".." in job):
+        raise OSError("Bad job name.")
+    if not isinstance(name, str) or not LT_PICK_NAME.match(name) or not safenames.safe_relative(name) or ".." in name:
+        raise OSError("Bad file name.")
+    if rr is None:
+        lt_pulls_root()  # puts scripts/vast on the path
+        import rulz_remote as rr
+    pulls = pulls if pulls is not None else lt_pulls_root()
+    if pulls is None:
+        raise OSError("The Fleet's downloads folder could not be found.")
+    if rr.fleet_move_in_progress():
+        raise OSError("The Fleet's downloads folder is being moved; try again when that is done.")
+    inst_dir = Path(pulls) / str(instance)
+    job_dir = inst_dir / job
+    try:
+        if inst_dir.is_symlink() or job_dir.is_symlink() or (job_dir / name).is_symlink():
+            raise OSError("The download folder is a link; it is not used.")
+        if not job_dir.resolve().is_relative_to(Path(pulls).resolve()):
+            raise OSError("The download folder is outside the Fleet's downloads folder.")
+    except (OSError, ValueError) as e:
+        raise OSError(str(e) or "The download folder cannot be used.") from e
+    listing = remote.agent_json("files", job, "--what", "loras", "--what", "logs")
+    files = listing.get("files") if isinstance(listing, dict) else None
+    base = listing.get("base") if isinstance(listing, dict) else None
+    if not isinstance(files, list) or not isinstance(base, str):
+        raise OSError("The instance's file list could not be read.")
+    by_path = {f.get("path"): f for f in files if isinstance(f, dict) and isinstance(f.get("path"), str)}
+    entry = by_path.get(f"{job}/{name}")
+    if entry is None or not isinstance(entry.get("size"), int) or isinstance(entry.get("size"), bool):
+        raise OSError(f"Instance {instance} does not have {name} in {job} (any more).")
+    target = job_dir / name
+    if on_size is not None:
+        on_size(entry["size"])
+    todo = []
+    if not (target.is_file() and target.stat().st_size == entry["size"]):
+        todo.append(f"{job}/{name}")
+    if f"{job}/config.yaml" in by_path and not (job_dir / "config.yaml").exists():
+        todo.append(f"{job}/config.yaml")
+    if not todo:
+        return target
+    # The copy goes into a hidden folder beside the job folders and is moved under its own name only once it is
+    # whole: a broken or stopped copy never looks like the file (the folder is removed whatever happens).
+    inst_dir.mkdir(parents=True, exist_ok=True)
+    part = Path(tempfile.mkdtemp(prefix=LT_PART_PREFIX, dir=inst_dir))
+    try:
+        rr.fetch(remote, base, todo, part.resolve(), progress=progress)
+        got = part / job / name
+        if f"{job}/{name}" in todo:
+            try:
+                ok = got.is_file() and not got.is_symlink() and got.stat().st_size == entry["size"]
+            except OSError:
+                ok = False
+            if not ok:
+                raise OSError(f"The copy of {name} from instance {instance} came short; try again.")
+        job_dir.mkdir(parents=True, exist_ok=True)
+        cfg = part / job / "config.yaml"
+        if cfg.is_file() and not cfg.is_symlink() and not (job_dir / "config.yaml").exists():
+            os.replace(cfg, job_dir / "config.yaml")
+        if f"{job}/{name}" in todo:
+            os.replace(got, target)
+    finally:
+        shutil.rmtree(part, ignore_errors=True)
+    return target
+
+
+def lt_api(base: Path | None = None, pulls=None, targets=None, remote_of=None, launch=None,
+           intruders: Path | None = None, gpus=None, history_root=None, on_instance=None, rr=None):
+    """The Test LoRAs functions the new UI's routes call (Hooks.tester; rulztrainer/app/testroutes.py), bound to their
+    folders. Defaults are this install's: base the install folder (ROOT: output/_tests/, the spec's relative paths),
+    pulls() the Fleet's downloads folder (lt_pulls_root), targets() the Fleet's instances (none on an instance),
+    remote_of(instance) the Fleet's ssh route to one, launch the detached tester (lt_launch), intruders the intruder
+    reduction folder, gpus() this PC's GPUs as [(cuda:N, label)], history_root() the Previous Runs folder, rr the
+    rulz_remote module the pulls and Pick's copies use (scripts/vast/rulz_remote.py). Each default
+    looks this module's names up when it is called (a test that replaces one is seen). scripts/demo_runs.py passes its
+    own folders and fakes for every one of them."""
+    from types import SimpleNamespace
+
+    def _base() -> Path:
+        return Path(base) if base is not None else ROOT
+
+    def _pulls():
+        return pulls() if pulls is not None else lt_pulls_root()
+
+    def _on_instance() -> bool:
+        return bool(on_instance()) if on_instance is not None else VAST_INSTANCE is not None
+
+    def _targets() -> list[tuple[str, str]]:
+        if targets is not None:
+            return list(targets())
+        if VAST_INSTANCE is not None:  # an instance has no fleet of its own to send a test to
+            return []
+        try:
+            return lt_remote_instances(fleet())
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _remote_of(iid):
+        if remote_of is not None:
+            return remote_of(iid)
+        fl = fleet()
+        return fl.remote_for(fl.instance(iid))
+
+    def _gpus() -> list[tuple[str, str]]:
+        if gpus is not None:
+            return list(gpus())
+        stats = gpu_stats_cached()
+        if stats:
+            return [(f"cuda:{s['index']}", f"GPU {s['index']}: {s['name']}, {s['total'] / 1024:.0f} GB") for s in stats]
+        return [("cuda:0", "GPU 0")]
+
+    def _records() -> list[dict]:
+        try:
+            return history.list_runs(history_root()) if history_root is not None else history.list_runs()
+        except OSError:
+            return []
+
+    def run_options() -> list[dict]:
+        runs = _records()
+        p = _pulls()
+        return lt_run_options(runs, _base() / "output", lambda r: lt_job_dir_of(r, runs, p, _base()))
+
+    def remote_listing(iid) -> dict:
+        """An instance's jobs (newest first), its GPUs, and run_ids {job: Previous Runs record id} of this
+        instance's runs (as the classic tab's load_remote)."""
+        r = _remote_of(iid)
+        jobs = r.agent_json("jobs")
+        gpus_ = (r.agent_json("status") or {}).get("gpus") or []
+        ids = {}
+        for rec in sorted(_records(), key=lambda x: x.get("started") or 0):
+            src = rec.get("source") or {}
+            if src.get("kind") == "vast" and str(src.get("instance")) == str(iid) and rec.get("job"):
+                ids[rec["job"]] = rec["id"]
+        return {"jobs": lt_remote_jobs(jobs if isinstance(jobs, list) else []), "run_ids": ids,
+                "gpus": [(f"cuda:{i}", f"GPU {i}: {g.get('name')}, {round((g.get('memory_total_mb') or 0) / 1024)} GB")
+                         for i, g in enumerate(gpus_) if isinstance(g, dict)]}
+
+    def remote_job_files(iid, job: str) -> dict:
+        listing = _remote_of(iid).agent_json("files", job, "--what", "loras", "--what", "logs")
+        listing = listing if isinstance(listing, dict) else {}
+        info = lt_remote_job_files(listing, job)
+        sizes = {str(f.get("path")): f.get("size") for f in listing.get("files") or [] if isinstance(f, dict)}
+        for f in info["files"]:
+            size = sizes.get(f"{job}/{f['name']}")
+            f["size"] = size if isinstance(size, int) and not isinstance(size, bool) else None
+        return info
+
+    def export(kind: str, test_dir, data=None, out_dir=None) -> list[str]:
+        """loratest_export into out_dir (<test_dir>/export by default), from data (spec, results) when given."""
+        from rulztrainer import loratest_export as LX
+
+        if kind == "grid":
+            return [p.name for p in LX.export_grid_pages(str(test_dir), data=data, out_dir=out_dir)]
+        {"xlsx": LX.export_xlsx, "pdf": LX.export_pdf}[kind](str(test_dir), data=data, out_dir=out_dir)
+        return [LT_EXPORTS[kind][0]]
+
+    return SimpleNamespace(
+        base=_base, pulls=_pulls, on_instance=_on_instance, targets=_targets, remote_of=_remote_of, gpus=_gpus,
+        records=_records, run_options=run_options, remote_listing=remote_listing, remote_job_files=remote_job_files,
+        tests_root=lambda instance=None: lt_tests_root(instance, _pulls(), _base()),
+        list_tests=lambda limit=300: lt_list_tests(_pulls(), limit, _base()),
+        live_test=lambda: lt_live_test(loratest.tests_root(_base())),
+        busy=lambda names: lt_local_busy(list(names), intruders),
+        presets=lambda: lt_preset_options(), preset=lambda key, trigger="", subject="": lt_preset_prompt(
+            key, trigger, subject),
+        read_config=lambda path: loratest.read_config(path),
+        form_spec=lambda *a, **k: lt_form_spec(*a, **k, base=_base()),
+        validate=lambda spec: lt_validate(spec, _base()),
+        precheck=lambda spec: lt_remote_precheck(spec),
+        start_local=lambda spec, names: lt_start_local(spec, names, base=_base(), launch=launch, intruders=intruders),
+        start_remote=lambda iid, spec: lt_start_remote(_remote_of, iid, spec, _pulls()),
+        stop=lambda instance, tid: lt_stop_test(instance, tid, _remote_of, _base()),
+        poll=lambda iid, dest, tid: lt_remote_poll(_remote_of(iid), dest, tid),
+        pull=lambda iid, dest, tid: lt_pull_once(_remote_of(iid), dest, iid, tid, rr=rr, pulls=_pulls()),
+        mark=lambda *a, **k: lt_remote_mark(*a, **k),
+        fetch_lora=lambda iid, job, name, progress=None, on_size=None: lt_fetch_lora(
+            _remote_of(iid), iid, job, name, _pulls(), rr=rr, progress=progress, on_size=on_size),
+        state=lambda d, status, remote=None: lt_state(d, status, lt_status_age(d), remote),
+        pull_refused=LtPullRefused, lost_state=LT_LOST, start_timeout=LT_START_TIMEOUT,
+        confined=lambda *a, **k: lt_confined_file(*a, **k),
+        grid=lambda spec, results: lt_grid_model(spec, results),
+        export=export, image_exts=IMAGE_EXTS, export_name=LT_EXPORT_NAME, export_mime=LT_EXPORT_MIME,
+        state_words=LT_STATE_WORDS, active_states=LT_ACTIVE_STATES, seconds_per_picture=LT_SECONDS_PER_PICTURE,
+        estimate=lambda n, g: lt_estimate_text(n, g), eta=lambda s: lt_eta_text(s), file_label=lt_file_label,
+        remote_mark=LT_REMOTE_MARK, wan22_reason=WAN22_14B_TOOLS_REASON)
 
 
 def lt_test_url(test_id: str, rel: str, instance=None) -> str:
@@ -15976,28 +16341,17 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
     def current() -> tuple[dict | None, str, int]:
         """(spec or None, the text to show: the refusal or the summary, pictures)"""
         picks = list(st["picks"].values())
-        try:
-            seeds = lt_parse_numbers(seeds_in.value, "Seeds", True)
-            strengths = lt_parse_numbers(strengths_in.value, "Strengths", False)
-        except ValueError as e:
-            return None, str(e), 0
         paths = list(st["picks"])
         soups = []
         for s in st["soups"]:
             sel = s["sel"].value if s.get("sel") is not None else s.get("keep")
             idx = [paths.index(k) for k in sel or [] if k in paths]
             soups.append(idx)
-        n = lt_count(len(picks), len(soups), strengths, st["prompts"], seeds)
         devices = [g for g, cb in gpu_boxes.items() if cb.value and cb.enabled and g not in st["held"]]
-        if not picks:
-            return None, "Pick at least one LoRA file.", n
-        if not st["prompts"]:
-            return None, "Add at least one prompt.", n
-        if any(len(i) < 2 for i in soups):
-            return None, "Each soup needs two or more LoRAs.", n
-        if not devices:
-            return None, "Pick a GPU that no training job is using.", n
-        spec = lt_build_spec(name_in.value, picks, st["prompts"], seeds, strengths, soups, devices)
+        spec, why, n = lt_form_spec(name_in.value, picks, st["prompts"], seeds_in.value, strengths_in.value, soups,
+                                    devices)
+        if spec is None:
+            return None, why, n
         if is_remote():
             why = lt_remote_precheck(spec)
         else:
@@ -16044,10 +16398,11 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             iid = st["target"]
             start_btn.set_enabled(False)
             try:
-                tid, msg = await run.io_bound(lambda: lt_remote_start(remote_of(iid), iid, spec))
+                got = await run.io_bound(lambda: lt_start_remote(remote_of, iid, spec))
             except (Exception, SystemExit) as e:  # noqa: BLE001
-                tid, msg = None, f"Not started: instance {iid} did not answer: {e}"
-            ui.notify(msg, type="positive" if tid else "warning", multi_line=True)
+                got = {"test_id": None, "started": False, "message": f"Not started: instance {iid} did not answer: {e}"}
+            tid, msg = (got["test_id"] if got.get("folder") else None), got["message"]
+            ui.notify(msg, type="positive" if got["started"] else "warning", multi_line=True)
             changed()
             if tid:
                 st["list_sig"] = None
@@ -16058,7 +16413,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
             return
         names = [g for g, _ in gpu_list()]
         start_btn.set_enabled(False)
-        tid, msg = await run.io_bound(lambda: lt_start(spec, {}, held_fn=lambda: {**lt_current_job_gpus(names), **it_busy_gpus(names)}))
+        tid, msg = await run.io_bound(lambda: lt_start_local(spec, names))
         ui.notify(msg, type="positive" if tid and msg.startswith("Started") else "warning")
         if tid:
             st["list_sig"] = None
@@ -16082,17 +16437,9 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
     async def stop() -> None:
         if not st["view"]:
             return
-        if st["view_inst"]:
-            iid, tid = st["view_inst"], st["view"]
-            try:
-                ok, text = await run.io_bound(lambda: lt_remote_stop(remote_of(iid), tid))
-            except (Exception, SystemExit) as e:  # noqa: BLE001
-                ok, text = False, f"Instance {iid} did not answer: {e}"
-            ui.notify("Stopping: the picture in hand finishes, then what is rendered is scored" if ok else text,
-                      type="info" if ok else "warning", multi_line=True)
-            return
-        lt_stop(lt_root() / st["view"])
-        ui.notify("Stopping: the picture in hand finishes, then what is rendered is scored", type="info")
+        iid, tid = st["view_inst"], st["view"]
+        ok, text = await run.io_bound(lambda: lt_stop_test(iid, tid, remote_of))
+        ui.notify(text, type="info" if ok else "warning", multi_line=True)
 
     def on_pick(cid: str, strength: float) -> None:
         d = view_dir()
@@ -26590,7 +26937,9 @@ def new_ui_hooks():
                  civitai_token_status=lambda: modellink.civitai_token_status(),
                  civitai_token_line=lambda: civitai_token_line(),
                  civitai_token_save=lambda value, remote: save_civitai_token_action(value, remote),
-                 civitai_token_clear=lambda remote: clear_civitai_token_action(remote))
+                 civitai_token_clear=lambda remote: clear_civitai_token_action(remote),
+                 # ---- phase 4 release 4c (Test LoRAs: the same lt_* functions as the classic tab)
+                 tester=lt_api())
 
 
 if __name__ in {"__main__", "__mp_main__"}:

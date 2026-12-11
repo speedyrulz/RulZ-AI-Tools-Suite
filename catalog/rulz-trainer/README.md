@@ -177,6 +177,13 @@ show after each vote; a vote cast after **Show names** is kept but not counted. 
 lists wins, losses, ties and both-bad per run and step, and how often the automatic scores agreed with you; it
 shares its votes with the classic page's Blind compare. A votes file that cannot be read is now kept aside as
 `_votes.unreadable-<time>.json` in the Previous Runs folder instead of being replaced.
+Since 4.99.0 Compare has **Test LoRAs**: a side panel that renders the same prompts and seeds with each run's file
+(the one at the slider step; more files, soups and files from a Fleet instance can be added) at several strengths
+(default 0.8, 1.0, 1.2), on this PC or on a Fleet instance, and scores them. With the defaults it is two clicks to
+Start. The results open on Compare: a grid of prompt and seed by file and strength, a scores table with the best
+strength and the winner, Export (grid picture, spreadsheet, PDF), Blind compare of two columns, and **Pick this
+file**, which opens that run's exact file with the strength noted (a file on an instance is first downloaded to
+this PC). Tests started on the classic Test LoRAs tab show up here too.
 Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
 exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`

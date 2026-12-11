@@ -43,11 +43,17 @@ MISSING_INK_RGB = (75, 85, 99)
 WINNER_RGB = (201, 133, 0)
 
 
-def _load_test(test_dir: str | Path) -> tuple[Path, dict, dict]:
-    """Read spec.json and results.json from test_dir; raise FileNotFoundError when the folder or files are missing."""
+def _load_test(test_dir: str | Path, data: tuple[dict, dict] | None = None) -> tuple[Path, dict, dict]:
+    """Read spec.json and results.json from test_dir; raise FileNotFoundError when the folder or files are missing.
+    data: (spec, results) to use instead of the files (the new UI passes a downloaded test's checked copies)."""
     root = Path(test_dir)
     if not root.is_dir():
         raise FileNotFoundError(f"No test folder at {root}")
+    if data is not None:
+        spec, results = data
+        if not isinstance(spec, dict) or not isinstance(results, dict):
+            raise ValueError("spec and results must be JSON objects")
+        return root, spec, results
     spec_path = root / "spec.json"
     res_path = root / "results.json"
     if not spec_path.is_file():
@@ -546,11 +552,15 @@ def export_grid_pages(
     cell: int = 256,
     max_cols: int = DEFAULT_MAX_COLS,
     max_rows: int = DEFAULT_MAX_ROWS,
+    *,
+    data: tuple[dict, dict] | None = None,
+    out_dir: str | Path | None = None,
 ) -> list[Path]:
-    """Write grid.jpg (if 1 page) or grid_01.jpg, grid_02.jpg, ... after removing stale grid*.jpg files."""
-    root, spec, results = _load_test(test_dir)
+    """Write grid.jpg (if 1 page) or grid_01.jpg, grid_02.jpg, ... after removing stale grid*.jpg files. data and
+    out_dir: see _load_test; the folder written to (<test_dir>/export by default)."""
+    root, spec, results = _load_test(test_dir, data)
     pages = _build_grid_pages(root, spec, results, cell=cell, max_cols=max_cols, max_rows=max_rows)
-    export_dir = root / "export"
+    export_dir = Path(out_dir) if out_dir is not None else root / "export"
     export_dir.mkdir(parents=True, exist_ok=True)
     for stale in export_dir.glob("grid*.jpg"):
         if stale.is_file():
@@ -677,13 +687,15 @@ def _spec_setting_rows(spec: dict, results: dict, contestants: list[dict]) -> li
     return rows
 
 
-def export_xlsx(test_dir: str | Path) -> Path:
-    """Write <test_dir>/export/scores.xlsx (sheets Cells, Columns with winner row bold, Test) and return its path."""
+def export_xlsx(test_dir: str | Path, *, data: tuple[dict, dict] | None = None,
+                out_dir: str | Path | None = None) -> Path:
+    """Write <test_dir>/export/scores.xlsx (sheets Cells, Columns with winner row bold, Test) and return its path.
+    data and out_dir as export_grid_pages's."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    root, spec, results = _load_test(test_dir)
+    root, spec, results = _load_test(test_dir, data)
     contestants, _strengths, rows, cols = _grid_axes(spec, results)
     label_of = {str(c["id"]): str(c.get("label") or c["id"]) for c in contestants}
     kinds = list(spec.get("prompt_kinds") or [])
@@ -798,7 +810,7 @@ def export_xlsx(test_dir: str | Path) -> Path:
         cv = ws_test.cell(idx, 2, v)
         cv.font = txt_font
 
-    out = root / "export" / "scores.xlsx"
+    out = (Path(out_dir) if out_dir is not None else root / "export") / "scores.xlsx"
     out.parent.mkdir(parents=True, exist_ok=True)
     wb.save(out)
     return out
@@ -809,13 +821,17 @@ def export_pdf(
     cell: int = 256,
     max_cols: int = DEFAULT_MAX_COLS,
     max_rows: int = DEFAULT_MAX_ROWS,
+    *,
+    data: tuple[dict, dict] | None = None,
+    out_dir: str | Path | None = None,
 ) -> Path:
-    """Write <test_dir>/export/report.pdf with prompt key, paginated column table and paginated grid pages."""
+    """Write <test_dir>/export/report.pdf with prompt key, paginated column table and paginated grid pages. data and
+    out_dir as export_grid_pages's."""
     from matplotlib.backends.backend_pdf import PdfPages
 
     from . import runreport as R
 
-    root, spec, results = _load_test(test_dir)
+    root, spec, results = _load_test(test_dir, data)
     contestants, _strengths, rows, cols = _grid_axes(spec, results)
     label_of = {str(c["id"]): str(c.get("label") or c["id"]) for c in contestants}
     columns = _column_lookup(results)
@@ -827,7 +843,7 @@ def export_pdf(
 
     plt = R._mpl()
     W, H = R.A4
-    out_path = root / "export" / "report.pdf"
+    out_path = (Path(out_dir) if out_dir is not None else root / "export") / "report.pdf"
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     grid_pages = _build_grid_pages(root, spec, results, cell=cell, max_cols=max_cols, max_rows=max_rows)

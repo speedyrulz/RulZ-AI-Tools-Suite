@@ -1,5 +1,7 @@
 // Page addresses of phase 2: /app/runs, /app/runs/<id>[/<view>], /app/settings (docs/new-ui-contract.md, "Pages").
 
+import { isTestAddress, parseTestPath } from './testRoute'
+
 export const VIEWS = ['overview', 'pictures', 'charts', 'maps', 'log', 'files', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 
@@ -11,7 +13,7 @@ export type Route =
   | { page: 'runs' }
   | { page: 'run'; id: string; view: View }
   | { page: 'settings' }
-  | { page: 'compare' }
+  | { page: 'compare'; test?: { where: string; id: string }; badTest?: true }
   | { page: 'place' }
 
 /** "/app/runs/history%3Aabc/charts" -> a run page. An unknown view falls back to the overview. */
@@ -20,7 +22,13 @@ export function parseRoute(path: string): Route {
   const seg = rest.split('/').filter(Boolean)
   const first = seg[0]?.toLowerCase()
   if (first === 'settings' && seg.length === 1) return { page: 'settings' }
-  if (first === 'compare') return { page: 'compare' }
+  if (first === 'compare') {
+    // "/app/compare/test/<where>/<id>": the results of a Test LoRAs test (release 4c). A test address that does not parse is
+    // "No such test" (badTest); anything else under compare is Compare.
+    const test = parseTestPath(path)
+    if (test) return { page: 'compare', test }
+    return isTestAddress(path) ? { page: 'compare', badTest: true } : { page: 'compare' }
+  }
   if (first !== 'runs') return { page: 'place' }
   if (seg.length === 1) return { page: 'runs' }
   let id = seg[1]

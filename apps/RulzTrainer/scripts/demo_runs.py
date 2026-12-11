@@ -11,6 +11,10 @@ What DIR holds (all of it lives under DIR; nothing is written anywhere else):
     history/    the Previous Runs records (history:<id>) and their kept pictures and maps
     output/     the job folders (record-less ones are local:<token>), _queue.json with two waiting runs; the folders
                 the Train page's Start makes (no trainer runs: see make_hooks)
+                output/_tests/ holds LoRA tests (queued, running, done, stopped, failed; the queued and running ones
+                are made live while serving, so Start test is refused there; a Start elsewhere only writes a status)
+    fleet/      the Fleet downloads folder of the Test LoRAs routes: 4242/_tests/ holds a finished test of the demo's
+                instance 4242 (answered by DemoRemote; nothing is contacted), 4242/<job>/ what Pick downloads
     configs/    the config files the Train page lists, loads and saves (example.yaml and demo.yaml, seeded)
     datasets/   the dataset list's folder (its .rulz_datasets.json)
     draft.json, classic_form.json, job.json   the new UI's draft, the classic page's saved settings, the live job
@@ -470,8 +474,235 @@ def build(root: Path, live: bool = False) -> dict:
         job_files(job, cfg, status_for(job, 0, 600, run_id="live-run-20261130-100000", seed=31),
                   ["[live-run] start training"])
         info["live"] = {"folder": str(job), "run_id": "live-run-20261130-100000"}
+    info["tests"] = seed_tests(root)
     write_json(root / "demo.json", info)
     return info
+
+
+# ---------------------------------------------------------------- Test LoRAs (release 4c): tests and a fake instance
+
+DEMO_INSTANCE = "4242"
+DEMO_TEST_PROMPTS = ["a portrait of elena, soft light", "elena standing in a park, full body"]
+DEMO_NO_TESTER = "Demo: the tester does not run here (no GPU is used); this test is only a demo entry."
+
+
+def demo_test_spec(tid: str, name: str, contestants: list[dict]) -> dict:
+    return {"version": 1, "test_id": tid, "name": name, "created": "2026-11-30T09:00:00Z",
+            "contestants": contestants, "soups": [], "prompts": DEMO_TEST_PROMPTS, "prompt_kinds": ["face", "body"],
+            "seeds": [1, 2], "strengths": [0.8, 1.0],
+            "render": {"width": None, "height": None, "steps": None, "cfg": None, "negative": None},
+            "scoring": {"face_refs": None, "body_refs": None, "from_contestant": "c1"}, "devices": ["cuda:0"]}
+
+
+def demo_test_cells(spec: dict, upto: int | None = None) -> list[dict]:
+    """The cells of a demo test in render order (contestant, strength, prompt, seed), the first `upto` of them."""
+    cells = []
+    for ci, c in enumerate(spec["contestants"]):
+        for s in spec["strengths"]:
+            for pi in range(len(spec["prompts"])):
+                for seed in spec["seeds"]:
+                    rnd = random.Random(f"{c['id']}-{s}-{pi}-{seed}")
+                    face = round(50 + 10 * s + 5 * ci + rnd.uniform(-3, 3), 2) if pi == 0 else None
+                    body = round(45 + 8 * s + 3 * ci + rnd.uniform(-3, 3), 2)
+                    gold = round(55 + 6 * s + rnd.uniform(-3, 3), 2) if pi == 0 else None
+                    combined = round(((face or body) + body) / 2, 2)
+                    cells.append({"contestant": c["id"], "strength": s, "prompt": pi, "seed": seed,
+                                  "image": f"images/{c['id']}/s{s:.2f}_p{pi}_seed{seed}.png",
+                                  "face": face, "body": body, "gold": gold, "combined": combined})
+    return cells if upto is None else cells[:upto]
+
+
+def demo_test_folder(d: Path, spec: dict, status: dict, upto: int | None, results: bool, complete: bool = True) -> None:
+    """A test folder as the tester writes it: spec.json, status.json, the pictures, and results.json (best strength
+    and winner by loratest's own rules)."""
+    from rulztrainer import loratest
+
+    d.mkdir(parents=True, exist_ok=True)
+    write_json(d / "spec.json", spec)
+    cells = demo_test_cells(spec, upto)
+    for i, c in enumerate(cells):
+        picture(d / c["image"], 300 + i, size=64)
+    if results:
+        order = [c["id"] for c in spec["contestants"]]
+        columns = loratest.build_columns(cells, order)
+        best, winner = loratest.pick_best(columns, order)
+        write_json(d / "results.json", {
+            "version": 1, "test_id": spec["test_id"], "complete": complete, "scale": "run", "scale_note": None,
+            "contestants": [{"id": c["id"], "label": c["label"], "lora": c["lora"], "sha256": "0" * 64, "kind": "file"}
+                            for c in spec["contestants"]],
+            "cells": cells, "columns": loratest._round_columns(columns), "best_strength": best,
+            "winner": None if winner is None else {"contestant": winner["contestant"], "strength": winner["strength"],
+                                                   "combined": winner["combined"]},
+            "render": {"width": 512, "height": 512, "steps": 20, "cfg": 3.5, "seconds": 61.2, "gpus": ["cuda:0"]}})
+    write_json(d / "status.json", status)
+
+
+def seed_tests(root: Path) -> dict:
+    """The demo's LoRA tests: on this PC one each queued, running, done, stopped (part of the pictures) and failed;
+    under the demo's Fleet downloads folder (DIR/fleet) one finished test of instance 4242, with the remote.json this
+    PC writes (run ids and the instance files it sent). The queued and running ones are made live by freshen_tests
+    when serving. Returns {name: test id} (and "instance")."""
+    import shutil
+
+    tests = root / "output" / "_tests"
+    shutil.rmtree(tests, ignore_errors=True)
+    shutil.rmtree(root / "fleet" / DEMO_INSTANCE / "_tests", ignore_errors=True)
+    elena, mia = "finished-elena-20261129-100000", "finished-mia-20261129-103000"
+    local = [{"id": "c1", "label": "Finished with probes · 000200",
+              "lora": "output/finished-elena/finished-elena_000200.safetensors",
+              "config": "output/finished-elena/config.yaml", "run_id": elena},
+             {"id": "c2", "label": "Finished, probes every 50 · final",
+              "lora": "output/finished-mia/finished-mia.safetensors", "config": "output/finished-mia/config.yaml",
+              "run_id": mia}]
+    ids = {"done": "t20261130-090000-d0e1", "stopped": "t20261130-080000-5709", "failed": "t20261130-070000-fa11",
+           "running": "t20261130-093000-a11e", "queued": "t20261130-094000-9e9e"}
+    total = 16
+    demo_test_folder(tests / ids["done"], demo_test_spec(ids["done"], "Elena against Mia", local),
+                     {"state": "done", "test_id": ids["done"], "pid": None, "done": total, "total": total}, None, True)
+    demo_test_folder(tests / ids["stopped"], demo_test_spec(ids["stopped"], "Stopped part way", local),
+                     {"state": "stopped", "test_id": ids["stopped"], "pid": None, "done": 9, "total": total}, 9, True,
+                     complete=False)
+    demo_test_folder(tests / ids["failed"], demo_test_spec(ids["failed"], "Out of memory", local),
+                     {"state": "failed", "test_id": ids["failed"], "pid": None, "done": 3, "total": total,
+                      "error": "CUDA out of memory (demo)"}, 3, False)
+    demo_test_folder(tests / ids["running"], demo_test_spec(ids["running"], "Rendering now", local),
+                     {"state": "rendering", "test_id": ids["running"], "pid": None, "done": 5, "total": total}, 5,
+                     False)
+    demo_test_folder(tests / ids["queued"], demo_test_spec(ids["queued"], "Waiting to start", local),
+                     {"state": "queued", "test_id": ids["queued"], "pid": None, "done": 0, "total": total}, 0, False)
+    vast = "vast-4242-vast-run-20261129-180000"
+    remote = [{"id": "c1", "label": "vast-run · 000200", "lora": "output/vast-run/vast-run_000200.safetensors",
+               "config": "output/vast-run/config.yaml", "run_id": vast},
+              {"id": "c2", "label": "vast-run · final", "lora": "output/vast-run/vast-run.safetensors",
+               "config": "output/vast-run/config.yaml", "run_id": vast}]
+    tid = "t20261130-060000-4242"
+    d = root / "fleet" / DEMO_INSTANCE / "_tests" / tid
+    demo_test_folder(d, demo_test_spec(tid, "On instance 4242", remote),
+                     {"state": "done", "test_id": tid, "pid": 4321, "done": total, "total": total}, None, True)
+    write_json(d / "remote.json", {"instance": DEMO_INSTANCE, "test_id": tid, "pulled": True,
+                                   "run_ids": {"c1": vast, "c2": vast},
+                                   "loras": {"c1": remote[0]["lora"], "c2": remote[1]["lora"]}})
+    return {**ids, "instance": tid}
+
+
+def freshen_tests(root: Path) -> None:
+    """Make the demo's running and queued tests live for as long as the server runs: both carry this server's own pid
+    and start time, as a real tester process writes them once it has started (a queued test whose process runs stays
+    queued; without a pid it would read as failed after loratest.QUEUED_START_GAP seconds)."""
+    info = json.loads((root / "demo.json").read_text(encoding="utf-8")).get("tests") or {}
+    tests = root / "output" / "_tests"
+    me = {"pid": os.getpid()}
+    try:
+        import psutil
+
+        me["pid_created"] = psutil.Process(os.getpid()).create_time()
+    except Exception:  # noqa: BLE001
+        pass
+    if info.get("running") and (tests / info["running"]).is_dir():
+        write_json(tests / info["running"] / "status.json",
+                   {"state": "rendering", "test_id": info["running"], **me, "done": 5, "total": 16, "eta_s": 330,
+                    "current": "c1 at 1.00, prompt 1, seed 2"})
+    if info.get("queued") and (tests / info["queued"]).is_dir():
+        write_json(tests / info["queued"] / "status.json",
+                   {"state": "queued", "test_id": info["queued"], **me, "done": 0, "total": 16})
+
+
+class DemoDone:
+    def __init__(self, out: str = "", err: str = "", code: int = 0):
+        self.stdout, self.stderr, self.returncode = out.encode(), err.encode(), code
+
+
+def demo_lora_bytes(seed: int) -> bytes:
+    header = json.dumps({"w": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}}).encode()
+    return struct.pack("<Q", len(header)) + header + struct.pack("<ff", seed, seed + 1)
+
+
+class DemoRemote:
+    """The demo's instance 4242: answers rulz_agent's commands from a table and DIR/fleet, contacts nothing. It has
+    the vast.ai record's job (vast-run) and one more; test-start and test-stop are refused (nothing runs here)."""
+
+    JOBS = ("vast-run", "other-run")
+
+    def __init__(self, root: Path, iid: str):
+        self.root, self.iid = Path(root), str(iid)
+        self.calls: list = []
+
+    def files(self, job: str) -> dict:
+        out = [{"path": f"{job}/{job}_000200.safetensors", "size": len(demo_lora_bytes(200)), "mtime": NOW - 600},
+               {"path": f"{job}/{job}.safetensors", "size": len(demo_lora_bytes(1)), "mtime": NOW - 300},
+               {"path": f"{job}/config.yaml", "size": 64, "mtime": NOW - 900}]
+        return {"base": "/workspace/RulzTrainer/output", "files": out}
+
+    def agent_json(self, *args):
+        self.calls.append(args)
+        if self.iid != DEMO_INSTANCE:
+            raise SystemExit(f"Demo: no instance {self.iid}")
+        if args[0] == "jobs":
+            return [{"job": j, "modified": NOW - i * 100, "running": False} for i, j in enumerate(self.JOBS)]
+        if args[0] == "status":
+            return {"gpus": [{"name": "RTX 5090 (demo)", "memory_total_mb": 32607}]}
+        if args[0] == "files" and len(args) > 1 and args[1] in self.JOBS:
+            return self.files(args[1])
+        if args[0] == "files":
+            return {"base": "/workspace/RulzTrainer", "files": []}
+        raise SystemExit(f"Demo: {args[0]} is not answered here")
+
+    def agent(self, *args, config=None, retry=True, timeout="auto"):
+        self.calls.append(args)
+        if args[0] == "test-status" and len(args) > 1:
+            d = self.root / "fleet" / self.iid / "_tests" / str(args[1])
+            if not (d / "status.json").is_file():
+                return DemoDone(err=f"[refused] No test named {args[1]}", code=1)
+            return DemoDone(out=(d / "status.json").read_text(encoding="utf-8"))
+        if args[0] == "test-start":
+            return DemoDone(err="[refused] Demo instance: tests are not started here (nothing is contacted).", code=1)
+        if args[0] == "test-stop":
+            return DemoDone(err="[refused] Demo instance: there is nothing to stop.", code=1)
+        return DemoDone(err=f"[refused] Demo: {args[0]} is not answered here", code=1)
+
+
+class DemoRR:
+    """The rulz_remote functions the tester's pulls and Pick's copies use, for the demo: no move going on, and a
+    "copy" that writes the demo instance's fake files into the destination (no ssh, no tar)."""
+
+    @staticmethod
+    def fleet_move_in_progress():
+        return None
+
+    @staticmethod
+    def pull_plan(files, dest):
+        return [f for f in files if not (Path(dest) / f["path"]).is_file()]
+
+    @staticmethod
+    def fetch(remote, base, files, dest, *, progress=None):
+        for rel in files:
+            target = Path(dest) / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            data = (b"job_name: demo\n" if rel.endswith(".yaml")
+                    else demo_lora_bytes(200 if rel.endswith("_000200.safetensors") else 1))
+            target.write_bytes(data)
+            if progress is not None:
+                progress(len(data), 0)
+                progress(0, 1)
+
+
+def demo_test_launch(test_dir: Path, base=None) -> int:
+    """The demo's Start test launch: no tester, no GPU; the test only gets a final status saying so."""
+    write_json(Path(test_dir) / "status.json", {"state": "failed", "test_id": Path(test_dir).name, "pid": None,
+                                                "done": 0, "total": 0, "error": DEMO_NO_TESTER})
+    return 0
+
+
+def demo_tester(root: Path, webui):
+    """Hooks.tester for the demo: webui.lt_api with every folder in DIR (the install folder DIR, the Fleet downloads
+    DIR/fleet, intruder runs DIR/output/_intruders, Previous Runs DIR/history), instance 4242 answered by DemoRemote,
+    the copies by DemoRR, and the launch by demo_test_launch."""
+    root = Path(root)
+    return webui.lt_api(base=root, pulls=lambda: root / "fleet",
+                        targets=lambda: [(DEMO_INSTANCE, f"Instance {DEMO_INSTANCE} · demo · RTX 5090")],
+                        remote_of=lambda iid: DemoRemote(root, iid), launch=demo_test_launch,
+                        intruders=root / "output" / "_intruders", gpus=lambda: [("cuda:0", "GPU 0: demo, 24 GB")],
+                        history_root=lambda: root / "history", on_instance=lambda: False, rr=DemoRR)
 
 
 def start_live(root: Path, info: dict) -> subprocess.Popen:
@@ -638,6 +869,7 @@ def make_hooks(root: Path, info: dict | None = None, patch=None):
     - the job (jobs.JOB, which webui's Start lock, Stop and Kill read): its job file is DIR/job.json, so Stop and Kill
       act on the demo's live stand-in and never on a real run of this PC; h.job is that same JOB;
     - webui.FORM_FILE (Send to / Bring from the classic page): DIR/classic_form.json;
+    - webui.PROBE_PRESETS_FILE (the user's probe prompt presets, Test LoRAs' prompt presets): DIR/configs/;
     - webui.DATASETS_ROOT (the dataset list and "add a folder"): DIR/datasets;
     - webui.AUTOSTOP and webui.AFTER_QUEUE: the demo's;
     - modellink.TOKEN_FILE (the Civitai token): DIR/home/civitai_token.json, CIVITAI_TOKEN removed;
@@ -669,7 +901,8 @@ def make_hooks(root: Path, info: dict | None = None, patch=None):
                         ("watched", {}), ("killed_pids", set())):
         patch.setattr(job, name, value)
     for name, value in (("QUEUE", queue), ("FORM_FILE", root / "classic_form.json"),
-                        ("DATASETS_ROOT", root / "datasets"), ("AUTOSTOP", autostop), ("AFTER_QUEUE", after)):
+                        ("DATASETS_ROOT", root / "datasets"), ("AUTOSTOP", autostop), ("AFTER_QUEUE", after),
+                        ("PROBE_PRESETS_FILE", root / "configs" / "probe_presets.json")):
         patch.setattr(webui, name, value)
     patch.setattr(modellink, "TOKEN_FILE", root / "home" / "civitai_token.json")
     patch.delenv("CIVITAI_TOKEN", raising=False)
@@ -740,6 +973,14 @@ def make_hooks(root: Path, info: dict | None = None, patch=None):
     h.config_path_guard = demo_path_guard(root)
     notifier = DemoNotifier()  # (sends nothing: the settings' test message is recorded in notifier.sent)
     h.notifier = lambda: notifier
+    # ---- phase 4 release 4c (Test LoRAs): every folder in DIR, instance 4242 answered here, no tester launched. The
+    # model cleanup lock every start takes and the classic tester's own defaults point into DIR as well.
+    from rulztrainer import modelstore
+
+    patch.setattr(modelstore, "LOCK_FILE", root / "output" / "_model_cleanup.lock")
+    patch.setattr(webui, "lt_root", lambda: root / "output" / "_tests")
+    patch.setattr(webui, "lt_pulls_root", lambda: root / "fleet")
+    h.tester = demo_tester(root, webui)
     return h
 
 
@@ -750,6 +991,8 @@ def serve(root: Path, port: int, live: bool) -> None:
     info = json.loads((root / "demo.json").read_text(encoding="utf-8"))
     if live and info.get("live"):
         start_live(root, info)
+    if info.get("tests"):
+        freshen_tests(root)
     hooks = make_hooks(root, info)
     import uvicorn
     from fastapi import FastAPI

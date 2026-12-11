@@ -18,6 +18,14 @@ from rulztrainer import loratest  # noqa: E402
 CONFIG = "job_name: {name}\nmodel_arch: flux\nmodel_path: m\nnetwork_type: lora\nlora_rank: 16\n"
 
 
+@pytest.fixture(autouse=True)
+def _own_cleanup_lock(tmp_path, monkeypatch):
+    """lt_start takes modelstore's model cleanup lock, which lives in the real output/ folder: here it is tmp's."""
+    from rulztrainer import modelstore
+
+    monkeypatch.setattr(modelstore, "LOCK_FILE", tmp_path / "_model_cleanup.lock")
+
+
 def _job(root: Path, name: str, files=("final", "best", "step")) -> Path:
     d = root / "output" / name
     d.mkdir(parents=True)
@@ -495,14 +503,17 @@ def test_remote_start_shows_the_instances_refusal_verbatim_and_follows_a_started
     assert refusing.calls[0][0] == ("test-start",) and refusing.calls[0][2] is False  # never retried
     assert json.loads(refusing.calls[0][1])["contestants"][0]["lora"] == "output/j/j.safetensors"
     assert not (pulls / "42").exists()
-    junk = FakeRemote({"test-start": FakeDone(out="not json")})
-    assert webui.lt_remote_start(junk, 42, spec, pulls)[0] is None
+    junk = FakeRemote({"test-start": FakeDone(out="not json")})  # a success it could not read: may have started
+    tid, msg = webui.lt_remote_start(junk, 42, spec, pulls)
+    assert tid == json.loads(junk.calls[0][1])["test_id"] and msg.startswith("May have started")
+    assert json.loads((pulls / "42" / "_tests" / tid / "remote.json").read_text(encoding="utf-8"))["unconfirmed"]
     good = FakeRemote({"test-start": FakeDone(out=json.dumps({"test_id": "t20261122-140000-beef", "state": "queued"}))})
     tid, msg = webui.lt_remote_start(good, 42, spec, pulls)
     assert tid == "t20261122-140000-beef" and "instance 42" in msg
     dest = pulls / "42" / "_tests" / tid
     mark = json.loads((dest / "remote.json").read_text(encoding="utf-8"))
-    assert mark == {"instance": "42", "test_id": tid, "pulled": False, "run_ids": {"c1": None}}
+    assert mark == {"instance": "42", "test_id": tid, "pulled": False, "run_ids": {"c1": None},
+                    "loras": {"c1": "output/j/j.safetensors"}}  # the instance file this PC sent (Pick downloads it)
     assert json.loads((dest / "spec.json").read_text(encoding="utf-8"))["test_id"] == tid
     # a local precheck refusal never reaches the instance
     silent = FakeRemote({})
@@ -825,9 +836,9 @@ def test_validation_is_cached_by_the_built_spec_not_its_name():
     # the tab validates off the event loop and not again on the timer
     src = Path(webui.__file__).read_text(encoding="utf-8")
     assert "await run.io_bound(lt_validate, spec)" in src
-    assert "await run.io_bound(lambda: lt_start(" in src
+    assert "await run.io_bound(lambda: lt_start_local(" in src
     body = src[src.index("    def current() -> tuple"):src.index("    async def validate_async")]
-    assert "lt_validate(" not in body and "st[\"val\"]" in body
+    assert "lt_validate(" not in body and "st[\"val\"]" in body and "lt_form_spec(" in body
 
 
 def test_remote_follow_does_not_depend_on_the_open_tab():

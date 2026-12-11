@@ -11,6 +11,7 @@ import {
 import { BlindChooser, BlindView, Started } from './BlindCompare'
 import { PickPanel } from './ComparePick'
 import { YourVotes } from './YourVotes'
+import { TestLorasPanel } from './TestLoras'
 import { PictureGrid, PicRun } from './ComparePictures'
 import { readSmooth } from './ChartsView'
 import { groupInt } from './format'
@@ -100,6 +101,7 @@ export function ComparePage() {
   const [pick, setPick] = useState<string | null>(null)
   // Blind compare: the chooser, then the blind view; Your votes is read again when a session closes
   const [blind, setBlind] = useState<'choose' | Started | null>(null)
+  const [tests, setTests] = useState(false)
   const [votesOpen, setVotesOpen] = useState(true)
   const [votesVersion, setVotesVersion] = useState(0)
 
@@ -172,6 +174,9 @@ export function ComparePage() {
         <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={!active.length} title="Vote on two sides' probe pictures with the names hidden" onClick={() => setBlind('choose')}>
           <I.EyeOff className="rz-icon" aria-hidden />Blind compare
         </button>
+        <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" title="Render the same prompts with each run's file at several strengths, and score them" onClick={() => setTests(true)}>
+          <I.FlaskConical className="rz-icon" aria-hidden />Test LoRAs
+        </button>
       </div>
       {listFailed && (
         <p className="cp-banner" role="alert">
@@ -232,6 +237,7 @@ export function ComparePage() {
             window.setTimeout(() => document.getElementById('cp-votes')?.scrollIntoView({ block: 'start' }), 50)
           }} />
       )}
+      {tests && <TestLorasPanel runs={active.map((e) => ({ id: e.id, name: nameOf(e.id), slot: e.slot }))} step={step} search={search} onClose={() => setTests(false)} />}
       {pickRun && <PickPanel id={pickRun.id} name={pickRun.name} look={slotLook(pickRun.slot)} answer={pickRun.answer} step={step} onClose={() => setPick(null)} />}
     </div>
   )

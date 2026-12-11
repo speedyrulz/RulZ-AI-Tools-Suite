@@ -9,6 +9,7 @@ import { PlacePage } from './pages'
 import { RunsPage } from './RunsPage'
 import { RunPage } from './RunPage'
 import { ComparePage } from './ComparePage'
+import { NoSuchTest, TestPage } from './TestPage'
 import { Toasts } from './Toasts'
 import { SettingsPage } from './SettingsPage'
 import { TrainPage } from './TrainPage'
@@ -81,7 +82,9 @@ export function App() {
         {route.page === 'runs' && <RunsPage />}
         {route.page === 'run' && <RunPage key={route.id} id={route.id} view={route.view} />}
         {route.page === 'settings' && <SettingsPage />}
-        {route.page === 'compare' && <ComparePage />}
+        {route.page === 'compare' && !route.test && !route.badTest && <ComparePage />}
+        {route.page === 'compare' && route.badTest && <NoSuchTest />}
+        {route.page === 'compare' && route.test && <TestPage key={`${route.test.where}/${route.test.id}`} where={route.test.where} id={route.test.id} />}
         {onTrain && <TrainPage />}
         {route.page === 'place' && !onTrain && <PlacePage place={place} pill={pill} showRun={false} stale={stale} loading={loading} />}
       </main>

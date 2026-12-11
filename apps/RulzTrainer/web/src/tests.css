@@ -1,0 +1,80 @@
+/* Test LoRAs (phase 4, release 4c): the panel on the Compare page and the results page. Tokens only: the run colours are --chart-1 .. --chart-6; no raw colour values here.
+   Sizes use the guide's tokens (--space-*, --radius-*, --control-*, --text-*). Raw values left because the guide has no token for them: the panel width (480px), the grid's label and column widths (168px, 164px; 120px, 150px on a phone), the line swatch (28x8px, the size of Compare's cp-line), the prompt kind select (100px), the prompt box minimum height (64px), the results scroll height (100vh - 220px), 1px borders and 2px or 3px outlines and top borders. */
+
+/* the panel: a side panel of 480 px (cp-panel), a full-screen sheet on a phone (cp-panel's own rule) */
+.cp-panel.tl-panel { width: min(480px, 100vw); }
+.tl-body { gap: var(--space-4); }
+.tl-step { margin: 0; }
+.tl-sec { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.tl-h { margin: 0; font: var(--text-card-title); }
+.tl-group { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); min-width: 0; }
+.tl-group[data-off] { border-style: dashed; color: var(--muted); }
+.tl-group__h { display: flex; align-items: center; gap: var(--space-2); min-width: 0; font: var(--text-ui); }
+.tl-group__h b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-swatch { display: inline-block; width: 28px; height: 8px; flex: none; }
+.tl-reason { margin: 0; color: var(--faint); font: var(--text-caption); overflow-wrap: anywhere; }
+.tl-pick { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.tl-pick__row { display: flex; align-items: center; gap: var(--space-2); }
+.tl-pick__row .rz-select { flex: 1 1 auto; min-width: 0; }
+.tl-drives { display: inline-flex; align-items: flex-start; gap: var(--space-1); color: var(--muted); font: var(--text-caption); }
+.tl-prompt { display: flex; flex-direction: column; gap: var(--space-1); }
+.tl-prompt__row { display: flex; align-items: center; gap: var(--space-2); }
+.tl-kind { width: 100px; height: var(--control-sm); }
+.tl-text { height: auto; min-height: 64px; padding: var(--space-2) var(--space-3); resize: vertical; line-height: 1.4; font-family: inherit; }
+.tl-addrow { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.tl-addrow .rz-select { flex: 1 1 160px; min-width: 0; }
+.tl-two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+.tl-wide { grid-column: 1 / -1; margin: 0; }
+.tl-soups summary { cursor: pointer; font: var(--text-card-title); }
+.tl-soup { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); font: var(--text-ui); }
+.tl-soupadd { display: flex; flex-direction: column; gap: var(--space-1); align-items: flex-start; }
+.tl-gpu { display: flex; align-items: center; gap: var(--space-2); font: var(--text-ui); cursor: pointer; }
+.tl-gpu input { accent-color: var(--accent); }
+.tl-gpu[data-off] { color: var(--muted); cursor: not-allowed; }
+.tl-check { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); }
+.tl-check p { margin: 0; }
+.tl-count { font: var(--text-ui); }
+.tl-driver { margin: 0; overflow-wrap: anywhere; }
+.tl-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-1); }
+.tl-test { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); color: var(--text); text-decoration: none; font: var(--text-ui); }
+.tl-test:hover { border-color: var(--border-strong); }
+.tl-test:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tl-test__name { font-weight: 600; overflow-wrap: anywhere; }
+.tl-foot { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border); background: var(--panel-2); }
+.tl-foot p { margin: 0; }
+.tl-foot .rz-btn { align-self: flex-end; }
+.tl-dl { display: flex; flex-direction: column; gap: var(--space-1); }
+
+/* the results page */
+.tr-title { margin: 0 var(--space-2) 0 0; font: var(--text-md-h2); min-width: 0; overflow-wrap: anywhere; }
+.tr .cp-body > .rp-card { flex: none; }
+.tr-progress { display: flex; flex-direction: column; gap: var(--space-2); }
+.tr-progress__row { display: flex; align-items: baseline; gap: var(--space-3); flex-wrap: wrap; font: var(--text-ui); }
+.tr-current { overflow-wrap: anywhere; }
+.tr-contact { margin: 0; color: var(--muted); font: var(--text-ui); }
+.tr-note { margin: 0; overflow-wrap: anywhere; }
+.tr-summary { display: flex; flex-direction: column; gap: var(--space-1); }
+.tr-summary p, .tr-hint { margin: 0; }
+.tr-winner { font: var(--text-card-title); }
+.tr-warn { color: var(--warn-text); font: var(--text-ui); }
+.tr-exports { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.tr-scroll { overflow: auto; max-height: calc(100vh - 220px); }
+.tr-grid { --tr-label: 168px; --tr-col: 164px; display: grid; grid-template-columns: var(--tr-label) repeat(var(--tr-cols), var(--tr-col)); gap: 0 var(--space-2); min-width: min-content; }
+.tr-corner { position: sticky; left: 0; top: 0; z-index: 4; display: flex; align-items: flex-end; padding: var(--space-2) var(--space-3); background: var(--panel-2); border-bottom: 1px solid var(--border); font: var(--text-caption); color: var(--muted); }
+.tr-head { position: sticky; top: 0; z-index: 3; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; padding: var(--space-2) var(--space-3); background: var(--panel-2); border-bottom: 1px solid var(--border); border-top: 3px solid var(--border); }
+.tr-head[data-first] { border-left: 1px solid var(--border); }
+.tr-head__name { display: flex; align-items: center; gap: var(--space-2); min-width: 0; max-width: 100%; }
+.tr-head__name b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font: var(--text-ui); font-weight: 600; line-height: 1.3; }
+.tr-head__meta { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; font: var(--text-caption); color: var(--muted); }
+.tr-row { display: contents; }
+.tr-label { position: sticky; left: 0; z-index: 2; display: flex; flex-direction: column; gap: var(--space-0\.5); padding: var(--space-2) var(--space-3); background: var(--panel); border-bottom: 1px solid var(--border); font: var(--text-caption); overflow-wrap: anywhere; }
+.tr-cell { padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
+.tr-scores tr[data-winner] th, .tr-scores tr[data-winner] td { background: var(--accent-soft); }
+
+@media (max-width: 767.98px) {
+  .tr-grid { --tr-label: 120px; --tr-col: 150px; }
+  .tr-scroll { max-height: none; }
+  .tr-title { flex: 1 1 100%; }
+  .tl-two { grid-template-columns: minmax(0, 1fr); }
+  .tl-foot { padding: var(--space-3); }
+}
