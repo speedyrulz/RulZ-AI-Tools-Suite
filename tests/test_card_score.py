@@ -695,7 +695,9 @@ def test_a_records_network_references_are_never_looked_up(demo, monkeypatch):
     unc = "\\\\evil-host\\share\\face.png"
     rec = run.record
     key = "config_all" if isinstance(rec.get("config_all"), dict) else "config"
-    monkeypatch.setitem(rec, key, {**(rec.get(key) or {}), "face_refs": [unc, "//evil-host/share/b.png"],
+    monkeypatch.setitem(rec, key, {**(rec.get(key) or {}),
+                                   "face_refs": [unc, "//evil-host/share/b.png", "\\??\\UNC\\evil-host\\s\\c.png",
+                                                 "\\\\?\\UNC\\evil-host\\s\\d.png", "\\evil-host\\e.png"],
                                    "body_refs": []})
     real_exists = Path.exists
 
@@ -707,9 +709,12 @@ def test_a_records_network_references_are_never_looked_up(demo, monkeypatch):
     monkeypatch.setattr(demo.ui.resolver, "resolve", lambda rid, _r=demo.ui.resolver.resolve: (
         run if rid == demo.run else _r(rid)))
     out = demo.call("POST", "/compare/score-folders/check", {"runs": [demo.run], "refs": {"from": demo.run}}).json()
-    assert any("network paths, not looked up" in m for m in out["refs"]["missing"])
+    assert any("5 reference(s)" in m and "not looked up" in m for m in out["refs"]["missing"])
     assert "evil-host" not in json.dumps(out)
-    assert scoreroutes.record_network_path(unc) and not scoreroutes.record_network_path("C:\\x\\face.png")
+    assert scoreroutes.record_network_path(unc)
+    if os.name == "nt":
+        assert not scoreroutes.record_network_path("C:\\x\\face.png")
+        assert scoreroutes.record_network_path("\\??\\C:\\x.png") and scoreroutes.record_network_path("x\\face.png")
 
 
 def link_dir(target: Path, link: Path) -> None:
