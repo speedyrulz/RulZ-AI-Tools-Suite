@@ -30,6 +30,12 @@ button { font: inherit; color: inherit; }
 .rz-icon-lg { width: 22px; height: 22px; }
 
 /* ---------- top bar: 48 px ---------- */
+.rz-head { min-width: 0; }
+/* the GPUs and memory under the top bar (GpuBar.tsx), on every page; one scrolling line on a phone */
+.rz-gpubar { padding: var(--space-1\.5) var(--space-4); border-bottom: 1px solid var(--border); background: var(--bg); }
+@media (max-width: 767px) {
+  .rz-gpubar { flex-wrap: nowrap; overflow-x: auto; padding: var(--space-1\.5) var(--space-3); scrollbar-width: none; }
+}
 .rz-top { position: relative; z-index: 30; display: flex; align-items: center; gap: var(--space-3); height: var(--topbar); padding: 0 var(--space-4); background: var(--bg); border-bottom: 1px solid var(--border); min-width: 0; }
 .rz-brand { display: flex; align-items: center; gap: var(--space-2\.5); text-decoration: none; flex: none; border-radius: var(--radius-md); }
 .rz-brand img { height: 24px; width: auto; }

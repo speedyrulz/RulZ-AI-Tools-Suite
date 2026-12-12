@@ -3355,3 +3355,161 @@ Train > Dataset > Scan dataset; Train > Dataset > Analyse faces & preview crops;
 faces; Train > Likeness > Check body references; Train > Likeness > Preview region maps; Train > Model > Download /
 verify model and Download now; Train > Likeness > Probe prompt presets (pick, save, replace, delete); Wizard > Check my
 photos (Scan dataset in Guided's photo step: the Dataset tab's scan with thumbnails; the Wizard's own summary, photos / captioned / typical size, is Guided's existing "Photos" fact line).
+
+## Parity release 4.105.0, slice J: block boxes and Browse for paths (Train)
+
+### Draft: the block count
+`GET /draft` and every draft answer: `fields.lora_blocks.blocks` (int, only on that field) is the number of blocks of the
+model the form names, the classic page's `n_blocks` (`rules.family_blocks(preset, model_path, effective family)`: the
+family's `N_BLOCKS`, 40 for an Anima 2.9B path). It follows the preset and a custom path. Left out when it cannot be
+told. The page draws one tick box per block (0 .. blocks-1) under the Blocks text box, and nothing without it.
+
+### The block boxes (web only)
+Presets All, None, First half, Second half, Middle, Even, Odd, Invert (the classic's), and one tick box per block, two-way
+with `lora_blocks`: a tick writes the compact text (`6-13`, `0-5,8`, `none`; every block ticked: empty), a preset writes
+the same text, except All, which writes `all` (classic `set_blocks`); typing moves the ticks (empty and `all` = every
+box); a text the trainer cannot read leaves the boxes as they were. `still_lora_blocks` has no boxes in classic: none here.
+
+### Browse routes (`rulztrainer/app/browseroutes.py`, `register(api, ui, json_body=, no_store=)`)
+All plain defs (worker pool). Classic functions through `Hooks.classic` (fixed names `list_folder`, `file_suffixes`,
+`browse_shortcuts`, `dialog_start_dir`, `_relative`, `ROOT`, `BROWSE_LIMIT`); missing: 503 `unavailable`. Paths in
+answers use forward slashes.
+- `POST /browse/pick` {kind: "file"|"dir", initial?}: native dialog (`Hooks.tk_dialog`). Local only (403 `local_only`).
+  503 `no_dialog` (no desktop or the dialog failed: the page opens its own browser), 409 `busy` (one dialog at a time).
+  Answer {picked, path, value}; cancelled: {picked: false, path: "", value: ""}.
+- `POST /browse/list` {kind, path?, initial?, all?}: any device. {path, parent|null, folders[{name,path}],
+  files[{name,path,size}], error, limit, limited, types (".safetensors" for a file pick, else null), all, shortcuts}.
+  Same reach as the classic in-page browser: any folder the server can read, dot names hidden, at most BROWSE_LIMIT
+  (2000) of each kind, files filtered to `.safetensors` unless `all`. The classic browser has no further limit, so
+  neither has this one; it is a POST, so the page token is needed. 404 `not_found` for a path that is not a folder.
+- `POST /browse/choose` {kind, path}: checks the pick exists (file or folder) and answers {path, value}; `value` is
+  what goes in the box (`webui._relative`: relative to the app folder when inside it).
+
+### What the page shows
+A Browse icon button beside every `file` / `folder` control of the settings (the classic `path_field` set: output
+folder, diffusion model / low-noise expert / text encoder / VAE files, tokenizer folder, training adapter, resume
+weights and state folder, Turbo LoRAs, sampling model and LoRA, regularisation folder), beside each LoRA file of
+Merge LoRAs, and beside the dataset "Add a folder" box (picks and adds). Viewer on this PC with a desktop: native
+dialog; otherwise (phone, vast.ai page, no display): a dialog with Up, a Folder box, place buttons, folders, files
+(All files switch), Cancel and Select. The value goes into the box and the draft is saved like a typed value.
+
+### Feature-map rows ticked
+Train > Blocks: preset buttons and per-block boxes; Train > path settings: Browse button (file / folder).
+
+## Parity release: Train readouts (slice K)
+
+The classic Train tab prints a few readouts under settings and puts a few shortcut buttons beside them. The new UI now
+has them all (parity items 2 to 7). Source: `rulztrainer/app/extrasroutes.py`, `web/src/SettingExtras.tsx`,
+`settingExtrasModel.ts`, `settingExtras.css`. `TrainHelpers.HelpersAfter` makes the one call
+(`<SettingExtras itemId shown />`); where each extra sits uses the helper buttons' rule: after the first of its anchor
+settings that the card shows, so it is drawn once.
+
+### `GET /api/v1/train/extras?parts=steps,alpha,clean,sample`
+
+Read-only, any device, no token, plain `def`. No route of this slice is local-only: a shortcut changes the draft, which
+any device may. Answer:
+
+```json
+{"id": "...", "rev": 12, "family": "krea2",
+ "steps": "About 6.5 epochs: 124 photos per epoch (repeats counted), 8 per step.",
+ "alpha": {"text": "LoRA alpha 8 at rank 32 scales each update by 8/32 ...", "warn": false},
+ "clean": "These timestep settings put 38% of steps at the clean end on their own.",
+ "sample": "= 4096 x 4096, saved at 2048 x 2048",
+ "presets": {"clean": [{"id": "slide", "label": "Slide", "value": "60:7:30:8:3", "tip": "..."}],
+             "h3_likeness": {"label", "tip", "note", "family": "minimax_h3_image", "set": {"clean_share": "...", ...}} | null,
+             "still": {"targets": ["ffn_up_gate", "ffn_down"], "tip": "..."}}}
+```
+
+- `parts` (comma list of `steps`, `alpha`, `clean`, `sample`; default all four) picks the readouts worked out; the others
+  are left out of the answer. Another word is 400 `bad_request`. `presets` is in every answer.
+- Every number is the classic function's, read through `Hooks.classic` (fixed names; a missing one gives `""` / null,
+  and no preset button): `steps_readout`, `dataset_counts`, `aspect_size`, `clean_share_hint`, `wizard_recommendations`
+  (falls back to `guide.wizard_recommendations`), `CLEAN_SLIDE`, `CLEAN_SLIDE_MUON`, `CLEAN_SLIDE_FT`, `CLEAN_H3_IMAGE`,
+  `H3_LIKENESS_RECIPE`. `config.alpha_lr_note` and `config.STILL_FFN_TARGETS` are imported (they never needed the page).
+  Tests compare each text with the classic function's answer for the same values.
+- `steps`: from the draft's ticked dataset rows (repeats, "samples per epoch"), batch size, gradient accumulation, the
+  devices (counted only while Multi-GPU is `data_parallel`) and Auto crops (says "automatic crops are not counted"). A
+  ticked folder that cannot be counted makes it `""`, as the classic page waits. The summary panel already prints the
+  same text (`notes.steps`), so the new UI shows it in both places, as the classic page does. A folder's picture count is
+  kept 8 s. No path is in the answer.
+- `alpha`: null while alpha equals rank (and Scale LR is off); `warn` is true when the equivalent learning rate is far from
+  the recommended one (the classic `rz-warn`).
+- `clean`: the classic hint, including "Check the clean-end share: ..." (a schedule that cannot be read) and "This model has
+  no reference timestep recipe: pick another timestep sampling." Kept per config (the solve is not cheap).
+- `sample`: `= W x H` from Sample aspect ratio and Sample resolution, plus `, saved at w x h` when Save samples at 1/n size
+  is above 1.
+- `family`: the config's `arch_name()` (null when the form holds no config), used for the MiniMax-H3-Image button when the
+  draft has no Guide family.
+
+### What the page shows
+
+| After the setting | Extra | Where the classic page has it |
+| --- | --- | --- |
+| Steps | the steps-to-epochs line | under the steps row (and in the summary) |
+| Scale LR to alpha = rank (else Learning rate) | the alpha note, as a warning when far from the recommendation | above the checkbox |
+| Clean-end share | Slide, Slide Muon, Slide FT, H3 Image 40, and H3 Image likeness for MiniMax-H3-Image; the readout under them | the row of buttons and the hint |
+| Save samples at 1/n size (else Sample aspect ratio) | "Sample size = 1024 x 1024, saved at 512 x 512" | the label after the choices |
+| Blocks photos train (else Layers photos train) | Feed-forward only, Clear | the two buttons in "Photos in a video dataset" |
+
+- A button writes through `draftStore.set` like a typed value (one PATCH after the other, in the recipe's order).
+  Slide etc. write `clean_share`; Feed-forward only writes `still_lora_targets`; Clear writes `still_lora_targets: []` and
+  `still_lora_blocks: ""`; H3 Image likeness writes the classic recipe (`clean_share`, `optimizer`, `learning_rate`,
+  `automagic_max_lr`, `resolutions`, `timestep_sampling`) and toasts the classic note. A button whose setting is greyed
+  out is disabled; one whose value is in force is `aria-pressed`. The photo shortcuts show only where the setting shows
+  (video families), by the draft's visibility table.
+- The readouts follow the draft: asked once at mount, again 350 ms after the draft's rev changes, the old text kept until
+  the new one is in. A server without the route (404, 503) shows nothing.
+- Phone: the same rows at full width; the preset buttons share the width two to a line.
+
+### Registering the route
+
+`api.py`, next to the other routers (before the catch-all): `extrasroutes.register(api, ui, no_store=NO_STORE)` (and add
+`extrasroutes` to the `from . import (...)` list).
+
+### Feature-map rows this ticks
+
+Parity items 2 (photo-training layer shortcuts), 3 (clean-end presets), 4 (clean-end readout and checks), 5 (steps to
+epochs), 6 (alpha vs rank note), 7 (sample size readout).
+
+## Parity release 4.105.0, slice L: Suggest prompts, the racer grid and the race summary
+
+Server module `rulztrainer/app/raceextrasroutes.py` (registered from api.py: `raceextrasroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)`). Both routes only read and change no draft or file, so neither is local-only; the writes that follow (the sample prompts, the race rows) go through the draft's PATCH as every other edit.
+
+### POST /api/v1/suggested-prompts
+Body `{"goal"?, "trigger"?, "focus"?}`: goal is one of the Guide's goals or null, trigger is text (at most 400 characters, trimmed), focus is one of the five focuses (default `face_focus`). Answer `{"prompts": [...], "text": "a\nb\nc"}`: exactly what the classic Wizard's Suggest prompts writes (`guide.suggested_prompts`, the function webui imports; the classic joins it with newlines). 400 `bad_request` for a wrong type, an unknown goal or focus, or a key it does not take.
+
+### GET /api/v1/race/summary
+Query `rows` (0 to 64) and `steps`, `probe_every`, `race_warmup_probes`, `race_patience` (whole numbers), `race_drop_lowest`, `race_follow`, `race_pick`, `race_patience_drop`, `race_patience_rising` (`true` / `false`). A missing number is 0 and a missing switch is off. Answer `{"text"}`: `webui.race_summary_text` (reached through `Hooks.classic("race_summary_text")`), the classic Train tab's live line on how long the race runs ("Add at least two configurations.", "Set 'Probe every N steps'...", the relay, drop-lowest and no-drop texts, the patience tail, "Steps must be ..."). 400 for a value of the wrong type, 503 `unavailable` when the hook is absent. A GET so a page that polls it adds no POST to the draft's write traffic.
+
+### The page
+- **Guided view**: in the step that holds Sample prompts, a Suggest prompts button (lightbulb) with one line of text. It sends the Guide's goal and focus and the Trigger word box. A box that is empty (or already holds the suggestions) is written at once; a box with other text asks "Replace your sample prompts?" showing the suggestions, with Keep mine / Replace them (the classic replaced without asking). The write is the draft's ordinary change to `sample_prompts` (a note says what was done).
+- **Race editor** (Train, Experiment, Race configurations): a Fill a grid button beside Add configuration opens a small form: Racers (2 to 8), a find box and the settings the editor offers in their groups, with a tick for each. Create the racers makes that many configurations, each holding a pair for every ticked setting with the draft's base value, named base, r2, r3 (as the classic; a taken name is skipped). Needs at least one setting. With configurations already in the editor it asks: Keep mine, no grid / Add after mine / Replace mine; nothing is removed unless Replace. The rows are written as the editor writes them (one change, to `race_configs`).
+- **Race length**: under the editor the classic's line, kept live (asked 250 ms after the configuration count or a race setting changes). Shown with a remote browser too; nothing is shown when the server has no text.
+- Phone: the form and its buttons take the full width; the settings list is one column.
+
+### Feature-map rows ticked
+Wizard: Suggest prompts; Wizard: racer count and "what differs" grid; Train tab: race-length summary.
+
+## Parity 4.105.0, the owner's test round: pages keep what they showed, and smaller fixes
+
+- **Tabs remember where you were** (`router.ts` `rememberAddress` / `tabHref`, `nav.ts`): each place's tab goes back to
+  the last address seen inside it (path and query: an open run and its view, an open dataset, Compare's picks, a Train
+  section). Clicking the tab of the place you are in goes to its start. Kept in memory until the browser page reloads.
+- **Pages keep their data and choices** (`kept.ts`): `KeptCache<T>` keeps the last answer per key (bounded, 20 keys by
+  default) with a per-key generation, so only the newest read of a key may write it, a live update outranks a read in
+  flight, and a late 404 never deletes a newer answer (`dropIf`). `useKept(key, init)` keeps an on-screen choice per key
+  (200 keys, least recently used dropped). Used by the runs list and Fleet queue, the run page's status, pictures, log,
+  maps, files and settings, Compare and the LoRA tests, Train's schema, options and datasets list, GPUs routes, the
+  Datasets list, a dataset's pictures and look scores, and Settings. A page draws the kept answer at once and reads
+  again behind it. Hidden pages are still unmounted (live topics cost nothing for them). Not kept on purpose: caption
+  edits and uploads (their own stores), unsaved Train settings, rent dialogs and search offers, the sends list, keys.
+- **The GPUs bar** (`GpuBar.tsx`): every GPU's VRAM and load and the PC's memory under the top bar on every page, from
+  the live `gpus` topic; nothing until the first reading; one scrolling line on a phone. The run Overview keeps only its
+  second-GPU note.
+- **Save as a config file** (`TrainConfigMenu.tsx` `configSavePath`): a bare name is saved as `configs/<name>.yaml`; a
+  typed folder or `.yaml` / `.yml` ending is kept; empty still means `configs/<job name>.yaml`.
+- **Switch names** (`train.css` `.tf--inline`): a switch's name keeps room for whole words in a narrow column; the
+  badges, marks and the switch move to the next line instead.
+- **Review fixes:** `/api/v1/train/extras` reads the values, config, id and revision in one snapshot under the draft's
+  lock; Suggest prompts asks about text typed while the suggestions were on their way; the Browse dialog and Suggest
+  prompts survive React StrictMode.

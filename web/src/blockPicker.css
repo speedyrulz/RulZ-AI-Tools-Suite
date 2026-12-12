@@ -1,0 +1,14 @@
+/* The block boxes under the Blocks setting. Tokens only (the guide's spacing, type and colours); every rule starts at a
+   .bp class. The grid wraps: as many boxes to a row as fit, so a phone gets fewer. */
+.bp { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-2); min-width: 0; }
+.bp__presets { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.bp__lead { font-size: 12px; margin-right: var(--space-1); }
+.bp__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(3.5rem, 1fr)); gap: 0 var(--space-2); }
+.bp__cell { display: flex; align-items: center; gap: var(--space-1\.5); min-height: 32px; font-size: 12px; color: var(--text); cursor: pointer; font-variant-numeric: tabular-nums; min-width: 0; }
+.bp__cell--off { opacity: .55; cursor: not-allowed; }
+.bp__count { margin: 0; font-size: 12px; }
+
+@media (pointer: coarse), (max-width: 699.98px) {
+  .bp__grid { grid-template-columns: repeat(auto-fill, minmax(4.25rem, 1fr)); }
+  .bp__cell { min-height: var(--control-lg); }
+}

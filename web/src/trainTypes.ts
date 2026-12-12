@@ -185,6 +185,8 @@ export interface DraftField {
   shows?: { edit?: boolean; probe?: boolean; expert?: boolean }
   /** `race_configs`: the server's check text per row ('' for none). A notice, not a refusal. */
   checks?: string[]
+  /** `lora_blocks`: how many blocks the picked model has (the block boxes' count; follows the model). */
+  blocks?: number
 }
 
 export interface DraftIssue {

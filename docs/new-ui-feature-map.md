@@ -43,6 +43,16 @@ new UI.
 | Train > Likeness | Preview reference faces, Check body references, Preview region maps | Beside Face score model, the body settings, the loss weights | parity | done (4.105.0) |
 | Train > Model | Download / verify model, Download now | Beside Model path and the file format | parity | done (4.105.0) |
 | Train > Likeness | Probe prompt presets: pick, save, delete | Under each probe prompt | parity | done (4.105.0) |
+| Train > Adapter | Block presets and one tick box per block (`lora_blocks`) | Under Blocks (empty = all) | parity | done (4.105.0) |
+| Every path box (`path_field` W:5592) | Browse: the native dialog on this PC, the in-page server browser elsewhere | Beside each file/folder setting, Merge LoRAs rows, Add folder | parity | done (4.105.0) |
+| Train > Training | Clean-end schedule presets (Slide, Slide Muon, Slide FT, H3 Image 40, H3 Image likeness) and readout | Under Clean-end share | parity | done (4.105.0) |
+| Train > Training | Steps-to-epochs readout | Under Steps | parity | done (4.105.0) |
+| Train > Training | Alpha vs rank note | Under Scale LR to alpha | parity | done (4.105.0) |
+| Train > Previews | Sample size readout | Under the sample size settings | parity | done (4.105.0) |
+| Train > Photos in a video dataset | Feed-forward only, Clear | Under Blocks photos train | parity | done (4.105.0) |
+| Wizard W:13074 | Suggest prompts | Guided, the sample prompts step (asks before replacing typed prompts) | parity | done (4.105.0) |
+| Wizard W:13308 | Racer count and "what differs" grid | Train > Experiment > Race configurations > Fill a grid | parity | done (4.105.0) |
+| Train > Configuration race W:24444 | Race-length summary | Under the race editor | parity | done (4.105.0) |
 | Train > Seed soup, Post-hoc EMA | Average finished LoRAs or checkpoints | Compare > Average | 4 | done (4.100.0) |
 | Previous Runs | Identity, likeness, region sweeps, maps, probe images (ticked runs) | Compare | 4 | done (4.97.0; race configurations 4.101.0) |
 | Previous Runs | Experiments, Your votes, Blind compare W:14014 | Compare | 4 | done (votes and blind 4.98.0; Experiments 4.100.0) |

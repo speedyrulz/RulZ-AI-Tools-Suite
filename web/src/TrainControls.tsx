@@ -11,6 +11,8 @@ import {
 import type { ControlSpec, OptionPair } from './trainTypes'
 import { BufferedBox, KeyText, Switch, TickBox, useTrain, valueOf, type TrainCtx } from './trainCtx'
 import { LinkBox } from './TrainLink'
+import { BrowseButton } from './PathBrowse'
+import { BlockPicker } from './BlockPicker'
 import { InfoButton } from './InfoButton'
 import { DatasetsBody, MergeBody, RaceBody, TargetsBody } from './TrainComposite'
 
@@ -171,8 +173,16 @@ export function ControlView({ k, label, describedBy }: { k: string; label: strin
     case 'textarea':
       return <TextBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} area />
     case 'file':
-    case 'folder':
-      return <TextBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} mono />
+    case 'folder': {
+      // a path box with the classic page's Browse button: the native dialog on this PC, the in-page browser elsewhere
+      const text = typeof value === 'string' ? value : value == null ? '' : String(value)
+      return (
+        <div className="pb">
+          <TextBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} mono />
+          <BrowseButton kind={kind === 'folder' ? 'dir' : 'file'} label={label} value={text} disabled={disabled} onPick={(v) => draftStore.set(k, v)} />
+        </div>
+      )
+    }
     case 'radio':
       return <RadioBox k={k} value={value} options={options} disabled={disabled} label={label} describedBy={describedBy} />
     case 'select':
@@ -306,7 +316,8 @@ export function ItemView({ item }: { item: Item }) {
   const kind = controlKind(first, ctx.schema)
   const inline = single && (kind === 'switch' || kind === 'checkbox')
   // the model link takes the whole row: a long address, its Check button and the token box with Save and Remove
-  const wide = (kind === 'textarea' && single) || item.setting.type === 'list[dict]' || first === 'transformer_link'
+  // (the Blocks setting takes the whole row too: its tick boxes follow the text box)
+  const wide = (kind === 'textarea' && single) || item.setting.type === 'list[dict]' || first === 'transformer_link' || (single && first === 'lora_blocks')
   const head = label ?? <KeyText k={first} />
   const plain = typeof head === 'string' ? head : first
   const marks = keys.flatMap((k) => ctx.marks[k] ?? [])
@@ -336,6 +347,7 @@ export function ItemView({ item }: { item: Item }) {
               <ControlView k={k} label={single ? plain : subLabel(k, ctx) ?? k} describedBy={single ? described : undefined} />
             </div>
           ))}
+          {single && first === 'lora_blocks' && <BlockPicker k={first} disabled={!st.enabled || ctx.draft.fields[first]?.enabled === false || !!ctx.resetting[first]} />}
         </div>
       )}
       {hint && <Hint id={`${id}-h`} text={hint} />}

@@ -2,12 +2,13 @@
 // The Datasets place and the dataset page through the real components with a fake server: the caption box (debounce, one
 // save in flight, Changed elsewhere), bulk captions (preview, confirm, changed, undo), destructive actions (plan, then
 // token), draft-only rows, the folder dialog, upload and jobs.
-import { act, createElement } from 'react'
+import { act, createElement, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatasetPage, DatasetSidePanel } from './DatasetPage'
 import { DatasetsPage } from './DatasetsPage'
-import { forgetLocal } from './useDatasets'
+import { forgetDatasetKeep, forgetLocal } from './useDatasets'
+import { forgetChoices, useKept } from './kept'
 import { confirmLeave, forgetDatasetStores, leaveWarning } from './datasetStore'
 import { draftFixture } from './trainFixtures'
 import type { DatasetItem, Picture } from './datasetModel'
@@ -78,7 +79,7 @@ async function mount(s: Server, el: ReturnType<typeof createElement>, ready: () 
   await until(ready, 'the page')
 }
 
-beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] }); forgetLocal(); forgetDatasetStores() })
+beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] }); forgetLocal(); forgetDatasetStores(); forgetDatasetKeep(); forgetChoices() })
 afterEach(async () => {
   if (root) await act(async () => { root!.unmount() })
   root = null
@@ -102,6 +103,30 @@ async function type(el: HTMLInputElement | HTMLTextAreaElement, value: string): 
   await flush()
 }
 const page = (s: Server) => mount(s, createElement(DatasetPage, { id: 'd1' }), () => document.querySelector('textarea') != null || document.querySelector('[role="alert"]') != null)
+
+describe('a kept page of pictures past the end', () => {
+  it('goes to the last page that exists when the dataset shrank', async () => {
+    const s = new Server()
+    // the kept offset (48) of an earlier visit; the dataset has 20 pictures now
+    function Seed() {
+      const [, set] = useKept('ds:d1:offset', 0)
+      useEffect(() => { set(48) }, [set])
+      return null
+    }
+    const seedHost = document.createElement('div')
+    document.body.appendChild(seedHost)
+    const seedRoot = createRoot(seedHost)
+    await act(async () => { seedRoot.render(createElement(Seed)) })
+    await act(async () => { seedRoot.unmount() })
+    seedHost.remove()
+    s.handlers.push((m, p, _b, q) => (m === 'GET' && p === '/api/v1/datasets/d1/pictures'
+      ? { status: 200, body: { ...PICS, total: 20, offset: Number(q.get('offset')), pictures: Number(q.get('offset')) === 0 ? PICS.pictures : [] } }
+      : undefined))
+    await page(s)
+    expect(s.calls.some((c) => c.path.endsWith('/pictures') && c.query.includes('offset=0'))).toBe(true)
+    expect(document.querySelector('textarea')).not.toBeNull()
+  })
+})
 
 describe('the caption box on the dataset page', () => {
   it('saves 600 ms after the last key with the stamp it read, and shows Saved', async () => {
@@ -704,7 +729,7 @@ describe('review fixes: check and look', () => {
     s2.datasets = [item({ in_use: 'A run is using this dataset.' })]
     s2.handlers.push((m, p) => (m === 'GET' && p === '/api/v1/datasets/d1/check' ? { status: 200, body: { findings: [], resolutions: {}, near_dups: [] } } : undefined))
     root!.unmount(); root = null
-    forgetDatasetStores()
+    forgetDatasetStores(); forgetDatasetKeep(); forgetChoices()
     await page(s2)
     await click(btn('Check'))
     expect(btn('Run the check')!.disabled).toBe(true)
@@ -914,7 +939,7 @@ describe('demo check fixes', () => {
     await act(async () => { root!.unmount() })
     root = null
     host?.remove()
-    forgetDatasetStores()
+    forgetDatasetStores(); forgetDatasetKeep(); forgetChoices()
     await page(mk(3))
     await click(btn('Look filter'))
     await until(() => btn('Move all back (3)') != null, 'the count')

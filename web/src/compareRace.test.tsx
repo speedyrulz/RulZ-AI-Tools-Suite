@@ -9,6 +9,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ComparePage } from './ComparePage'
 import { RunsPage } from './RunsPage'
+import { forgetCompareKeep } from './useCompare'
+import { forgetRunsList } from './useRuns'
+import { forgetChoices } from './kept'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -114,7 +117,7 @@ async function mount(s: Server, address: string, page: typeof ComparePage | type
   await flush()
 }
 
-beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] }) })
+beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] }); forgetCompareKeep(); forgetRunsList(); forgetChoices() })
 afterEach(async () => {
   if (root) await act(async () => { root!.unmount() })
   root = null

@@ -943,6 +943,14 @@ class Draft:
     def control(self, key: str):
         return self.form.w[key] if key in self.form.w else self.form.extras[key]
 
+    def _block_count(self) -> int | None:
+        """How many blocks the model the form names has (rules.family_blocks through the engine's n_blocks: the
+        preset, a custom path's name and the effective family), None when it cannot be told now."""
+        try:
+            return int(self.form.rules.n_blocks())
+        except Exception:  # noqa: BLE001 - a half-filled form: the page shows the text box alone
+            return None
+
     def _notes(self) -> dict[str, str]:
         """The reason texts the engine holds: the picked model's note under a setting it does not take, the greying
         rules' labels, the prodigyplus locks (the classic page's note under Optimizer, on the three boxes it locks
@@ -1077,6 +1085,10 @@ class Draft:
             if options is not None and getattr(ctl, "kind", None) in rules.CHOICE_KINDS:
                 pairs = options.items() if isinstance(options, dict) else ((o, o) for o in options)
                 item["options"] = [[json_safe(v), str(label)] for v, label in pairs]
+            if key == "lora_blocks":  # the block boxes' count: the model's blocks (the classic page's n_blocks)
+                count = self._block_count()
+                if count:
+                    item["blocks"] = count
             if key in FOLLOWS:
                 item["follows"] = FOLLOWS[key]
             if key in notes:

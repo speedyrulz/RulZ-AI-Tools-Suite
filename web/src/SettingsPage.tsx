@@ -4,6 +4,7 @@ import { ApiError, getJson, sendJson } from './api'
 import { onTopic } from './liveBus'
 import { useLiveTopics } from './store'
 import { toast } from './toast'
+import { KeptCache, useKept } from './kept'
 import { CheckBox, Dialog } from './ui'
 import { sizeText } from './FilesView'
 import { ModelsCard } from './ModelsPanel'
@@ -162,32 +163,58 @@ export function afterSaved(action: string): string {
   return `Saved: the PC ${what[action] ?? 'does what you chose'} when the queue ends.`
 }
 
+/** The last settings read: the page drawn again (back from another tab) shows it at once and reads it again. */
+const settingsKeep = new KeptCache<SettingsData>()
+const comfyKeep = new KeptCache<ComfyFolderState>()
+/** Tests: forget the kept settings. */
+export function forgetSettingsKeep(): void {
+  settingsKeep.clear()
+  comfyKeep.clear()
+}
+
 export function SettingsPage() {
-  const [data, setData] = useState<SettingsData | null>(null)
+  const [data, setData] = useState<SettingsData | null>(() => settingsKeep.get('s') ?? null)
   const [error, setError] = useState('')
   const [notify, setNotify] = useState(false)
-  const [comfy, setComfy] = useState<ComfyFolderState | null>(null)
+  const [comfy, setComfy] = useState<ComfyFolderState | null>(() => comfyKeep.get('c') ?? null)
   const [comfyEdit, setComfyEdit] = useState(false)
-  const [action, setAction] = useState('nothing')
-  const [command, setCommand] = useState('')
-  const [folder, setFolder] = useState('')
+  // what was typed or picked and not saved yet comes back with the page; null: the server's own value
+  const [actionPick, setAction] = useKept<string | null>('settings:action', null)
+  const [command, setCommand] = useKept('settings:command', '')
+  const [folder, setFolder] = useKept('settings:folder', '')
+  const action = actionPick ?? data?.after?.action ?? 'nothing'
   const [plan, setPlan] = useState<Plan | null>(null)
   const [busy, setBusy] = useState(false)
   useLiveTopics(['queue'])
-  const loadComfy = useCallback(() => { loadComfyFolder().then(setComfy, () => setComfy(null)) }, [])
+  const loadComfy = useCallback(() => {
+    const g = comfyKeep.begin('c')
+    loadComfyFolder().then((c) => {
+      comfyKeep.put('c', g, c)
+      setComfy(c)
+    }, () => setComfy(null))
+  }, [])
   useEffect(() => { loadComfy() }, [loadComfy])
   const load = useCallback(() => {
+    const g = settingsKeep.begin('s')
     getJson<SettingsData>('/api/v1/settings').then((d) => {
+      // an answer older than a live queue event (or than a newer read) is not shown
+      if (!settingsKeep.put('s', g, d)) return
       setData(d)
       setError('')
-      if (d.after) setAction(d.after.action)
-    }, (e: unknown) => setError(errText(e)))
+    }, (e: unknown) => { if (settingsKeep.current('s', g)) setError(errText(e)) })
   }, [])
   useEffect(() => {
     load()
     return onTopic('queue', (q) => {
       const o = q as Partial<QueueInfo> | null
-      if (o) setData((d) => (d ? { ...d, after: o.after !== undefined ? o.after : d.after, autostop: o.autostop !== undefined ? o.autostop : d.autostop } : d))
+      if (o) {
+        setData((d) => {
+          if (!d) return d
+          const next = { ...d, after: o.after !== undefined ? o.after : d.after, autostop: o.autostop !== undefined ? o.autostop : d.autostop }
+          settingsKeep.set('s', next)
+          return next
+        })
+      }
     })
   }, [load])
   useEffect(() => {
@@ -208,6 +235,7 @@ export function SettingsPage() {
   const saveAfter = () => guard(async () => {
     await sendJson('PUT', '/api/v1/settings/after', { action, command })
     toast(afterSaved(action))
+    setAction(null)
     load()
   })
   const cancelAfter = () => guard(async () => {

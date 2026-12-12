@@ -16,6 +16,7 @@ import { AutomationPanel, SpendPanel } from './GpusMore'
 import { refreshAccount, useAccount, useCreditTopic } from './useGpus'
 import type { Route } from './useGpus'
 import { toast } from './toast'
+import { useKept } from './kept'
 
 type Tab = 'instances' | 'rent' | 'spend' | 'auto'
 const TABS: { id: Tab; label: string }[] = [
@@ -116,7 +117,7 @@ export function GpusPage() {
   const snap = useSnapshot()
   const onInstance = !!snap.state?.instance
   const acct = useAccount(!onInstance)
-  const [tab, setTab] = useState<Tab>('instances')
+  const [tab, setTab] = useKept<Tab>('gpus:tab', 'instances')
   useEffect(() => {
     document.title = 'GPUs - RulZ AI Tools'
   }, [])
