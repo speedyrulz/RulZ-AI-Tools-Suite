@@ -61,7 +61,7 @@ describe('send model', () => {
     c.choices.f0 = 'bucket'
     expect(sendBlocked(p, c, true, null)).toMatch(/Confirm the Hugging Face bucket/)
     c.bucketConfirmed = true
-    expect(sendBlocked(p, c, true, null)).toMatch(/Confirm the uploads/)
+    expect(sendBlocked(p, c, true, null)).toMatch(/Confirm the uploads: tick "Upload these files" under Uploads/)
     c.confirmUploads = true
     expect(sendBlocked(p, c, true, null)).toBe('')
     expect(sendBody(p, c, 'k12345678')).toMatchObject({ confirm_uploads: true, uploads_hash: 'h1', bucket: 'mine/bucket', bucket_confirmed: true, choices: { f0: 'bucket' } })
