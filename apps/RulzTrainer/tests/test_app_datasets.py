@@ -649,7 +649,10 @@ def test_a_zip_password_never_leaves_the_request(w, monkeypatch, caplog, capsys)
     out = capsys.readouterr()
     assert SENTINEL not in out.out and SENTINEL not in out.err
     # (the test client's own log line names the URL it was given; the server's records never hold it)
-    assert all(SENTINEL not in rec.getMessage() for rec in caplog.records if rec.name != "httpx")
+    # The test client's own request lines ("httpx", or "httpx2" in newer starlette) carry the URLs this test sent
+    # on purpose; every other logger (the app's) must never hold the password.
+    assert all(SENTINEL not in rec.getMessage() for rec in caplog.records
+               if rec.name.split(".")[0] not in ("httpx", "httpx2"))
     assert SENTINEL not in (w.root / hfzip.SOURCES_FILE).read_text(encoding="utf-8")
     assert hfzip.password_for("dataset", "me/pics", "kiwi.zip") == SENTINEL  # (kept only in the password file)
 
