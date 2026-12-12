@@ -292,10 +292,10 @@ export function RunPage({ id, view }: { id: string; view: View }) {
             rowError={row?.error ?? null} placeholderWhen="" machine={snap.state?.machine ?? null} gpus={gpus} pictures={pictures} activity={activity}
           />
         )}
-        {answer && view === 'pictures' && state && <PicturesView pictures={pictures} state={state} sampleEvery={Number(answer.status?.sample_every ?? 0) || null} />}
+        {answer && view === 'pictures' && state && <PicturesView id={canonical ?? id} pictures={pictures} state={state} sampleEvery={Number(answer.status?.sample_every ?? 0) || null} />}
         {answer && view === 'charts' && state !== 'queued' && <ChartsView answer={answer} job={row?.job ?? queueRow?.job ?? ''} />}
         {answer && view === 'charts' && state === 'queued' && <div className="rp-empty rp-empty--page"><I.Clock className="rz-icon" aria-hidden /><span>Charts appear when the run starts.</span></div>}
-        {answer && view === 'maps' && state && !remote && <MapsView maps={maps} state={state} />}
+        {answer && view === 'maps' && state && !remote && <MapsView id={canonical ?? id} maps={maps} state={state} />}
         {answer && view === 'maps' && remote && <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>Maps are not shown for a run on a vast.ai instance. Use Download now with Maps ticked, then look at them in the Fleet's downloads folder.</span></div>}
         {answer && view === 'log' && state && <LogView id={answer.canonical} live={isLive} state={state} remote={remote} />}
         {answer && view === 'files' && <FilesView answer={answer} isLive={isLive} job={row?.job ?? queueRow?.job ?? ''} />}

@@ -1,0 +1,30 @@
+/* Browse for a path: the button beside a path box and the in-page browser of the server's files. Tokens only; every rule
+   starts at a .pb or .pbd class. */
+.pb { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.pb > .rz-input, .pb > .tf-in { flex: 1 1 auto; min-width: 0; width: auto; }
+.pb__btn { flex: none; }
+.pb__btn:disabled { opacity: .55; cursor: not-allowed; }
+
+.pbd { display: flex; flex-direction: column; gap: var(--space-2); min-width: min(44rem, 76vw); max-width: 100%; }
+.pbd__where { display: flex; align-items: center; gap: var(--space-2); }
+.pbd__where .rz-input { flex: 1 1 auto; min-width: 0; }
+.pbd__short { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.pbd__msg { display: flex; align-items: flex-start; gap: var(--space-1\.5); margin: 0; font-size: 13px; color: var(--danger-text); overflow-wrap: anywhere; }
+.pbd__list { display: flex; flex-direction: column; height: 50vh; max-height: 24rem; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg); padding: var(--space-1); }
+.pbd__list > p { margin: var(--space-2); font-size: 13px; }
+.pbd__row { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: 32px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text); font-size: 13px; text-align: left; cursor: pointer; }
+.pbd__row:hover { background: var(--hover); }
+.pbd__row[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
+.pbd__name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pbd__size { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+.pbd__chosen { flex: 1 1 8rem; min-width: 0; margin-right: auto; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pbd__all { display: inline-flex; align-items: center; gap: var(--space-2); font-size: 13px; }
+
+@media (pointer: coarse), (max-width: 699.98px) {
+  .pbd { min-width: 0; }
+  .pbd__row { min-height: var(--control-lg); }
+  .pbd__list { height: 40vh; }
+  .pb__btn { width: var(--control-lg); height: var(--control-lg); }
+  /* the Merge LoRAs row wraps on a phone: the path box keeps the line's width less the button's */
+  .tf-merge .tf-merge__row .tf-merge__path { flex: 1 1 calc(100% - var(--control-lg) - var(--space-2)); }
+}

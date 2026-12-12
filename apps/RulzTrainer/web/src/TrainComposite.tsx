@@ -10,6 +10,9 @@ import {
 import { BufferedBox, KeyText, Switch, TickBox, useHold, useKeepRows, useReset, useTrain, valueOf } from './trainCtx'
 import type { DatasetInfo, MergeRow } from './trainTypes'
 import { DatasetSidePanel } from './DatasetPage'
+import { BrowseButton } from './PathBrowse'
+import { RaceGrid, RaceLength, type GridMode } from './RaceGrid'
+import { buildGrid, summaryBody } from './raceGridModel'
 
 const FALLBACK_MP = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]
 const FALLBACK_KINDS = ['auto', 'person', 'thing', 'style']
@@ -179,8 +182,8 @@ export function DatasetsBody({ enabled }: { enabled: boolean }) {
     if (wasBusy.current && !busy) addBox.current?.querySelector<HTMLElement>('input')?.focus()
     wasBusy.current = busy
   }, [busy])
-  const add = async () => {
-    const p = path.trim()
+  const add = async (picked?: string) => {
+    const p = (picked ?? path).trim()
     if (!p || busy) return
     setBusy(true)
     const e = await ds.add(p)
@@ -224,6 +227,7 @@ export function DatasetsBody({ enabled }: { enabled: boolean }) {
       </ul>
       <div className="tf-ds__add" ref={addBox}>
         <BufferedBox label="Folder that holds a dataset" describedBy={err ? `${id}-e` : undefined} placeholder="Add a folder that already holds pictures: D:/datasets/my_set" mono value={path} disabled={!enabled || busy} onEnter={() => void add()} onText={(t) => { setPath(t); setErr(null) }} />
+        <BrowseButton kind="dir" label="Folder that holds a dataset" value={path} disabled={!enabled || busy} onPick={(v) => { setPath(v); void add(v) }} />
         <button type="button" className="rz-btn rz-btn--secondary" disabled={!enabled || busy || !path.trim()} onClick={() => void add()}><I.Plus className="rz-icon" aria-hidden />Add folder</button>
       </div>
       {err && <p id={`${id}-e`} className="tf__mark tf__mark--skipped"><I.Warn className="rz-icon" aria-hidden />{err}</p>}
@@ -346,6 +350,13 @@ export function RaceBody({ enabled }: { enabled: boolean }) {
     if (!spec) return
     editRow(i, { pairs: [...rows[i].pairs, { ...newPair(spec, ctx.draft.values[key]), id: ++nid.current }] }, false)
   }
+  /** "Fill a grid": the new racers hold the base values; the rows already made stay unless the person chose to replace them. */
+  const fillGrid = (count: number, keys: string[], mode: GridMode) => {
+    const kept = mode === 'add' ? rows : []
+    const made = buildGrid(count, keys, specs, ctx.draft.values, kept.map((r) => r.name)).map((r) => ({ id: ++nid.current, name: r.name, pairs: r.pairs.map((p) => ({ ...p, id: ++nid.current })) }))
+    commit([...kept, ...made], false)
+  }
+  const lengthBody = summaryBody(rows.length, (k) => valueOf(ctx, k))
   return (
     <div className="tf-race" ref={box} data-editing={focused || undefined} onFocusCapture={() => setFocused(true)} onBlurCapture={(e) => { if (leaves(e)) setFocused(false) }}>
       {rows.length === 0 && <p className="tf__hint">No configurations yet. A race needs at least two.</p>}
@@ -399,6 +410,8 @@ export function RaceBody({ enabled }: { enabled: boolean }) {
         )
       })}
       <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" data-act="add" disabled={!enabled} onClick={() => commit([...rows, { id: ++nid.current, name: `c${rows.length + 1}`, pairs: [] }], false)}><I.Plus className="rz-icon" aria-hidden />Add configuration</button>
+      <RaceGrid enabled={enabled} offer={offer} specs={specs} existing={rows.length} onCreate={fillGrid} />
+      <RaceLength body={lengthBody} />
     </div>
   )
 }
@@ -477,6 +490,7 @@ export function MergeBody({ enabled }: { enabled: boolean }) {
           <div key={r.id} className="tf-merge__item" data-row={r.id}>
             <div className="tf-merge__row">
               <BufferedBox label={`LoRA file ${i + 1}`} placeholder="Path of a LoRA file" mono value={r.path} disabled={!enabled} className="tf-merge__path" onText={(t) => edit(i, { path: t })} />
+              <BrowseButton kind="file" label={`LoRA file ${i + 1}`} value={r.path} disabled={!enabled} onPick={(v) => edit(i, { path: v }, false)} />
               <BufferedBox type="number" label={`Strength of LoRA ${i + 1}`} describedBy={why ? `${uid}-s${r.id}` : undefined} min={-10} max={10} step={0.05} value={r.strength} disabled={!enabled} invalid={why != null} className="tf-merge__str" onText={(t, bad) => edit(i, { strength: bad ? 'x' : t })} />
               {experts && (
                 <select className="rz-select tf-in tf-merge__exp" aria-label={`Expert of LoRA ${i + 1}`} disabled={!enabled} value={r.expert} onChange={(e) => edit(i, { expert: e.target.value }, false)}>

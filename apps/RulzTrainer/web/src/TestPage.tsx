@@ -3,6 +3,7 @@
 // table, the exports, Blind compare of two columns, and Pick this file on a column. docs/new-ui-contract.md.
 import { CSSProperties, useMemo, useState } from 'react'
 import { ApiError, sendJson } from './api'
+import { useKept } from './kept'
 import { BlindView, Started } from './BlindCompare'
 import { YourVotes } from './YourVotes'
 import { parseRuns } from './compareModel'
@@ -178,7 +179,7 @@ export function TestPage({ where, id }: { where: string; id: string }) {
   const v = t.view
   const [stop, setStop] = useState(false)
   const [blind, setBlind] = useState<'choose' | Started | null>(null)
-  const [votesOpen, setVotesOpen] = useState(true)
+  const [votesOpen, setVotesOpen] = useKept('compare:votes-open', true)
   const [votesVersion, setVotesVersion] = useState(0)
   const [pick, setPick] = useState<{ cid: string; label: string; slot: number; note: string } | null>(null)
   const [openAt, setOpenAt] = useState<string | null>(null)

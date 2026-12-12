@@ -6,6 +6,7 @@ import * as I from './icons'
 import { ApiError } from './api'
 import { CheckBox, Dialog } from './ui'
 import { toast } from './toast'
+import { useKept } from './kept'
 import {
   changedCount, errorText, fitBadge, groupFilters, hoursText, intentText, isChanged, localGate, marginMark, needsText, offerFacts, offerTitle, orderOffers, parseBound,
   isRentOpen, perHour, pressNote, previewLines, RENT_OPEN_TEXT, RENT_SENDING, RENTALS_UNREADABLE_TEXT, SEARCH_AGAIN_TEXT, rentGate, rentLockAfter, setFilter, sshText, toggleIn, usd
@@ -204,8 +205,9 @@ interface Result { ans: OffersAnswer | null; error: string | null; loading: bool
 
 export function RentPanel({ local, intents, onChanged, onRented }: { local: boolean; intents: Intent[]; onChanged: () => void; onRented: (message: string) => void }) {
   const schema = useFilters(true)
-  const [mode, setMode] = useState<'fit' | 'all'>('fit')
-  const [values, setValues] = useState<FilterValues | null>(null)
+  // the search the person set up (which offers, the filters) is kept for the page's next visit; the offers themselves are not (they go stale)
+  const [mode, setMode] = useKept<'fit' | 'all'>('gpus:rent:mode', 'fit')
+  const [values, setValues] = useKept<FilterValues | null>('gpus:rent:values', null)
   const [res, setRes] = useState<Result>({ ans: null, error: null, loading: false })
   const [sheet, setSheet] = useState(false)
   const [rentFor, setRentFor] = useState<Offer | null>(null)
@@ -238,7 +240,7 @@ export function RentPanel({ local, intents, onChanged, onRented }: { local: bool
   useEffect(() => {
     if (!first.current) return
     first.current = false
-    run('fit', null)
+    run(mode, mode === 'all' ? values : null)
   }, [run])
   const pickMode = (m: 'fit' | 'all') => {
     if (m === mode) return

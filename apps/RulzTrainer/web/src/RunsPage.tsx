@@ -17,6 +17,7 @@ import { useMedia, PHONE_QUERY } from './useMedia'
 import { CheckBox, MenuItem, PopMenu, StateBadge } from './ui'
 import { ApiError, getJson, sendJson } from './api'
 import { toast } from './toast'
+import { useKept } from './kept'
 import { ClearQueueDialog, QueueAgainDialog, RemoveDialog, RenameDialog } from './RunDialogs'
 import { useLocalViewer } from './useDatasets'
 import { followImport, importCalls, LOCAL_ONLY_TEXT, type ImportJob } from './runsParityModel'
@@ -234,13 +235,16 @@ function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: Que
   )
 }
 
+const EMPTY_TICKS: Set<string> = new Set()
+
 export function RunsPage() {
   const { data, error, loaded, reload } = useRunsList()
   const snap = useSnapshot()
   const phone = useMedia(PHONE_QUERY)
-  const [filter, setFilter] = useState<Filter>(NO_FILTER)
-  const [ticked, setTicked] = useState<Set<string>>(new Set())
-  const [collapsed, setCollapsed] = useState<Partial<Record<GroupId, boolean>>>({})
+  // the filter, the ticks and the folded groups come back when the page is shown again (kept per page, not in the address)
+  const [filter, setFilter] = useKept<Filter>('runs:filter', NO_FILTER)
+  const [ticked, setTicked] = useKept<Set<string>>('runs:ticked', EMPTY_TICKS)
+  const [collapsed, setCollapsed] = useKept<Partial<Record<GroupId, boolean>>>('runs:collapsed', {})
   const [dialog, setDialog] = useState<'rename' | 'remove' | 'clear' | 'again' | null>(null)
   /** The runs the Queue again dialog is for (one from a row's menu, or the ticked ones). */
   const [againIds, setAgainIds] = useState<string[]>([])

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, getJson, runPath } from './api'
 import type { RaceConfigs } from './compareModel'
 import type { Pictures, StatusAnswer } from './runTypes'
+import { KeptCache } from './kept'
 
 export const REFRESH_MS = 15000
 
@@ -42,33 +43,66 @@ export function keepSlices<T>(cur: Record<string, T>, ids: string[]): Record<str
   return Object.keys(out).length === Object.keys(cur).length ? cur : out
 }
 
+/** The last answer of each run Compare read, by run id: back on the page (from another tab) the columns are drawn at once and read again. */
+const sliceKeep = new KeptCache<RunSlice>()
+const raceKeep = new KeptCache<RaceSlice>()
+const scaleKeep = new KeptCache<ScaleAnswer>()
+
+/** Tests: forget what Compare keeps for its next visit. */
+export function forgetCompareKeep(): void {
+  sliceKeep.clear()
+  raceKeep.clear()
+  scaleKeep.clear()
+}
+
+function seedFrom<T>(cache: KeptCache<T>, ids: string[]): Record<string, T> {
+  const out: Record<string, T> = {}
+  for (const id of ids) {
+    const k = cache.get(id)
+    if (k !== undefined) out[id] = k
+  }
+  return out
+}
+
 export function useCompareRuns(ids: string[]): Record<string, RunSlice> {
-  const [slices, setSlices] = useState<Record<string, RunSlice>>({})
+  const [slices, setSlices] = useState<Record<string, RunSlice>>(() => seedFrom(sliceKeep, ids))
   const seq = useRef<Record<string, number>>({})
   const now = useRef(slices)
   now.current = slices
   const live = useRef(ids)
   live.current = ids
+  /** The runs this page has asked for itself: a kept slice is drawn at once, and still asked for once. */
+  const asked = useRef(new Set<string>())
   const key = ids.join('\n')
 
   const load = useCallback((id: string) => {
     const n = (seq.current[id] = (seq.current[id] ?? 0) + 1)
+    const g = sliceKeep.begin(id)
     const stale = () => seq.current[id] !== n
     Promise.allSettled([getJson<StatusAnswer>(runPath(id, '/status')), getJson<Pictures>(runPath(id, '/pictures'))]).then(([st, pics]) => {
+      const gone = st.status === 'rejected' && st.reason instanceof ApiError && st.reason.status === 404
+      // the kept answer follows the newest fetch of the run, also when the page that asked has left (a late answer never replaces a newer one)
+      const old0 = now.current[id] ?? sliceKeep.get(id)
+      const kept: RunSlice = {
+        answer: st.status === 'fulfilled' ? st.value : old0?.answer ?? null,
+        pictures: pics.status === 'fulfilled' ? pics.value : old0?.pictures ?? null,
+        error: st.status === 'rejected' ? msg(st.reason) : null,
+        notFound: gone,
+        refused: [st, pics].map((r) => (r.status === 'rejected' ? raceRefusal(r.reason) : null)).find((m) => m != null) ?? null,
+        loaded: true
+      }
+      if (gone) sliceKeep.dropIf(id, g)
+      else if (kept.answer) sliceKeep.put(id, g, kept)
       if (stale()) return
-      const refusal = [st, pics].map((r) => (r.status === 'rejected' ? raceRefusal(r.reason) : null)).find((m) => m != null) ?? null
       setSlices((cur) => {
         if (!live.current.includes(id)) return cur
         const old = cur[id]
         return {
           ...cur,
           [id]: {
+            ...kept,
             answer: st.status === 'fulfilled' ? st.value : old?.answer ?? null,
-            pictures: pics.status === 'fulfilled' ? pics.value : old?.pictures ?? null,
-            error: st.status === 'rejected' ? msg(st.reason) : null,
-            notFound: st.status === 'rejected' && st.reason instanceof ApiError && st.reason.status === 404,
-            refused: refusal,
-            loaded: true
+            pictures: pics.status === 'fulfilled' ? pics.value : old?.pictures ?? null
           }
         }
       })
@@ -77,10 +111,13 @@ export function useCompareRuns(ids: string[]): Record<string, RunSlice> {
 
   useEffect(() => {
     // a run taken off the page: its slice goes, and an answer still on its way is dropped
-    for (const id of Object.keys(now.current)) if (!ids.includes(id)) seq.current[id] = (seq.current[id] ?? 0) + 1
+    for (const id of Object.keys(now.current)) if (!ids.includes(id)) { seq.current[id] = (seq.current[id] ?? 0) + 1; asked.current.delete(id) }
     setSlices((cur) => keepSlices(cur, ids))
     ids.forEach((id) => {
-      if (!now.current[id]) load(id)
+      if (!now.current[id] || !asked.current.has(id)) {
+        asked.current.add(id)
+        load(id)
+      }
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, load])
@@ -116,7 +153,7 @@ const hasAlive = (s: RaceSlice | undefined): boolean => !!s?.data?.configs.some(
 
 /** The configurations of each race id (GET /runs/{id}/race-configs), read once, and again every 15 seconds while one of them is still racing. */
 export function useRaceConfigs(ids: string[]): Record<string, RaceSlice> {
-  const [slices, setSlices] = useState<Record<string, RaceSlice>>({})
+  const [slices, setSlices] = useState<Record<string, RaceSlice>>(() => seedFrom(raceKeep, ids))
   const now = useRef(slices)
   now.current = slices
   const wanted = useRef(ids)
@@ -128,10 +165,15 @@ export function useRaceConfigs(ids: string[]): Record<string, RaceSlice> {
   // an older overlapping answer is ignored (sequence numbers), as is one for a race that left the page
   const load = useCallback((id: string) => {
     const n = (seq.current[id] = (seq.current[id] ?? 0) + 1)
+    const g = raceKeep.begin(id)
     const stale = () => seq.current[id] !== n || !wanted.current.includes(id)
     getJson<RaceConfigs>(runPath(id, '/race-configs')).then(
-      (d) => { if (!stale()) setSlices((cur) => ({ ...cur, [id]: { data: d, error: null, notRace: false, loaded: true } })) },
+      (d) => {
+        raceKeep.put(id, g, { data: d, error: null, notRace: false, loaded: true })
+        if (!stale()) setSlices((cur) => ({ ...cur, [id]: { data: d, error: null, notRace: false, loaded: true } }))
+      },
       (e: unknown) => {
+        if (e instanceof ApiError && e.status === 404) raceKeep.dropIf(id, g)
         if (stale()) return
         setSlices((cur) => {
           const notRace = e instanceof ApiError && e.status === 404
@@ -224,13 +266,17 @@ export function liveSignature(slices: Record<string, RunSlice>, ids: string[]): 
 
 /** The likeness of the runs on one common scale, read when the switch is on, when the runs change, and again whenever a run's answer changes (`sig`, so a live run's rescored line keeps up). The last answer stays on screen while the next is read. */
 export function useScale(ids: string[], on: boolean, sig = ''): { data: ScaleAnswer | null; error: string | null; loading: boolean } {
-  const [st, setSt] = useState<{ key: string; data: ScaleAnswer | null; error: string | null }>({ key: '', data: null, error: null })
   const key = ids.join(',')
+  const [st, setSt] = useState<{ key: string; data: ScaleAnswer | null; error: string | null }>(() => {
+    const k = on && ids.length ? scaleKeep.get(key) : undefined
+    return { key: k ? key : '', data: k ?? null, error: null }
+  })
   useEffect(() => {
     if (!on || !ids.length) return
     let dead = false
+    const g = scaleKeep.begin(key)
     getJson<ScaleAnswer>(`/api/v1/compare/scale?runs=${ids.map(encodeURIComponent).join(',')}`)
-      .then((d) => { if (!dead) setSt({ key, data: d, error: null }) })
+      .then((d) => { scaleKeep.put(key, g, d); if (!dead) setSt({ key, data: d, error: null }) })
       .catch((e: unknown) => { if (!dead) setSt((o) => ({ key, data: o.key === key ? o.data : null, error: msg(e) })) })
     return () => { dead = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps

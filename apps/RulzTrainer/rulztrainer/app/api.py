@@ -39,6 +39,9 @@ from .security import ApiError, HostPolicy, TokenStore, is_local_viewer
 from .state import Hooks
 from . import datasetroutes  # phase 5: Datasets
 from . import helperroutes, intruderroutes  # parity release: Train helpers, Intruder reduction
+from . import browseroutes  # parity release: Browse for paths (slice J)
+from . import extrasroutes  # parity release: readouts and shortcuts beside Train settings (slice K)
+from . import raceextrasroutes  # parity release: Suggest prompts, race summary (slice L)
 
 __all__ = ["Hooks", "NewUI", "mount"]
 
@@ -382,6 +385,9 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
     keyroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # phase 7: the keys on Settings
     intruderroutes.register(api, ui, json_body=json_body, send_file=send_file, no_store=NO_STORE)  # parity: slice A
     helperroutes.register(api, ui, json_body=json_body, send_file=send_file, no_store=NO_STORE)  # parity: E and F
+    browseroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # parity: slice J
+    extrasroutes.register(api, ui, no_store=NO_STORE)  # parity: slice K
+    raceextrasroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # parity: slice L
 
     @api.api_route("/{rest:path}", methods=ALL_METHODS, include_in_schema=False)
     def api_unknown(rest: str) -> Response:

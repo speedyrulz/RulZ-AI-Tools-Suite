@@ -9,7 +9,8 @@ import {
   evidenceTone, gpuText, guidedSteps, iconName, isYours, nowText, offerLabel, pendingOffers, scanText, shownExtras, subItems, visibleOffers
 } from './guideModel'
 import { ControlView, ItemView } from './TrainControls'
-import { useTrain } from './trainCtx'
+import { useTrain, valueOf } from './trainCtx'
+import { SuggestPrompts } from './RaceGrid'
 import { RunAsCard } from './TrainRunAs'
 import { HelperButton } from './TrainHelpers'
 import { helperById } from './trainHelpersModel'
@@ -356,6 +357,9 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
           <h3 className="gv-card__h"><span className="gv-card__n">{i + 2}</span>{s.name}</h3>
           <div className="tf-grid">{s.items.map((it) => <ItemView key={it.id} item={it} />)}</div>
           {s.id === 'dataset' && SCAN && <HelperButton def={SCAN} />}
+          {s.items.some((it) => it.id === 'sample_prompts') && (
+            <SuggestPrompts goal={g.goal} focus={g.focus} trigger={valueOf(ctx, 'trigger_word')} current={valueOf(ctx, 'sample_prompts')} disabled={busy} onWrite={(t) => draftStore.set('sample_prompts', t, false)} />
+          )}
         </section>
       ))}
 

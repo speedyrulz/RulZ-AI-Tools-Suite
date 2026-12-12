@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import * as I from './icons'
+import { useKept } from './kept'
 import { Viewer, ViewerItem } from './Viewer'
 import { RemoteImg } from './RemoteFile'
 import { groupInt, whenText } from './format'
@@ -41,10 +42,11 @@ export function groupByRacer(images: PictureImage[]): { name: string; images: { 
   return [...groups.entries()].map(([name, list]) => ({ name, images: list }))
 }
 
-function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: PictureStep[]; empty: string; cols: number }) {
+function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: PictureStep[]; empty: string; cols: number; /** The run, so the step looked at comes back with the page. */ run?: string }) {
   const { steps, kind } = props
-  const [follow, setFollow] = useState(true)
-  const [pick, setPick] = useState<number | null>(null)
+  const kk = `run:${props.run ?? ''}:pictures:${kind}`
+  const [follow, setFollow] = useKept(`${kk}:follow`, true)
+  const [pick, setPick] = useKept<number | null>(`${kk}:pick`, null)
   const [at, setAt] = useState<number | null>(null)
   const newest = steps.length - 1
   const idx = follow || pick == null || pick > newest ? newest : pick
@@ -114,7 +116,7 @@ function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: Pictur
   )
 }
 
-export function PicturesView({ pictures, state, sampleEvery }: { pictures: Loaded<Pictures>; state: string; sampleEvery: number | null }) {
+export function PicturesView({ pictures, state, sampleEvery, id }: { pictures: Loaded<Pictures>; state: string; sampleEvery: number | null; id?: string }) {
   const [cols, setCols] = useState(readCols)
   const [at, setAt] = useState<number | null>(null)
   const d = pictures.data
@@ -135,8 +137,8 @@ export function PicturesView({ pictures, state, sampleEvery }: { pictures: Loade
   return (
     <div className="pv">
       {d.source === 'kept' && <p className="rz-muted rp-small pv-note"><I.Info className="rz-icon" aria-hidden /> The run's folder is gone: these are the probe pictures kept with its record. Samples were not kept.</p>}
-      <Gallery title="Probe pictures" kind="probe" steps={d.probes} cols={cols} empty="Probe pictures appear after the first likeness probe." />
-      <Gallery title="Sample pictures" kind="sample" steps={d.samples} cols={cols} empty={sampleEvery ? `Samples appear every ${groupInt(sampleEvery)} steps.` : 'Samples appear every "Sample every" steps.'} />
+      <Gallery run={id} title="Probe pictures" kind="probe" steps={d.probes} cols={cols} empty="Probe pictures appear after the first likeness probe." />
+      <Gallery run={id} title="Sample pictures" kind="sample" steps={d.samples} cols={cols} empty={sampleEvery ? `Samples appear every ${groupInt(sampleEvery)} steps.` : 'Samples appear every "Sample every" steps.'} />
       {newest.length > 0 && (
         <section className="rp-card pv-gal" aria-label="Newest sample files">
           <div className="rp-card__h">

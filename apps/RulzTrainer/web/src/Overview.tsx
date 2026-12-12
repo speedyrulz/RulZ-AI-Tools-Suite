@@ -12,7 +12,7 @@ import { runHref } from './route'
 import { toast } from './toast'
 import { groupInt, oneDecimal } from './format'
 import {
-  Banner, banners, gpuLines, keyNumbers, likenessNow, racerRows, raceNote, workingRate
+  Banner, banners, keyNumbers, likenessNow, racerRows, raceNote, workingRate
 } from './statusModel'
 import type { GpusData, PictureImage, PictureStep, Pictures, RunActivity, StatusAnswer } from './runTypes'
 import type { Machine, Run } from './types'
@@ -134,24 +134,12 @@ function RaceStrip({ answer, job, running }: { answer: StatusAnswer; job: string
   )
 }
 
-function GpuStrip({ answer, gpus, isLive }: { answer: StatusAnswer; gpus: GpusData | null; isLive: boolean }) {
-  if (!isLive) return null
-  const lines = gpuLines(gpus)
+/** The run's own GPU note (its second GPU's job). The GPUs and memory themselves are in the bar under the top bar on every page (GpuBar.tsx). */
+function GpuStrip({ answer, isLive }: { answer: StatusAnswer; gpus: GpusData | null; isLive: boolean }) {
   const note = answer.notes?.second_gpu
-  const ram = gpus?.ram
+  if (!isLive || !note) return null
   return (
     <section className="rp-gpus" aria-label="GPUs">
-      {!gpus && <span className="rp-gpu rz-muted">Reading the GPUs.</span>}
-      {lines.map((g) => (
-        <span key={g.key} className="rp-gpu">
-          <I.Cpu className="rz-icon" aria-hidden />
-          <b>{g.label}</b>
-          <span className="rz-muted">VRAM {g.vram}</span>
-          <span className="rp-mini" aria-hidden><i style={{ width: `${Math.round((g.vramFrac ?? 0) * 100)}%` }} /></span>
-          <span className="rz-muted">Load {g.load}</span>
-        </span>
-      ))}
-      {ram && ram.total ? <span className="rp-gpu"><span className="rz-muted">Memory {oneDecimal(ram.used ?? 0)} / {Math.round(ram.total)} GB</span></span> : null}
       {note && (
         <span className="rp-gpu" title={[note.title, note.value, note.detail, note.sub].filter(Boolean).join(' · ')}>
           <span className={`rz-dot ${note.dot}`.trim()} aria-hidden />

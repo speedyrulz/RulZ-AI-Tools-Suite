@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import * as I from './icons'
+import { useKept } from './kept'
 import { getJson } from './api'
 import { CheckBox } from './ui'
 import { useRunRoute } from './useRuns'
@@ -66,7 +67,7 @@ export function RunSettingsView({ id, state }: { id: string; state: string }) {
   const cfg = useRunRoute<ConfigAnswer>(id, '/config', true, false)
   const [schema, setSchema] = useState<Schema | null>(null)
   const [schemaDone, setSchemaDone] = useState(false)
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useKept(`run:${id}:settings:all`, false)
   useEffect(() => {
     let dead = false
     loadSchema().then((s) => { if (!dead) { setSchema(s); setSchemaDone(true) } }, () => { if (!dead) setSchemaDone(true) })

@@ -11,6 +11,7 @@ import { readyToDownload } from './trainActions'
 import { toast } from './toast'
 import { Dialog } from './ui'
 import { useTrain } from './trainCtx'
+import { SettingExtras } from './SettingExtras'
 import {
   HELPERS_BASE, LOCAL_REASON, helperStore, helpersAfter, isRunning, jobLine, jobPercent, pictureUrl, presetsAfter,
   type HelperDef, type JobView
@@ -217,11 +218,11 @@ export function HelpersAfter({ itemId, shown }: { itemId: string; shown: string[
   const { draft } = useTrain()
   const defs = helpersAfter(itemId, shown, draft)
   const presets = presetsAfter(itemId, shown)
-  if (!defs.length && !presets.length) return null
   return (
     <>
       {presets.map((k) => <PresetBar key={k} kind={k} />)}
       {defs.map((d) => <HelperButton key={d.id} def={d} />)}
+      <SettingExtras itemId={itemId} shown={shown} />
     </>
   )
 }

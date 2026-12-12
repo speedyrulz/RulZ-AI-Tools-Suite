@@ -14,6 +14,18 @@ export const UPLOAD_MAX = 2_000_000
 
 const bytesOf = (text: string): number => new TextEncoder().encode(text).length
 
+/**
+ * Where Save as a config file writes what was typed: a bare name goes in the configs folder, and `.yaml` is added when
+ * the name has no `.yaml` / `.yml` ending ("my run" -> "configs/my run.yaml"). A typed folder ("D:/x/a", "configs/a")
+ * is kept as typed, with the ending added the same way. Empty stays empty: the server then uses the job name.
+ */
+export function configSavePath(typed: string): string {
+  const t = typed.trim()
+  if (!t) return ''
+  const withExt = /\.ya?ml$/i.test(t) ? t : `${t}.yaml`
+  return /[\\/]/.test(t) ? withExt : `configs/${withExt}`
+}
+
 // ---------------------------------------------------------------- Undo (the menu's and the note's)
 
 /**
@@ -144,7 +156,7 @@ function SaveDialog({ onClose }: { onClose: () => void }) {
     if (busy) return
     setBusy(true)
     setErr(null)
-    const r = await configCalls.save(path.trim(), again)
+    const r = await configCalls.save(configSavePath(path), again)
     setBusy(false)
     if (r.ok) {
       showNote({ tone: r.data.notice ? 'warn' : 'ok', message: r.data.message, lines: r.data.notice ? [r.data.notice] : [], lists: [] })
@@ -160,7 +172,7 @@ function SaveDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog
       title={replace ? 'Replace the file?' : 'Save the settings as a config file'}
-      desc={replace ?? 'Leave the path empty to save as configs/<job name>.yaml.'}
+      desc={replace ?? 'Type a name: it is saved in the configs folder as <name>.yaml. Leave it empty to use the job name.'}
       onClose={onClose}
       foot={replace ? (
         <>
@@ -177,9 +189,10 @@ function SaveDialog({ onClose }: { onClose: () => void }) {
       {replace && err && <p className="tc-dlg__err" role="alert"><I.Warn className="rz-icon" aria-hidden />{err}</p>}
       {!replace && (
         <div className="tc-dlg">
-          <label className="tc-dlg__f"><span>File</span>
-            <input className="rz-input tf-mono" data-autofocus aria-label="Path of the config file" placeholder="configs/my_run.yaml" value={path} onChange={(e) => { setPath(e.target.value); setErr(null) }} onKeyDown={(e) => { if (e.key === 'Enter') void go(false) }} />
+          <label className="tc-dlg__f"><span>Name</span>
+            <input className="rz-input tf-mono" data-autofocus aria-label="Path of the config file" placeholder="my_run" value={path} onChange={(e) => { setPath(e.target.value); setErr(null) }} onKeyDown={(e) => { if (e.key === 'Enter') void go(false) }} />
           </label>
+          <p className="tc-dlg__where">{path.trim() ? `Saves as ${configSavePath(path)}` : 'Saves as configs/<job name>.yaml'}</p>
           {err && <p className="tc-dlg__err" role="alert"><I.Warn className="rz-icon" aria-hidden />{err}</p>}
         </div>
       )}
