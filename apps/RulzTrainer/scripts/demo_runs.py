@@ -7,7 +7,8 @@ formats, made with plain Python and Pillow (no torch, no GPU, nothing from the u
 
 What DIR holds (all of it lives under DIR; nothing is written anywhere else):
     home/       RULZ_TRAINER_HOME (storage.json points the Previous Runs folder at history/); the Civitai token
-                (civitai_token.json) while serving
+                (civitai_token.json), the Hugging Face token (huggingface/token) and the vast.ai key
+                (.config/vastai/vast_api_key) the Settings page's Keys write while serving
     history/    the Previous Runs records (history:<id>) and their kept pictures and maps
     output/     the job folders (record-less ones are local:<token>), _queue.json with two waiting runs; the folders
                 the Train page's Start makes (no trainer runs: see make_hooks)
@@ -61,10 +62,16 @@ DEMO_EXPERIMENT = "demo-exp"  # release 4d: the experiment of two arms x three s
 # ---------------------------------------------------------------- small writers
 
 
+# the real keys' variables, emptied in the demo (every reader treats an empty one as unset): the demo never reads the
+# environment's tokens; its own made-up VAST_API_KEY lives only in its key store (DEMO_KEY_ENV)
+KEY_VARIABLES = ("CIVITAI_TOKEN", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "VAST_API_KEY")
+
+
 def env_for(root: Path) -> dict:
     root = Path(root).resolve()
     return {"RULZ_TRAINER_HOME": str(root / "home"), "RULZ_VAST_HOME": str(root / "vast"), "PYTHONUTF8": "1",
-            "CUDA_VISIBLE_DEVICES": "-1", "HF_HUB_OFFLINE": "1"}  # (4d: a backstop; the hub client is a fake anyway)
+            "CUDA_VISIBLE_DEVICES": "-1", "HF_HUB_OFFLINE": "1",  # (4d: a backstop; the hub client is a fake anyway)
+            **{name: "" for name in KEY_VARIABLES}}
 
 
 def use_env(root: Path, patch=None) -> None:
@@ -1161,7 +1168,30 @@ def make_hooks(root: Path, info: dict | None = None, patch=None):
     h.demo_hub = hub
     patch.setattr(webui, "sf_root", lambda: root / "output" / "_compare")
     h.scorer = webui.sf_api(root=root / "output" / "_compare", launch=demo_score_launch, gpus=[])
+    # ---- phase 7: the keys on Settings never reach the real ones: the Hugging Face token file and the vastai CLI's
+    # key file live under DIR/home with an environment of the demo's own (VAST_API_KEY set to a made-up value there,
+    # so the page shows a key from the environment, which cannot be removed); the Civitai token is DIR/home's file
+    # above. The help is the app's own (read-only).
+    h.key_stores = demo_key_stores(root, webui)
     return h
+
+
+DEMO_KEY_ENV = {"VAST_API_KEY": "demo-not-a-real-key"}
+
+
+def demo_key_stores(root: Path, webui) -> dict:
+    """The demo's key stores (Hooks.key_stores): keystores' own classes pointed at DIR/home and a made-up environment
+    (DEMO_KEY_ENV, never os.environ), the Civitai one through webui's actions (modellink.TOKEN_FILE is DIR's)."""
+    from rulztrainer import modellink
+    from rulztrainer.app import keystores
+
+    home = Path(root).resolve() / "home"
+    return {"hf": keystores.HfStore(token_path=lambda: home / "huggingface" / "token", env={}),
+            "civitai": keystores.CivitaiStore(lambda: modellink.civitai_token_status(),
+                                              lambda: webui.civitai_token_line(),
+                                              lambda value, remote: webui.save_civitai_token_action(value, remote),
+                                              lambda remote: webui.clear_civitai_token_action(remote)),
+            "vast": keystores.VastStore(home=lambda: home, env=dict(DEMO_KEY_ENV))}
 
 
 def serve(root: Path, port: int, live: bool) -> None:
