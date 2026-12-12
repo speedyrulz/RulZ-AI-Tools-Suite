@@ -2,6 +2,7 @@
 // experiment numbers and their controls, Average now / the probe-selected soup / post-hoc EMA, Score sample folders, and
 // the model card with Upload to Hugging Face (phase 4, release 4d). docs/new-ui-contract.md, "Phase 4, release 4d".
 import { ApiError } from './api'
+import { splitConfigId } from './compareModel'
 import type { StartOutcome } from './testsModel'
 
 export const errMsg = (e: unknown): string => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'The request failed')
@@ -177,7 +178,8 @@ export interface EmaDefaults { mode: 'power' | 'decay'; sigma: number; decay: nu
 export interface AvgDefaults { rank: number; strengths: string; ema: EmaDefaults }
 export interface AvgOptions { runs: AvgRun[]; busy: boolean; defaults: AvgDefaults }
 export interface AvgReport { agreement?: number; norm_ratio?: number; energy?: number; strength?: number; effective_step?: number; layers?: number; ingredients?: number; rank?: number; steps?: number[]; weights?: number[]; how?: string }
-export interface AvgResult { file: string; url: string; saved: string; text: string; report: AvgReport }
+/** `note`: where a soup of mixed configurations went; the server also puts it first in `text`, which is what the job box shows (so `note` is not shown again). */
+export interface AvgResult { file: string; url: string; saved: string; text: string; report: AvgReport; note?: string | null }
 export interface AvgJob {
   id: string
   kind: 'soup' | 'ema'
@@ -232,10 +234,59 @@ export function fileOfKey(o: AvgOptions, key: string): AvgFile | null {
   return null
 }
 
-/** Where a seed soup goes: the first file's run folder, as <job>_soup_plain.safetensors (or -2, -3 ... when that name is taken). */
-export function soupDestination(o: AvgOptions, keys: string[]): { run: AvgRun; file: string } | null {
-  const r = keys.length ? runOfKey(o, keys[0]) : null
-  return r ? { run: r, file: `${r.job}_soup_plain.safetensors` } : null
+export const SOUP_MIXED_NOTE = "This soup mixes configurations, so it is in the race's own files, not in a column."
+export const SOUP_FIRST_CONFIG_NOTE = "The first file is a race configuration's, and the others are not all its own: the soup is in the race's own files, not in a column."
+
+export interface SoupDest {
+  /** The run whose folder (and label) the soup is written for. */
+  run: AvgRun
+  /** The file's base name (the server adds -2, -3 ... when it is taken or would read two ways). */
+  file: string
+  /** The soup is a race configuration's own file, shown in that configuration's column. */
+  column: boolean
+  /** The race itself owns the soup (no column). */
+  race: boolean
+  /** The server's wording for a soup that goes to the race, else null. */
+  note: string | null
+  /** Who the folder belongs to, for the sentence ("My race", "My race: fast"). */
+  label: string
+}
+
+/** A configuration run's id is "<race>~<name>": its race's id and name (an options row's id is the id the page asked for). */
+function configOfRun(r: AvgRun): { parent: string; name: string } | null {
+  return splitConfigId(r.id)
+}
+
+/** The race's job name from a configuration row: the row's job is <job>_<name> (a configuration's own file job), or the race's. */
+function raceJobOf(r: AvgRun, name: string): string {
+  const tail = `_${name}`
+  return r.job.endsWith(tail) ? r.job.slice(0, -tail.length) : r.job
+}
+
+/** Where a seed soup goes, by the server's rule (compareroutes soup_owner): all files of ONE configuration: its own folder name
+ * <job>_<name>_soup_plain, in its column; files mixing a race's configurations (or a configuration and the race's own files,
+ * in either order): the race's own <job>_soup_plain, in no column; a configuration's file first and other runs after it: the race's
+ * folder under the race's name, never a configuration's; otherwise the first file's run. */
+export function soupDestination(o: AvgOptions, keys: string[]): SoupDest | null {
+  const runs = keys.map((k) => runOfKey(o, k)).filter((r): r is AvgRun => !!r)
+  const first = runs[0]
+  if (!first) return null
+  const fc = configOfRun(first)
+  const raceOf = (r: AvgRun): string => configOfRun(r)?.parent ?? r.id
+  if (fc) {
+    const label = first.label.endsWith(`: ${fc.name}`) ? first.label.slice(0, -(fc.name.length + 2)) : first.label
+    if (runs.every((r) => { const c = configOfRun(r); return !!c && c.parent === fc.parent && c.name === fc.name })) {
+      const job = first.job.endsWith(`_${fc.name}`) ? first.job : `${first.job}_${fc.name}`
+      return { run: first, file: `${job}_soup_plain.safetensors`, column: true, race: false, note: null, label: first.label }
+    }
+    const sameRace = runs.every((r) => raceOf(r) === fc.parent)
+    return { run: first, file: `${raceJobOf(first, fc.name)}_soup_plain.safetensors`, column: false, race: true, note: sameRace ? SOUP_MIXED_NOTE : SOUP_FIRST_CONFIG_NOTE, label }
+  }
+  const mixes = runs.some((r) => configOfRun(r)?.parent === first.id)
+  if (mixes && runs.every((r) => raceOf(r) === first.id)) {
+    return { run: first, file: `${first.job}_soup_plain.safetensors`, column: false, race: true, note: SOUP_MIXED_NOTE, label: first.label }
+  }
+  return { run: first, file: `${first.job}_soup_plain.safetensors`, column: false, race: false, note: null, label: first.label }
 }
 
 /** Rank as typed: blank is "the inputs' rank" when `blankOk`; 0 is exact; at most 4096. */

@@ -27,6 +27,7 @@ from rulztrainer import modelcard as MC
 
 from .runs import contained
 from .security import ApiError
+from .subruns import NO_SETTINGS, card_name_problem, is_subrun
 from .testroutes import ANSWERS_KEPT_FOR, ANSWERS_LIMIT, START_KEY_RE, StartKeys, fingerprint, redact
 
 TEXT_MAX = 300
@@ -140,20 +141,47 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
         return tok.strip() or None
 
     def run_folder(run_id: str):
-        run = ui.resolver.resolve(run_id)
-        if run is None:
-            raise ApiError(404, "run", "No such run.")
+        """(run, its job folder). A race configuration (release 4e) is its own card: card/_configs/<name>/ in the race's
+        folder (its name checked again: subruns.card_name_problem), its own files, pictures, scores and settings."""
+        run = ui.resolver.get(run_id, allow_subrun=True)
         folder = run.disk_folder()
         if folder is None or not Path(folder).is_dir():
             raise ApiError(409, "state", "This run's job folder is not on this PC, so there is nothing to make a card "
                                          "from.")
+        if is_subrun(run):
+            why = card_name_problem(run.name)
+            if why:
+                raise ApiError(409, "refused", why)
         return run, Path(folder)
+
+    def name_of(run) -> str | None:
+        """The card's configuration name (card/_configs/<name>/, its own lock), None for a run's own card."""
+        return run.name if is_subrun(run) else None
+
+    def settings_of(run) -> dict | None:
+        if not is_subrun(run):
+            return None
+        got = run.settings_view()
+        if not got:
+            raise ApiError(409, "refused", NO_SETTINGS)
+        return got["config"]
+
+    def picture_keep(run):
+        return (lambda p: run.own_file("probes/" + Path(p).name)) if is_subrun(run) else None
+
+    def row_keep(run):
+        return run.owns_probe if is_subrun(run) else None
+
+    def run_loras(run, folder: Path) -> list[dict]:
+        """MC.list_loras; a race configuration's: only its own files (own_file)."""
+        found = MC.list_loras(folder)
+        return [d for d in found if run.own_file(d["name"])] if is_subrun(run) else found
 
     def url_of(run, rel: str) -> str:
         return f"/api/v1/runs/{quote(run.canonical, safe=':')}/{rel}"
 
-    def lora_of(folder: Path, name) -> dict:
-        loras = MC.list_loras(folder)
+    def lora_of(run, folder: Path, name) -> dict:
+        loras = run_loras(run, folder)
         if not loras:
             raise ApiError(409, "state", "There is no LoRA file in this run's job folder.")
         if name in (None, ""):
@@ -165,7 +193,7 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
 
     def pictures(run, folder: Path, step) -> tuple[list[dict], bool]:
         """([{"key", "step", "url"}], at_step): the probe renders of the file's step, else of every step."""
-        found = MC.sample_images(folder, step)
+        found = MC.sample_images(folder, step, picture_keep(run))
         groups = {step: found["step"]} if found["step"] else found["all"]
         probes = (folder / "probes").resolve()
         out = []
@@ -178,8 +206,13 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
                 out.append({"key": rel, "step": s, "url": url_of(run, f"files/probes/{quote(rel)}")})
         return out, bool(found["step"])
 
-    def card_state(folder: Path) -> dict:
-        card = folder / MC.CARD_DIR
+    def card_of(run, folder: Path) -> Path:
+        """The card folder: <folder>/card, or a race configuration's <folder>/card/_configs/<name>."""
+        return MC.card_dir(folder, name_of(run))
+
+    def card_state(folder: Path, run=None) -> dict:
+        name = name_of(run) if run is not None else None
+        card = MC.card_dir(folder, name)
         ready = False
         if card.is_dir():
             try:
@@ -187,7 +220,7 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
                 ready = True
             except MC.CardError:
                 ready = False
-        return {"exists": card.exists(), "ready": ready}
+        return {"exists": MC.card_exists(folder, name), "ready": ready}
 
     # ================================================================ the card
 
@@ -197,13 +230,13 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
         show, the scores recorded at the file's step, whether a card is there, and whether a saved Hugging Face login
         exists (no token box then)."""
         run, folder = run_folder(run_id)
-        lora = lora_of(folder, file or None)
+        lora = lora_of(run, folder, file or None)
         try:
-            opts = MC.default_options(folder, lora["name"])
+            opts = MC.default_options(folder, lora["name"], settings_of(run))
         except MC.CardError as e:
             raise ApiError(409, "refused", redact(str(e))) from e
         pics, at_step = pictures(run, folder, lora["step"])
-        scores = MC.matching_scores(folder, lora["step"])
+        scores = MC.matching_scores(folder, lora["step"], row_keep(run))
         try:
             sc = MC._Scanner(folder)
             warn = any(level == "warn" for level, _ in sc.hits("\n".join([opts.title, opts.repo_file,
@@ -211,7 +244,7 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
         except Exception:  # noqa: BLE001
             warn = False
         files = [{"name": d["name"], "step": d["step"], "final": bool(d["final"]), "size": d["size"]}
-                 for d in MC.list_loras(folder)]
+                 for d in run_loras(run, folder)]
         return reply({"file": lora["name"], "step": lora["step"], "files": files,
                       "defaults": {"title": opts.title, "repo_file": opts.repo_file, "trigger_word": opts.trigger_word,
                                    "description": "", "license_id": opts.license_id,
@@ -219,16 +252,16 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
                                    "widget_prompt": "", "include_scores": False, "images": []},
                       "licenses": [{"id": k, "label": v} for k, v in MC.LICENSES.items()],
                       "pictures": pics, "pictures_at_step": at_step,
-                      "scores": scores, "card": card_state(folder), "job_name_warning": warn,
+                      "scores": scores, "card": card_state(folder, run), "job_name_warning": warn,
                       "saved_login": saved_login(), "live": run.live()})
 
     def card_answer(run, folder: Path) -> dict:
-        card = folder / MC.CARD_DIR
+        card = card_of(run, folder)
         files = [{"name": rel, "size": int(size)} for rel, size in MC.upload_list(card)]
         readme = (card / "README.md").read_text(encoding="utf-8")
         body = re.sub(r"\A---\n.*?\n---\n", "", readme, count=1, flags=re.S)
         return {"files": files, "readme": readme, "readme_body": body, "civitai": "civitai.txt",
-                "manifest_hash": MC.card_fingerprint(card), "card": card_state(folder),
+                "manifest_hash": MC.card_fingerprint(card), "card": card_state(folder, run),
                 "file_url": url_of(run, "card/files/"), "never_uploaded": ["civitai.txt", "card.json"]}
 
     def problems_view(problems) -> list[dict]:
@@ -247,7 +280,8 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
         run, folder = run_folder(run_id)
         if run.live():
             raise ApiError(409, "state", "This run is running now: make its card when it has ended.")
-        lora = lora_of(folder, b.get("file"))
+        lora = lora_of(run, folder, b.get("file"))
+        cfg = settings_of(run)
         fields = {k: text(b, k, DESCRIPTION_MAX if k == "description" else TEXT_MAX) for k in FIELDS}
         if fields["license_id"] not in MC.LICENSES:
             raise bad("license_id: one of the licences GET /card lists.")
@@ -273,7 +307,8 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
                               images=paths, include_scores=flag(b, "include_scores"),
                               widget_prompt=fields["widget_prompt"].strip(), allow_job_name=flag(b, "allow_job_name"))
         try:
-            MC.write_card(folder, opts, replace=flag(b, "replace_existing"))
+            MC.write_card(folder, opts, replace=flag(b, "replace_existing"), name=name_of(run), cfg=cfg,
+                          keep_row=row_keep(run))
         except MC.CardBusy as e:
             raise ApiError(409, "busy", str(e)) from e
         except MC.CardExists as e:
@@ -291,8 +326,17 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
     @api.get("/runs/{run_id}/card/files/{path:path}")
     def api_card_file(run_id: str, path: str, request: Request) -> Response:
         """A file of the run's card/ folder (README.md, civitai.txt, the pictures, the LoRA copy): only inside it."""
-        _, folder = run_folder(run_id)
-        f = contained(folder / MC.CARD_DIR, path)
+        run, folder = run_folder(run_id)
+        card = card_of(run, folder)
+        f = contained(card, path)
+        if f is not None and not is_subrun(run):
+            # (a race configuration's card/_configs/<name>/ is served under its own id, never the race's: by the resolved path)
+            try:
+                parts = f.resolve().relative_to(card.resolve()).parts
+            except (OSError, ValueError):
+                parts = ("", "")
+            if len(parts) > 1 and parts[0] != "images":
+                f = None
         if f is None or not f.is_file():
             raise ApiError(404, "file", "No such file in this run's card.")
         media = {".md": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8",
@@ -321,10 +365,11 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
             raise bad("There is no saved Hugging Face login on this PC: type a token.", "token_needed")
         return repo_id, private, flag(b, "allow_job_name"), token
 
-    def ready_card(folder: Path, allow: bool, token: str | None) -> tuple[Path, dict]:
+    def ready_card(folder: Path, allow: bool, token: str | None, run=None) -> tuple[Path, dict]:
         """(the card folder, MC.card_info) of a card that may be uploaded: local checks only, 409 no_card / 400
-        privacy, never 502 (no hub call here). Errors are raised outside the except blocks (no exception chain)."""
-        card = folder / MC.CARD_DIR
+        privacy, never 502 (no hub call here). Errors are raised outside the except blocks (no exception chain).
+        A race configuration's card is card/_configs/<name>/, scanned against the race's job folder."""
+        card = card_of(run, folder) if run is not None else folder / MC.CARD_DIR
         err = None
         try:
             MC.read_manifest(card)
@@ -366,12 +411,12 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
         only(b, {"repo_id", "private", "allow_job_name", "token"})
         factory = client()
         repo_id, private, allow, token = upload_inputs(b)
-        _, folder = run_folder(run_id)
-        lock = MC.card_lock(folder)
+        run, folder = run_folder(run_id)
+        lock = MC.card_lock(folder, name_of(run))
         if not lock.acquire(blocking=False):
             raise ApiError(409, "busy", MC.CARD_BUSY)
         try:
-            card, local = ready_card(folder, allow, token)
+            card, local = ready_card(folder, allow, token, run)
             info = hub_info(card, repo_id, token, private, factory, local)
         finally:
             lock.release()
@@ -408,7 +453,7 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
         answer = None
         try:
             run, folder = run_folder(run_id)
-            lock = MC.card_lock(folder)
+            lock = MC.card_lock(folder, name_of(run))
             if not lock.acquire(blocking=False):
                 raise ApiError(409, "busy", MC.CARD_BUSY)
             once = threading.Lock()  # (the card lock is let go exactly once: by the upload's thread, or here)
@@ -419,7 +464,7 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
 
             handed, jid = False, None
             try:
-                card, local = ready_card(folder, allow, token)
+                card, local = ready_card(folder, allow, token, run)
                 info = hub_info(card, repo_id, token, private, factory, local)
                 if MC.plan_hash(repo_id, info) != want:
                     raise ApiError(409, "changed", "The card, the repo or its visibility changed after the plan; "
@@ -430,7 +475,7 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
                 def go(token=token):
                     try:
                         url = MC.upload_card(card, repo_id, token, private, "", allow, confirmed=info,
-                                             api_factory=factory, held=True)
+                                             api_factory=factory, held=True, job_dir=folder, name=name_of(run))
                         jobs.end(jid, state="done", outcome="done", url=url, message=f"Uploaded: {url}")
                     except MC.UploadFailed as e:
                         jobs.end(jid, state="failed", outcome=e.outcome, message=hide(str(e), token))
@@ -462,7 +507,7 @@ def register(api, ui, *, json_body, send_file, inline_types: dict, file_headers:
     @api.get("/runs/{run_id}/card/upload/jobs/{jid}")
     def api_card_upload_job(run_id: str, jid: str) -> Response:
         """An upload of this run (another run's job id answers 404)."""
-        run = ui.resolver.resolve(run_id)
+        run = ui.resolver.resolve_any(run_id)  # (a race configuration's uploads carry its own id)
         view = jobs.view(jid)
         if view is None or run is None or view.get("run") != run.canonical:
             raise ApiError(404, "job", "No such upload of this run (the server keeps the uploads of the last day).")

@@ -15,6 +15,8 @@ export interface PicRun {
   pictures: Pictures | null
   steps: StepRun
   loaded: boolean
+  /** The server's words when a route refused this run (409 `race_config`). */
+  refused?: string | null
 }
 
 export function PictureGrid({ runs, step, phone, onPick }: { runs: PicRun[]; step: number; phone: boolean; onPick: (id: string) => void }) {
@@ -73,6 +75,7 @@ export function PictureGrid({ runs, step, phone, onPick }: { runs: PicRun[]; ste
                   <I.Download className="rz-icon" aria-hidden />Pick this file
                 </button>
                 {gone && r.loaded && <small className="rz-faint">Files were removed</small>}
+                {r.refused && <small className="rz-faint" data-refused>{r.refused}</small>}
               </div>
             )
           })}
@@ -102,7 +105,7 @@ export function PictureGrid({ runs, step, phone, onPick }: { runs: PicRun[]; ste
                               ? <img src={c.image.poster ?? ''} alt="" loading="lazy" />
                               : <img src={c.image.url} alt={`${r.name}, ${row.label}`} loading="lazy" />}
                           </button>
-                        ) : <div className="cp-none">{c.note}</div>}
+                        ) : <div className="cp-none">{r.refused || c.note}</div>}
                         <div className="cp-cap rz-tnum">
                           {c.image ? <>{c.state === 'from' && <span className="cp-from">{c.note}</span>}<span>{scoreLine(c.image)}</span></> : null}
                         </div>

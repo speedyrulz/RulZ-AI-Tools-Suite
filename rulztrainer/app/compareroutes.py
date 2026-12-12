@@ -31,6 +31,7 @@ from rulztrainer import averaging, history
 
 from .runs import Run, contained
 from .security import ApiError
+from .subruns import NO_SETTINGS, RELAY_SOUP, is_subrun, output_name_ok, race_facts
 from .testroutes import _AMZ, _AUTH, _HEX, _SECRET, ANSWERS_KEPT_FOR, START_KEY_RE, StartKeys, fingerprint, redact
 
 COMPARE_MAX = 12  # runs one Compare page shows
@@ -231,13 +232,16 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         from . import runview
 
         for rid in run_ids(runs, 2):
-            run = ui.resolver.resolve(rid)
+            run = ui.resolver.resolve_any(rid)  # (release 4e: a race configuration's own settings)
             if run is None:
                 unavailable.append({"id": rid, "label": rid, "reason": NO_RUN})
                 continue
             label = label_of(run, rid)
             try:
-                if run.record is not None and hooks.record_config is not None:
+                if getattr(run, "subrun", False):  # never record_config: it falls back to the parent's config.yaml
+                    got = runview.config_answer(run)
+                    data, notrec = (got["config"], got["missing"]) if got else ({}, [])
+                elif run.record is not None and hooks.record_config is not None:
                     data, notrec = hooks.record_config(run.record, recs)
                 else:
                     got = runview.config_answer(run)
@@ -433,6 +437,8 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             st = p.stat()
         except OSError:
             return None
+        if is_subrun(run) and run.file_job and p.name.startswith(run.file_job + "_"):
+            job = run.file_job  # (a race configuration's own names: <job>_<name>_000100 is its step save)
         c = ckptnames.parse(p.name, prefix=job)  # (the record's job, as run_checkpoints: a renamed folder keeps it)
         kind = c.kind if c else "other"
         return {"key": file_key(run_id, p.name), "name": p.name, "kind": kind,
@@ -448,9 +454,66 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             return []
         return [folder / n for n in names if contained(folder, n) is not None]
 
-    def own_checkpoints(folder: Path, job: str) -> list[Path]:
-        """averaging.run_checkpoints, a link pointing outside the folder left out (contained)."""
-        return [p for p in averaging.run_checkpoints(folder, job) if contained(folder, p.name) is not None]
+    def own_checkpoints(folder: Path, job: str, run: Run | None = None) -> list[Path]:
+        """averaging.run_checkpoints, a link pointing outside the folder left out (contained). A race configuration
+        (release 4e): its own step saves only (subruns.RaceConfigRun.step_saves)."""
+        found = run.step_saves() if is_subrun(run) else averaging.run_checkpoints(folder, job)
+        return [p for p in found if contained(folder, p.name) is not None]
+
+    def run_files(run: Run, folder: Path) -> list[Path]:
+        """folder_files; a race configuration's: only the files attributed to it (own_file)."""
+        found = folder_files(folder)
+        return [p for p in found if run.own_file(p.name)] if is_subrun(run) else found
+
+    def out_job(run: Run, folder: Path) -> str:
+        """The job name an average's output is named after: the run's, or a race configuration's <job>_<name>
+        (its outputs are then its own files: subruns.adapter_owner)."""
+        return (run.file_job or job_of(run, folder)) if is_subrun(run) else job_of(run, folder)
+
+    MIXED_SOUP = "This soup mixes configurations, so it is in the race's own files, not in a column."
+    NO_OUTPUT_NAME = ("No name for this output reads as {whose} alone: the race's configurations' names would also "
+                      "read it as theirs. Nothing is written.")
+
+    def name_rule(run: Run, first: Path):
+        """(accept, refusal) for an output whose first name is `first` (then -2, -3 ...) in a race's folder (fix
+        s2-4): accept(name) takes only a name that subruns.adapter_owner gives uniquely to this configuration (or, for
+        the race's own output, to nobody); refusal when none of the names does. (None, None) for a run that is no
+        race."""
+        try:
+            facts = run.facts if is_subrun(run) else race_facts(run)
+        except Exception:  # noqa: BLE001  (a record this code cannot read: not a race it can name for)
+            facts = None
+        if facts is None or not facts.names or not facts.job:
+            return None, None
+        want = run.name if is_subrun(run) else None
+        names, job = list(facts.names), facts.job
+
+        def accept(name: str) -> bool:
+            return output_name_ok(name, job, names, want)
+
+        if not averaging.output_names(first, accept):
+            whose = f"{run.name}'s" if want is not None else "the race's own"
+            return accept, NO_OUTPUT_NAME.format(whose=whose)
+        return accept, None
+
+    def soup_owner(got: list) -> tuple[Run, str, str | None]:
+        """(the run the soup is written for, its id, a note) by fix s2-5: all files of ONE configuration: that
+        configuration (its own name); files mixing a race's configurations (or a configuration and the race's own
+        files): the race itself (<job>_soup_plain, in no column) and MIXED_SOUP; anything else the 4d rule, the first
+        file's run, but a race configuration first gives the race (never a configuration's name)."""
+        first, first_id = got[0][0], got[0][2]
+        if not is_subrun(first):  # (the race's own file first with its configurations' files: the race's soup too)
+            mixes = any(is_subrun(r) and r.parent.canonical == first.canonical for r, _, _ in got)
+            same = all((r.parent.canonical if is_subrun(r) else r.canonical) == first.canonical for r, _, _ in got)
+            return first, first_id, MIXED_SOUP if mixes and same else None
+        if all(is_subrun(r) and r.parent.canonical == first.parent.canonical and r.name == first.name
+               for r, _, _ in got):
+            return first, first_id, None
+        race = first.parent
+        same_race = all((r.parent.canonical if is_subrun(r) else r.canonical) == race.canonical for r, _, _ in got)
+        return race, race.canonical, MIXED_SOUP if same_race else (
+            "The first file is a race configuration's, and the others are not all its own: the soup is in the race's "
+            "own files, not in a column.")
 
     @api.get("/compare/average/options")
     def api_average_options(runs: str = "") -> Response:
@@ -458,7 +521,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         (opaque keys), its own step checkpoints (for EMA) and why a run cannot take part."""
         out = []
         for rid in run_ids(runs, 1):
-            run = ui.resolver.resolve(rid)
+            run = ui.resolver.resolve_any(rid)  # (release 4e: a race configuration offers its own files only)
             row = {"id": rid, "label": label_of(run, rid), "job": "", "ok": False, "reason": None, "live": False,
                    "files": [], "checkpoints": []}
             folder = run.disk_folder() if run is not None else None
@@ -472,8 +535,9 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
                 folder = Path(folder)
                 row["job"] = job_of(run, folder)
                 row["live"] = run.live()
-                row["files"] = [r for r in (file_row(rid, p, run, row["job"]) for p in folder_files(folder)) if r is not None]
-                row["checkpoints"] = [file_key(rid, p.name) for p in own_checkpoints(folder, row["job"])]
+                row["files"] = [r for r in (file_row(rid, p, run, row["job"]) for p in run_files(run, folder))
+                                if r is not None]
+                row["checkpoints"] = [file_key(rid, p.name) for p in own_checkpoints(folder, row["job"], run)]
                 row["ok"] = bool(row["files"]) and not row["live"]
                 if row["live"]:
                     row["reason"] = "This run is running now: average its files when it has ended."
@@ -492,11 +556,13 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         rid, _, name = key.rpartition(KEY_SEP)
         if not name.endswith(SUFFIX) or "/" in name or "\\" in name or name in (".", ".."):
             raise bad("files: keys from GET /compare/average/options.")
-        run = ui.resolver.resolve(rid)
+        run = ui.resolver.resolve_any(rid)  # (release 4e: a race configuration's key names one of its own files)
         if run is None:
             raise ApiError(404, "run", NO_RUN)
         folder = run.disk_folder()
         f = contained(folder, name) if folder is not None else None
+        if is_subrun(run) and not run.own_file(name):  # (checked again here, not only in the listing)
+            raise ApiError(404, "file", redact(f"{name} is not one of that race configuration's files."))
         if f is None or not f.is_file():
             raise ApiError(404, "file", redact(f"{name} is not in that run's folder any more."))
         if run.live():
@@ -580,17 +646,19 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         if body.get("confirm") is not True:
             raise bad(f"Send {{\"confirm\": true}} to {what}.")
 
-    def result_of(run: Run, kind: str):
-        """What a finished job answers: the new file (its name, its address among the run's files) and the report."""
+    def result_of(run: Run, kind: str, note: str | None = None):
+        """What a finished job answers: the new file (its name, its address among the run's files) and the report.
+        note: where the file went when that is not the obvious place (a soup of mixed configurations), first in the
+        text and as `note`."""
         def done(rep: dict) -> dict:
             from rulztrainer import posthoc_ema, soup
 
             out = Path(rep["out"])  # (written: from here on a failure only thins the answer, the job is done)
             answer = {"file": out.name, "url": f"/api/v1/runs/{run_url(run)}/files/{quote(out.name)}",
-                      "saved": f"/api/v1/runs/{run_url(run)}/saved", "text": "", "report": {}}
+                      "saved": f"/api/v1/runs/{run_url(run)}/saved", "text": note or "", "report": {}, "note": note}
             try:
                 text = soup.describe(rep) if kind == "soup" else posthoc_ema.describe(rep)
-                answer["text"] = redact(text)
+                answer["text"] = redact(" ".join(t for t in (note, text) if t))
                 report = {k: _round(rep.get(k)) for k in ("agreement", "norm_ratio", "energy", "strength",
                                                           "effective_step") if rep.get(k) is not None}
                 report.update({k: int(rep[k]) for k in ("layers", "ingredients", "rank") if k in rep})
@@ -622,17 +690,21 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         why = soup_refusal(got, rank) or memory_refusal([f for _, f, _ in got])
         if why:
             raise ApiError(409, "refused", why)
-        owner, owner_id = got[0][0], got[0][2]
-        folder = Path(owner.disk_folder())
-        job = job_of(owner, folder)
+        owner, owner_id, note = soup_owner(got)
+        folder = Path(owner.disk_folder())  # (a race configuration's: the race's folder)
+        job = out_job(owner, folder)  # (a configuration's soup: <job>_<name>_soup_plain, its own file)
+        accept, why = name_rule(owner, averaging.soup_output(folder, job))
+        if why:
+            raise ApiError(409, "refused", redact(why))
         provenance = {"rulztrainer_soup_owner": owner_id,
                       "rulztrainer_soup_inputs": json.dumps([{"run": rid, "file": f.name} for _, f, rid in got])}
         files = [f for _, f, _ in got]
         take_lock()
         view = jobs.start("soup", owner_id, f"Averaging {len(files)} files...",
-                          lambda: averaging.make_plain_soup(files, folder, job, rank, provenance, held=True),
-                          result_of(owner, "soup"))
-        return reply({"job": view}, 202)
+                          lambda: averaging.make_plain_soup(files, folder, job, rank, provenance, held=True,
+                                                            accept=accept),
+                          result_of(owner, "soup", note))
+        return reply({"job": view, "note": note}, 202)
 
     def ema_number(value, name: str, low: float, high: float, low_open: bool = False):
         f = _num(value)
@@ -649,9 +721,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         b = as_dict(body)
         only(b, {"files", "mode", "sigma", "decay", "end_decay", "rank", "confirm"})
         need_confirm(b, "make the average")
-        run = ui.resolver.resolve(run_id)
-        if run is None:
-            raise ApiError(404, "run", NO_RUN)
+        run = ui.resolver.get(run_id, allow_subrun=True)  # (release 4e: a configuration's own step saves)
         folder = run.disk_folder()
         if folder is None or not Path(folder).is_dir():
             raise ApiError(409, "state", "This run has no files on this PC.")
@@ -671,7 +741,8 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         end = None if power or end is None else ema_number(end, "end_decay", 0.0, 1.0)
         rank = rank_of(b.get("rank"), None, allow_none=True)
         job = job_of(run, folder)
-        own = own_checkpoints(folder, job)
+        own = own_checkpoints(folder, job, run)
+        out = out_job(run, folder)  # (a configuration's: <job>_<name>_posthoc_ema_..., never the race's name)
         sel = b.get("files", "checkpoints")
         if sel == "checkpoints":
             files = own
@@ -679,6 +750,8 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             got = resolve_files(sel)
             mine = {p.name for p in own}
             for r, f, _ in got:
+                # (one folder holds every configuration of a race: the file must also be one of THIS one's saves,
+                # the `mine` check below)
                 if r.disk_folder() is None or Path(r.disk_folder()).resolve() != folder.resolve():
                     raise ApiError(409, "refused", "Post-hoc EMA averages one run's checkpoints: every file must be "
                                                    "this run's.")
@@ -694,10 +767,13 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         why = averaging.ingredient_refusal(files) or memory_refusal(files)
         if why:
             raise ApiError(409, "refused", redact(why))
+        accept, why = name_rule(run, averaging.ema_output(folder, out, averaging.ema_tag(power, sigma, decay, end)))
+        if why:
+            raise ApiError(409, "refused", redact(why))
         take_lock()
         view = jobs.start("ema", run_id, f"Averaging {len(files)} checkpoints...",
-                          lambda: averaging.make_posthoc(files, folder, job, power=power, sigma=sigma,
-                                                         beta=decay, beta2=end, rank=rank, held=True),
+                          lambda: averaging.make_posthoc(files, folder, out, power=power, sigma=sigma,
+                                                         beta=decay, beta2=end, rank=rank, held=True, accept=accept),
                           result_of(run, "ema"))
         return reply({"job": view}, 202)
 
@@ -737,17 +813,38 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             answer["refusal"] = "The first file's run has no settings on record, so the soup has no model, probes " \
                                 "and references to use."
             return {"cfg": None, "answer": answer}
+        src_rec = src_run.record
+        if any(is_subrun(r) and r.relay for r, _, _ in got):
+            answer["refusal"] = RELAY_SOUP
+            return {"cfg": None, "answer": answer}
+        if is_subrun(src_run):
+            # release 4e: from the configuration's own settings (race.py's override code, race keys off: a plain run),
+            # under a job name of its own (<job>_<name>-soup unless one is given), never the race's folder; never from
+            # a relay's (one shared lineage), never with the race's config.yaml behind it (no settings: refused)
+            if not src_run.settings_view() or not isinstance(src_rec.get("config_all"), dict):
+                answer["refusal"] = NO_SETTINGS
+                return {"cfg": None, "answer": answer}
+            if soup_owner(got)[0] is src_run:
+                # (soup_run_config names the run <record job>-soup: here <job>_<name>-soup; the copy is never written)
+                answer["source"]["job"] = src_run.file_job
+                src_rec = {**src_rec, "job": src_run.file_job}
+            else:  # fix s2-5: files of several configurations (or other runs): the 4d rule, the first file's run's
+                # settings (this configuration's), but the race's name (<job>-soup), never one configuration's
+                answer["notes"].append(redact(
+                    f"These files are not all {label_of(src_run, src_id)}'s: the soup run uses its settings (the "
+                    "first file's), under the race's name."))
         why = soup_refusal(got, rank)
         if why:
             answer["refusal"] = why
             return {"cfg": None, "answer": answer}
         try:
-            plan = build(src_run.record, records(), [str(f) for _, f, _ in got], rank, strengths, name.strip())
+            plan = build(src_rec, records(), [str(f) for _, f, _ in got], rank, strengths, name.strip())
         except Exception as e:  # noqa: BLE001 - the classic refusal (RunRefused) or what broke
             answer["refusal"] = redact(getattr(e, "message", None) or str(e) or type(e).__name__)
             return {"cfg": None, "answer": answer}
         cfg = plan["config"]
-        answer.update(job=cfg.job_name, strengths=cfg.soup_strengths, notes=[redact(n) for n in plan["notes"]])
+        answer.update(job=cfg.job_name, strengths=cfg.soup_strengths,
+                      notes=answer["notes"] + [redact(n) for n in plan["notes"]])
         if not (cfg.steps == 0 and len(cfg.soup_files) >= 2):  # (never a training run started from Compare)
             answer["refusal"] = "This would not be a soup run (steps 0 and 2 or more files); nothing is started."
             return {"cfg": None, "answer": answer}
