@@ -7,6 +7,8 @@ import { groupInt, whenText } from './format'
 import type { ComfyCopyAnswer } from './runTypes'
 import { useRunRoute } from './useRuns'
 import { ComfyFolderDialog } from './ComfyFolder'
+import { RemoteDownload } from './RemoteFile'
+import { remoteNotes } from './remoteModel'
 import type { SavedAnswer, SavedFile, StatusAnswer, TrimPlan } from './runTypes'
 
 export const NO_FILES_REASON = 'The job folder now holds a later run; only the kept copies are here.'
@@ -54,7 +56,7 @@ export function lorablocks(groups: { title: string; files: SavedFile[] }[]): Fil
 
 const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
 
-function FileRow({ f, comfyui, busy, onCopy, onFolder }: { f: SavedFile; comfyui: boolean; busy: boolean; onCopy: (f: SavedFile) => void; onFolder: () => void }) {
+function FileRow({ f, comfyui, busy, remote, onCopy, onFolder }: { f: SavedFile; comfyui: boolean; busy: boolean; remote: boolean; onCopy: (f: SavedFile) => void; onFolder: () => void }) {
   return (
     <tr>
       <td className="cv-left"><b>{f.name}</b>{f.best && <span className="rz-badge rz-badge--sm rz-badge--ok fv-best"><I.Trophy className="rz-icon" aria-hidden />Best</span>}</td>
@@ -63,7 +65,9 @@ function FileRow({ f, comfyui, busy, onCopy, onFolder }: { f: SavedFile; comfyui
       <td className="rz-tnum">{sizeText(f.size)}</td>
       <td className="rz-tnum">{whenText(f.modified) || '-'}</td>
       <td className="fv-act">
-        <a className="rz-btn rz-btn--secondary rz-btn--sm" href={f.url} download><I.Download className="rz-icon" aria-hidden />Download</a>
+        {remote
+          ? <RemoteDownload url={f.url} name={f.name} />
+          : <a className="rz-btn rz-btn--secondary rz-btn--sm" href={f.url} download><I.Download className="rz-icon" aria-hidden />Download</a>}
         {comfyui && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy} onClick={() => onCopy(f)}><I.Copy className="rz-icon" aria-hidden />Copy to ComfyUI</button>}
         {comfyui && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-label="ComfyUI LoRA folder settings" title="ComfyUI LoRA folder settings" onClick={onFolder}><I.Settings className="rz-icon" aria-hidden /></button>}
       </td>
@@ -83,11 +87,22 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
   const d = saved.data
   const blocks = useMemo(() => lorablocks(d?.groups ?? []), [d])
 
-  if (!answer.files) {
+  const remote = !!answer.remote
+  if (!answer.files && !remote) {
     return (
       <div className="rp-empty rp-empty--page">
         <I.Info className="rz-icon" aria-hidden />
         <span>{answer.kind === 'queue' ? 'A waiting run has no files yet.' : `This run's files are not here. ${NO_FILES_REASON}`}</span>
+      </div>
+    )
+  }
+  if (!answer.files && answer.remote) {
+    // a run on an instance whose files cannot be listed now (an old Trainer, another run in the folder, out of reach)
+    const why = remoteNotes(answer.remote)
+    return (
+      <div className="rp-empty rp-empty--page">
+        <I.Info className="rz-icon" aria-hidden />
+        <span>{why.length ? why.join(' ') : 'The LoRA files of this run are listed once the instance has been looked at.'} Use Download now to copy files to this PC.</span>
       </div>
     )
   }
@@ -163,7 +178,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
                     {b.groups.map((g) => (
                       <Fragment key={g.title}>
                         {g.title !== b.title ? <tr className="fv-grouprow"><th className="cv-left" colSpan={6} scope="colgroup">{g.title}</th></tr> : null}
-                        {g.files.map((f) => <FileRow key={f.name} f={f} comfyui={d.comfyui} busy={busy} onCopy={(x) => copy(x.name)} onFolder={() => setFolderDlg({})} />)}
+                        {g.files.map((f) => <FileRow key={f.name} f={f} comfyui={d.comfyui} busy={busy} remote={remote} onCopy={(x) => copy(x.name)} onFolder={() => setFolderDlg({})} />)}
                       </Fragment>
                     ))}
                   </tbody>
@@ -174,7 +189,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
           {d.states.length > 0 && <p className="cv-sum"><b>Training states:</b> {d.states.map((s) => `${s.name} (${sizeText(s.size)})`).join(', ')}</p>}
         </>
       )}
-      <section className="rp-card cv-sec" aria-label="Downloads and tools">
+      {!remote && <section className="rp-card cv-sec" aria-label="Downloads and tools">
         <div className="rp-card__h"><h2>Downloads and tools</h2></div>
         <div className="fv-btns">
           {zips.map(([k, label]) => {
@@ -186,8 +201,8 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
           {hasLikeness && <a className="rz-btn rz-btn--secondary rz-btn--sm" href={runPath(id, '/likeness.xlsx')}><I.FileSpreadsheet className="rz-icon" aria-hidden />Likeness spreadsheet (.xlsx)</a>}
           <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy || isLive} title={isLive ? 'The report is made when the run is not running' : 'Make the run report in the run folder'} onClick={report}><I.FileText className="rz-icon" aria-hidden />Make report</button>
         </div>
-      </section>
-      <section className="rp-card cv-sec" aria-label="Keep newest">
+      </section>}
+      {!remote && <section className="rp-card cv-sec" aria-label="Keep newest">
         <div className="rp-card__h"><h2>Keep newest</h2></div>
         <p className="cv-hint">Move the older checkpoint files of this run into a side folder, keeping the newest ones (and the best). You see the plan first; nothing moves until you apply it.</p>
         <div className="fv-btns">
@@ -204,7 +219,8 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
             <button type="button" className="rz-btn rz-btn--danger" disabled={busy || !!plan.refused || !plan.count} onClick={applyPlan}>Move these files</button>
           </div>
         )}
-      </section>
+      </section>}
+      {remote && <p className="cv-hint">These files are on the instance. Download fetches one into this PC first; Download now on the run page copies the best or all of them into the Fleet's downloads folder.</p>}
       {folderDlg && <ComfyFolderDialog onClose={() => setFolderDlg(null)} onSaved={() => { const r = folderDlg.retry; if (r) copy(r.name, r.how) }} />}
       {conflict && (
         <Dialog

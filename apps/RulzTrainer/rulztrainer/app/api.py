@@ -9,6 +9,9 @@ It adds
 - GET and PATCH /api/v1/draft: the server-owned settings draft (draft.py; made on the first request, from
   hooks.form_factory, kept in hooks.draft_file); a PATCH body is read up to 256 KB;
 - the /api/v1/live WebSocket (live.py).
+A `fleet:` run id (a run on a vast.ai instance) is refused by every route that takes a run id in its path except the
+ones in REMOTE_ROUTES (remote_gate); those answer from the relay (remoterun.py). On a vast.ai instance (VAST_INSTANCE)
+there is no Fleet: no relay, the fleet routes are not added, and the fleet topics answer {"available": false}.
 Every route here checks the Host header (security.HostPolicy), and every non-GET request under /api/v1 needs the
 page's token (X-RulZ-Token). The classic page's routes get none of this. Handlers that read job state or files, or
 the draft, are plain def: FastAPI runs them in its worker pool, off the event loop the classic page shares.
@@ -26,11 +29,12 @@ from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, Plain
                                  Response)
 from starlette.websockets import WebSocket
 
-from . import (blind, cardroutes, compareroutes, helproutes, keyroutes, linkroutes, live, modelroutes, runactions,
-               runroutes, runview, schema, scoreroutes, security, state, testroutes, trainroutes)
+from . import (blind, cardroutes, compareroutes, fleetroutes, helproutes, keyroutes, linkroutes, live,
+               modelroutes, remoterun, runactions, runroutes, runview, schema, scoreroutes, security,
+               sendroutes, state, testroutes, trainroutes, vastroutes)
 from .draft import MAX_BODY, Draft
 from .runlist import RunLister
-from .runs import Resolver, contained
+from .runs import Resolver, contained, split_id
 from .security import ApiError, HostPolicy, TokenStore, is_local_viewer
 from .state import Hooks
 
@@ -57,6 +61,15 @@ RUN_INLINE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/j
                     ".txt": "text/plain; charset=utf-8", ".yaml": "text/plain; charset=utf-8",
                     ".yml": "text/plain; charset=utf-8", ".csv": "text/plain; charset=utf-8"}
 RUN_FILE_HEADERS = {**NO_STORE, "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"}
+# phase 6: the routes that take a run id in their path and answer for a run on a vast.ai instance (a `fleet:` id),
+# each through the relay explicitly (remoterun.py); every other such route refuses one (remote_gate), whichever
+# module adds it, now or later (tests/test_app_remote_runs.py walks the route table)
+REMOTE_KINDS = ("fleet",)
+REMOTE_ROUTES = {("GET", "/api/v1/runs/{run_id}"), ("GET", "/api/v1/runs/{run_id}/status"),
+                 ("GET", "/api/v1/runs/{run_id}/pictures"), ("GET", "/api/v1/runs/{run_id}/log"),
+                 ("GET", "/api/v1/runs/{run_id}/saved"), ("GET", "/api/v1/runs/{run_id}/config"),
+                 ("GET", "/api/v1/runs/{run_id}/files/{path:path}"), ("POST", "/api/v1/runs/{run_id}/to-draft"),
+                 ("POST", "/api/v1/runs/{run_id}/fleet/stop"), ("POST", "/api/v1/runs/{run_id}/fleet/download")}
 
 
 def error(status: int, code: str, message: str) -> JSONResponse:
@@ -116,14 +129,16 @@ def _etag_matches(if_none_match: str | None, etag: str) -> bool:
     return any(t.strip().removeprefix("W/") == bare for t in if_none_match.split(","))
 
 
-def send_file(path: Path, request: Request, media_type: str, headers: dict, download: bool = False) -> Response:
-    """A file, with its ETag; 304 when the browser's copy (If-None-Match) is current."""
+def send_file(path: Path, request: Request, media_type: str, headers: dict, download: bool = False,
+              filename: str | None = None) -> Response:
+    """A file, with its ETag; 304 when the browser's copy (If-None-Match) is current. filename: the name the browser
+    is given (Content-Disposition, inline or attachment) instead of the file's own (a cache's opaque name)."""
     try:
         st = path.stat()
     except OSError:
         return PlainTextResponse("Not found.", status_code=404, headers=NO_STORE)
     resp = FileResponse(path, media_type=media_type, stat_result=st, headers=dict(headers),
-                        filename=path.name if download else None,
+                        filename=filename or (path.name if download else None),
                         content_disposition_type="attachment" if download else "inline")
     etag = resp.headers.get("etag")
     if etag and _etag_matches(request.headers.get("if-none-match"), etag):
@@ -152,14 +167,19 @@ class NewUI:
         self.resolver = Resolver(job=hooks.job, history_root=history_root, history_job_dir=hooks.history_job_dir,
                                  fleet=hooks.fleet, where=f"vast.ai {inst['id']}" if inst else "this PC",
                                  runs_folders=hooks.runs_folders, queue_waiting=queue_waiting)
-        self.lister = RunLister(self.resolver, hooks)
+        # phase 6: the relay to the Fleet's instances (a PC only: an instance has no Fleet)
+        self.relay = remoterun.Relay(hooks.fleet) if inst is None and hooks.fleet is not None else None
+        self.resolver.relay = self.relay
+        self.lister = RunLister(self.resolver, hooks, relay=self.relay)
         self.cache = live.TopicCache(
             {"current": lambda: state.current_topic(hooks, self.resolver.local_id),
              "machine": lambda: state.machine_topic(hooks),
              "runs": lambda: {"rev": self.lister.build(local=True)["rev"]},
              "queue": lambda: self.lister.queue_view(local=True) or {},
              "gpus": lambda: state.gpus_topic(hooks),
-             "draft": self.draft_topic},
+             "draft": self.draft_topic,
+             "fleet": lambda: remoterun.fleet_topic(self.relay),
+             "vast.credit": lambda: state.credit_topic(hooks)},
             timing, compute_run={"run.status": self.run_status_topic, "run.log": self.run_log_topic,
                                  "run.images": self.run_images_topic})
         self._draft: Draft | None = None
@@ -241,6 +261,16 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
                 and not ui.tokens.check(request.headers.get(security.TOKEN_HEADER)):
             raise ApiError(401, "token", "This page's token is missing or no longer valid: reload the page.")
 
+    def remote_gate(request: Request) -> None:
+        """A run id of a remote kind in the path is refused unless the matched route opts in (REMOTE_ROUTES)."""
+        parts = split_id(request.path_params.get("run_id"))
+        if parts is None or parts[0] not in REMOTE_KINDS:
+            return
+        route = getattr(request.scope.get("route"), "path", None)
+        method = "GET" if request.method == "HEAD" else request.method
+        if (method, route) not in REMOTE_ROUTES:
+            raise ApiError(404, "run", remoterun.REMOTE_NOTE)
+
     pages = APIRouter(dependencies=[Depends(page_host)])
 
     @pages.get("/app", include_in_schema=False)
@@ -264,7 +294,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
                 return ui.dist_file(f, request)
         return ui.index()
 
-    api = APIRouter(prefix="/api/v1", dependencies=[Depends(api_host), Depends(api_token)])
+    api = APIRouter(prefix="/api/v1", dependencies=[Depends(api_host), Depends(api_token), Depends(remote_gate)])
 
     @api.get("/state")
     def api_state(request: Request) -> Response:
@@ -283,6 +313,8 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
     @api.get("/runs/{run_id}/files/{path:path}")
     def api_run_file(run_id: str, path: str, request: Request) -> Response:
         run = ui.resolver.resolve_any(run_id)  # (a race configuration serves only its own files)
+        if run is not None and run.kind == "fleet":  # (opted in: a kept copy, or fetched in the background)
+            return remoterun.file_response(ui, run, path, request, send_file, error)
         f = run.open_file(path) if run is not None else None
         if f is None:
             return error(404, "run", "No such file in this run.")
@@ -315,6 +347,12 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
     cardroutes.register(api, ui, json_body=json_body, send_file=send_file, inline_types=RUN_INLINE_TYPES,
                         file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)  # 4d slice 2: model card + upload
     scoreroutes.register(api, ui, json_body=json_body, send_file=send_file, no_store=NO_STORE)  # Score folders
+    if inst is None:  # phase 6: Stop run and Download now of a run on a vast.ai instance (no Fleet on an instance)
+        remoterun.register(api, ui, json_body=json_body, no_store=NO_STORE)
+    # phase 6: the Fleet queue and automation, and vast.ai account / instances / rent (each mounts nothing on an instance)
+    fleetroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
+    vastroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
+    sendroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # (after vastroutes: its offer cache)
     helproutes.register(api, ui, no_store=NO_STORE)  # phase 7: help topics, setting texts, the search index
     keyroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # phase 7: the keys on Settings
 

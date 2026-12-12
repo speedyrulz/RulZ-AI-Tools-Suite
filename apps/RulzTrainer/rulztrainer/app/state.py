@@ -122,6 +122,12 @@ class Hooks:
     # folder, the Fleet downloads folder, the instances, the launch). The classic tab calls the same lt_* functions.
     # None: the /api/v1/tests routes answer 503. scripts/demo_runs.py sets one rooted in its own folder.
     tester: Any = None
+    # ---- Phase 6 (vast.ai): webui.render_helpers (Render on this PC, fleetroutes.py) and vastroutes.from_services(...)
+    # (account, instances, rent; vastroutes.py). None (an instance, tests): those routes answer 503 or unavailable.
+    render_helpers: Callable[[], Any] | None = None
+    vast: Any = None
+    # sendroutes.from_services(vastui.SERVICES, vastui.WATCH, version): Send to vast.ai from Train (sendroutes.py)
+    send: Any = None
     # ---- Phase 4, release 4d (Compare extras): the classic functions the Compare page's routes call
     # (compareroutes.py). None: those routes answer 503.
     record_config: Callable[[dict, list], tuple] | None = None  # webui.record_config(record, records)
@@ -254,6 +260,45 @@ def credit_view(hooks: Hooks) -> dict | None:
     if dollars is None:  # (billed, credit unknown: nothing to show in the chip's number)
         return None
     return {"dollars": round(dollars, 2), "hours_left": round(hours, 1) if hours is not None else None}
+
+
+def credit_topic(hooks: Hooks) -> dict:
+    """The live topic `vast.credit` (phase 6): the vast.ai account as the account watch last read it (vastui.WATCH,
+    about once a minute; nothing here calls vast.ai). {"available": false} on an instance or without the watch. Its
+    error and alert texts are redacted (a vast.ai error can carry a request address with the key)."""
+    try:
+        return _credit(hooks)
+    except Exception as e:  # noqa: BLE001  (caught here: _safe would print the raw text)
+        return {"available": True, "error": f"The account could not be read ({type(e).__name__}).", "has_key": None,
+                "checked_at": None, "dollars": None, "per_hour": None, "hours_left": None, "empty_at": None,
+                "running": None, "stopped": None, "alerts": [], "stopping": []}
+
+
+def _credit(hooks: Hooks) -> dict:
+    from .testroutes import redact
+
+    if instance_view(hooks) is not None or hooks.vast_account is None:
+        return {"available": False}
+    snap = hooks.vast_account()
+    snap = snap if isinstance(snap, dict) else {}
+    acct = snap.get("account") if isinstance(snap.get("account"), dict) else {}
+    burn = acct.get("burn") if isinstance(acct.get("burn"), dict) else {}
+    credit = _num(acct.get("credit"))
+    hours = _num(acct.get("hours_left"))
+    alerts = []
+    for a in snap.get("alerts") or []:
+        if isinstance(a, dict):
+            alerts.append({"id": a.get("id") if isinstance(a.get("id"), int) else None,
+                           "text": redact(a.get("text")) or "", "at": _num(a.get("at"))})
+    stopping = sorted(int(k) for k in (snap.get("stopping") or {}) if str(k).isdigit())
+    return {"available": True, "has_key": snap.get("key") if isinstance(snap.get("key"), bool) else None,
+            "checked_at": _num(snap.get("at")) or None, "error": redact(snap.get("error")) or None,
+            "dollars": round(credit, 2) if credit is not None else None,
+            "per_hour": round(_num(burn.get("per_hour")), 3) if _num(burn.get("per_hour")) is not None else None,
+            "hours_left": round(hours, 1) if hours is not None else None, "empty_at": _num(acct.get("empty_at")),
+            "running": burn.get("running") if isinstance(burn.get("running"), int) else None,
+            "stopped": burn.get("stopped") if isinstance(burn.get("stopped"), int) else None,
+            "alerts": alerts, "stopping": stopping}
 
 
 def current_topic(hooks: Hooks, run_id: Callable[[Any], str | None]) -> dict:

@@ -13,12 +13,13 @@ from datetime import datetime
 from pathlib import Path
 
 from . import jobs
-from .runs import Resolver, state_of
+from .runs import Resolver, fleet_settled, state_of
 from .runview import history_state
 from .state import Hooks
 
 HOLD_SECONDS = 5.0  # which folders hold which records: looked at again after this long
 STATE_SECONDS = 30.0  # a vast.ai run's downloaded training state (Continue): checked again after this long at most
+FLEET_ROWS_MAX = 500  # Fleet runs listed at most (the newest)
 STOP_GRACE_NOTE = "minutes after the last run ends with nothing left in the queue, the instance stops itself"
 
 
@@ -66,8 +67,10 @@ def model_label(arch: str) -> str:
 class RunLister:
     """Builds the list and the queue object. One per mounted UI: it keeps the short-lived caches."""
 
-    def __init__(self, res: Resolver, hooks: Hooks):
+    def __init__(self, res: Resolver, hooks: Hooks, relay=None):
         self.res, self.hooks = res, hooks
+        self.relay = relay  # remoterun.Relay: the live Fleet rows (None: no Fleet here, or an instance)
+        self._fleet_texts: dict = {}  # (fleet key, modified) -> (model, adapter)
         self._lock = threading.Lock()
         self._adapters: tuple = (None, {})  # (key, id -> adapter text)
         self._held: tuple = (0.0, None, {})  # (when, key, {id: folder} of the records whose folder holds them)
@@ -426,6 +429,58 @@ class RunLister:
                                if cfg.get("experiment") or cfg.get("experiment_arm") else None),
                 "files": True, "race": bool(cfg.get("race")), "actions": self.actions(None)}
 
+    # -- live Fleet rows (phase 6)
+
+    def fleet_texts(self, key: str, rec: dict, cfg: dict) -> tuple[str, str]:
+        """(model, adapter) of a Fleet run's settings, kept until its record changes."""
+        k = (key, rec.get("modified"), rec.get("step"), bool(cfg))
+        with self._lock:
+            if k in self._fleet_texts:
+                return self._fleet_texts[k]
+        model = ""
+        if cfg:
+            try:
+                from rulztrainer.config import TrainConfig
+
+                model = model_label(TrainConfig.from_dict(cfg).arch_name())
+            except Exception:  # noqa: BLE001
+                model = ""
+        texts = (model, self.adapter_text(cfg))
+        with self._lock:
+            if len(self._fleet_texts) > 1000:
+                self._fleet_texts.clear()
+            self._fleet_texts[k] = texts
+        return texts
+
+    def fleet_rows(self, index, costs: dict) -> tuple[list[dict], set]:
+        """The Fleet's runs as rows, and the ids of the Previous Runs records they stand for. The canonical id rule
+        (runs.py): a running Fleet run is its `fleet:` row (an imported record of it is left out of the list); an ended
+        one is its record's row when a record was imported from it, else its `fleet:` row."""
+        if self.relay is None or self.on_instance():
+            return [], set()
+        from . import remoterun
+
+        try:
+            ov = self.relay.overview()
+        except Exception:  # noqa: BLE001  (a broken Fleet file: the list without its rows)
+            return [], set()
+        rows, replaced = [], set()
+        for rec in ov["records"][:FLEET_ROWS_MAX]:
+            key = str(rec.get("key") or "")
+            held = index.by_vast_key.get(key)
+            if held is not None and fleet_settled(rec, held):
+                continue
+            try:
+                row = remoterun.fleet_row(self, rec, ov["instances"], self.relay, costs)
+            except Exception:  # noqa: BLE001  (an odd record: left out)
+                row = None
+            if row is None:
+                continue
+            if held is not None:
+                replaced.add(f"history:{held['id']}")
+            rows.append(row)
+        return rows, replaced
+
     # -- the list
 
     def build(self, local: bool = True) -> dict:
@@ -435,15 +490,18 @@ class RunLister:
         live_id = res.local_id(live_folder) if alive and live_folder is not None else None
         adapters = self._adapter_map(index.records)
         costs: dict = {}
-        if hooks.vast_run_costs is not None and any((r.get("source") or {}).get("kind") == "vast"
-                                                    for r in index.records):
+        if hooks.vast_run_costs is not None and (self.relay is not None or any(
+                (r.get("source") or {}).get("kind") == "vast" for r in index.records)):
             try:
                 costs = hooks.vast_run_costs() or {}
             except Exception:  # noqa: BLE001
                 costs = {}
         held = self._held_ids(index.records)
         busy = self.busy_names()  # (once for the list: Continue is not offered for a run that is running or waiting)
-        rows = [self.record_row(r, live_id, adapters, costs, held, busy) for r in index.records if r.get("id")]
+        fleet_rows, replaced = self.fleet_rows(index, costs)
+        rows = [self.record_row(r, live_id, adapters, costs, held, busy) for r in index.records
+                if r.get("id") and f"history:{r.get('id')}" not in replaced]
+        rows += fleet_rows
         seen = {r["id"] for r in rows}
         folders: dict[str, Path] = dict(res.scan())
         if live_folder is not None:
@@ -472,6 +530,9 @@ class RunLister:
         for r in rows:
             if r["state"] == "running" and r.get("where", {}).get("place") == "this PC":
                 r = {**r, "step": None, "updated": None, "last": None, "best": None, "error": None}
+            elif r["state"] == "running" and r.get("kind") == "fleet":  # (its progress: the `fleet` topic)
+                r = {**r, "step": None, "updated": None, "last": None, "best": None, "error": None, "remote": None,
+                     "where": None}
             flat.append(r)
         q = dict(queue or {})
         q["after"] = None

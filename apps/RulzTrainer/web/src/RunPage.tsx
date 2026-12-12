@@ -8,6 +8,12 @@ import { LogView } from './LogView'
 import { FilesView, NO_FILES_REASON } from './FilesView'
 import { RunSettingsView } from './RunSettingsView'
 import { QueueAgainDialog, RemoveDialog, RenameDialog } from './RunDialogs'
+import { RemotePanel, RemoteSummary } from './RemotePanel'
+import { RunDownloadDialog, StopRunDialog } from './RemoteDialogs'
+import { ForgetRunDialog, RemoveFleetRunsDialog } from './FleetDialogs'
+import { fleetCalls } from './fleetQueueModel'
+import { watchReport } from './fleetJobs'
+import { fleetKey, KeyHolder, showsInstanceData } from './remoteModel'
 import { openRunInTrain } from './trainActions'
 import type { MapsAnswer } from './mapsModel'
 import { Dialog, MenuItem, PopMenu, StateBadge } from './ui'
@@ -20,6 +26,7 @@ import { useSnapshot } from './store'
 import { useGpus, useRunPictures, useRunRoute, useRunsList, useRunStatus } from './useRuns'
 import { toast } from './toast'
 import { etaText, groupInt, percentOf, whenText } from './format'
+import { ownCountText } from './statusModel'
 import { startsText, StateLook, stateLook, Item } from './runsModel'
 import type { RunRow, RowState, SavedAnswer, StatusAnswer } from './runTypes'
 import type { Run } from './types'
@@ -39,7 +46,7 @@ function whereText(w: StatusAnswer['where'], row: RunRow | undefined): { cloud: 
   return { cloud: /vast/i.test(text), text: text || 'This PC' }
 }
 
-function Progress(props: { state: Shown; interrupted: boolean; step: number | null; total: number | null; live: Run | null; meta: string; queuedText: string }) {
+function Progress(props: { state: Shown; interrupted: boolean; step: number | null; total: number | null; live: Run | null; meta: string; queuedText: string; eta?: number | null }) {
   const { state, step, total, live } = props
   if (state === 'queued') {
     return (
@@ -49,16 +56,17 @@ function Progress(props: { state: Shown; interrupted: boolean; step: number | nu
       </div>
     )
   }
+  const counting = !!live && state === 'running' && !live.setup ? ownCountText(live.stage, step, total) : null
   const setup = !!live && state === 'running' && live.setup
   const frac = live && state === 'running' && live.frac != null ? live.frac : null
-  const pct = setup ? (live?.setup_frac != null ? Math.round(live.setup_frac * 100) : null) : frac != null ? Math.round(frac * 100) : percentOf(step, total)
-  const left = state === 'running' ? etaText(live?.eta_seconds) : ''
+  const pct = counting ? null : setup ? (live?.setup_frac != null ? Math.round(live.setup_frac * 100) : null) : frac != null ? Math.round(frac * 100) : percentOf(step, total)
+  const left = state === 'running' ? etaText(live?.eta_seconds ?? props.eta) : ''
   const ended = state === 'finished' ? 'Finished' : state === 'stopped' ? (props.interrupted ? 'Interrupted: the WebUI or the PC stopped under it' : 'Stopped') : state === 'failed' ? 'Ended by an error' : ''
   return (
     <div className="rp-row rp-prog">
-      <b>{setup ? (live?.stage || 'Setting up') : `Step ${groupInt(step ?? 0)}${total ? ` of ${groupInt(total)}` : ''}`}</b>
+      <b>{counting ?? (setup ? (live?.stage || 'Setting up') : `Step ${groupInt(step ?? 0)}${total ? ` of ${groupInt(total)}` : ''}`)}</b>
       <div className="rz-progress" role="progressbar" aria-label={setup ? 'Setup progress' : 'Progress'} aria-valuenow={pct ?? undefined} aria-valuemin={0} aria-valuemax={100}>
-        {setup && live?.setup_frac == null
+        {(setup && live?.setup_frac == null) || counting
           ? <div className="rz-progress__fill rz-progress__fill--busy" />
           : <div className="rz-progress__fill" style={{ width: `${Math.max(2, pct ?? 0)}%` }} />}
       </div>
@@ -75,6 +83,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   const list = useRunsList()
   const snap = useSnapshot()
   const answer = q.data
+  const remote = answer?.remote ?? null
   const canonical = answer?.canonical ?? null
   const current = snap.state?.run ?? null
   const liveRun: Run | null = canonical && current && current.id === canonical && current.state !== 'idle' ? current : null
@@ -85,14 +94,16 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   // a race: the list's flag, its live race state, or its kept settings
   const isRace = !!row?.race || !!answer?.status?.race || isRaceAnswer(answer ?? null)
   const pictures = useRunPictures(canonical ?? id, (view === 'overview' || view === 'pictures') && !!answer && state !== 'queued')
-  const maps = useRunRoute<MapsAnswer>(canonical ?? id, '/maps', view === 'maps' && !!answer && state !== 'queued')
+  const maps = useRunRoute<MapsAnswer>(canonical ?? id, '/maps', view === 'maps' && !!answer && state !== 'queued' && !remote)
   const savedForMenu = useRunRoute<SavedAnswer>(canonical ?? id, '/saved', !!answer?.files && state !== 'queued', false)
   const reloadSaved = savedForMenu.reload
   useEffect(() => {
     if (answer?.files) reloadSaved()
   }, [state, answer?.files, reloadSaved])
   const [dialog, setDialog] = useState<'rename' | 'remove' | 'again' | null>(null)
-  const gpus = useGpus(isLive && view === 'overview')
+  /** A run on a vast.ai instance: Stop run, Download now, and for an ended one Forget and Remove with files. */
+  const [fdlg, setFdlg] = useState<'stop' | 'download' | 'forget' | 'removefiles' | null>(null)
+  const gpus = useGpus(isLive && view === 'overview' && !remote)
   const [kill, setKill] = useState(false)
   const [busy, setBusy] = useState<'stop' | 'kill' | null>(null)
 
@@ -107,8 +118,9 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   }, [isLive])
 
   const name = row?.name || queueRow?.label || queueRow?.job || row?.job || (answer ? 'Run' : 'Loading the run')
-  const step = liveRun?.step ?? answer?.status?.step ?? row?.step ?? answer?.record?.step ?? null
-  const total = liveRun?.total ?? answer?.status?.total ?? row?.total ?? answer?.record?.total ?? queueRow?.steps ?? null
+  // (a run on an instance: the instance's own status.json, else the Fleet's summary, which the list's row may lag behind)
+  const step = liveRun?.step ?? answer?.status?.step ?? remote?.summary.step ?? row?.step ?? answer?.record?.step ?? null
+  const total = liveRun?.total ?? answer?.status?.total ?? remote?.summary.total ?? row?.total ?? answer?.record?.total ?? queueRow?.steps ?? null
   const model = row?.model ?? queueRow?.model ?? ''
   const adapter = row?.adapter ?? queueRow?.adapter ?? ''
   const started = row?.started ? `started ${whenText(row.started)}` : ''
@@ -138,6 +150,21 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   const moreItems = useMemo(() => {
     const items: MenuItem[] = []
     if (!answer) return items
+    if (answer.kind === 'fleet' && answer.remote) {
+      const act = row?.actions
+      const key = fleetKey(answer.canonical)
+      const gone = answer.remote.connection === 'instance_gone'
+      if (act?.continue) items.push({ label: 'Continue', icon: 'RotateCcw', onClick: () => { openRunInTrain(answer.canonical, 'continue').then((why) => { if (why) toast(why, 'error') }) } })
+      items.push({ label: 'Download now', icon: 'Download', disabled: !answer.remote.actions.download, note: gone ? 'The instance is gone' : undefined, onClick: () => setFdlg('download') })
+      items.push({
+        label: 'Make report', icon: 'FileText', disabled: isLive, note: isLive ? 'Not while it is running' : undefined, onClick: () => {
+          toast('Making the report. This can take a minute.')
+          fleetCalls.report(new KeyHolder(), key).then((r) => watchReport(r.job), (e: unknown) => toast(e instanceof ApiError ? e.message : 'The request failed', 'error'))
+        }
+      })
+      if (!isLive) items.push({ sep: true, label: '' }, { label: 'Forget', icon: 'EyeOff', onClick: () => setFdlg('forget') }, { label: 'Remove with downloaded files', icon: 'Trash', danger: true, onClick: () => setFdlg('removefiles') })
+      return items
+    }
     const hasLikeness = !!(answer.status?.probes?.length || answer.record?.probes?.combined?.length)
     const files = savedForMenu.data?.groups.flatMap((g) => g.files) ?? []
     const newest = [...files].sort((a, b) => (b.modified ?? 0) - (a.modified ?? 0))[0]
@@ -202,7 +229,19 @@ export function RunPage({ id, view }: { id: string; view: View }) {
           {row?.experiment && <span className="rz-badge rz-badge--sm"><I.Layers className="rz-icon" aria-hidden />{row.experiment.arm ? `${row.experiment.name}, ${row.experiment.arm}` : row.experiment.name}</span>}
           <span className="grow" />
           <div className="rp-actions">
-            {isLive && where.cloud && <span className="rp-cloudnote" role="note"><I.Info className="rz-icon" aria-hidden />Runs on vast.ai: stop it on the classic Fleet tab for now. <a href="/">Open the classic UI</a></span>}
+            {isLive && where.cloud && !remote && <span className="rp-cloudnote" role="note"><I.Info className="rz-icon" aria-hidden />Runs on vast.ai: stop it on the classic Fleet tab for now. <a href="/">Open the classic UI</a></span>}
+            {remote && (
+              <>
+                {isLive && (
+                  <button type="button" className="rz-btn rz-btn--secondary" disabled={!remote.actions.stop || !row?.job} title={remote.actions.stop ? 'Stop after the current step and save the LoRA' : 'This run cannot be stopped from here now'} onClick={() => setFdlg('stop')}>
+                    <I.Stop className="rz-icon" aria-hidden />Stop run
+                  </button>
+                )}
+                <button type="button" className="rz-btn rz-btn--secondary" disabled={!remote.actions.download} title={remote.actions.download ? 'Copy files from the instance to this PC' : 'The instance is gone'} onClick={() => setFdlg('download')}>
+                  <I.Download className="rz-icon" aria-hidden />Download now
+                </button>
+              </>
+            )}
             {isLive && !where.cloud && (
               <>
                 <button type="button" className="rz-btn rz-btn--secondary" disabled={busy != null} title="Stop after the current step and save the LoRA" onClick={() => call('stop')}>
@@ -222,7 +261,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
           </div>
         </div>
         {state ? (
-          <Progress state={state} interrupted={answer?.interrupted ?? false} step={step} total={total} live={isLive ? liveRun : null} meta={meta} queuedText={startsLine} />
+          <Progress state={state} interrupted={answer?.interrupted ?? false} step={step} total={total} live={isLive ? liveRun : null} meta={meta} queuedText={startsLine} eta={remote?.summary.eta ?? (typeof answer?.status?.eta === 'number' ? answer.status.eta : null)} />
         ) : (
           <div className="rp-row rp-prog"><span className="rp-note">{q.error ? `The run could not be read: ${q.error}` : 'Loading the run.'}</span></div>
         )}
@@ -232,15 +271,17 @@ export function RunPage({ id, view }: { id: string; view: View }) {
             <span className="rp-activity__t">{activity.text}{activity.line ? ` · ${activity.line}` : ''}</span>
           </div>
         )}
+        {remote && <RemotePanel remote={remote} since={row?.started ?? null} />}
         <nav className="rp-tabs" aria-label="Run views">
           {VIEWS.map((v) => (
             <AppLink key={v} href={runHref(canonical ?? id, v)} className="rp-tab" current={v === view}>{VIEW_LABEL[v]}</AppLink>
           ))}
         </nav>
       </div>
-      <div className={`rp-body${view === 'overview' ? ' rp-body--ov' : ''}`} aria-label={VIEW_LABEL[view]}>
+      <div className={`rp-body${view === 'overview' && !(remote && !showsInstanceData(remote)) ? ' rp-body--ov' : ''}`} aria-label={VIEW_LABEL[view]}>
         {!answer && <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>{q.error ? `The run could not be read: ${q.error}` : 'Loading the run.'}</span></div>}
-        {answer && view === 'overview' && state && (
+        {answer && view === 'overview' && remote && !showsInstanceData(remote) && <RemoteSummary remote={remote} />}
+        {answer && view === 'overview' && state && !(remote && !showsInstanceData(remote)) && (
           <Overview
             answer={answer} live={liveRun} isLive={isLive} job={row?.job ?? queueRow?.job ?? ''} state={state}
             rowError={row?.error ?? null} placeholderWhen="" machine={snap.state?.machine ?? null} gpus={gpus} pictures={pictures} activity={activity}
@@ -249,14 +290,19 @@ export function RunPage({ id, view }: { id: string; view: View }) {
         {answer && view === 'pictures' && state && <PicturesView pictures={pictures} state={state} sampleEvery={Number(answer.status?.sample_every ?? 0) || null} />}
         {answer && view === 'charts' && state !== 'queued' && <ChartsView answer={answer} job={row?.job ?? queueRow?.job ?? ''} />}
         {answer && view === 'charts' && state === 'queued' && <div className="rp-empty rp-empty--page"><I.Clock className="rz-icon" aria-hidden /><span>Charts appear when the run starts.</span></div>}
-        {answer && view === 'maps' && state && <MapsView maps={maps} state={state} />}
-        {answer && view === 'log' && state && <LogView id={answer.canonical} live={isLive} state={state} />}
+        {answer && view === 'maps' && state && !remote && <MapsView maps={maps} state={state} />}
+        {answer && view === 'maps' && remote && <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>Maps are not shown for a run on a vast.ai instance. Use Download now with Maps ticked, then look at them in the Fleet's downloads folder.</span></div>}
+        {answer && view === 'log' && state && <LogView id={answer.canonical} live={isLive} state={state} remote={remote} />}
         {answer && view === 'files' && <FilesView answer={answer} isLive={isLive} job={row?.job ?? queueRow?.job ?? ''} />}
         {answer && view === 'settings' && state && <RunSettingsView id={answer.canonical} state={state} />}
       </div>
       {dialog === 'rename' && answer && <RenameDialog id={answer.canonical} current={row?.label ?? ''} onClose={() => setDialog(null)} onDone={list.reload} />}
       {dialog === 'again' && answer && <QueueAgainDialog ids={[answer.canonical]} names={{ [answer.canonical]: row?.name ?? name }} onClose={() => setDialog(null)} onDone={list.reload} />}
       {dialog === 'remove' && answer && <RemoveDialog ids={[answer.canonical]} hasVast={/vast/i.test(row?.where.place ?? '')} onClose={() => setDialog(null)} onDone={() => navigate(RUNS_HREF)} />}
+      {fdlg === 'stop' && answer && remote && row?.job && <StopRunDialog id={answer.canonical} job={row.job} instance={remote.instance} label={remote.label} onClose={() => setFdlg(null)} onDone={q.reload} />}
+      {fdlg === 'download' && answer && <RunDownloadDialog id={answer.canonical} onClose={() => setFdlg(null)} onDone={q.reload} />}
+      {fdlg === 'forget' && answer && <ForgetRunDialog keyName={fleetKey(answer.canonical)} name={name} onClose={() => setFdlg(null)} onDone={() => navigate(RUNS_HREF)} />}
+      {fdlg === 'removefiles' && answer && <RemoveFleetRunsDialog runKeys={[fleetKey(answer.canonical)]} onClose={() => setFdlg(null)} onDone={() => navigate(RUNS_HREF)} />}
       {kill && (
         <Dialog
           title="Kill this run?"

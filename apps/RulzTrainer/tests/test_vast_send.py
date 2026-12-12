@@ -596,6 +596,28 @@ def test_a_send_to_a_running_instance_goes_through_every_step_and_stops_it_after
     assert world.sleeps == []  # a tick never sleeps
 
 
+@pytest.mark.parametrize("stage, step, total, text, frac", [
+    ("caching latents", 3, 62, "caching pictures 3 of 62", None),
+    ("caching text embeddings", 5, 40, "caching prompts 5 of 40", None),
+    ("caching text embeddings (sampling model)", 1, 2, "caching prompts 1 of 2", None),
+    ("training", 25, 100, "step 25 of 100", 0.25),
+    (None, 40, 100, "step 40 of 100", 0.4),
+])
+def test_the_training_step_counts_caching_as_its_own_items_not_training_steps(world, stage, step, total, text, frac):
+    """While the run caches (the trainer's status counts pictures or prompts in step / total then), the Training
+    step says what it caches with no fraction; once it trains it counts steps with one."""
+    send = world.create(after="leave")
+    m = world.machines["1"]
+    world.until(lambda: world.view(send["id"])["step"] == "run" and world.view(send["id"])["run"])
+    m.jobs["t1"].update(step=step, total=total)
+    if stage is not None:
+        m.jobs["t1"]["stage"] = stage
+    world.tick()
+    world.tick()
+    run = next(x for x in world.view(send["id"])["steps"] if x["key"] == "run")
+    assert run["text"] == text and run["frac"] == frac, run
+
+
 def test_the_run_is_matched_by_its_entry_id_never_by_job_name(world):
     # an older run of the same job name on record, of another entry: nothing to do with this send
     world.fleet.save_run({"key": "1-t1-old", "instance": 1, "job": "t1", "state": "running", "entry": "someone",

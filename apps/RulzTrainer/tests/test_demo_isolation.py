@@ -701,3 +701,256 @@ def test_card_upload_and_score_folders_stay_inside_the_demo_and_off_the_network(
     call("POST", f"/compare/score-folders/{sid}/stop", {"confirm": True}, ok=(409,))  # (the demo run has ended)
     assert no_processes == []
     assert snapshot(tmp_path, demo) == before
+
+
+# ---------------------------------------------------------------- phase 6: the vast.ai pages on the demo's fakes
+
+REAL_VAST = Path.home() / ".rulz_vast"  # (rulz_remote.STATE without RULZ_VAST_HOME)
+REAL_MACHINES = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "RulZ AI Tools Suite" / \
+    "vast-machines.json"
+
+
+def vast_places() -> dict:
+    """The real vast.ai state of this PC (stat only, never content): the Market's, the sends', the Fleet's and the
+    ledger's files, and the shared machine list."""
+    out = {f"vast:{rel}": stamp(REAL_VAST / rel) for rel in (
+        "rentals.json", "market.json", "sends.json", "app_rent_keys.json", "app_send_keys.json", "ledger.jsonl",
+        "instance_actions.jsonl", "rent.lock", "relay_cache")}
+    # (the Fleet's own state and snapshots are left out: a WebUI running on this PC rewrites them every poll, and
+    # every Fleet, Market, SendManager and Ledger the test makes is checked to live in DIR instead)
+    out["vast:fleet/runs/*"] = sorted(entries(REAL_VAST / "fleet" / "runs"))
+    out["machines"] = stamp(REAL_MACHINES)
+    return out
+
+
+def get_routes(app_router) -> list[str]:
+    """Every GET path of the API (an included router's routes, walked)."""
+    out = []
+
+    def walk_routes(routes):
+        for r in routes:
+            inner = getattr(r, "original_router", None)
+            if inner is not None:
+                walk_routes(inner.routes)
+            elif "GET" in (getattr(r, "methods", None) or ()):
+                out.append(r.path)
+
+    walk_routes(app_router.routes)
+    return out
+
+
+def test_phase6_vast_pages_answer_on_the_demo_inside_its_folder_and_off_the_network(tmp_path, monkeypatch,
+                                                                                    no_processes):
+    """Phase 6 on the demo (make_hooks(..., fleet=True), as serve): every GET route of the vast.ai, send and Fleet
+    pages answers 200; a destroy (check, then confirm), a rent, a rent whose answer is lost (pending, then found), a
+    send to an instance and a send that rents all work on the fakes and move on with DemoWorld.tick(). The network is
+    closed (only loopback), no process starts, and nothing outside DIR changes: the app folder, the real vast.ai
+    state (~/.rulz_vast) and the real shared machine list included."""
+    import socket
+
+    def no_net(*a, **k):
+        raise AssertionError("the demo reached for the network")
+
+    real_connect = socket.socket.connect
+
+    def loopback_only(self, address):
+        if not (isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1")):
+            no_net()
+        return real_connect(self, address)
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_net)
+    monkeypatch.setattr(socket.socket, "connect", loopback_only)
+    monkeypatch.setattr(socket, "create_connection", no_net)
+    demo = (tmp_path / "demo").resolve()
+    before, vast_before = snapshot(tmp_path, demo), vast_places()
+    import rulz_fleet
+    import rulz_market
+    import rulz_send
+
+    from rulztrainer import ledger
+
+    homes: list = []
+    for cls in (rulz_fleet.Fleet, rulz_market.Market, rulz_send.SendManager, ledger.Ledger):
+        def spy(self, *a, _real=cls.__init__, **k):
+            _real(self, *a, **k)
+            homes.append((type(self).__name__, Path(self.home).resolve()))
+
+        monkeypatch.setattr(cls, "__init__", spy)
+    for k, v in demo_runs.env_for(demo).items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("CIVITAI_TOKEN", raising=False)
+    monkeypatch.chdir(tmp_path)
+    info = demo_runs.build(demo)
+    hooks = demo_runs.make_hooks(demo, info, patch=monkeypatch, fleet=True)
+    world = hooks.demo_world
+    assert str(world.fleet.home).startswith(str(demo)) and str(world.manager.home).startswith(str(demo))
+    assert str(world.market.home).startswith(str(demo)) and str(world.watch.ledger.path).startswith(str(demo))
+    app = FastAPI()
+    ui = api.mount(app, hooks, dist_dir=tmp_path / "dist", names=set())
+    client = TestClient(app, base_url=BASE, client=HERE, raise_server_exceptions=False)
+    token = {security.TOKEN_HEADER: ui.tokens.issue()}
+
+    def call(method, path, body=None, ok=(200,)):
+        r = client.request(method, "/api/v1" + path, json=body, headers=token)
+        assert r.status_code in ok, (method, path, r.status_code, r.text)
+        return r
+
+    world.tick()
+    # ---- every GET of the phase 6 pages (the ones with an id in the path are called with the demo's own ids)
+    ids = {"{key}": f"{demo_runs.DEMO_FLEET_LIVE}-{demo_runs.DEMO_REMOTE_RUN_ID}"}
+    paths = [p[len("/api/v1"):] for p in get_routes(app.router)
+             if p.startswith(("/api/v1/vast", "/api/v1/sends", "/api/v1/fleet"))]
+    skipped = []
+    assert {"/vast/account", "/vast/instances", "/vast/machines", "/vast/filters", "/vast/spend", "/sends",
+            "/sends/targets", "/fleet/queue", "/fleet/render", "/fleet/downloads", "/fleet/watches", "/fleet/events",
+            "/fleet/runs"} <= set(paths), paths
+    for p in paths:
+        if "{" in p and not all(part in ids or "{" not in part for part in p.split("/")):
+            skipped.append(p)  # (a job, a send or a report: called below once one exists)
+            continue
+        for k, v in ids.items():
+            p = p.replace(k, v)
+        call("GET", p)
+    acct = call("GET", "/vast/account").json()
+    assert acct["credit"] and acct["alerts"]
+    spend = call("GET", "/vast/spend").json()
+    assert spend["instances"] and spend["billed"], spend
+    machines = call("GET", "/vast/machines").json()
+    assert len(machines["favorites"]) == 2 and len(machines["ignored"]) == 1
+    rows = {r["id"]: r for r in call("GET", "/vast/instances").json()["instances"]}
+    assert {4242, 5150, 7070} <= set(rows), rows
+    offers = call("POST", "/vast/offers", {"mode": "all"}).json()
+    got = [o["id"] for o in offers["offers"]]
+    assert 9_000_105 not in got and offers["hidden"] >= 1 and offers["offers"][0]["favorite"] is True, offers
+    assert sorted(skipped) == ["/fleet/jobs/{jid}", "/fleet/runs/{key}/report/{kind}", "/sends/{sid}"], skipped
+    fit = call("POST", "/vast/offers", {"mode": "fit"}).json()  # (the draft decides; a Krea 2 LoRA: needs known)
+    assert fit["mode"] == "fit" and fit["needs"] is not None, fit
+    assert call("GET", "/fleet/render").json()["gpus"]
+    # ---- the relay's run pages for the live remote run, and the seeded Fleet after a look
+    live_id = info["fleet"]["live"]
+    for tail in ("", "/status", "/log", "/pictures", "/saved", "/config"):
+        call("GET", f"/runs/{live_id}{tail}")
+    world.fleet.drain()
+    st = call("GET", f"/runs/{live_id}/status").json()
+    assert st["remote"]["connection"] == "live" and st["remote"]["summary"]["losses"], st["remote"]
+    assert [e["id"] for e in call("GET", "/fleet/queue").json()["waiting"]] == ["fq-demo-1"]
+    old = call("GET", f"/runs/{info['fleet']['old']}/status").json()
+    assert old["remote"]["capability"] == "old" and old["remote"]["summary"]["probes"], old["remote"]
+    # ---- a past run: download now (a job), then remove it with its downloaded files (inside DIR)
+    key = info["vast"]["removable"]
+    folder = demo / "fleet" / "5150" / "old-done"
+    assert folder.is_dir()
+    jid = call("POST", f"/fleet/runs/{key}/download", {"kinds": ["logs"], "start_key": "iso-dl-1"},
+               ok=(200, 409)).json().get("job")
+    if jid:
+        call("GET", f"/fleet/jobs/{jid}")
+    call("GET", f"/fleet/runs/{key}/report/image", ok=(404,))
+    import time as _time
+
+    for _ in range(500):  # (the download job above, if any, must end first)
+        if not world.fleet.downloading(key) and (not jid or call("GET", f"/fleet/jobs/{jid}").json()["state"]
+                                                 != "going"):
+            break
+        world.fleet.drain()
+        _time.sleep(0.02)
+    plan = call("POST", "/fleet/runs/remove-plan", {"keys": [key]}).json()
+    assert plan["runs"][0]["skip"] == "" and plan["total_mb"] > 0, plan
+    gone = call("POST", "/fleet/runs/remove", {"keys": [key], "confirm": True, "plan_hash": plan["plan_hash"],
+                                                "start_key": "iso-rm-1"}).json()
+    assert [r["key"] for r in gone["removed"]] == [key] and not folder.exists(), gone
+    # ---- destroy the spare instance: its check warns (its run's files are not downloaded), then it goes
+    chk = call("POST", "/vast/instances/7070/destroy/check").json()
+    codes = [w["code"] for w in chk["warnings"]]
+    assert "not_downloaded" in codes and chk["confirm"], chk
+    out = call("POST", "/vast/instances/7070/destroy", {"confirm": chk["confirm"], "start_key": "iso-destroy-1",
+                                                        "acknowledged": codes, "typed": "7070"}).json()
+    assert out["ok"] is True and 7070 not in world.opener.state["instances"]
+    # ---- rent an offer (rented at once), then the one whose answer is lost (pending, then settled)
+    def rent_body(key, offer):
+        pv = call("POST", "/vast/rent/preview", {"offer_id": offer}).json()
+        assert pv["can_rent"] is True, pv
+        return {"confirm": True, "start_key": key, "offer_id": offer, "price": pv["price_per_hour"],
+                "template": "builtin", "disk_gb": pv["disk_gb"]}
+
+    rent = call("POST", "/vast/rent", rent_body("iso-rent-1", 9_000_101)).json()
+    assert rent["state"] == "rented", rent
+    new_iid = rent["rental"]["id"]
+    assert new_iid in world.opener.state["instances"]
+    lost = call("POST", "/vast/rent", rent_body("iso-rent-2", 9_000_001), ok=(202,)).json()
+    assert lost["state"] == "pending", lost
+    found = call("POST", f"/vast/rent/intents/{lost['label']}/check").json()
+    assert found["found"] is True, found
+    # ---- a send to the new instance, from the settings draft (a dataset in DIR)
+    data = demo / "dataset_send"
+    data.mkdir()
+    for i in range(3):
+        demo_runs.picture(data / f"p{i}.png", i)
+        (data / f"p{i}.txt").write_text("a photo of demo", encoding="utf-8")
+    d = ui.draft()
+    r = call("PATCH", "/draft", {"id": d.id, "rev": d.rev, "set": {"job_name": "iso_send",
+                                                                    "datasets": [{"path": str(data)}]}}).json()
+    assert r["skipped"] == [], r
+    world.tick()
+    d = ui.draft()
+    pre = call("POST", "/sends/preview", {"id": d.id, "rev": d.rev, "target": {"kind": "instance",
+                                                                               "id": new_iid}}).json()
+    sent = call("POST", "/sends", {"confirm": True, "start_key": "iso-send-1", "preview": pre["preview"],
+                                   "uploads_hash": pre["uploads_hash"], "confirm_uploads": True,
+                                   "target": {"kind": "instance", "id": new_iid}, "after": "leave"},
+                ok=(200, 202)).json()
+    sid = sent["send"]["id"]
+    for _ in range(12):
+        world.tick()
+        view = call("GET", f"/sends/{sid}").json()["send"]
+        if view.get("state") in ("running", "done", "failed"):
+            break
+    assert view["state"] == "running", (view.get("error"), [(x["key"], x["state"], x["text"]) for x in view.get("steps")][6:])
+    # ---- a send that rents (rent-from-send)
+    d = ui.draft()
+    call("PATCH", "/draft", {"id": d.id, "rev": d.rev, "set": {"job_name": "iso_send_rent"}})
+    d = ui.draft()
+    pre = call("POST", "/sends/preview", {"id": d.id, "rev": d.rev, "target": {"kind": "rent",
+                                                                               "offer_id": 9_000_106}}).json()
+    sent = call("POST", "/sends/rent", {"confirm": True, "start_key": "iso-send-2", "preview": pre["preview"],
+                                        "uploads_hash": pre["uploads_hash"], "confirm_uploads": True,
+                                        "target": {"kind": "rent", "offer_id": 9_000_106}, "price": 2.10},
+                ok=(200, 202)).json()
+    rid = sent["send"]["id"]
+    for _ in range(12):
+        world.tick()
+        view = call("GET", f"/sends/{rid}").json()["send"]
+        if view.get("state") in ("running", "done", "failed"):
+            break
+    assert view["state"] == "running" and view["rented"], (view.get("error"), view.get("state"))
+    assert call("GET", "/sends").json()["sends"] and call("GET", f"/sends/{sid}").json()["send"]["run_id"]
+    assert no_processes == []
+    assert world.opener.calls and all(c[1].startswith("/api/") for c in world.opener.calls)
+    assert {h[0] for h in homes} >= {"DemoFleet", "Market", "SendManager", "Ledger"}, homes
+    assert all(h[1].is_relative_to(demo) for h in homes), homes
+    assert snapshot(tmp_path, demo) == before
+    vast_after = vast_places()
+    assert vast_after == vast_before, {k: (vast_before[k], vast_after[k]) for k in vast_before
+                                       if vast_before[k] != vast_after[k]}
+
+
+def test_a_run_dispatched_before_a_restart_of_the_demo_is_answered_not_a_key_error(tmp_path, monkeypatch, capfd):
+    """Demo check: a queued run the Fleet sent to 7070 under an earlier demo server (its record says running there)
+    is taken by the new server's fake 7070, so the Fleet's fill gets its record; a job the fake instance does not
+    hold is refused as rulz_agent refuses it, never a KeyError on the instance's lane."""
+    import demo_vast
+
+    demo = (tmp_path / "demo").resolve()
+    for k, v in demo_runs.env_for(demo).items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.chdir(tmp_path)
+    demo_runs.build(demo)
+    world = demo_vast.DemoWorld(demo)
+    key = "7070-remote-queued-1"
+    world.fleet.save_run({"key": key, "instance": 7070, "job": "remote-queued", "run_id": "remote-queued-1",
+                          "state": "running", "step": 12, "total": 300, "first_seen": 1.0, "fill": True})
+    for _ in range(2):
+        world.tick()
+    assert "KeyError" not in capfd.readouterr().err
+    assert world.fleet.load_run(key)["fill"] is False and "remote-queued" in world.machine("7070").jobs
+    done = demo_vast.instance_remote(world, {"id": 7070}).agent("record", "no-such-job")
+    assert done.returncode == 1 and b"[refused]" in done.stderr

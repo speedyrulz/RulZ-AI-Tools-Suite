@@ -1,0 +1,93 @@
+// What the run page says about a run on a vast.ai instance: where it runs, how the connection stands, the notes the
+// relay gives (an old Trainer, another run in the folder, a gone instance), a download in progress, and the history
+// record once the run was imported. docs/new-ui-contract-p6-relay.md.
+import { useEffect, useState } from 'react'
+import { AppLink } from './components'
+import * as I from './icons'
+import { runHref } from './route'
+import { etaText, groupInt, oneDecimal, durationText } from './format'
+import { connectionLine, connectionLook, downloadLine, downloadPercent, queuedLine, remoteNotes, showsInstanceData, stopLine } from './remoteModel'
+import type { RemoteBlock } from './runTypes'
+
+/** The clock in seconds, moved on every `ms` so "last seen 3 min ago" stays true while the page is open. */
+export function useNowSeconds(ms = 10_000): number {
+  const [now, setNow] = useState(() => Date.now() / 1000)
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now() / 1000), ms)
+    return () => clearInterval(t)
+  }, [ms])
+  return now
+}
+
+const LOOK_ICON = { play: I.Play, clock: I.Clock, error: I.Error, stop: I.Stop } as const
+
+export function RemotePanel({ remote, since = null }: { remote: RemoteBlock; since?: number | null }) {
+  const now = useNowSeconds()
+  const look = connectionLook(remote.connection, { stale_since: remote.stale_since, since }, now)
+  const Icon = LOOK_ICON[look.icon]
+  const notes = remoteNotes(remote)
+  const wait = queuedLine(remote)
+  const dl = remote.download
+  const stop = stopLine(remote.stop ?? null, now)
+  const pct = dl ? downloadPercent(dl) : null
+  const where = [remote.instance != null ? `Instance ${remote.instance}${remote.label ? ` (${remote.label})` : ''}` : '', remote.gpu ?? '', remote.trainer ? `Trainer ${remote.trainer}` : ''].filter(Boolean).join(' · ')
+  return (
+    <div className="rm" aria-label="vast.ai instance">
+      <div className="rm-line">
+        <I.Cloud className="rz-icon" aria-hidden />
+        <span className="rm-where">{where || 'vast.ai instance'}</span>
+        <span className={`rz-badge rz-badge--sm ${look.cls}`}><Icon className="rz-icon" aria-hidden />{look.label}</span>
+        {remote.connection !== 'live' && <span className="rz-faint rm-seen">{connectionLine({ connection: remote.connection, stale_since: remote.stale_since, since }, now)}</span>}
+      </div>
+      {notes.map((n) => <p key={n} className="rm-note" role="note"><I.Info className="rz-icon" aria-hidden /><span>{n}</span></p>)}
+      {wait && <p className="rm-note rz-faint" role="status"><I.Clock className="rz-icon" aria-hidden /><span>{wait}</span></p>}
+      {remote.error && remote.connection !== 'live' && <p className="rm-note rm-note--err" role="status"><I.Error className="rz-icon" aria-hidden /><span>{remote.error}</span></p>}
+      {stop && <p className={`rm-note${stop.tone === 'err' ? ' rm-note--err' : ''}`} role="status"><I.Stop className="rz-icon" aria-hidden /><span>{stop.text}</span></p>}
+      {dl && (
+        <div className="rm-dl" role="status">
+          <span>{downloadLine(dl)}</span>
+          {(dl.state === 'running' || dl.state === 'starting') && (
+            <div className="rz-progress" role="progressbar" aria-label="Download progress" aria-valuenow={pct ?? undefined} aria-valuemin={0} aria-valuemax={100}>
+              {pct == null ? <div className="rz-progress__fill rz-progress__fill--busy" /> : <div className="rz-progress__fill" style={{ width: `${Math.max(2, pct)}%` }} />}
+            </div>
+          )}
+        </div>
+      )}
+      {remote.history && (
+        <p className="rm-note">
+          <I.FileText className="rz-icon" aria-hidden />
+          <span>This run was saved to Previous Runs. <AppLink href={runHref(remote.history)} className="rz-link">Open the history record</AppLink></span>
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** The Fleet's own numbers for a run whose instance cannot show more (an old Trainer, or nothing fetched yet). */
+export function RemoteSummary({ remote }: { remote: RemoteBlock }) {
+  if (showsInstanceData(remote) || remote.identity === 'mismatch') return null
+  const s = remote.summary
+  const probe = s.last_probe
+  const likeness = probe?.combined ?? null
+  const cells: [string, string][] = [
+    ['Step', s.step != null ? `${groupInt(s.step)}${s.total ? ` of ${groupInt(s.total)}` : ''}` : '-'],
+    ['Loss', s.loss != null ? s.loss.toFixed(4) : '-'],
+    ['Average loss', s.avg_loss != null ? s.avg_loss.toFixed(4) : '-'],
+    ['Learning rate', s.lr != null ? String(Number(s.lr.toPrecision(3))) : '-'],
+    ['Stage', s.stage ?? '-'],
+    ['Time left', etaText(s.eta) || '-'],
+    ['Running for', durationText(s.elapsed) || '-'],
+    ['Cost so far', s.cost != null ? `$${s.cost.toFixed(2)}` : '-'],
+    ['Likeness now', likeness != null ? oneDecimal(likeness) : '-'],
+    ['Best likeness', s.best != null ? `${oneDecimal(s.best)}${s.best_step != null ? ` at step ${groupInt(s.best_step)}` : ''}` : '-']
+  ]
+  return (
+    <section className="rp-card rm-sum" aria-label="The Fleet's summary of this run">
+      <div className="rp-card__h"><h2>The Fleet's summary</h2><span className="rz-muted rp-small">Taken by the Fleet on this PC</span></div>
+      <dl className="rm-sum__grid">
+        {cells.map(([k, v]) => <div key={k}><dt>{k}</dt><dd className="rz-tnum">{v}</dd></div>)}
+      </dl>
+      {s.error && <p className="rm-note rm-note--err"><I.Error className="rz-icon" aria-hidden /><span>{s.error}</span></p>}
+    </section>
+  )
+}
