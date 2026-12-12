@@ -399,7 +399,11 @@ def snapshot(root: Path) -> dict:
 
 # the routes that take run ids in their JSON body (a route list cannot tell): each with the body that reaches its
 # resolve, and what it must answer for a configuration
-BODY_ID_ROUTES = {("POST", "/api/v1/runs/remove"): "409", ("POST", "/api/v1/runs/queue-again"): "refused"}
+BODY_ID_ROUTES = {("POST", "/api/v1/runs/remove"): "409", ("POST", "/api/v1/runs/queue-again"): "refused",
+                  ("POST", "/api/v1/runs/queue-again/plan"): "refused"}
+# POST routes under /runs/ that take no run id at all (4.105.0): the Fleet commit takes a plan id from the plan route
+# above, Import old runs takes nothing
+NO_ID_BODY_ROUTES = {("POST", "/api/v1/runs/queue-again/fleet"), ("POST", "/api/v1/runs/import-old")}
 
 
 def spy_resolver(world, monkeypatch) -> list:
@@ -492,7 +496,8 @@ def test_every_runs_body_route_is_known_to_the_gate(world):
     """A new POST under /runs/ that takes ids in its body must be added to BODY_ID_ROUTES (or opted in)."""
     for method, path, _ in id_routes(world.app):
         if path.startswith("/api/v1/runs/") and "{run_id}" not in path and method != "GET":
-            assert (method, path) in BODY_ID_ROUTES or (method, path) in OPTED_IN, (method, path)
+            assert (method, path) in BODY_ID_ROUTES or (method, path) in OPTED_IN or \
+                (method, path) in NO_ID_BODY_ROUTES, (method, path)
 
 
 @pytest.mark.parametrize("method,path,body", [

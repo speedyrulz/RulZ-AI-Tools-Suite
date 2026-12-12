@@ -38,7 +38,7 @@ function withSoup(): PanelState {
 describe('intruder model', () => {
   it('names the state url, the option of a key, the progress and the poll', () => {
     expect(stateUrl('pc', null)).toBe('/api/v1/intruders?target=pc')
-    expect(stateUrl('pc', '20261212-101010-a')).toBe('/api/v1/intruders?target=pc&run=20261212-101010-a')
+    expect(stateUrl('pc', '20261212-101010-a')).toBe('/api/v1/intruders?target=pc&reduction=20261212-101010-a')
     expect(optionOf('run:a::x.safetensors')).toBe('run:a')
     expect(optionOf('cfg:x|run:a::y.safetensors')).toBe('cfg:x|run:a')
     const run = { active: true, progress: 0.256 } as ItRun

@@ -306,7 +306,7 @@ def test_a_failed_run_shows_its_error_and_log_without_paths(world):
     d = world.its / rid
     loratest.write_json(d / "status.json", {"state": "failed", "error": f"could not read {d / 'x.safetensors'}"})
     (d / "log.txt").write_text(f"Traceback\n  File \"{d / 'a.py'}\", line 3\nOSError: boom\n", encoding="utf-8")
-    r = get(world, "/intruders", run=rid)
+    r = get(world, "/intruders", reduction=rid)
     v = no_tmp(world, r)["run"]
     assert v["state"] == "failed" and v["word"] == "Failed"
     assert v["error"].startswith("could not read <path>") and "Last lines of the log:" in v["error"]
@@ -328,7 +328,7 @@ def test_paths_with_spaces_are_taken_out_whole(tmp_path, monkeypatch):
             f"Traceback (most recent call last):\n  File \"{w.root / 'rulztrainer' / 'intruders.py'}\", line 3\n"
             "  File \"C:\\Program Files\\Python 3.12\\Lib\\x.py\", line 9\n"
             f"OSError: [Errno 2] No such file or directory: '{d / 'status.json'}'\n", encoding="utf-8")
-        r = get(w, "/intruders", run=rid)
+        r = get(w, "/intruders", reduction=rid)
         v = no_tmp(w, r)["run"]
         assert "Program Files" not in r.text and "Python 3.12" not in r.text and "AI Tools" not in r.text, r.text
         assert v["error"].startswith("could not read <path>") and "OSError: [Errno 2]" in v["error"]
@@ -341,18 +341,18 @@ def test_a_live_run_wins_over_the_remembered_one(world):
     _, f = first_file(world)
     old = finish(world, f["key"], lambdas=(0.3,))
     rid = post(world, "/intruders", body(f["key"])).json()["run"]["id"]
-    s = get(world, "/intruders", run=old).json()
+    s = get(world, "/intruders", reduction=old).json()
     assert s["live"] == rid and s["run"]["id"] == rid and s["run"]["active"] is True
     world.procs[-1].kill()
     world.procs[-1].wait(20)
-    assert get(world, "/intruders", run=old).json()["run"]["id"] == old  # nothing live: the remembered run
+    assert get(world, "/intruders", reduction=old).json()["run"]["id"] == old  # nothing live: the remembered run
 
 
 def test_bad_run_ids_are_not_found(world):
     for rid in ("..", "x", "20261212-101010-../../etc", "20261212-101010-nope"):
         r = world.client.get(f"/api/v1/intruders/{rid}")
         assert r.status_code == 404, rid
-    assert get(world, "/intruders", run="../x").json()["run"] is None
+    assert get(world, "/intruders", reduction="../x").json()["run"] is None
 
 
 # ---------------------------------------------------------------- hand-off
@@ -425,7 +425,7 @@ def test_the_handoff_of_an_unfinished_or_vanished_run(world):
 
 
 def test_start_and_stop_are_this_pc_only(world):
-    for method, path in (("POST", "/api/v1/intruders"), ("POST", "/api/v1/intruders/{run_id}/stop")):
+    for method, path in (("POST", "/api/v1/intruders"), ("POST", "/api/v1/intruders/{rid}/stop")):
         assert (method, path) in security.LOCAL_ONLY_ROUTES
     _, f = first_file(world)
     r = post(world, "/intruders", body(f["key"]), headers=PROXIED)
