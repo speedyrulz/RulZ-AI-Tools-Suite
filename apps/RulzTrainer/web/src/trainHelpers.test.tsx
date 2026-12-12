@@ -97,6 +97,9 @@ class Fake {
   presets = { face: [{ key: 'portrait_plain', label: 'Portrait, plain background (classic)', mine: false }], body: [{ key: 'standing_plain', label: 'Standing, plain background (classic)', mine: true }] }
   patches: Record<string, unknown>[] = []
   draft = draftFixture({ id: 'h1' })
+  /** Holds the answer to the jobs list / to a POST until a test lets it go. */
+  holdJobs: Promise<void> | null = null
+  holdPost: Promise<void> | null = null
 
   handle(path: string, method: string, body: unknown): Reply {
     this.gets.push(`${method} ${path}`)
@@ -124,7 +127,10 @@ class Fake {
 
 function install(f: Fake): void {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    const r = f.handle(String(url).split('?')[0], init?.method ?? 'GET', init?.body ? JSON.parse(String(init.body)) : undefined)
+    const path = String(url).split('?')[0]
+    const r = f.handle(path, init?.method ?? 'GET', init?.body ? JSON.parse(String(init.body)) : undefined)
+    if (f.holdJobs && path === '/api/v1/train/checks/jobs') await f.holdJobs
+    if (f.holdPost && (init?.method ?? 'GET') === 'POST') await f.holdPost
     return { ok: r.status < 400, status: r.status, text: async () => JSON.stringify(r.body) } as Response
   })
 }
@@ -400,5 +406,79 @@ describe('the probe prompt presets', () => {
     await pick('Body probe preset', 'standing_plain')
     await until(() => document.querySelector('.th__err') != null, 'the message')
     expect(q('.th__err').textContent).toContain('That preset is no longer saved.')
+  })
+})
+
+describe('review fixes', () => {
+  it('a slow first answer of the jobs list does not drop a job started meanwhile', async () => {
+    const f = new Fake()
+    let release: () => void = () => undefined
+    f.holdJobs = new Promise<void>((r) => { release = r })
+    f.onPost = () => ({ status: 200, body: { job: job({ id: 'n1', kind: 'scan', text: 'Scanning...' }) } })
+    install(f)
+    const loading = helperStore.ensureLoaded()
+    await act(async () => { await helperStore.start('scan') })
+    expect(helperStore.getSnapshot().jobs.scan?.id).toBe('n1')
+    await act(async () => { release(); await loading })
+    expect(helperStore.getSnapshot().jobs.scan?.id).toBe('n1') // (the server's list was cut before the start)
+    expect(helperStore.getSnapshot().local).toBe(true)
+  })
+
+  it('takes the server job for a kind it has the same job of, and for the kinds it did not start', async () => {
+    const f = new Fake()
+    f.jobs = [job({ id: 'a', kind: 'scan', state: 'done', progress: 1, result: { text: 'Done', ok: true, pictures: [] } }), job({ id: 'b', kind: 'crops', text: 'x' })]
+    f.onPost = () => ({ status: 200, body: { job: job({ id: 'a', kind: 'scan' }) } }) // (the same job, still running when seen)
+    install(f)
+    await act(async () => { await helperStore.start('scan') })
+    await act(async () => { await helperStore.load() })
+    const s = helperStore.getSnapshot().jobs
+    expect(s.scan?.state).toBe('done')
+    expect(s.crops?.id).toBe('b')
+  })
+
+  it('says which check holds the slot when another kind is already running', async () => {
+    const f = new Fake()
+    f.onPost = () => ({ status: 409, body: { error: 'busy', message: 'The scan check is already running; wait for it to end.', job: job({ id: 's1', kind: 'scan', text: 'Scanning 2 of 9' }) } })
+    install(f)
+    await mount(createElement('div', null, createElement(HelperButton, { def: helperById('crops')! }), createElement(HelperButton, { def: helperById('scan')! })))
+    await act(async () => { button('Analyse faces & preview crops').click() })
+    await until(() => document.querySelector('[data-helper="crops"] [role="alert"]') != null, 'the message')
+    expect(q('[data-helper="crops"] [role="alert"]').textContent).toContain('The scan check is already running')
+    await until(() => document.querySelector('[data-helper="scan"] .th__run') != null, 'the scan shown running')
+    expect(q('[data-helper="scan"] .th__run').textContent).toContain('Scanning 2 of 9')
+  })
+
+  it('says a newer preview replaced the pictures, and shows none', async () => {
+    const f = new Fake()
+    f.jobs = [job({ id: 'o1', kind: 'crops', state: 'done', progress: 1, result: { text: '2 of 3 images have a face.', ok: true, pictures: [], note: 'A newer preview replaced these pictures.' } })]
+    install(f)
+    await mount(createElement(HelperButton, { def: helperById('crops')! }))
+    await until(() => document.querySelector('.th__line') != null, 'the result')
+    expect(q('.th__res').textContent).toContain('A newer preview replaced these pictures.')
+    expect(document.querySelector('.th__pic')).toBeNull()
+  })
+
+  it('the Enter key in the preset name does not save a second time while the first save is on its way', async () => {
+    const f = new Fake()
+    let release: () => void = () => undefined
+    f.onPost = (path) => ({ status: 200, body: { presets: { face: f.presets.face, body: [] }, key: 'my:face:Sunny', message: path } })
+    install(f)
+    await mount(createElement(PresetBar, { kind: 'face' }))
+    await until(() => document.querySelectorAll('select option').length > 1, 'the list')
+    await act(async () => { q<HTMLButtonElement>('[aria-label="Save the face probe prompt as a preset of your own"]').click() })
+    const name = q<HTMLInputElement>('input[aria-label="Preset name"]')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, 'Sunny')
+      name.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    f.holdPost = new Promise<void>((r) => { release = r })
+    const enter = () => name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await act(async () => { enter() })
+    await flush()
+    await act(async () => { enter() })
+    await flush()
+    await act(async () => { release() })
+    await until(() => document.querySelector('[role="dialog"]') == null, 'the dialog closed')
+    expect(f.posts.filter((p) => p.path === '/api/v1/train/checks/probe-presets')).toHaveLength(1)
   })
 })

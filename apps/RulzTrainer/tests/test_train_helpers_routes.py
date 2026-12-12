@@ -402,7 +402,7 @@ def test_a_scan_of_a_missing_dataset_ends_failed(w):
 
     w.fakes["scan_dataset"] = missing
     job = finished(w, "/train/checks/scan")
-    assert job["state"] == "failed" and job["error"] == "Error: Dataset dir not found: D:/nope"
+    assert job["state"] == "failed" and job["error"] == "Error: Dataset dir not found: <path>"  # (no absolute path leaves the server)
 
 
 # ---------------------------------------------------------------- downloads
@@ -539,3 +539,128 @@ def test_a_preset_file_that_cannot_be_written_is_said(w):
     w.fakes["save_probe_presets"] = lambda presets: False
     r = w.post("/train/checks/probe-presets", {"kind": "face", "name": "n"})
     assert r.status_code == 409 and r.json()["error"] == "save"
+
+
+# ---------------------------------------------------------------- review fixes 2026-12-12
+
+
+def test_no_absolute_path_leaves_the_server_in_a_job_text_or_error(w):
+    spaced = w.tmp / "my app dir"
+    w.root = spaced
+    w.fakes["ROOT"] = spaced
+    w.hooks.app_root = spaced
+    outside = "C:\\Users\\Jane Doe\\models\\x"
+
+    w.fakes["download_model"] = lambda model_path, arch: f"Ready: {spaced / 'models' / 'm'} (also {outside} and /home/jane doe/m/x)"
+    w.change({"model_source": HF_SOURCE})
+    job = finished(w, "/train/checks/download/model")
+    text = job["result"]["text"]
+    assert text.startswith("Ready: models") and str(spaced) not in text and "my app dir" not in text
+    assert "Jane" not in text and "/home/jane" not in text and "<path>" in text
+    # an error, with forward and back slashes, quoted and not, a folder with spaces, a POSIX one, a UNC one
+    def boom(model_path, arch):
+        # (an unquoted Windows path is taken to the end of its line: a folder name may hold spaces)
+        raise RuntimeError(f"Failed: {str(spaced).replace(chr(92), '/')}/models/m is missing; see https://x.example/a/b\n"
+                           f"'D:\\My Stuff\\a b' and /var/lib/x/y\n\\\\nas\\share\\x")
+
+    w.fakes["download_model"] = boom
+    job = finished(w, "/train/checks/download/model")
+    assert job["state"] == "failed"
+    for bad in ("my app dir", "My Stuff", "nas", "/var/lib", "D:", "C:"):
+        assert bad not in job["error"], (bad, job["error"])
+    assert "models/m is missing" in job["error"] and "https://x.example/a/b" in job["error"]
+    # the listing and the single job say the same
+    listed = w.get("/train/checks/jobs").json()["jobs"]
+    assert all("my app dir" not in json.dumps(j) for j in listed)
+    assert "my app dir" not in w.get(f"/train/checks/jobs/{job['id']}").text
+
+
+def test_the_previews_and_the_scan_run_one_at_a_time_and_so_do_the_two_downloads(w):
+    w.change({"face_refs": "a.png", "body_refs": "b.png"})
+    w.gate.clear()
+    first = start(w, "/train/checks/previews/crops")["job"]
+    for route in ("/previews/regions", "/previews/faces", "/previews/body", "/scan", "/previews/crops"):
+        r = w.post("/train/checks" + route)
+        assert r.status_code == 409 and r.json()["error"] == "busy", route
+        assert r.json()["job"]["id"] == first["id"] and r.json()["job"]["kind"] == "crops"
+        assert "crops" in r.json()["message"]
+    w.gate.set()
+    assert w.wait(first["id"])["state"] == "done"
+    assert finished(w, "/train/checks/previews/regions")["state"] == "done"  # (free again)
+    # the downloads: one slot of their own, and not blocked by a preview
+    w.change({"model_source": HF_SOURCE})
+    hold = threading.Event()
+    seen: list = []
+
+    def slow_model(model_path, arch):
+        seen.append(1)
+        hold.wait(5)
+        return "Ready: x"
+
+    w.fakes["download_model"] = slow_model
+    d1 = start(w, "/train/checks/download/model")["job"]
+    w.change({"model_source": FILE_SOURCE})
+    r = w.post("/train/checks/download/files")
+    assert r.status_code == 409 and r.json()["job"]["id"] == d1["id"]
+    assert finished(w, "/train/checks/scan")["state"] == "done"
+    hold.set()
+    assert w.wait(d1["id"])["state"] == "done"
+
+
+def test_a_newer_preview_of_a_kind_takes_the_pictures_of_the_older_ones(w):
+    old = finished(w, "/train/checks/previews/crops")
+    assert len(old["result"]["pictures"]) == 2
+    assert w.get(f"/train/checks/jobs/{old['id']}/picture/0").status_code == 200
+    scan = finished(w, "/train/checks/scan")  # (another kind: not touched)
+    new = finished(w, "/train/checks/previews/crops")
+    again = w.get(f"/train/checks/jobs/{old['id']}").json()["job"]
+    assert again["result"]["pictures"] == [] and again["result"]["note"] == "A newer preview replaced these pictures."
+    assert again["result"]["text"] == old["result"]["text"]
+    assert w.get(f"/train/checks/jobs/{old['id']}/picture/0").status_code == 404
+    assert w.get(f"/train/checks/jobs/{new['id']}/picture/0").status_code == 200
+    assert w.get(f"/train/checks/jobs/{scan['id']}/picture/0").status_code == 200
+    # the regions pictures live in their own folder: a crops run leaves them alone
+    reg = finished(w, "/train/checks/previews/regions")
+    finished(w, "/train/checks/previews/crops")
+    assert w.get(f"/train/checks/jobs/{reg['id']}/picture/0").status_code == 200
+
+
+def test_two_saves_at_once_keep_both_presets(w):
+    store: list = []
+    guard = threading.Lock()
+
+    def load():
+        with guard:
+            snapshot = [dict(p) for p in store]
+        return snapshot
+
+    def save(presets):
+        time.sleep(0.15)  # (the classic writer is slow enough for the second request to read the old file)
+        with guard:
+            store[:] = [dict(p) for p in presets]
+        return True
+
+    w.fakes["load_probe_presets"], w.fakes["save_probe_presets"] = load, save
+    w.change({"trigger_word": "sks", "probe_subject": "a woman", "probe_face_prompt": "sks, portrait of a woman",
+              "probe_body_prompt": "sks, standing, a woman"})
+    codes: list = []
+
+    def go(kind, name):
+        codes.append(w.post("/train/checks/probe-presets", {"kind": kind, "name": name}).status_code)
+
+    threads = [threading.Thread(target=go, args=a) for a in (("face", "A"), ("body", "B"), ("face", "C"))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    assert codes == [200, 200, 200]
+    assert sorted((p["kind"], p["name"]) for p in store) == [("body", "B"), ("face", "A"), ("face", "C")]
+    # deleting two at once keeps the rest
+    codes.clear()
+    ts = [threading.Thread(target=lambda k=k: codes.append(w.post("/train/checks/probe-presets/delete", {"kind": "face", "key": k}).status_code))
+          for k in ("my:face:A", "my:face:C")]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(20)
+    assert codes == [200, 200] and [(p["kind"], p["name"]) for p in store] == [("body", "B")]

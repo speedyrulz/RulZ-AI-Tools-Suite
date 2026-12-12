@@ -8,7 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetIntruderStore } from './IntruderPanel'
 import type { Handoff, ItRun, ItState } from './intruderModel'
-import { FILLED, PC_FIRST } from './intruderModel'
+import { FILLED, HAND_READ_FAILED, PC_FIRST } from './intruderModel'
 import { TestLorasPanel } from './TestLoras'
 import { resetTestStore } from './testStore'
 import type { OptFile, TestOptions } from './testsModel'
@@ -23,6 +23,7 @@ class Server {
   listed = false
   local = true
   failing = 0
+  optionsFailing = 0
   run: ItRun | null = null
   start: () => { status: number; body: unknown } = () => ({ status: 409, body: { error: 'not_started', message: 'Lambdas: 1.0 is the original file itself. Use a number from 0 up to, not including, 1.' } })
   handoff: Handoff = {
@@ -61,7 +62,10 @@ class Server {
     const [path, query = ''] = url.split('?')
     this.calls.push({ method, path: `${path}${query ? `?${query}` : ''}`, body })
     const target = new URLSearchParams(query).get('target') ?? 'pc'
-    if (method === 'GET' && path === '/api/v1/tests/options') return { status: 200, body: this.options(target) }
+    if (method === 'GET' && path === '/api/v1/tests/options') {
+      if (this.optionsFailing > 0) { this.optionsFailing--; return { status: 502, body: { error: 'down', message: 'The Trainer is restarting.' } } }
+      return { status: 200, body: this.options(target) }
+    }
     if (method === 'GET' && path === '/api/v1/tests') return { status: 200, body: { tests: [], live: null } }
     if (method === 'POST' && path === '/api/v1/tests/check') return { status: 200, body: { ok: true, target: 'pc', pictures: 4, estimate: '4 pictures', refusal: null, picks: [], driver: null, devices: ['cuda:0'], live: null } }
     if (method === 'GET' && path === '/api/v1/intruders') {
@@ -140,6 +144,15 @@ const typeIn = async (input: HTMLInputElement, text: string) => {
   })
 }
 const text = () => q('.it-sec').textContent ?? ''
+const switchTarget = async (value: string) => {
+  const sel = q<HTMLSelectElement>('select[aria-label="Run on"]')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(sel, value)
+    sel.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await flush()
+  await until(() => !document.body.textContent?.includes('Looking at the files of'), `the options of ${value}`)
+}
 
 describe('Intruder reduction on Test LoRAs', () => {
   it('starts on the tester\'s first file with the classic defaults, greys a busy GPU, and shows a refusal in the classic words', async () => {
@@ -219,6 +232,46 @@ describe('Intruder reduction on Test LoRAs', () => {
     expect(q<HTMLTextAreaElement>('textarea[aria-label="Text of prompt 1"]').value).toBe('face of ohwx')
     expect(q<HTMLTextAreaElement>('textarea[aria-label="Text of prompt 2"]').value).toBe('body of ohwx')
     expect(text()).toContain(FILLED)
+  })
+
+  it('a failed read of the options says so, and the hand-off is never applied on a later change', async () => {
+    const s = new Server()
+    s.run = RUN({ state: 'done', word: 'Done', progress: 1, active: false, can_stop: false, can_test: true })
+    await mount(s)
+    s.optionsFailing = 1
+    await click(button(/Test in LoRA tester/)!)
+    await until(() => text().includes(HAND_READ_FAILED), 'the failed-read note')
+    expect(text()).toContain('The Trainer is restarting.')
+    // the options come back by hand (Try again), then Run on goes to the instance and back: the form is the usual one each time
+    await click([...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Try again')!)
+    await until(() => document.querySelector('select[aria-label="File of Run A"]') != null, 'the files')
+    const files = () => [...document.querySelectorAll<HTMLSelectElement>('select[aria-label="File of Run A"]')].map((x) => x.value)
+    expect(files()).toEqual(['run:a::a_000500.safetensors'])
+    expect(document.querySelector('select[aria-label="File of Run B"]')).not.toBeNull()
+    expect(q<HTMLInputElement>('input[aria-label="Strengths"]').value).toBe('0.8, 1, 1.2')
+    await switchTarget('4242')
+    await switchTarget('pc')
+    await until(() => document.querySelector('select[aria-label="File of Run A"]') != null, 'the files again')
+    expect(files()).toEqual(['run:a::a_000500.safetensors'])
+    expect(text()).not.toContain(FILLED)
+  })
+
+  it('a hand-off is applied once: a later change of the options keeps the user\'s edits', async () => {
+    const s = new Server()
+    s.run = RUN({ state: 'done', word: 'Done', progress: 1, active: false, can_stop: false, can_test: true })
+    await mount(s)
+    await click(button(/Test in LoRA tester/)!)
+    await until(() => document.querySelectorAll('select[aria-label="File of Run A"]').length === 3, 'the three files')
+    await typeIn(q<HTMLInputElement>('input[aria-label="Strengths"]'), '0.6, 0.9')
+    await click(q<HTMLButtonElement>('button[aria-label="Remove prompt 2"]'))
+    const reads = s.count('GET', '/api/v1/tests/options')
+    // the options read again for another reason (Run on to the instance and back): the edits are the saved form's, the hand-off is not applied again
+    await switchTarget('4242')
+    await switchTarget('pc')
+    await until(() => s.count('GET', '/api/v1/tests/options') === reads + 2 && document.querySelector('select[aria-label="File of Run A"]') != null, 'the options again')
+    await flush()
+    expect(q<HTMLInputElement>('input[aria-label="Strengths"]').value).not.toBe('1.0')
+    expect(document.querySelectorAll('select[aria-label="File of Run A"]').length).toBe(1)
   })
 
   it('says the server\'s hand-off refusal', async () => {

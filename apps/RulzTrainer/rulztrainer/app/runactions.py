@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 import time
 import uuid
@@ -480,7 +481,12 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         """Do the files of this PC each run would upload still look as the plan listed them (path, size, kind)?"""
         try:
             for r in runs:
-                now = [{"path": u["path"], "size": u["size"], "kind": u["kind"]} for u in mod.uploads_of(r["entries"])]
+                now = []
+                for u in mod.uploads_of(r["entries"]):
+                    size = u["size"]
+                    if u["kind"] == "file":  # uploads_of only echoes the size recorded at plan time: stat it now
+                        size = os.stat(u["path"]).st_size  # missing -> OSError -> changed
+                    now.append({"path": u["path"], "size": size, "kind": u["kind"]})
                 if now != r["uploads"]:
                     return False
         except (Exception, SystemExit):  # noqa: BLE001 - a file gone or unreadable: not what was shown

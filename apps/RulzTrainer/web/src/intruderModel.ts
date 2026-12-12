@@ -50,7 +50,11 @@ export const PC_FIRST = 'Set Run on to This PC first: these files are on this PC
 export const NOT_LISTED = 'The new files are not in the run\'s folder, so the tester cannot list them.'
 /** The classic hand-off's note, with the new panel's button name. */
 export const FILLED = 'The tester\'s form is filled: the original and the new files at strength 1.0, a face and a body prompt. Press Start when ready.'
-export const NOT_HERE = 'Intruder reduction is not available here.'
+/** The hand-off's read of the tester's options failed: nothing was filled in (the error follows). */
+export const HAND_READ_FAILED = 'The new files could not be listed, so the form was not filled in:'
+/** Run on changed while the hand-off waited for the options. */
+export const HAND_TARGET_CHANGED = 'Run on changed before the new files were listed, so the form was not filled in. Press Test in LoRA tester again.'
+export const NOT_HERE ='Intruder reduction is not available here.'
 
 export function stateUrl(target: string, run: string | null): string {
   const q = [`target=${encodeURIComponent(target)}`]

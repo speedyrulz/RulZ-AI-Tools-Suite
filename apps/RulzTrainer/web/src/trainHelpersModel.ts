@@ -85,6 +85,8 @@ export interface Picture {
 }
 
 export interface JobResult {
+  /** Set when a newer job of the same kind replaced this one's pictures. */
+  note?: string
   text: string
   pictures: Picture[]
   ok: boolean
@@ -183,7 +185,10 @@ class HelperStore {
     try {
       const r = await getJson<{ jobs: JobView[]; local: boolean }>(`${HELPERS_BASE}/jobs`)
       this.loaded = true
-      this.set({ jobs: latestByKind(r.jobs), local: r.local })
+      // (a start or a busy answer that came in while this was on its way is newer than the server's list: keep it)
+      const jobs = { ...latestByKind(r.jobs), ...this.state.jobs }
+      for (const [k, mine] of Object.entries(this.state.jobs) as [JobKind, JobView][]) if (r.jobs.some((s) => s.id === mine.id)) jobs[k] = r.jobs.find((s) => s.id === mine.id)!
+      this.set({ jobs, local: r.local })
       this.poll()
     } catch {
       // the buttons stay as they are: a start answers for itself
@@ -228,7 +233,10 @@ class HelperStore {
       this.poll()
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && e.code === 'busy' && (e.body as { job?: JobView } | undefined)?.job) {
-        this.putJob((e.body as { job: JobView }).job)
+        const busy = (e.body as { job: JobView }).job
+        this.putJob(busy)
+        // (the previews and the scan share one slot, the two downloads another: say which check holds it)
+        if (busy.kind !== id) this.fail(id, e.message)
         this.poll()
       } else {
         if (e instanceof ApiError && e.status === 403 && e.code === 'local_only') this.set({ local: false })

@@ -30,6 +30,7 @@ function Result({ job }: { job: JobView }) {
   const pics = job.state === 'done' ? job.result?.pictures ?? [] : []
   return (
     <>
+      {job.state === 'done' && job.result?.note && <p className="th__about">{job.result.note}</p>}
       {pics.length > 0 && (
         <ul className="th__pics" aria-label="Pictures">
           {pics.map((p) => (
@@ -202,7 +203,7 @@ export function PresetBar({ kind }: { kind: 'face' | 'body' }) {
             <button type="button" className="rz-btn rz-btn--secondary" disabled={!name.trim() || busy} onClick={() => void save()}>Save</button>
           </>}
         >
-          <input className="rz-input" aria-label="Preset name" autoFocus value={name} maxLength={80} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void save() } }} />
+          <input className="rz-input" aria-label="Preset name" autoFocus value={name} maxLength={80} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (name.trim() && !busy) void save() } }} />
         </Dialog>
       )}
     </div>
