@@ -15,11 +15,15 @@ Nothing here uses a GPU or touches a model: a LoRA's header is read and rewritte
 """
 from __future__ import annotations
 
+import contextlib
 import getpass
+import hashlib
 import json
+import os
 import re
 import shutil
 import struct
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,6 +61,75 @@ class CardError(Exception):
     def __init__(self, message: str, problems: list | None = None):
         super().__init__(message)
         self.problems = problems or []
+
+
+CARD_BUSY = "This run's card is being written or uploaded; wait for that to finish."
+CARD_EXISTS = "This run already has a card folder; confirm that it is replaced."
+# what an upload that failed did (UploadFailed.outcome), from the phase it reached, never from the error's text
+FAILED_NOTHING = "failed_nothing_uploaded"  # before the repo was created or a commit started
+CREATED_NOTHING = "repo_created_nothing_uploaded"  # the new repo was made, the commit was refused or never began
+MAY_HAVE = "may_have_uploaded"  # the commit started and its end is not known (a timeout, a broken connection)
+REPO_MAY_EXIST = "repo_may_exist_nothing_uploaded"  # creating the repo failed without a clear answer; no commit began
+HUB_TIMEOUT = 30.0  # seconds for repo_info (huggingface_hub's create_repo / create_commit take no timeout)
+
+
+class CardBusy(CardError):
+    """The run's card lock is held: a write or an upload of this run's card is going on (either page)."""
+
+    def __init__(self, message: str = CARD_BUSY):
+        super().__init__(message)
+
+
+class CardExists(CardError):
+    """write_card(replace=False) found a card folder there."""
+
+    def __init__(self, message: str = CARD_EXISTS):
+        super().__init__(message)
+
+
+class UploadFailed(CardError):
+    """An upload that went wrong after its checks; .outcome says what may be on the hub (FAILED_NOTHING,
+    CREATED_NOTHING, REPO_MAY_EXIST or MAY_HAVE)."""
+
+    def __init__(self, message: str, outcome: str):
+        super().__init__(message)
+        self.outcome = outcome
+
+
+_card_locks: dict[str, threading.Lock] = {}
+_card_locks_guard = threading.Lock()
+
+
+def _lock_key(job_dir) -> str:
+    try:
+        p = Path(job_dir).resolve()
+    except OSError:
+        p = Path(job_dir).absolute()
+    return os.path.normcase(str(p))
+
+
+def card_lock(job_dir) -> threading.Lock:
+    """The one lock of a run's card (keyed by its job folder): write_card and upload_card hold it, on both pages, so a
+    card is never rebuilt while it is uploaded and two writes never mix."""
+    key = _lock_key(job_dir)
+    with _card_locks_guard:
+        return _card_locks.setdefault(key, threading.Lock())
+
+
+@contextlib.contextmanager
+def holding_card(job_dir, held: bool = False):
+    """The card lock of job_dir for one write or upload, taken without waiting (CardBusy when it is held). held: the
+    caller holds it already (the new UI's background upload) and releases it itself."""
+    if held:
+        yield
+        return
+    lock = card_lock(job_dir)
+    if not lock.acquire(blocking=False):
+        raise CardBusy()
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 @dataclass
@@ -783,10 +856,19 @@ def _valid_repo_file(name: str) -> str:
     return name
 
 
-def write_card(job_dir, opts: CardOptions) -> Path:
+def write_card(job_dir, opts: CardOptions, *, replace: bool = True, held: bool = False) -> Path:
     """Write <job_dir>/card/ from scratch (the old folder is deleted first) and return it. Raises CardError when the
     LoRA or options are not usable, or when the privacy scan finds problems (the exception's .problems; the folder is
-    then left in place without card.json, so it cannot be uploaded, for the user to read and fix)."""
+    then left in place without card.json, so it cannot be uploaded, for the user to read and fix). Holds the run's
+    card lock (CardBusy while a write or an upload of this card goes on, either page). replace False: an existing card
+    folder is refused (CardExists; the new UI asks first), checked under the lock; the classic dialog replaces."""
+    with holding_card(job_dir, held):
+        if not replace and (Path(job_dir) / CARD_DIR).exists():
+            raise CardExists()
+        return _write_card(job_dir, opts)
+
+
+def _write_card(job_dir, opts: CardOptions) -> Path:
     job_dir = Path(job_dir)
     src = _lora_path(job_dir, opts.source_lora)
     repo_file = _valid_repo_file(opts.repo_file)
@@ -889,18 +971,57 @@ def _valid_repo_id(repo_id: str) -> str:
     return repo_id
 
 
-def repo_state(repo_id: str, token: str | None = None) -> dict:
-    """{"exists": bool, "private": bool | None} for a model repo (private: None when it does not exist)."""
+def _api(token, api_factory):
+    """The hub client: api_factory(token) (the new UI's injected one), else huggingface_hub.HfApi (the classic
+    dialog's)."""
+    if api_factory is not None:
+        return api_factory(token or None)
     if HfApi is None:
         raise CardError("huggingface_hub is not installed")
+    return HfApi(token=token or None)
+
+
+def repo_state(repo_id: str, token: str | None = None, api_factory=None) -> dict:
+    """{"exists": bool, "private": bool | None} for a model repo (private: None when it does not exist)."""
     repo_id = _valid_repo_id(repo_id)
+    api = _api(token, api_factory)
     from huggingface_hub.errors import RepositoryNotFoundError
 
     try:
-        info = HfApi(token=token or None).repo_info(repo_id, repo_type="model")
+        info = api.repo_info(repo_id, repo_type="model", timeout=HUB_TIMEOUT)
     except RepositoryNotFoundError:
         return {"exists": False, "private": None}
     return {"exists": True, "private": bool(getattr(info, "private", False))}
+
+
+SMALL_FILE = 8 << 20  # files up to this size are hashed by content in card_fingerprint; larger ones by size and time
+
+
+def card_fingerprint(card_dir) -> str:
+    """A hash of what an upload sends: card.json's bytes and, for each file it lists, its name and size plus its
+    content (README.md and the pictures: they can be edited by hand) or, for a file over SMALL_FILE (the LoRA copy),
+    its change time. CardError for a card that cannot be uploaded."""
+    card_dir = Path(card_dir)
+    manifest = read_manifest(card_dir)
+    h = hashlib.sha256((card_dir / "card.json").read_bytes())
+    for rel in manifest["upload"]:
+        p = card_dir / rel
+        st = p.stat()
+        h.update(f"\0{rel}\0{st.st_size}\0".encode())
+        if st.st_size <= SMALL_FILE:
+            h.update(hashlib.sha256(p.read_bytes()).digest())
+        else:
+            h.update(str(st.st_mtime_ns).encode())
+    return h.hexdigest()
+
+
+def plan_hash(repo_id: str, info: dict) -> str:
+    """The hash an upload is bound to: the repo id, whether it exists, its visibility, a new repo's visibility, the
+    files and their sizes, and the card's fingerprint (confirm_info's "fingerprint")."""
+    data = {"repo_id": repo_id, "exists": info["exists"], "private": info["private"],
+            "create_private": info["create_private"], "files": [list(f) for f in info["files"]],
+            "fingerprint": info.get("fingerprint")}
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
 def hub_token() -> str | None:
@@ -913,41 +1034,121 @@ def hub_token() -> str | None:
         return None
 
 
-def confirm_info(card_dir, repo_id: str, token: str | None, private: bool) -> dict:
+def card_info(card_dir) -> dict:
+    """The local half of confirm_info: {"files": [(path, size)], "fingerprint"}. CardError / OSError for a card that
+    cannot be uploaded; never reaches the hub."""
+    return {"files": [(rel, int(size)) for rel, size in upload_list(card_dir)],
+            "fingerprint": card_fingerprint(card_dir)}
+
+
+def confirm_info(card_dir, repo_id: str, token: str | None, private: bool, api_factory=None,
+                 local: dict | None = None) -> dict:
     """What a confirm dialog shows and an upload is bound to: {"files": [(path, size)], "exists", "private" (the
-    existing repo's visibility, None when new), "create_private" (the visibility a new repo would get)}."""
+    existing repo's visibility, None when new), "create_private" (the visibility a new repo would get), "fingerprint"
+    (card_fingerprint)}. local: card_info() already read (the new UI reads it first, to tell a card error from a hub
+    error)."""
     repo_id = _valid_repo_id(repo_id)
-    state = repo_state(repo_id, token)
-    return {"files": [(rel, int(size)) for rel, size in upload_list(card_dir)], "exists": state["exists"],
-            "private": state["private"], "create_private": bool(private)}
+    local = local if local is not None else card_info(card_dir)
+    state = repo_state(repo_id, token, api_factory)
+    return {"files": local["files"], "exists": state["exists"], "private": state["private"],
+            "create_private": bool(private), "fingerprint": local["fingerprint"]}
+
+
+def _hub_rejected(e: BaseException) -> bool:
+    """The hub answered the request with a refusal (a 4xx other than a timeout): nothing of it was kept."""
+    code = getattr(getattr(e, "response", None), "status_code", None)
+    return isinstance(code, int) and 400 <= code < 500 and code not in (408, 409, 425, 429)
 
 
 def upload_card(card_dir, repo_id: str, token: str | None, private: bool, message: str = "",
-                allow_job_name: bool = False, *, confirmed: dict | None = None) -> str:
+                allow_job_name: bool = False, *, confirmed: dict | None = None, api_factory=None,
+                held: bool = False) -> str:
     """Upload exactly the manifest's files to a model repo in one commit; returns the repo URL. `confirmed` is the
-    confirm_info() the user said yes to: the upload refuses unless the files and sizes, the repo's existence and
-    visibility (and a new repo's visibility) are still exactly what was shown. Refuses a bad manifest or a card the
-    privacy scan flags. The repo is created only when it does not exist; an existing repo keeps its visibility.
-    README.md replaces any README there."""
-    if HfApi is None or CommitOperationAdd is None:
+    confirm_info() the user said yes to: the upload refuses unless the files and sizes (and, when it has one, the
+    card's fingerprint), the repo's existence and visibility (and a new repo's visibility) are still exactly what was
+    shown. Refuses a bad manifest or a card the privacy scan flags. The repo is created only when it does not exist
+    (exist_ok=False, then read back for its visibility: _create_repo); an existing repo keeps its visibility. README.md replaces any README there. Holds the run's card lock throughout
+    (held: the caller holds it). Never retries. A failure after the checks raises UploadFailed with what may be on the
+    hub (its .outcome), from the phase it reached: before or in creating the repo, nothing; in the commit, unknown
+    unless the hub refused it (a 4xx answer)."""
+    if CommitOperationAdd is None:
         raise CardError("huggingface_hub is not installed")
     if not isinstance(confirmed, dict):
         raise CardError("Not uploaded: there is no confirmation of what would be sent.")
     card_dir = Path(card_dir)
-    repo_id = _valid_repo_id(repo_id)
-    manifest = read_manifest(card_dir)
-    problems = privacy_scan(card_dir, card_dir.parent, allow_job_name=allow_job_name)
-    if problems:
-        raise CardError("Not uploaded, the card has problems: " + "; ".join(str(p) for p in problems), problems)
-    now = confirm_info(card_dir, repo_id, token, private)
-    if [tuple(f) for f in confirmed.get("files") or []] != now["files"]:
-        raise CardError("Not uploaded: the card's files changed after you confirmed. Confirm again.")
-    if any(confirmed.get(k) != now[k] for k in ("exists", "private", "create_private")):
-        raise CardError("Not uploaded: the repo or its visibility changed after you confirmed. Confirm again.")
-    api = HfApi(token=token or None)
-    if not now["exists"]:
-        api.create_repo(repo_id, repo_type="model", private=bool(private), exist_ok=True)
-    ops = [CommitOperationAdd(path_in_repo=rel, path_or_fileobj=str(card_dir / rel)) for rel in manifest["upload"]]
-    api.create_commit(repo_id=repo_id, repo_type="model", operations=ops,
-                      commit_message=(message or "Add model card and LoRA").strip())
+    with holding_card(card_dir.parent, held):
+        repo_id = _valid_repo_id(repo_id)
+        manifest = read_manifest(card_dir)
+        problems = privacy_scan(card_dir, card_dir.parent, allow_job_name=allow_job_name)
+        if problems:
+            raise CardError("Not uploaded, the card has problems: " + "; ".join(str(p) for p in problems), problems)
+        now = confirm_info(card_dir, repo_id, token, private, api_factory)
+        if [tuple(f) for f in confirmed.get("files") or []] != now["files"] \
+                or ("fingerprint" in confirmed and confirmed["fingerprint"] != now["fingerprint"]):
+            raise CardError("Not uploaded: the card's files changed after you confirmed. Confirm again.")
+        if any(confirmed.get(k) != now[k] for k in ("exists", "private", "create_private")):
+            raise CardError("Not uploaded: the repo or its visibility changed after you confirmed. Confirm again.")
+        api = _api(token, api_factory)
+        ops = [CommitOperationAdd(path_in_repo=rel, path_or_fileobj=str(card_dir / rel))
+               for rel in manifest["upload"]]
+        created = False
+        if not now["exists"]:
+            _create_repo(api, repo_id, bool(private), token, api_factory)
+            created = True
+        try:
+            api.create_commit(repo_id=repo_id, repo_type="model", operations=ops,
+                              commit_message=(message or "Add model card and LoRA").strip())
+        except Exception as e:  # noqa: BLE001 - what the hub or the connection said
+            if not _hub_rejected(e):
+                raise UploadFailed(f"The upload may have gone through ({type(e).__name__}: {e}). Look at the repo "
+                                   "before you upload again.", MAY_HAVE) from e
+            outcome = CREATED_NOTHING if created else FAILED_NOTHING
+            what = "The repo was created, but nothing was uploaded" if created else "Not uploaded"
+            raise UploadFailed(f"{what}: {type(e).__name__}: {e}", outcome) from e
     return f"https://huggingface.co/{repo_id}"
+
+
+def _status_of(e: BaseException):
+    return getattr(getattr(e, "response", None), "status_code", None)
+
+
+def _create_repo(api, repo_id: str, private: bool, token, api_factory) -> None:
+    """Create the repo the confirmed plan said was new, with exist_ok=False, then read it back: it must exist with the
+    confirmed visibility. Raises UploadFailed (nothing committed) otherwise: FAILED_NOTHING when it was there already
+    (409: made by someone or something else after the plan, its visibility never confirmed) or the hub refused;
+    CREATED_NOTHING when it was made but cannot be read back or has another visibility; after an unclear failure
+    (a timeout, a broken connection, a 5xx) the repo is looked up: CREATED_NOTHING when it is there, FAILED_NOTHING
+    when it is not, REPO_MAY_EXIST when that cannot be told."""
+    want = "private" if private else "public"
+    try:
+        api.create_repo(repo_id, repo_type="model", private=private, exist_ok=False)
+    except Exception as e:  # noqa: BLE001 - what the hub or the connection said
+        if _status_of(e) == 409:
+            raise UploadFailed(f"Not uploaded: {repo_id} appeared on the hub after you confirmed, so its visibility "
+                               "was never confirmed. Nothing was uploaded; look at the plan again.", FAILED_NOTHING) \
+                from e
+        if _hub_rejected(e):
+            raise UploadFailed(f"Not uploaded: {type(e).__name__}: {e}", FAILED_NOTHING) from e
+        try:
+            state = repo_state(repo_id, token, api_factory)
+        except Exception:  # noqa: BLE001
+            state = None
+        if state is None:
+            raise UploadFailed(f"Creating the repo got no clear answer ({type(e).__name__}: {e}), so it may exist "
+                               f"now; nothing was uploaded. Look at {repo_id} on the hub, and its visibility, before "
+                               "you upload again.", REPO_MAY_EXIST) from e
+        if state["exists"]:
+            raise UploadFailed(f"The repo was created, but nothing was uploaded (creating it got no clear answer: "
+                               f"{type(e).__name__}: {e}). Check its visibility on the hub before you upload again.",
+                               CREATED_NOTHING) from e
+        raise UploadFailed(f"Not uploaded: {type(e).__name__}: {e}", FAILED_NOTHING) from e
+    try:
+        state = repo_state(repo_id, token, api_factory)
+    except Exception as e:  # noqa: BLE001
+        raise UploadFailed(f"The repo was created, but it could not be read back to check that it is {want} "
+                           f"({type(e).__name__}: {e}), so nothing was uploaded. Check it on the hub.",
+                           CREATED_NOTHING) from e
+    if not state["exists"] or bool(state["private"]) != private:
+        seen = "not found" if not state["exists"] else ("private" if state["private"] else "public")
+        raise UploadFailed(f"The repo was created, but reading it back says {seen}, not the {want} repo you "
+                           "confirmed, so nothing was uploaded. Check it on the hub.", CREATED_NOTHING)

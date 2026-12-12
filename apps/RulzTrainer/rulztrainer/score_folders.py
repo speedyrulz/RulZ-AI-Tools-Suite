@@ -81,12 +81,47 @@ def step_of(path: Path, pattern: re.Pattern | None = None) -> int | None:
     return int(m.group(1)) if m else None
 
 
+class TooManyFiles(Exception):
+    """picture_files looked at more entries than its limit."""
+
+
+def picture_files(folder: str | Path, limit: int | None = None) -> list[Path]:
+    """The picture files under a folder, sub-folders included: the one walk both collect (the scoring) and the WebUI's
+    check use. The folder itself is opened as given (a link to it is followed); below it no link or junction to a
+    folder is followed. limit: at most this many entries are looked at (TooManyFiles past it)."""
+    import os
+
+    out, todo, seen = [], [str(folder)], 0
+    while todo:
+        path = todo.pop()
+        try:
+            it = os.scandir(path)
+        except OSError:
+            if path == str(folder):
+                raise
+            continue  # (a sub-folder that cannot be read is left out)
+        with it:
+            for e in it:
+                seen += 1
+                if limit is not None and seen > limit:
+                    raise TooManyFiles(f"more than {limit:,} files")
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if not (getattr(e, "is_junction", None) and e.is_junction()):
+                            todo.append(e.path)
+                    elif os.path.splitext(e.name)[1].lower() in IMAGE_EXTS and e.is_file():
+                        out.append(Path(e.path))
+                except OSError:
+                    continue
+    return out
+
+
 def collect(run: str, folder: str | Path, pattern: re.Pattern | None = None) -> list[Picture]:
-    """The pictures in a run folder (sub-folders included), in step and then name order."""
+    """The pictures in a run folder (sub-folders included: picture_files), in step and then name order."""
     root = Path(folder)
     if not root.is_dir():
         raise FileNotFoundError(f"{run}: no folder {root}")
-    files = [p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS]
+    files = picture_files(root)
     out = [Picture(run, str(p), p.relative_to(root).as_posix(), kind_of(p, root), step_of(p, pattern)) for p in files]
     out.sort(key=lambda q: (q.step is None, q.step or 0, q.rel))
     if not out:
@@ -634,16 +669,94 @@ def main(argv=None) -> int:
                     help="the gold face recognizer (default adaface; facenet: the one before 3.14.0)")
     ap.add_argument("--no-gold", action="store_true", help="skip the gold face")
     ap.add_argument("--step-pattern", default="", help="a regular expression whose first group is the step")
+    ap.add_argument("--status", default="", help="a status.json to keep current (the WebUI's Score sample folders "
+                                                 "run: state, progress, the summary at the end)")
+    ap.add_argument("--stop-file", default="", help="stop when this file appears (between two pictures)")
     a = ap.parse_args(argv)
     if not a.run:
         ap.error("give at least one --run NAME=FOLDER")
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    result = score(a.face_refs, a.body_refs, a.baseline or None, [parse_run(r) for r in a.run], a.models_dir,
-                   a.device, a.face_provider, "" if a.no_gold else a.gold, a.step_pattern)
-    out = export(result, a.out, a.face_weight)
-    print("\n".join(summary_lines(result, a.face_weight)))
+    status = StatusFile(a.status, a.stop_file) if a.status else None
+    try:
+        if status:
+            status.check_stop()  # (a stop asked before the models load: nothing is loaded)
+        result = score(a.face_refs, a.body_refs, a.baseline or None, [parse_run(r) for r in a.run], a.models_dir,
+                       a.device, a.face_provider, "" if a.no_gold else a.gold, a.step_pattern,
+                       progress=status.progress if status else None)
+        if status:
+            status.write("saving", "Writing the spreadsheet...", None)
+        out = export(result, a.out, a.face_weight)
+    except Stopped:
+        if status:
+            status.write("stopped", "Stopped: nothing was saved.", None, final=True)
+        return 3
+    except Exception as e:  # noqa: BLE001 - said in the status file, then raised as before
+        if status:
+            status.write("failed", "", None, final=True, error=f"{type(e).__name__}: {e}")
+        raise
+    lines = summary_lines(result, a.face_weight)
+    print("\n".join(lines))
     print(f"Saved {out} and {out.with_suffix('.json').name}")
+    if status:
+        status.write("done", "Done.", 1.0, final=True, summary=lines, workbook=out.name,
+                     data=out.with_suffix(".json").name, pictures=len(result["pictures"]))
     return 0
+
+
+class Stopped(BaseException):
+    """The stop file appeared: the run ends, nothing is saved. (A BaseException: a scorer's loader that catches
+    Exception to carry on without it does not swallow the stop.)"""
+
+
+class StatusFile:
+    """--status: the run's state for the WebUI, rewritten whole (a temporary file, then replaced) at most every half
+    second while scoring and always at the end: {"state": loading | scoring | saving | done | failed | stopped, "text",
+    "frac", "updated", "pid", and at the end "summary" [lines], "workbook", "data", "pictures" or "error"}. --stop-file
+    is looked for at each progress report: one picture's scoring is the most a stop waits for."""
+
+    def __init__(self, path: str, stop_file: str = "", every: float = 0.5):
+        import os
+        import time
+
+        self.path, self.stop = Path(path), Path(stop_file) if stop_file else None
+        self.every, self.last, self._time = every, 0.0, time.time
+        self.pid = os.getpid()
+        try:  # (its own create time: the WebUI tells this process from a later one with the same pid)
+            import psutil
+
+            self.created = psutil.Process(self.pid).create_time()
+        except Exception:  # noqa: BLE001
+            self.created = None
+        self.write("loading", "Starting...", None)
+
+    def check_stop(self) -> None:
+        if self.stop is not None and self.stop.exists():
+            raise Stopped()
+
+    def write(self, state: str, text: str, frac, final: bool = False, **extra) -> None:
+        import os
+
+        data = {"state": state, "text": text, "frac": frac, "updated": self._time(), "pid": self.pid,
+                "pid_created": self.created, **extra}
+        import time
+
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        for attempt in range(10 if final else 1):  # (Windows: a reader holding status.json open blocks the replace)
+            try:
+                tmp.write_text(json.dumps(data), encoding="utf-8")
+                os.replace(tmp, self.path)
+                break
+            except OSError:
+                if final and attempt == 9:
+                    raise
+                if final:
+                    time.sleep(0.2)
+        self.last = self._time()
+
+    def progress(self, text, frac=None) -> None:
+        self.check_stop()
+        if self._time() - self.last >= self.every:
+            self.write("scoring", str(text or ""), frac)
 
 
 if __name__ == "__main__":

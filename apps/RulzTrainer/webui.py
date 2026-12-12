@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import atexit
+import concurrent.futures
 import copy
 import dataclasses
 import json
@@ -47,6 +48,7 @@ from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
 from rulztrainer import modellink
 from rulztrainer import modelstore  # deleting downloaded models on a rental: every start holds its lock briefly
+from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hold (4d)
 from rulztrainer.dataset import skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
 from rulztrainer.pictures import to_rgb
@@ -343,7 +345,9 @@ def after_queue_blockers() -> list[str]:
     except Exception:  # noqa: BLE001
         pass
     return rulz_power.blockers(run_active=_running(), waiting=len(QUEUE.snapshot()["waiting"]),
-                               lora_test=lt_live_test() is not None, fleet_runs=fleet_runs,
+                               # (a Score sample folders run counts as a test here: the PC must not sleep under it)
+                               lora_test=lt_live_test() is not None or scoreruns.holder(sf_root()) is not None,
+                               fleet_runs=fleet_runs,
                                fleet_waiting=fleet_waiting, sends=sends, remote_render=rendering)
 
 
@@ -820,7 +824,10 @@ def start_checks(cfg: TrainConfig, recovery_note: str | None = None, *, reattach
         taken = job_name_refusal(cfg, _waiting_job_names())
         return f"Not started: {taken}" if taken else None
 
-    yield from _checked_in_turn((state_paths, running, live_test, lambda: hf_run_block(cfg),
+    def scoring():
+        return sf_holder_text()  # a Score sample folders run on a GPU holds it until it ends (4d)
+
+    yield from _checked_in_turn((state_paths, running, live_test, scoring, lambda: hf_run_block(cfg),
                                  lambda: merge_loras_block(cfg, issues=merge_issues), datasets, reg, foreign, link,
                                  files, turbo, name), guard)
 
@@ -1536,6 +1543,9 @@ def recover_after_oom(job_dir: Path, returncode: int | None = None, killed: bool
             if live_test:  # no restart beside a running LoRA test: the run is left stopped, its logs as they are
                 return (f"{job_dir.name}: out of {what} at step {step}; not restarted because LoRA test {live_test} "
                         "is running (the run is left stopped; start it again when the test has ended)")
+            if sf_holder_text():  # nor beside a Score sample folders run on a GPU (4d)
+                return (f"{job_dir.name}: out of {what} at step {step}; not restarted because a Score sample folders "
+                        "run uses a GPU (the run is left stopped; start it again when that has ended)")
             tries = oom_recovery.add_try(job_dir, kind, step, action)
             kept = oom_recovery.keep_logs(job_dir, len(tries))
             note = (f"[oom recovery] try {len(tries)} of {cfg.oom_retries}: the last try ran out of {what} at step "
@@ -1603,10 +1613,12 @@ def _queue_tick_locked() -> None:
             if not restarted:
                 ended = rulz_notify.run_end_event(Path(job_dir).name, ended_status, seen in JOB.killed_pids)
             running = _running()
-        # a LoRA test owns its GPUs until it ends: the next queued run waits for it (Test LoRAs tab)
-        done = QUEUE.advance(running or lt_live_test() is not None, _start_queued)
+        # a LoRA test owns its GPUs until it ends: the next queued run waits for it (Test LoRAs tab); so does a Score
+        # sample folders run on a GPU (4d)
+        done = QUEUE.advance(running or lt_live_test() is not None or sf_holder_text() is not None, _start_queued)
         try:  # the queue-empty message and the after-queue countdown must never stop the queue itself
-            empty = not _running() and not QUEUE.snapshot()["waiting"] and lt_live_test() is None
+            empty = not _running() and not QUEUE.snapshot()["waiting"] and lt_live_test() is None \
+                and sf_holder_text() is None
             became_empty = empty and _queue_empty["was"] is False
             if not empty and AFTER_QUEUE.counting():
                 AFTER_QUEUE.cancel("Cancelled: a run or test started")
@@ -5722,6 +5734,243 @@ def _serve_likeness_xlsx(job: str):
 COMPARE_DIR = ROOT / "output" / "_compare"  # Score sample folders' spreadsheets
 
 
+# ---- Score sample folders as a process of its own (the new UI's Compare page, 4d) and the GPU it holds
+
+def sf_root() -> Path:
+    """output/_compare/ of this install: the classic page's spreadsheets, and one folder per run the new UI starts
+    (rulztrainer.scoreruns). A function, so a test or the demo can root it elsewhere."""
+    return ROOT / "output" / "_compare"
+
+
+def sf_busy_gpus(gpus=None) -> dict[str, str]:
+    """{gpu: reason} for the GPU a Score sample folders run (or the classic page's scoring) uses now (scoreruns)."""
+    try:
+        return scoreruns.busy_gpus(gpus, sf_root())
+    except OSError:
+        return {}
+
+
+def sf_holder_text() -> str | None:
+    """A start's refusal while a Score sample folders run holds a GPU (Start training, the queue, out-of-memory
+    recovery), else None."""
+    try:
+        return scoreruns.holder_text(sf_root())
+    except OSError:
+        return None
+
+
+def sf_refusal(device: str, root: Path | None = None) -> str | None:
+    """Why scoring cannot start on `device` now: another scoring run (one at a time, any device), or the device held by
+    the training job, a LoRA test or an intruder reduction run. The caller holds the start lock."""
+    root = Path(root) if root is not None else sf_root()
+    h = scoreruns.holder(root)
+    if h is not None:
+        who = f"run {h['id']}" if h["id"] else "the classic page's scoring"
+        return f"Not started: Score sample folders {who} is still going. Stop it or wait for it to finish."
+    if not str(device).startswith("cuda"):
+        return None
+    dev = "cuda:0" if device == "cuda" else device
+    live = lt_live_test()
+    if live:
+        devices = (lt_read_json(lt_root() / live / "spec.json") or {}).get("devices") or []
+        if not devices or dev in devices:
+            return f"Not started: LoRA test {live} is using {dev}. Wait for it or stop it first."
+    held = {**lt_current_job_gpus([dev]), **it_busy_gpus([dev])}
+    if dev in held:
+        return f"Not started: {dev} is busy ({held[dev]}). Pick another GPU, or the CPU."
+    return None
+
+
+def sf_command(folder: Path, spec: dict) -> list[str]:
+    """`python -m rulztrainer.score_folders` for a run folder: every run as name=folder, the status and stop files
+    in the folder, the workbook output/_compare/<id>/likeness_runs.xlsx."""
+    cmd = [sys.executable, "-m", "rulztrainer.score_folders"]
+    if spec.get("face_refs"):
+        cmd += ["--face-refs", *spec["face_refs"]]
+    if spec.get("body_refs"):
+        cmd += ["--body-refs", *spec["body_refs"]]
+    if spec.get("baseline"):
+        cmd += ["--baseline", spec["baseline"]]
+    for name, path in spec["runs"]:
+        cmd.append(f"--run={name}={path}")  # (one word: a name starting with "-" is not read as an option)
+    # the classic button's SF.score call: models_dir "models" (from the app folder, the cwd), the face on the CPU,
+    # gold True (adaface), no step pattern
+    cmd += ["--out", str(Path(folder) / "likeness_runs.xlsx"), "--face-weight", f"{float(spec['face_weight']):g}",
+            "--models-dir", "models", "--device", str(spec["device"]), "--face-provider", "cpu", "--gold", "adaface",
+            "--status", str(Path(folder) / "status.json"), "--stop-file", str(Path(folder) / "STOP")]
+    return cmd
+
+
+def sf_launch(folder: Path, cmd: list[str], base: Path | None = None) -> int:
+    """The scoring process, detached from the WebUI like a LoRA test (lt_launch), logging to <folder>/run.log."""
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    if sys.platform == "win32":
+        detach = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+    else:
+        detach = {"start_new_session": True}
+    with open(Path(folder) / "run.log", "w", encoding="utf-8") as log:
+        proc = subprocess.Popen(cmd, cwd=str(base or ROOT), env=env, stdout=log, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, **detach)
+    return proc.pid
+
+
+def _pid_created(pid) -> float | None:
+    try:
+        import psutil
+
+        return psutil.Process(pid).create_time()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+SF_COMMAND_MAX = 24_000  # characters of the scoring command line (Windows allows 32,767)
+
+
+def sf_start(spec: dict, root: Path | None = None, launch=None, base: Path | None = None,
+             recheck=None) -> tuple[str | None, str, str]:
+    """Start a Score sample folders run (the new UI): under the model cleanup lock and the start lock that Start, the
+    queue and the LoRA tester take, sf_refusal and recheck() (the route's: the picked runs still not running, the
+    folders still there; a refusal or None) are asked again, the folder and run.json are written, the process is
+    launched and its pid and create time are written before the lock is let go (until then the folder counts as live:
+    scoreruns). spec: {"runs": [[name, folder]], "face_refs", "body_refs", "baseline", "device", "face_weight",
+    "labels"}. (run id or None, message, outcome): outcome "started"; "refused" (nothing made); "failed" (the launch
+    failed before a process was made: the folder is marked failed); "unknown" (the launch broke in a way that may have
+    left a process running)."""
+    root = Path(root) if root is not None else sf_root()
+    try:
+        with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT), JOB.start_lock:
+            why = sf_refusal(spec["device"], root) or (recheck() if recheck is not None else None)
+            if why:
+                return None, why, "refused"
+            if len(subprocess.list2cmdline(sf_command(root / scoreruns.new_id(), spec))) > SF_COMMAND_MAX:
+                return None, ("Not started: too many folders or references for one command line; pick fewer, or put "
+                              "the references in one folder."), "refused"
+            rid = scoreruns.new_id()
+            folder = root / rid
+            meta = {**spec, "id": rid, "created": time.time(), "pid": None}
+            try:
+                folder.mkdir(parents=True, exist_ok=False)
+                scoreruns.write_json(folder / "run.json", meta)
+            except OSError as e:  # (nothing launched: the new folder goes; one that cannot is live for START_GRACE)
+                for gone in (lambda: (folder / "run.json").unlink(missing_ok=True), folder.rmdir):
+                    try:
+                        gone()
+                    except OSError:
+                        pass
+                return None, f"Not started: the run's folder could not be written ({e}).", "failed"
+            try:
+                pid = (launch or sf_launch)(folder, sf_command(folder, spec), base)
+            except OSError as e:  # (Popen or the log file refused: no process was made)
+                try:
+                    scoreruns.write_json(folder / "run.json", {**meta, "failed": f"could not start: {e}"})
+                except OSError:
+                    pass  # (no pid: it counts as failed after START_GRACE)
+                return None, f"Not started: the scoring process could not be launched ({e}).", "failed"
+            except Exception as e:  # noqa: BLE001 - not known whether a process was made
+                return rid, (f"The scoring may have started ({type(e).__name__}: {e}). Look at its run ({rid}) "
+                             "before you start it again."), "unknown"
+            try:
+                scoreruns.write_json(folder / "run.json", {**meta, "pid": pid, "pid_created": _pid_created(pid)})
+            except OSError as e:  # (it runs: its own status.json carries its pid)
+                return rid, f"Started scoring ({rid}); its pid could not be saved ({e}).", "started"
+            return rid, f"Started scoring ({rid}).", "started"
+    except modelstore.CleanupBusy as e:
+        return None, f"Not started: {e}", "refused"
+
+
+def sf_stop(rid: str, root: Path | None = None) -> tuple[bool, str]:
+    """Ask a run to stop: STOP in its folder (the scoring ends at the next picture, nothing saved)."""
+    root = Path(root) if root is not None else sf_root()
+    if not isinstance(rid, str) or not scoreruns.ID_RE.match(rid):
+        return False, "No such scoring run."
+    folder = scoreruns.inside(root, root / rid)  # (no link or junction out of output/_compare)
+    if folder is None or not folder.is_dir():
+        return False, "No such scoring run."
+    if scoreruns.state_of(folder) in scoreruns.FINAL_STATES:
+        return False, "That run has ended."
+    (folder / "STOP").write_text("stop\n", encoding="utf-8")
+    return True, ("Stopping: a run still loading its models stops when they are loaded; one that is scoring stops "
+                  "after the picture in hand. Nothing is saved.")
+
+
+def sf_claim(device: str) -> tuple[str | None, str | None]:
+    """The classic Score and export button's turn: under the start lock, sf_refusal, then scoreruns.claim(device), so
+    training, the queue, the tester and intruder reduction see the GPU held while it scores in this process. (the
+    refusal, None) or (None, the claim's owner token: release with scoreruns.release(token)). Waits at most 5 s for
+    the start lock: never call it on the event loop (sf_classic_score runs it in its own thread)."""
+    if not JOB.start_lock.acquire(timeout=5):
+        return "Not started: a run is being started right now. Try again in a moment.", None
+    try:
+        why = sf_refusal(device)
+        if why:
+            return why, None
+        token = scoreruns.claim(device)
+        return (None, token) if token else ("Not started: scoring is already going.", None)
+    finally:
+        JOB.start_lock.release()
+
+
+def sf_classic_score(device: str, work) -> concurrent.futures.Future:
+    """The classic page's Score and export off the event loop, in a thread of its own: sf_claim(device), then
+    work() (the scoring and the workbook), then the claim let go by its owner token when work() has really ended,
+    whatever happens to the page's coroutine meanwhile (a closed tab cancels the coroutine, never the thread). The
+    future's result: ("refused", text) or ("done", work's result); work's exception is the future's."""
+    fut: concurrent.futures.Future = concurrent.futures.Future()
+
+    def settle(kind, value=None, error=None):
+        try:
+            if error is not None:
+                fut.set_exception(error)
+            else:
+                fut.set_result((kind, value))
+        except concurrent.futures.InvalidStateError:  # (the waiting coroutine was cancelled: nobody reads it)
+            pass
+
+    def body():
+        try:
+            why, token = sf_claim(device)
+        except Exception as e:  # noqa: BLE001
+            settle(None, error=e)
+            return
+        if why:
+            settle("refused", why)
+            return
+        try:
+            result = work()
+        except Exception as e:  # noqa: BLE001 - the page says it
+            scoreruns.release(token)
+            settle(None, error=e)
+            return
+        except BaseException:
+            scoreruns.release(token)
+            raise
+        scoreruns.release(token)
+        settle("done", result)
+
+    threading.Thread(target=body, daemon=True, name="rulz-classic-score").start()
+    return fut
+
+
+def sf_api(root: Path | None = None, launch=None, gpus=None, base: Path | None = None):
+    """What the new UI's Score sample folders routes call (Hooks.scorer): the demo passes its own folder and launch."""
+    from types import SimpleNamespace
+
+    def root_():
+        return Path(root) if root is not None else sf_root()
+
+    def gpus_():
+        if gpus is not None:
+            return list(gpus)
+        try:
+            return [g for g, _ in it_local_gpus()]  # (nvidia-smi's list, as the tester's; reads, loads nothing)
+        except Exception:  # noqa: BLE001
+            return []
+
+    return SimpleNamespace(root=root_, gpus=gpus_, refusal=lambda device: sf_refusal(device, root_()),
+                           start=lambda spec, recheck=None: sf_start(spec, root_(), launch, base, recheck),
+                           stop=lambda rid: sf_stop(rid, root_()))
+
+
 @app.get("/rz-compare-xlsx")
 def _serve_compare_xlsx(name: str):
     """A Score sample folders spreadsheet: a file name in COMPARE_DIR only."""
@@ -6969,6 +7218,122 @@ def queue_again_here(picked: list[dict], runs: list[dict], seeds_text: str, expe
     return {"queued": queued, "refused": refused, "message": again_summary(queued, [t for _, t in refused])}
 
 
+SOUP_RUN_SUFFIX = "-soup"  # the probe-selected soup run's job name: <the settings run's job>-soup (made free)
+
+
+def soup_run_missing(cfg: TrainConfig) -> list[str]:
+    """'setting (path)' for each file the probe-selected soup reads from the settings run that is not on this PC: the
+    single-file model parts (model_source files) and every face / body reference. A Hugging Face repo id, a preset or
+    a model link is not a path and is not looked at; a local Hugging Face model folder (model_source hf with a path,
+    not a repo id) is. A network path (network_path_text) is never looked up from here, whoever's record it is: it is
+    listed as such, so the soup run is refused with that reason (the Train tab can still start it)."""
+    missing = []
+
+    def look(key, value, exists) -> None:
+        text = str(value or "").strip()
+        if not text:
+            return
+        if network_path_text(text):
+            missing.append(f"{key} ({text}: a network path, not looked up from Compare)")
+        elif not exists(Path(text)):
+            missing.append(f"{key} ({text})")
+
+    if cfg.model_source == "files":
+        for key in ("transformer_file", "text_encoder_file", "vae_file"):
+            look(key, getattr(cfg, key, ""), Path.is_file)
+    elif cfg.model_source == "hf" and local_model_path_text(getattr(cfg, "model_path", "")):
+        look("model_path", cfg.model_path, Path.is_dir)
+    for key in ("face_refs", "body_refs"):
+        for value in getattr(cfg, key, None) or []:
+            look(key, value, Path.exists)
+    return missing
+
+
+def local_model_path_text(value) -> bool:
+    """Whether a Hugging Face model setting names a folder on this PC rather than a repo id ("user/name"): absolute,
+    a drive, a backslash, a network path, or starting with "." or "~"."""
+    from pathlib import PureWindowsPath
+
+    text = str(value or "").strip()
+    if not text:
+        return False
+    return (network_path_text(text) or Path(text).is_absolute() or PureWindowsPath(text).drive != ""
+            or "\\" in text or text.startswith((".", "~")))
+
+
+# the settings validation refuses beside soup_files that a soup run can drop safely (its own run trains nothing):
+# Continue's LoRA, the race, the separate sampling model, noise files, the block audit; a full fine-tune's run is
+# refused instead (it has no LoRA files to soup)
+SOUP_RUN_CLEARED = {"resume_from": "", "race": False, "sample_model_path": "", "noise_files": [],
+                    "block_audit_every": 0}
+
+
+def soup_run_config(rec: dict, runs: list[dict], files: list, rank: int, strengths: str, name: str = "",
+                    busy=None) -> dict:
+    """The probe-selected seed soup as a run of its own, without a page and without the Train draft (the new UI's
+    POST /api/v1/compare/soup-run): the record's whole settings (record_config; Queue again's whole-settings rule)
+    with what the classic Train tab's "Pick the soup with the probes when I press Start" switch changes in
+    Form.to_config: steps 0, soup_files (the LoRA files, 2 or more), soup_rank and soup_strengths. Besides that the
+    run is a new one: the job name <job>-soup (or `name`), made free (free_job_name); the experiment tags cleared (the
+    soup is no repeat of its arm); resume_state cleared (a Continue's state is the old run's); and the settings the
+    validation refuses beside soup_files cleared (SOUP_RUN_CLEARED: with any of them set, the classic switch would be
+    refused at Start). The model, probes and references are the record's own. {"config": TrainConfig, "label": the
+    record's label, "job", "notes"}.
+
+    Raises RunRefused: settings not all recorded; a full fine-tune's settings; Wan 2.2 A14B (WAN22_14B_TOOLS_REASON);
+    a vast.ai run's record whose settings name a network path (judged by text, never looked up); a local record whose
+    output folder, model files or references are network paths (never looked up); model files or references not on this PC
+    (soup_run_missing; a vast.ai run's own paths are the instance's); strengths that are not a list of numbers above
+    0. Changes nothing."""
+    from rulztrainer.app.rules import is_wan22_14b_arch
+    from rulztrainer.config import soup_strength_list
+
+    label = history_label(rec)
+    data, notrec = record_config(rec, runs)
+    if not data or notrec:
+        raise RunRefused(f"{label}: {PARTIAL_SETTINGS} The soup needs its model, probes and references.", "warning",
+                         "state")
+    remote = instance_record(rec)
+    if remote:
+        far = record_network_paths(data)
+        if far:
+            raise RunRefused(f"{label}: its settings name a network path ({'; '.join(far)}), which this computer never "
+                             "looks up for a vast.ai run's record.")
+    try:
+        strengths = ", ".join(f"{s:g}" for s in soup_strength_list(str(strengths or "")))
+    except ValueError as e:
+        raise RunRefused(f"Strengths to try: {e}") from e
+    if data.get("finetune"):
+        raise RunRefused(f"{label}: a full fine-tune's settings cannot run a seed soup (it averages LoRA files, and "
+                         "the soup run would load the model as a fine-tune). Pick a LoRA run's file first.")
+    clean = {**data, **SOUP_RUN_CLEARED, "steps": 0, "soup_files": [str(p) for p in files], "soup_rank": int(rank),
+             "soup_strengths": strengths, "experiment": "", "experiment_arm": "", "resume_state": ""}
+    if remote:  # (the instance's output folder means nothing here: the soup is written under this PC's output)
+        clean["output_dir"] = TrainConfig.output_dir
+    elif network_path_text(clean.get("output_dir")):  # (never looked up from Compare: record_lookup_paths' rule)
+        raise RunRefused(f"{label}: its output folder is a network path, which Compare does not look at; start the "
+                         "soup from the Train tab.")
+    try:
+        cfg, unknown = config_from_dict(clean)
+    except Exception as e:  # noqa: BLE001
+        raise RunRefused(f"Could not open the settings: {e}") from e
+    if is_wan22_14b_arch(cfg.arch_name()):
+        raise RunRefused(WAN22_14B_TOOLS_REASON)
+    missing = soup_run_missing(cfg)
+    if missing:
+        where = (" It was trained on a vast.ai instance: these are the instance's paths." if remote else "")
+        raise RunRefused(f"{label}: the soup is probed with this run's model and references, and these are not on "
+                         f"this PC: {'; '.join(missing)}.{where}")
+    base = (name or "").strip() or f"{rec.get('job') or data.get('job_name') or 'soup'}{SOUP_RUN_SUFFIX}"
+    try:
+        checked_job_name(base)
+        cfg.job_name = free_job_name(base, busy_job_names() if busy is None else busy, cfg.output_dir, "")
+    except Exception as e:  # noqa: BLE001
+        raise RunRefused(f"Could not name the soup run: {e}") from e
+    notes = [f"Ignored settings this version no longer has: {', '.join(unknown)}."] if unknown else []
+    return {"config": cfg, "label": label, "job": cfg.job_name, "notes": notes}
+
+
 def _run_seed(rec: dict):
     cfg = rec.get("config_all") or rec.get("config") or {}
     seed = cfg.get("seed")
@@ -7061,21 +7426,26 @@ def experiment_start(choice: str, step) -> object:
         return "half"
 
 
-def experiment_report(name: str, runs: list[dict], choices: dict) -> dict:
+def experiment_report(name: str, runs: list[dict], choices: dict, job_dir_of=None) -> dict:
     """Everything the Experiments section shows for one experiment, computed off the page (it reads likeness files):
-    {"rows", "arms", "baseline", "verdicts" [text], "pool" text or ""}. Needs rulztrainer.runstats."""
+    {"rows", "arms", "baseline", "verdicts" [text], "pool" text or ""}. Needs rulztrainer.runstats. The classic
+    section and the new UI's GET /api/v1/experiments/report both call it. job_dir_of(record): the folder that holds a
+    record's files (default history_job_dir(record, runs); the new UI passes its resolver's)."""
     from rulztrainer import runstats
 
     recs = [r for r in runs if history.experiment_of(r)[0] == name]
     start = choices.get("start")
     kw = {"metric": choices.get("metric") or "combined", "start": "half" if start in (None, "") else start,
           "how": choices.get("how") or "mean"}
+    if job_dir_of is None:
+        def job_dir_of(rec):
+            return history_job_dir(rec, runs)
 
     def score(rec):
         if rec.get("state") != "finished":  # a running, stopped or failed run is no repeat of the finished ones
             return None
         try:
-            return runstats.run_score(rec, history_job_dir(rec, runs), **kw)
+            return runstats.run_score(rec, job_dir_of(rec), **kw)
         except Exception:  # noqa: BLE001 - one unreadable run is "no score", not a failed page
             return None
 
@@ -14910,8 +15280,9 @@ def lt_form_spec(name, picks: list[dict], prompts: list[dict], seeds, strengths,
 
 def lt_local_busy(gpus: list[str], intruders: Path | None = None) -> dict[str, str]:
     """{gpu: reason} of this PC's GPUs a test must not use now: the training job's (lt_current_job_gpus) and a live
-    intruder reduction run's (it_busy_gpus; intruders: its folder, output/_intruders/ by default)."""
-    return {**lt_current_job_gpus(gpus), **it_busy_gpus(gpus, intruders)}
+    intruder reduction run's (it_busy_gpus; intruders: its folder, output/_intruders/ by default) and a Score sample
+    folders run's (sf_busy_gpus)."""
+    return {**lt_current_job_gpus(gpus), **it_busy_gpus(gpus, intruders), **sf_busy_gpus(gpus)}
 
 
 def lt_start_local(spec: dict, gpus: list[str], base: Path | None = None, launch=None,
@@ -15389,8 +15760,8 @@ def it_device_options(gpus: list[tuple[str, str]], held: dict[str, str]) -> dict
 
 def it_held_gpus(gpus: list[str], tests: Path | None = None) -> dict[str, str]:
     """{gpu: reason} for the GPUs an intruder run must not use: the training job's (lt_current_job_gpus) and those of a
-    LoRA test that is running."""
-    held = dict(lt_current_job_gpus(gpus))
+    LoRA test that is running, and a Score sample folders run's (sf_busy_gpus)."""
+    held = {**sf_busy_gpus(gpus), **lt_current_job_gpus(gpus)}
     root = Path(tests) if tests is not None else lt_root()
     live = lt_live_test(root)
     if live:
@@ -16321,7 +16692,7 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
                         cb = ui.checkbox(label, value=(g == names[0]), on_change=lambda _: changed())
                         note = ui.label("").classes("rz-hint rz-warn")
                     gpu_boxes[g], gpu_notes[g] = cb, note
-        held = {} if is_remote() else {**lt_current_job_gpus(names), **it_busy_gpus(names)}  # an instance refuses a busy GPU itself
+        held = {} if is_remote() else lt_local_busy(names)  # an instance refuses a busy GPU itself
         if held != st["held"]:
             st["held"] = held
             for g, cb in gpu_boxes.items():
@@ -17686,15 +18057,24 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         # the body scorer's device is the Look scan's setting (Model settings: SAM 3 / NLF device)
         has_device = f is not None and f.w.get("body_device") is not None
         device = str(f.w["body_device"].value or "cpu") if has_device else "cuda:0"
-        cmp_btn.disable()
-        cmp_out.text = "Scoring..."
-        _task_progress.update(text="Scoring sample folders...", frac=None, active=True)
-        cmp_tick.active = True  # this tab has no progress bar of its own
+        # (4d) the GPU is held while this scores in-process: training, the queue, the tester and intruder reduction
+        # see it; and it does not start beside a run that holds that GPU or beside another scoring run. The claim, the
+        # scoring and the workbook run in one thread of their own (sf_classic_score), which lets the claim go only
+        # when the scoring has really ended, even if this tab is closed meanwhile.
+        face_refs, body_refs = lines(cmp_face.value), lines(cmp_body.value)
+        baseline = (cmp_base.value or "").strip().strip('"') or None
+
+        def work():
+            res = SF.score(face_refs, body_refs, baseline, runs, "models", device, "cpu", True, "", set_progress)
+            SF.export(res, out, fw)
+            return res
+
         try:
-            result = await run.io_bound(SF.score, lines(cmp_face.value), lines(cmp_body.value),
-                                        (cmp_base.value or "").strip().strip('"') or None, runs, "models", device,
-                                        "cpu", True, "", set_progress)
-            await run.io_bound(SF.export, result, out, fw)
+            cmp_btn.disable()
+            cmp_out.text = "Scoring..."
+            _task_progress.update(text="Scoring sample folders...", frac=None, active=True)
+            cmp_tick.active = True  # this tab has no progress bar of its own
+            kind, result = await asyncio.wrap_future(sf_classic_score(device, work))
         except (OSError, ValueError, RuntimeError) as e:
             cmp_out.text = f"Error: {e}"
             return
@@ -17702,6 +18082,9 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             cmp_tick.active = False
             _task_progress.update(active=False)
             cmp_btn.enable()
+        if kind == "refused":
+            cmp_out.text = result
+            return
         cmp_out.text = "\n".join(SF.summary_lines(result, fw)) + f"\n\nSaved {out}"
         ui.download(f"/rz-compare-xlsx?name={quote(out.name)}", out.name)
 
@@ -24050,16 +24433,21 @@ def build_page(local: bool = True):
                             soup_info = ui.label("").classes("text-sm")
 
                             async def soup_now():
-                                from rulztrainer.soup import describe, make_soup
+                                # (averaging.py: one averaging job at a time with the new UI's Compare page, and an
+                                # existing file is never replaced: the next free name is taken)
+                                from rulztrainer import averaging
+                                from rulztrainer.soup import describe
 
                                 files = [p.strip().strip('"') for p in (w["soup_files"].value or "").splitlines()
                                          if p.strip()]
                                 cfg = f.to_config()
-                                out = cfg.job_dir() / f"{cfg.job_name}_soup_plain.safetensors"
-                                out.parent.mkdir(parents=True, exist_ok=True)
+                                if averaging.busy():
+                                    soup_info.text = averaging.BUSY
+                                    return
                                 soup_info.text = f"Averaging {len(files)} files..."
                                 try:
-                                    rep = await run.io_bound(make_soup, files, out, int(w["soup_rank"].value or 0))
+                                    rep = await run.io_bound(averaging.make_plain_soup, files, cfg.job_dir(),
+                                                             cfg.job_name, int(w["soup_rank"].value or 0))
                                 except Exception as e:  # noqa: BLE001
                                     soup_info.text = f"Could not make the soup: {e}"
                                     return
@@ -24120,29 +24508,33 @@ def build_page(local: bool = True):
                             ema_info = ui.label("").classes("text-sm")
 
                             def ema_fill():
+                                from rulztrainer import averaging
+
                                 cfg = f.to_config()
-                                found = sorted(p for p in cfg.job_dir().glob(f"{cfg.job_name}_*.safetensors")
-                                               if re.fullmatch(rf"{re.escape(cfg.job_name)}_\d+", p.stem))
+                                found = averaging.run_checkpoints(cfg.job_dir(), cfg.job_name)  # (step saves only)
                                 ema_files.value = "\n".join(str(p) for p in found)
                                 ema_info.text = (f"{len(found)} checkpoints of {cfg.job_name}" if found else
                                                  f"No step checkpoints in {cfg.job_dir()}")
 
                             async def ema_now():
-                                from rulztrainer.posthoc_ema import describe, make_ema
+                                # (averaging.py: shared with the new UI; one job at a time, never replaces a file)
+                                from rulztrainer import averaging
+                                from rulztrainer.posthoc_ema import describe
 
                                 files = [p.strip().strip('"') for p in (ema_files.value or "").splitlines() if p.strip()]
                                 cfg = f.to_config()
                                 power = ema_mode.value == "sigma_rel"
-                                tag = (f"sr{ema_sigma.value:g}" if power else f"b{ema_beta.value:g}"
-                                       + (f"-{ema_beta2.value:g}" if ema_beta2.value not in (None, "") else ""))
-                                out = cfg.job_dir() / f"{cfg.job_name}_posthoc_ema_{tag}.safetensors"
+                                if averaging.busy():
+                                    ema_info.text = averaging.BUSY
+                                    return
                                 ema_info.text = f"Averaging {len(files)} checkpoints..."
                                 try:
                                     rep = await run.io_bound(
-                                        make_ema, files, out, float(ema_beta.value or 0),
-                                        None if power or ema_beta2.value in (None, "") else float(ema_beta2.value),
-                                        float(ema_sigma.value) if power else None,
-                                        None if ema_rank.value in (None, "") else int(ema_rank.value))
+                                        averaging.make_posthoc, files, cfg.job_dir(), cfg.job_name, power=power,
+                                        sigma=float(ema_sigma.value) if power else None,
+                                        beta=float(ema_beta.value or 0),
+                                        beta2=None if power or ema_beta2.value in (None, "") else float(ema_beta2.value),
+                                        rank=None if ema_rank.value in (None, "") else int(ema_rank.value))
                                 except Exception as e:  # noqa: BLE001
                                     ema_info.text = f"Could not make the average: {e}"
                                     return
@@ -26845,6 +27237,22 @@ def on_exit_signals(callback) -> None:
         signal.signal(signal.SIGHUP, hangup)
 
 
+def _hf_api_factory(token):
+    """The real Hugging Face client for the new UI's upload (huggingface_hub.HfApi; token None: its saved login)."""
+    from rulztrainer import modelcard
+
+    if modelcard.HfApi is None:
+        raise RuntimeError("huggingface_hub is not installed")
+    return modelcard.HfApi(token=token or None)
+
+
+def _hf_saved_login() -> bool:
+    """Whether huggingface_hub has a token of its own (HF_TOKEN or a saved login): only the answer leaves here."""
+    from rulztrainer import modelcard
+
+    return modelcard.hub_token() is not None
+
+
 def new_ui_hooks():
     """What the new UI's API (rulztrainer/app/api.py) reads from this file. Called once by the __main__ block, never
     at import. Each hook looks this module's names up when it is called, so a test that replaces one is seen."""
@@ -26939,7 +27347,15 @@ def new_ui_hooks():
                  civitai_token_save=lambda value, remote: save_civitai_token_action(value, remote),
                  civitai_token_clear=lambda remote: clear_civitai_token_action(remote),
                  # ---- phase 4 release 4c (Test LoRAs: the same lt_* functions as the classic tab)
-                 tester=lt_api())
+                 tester=lt_api(),
+                 # ---- phase 4 release 4d (Compare extras: the classic Compare settings, Experiments, seed soup)
+                 record_config=lambda rec, runs: record_config(rec, runs),
+                 compare_table=lambda runs: compare_table(runs),
+                 experiment_report=lambda *a, **k: experiment_report(*a, **k),
+                 soup_run_config=lambda *a, **k: soup_run_config(*a, **k),
+                 # ---- 4d slice 2: the real Hugging Face client and saved-login probe (only here; the probe answers a
+                 # bool, the token it reads stays inside huggingface_hub), and Score sample folders
+                 hf_api_factory=_hf_api_factory, hf_saved_login=_hf_saved_login, scorer=sf_api())
 
 
 if __name__ in {"__main__", "__mp_main__"}:

@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 import uuid
 from datetime import datetime
@@ -556,17 +557,173 @@ def load_experiments(root: Path | None = None) -> dict:
     return {str(name): dict(choices) for name, choices in found.items() if isinstance(choices, dict)}
 
 
-def save_experiment(name: str, choices: dict, root: Path | None = None) -> bool:
-    """Keep one experiment's panel choices (written whole, atomically). False when the history cannot be written now."""
-    root = history_dir() if root is None else root
-    name = str(name or "").strip()
-    if not name or not _can_write(root):
-        return False
-    everything = load_experiments(root)
-    everything[name] = {k: choices[k] for k in EXPERIMENT_CHOICE_KEYS if k in choices}
+EXPERIMENTS_LOCK = "_experiments.lock"
+EXPERIMENTS_READ_TRIES = 5
+_experiment_locks: dict = {}
+
+
+class ExperimentsUnreadable(Exception):
+    """The experiments file is there and could not be read for a write, so nothing was written. `corrupt` is False:
+    it stayed locked or unreadable (a reader on Windows, a permission); the busy lock is ExperimentsBusy."""
+
+    def __init__(self, path, detail: str = ""):
+        super().__init__(f"Your experiment choices file {Path(path).name} could not be read"
+                         + (f" ({detail})" if detail else "") + "; nothing was saved.")
+        self.path, self.detail = Path(path), detail
+
+
+class ExperimentsBusy(ExperimentsUnreadable):
+    """The cross-process lock on the experiments file could not be taken: nothing was read for writing or written."""
+
+    def __init__(self, path, detail: str = ""):
+        super().__init__(path, detail)
+        self.args = ("Your experiment choices file is busy; nothing was saved.",)
+
+
+class HistoryUnavailable(PermissionError):
+    """The history folder cannot be written now (save_experiment_ex's check before anything is read)."""
+
+
+def _try_os_lock(f) -> bool:
+    """The OS lock on an open file without waiting: True when taken."""
     try:
-        _write(root / EXPERIMENTS_FILE, {"version": 1, "experiments": everything})
-    except OSError:  # the folder went away or the file is held open: the choices stay as they are on the page
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _enter_lock(lock, wait: float | None) -> None:
+    """lock.__enter__(), or with `wait` seconds at most (OSError when the lock stays held: another thread or another
+    process is writing). The lock is let go by lock.__exit__ as usual."""
+    if wait is None:
+        lock.__enter__()
+        return
+    deadline = time.monotonic() + wait
+    if not lock.threads.acquire(timeout=max(0.0, wait)):
+        raise OSError("the experiments file is being written by another page")
+    if lock.depth > 0:  # (this thread holds it already: re-entrant)
+        lock.depth += 1
+        return
+    f = None
+    try:
+        lock.path.parent.mkdir(parents=True, exist_ok=True)
+        f = open(lock.path, "a+b")  # noqa: SIM115
+        while not _try_os_lock(f):
+            if time.monotonic() >= deadline:
+                raise OSError("the experiments file is being written by another program")
+            time.sleep(0.05)
+    except BaseException:
+        if f is not None:
+            with contextlib.suppress(OSError):
+                f.close()
+        lock.threads.release()
+        raise
+    lock.file, lock.depth = f, 1
+
+
+def _experiments_lock(root: Path):
+    from .train_queue import QueueLock
+
+    key = str(Path(root).resolve())
+    lock = _experiment_locks.get(key)
+    if lock is None:
+        lock = _experiment_locks.setdefault(key, QueueLock(Path(root) / EXPERIMENTS_LOCK, strict=True))
+    return lock
+
+
+def _read_experiments_for_write(path: Path) -> tuple[dict, bool]:
+    """({name: choices}, corrupt) for a writer that holds the lock: a missing file is ({}, False); a file that was
+    read and is not the experiments object is ({}, True) (it is moved aside, never written over); one that stays
+    locked or cannot be read raises ExperimentsUnreadable (nothing is replaced)."""
+    text = None
+    for attempt in range(EXPERIMENTS_READ_TRIES):
+        try:
+            text = path.read_text(encoding="utf-8")
+            break
+        except FileNotFoundError:
+            return {}, False
+        except PermissionError as e:
+            if attempt == EXPERIMENTS_READ_TRIES - 1:
+                raise ExperimentsUnreadable(path, str(e)) from e
+            time.sleep(0.05 * (attempt + 1))
+        except UnicodeDecodeError:
+            return {}, True
+        except OSError as e:
+            raise ExperimentsUnreadable(path, str(e)) from e
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}, True
+    found = data.get("experiments") if isinstance(data, dict) else None
+    if not isinstance(found, dict):
+        return {}, True
+    return {str(n): dict(c) for n, c in found.items() if isinstance(c, dict)}, False
+
+
+def _move_experiments_aside(path: Path) -> Path:
+    """The unreadable file renamed to `_experiments.unreadable-<YYYYmmdd-HHMMSS>.json` (a number added when that name
+    is taken), as votes.py keeps an unreadable votes file. Callers hold the lock."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target, n = path.with_name(f"_experiments.unreadable-{stamp}.json"), 1
+    while target.exists():
+        n += 1
+        target = path.with_name(f"_experiments.unreadable-{stamp}-{n}.json")
+    _replace(path, target)
+    return target
+
+
+def save_experiment_ex(name: str, choices: dict, root: Path | None = None,
+                       wait: float | None = None) -> tuple[dict, str | None]:
+    """Keep one experiment's panel choices, the writer both pages share: under the cross-process lock
+    (_experiments.lock), read, change one entry, written whole and atomically. Returns (the choices kept, the name the
+    unreadable file was moved aside to, else None). A file that is there and cannot be parsed is moved aside
+    (_experiments.unreadable-<time>.json) before the new one is written, never written over. Raises ValueError (no
+    name), ExperimentsBusy (the lock), ExperimentsUnreadable (the file stays locked or unreadable: nothing written),
+    HistoryUnavailable (a PermissionError) when the history folder cannot be written now, OSError for a failed write
+    (PermissionError: the file is held by another program). wait: seconds to wait for the lock at most (the new UI's
+    route: 2), else ExperimentsBusy; None waits as the classic page always has."""
+    root = history_dir() if root is None else Path(root)
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("No experiment named.")
+    if not _can_write(root):
+        raise HistoryUnavailable("The history folder is not available.")
+    kept = {k: choices[k] for k in EXPERIMENT_CHOICE_KEYS if k in choices}
+    path = root / EXPERIMENTS_FILE
+    lock = _experiments_lock(root)
+    try:
+        _enter_lock(lock, wait)
+    except OSError as e:
+        raise ExperimentsBusy(path, str(e)) from e
+    try:
+        everything, corrupt = _read_experiments_for_write(path)
+        moved = None
+        if corrupt:
+            try:
+                moved = _move_experiments_aside(path).name
+            except OSError as e:  # it cannot be kept, so it is not replaced
+                raise ExperimentsUnreadable(path, str(e)) from e
+        everything[name] = kept
+        _write(path, {"version": 1, "experiments": everything})
+    finally:
+        lock.__exit__(None, None, None)
+    return kept, moved
+
+
+def save_experiment(name: str, choices: dict, root: Path | None = None) -> bool:
+    """Keep one experiment's panel choices (save_experiment_ex: locked, atomic, an unreadable file moved aside, never
+    written over). False when the history cannot be written now, the file is busy or stays unreadable."""
+    try:
+        save_experiment_ex(name, choices, root)
+    except (ValueError, OSError, ExperimentsUnreadable):  # the choices stay as they are on the page
         return False
     return True
 

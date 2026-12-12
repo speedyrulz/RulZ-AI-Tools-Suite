@@ -55,6 +55,7 @@ if str(APP) not in sys.path:
 
 NOW = 1_796_000_000.0  # a fixed "now" for the made-up clocks (2026-11-30)
 BIG_STEPS = 3000
+DEMO_EXPERIMENT = "demo-exp"  # release 4d: the experiment of two arms x three seeds
 
 
 # ---------------------------------------------------------------- small writers
@@ -63,7 +64,7 @@ BIG_STEPS = 3000
 def env_for(root: Path) -> dict:
     root = Path(root).resolve()
     return {"RULZ_TRAINER_HOME": str(root / "home"), "RULZ_VAST_HOME": str(root / "vast"), "PYTHONUTF8": "1",
-            "CUDA_VISIBLE_DEVICES": "-1"}
+            "CUDA_VISIBLE_DEVICES": "-1", "HF_HUB_OFFLINE": "1"}  # (4d: a backstop; the hub client is a fake anyway)
 
 
 def use_env(root: Path, patch=None) -> None:
@@ -97,6 +98,33 @@ def fake_safetensors(path: Path, seed: int = 0) -> Path:
     header = json.dumps({"w": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}}).encode()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(struct.pack("<Q", len(header)) + header + struct.pack("<ff", seed, seed + 1))
+    return path
+
+
+def demo_lora(path: Path, seed: int, step: int | None = None, rank: int = 4, width: int = 8,
+              layers=("blocks.0.attn.q", "blocks.0.attn.k")) -> Path:
+    """A real (tiny) LoRA file a seed soup and post-hoc EMA can read on the CPU: ComfyUI keys, rank 4 on 8 x 8 layers
+    (a few hundred bytes), F32, written with plain Python (no torch). step: its ss_steps metadata, as the trainer
+    writes it."""
+    rnd = random.Random(seed)
+    tensors, blobs, offset = {}, [], 0
+    for name in layers:
+        for part, shape in ((f"{name}.lora_down.weight", [rank, width]), (f"{name}.lora_up.weight", [width, rank]),
+                            (f"{name}.alpha", [])):
+            n = math.prod(shape) if shape else 1
+            values = [float(rank)] if not shape else [round(rnd.gauss(0, 0.2), 5) for _ in range(n)]
+            data = struct.pack(f"<{n}f", *values)
+            tensors[f"diffusion_model.{part}"] = {"dtype": "F32", "shape": shape,
+                                                  "data_offsets": [offset, offset + len(data)]}
+            blobs.append(data)
+            offset += len(data)
+    meta = {"format": "pt", "ss_network_dim": str(rank), "ss_network_alpha": str(rank)}
+    if step is not None:
+        meta["ss_steps"] = str(step)
+    header = json.dumps({"__metadata__": meta, **tensors}).encode()
+    header += b" " * (-len(header) % 8)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(struct.pack("<Q", len(header)) + header + b"".join(blobs))
     return path
 
 
@@ -458,6 +486,46 @@ def build(root: Path, live: bool = False) -> dict:
     keep_record(hist, cfg, rid, t0 + 32400, st, "finished")
     add("big", "history", id=f"history:{rid}", folder=job, record=rid)
 
+    # release 4d: an experiment of two arms x three seeds (finished, probe scores that differ by arm and seed), each run
+    # with real tiny LoRA files (step checkpoints for post-hoc EMA, a final file for the seed soup), face references
+    # and a probe prompt (the probe-selected soup's check), and a dataset folder, all inside DIR
+    refs, data = root / "refs", root / "dataset_exp"
+    picture(refs / "face_1.png", 91)
+    for i in range(2):
+        picture(data / f"photo_{i}.png", 93 + i)
+        (data / f"photo_{i}.txt").write_text("a photo of demo", encoding="utf-8")
+    info["experiment"] = {"name": DEMO_EXPERIMENT, "arms": {}}
+    jitter = {1: -1.5, 2: 0.4, 3: 1.1}
+    for a, (arm, rank, lift) in enumerate((("rank 16", 16, 0.0), ("rank 32", 32, 5.0))):
+        ids = []
+        for seed in (1, 2, 3):
+            name = f"exp-r{rank}-s{seed}"
+            job = out / name
+            rid = f"{name}-20261129-2{a}{seed}000"
+            cfg = config(name, out, 300, lora_rank=rank, seed=seed, experiment=DEMO_EXPERIMENT, experiment_arm=arm,
+                         probe_face_prompt="a portrait of elena, soft light", probe_every=100,
+                         face_refs=[str(refs / "face_1.png")], datasets=[{"path": str(data)}],
+                         resolutions=[0.25])  # (megapixels: the soup run's config passes Start's checks)
+            st = status_for(job, 300, 300, run_id=rid, done=True, seed=40 + 10 * a + seed)
+            shift = lift + jitter[seed]
+            for p in st["probes"]:  # (each run its own numbers: the report has a spread and a gap between the arms)
+                for k in ("face", "body", "combined", "face_ema", "body_ema", "combined_ema"):
+                    p[k] = round(p[k] + shift, 1)
+            for step in (100, 200, 300):
+                demo_lora(job / f"{name}_{step:06d}.safetensors", 1000 * seed + step + a, step=step)
+            demo_lora(job / f"{name}.safetensors", 1000 * seed + 300 + a, step=300)
+            st["saved"] = [str(p) for p in sorted(job.glob("*.safetensors"))]
+            job_files(job, cfg, st, log_lines(name, 300))
+            keep_record(hist, cfg, rid, t0 + 36000 + 600 * (3 * a + seed), st, "finished",
+                        label=f"Experiment {arm}, seed {seed}")
+            add(f"exp_r{rank}_s{seed}", "history", id=f"history:{rid}", folder=job, record=rid)
+            ids.append(f"history:{rid}")
+        info["experiment"]["arms"][arm] = ids
+    # release 4d slice 2: the first experiment run is the model card's demo run (LoRA files, probe pictures by step), and
+    # one finished Score sample folders run (its workbook and numbers made from made-up scores, nothing scored)
+    info["card_run"] = info["experiment"]["arms"]["rank 16"][0]
+    info["score_run"] = seed_score_run(root, out)
+
     # two waiting queue entries
     q = TrainQueue(out / "_queue.json")
     q.clear()  # a rebuild of an earlier demo folder starts the queue afresh
@@ -477,6 +545,99 @@ def build(root: Path, live: bool = False) -> dict:
     info["tests"] = seed_tests(root)
     write_json(root / "demo.json", info)
     return info
+
+
+# ---------------------------------------------------------------- release 4d slice 2: card upload and Score folders
+
+DEMO_SCORE_RUN = "sf20261130-090000-d3e0"
+DEMO_NO_SCORER = "Demo: scoring does not run here (no GPU or model is used); this run is only a demo entry."
+
+
+def seed_score_run(root: Path, out: Path) -> str:
+    """output/_compare/<DEMO_SCORE_RUN>/: a finished scoring of two experiment runs' probe pictures, as
+    `python -m rulztrainer.score_folders --status` leaves it (run.json, status.json, likeness_runs.xlsx and .json), its
+    scores made up from the step (score_folders.export writes the files; nothing is scored)."""
+    from rulztrainer import score_folders as SF
+
+    d = root / "output" / "_compare" / DEMO_SCORE_RUN
+    d.mkdir(parents=True, exist_ok=True)
+    runs = [("Experiment rank 16, seed 1", out / "exp-r16-s1" / "probes"),
+            ("Experiment rank 32, seed 1", out / "exp-r32-s1" / "probes")]
+    pics = []
+    for i, (name, folder) in enumerate(runs):
+        for p in SF.collect(name, folder):
+            s = p.step or 0
+            p.face = round(0.30 + 0.0012 * s + 0.03 * i, 4) if p.kind != "body" else None
+            p.gold = None
+            p.faces = 1 if p.kind != "body" else None
+            pics.append(p)
+    from dataclasses import asdict
+
+    result = {"pictures": [asdict(p) for p in pics], "refs": {"face": ["face_1.png"], "face_level": 0.8},
+              "runs": [n for n, _ in runs], "baseline": False, "steps_from": "file names"}
+    wb = SF.export(result, d / "likeness_runs.xlsx", 0.7)
+    lines = SF.summary_lines(result, 0.7)
+    write_json(d / "run.json", {"id": DEMO_SCORE_RUN, "created": NOW - 3600, "pid": None, "device": "cpu",
+                                "runs": [[n, str(f)] for n, f in runs], "face_refs": [str(root / "refs" / "face_1.png")],
+                                "body_refs": [], "baseline": None, "face_weight": 0.7, "baseline_typed": None,
+                                "sources": [{"name": n, "source": "run", "id": None, "path": None} for n, _ in runs]})
+    write_json(d / "status.json", {"state": "done", "text": "Done.", "frac": 1.0, "updated": NOW - 3000, "pid": None,
+                                   "summary": lines, "workbook": wb.name, "data": "likeness_runs.json",
+                                   "pictures": len(pics)})
+    return DEMO_SCORE_RUN
+
+
+class DemoHub:
+    """The demo's Hugging Face client (hooks.hf_api_factory): repo "demo/existing-repo" exists (private), any other is
+    new; create_repo and create_commit are recorded in `calls` and upload nothing. Nothing here reaches a network, and
+    the token given is never kept (only whether there was one)."""
+
+    EXISTING = {"demo/existing-repo": True}
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+
+    def factory(self, token):
+        hub = self
+
+        class Api:
+            def repo_info(self, repo_id, repo_type="model", **kw):
+                hub.calls.append(("repo_info", repo_id, token is not None))
+                from types import SimpleNamespace
+
+                if repo_id not in hub.EXISTING:
+                    from huggingface_hub.errors import RepositoryNotFoundError
+
+                    raise RepositoryNotFoundError("demo: no such repo", response=SimpleNamespace(
+                        status_code=404, headers={}, request=None))
+                return SimpleNamespace(private=hub.EXISTING[repo_id])
+
+            def create_repo(self, repo_id, private=True, exist_ok=False, repo_type="model", **kw):
+                hub.calls.append(("create_repo", repo_id, private))
+                if repo_id in hub.EXISTING and not exist_ok:
+                    from types import SimpleNamespace
+
+                    e = RuntimeError("demo: 409 Conflict, the repo exists")
+                    e.response = SimpleNamespace(status_code=409)
+                    raise e
+                hub.EXISTING = {**hub.EXISTING, repo_id: private}
+
+            def create_commit(self, repo_id, operations, commit_message="", repo_type="model", **kw):
+                hub.calls.append(("create_commit", repo_id, sorted(o.path_in_repo for o in operations)))
+
+        return Api()
+
+
+def demo_score_launch(folder: Path, cmd: list[str], base=None) -> int:
+    """The demo's scoring launch (webui.sf_start's `launch`): no process; the run ends at once as failed, saying the
+    demo does not score."""
+    write_json(Path(folder) / "status.json", {"state": "failed", "text": "", "frac": None, "updated": time.time(),
+                                              "pid": None, "error": DEMO_NO_SCORER})
+    return os.getpid()
+
+
+def no_network_hub(*a, **k):
+    raise RuntimeError("demo: the real Hugging Face client must not be used here")
 
 
 # ---------------------------------------------------------------- Test LoRAs (release 4c): tests and a fake instance
@@ -981,6 +1142,25 @@ def make_hooks(root: Path, info: dict | None = None, patch=None):
     patch.setattr(webui, "lt_root", lambda: root / "output" / "_tests")
     patch.setattr(webui, "lt_pulls_root", lambda: root / "fleet")
     h.tester = demo_tester(root, webui)
+    # ---- release 4d slice 2: the hub is the demo's fake (DemoHub, no saved login); the real client and the saved
+    # token are replaced by raisers, and huggingface_hub's offline switch is on. Scoring runs live in
+    # DIR/output/_compare and the launch starts nothing (demo_score_launch).
+    from rulztrainer import modelcard
+
+    patch.setattr(modelcard, "HfApi", no_network_hub)
+    patch.setattr(modelcard, "hub_token", no_network_hub)
+    try:
+        from huggingface_hub import constants as hf_constants
+
+        patch.setattr(hf_constants, "HF_HUB_OFFLINE", True)
+    except ImportError:
+        pass
+    hub = DemoHub()
+    h.hf_api_factory = hub.factory
+    h.hf_saved_login = lambda: False
+    h.demo_hub = hub
+    patch.setattr(webui, "sf_root", lambda: root / "output" / "_compare")
+    h.scorer = webui.sf_api(root=root / "output" / "_compare", launch=demo_score_launch, gpus=[])
     return h
 
 

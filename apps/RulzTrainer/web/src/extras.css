@@ -1,0 +1,82 @@
+/* The Compare extras (phase 4, release 4d): Settings that differ, Experiment, Average, Score sample folders, and the model card with Upload in Pick this file. Tokens only: the run colours are --chart-1 .. --chart-6; no raw colour values here.
+   Raw values left because the guide has no token for them: the dot chart's band heights (set in the component), the README preview height (240px), the picture thumbnails (88px), the first column's width of the settings table (150px, 120px on a phone), 1px borders and 2px or 3px outlines. */
+.cp-body > .ex-sec { flex: none; }
+/* The compare column scrolls: no section may shrink to fit it (Pictures and Your votes were squeezed to one line). */
+.cp-body > * { flex-shrink: 0; }
+.ex-sec { gap: var(--space-2); }
+.ex-sec .cp-hint { margin: 0 0 var(--space-1); }
+.ex-scroll { overflow-x: auto; max-width: 100%; }
+.ex-table th, .ex-table td { white-space: nowrap; }
+.ex-table th.cv-left, .ex-table td.cv-left { text-align: left; }
+.ex-table tr[data-baseline] th, .ex-table tr[data-baseline] td { background: var(--accent-soft); }
+.ex-settings { width: auto; min-width: 100%; }
+.ex-settings td { max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+.ex-sticky { position: sticky; left: 0; z-index: 1; background: var(--panel); min-width: 150px; text-align: left; }
+.ex-settings thead .ex-sticky { background: var(--panel-2); }
+.ex-runhead { text-align: left; vertical-align: bottom; }
+.ex-runname { display: inline-flex; align-items: center; gap: var(--space-2); max-width: 240px; }
+.ex-runname span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ex-runhead small { display: block; }
+.ex-headrow th, .ex-headrow td { font-weight: 600; }
+.ex-hidden { display: block; color: var(--warn-text); font: var(--text-caption); }
+
+.ex-inline { display: inline-flex; align-items: center; gap: var(--space-2); margin-left: auto; }
+.ex-sel { width: 240px; height: var(--control-sm); }
+.ex-controls { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); margin-bottom: var(--space-2); }
+.ex-range { display: flex; gap: var(--space-2); }
+.ex-range .rz-select { flex: 1 1 auto; min-width: 0; }
+.ex-step { width: 110px; flex: none; }
+.ex-chartbar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.ex-plotbox { width: 100%; min-width: 0; }
+.ex-plotbox--score { height: 220px; }
+.ex-plot { width: 100%; height: 100%; }
+.ex-verdicts { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-1); font: var(--text-ui); }
+.ex-verdicts li { display: flex; align-items: flex-start; gap: var(--space-2); }
+.ex-verdicts li[data-settled] { color: var(--text); }
+.ex-pool { margin-top: var(--space-1); }
+
+/* Average and Score: the side panel's own parts (the rest are the Test LoRAs panel's) */
+.cp-panel.ex-panel { width: min(520px, 100vw); }
+.ex-tabs { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.ex-tabs .rz-chip[aria-selected="true"] { border-color: var(--accent); background: var(--accent); color: var(--accent-fg); }
+.ex-files { display: flex; flex-direction: column; gap: var(--space-2); }
+.ex-job { gap: var(--space-2); }
+.ex-again { align-self: flex-start; }
+.ex-go { align-self: flex-start; }
+.ex-fs { margin: 0; padding: 0; border: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.ex-fs legend { padding: 0; }
+.ex-indent { padding-left: var(--space-5); }
+.ex-paths { font-family: var(--font-mono); }
+.ex-rows { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-1); font: var(--text-ui); }
+.ex-rows li[data-off] { color: var(--muted); }
+.ex-result { display: flex; flex-direction: column; gap: var(--space-2); }
+.ex-summary { margin: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel-2); font: var(--text-caption); font-family: var(--font-mono); overflow-x: auto; white-space: pre; }
+.ex-metrics { display: inline-flex; gap: var(--space-1); }
+.ex-dl { align-self: flex-start; }
+.ex-stop { align-self: flex-start; }
+.ex-earlier { width: 100%; text-align: left; cursor: pointer; }
+.ex-earlier[aria-current] { border-color: var(--accent); }
+
+/* Pick this file: the model card and the upload */
+.ex-card { display: flex; flex-direction: column; gap: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--border); }
+.ex-card > .rz-btn { align-self: flex-start; }
+.ex-cardform { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.ex-cardform .tl-text { min-height: 56px; }
+.ex-pics { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: var(--space-2); }
+.ex-pic { position: relative; display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-1); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); cursor: pointer; min-width: 0; }
+.ex-pic img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; border-radius: var(--radius-md); background: var(--media-bg); display: block; }
+.ex-pic[data-on] { border-color: var(--accent); background: var(--accent-soft); }
+.ex-pic:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ex-written { display: flex; flex-direction: column; gap: var(--space-2); }
+.ex-readme { margin: 0; max-height: 240px; overflow: auto; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel-2); font: var(--text-caption); font-family: var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ex-upload { display: flex; flex-direction: column; gap: var(--space-3); }
+.ex-upload .tl-check p { margin: 0; }
+
+@media (max-width: 1100px) { .ex-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 767.98px) {
+  .ex-controls { grid-template-columns: minmax(0, 1fr); }
+  .ex-sticky { min-width: 120px; }
+  .ex-inline { margin-left: 0; width: 100%; }
+  .ex-sel { flex: 1 1 auto; width: auto; min-width: 0; }
+  .cp-panel.ex-panel { width: 100vw; }
+}

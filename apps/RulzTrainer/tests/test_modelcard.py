@@ -245,16 +245,25 @@ class FakeApi:
     def __init__(self, token=None):
         self.token = token
 
-    def repo_info(self, repo_id, repo_type="model"):
+    def repo_info(self, repo_id, repo_type="model", timeout=None):
         from huggingface_hub.errors import RepositoryNotFoundError
 
         FakeApi.calls.append(("repo_info", repo_id))
+        assert timeout == modelcard.HUB_TIMEOUT  # (a look-up never waits for ever under the card lock)
         if not FakeApi.state["exists"]:
             raise RepositoryNotFoundError("nope", response=SimpleNamespace(status_code=404, headers={}, request=None))
         return SimpleNamespace(private=FakeApi.state["private"])
 
     def create_repo(self, repo_id, repo_type, private, exist_ok):
         FakeApi.calls.append(("create_repo", repo_id, repo_type, private, exist_ok))
+        if FakeApi.state.get("appear"):  # (someone else made it between the last check and this call)
+            FakeApi.state = {"exists": True, "private": False}
+        if FakeApi.state["exists"] and not exist_ok:
+            e = RuntimeError("409 Conflict: You already created this model repo")
+            e.response = SimpleNamespace(status_code=409)
+            raise e
+        # (a "create_as" state makes the hub give the new repo another visibility than asked)
+        FakeApi.state = {"exists": True, "private": FakeApi.state.get("create_as", private)}
 
     def create_commit(self, repo_id, repo_type, operations, commit_message):
         FakeApi.calls.append(("create_commit", repo_id, repo_type, [o.path_in_repo for o in operations]))
@@ -287,13 +296,68 @@ def test_upload_sends_exactly_the_manifest(job, fake_hub):
     url = _up(card, "me/new", "tok", True)
     assert url == "https://huggingface.co/me/new"
     kinds = [c[0] for c in fake_hub.calls]
-    assert kinds == ["repo_info", "repo_info", "create_repo", "create_commit"]
-    assert fake_hub.calls[2][3] is True
-    assert fake_hub.calls[3][3] == ["README.md", "z-image-lora.safetensors", "images/sample_01.png"]
+    assert kinds == ["repo_info", "repo_info", "create_repo", "repo_info", "create_commit"]
+    assert fake_hub.calls[2][3] is True and fake_hub.calls[2][4] is False  # private, exist_ok=False
+    assert fake_hub.calls[4][3] == ["README.md", "z-image-lora.safetensors", "images/sample_01.png"]
     fake_hub.calls.clear()
     fake_hub.state = {"exists": True, "private": False}
     _up(card, "me/old", None, True)
     assert "create_repo" not in [c[0] for c in fake_hub.calls] and fake_hub.calls[-1][0] == "create_commit"
+
+
+def test_a_repo_made_after_the_check_or_with_another_visibility_gets_no_commit(job, fake_hub):
+    card = modelcard.write_card(job, _opts(job))
+    info = modelcard.confirm_info(card, "me/new", "t", True)
+    # it appeared (public) between the last check and create_repo: 409, nothing committed
+    fake_hub.state = {"exists": False, "private": None, "appear": True}
+    with pytest.raises(modelcard.UploadFailed) as err:
+        modelcard.upload_card(card, "me/new", "t", True, confirmed=info)
+    assert err.value.outcome == modelcard.FAILED_NOTHING and "appeared" in str(err.value)
+    assert ("create_repo", "me/new", "model", True, False) in fake_hub.calls
+    assert "create_commit" not in [c[0] for c in fake_hub.calls]
+    # created, but reading it back says public: no commit
+    fake_hub.calls.clear()
+    fake_hub.state = {"exists": False, "private": None, "create_as": False}
+    with pytest.raises(modelcard.UploadFailed) as err:
+        modelcard.upload_card(card, "me/new", "t", True, confirmed=info)
+    assert err.value.outcome == modelcard.CREATED_NOTHING and "public" in str(err.value)
+    assert "create_commit" not in [c[0] for c in fake_hub.calls]
+
+
+def test_an_unclear_create_is_looked_up(job, fake_hub, monkeypatch):
+    card = modelcard.write_card(job, _opts(job))
+    info = modelcard.confirm_info(card, "me/new", "t", True)
+    real_create = FakeApi.create_repo
+
+    def timeout_after(self, *a, **k):  # made, then the answer was lost
+        real_create(self, *a, **k)
+        raise TimeoutError("read timed out")
+
+    monkeypatch.setattr(FakeApi, "create_repo", timeout_after)
+    with pytest.raises(modelcard.UploadFailed) as err:
+        modelcard.upload_card(card, "me/new", "t", True, confirmed=info)
+    assert err.value.outcome == modelcard.CREATED_NOTHING
+    # not made: nothing
+    fake_hub.state = {"exists": False, "private": None}
+    monkeypatch.setattr(FakeApi, "create_repo", lambda self, *a, **k: (_ for _ in ()).throw(TimeoutError("t")))
+    with pytest.raises(modelcard.UploadFailed) as err:
+        modelcard.upload_card(card, "me/new", "t", True, confirmed=info)
+    assert err.value.outcome == modelcard.FAILED_NOTHING
+    # and the look-up fails too: may exist
+    calls = {"n": 0}
+    real_info = FakeApi.repo_info
+
+    def info_then_fail(self, *a, **k):
+        calls["n"] += 1
+        if calls["n"] > 1:  # (the check before the upload works; the look-up after the failed create does not)
+            raise ConnectionError("down")
+        return real_info(self, *a, **k)
+
+    monkeypatch.setattr(FakeApi, "repo_info", info_then_fail)
+    with pytest.raises(modelcard.UploadFailed) as err:
+        modelcard.upload_card(card, "me/new", "t", True, confirmed=info)
+    assert err.value.outcome == modelcard.REPO_MAY_EXIST and "may exist" in str(err.value)
+    assert "create_commit" not in [c[0] for c in fake_hub.calls]
 
 
 def test_upload_is_bound_to_what_was_confirmed(job, fake_hub):
