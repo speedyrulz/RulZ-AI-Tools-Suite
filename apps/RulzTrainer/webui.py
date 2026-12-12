@@ -27450,6 +27450,17 @@ def look_gpu_release(token: str | None) -> None:
         scoreruns.release(token)
 
 
+def _key_stores() -> dict:
+    """The new UI's key stores (rulztrainer/app/keystores.py): the real home and environment; the Civitai token goes
+    through the same functions as the classic token box (each looked up when called)."""
+    from rulztrainer.app import keystores
+
+    return keystores.real_stores(civitai_status=lambda: modellink.civitai_token_status(),
+                                 civitai_line=lambda: civitai_token_line(),
+                                 civitai_save=lambda value, remote: save_civitai_token_action(value, remote),
+                                 civitai_clear=lambda remote: clear_civitai_token_action(remote))
+
+
 def new_ui_hooks():
     """What the new UI's API (rulztrainer/app/api.py) reads from this file. Called once by the __main__ block, never
     at import. Each hook looks this module's names up when it is called, so a test that replaces one is seen."""
@@ -27554,7 +27565,10 @@ def new_ui_hooks():
                  # bool, the token it reads stays inside huggingface_hub), and Score sample folders
                  hf_api_factory=_hf_api_factory, hf_saved_login=_hf_saved_login, scorer=sf_api(),
                  # ---- phase 5 (Datasets): the classic Dataset tab's functions (ds_api)
-                 datasets=ds_api())
+                 datasets=ds_api(),
+                 # ---- phase 7: the keys on the new Settings page (Hugging Face token file, the Civitai token through
+                 # the classic token box's actions, the vastai CLI's key file); values never leave the stores
+                 key_stores=_key_stores())
 
 
 if __name__ in {"__main__", "__mp_main__"}:

@@ -2899,3 +2899,93 @@ picture, Move all back one guard for the classic `move_back` (a few file renames
 (`scripts/demo_datasets.py`): the check's copy detector is `DemoChecker` (pixels; its face and pose models are
 refused, which the report says), the look embedders are `demo_embed` (mean colour) and the Body scan claim is a no-op.
 `seed()` saves a check of `demo-pairs` (one near-identical group, 7 pictures) and a face scan of `demo-anna`.
+
+## Phase 7: Help and the keys on Settings (server)
+
+Routes in `rulztrainer/app/helproutes.py` (help) and `rulztrainer/app/keyroutes.py` (keys), registered by `api.mount`
+before the catch-all. The classic `webui.HELP` is untouched; the new help is new files only.
+
+### The help content
+
+- `rulztrainer/app/help/topics/<id>.md`: one file per topic; the file name is its id (`[a-z0-9][a-z0-9-]{0,63}`).
+  It starts with front matter between two `---` lines (YAML):
+  `id`, `title`, `group` (one of Getting started, Train, Models, Datasets, Runs, Compare, vast.ai, Reference),
+  `families` (`all` or a list of family names), `settings` (setting keys it explains), `replaces` (the classic manual
+  headings it covers: a `##` heading's text as written, the FIBO subsection as
+  `FIBO 2.0 (Bria) / Edit training (since 4.22.0)`), `dropped` (a list of `{item, reason}`: what of a replaced section is
+  left out on purpose), `summary` (two or three lines), and optionally `order` (a whole number; topics sort by group,
+  order, title). Then the body.
+- `rulztrainer/app/help/settings.json`: `{key: {"long": markdown, "topics": [topic ids]}}` for every schema setting.
+- The Markdown is restricted: no HTML (a `<placeholder>` inside a code span or block is fine), no images; links are
+  `[text](topic:<id>)`, `[text](setting:<key>)` or one of the two addresses the classic manual has
+  (`https://cloud.vast.ai/manage-keys/`, `https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x`); nothing
+  token-like (`hf_...`, 32 or more hex digits, a long mixed-case run of letters and digits).
+- Rules that keep prose free: `<` followed by a space (`rank < min(in, out)`) is not HTML; the loss test matches whole
+  items (`5 GB` is not found in `15 GB`, `60 s` not in `60 steps`).
+- Loading: a topic file that holds token-like text (scanned first, before anything is parsed or printed), does not
+  parse, breaks the restricted Markdown, or whose id is not its file name is left out, and so is a `settings.json` entry
+  that holds token-like text or breaks the Markdown. Reference-style link definitions (`[name]: target`) and any link
+  scheme other than `topic:`, `setting:` and the two allowed addresses are refused. The reason is printed as
+  `[help] ...`, naming the file, the field or the line, never a value found there. The content is read again when a
+  file under `help/` changes.
+- Checks (`tests/test_help_content.py`): the format always; the coverage (every classic heading in some `replaces`,
+  every schema key with a `long` and existing `topics`, and the loss test: every backticked name, number with a unit
+  and address of a replaced classic section appears in the topics replacing it or in their `dropped`) skips with a
+  is enforced (`STRICT_DEFAULT = True`; `RULZ_HELP_STRICT=1` does the same).
+  `scripts/help_sources.py OUT` writes the writers' source packs (per classic section and per setting).
+- Shipping: the Trainer ships as source (the `app/rulz-trainer` branch, a subtree split of `apps/RulzTrainer`, fetched
+  as GitHub's zipball; a rental fetches the same branch, and `rulz_remote`'s code sync takes what git lists under
+  `rulztrainer/`), so the files ship because git tracks them; a test checks every one is tracked and none is ignored or
+  export-ignored.
+- `Hooks.help_dir` replaces the folder (tests); `None` is `rulztrainer/app/help`.
+
+### Help routes (read-only, any device)
+
+- `GET /api/v1/help/topics` → `{"groups": [...], "topics": [{"id", "title", "group", "families", "summary"}]}`, in group
+  order (`families` null for a topic of every family, else a list); with an `ETag` (304 on `If-None-Match`).
+- `GET /api/v1/help/topics/{id}` → `{"id", "title", "group", "families", "summary", "settings", "markdown"}`; 404
+  `help` for an unknown or malformed id (an id is looked up among the loaded topics, never joined to a path).
+- `GET /api/v1/help/settings/{key}` → `{"key", "long", "topics": [topic ids]}` (only topics that exist); 404 `help`
+  when the setting has no long text.
+- `GET /api/v1/help/index` → `{"rev", "topics": [{"id", "title", "group", "families", "summary", "headings", "words"}]}`
+  for search (`words`: one text, the topic's lower-case words, unique, space-separated, nothing token-like); with an
+  `ETag`. Settings are searched
+  on the page from `GET /api/v1/schema`.
+
+### Keys (Settings page)
+
+Three stores in `Hooks.key_stores` (`{"hf", "civitai", "vast"}`, each with `status()`, `save(value)`, `clear()`;
+`rulztrainer/app/keystores.py`): webui gives the real ones, tests and the demo their own. None of them contacts the
+network, touches git's credentials, or returns, logs or raises a value.
+
+| Key | Status read from (first found wins) | Save writes | Remove |
+|---|---|---|---|
+| `hf` | `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, then huggingface_hub's token file (`huggingface_hub.constants.HF_TOKEN_PATH`, normally `~/.cache/huggingface/token`) | that file, the token alone (what `login()` leaves, without its online `whoami` check or git credential); not checked online | deletes that file (its other saved logins, `stored_tokens`, are left) |
+| `civitai` | `CIVITAI_TOKEN`, then `~/.rulztrainer/civitai_token.json` (modellink) | through `webui.save_civitai_token_action` (its format check) | through `webui.clear_civitai_token_action` |
+| `vast` | `VAST_API_KEY`, `~/.config/vastai/vast_api_key`, `~/.vast_api_key` (rulz_market's order; `XDG_CONFIG_HOME` is ignored on purpose, as rulz_market and the other RulZ apps ignore it) | `~/.config/vastai/vast_api_key` (as `vastai set api-key`) | deletes that file; says when `~/.vast_api_key` still holds one; the other RulZ apps and the CLI lose it too |
+
+- `GET /api/v1/settings/keys` (any device) → `{"keys": {"hf" | "civitai" | "vast": {"set", "from": "env" | "saved" |
+  null, "line", "local", "available"}}}`. `line` is a status line (never the value); `local` whether this browser may
+  change keys; `available` false when the store is missing (then `set` and `from` are null). A store whose status
+  fails reads `set` null with a fixed line.
+- `PUT /api/v1/settings/keys/{name}` `{"token"}` and `DELETE /api/v1/settings/keys/{name}`: only from a browser on this
+  PC (403 `local_only`, "Only from a browser on this PC."; the loopback addresses, `::ffff:127.0.0.1` included, with no
+  proxy header), and never on a vast.ai instance (403 `instance`: its portal's proxy may connect from 127.0.0.1 without
+  proxy headers; GET still answers there, `local` false); the page token as for every change.
+  - Key files are written whole (an owner-only temporary file replaced over the file); a key file that is a symbolic
+    link is written through (the link stays) and on removal only the link is removed (the message says so). A folder
+    is made owner-only only when the write made it. Answer:
+  `{"message", "key", "set", "from", "line", "available"}`.
+  - The value is trimmed; empty, longer than 512 characters, holding a line break, a space or anything outside
+    printable ASCII: 400 `invalid` (fixed texts). A body that is not `{"token": <text>}`: 400 `bad_request` (fixed text,
+    never echoed). Civitai's own format check: 400 `invalid` with webui's text.
+  - A key that comes from the environment cannot be removed: 409 `env`, naming the variable. A save while the
+    environment has one works, and says the environment's is still used.
+  - A file that cannot be written or removed: 409 `save`. An unknown name: 404. A missing store: 503 `unavailable`.
+  - A value never appears in an answer, an error, a log line, the help index or an exception chain (an error is raised
+    after the store's exception is dropped; a store's text quoting the value is replaced).
+- The demo (`scripts/demo_runs.py`) points the stores at `DIR/home` (Hugging Face `DIR/home/huggingface/token`, vast.ai
+  `DIR/home/.config/vastai/vast_api_key`, Civitai `DIR/home/civitai_token.json`) with an environment of its own in
+  which `VAST_API_KEY` is a made-up value (the "from the environment, cannot be removed" case); `env_for` empties
+  `CIVITAI_TOKEN`, `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN` and `VAST_API_KEY` in the process, so the real environment and
+  home are never read.

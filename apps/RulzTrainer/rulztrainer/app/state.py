@@ -143,6 +143,12 @@ class Hooks:
     # (webui.ds_api: listing, captions, upload, delete, copy, the Hugging Face zips; datasets.py lists what it calls).
     # None: the /api/v1/datasets routes answer 503. Tests and scripts/demo_datasets.py pass one rooted in their folder.
     datasets: Any = None
+    # ---- Phase 7 (Help and search; the keys on Settings)
+    help_dir: Any = None  # the help content's folder (helproutes.py; None: rulztrainer/app/help)
+    # {"hf" | "civitai" | "vast": a store with status(), save(value), clear()} (keystores.py): webui gives the real
+    # ones (keystores.real_stores), tests and scripts/demo_runs.py fakes or stores in a temporary home. None, or a name
+    # left out: that key's PUT / DELETE answer 503 and its status reads as not available.
+    key_stores: dict | None = None
 
 
 IDLE_RUN = {"id": None, "job": "", "state": "idle", "stage": None, "step": None, "total": None, "frac": None,
