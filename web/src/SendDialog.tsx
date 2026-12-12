@@ -324,7 +324,8 @@ function PreviewStage({ p, c, onChange, blocked, result, local }: { p: SendPrevi
   const bucketUsed = p.files.some((f) => c.choices[f.key] === 'bucket')
   const t = p.target
   const rentTarget = isRentTarget(t) ? t : null
-  const uploadsLine = useMemo(() => [p.upload_text, p.assumed_mbps ? `at about ${p.assumed_mbps} Mbps` : ''].filter(Boolean).join(' '), [p])
+  // The server's upload_text already names the assumed speed ("... at 100 Mbit/s ..."): say it once.
+  const uploadsLine = useMemo(() => p.upload_text || (p.assumed_mbps && (p.datasets_upload_bytes || p.files_bytes) ? `Speed assumed: about ${p.assumed_mbps} Mbit/s.` : ''), [p])
   return (
     <div className="sd-prev">
       {result && result.kind !== 'changed' && <p className={`sd-note${result.kind === 'refused' || result.kind === 'local_only' ? ' sd-note--err' : ''}`} role="alert">{result.text}</p>}

@@ -229,7 +229,7 @@ export function sendBlocked(p: SendPreview, c: SendChoice, local: boolean, rentL
     if (!bucketValid(c.bucket)) return 'A bucket is named owner/name.'
     if (!c.bucketConfirmed) return 'Confirm the Hugging Face bucket.'
   }
-  if (p.needs_confirm && !c.confirmUploads) return 'Confirm the uploads.'
+  if (p.needs_confirm && !c.confirmUploads) return 'Confirm the uploads: tick "Upload these files" under Uploads.'
   const after = p.after.options.find((o) => o.key === c.after)
   if (after && !after.available) return after.why || 'That after-run choice is not available.'
   return ''
