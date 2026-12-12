@@ -1,4 +1,4 @@
-import { KeyboardEvent as ReactKeyboardEvent, MouseEvent, ReactNode, RefObject, useEffect, useRef, useState } from 'react'
+import { KeyboardEvent as ReactKeyboardEvent, MouseEvent, ReactNode, useEffect, useRef, useState } from 'react'
 import { PLACES, Place, placeHref } from './router'
 import { navigate } from './nav'
 import { ChipModel, PillModel, chipLabel, pillLabel } from './pill'
@@ -115,52 +115,6 @@ export function MachineChip({ c, rows, stale }: { c: ChipModel; rows: string; st
   )
 }
 
-export function SearchBox() {
-  const ref = useRef<HTMLInputElement>(null)
-  const [q, setQ] = useState('')
-  const [focused, setFocused] = useState(false)
-  useEffect(() => {
-    const on = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        const el = ref.current
-        if (!el || el.getClientRects().length === 0) return // hidden (phone): leave the key alone
-        e.preventDefault()
-        el.focus()
-        el.select()
-      }
-    }
-    document.addEventListener('keydown', on)
-    return () => document.removeEventListener('keydown', on)
-  }, [])
-  return (
-    <div className="rz-search">
-      <I.Search className="rz-icon" aria-hidden />
-      <input
-        ref={ref}
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.preventDefault()
-            setQ('')
-            ref.current?.blur()
-          }
-        }}
-        placeholder="Search"
-        aria-label="Search (Ctrl+K)"
-        spellCheck={false}
-        autoComplete="off"
-      />
-      <span className="rz-kbd" aria-hidden>Ctrl K</span>
-      {focused && q.trim() !== '' && (
-        <div className="rz-searchnote" role="status">Search comes in a later release</div>
-      )}
-    </div>
-  )
-}
-
 export function SettingsMenu() {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
@@ -228,35 +182,5 @@ export function SettingsMenu() {
         </div>
       )}
     </div>
-  )
-}
-
-export function HelpPanel({ onClose, returnFocus }: { onClose: () => void; returnFocus: RefObject<HTMLElement | null> }) {
-  const close = useRef<HTMLButtonElement>(null)
-  useEffect(() => {
-    close.current?.focus()
-    const target = returnFocus.current
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) onClose()
-    }
-    document.addEventListener('keydown', esc)
-    return () => {
-      document.removeEventListener('keydown', esc)
-      target?.focus()
-    }
-  }, [onClose, returnFocus])
-  return (
-    <aside className="rz-panel" aria-label="Help">
-      <div className="rz-panel__head">
-        <h2 className="rz-panel__title">Help</h2>
-        <button ref={close} className="rz-iconbtn" aria-label="Close help" onClick={onClose}>
-          <I.X className="rz-icon" aria-hidden />
-        </button>
-      </div>
-      <div className="rz-panel__body">
-        <p>Help comes in a later release. Until then the classic UI has the setting hints and the wiki.</p>
-        <p><a className="rz-link" href="/">Back to the classic UI</a></p>
-      </div>
-    </aside>
   )
 }

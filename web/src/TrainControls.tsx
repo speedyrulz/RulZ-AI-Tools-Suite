@@ -11,6 +11,7 @@ import {
 import type { ControlSpec, OptionPair } from './trainTypes'
 import { BufferedBox, KeyText, Switch, TickBox, useTrain, valueOf, type TrainCtx } from './trainCtx'
 import { LinkBox } from './TrainLink'
+import { InfoButton } from './InfoButton'
 import { DatasetsBody, MergeBody, RaceBody, TargetsBody } from './TrainComposite'
 
 const GPU_KEYS = new Set(['device', 'text_encoder_device'])
@@ -282,6 +283,7 @@ function CompositeItem({ item, keys, enabled }: { item: Item; keys: string[]; en
       <div className="tf__head">
         <span className="tf__label" id={`${id}-l`}>{label ?? <KeyText k={first} />}</span>
         {item.experimental && <span className="rz-badge rz-badge--sm tf__exp">Experimental</span>}
+        <InfoButton settingKey={item.setting.key} label={label ?? first} />
         <YoursMark keys={keys} label={label ?? first} />
       </div>
       {hint && <Hint id={`${id}-h`} text={hint} top />}
@@ -317,6 +319,7 @@ export function ItemView({ item }: { item: Item }) {
       <div className="tf__head">
         <span className="tf__label" id={`${id}-l`}>{head}</span>
         {item.experimental && <span className="rz-badge rz-badge--sm tf__exp">Experimental</span>}
+        <InfoButton settingKey={item.setting.key} label={plain} />
         <YoursMark keys={keys} label={plain} />
         {inline && <span className="tf__inline"><ControlView k={first} label={plain} describedBy={described} /></span>}
       </div>
@@ -324,7 +327,12 @@ export function ItemView({ item }: { item: Item }) {
         <div className={`tf__ctl${single ? '' : ' tf__ctl--multi'}`}>
           {keys.map((k) => (
             <div key={k} className="tf__sub">
-              {!single && <span className="tf__sublabel">{subLabel(k, ctx) ?? <KeyText k={k} />}</span>}
+              {!single && (
+                <span className="tf__subhead">
+                  <span className="tf__sublabel">{subLabel(k, ctx) ?? <KeyText k={k} />}</span>
+                  <InfoButton settingKey={ctx.schema?.settings.find((s) => s.key === k || s.form_key === k)?.key ?? item.setting.key} label={subLabel(k, ctx) ?? k} />
+                </span>
+              )}
               <ControlView k={k} label={single ? plain : subLabel(k, ctx) ?? k} describedBy={single ? described : undefined} />
             </div>
           ))}

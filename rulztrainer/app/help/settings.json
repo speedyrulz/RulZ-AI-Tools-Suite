@@ -1,0 +1,2727 @@
+{
+ "activation_offload": {
+  "long": "Experimental. Checkpointed blocks keep their inputs on the GPU for the backward. This sends them to RAM during the forward and streams them back ahead of each block's recomputation, so more blocks can keep their activations or fewer need swapping, for extra PCIe traffic. On an RTX 5090 it cost no speed and gained where the freed memory let more blocks keep their activations; not measured on 16 GB cards. Needs gradient checkpointing. Not for SDXL or Wan 2.2 A14B.",
+  "topics": [
+   "memory-and-speed",
+   "block-swap"
+  ]
+ },
+ "adam_beta1": {
+  "long": "AdamW's momentum: how much of the previous gradient average each step keeps. Default 0.9, the usual value, range 0 to 0.9999. It applies to `adamw` and `adamw8bit` only; the other optimizers ignore it. There is rarely a reason to change it. If you do, change one thing at a time and compare runs in a race or with several seeds.",
+  "topics": [
+   "optimizers"
+  ]
+ },
+ "adam_beta2": {
+  "long": "AdamW's memory of past gradient sizes, range 0 to 0.9999. RulZ's default is 0.99. PyTorch's and OneTrainer's is 0.999, which is slower to forget. Which is better here is not tested: race the two. It applies to `adamw` and `adamw8bit` only; the other optimizers ignore it.",
+  "topics": [
+   "optimizers"
+  ]
+ },
+ "adam_eps": {
+  "long": "A small number added to AdamW's divisor to keep it from reaching 0. Default 1e-8, the usual value. It applies to `adamw` and `adamw8bit` only. Leave it alone unless you have a specific reason; it is not a tuning knob for likeness.",
+  "topics": [
+   "optimizers"
+  ]
+ },
+ "attention_backend": {
+  "long": "Which attention kernel the DiT blocks use. `auto` (default) puts cuDNN first on RTX 40 and RTX 50 cards (and B200), where it measured 5 to 22% faster per step at the same loss, and lets PyTorch pick elsewhere. Others: `torch` (PyTorch picks), `cudnn`, `flash`, `efficient`, `math` (slow, exact). The other kernels stay enabled behind the chosen one: a call it cannot take runs on the next.",
+  "topics": [
+   "memory-and-speed"
+  ]
+ },
+ "attn_localize": {
+  "long": "Experimental. In a few attention layers it reads how much of each image token's attention to the caption goes to the trigger word, and adds a penalty on the part of that map that falls outside the person (the region maps' person mask and the face box). The aim is to tie the identity to the trigger word and keep it off the background; no result is guaranteed. It is training-only: the LoRA file is the same. Needs a trigger word. The tapped blocks run without torch.compile. Not in a parallel race or a full fine-tune. Default: off. Not available for SDXL, LTX-2.3, LTX-2.5 or Wan 2.2 A14B. FIBO 2.0 reads it in its injection blocks. On one small Krea 2 set it sped up the start (steps 200 to 800 averaged 34.5 and 28.2 combined against 19.5 to 24.1 plain, two seeds) with small late gains. Set the blocks with [Blocks](setting:attn_localize_layers) and the strength with [Weight](setting:attn_localize_weight).",
+  "topics": [
+   "trigger-attention-identity-alignment",
+   "identity-training",
+   "fibo-2-0-edit-training"
+  ]
+ },
+ "attn_localize_layers": {
+  "long": "The blocks in which **Keep the trigger's attention on the subject** ([attn_localize](setting:attn_localize)) reads the trigger word's attention. Enter comma-separated block numbers, for example `14,21`. Default: empty, which means auto: a third and half of the model's depth (FIBO 2.0: its injection blocks). Leave it empty unless you have a reason to pick blocks. Only used when the trigger attention option is on. Experimental.",
+  "topics": [
+   "trigger-attention-identity-alignment"
+  ]
+ },
+ "attn_localize_weight": {
+  "long": "How strongly the attention penalty of **Keep the trigger's attention on the subject** ([attn_localize](setting:attn_localize)) counts in the loss. Default: 0.05. Minimum 0, step 0.01. A higher value pulls the trigger word's attention onto the person harder; 0 would remove the penalty. Only used when the trigger attention option is on. Experimental.",
+  "topics": [
+   "trigger-attention-identity-alignment"
+  ]
+ },
+ "audio_loss_weight": {
+  "long": "**Audio loss weight** (`audio_loss_weight`) is for LTX-2.3 and LTX-2.5 only. It is the weight of the audio loss on clips with sound: `loss = video + audio_loss_weight x audio`. Default 1.0, minimum 0, in steps of 0.1. `0` trains video only: the sound is still cached, but a batch with sound trains as a silent one.\n\nClips without a sound track, clips in **Spread over the whole video** mode, and pictures train video only and leave the audio layers untouched. The dataset log reports `Clips with sound: N of M`.",
+  "topics": [
+   "datasets",
+   "ltx-2-5",
+   "ltx-2-3"
+  ]
+ },
+ "automagic_clip_threshold": {
+  "long": "How large an Automagic update may be before it is trimmed: the update's trust region. Default 1.0. Applies to Automagic 3, Automagic 4 and the Keel family. The sources give no measurements for other values, so leave it unless you are racing it.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "automagic_compile_slabs": {
+  "long": "For fine-tunes with Automagic 4 or Keel: runs the large-weight update through torch.compile. About twice as fast on that part (measured -49 to -53% on an RTX 5090), for a few seconds of compiling at the start and about 90 MB more GPU memory. The results are the same. It needs Triton (Linux); without Triton or a GPU it runs as before. It has no effect on a LoRA. Off by default.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "automagic_groups": {
+  "long": "Whether Automagic and Keel use one learning rate for every layer (`single`, default) or one each for text-side layers (Krea's text fusion), attention, feed-forward and the rest (`by_type`). `by_type` keeps a small, slower group from being outvoted by the large ones; Fizgig trains Krea 2 that way, with a polarity history of 16. With Keel, use `single`: it beat `by_type` by 4.4 body points over 8 seeds on one body-only set (p = 0.03).",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "automagic_lr_reset": {
+  "long": "Each time the self-tuned rate reaches Max lr, it drops back to **Reset to** (or the start rate) and the run goes on: a saw-tooth. Off by default. Not measured yet. Applies to Automagic 3, Automagic 4 and Keel.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "automagic_lr_reset_to": {
+  "long": "The rate the learning rate drops back to each time it reaches Max lr, when **Reset lr at Max lr** is on. 0 (default) means the start rate. A value below Min lr lands on Min lr. It must be below Max lr.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "automagic_max_lr": {
+  "long": "The ceiling of the self-tuned learning rate. Default 1e-3. Keel climbs to it by about step 200. In a race over 8 seeds on one body-only set, 1e-3, 5e-4 and 3e-4 tied at 1000 steps, so keep the default or use 3e-4 for the gentlest setting at the same score. Upstream's rate ran into a 1e-3 ceiling by step 100 on a real Krea 2 LoRA and stayed there.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "automagic_max_lr_change": {
+  "long": "The most the learning rate may move in one step, as a fraction: 0.05 is about 5%. Default 0.05, range 0.001 to 1. The signs that judge a step only arrive over the next polarity-history steps, so this bounds how far the rate can overshoot meanwhile. Automagic 4 and Keel only; ai-toolkit's v4 had no such bound and raised the rate 1.6% a step on gradient noise.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "automagic_min_lr": {
+  "long": "The floor of the self-tuned learning rate. Default 2e-5. A floor not below the learning rate drops to a fifth of the learning rate. Before 3.24.0 the floor was 1e-8, and the community saw the rate sink to 1e-5 and below and learning stop. Raise it if the rate keeps sinking; lowering it risks the same stall.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "automagic_polarity_history": {
+  "long": "How many steps of update signs the self-tuning optimizer remembers when it decides whether to raise or lower the rate. Default 8, range 2 to 64. At 8 the state is 1 byte per weight. A longer history reacts more slowly and averages more noise; Fizgig uses 16 for Krea 2 with `by_type` groups. Applies to Automagic 3, Automagic 4 and the Keel family.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "automagic_sensitivity_quantile": {
+  "long": "Automagic 4 takes a smaller, Newton-like step for the most sensitive weights. Weights whose gradient power is above this share of the LoRA's elements count as sensitive. Default 0.9 (the top 10%; on Krea 2 the attention values and keys of the early blocks and the timestep path), range 0.05 to 1. Automagic 3 and the `keel3` names have no such cap and ignore it.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "automagic_vote": {
+  "long": "How the weights vote on raising or lowering the learning rate, for Automagic 4. `graded` (default) uses the mean update sign squared minus the sign-flip rate: zero on noise, up on a trend, down on overshoot. It holds the rate on a noisy diffusion loss, climbs while there is signal and anneals after. `extremes` is Automagic 3's rule: only unanimous windows vote up and perfectly alternating ones down. Ostris' v4 rule raised the rate on noise; graded fixes that.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "background_kept": {
+  "long": "Sends only part of the background through the model on each step, which makes training faster. Values: **Off** (`all`, the default), **To half** (`half`) or **To a quarter** (`quarter`). Each step runs the person, a 2-cell ring around them and this share of the rest of the background, re-drawn every step (MiniMax-H3-Image and P-H3-Image: in their 32 px tokens, the ring is 2 tokens). The loss is taken over those cells. It needs the region-weighted loss and batch size 1, and it also shifts some loss weight from the background to the subject. Samples and probes always use the whole picture, and pictures without a person mask train whole. On Windows it plans 1 GB more. Built for Krea 2, MOSS-Image, FIBO 2.0, Qwen-Image 2.1, FLUX 3 Klein, FLUX.2 Klein 9B and 4B, Ideogram 4 and 4.6, Z-Image, Anima, MiniMax-H3-Image and P-H3-Image; refused on other families such as LTX-2.3, LTX-2.5, MiniMax H3 and PAN 2.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "background_loss_weight": {
+  "long": "The loss weight of the background in the region-weighted loss. Default: 0.3. Step 0.1. It sets the background against the face and the rest of the person. Used together with [Face weight](setting:face_loss_weight) (default 3.0) and [Person weight](setting:body_loss_weight) (default 1.5), which set the face and the rest of the person.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "batch_size": {
+  "long": "Pictures trained in one pass of the model. Default 1. More uses more memory. With Grad accumulation, one step holds Batch size x Grad accumulation pictures. A run that runs out of memory is never retried with a smaller batch size: the out-of-memory retry changes other settings first.",
+  "topics": [
+   "training-length"
+  ]
+ },
+ "block_audit_every": {
+  "long": "Experimental, report only, untested on a real model. After every Nth probe, the likeness prompts render again once per block group with that group's LoRA switched off, at the probe's own seeds. The log, the Monitor and the run report then show how much each group adds to the face and body score. Nothing about training changes. Default: 0 (off). It costs groups x seeds x (face + body) extra renders per audit. It needs probes (a probe interval and face or body references). Not with a race, async probes, a full fine-tune or compile on (auto turns compile off). Not available for Wan 2.2 A14B. Set the number of groups with [Block audit groups](setting:block_audit_groups) and seeds with [Block audit seeds](setting:block_audit_seeds).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "block_audit_groups": {
+  "long": "How many contiguous groups of near-equal size the block audit cuts the trained blocks into. Default: 6. Allowed 2 to 16. Layers that sit in no block (embedders, final layers) form one more group, named 'other'. Each group costs extra renders per audit, so fewer groups is cheaper. Only used when [Block audit every N probes](setting:block_audit_every) is above 0. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "block_audit_seeds": {
+  "long": "How many seeds each switched-off render uses in the block audit. It takes the first of the probe's seeds, so every score is paired with the same seed at full strength. Default: 0, which means as many as the probe uses. Allowed 0 to 16. More than the probe's seeds per probe adds nothing. Each group costs this many renders per kind (face and body). Only used when [Block audit every N probes](setting:block_audit_every) is above 0. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "block_swap": {
+  "long": "For a card the model does not fit: this many DiT blocks keep their frozen weights in pinned system RAM and stream to the GPU as each block runs, the next one copied in while the current one computes. Saves about the blocks' share of the model in VRAM for some speed, depending on the PCIe link. Default 0 (off). On Krea 2 int8 with 14 of 28 blocks swapped the step's peak went from 10.8 to 7.7 GB at about the same step time. Needs gradient checkpointing and a single GPU; turns torch.compile off unless Compile with block swap is on. Not for SDXL or Wan 2.2 A14B.",
+  "topics": [
+   "block-swap",
+   "memory-and-speed"
+  ]
+ },
+ "block_swap_compile": {
+  "long": "Experimental. torch.compile the blocks even with block swap: each block's forward is compiled and the swap's streaming runs outside it. On an RTX 5090 it made a run with 14 blocks swapped 10% faster, as fast as no swap; in one other test it was not faster, and it is not measured on 16 GB cards. Off by default. Not for Wan 2.2 A14B.",
+  "topics": [
+   "compile",
+   "block-swap"
+  ]
+ },
+ "body_align": {
+  "long": "Experimental. Teaches the person's tokens inside the model to carry the photo's build. The person's tokens outside the face box (the region maps' person mask) are averaged, and a second small projector maps them onto that photo's DINOv2 body-window embedding, the one the body probe scores with. The helper is thrown away, so the LoRA file is the same. Photos that do not show the neck to mid-thigh are left out, so it needs photos that show the body and person masks. Default: off. First GPU only. Not in a full fine-tune or a parallel race. Not available for SDXL, LTX-2.3, LTX-2.5 or Wan 2.2 A14B. No gain was shown in the one test: 34.2 combined on one seed of one small Krea 2 set, body 19.1 against 18.2 for its own base. Weight: [Weight](setting:body_align_weight).",
+  "topics": [
+   "trigger-attention-identity-alignment",
+   "identity-training"
+  ]
+ },
+ "body_align_weight": {
+  "long": "How strongly the body alignment of **Align the body tokens with the photo's build** ([body_align](setting:body_align)) counts in the loss. Default: 0.05. Minimum 0, step 0.01. Only used when body alignment is on. Experimental.",
+  "topics": [
+   "trigger-attention-identity-alignment"
+  ]
+ },
+ "body_backend": {
+  "long": "Which tools make the pose and the person mask for the body references and region maps. `mediapipe` uses pose landmarks only (the person box, skeleton ratios, region masks). `mediapipe+sam3` (the default) adds a SAM 3 person mask for region masks and silhouette widths. Choose `mediapipe` for the skeleton alone. The SAM 3 model itself is set in its own box, and where SAM 3 runs is set by [SAM 3 / NLF device](setting:body_device).",
+  "topics": [
+   "likeness-probes",
+   "identity-training"
+  ]
+ },
+ "body_device": {
+  "long": "Where SAM 3 or NLF run while the body is scored. Choices: `cuda:0` (the default), `cuda:1` or `cpu`. The model is moved back to the CPU in between, so it does not hold GPU memory between scoring passes.",
+  "topics": [
+   "likeness-probes",
+   "probes-second-gpu"
+  ]
+ },
+ "body_loss_weight": {
+  "long": "The loss weight of the rest of the person (the person outside the face box) in the region-weighted loss. Default: 1.5. Step 0.25. Higher values make training pay more attention to the body, clothes and hair of the subject. It works with [Face weight](setting:face_loss_weight) (default 3.0) and [Background weight](setting:background_loss_weight) (default 0.3).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "body_refs": {
+  "long": "Pictures or folders of the person's body, one path per line. Use three-quarter or full-length shots in a neutral pose. The body score compares the probes' renders against them for proportions and build. A folder uses its pictures. Default: empty, so no body is scored. Choose how the body is scored with [Body score](setting:body_score), and how much it counts with [Body weight](setting:body_weight).",
+  "topics": [
+   "likeness-probes",
+   "identity-training"
+  ]
+ },
+ "body_scale_curve": {
+  "long": "Bends the body score the same way [Face scale curve](setting:face_scale_curve) bends the face's. The body score is its position on the scale raised to this power. Default: 1.5. Minimum 1; 1 is linear (the body scale of version 2.1.3 and before). With the defaults (span 1.35, curve 1.5) your references' own body level reads about 64, the same as their face. Shown only when likeness normalizing is on. Not used by the `anchored` body score, whose scale is linear from the step-0 probe to the references' mean.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "body_scale_span": {
+  "long": "How far above a stranger the body's 100 sits, compared with your references. The body's DINOv2 score saturates: a probe that copies the photos' outfit and setting matched them better than your references, in their varied outfits, match each other, so the body read 100 while the face read 50-60. The body's 100 sits this many times as far above a stranger as your references do. Default: 1.35. Minimum 1; 1 means the references themselves (the scale of version 2.1.3 and before). Shown only when likeness normalizing is on. Not used by the `anchored` body score.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "body_score": {
+  "long": "How the body is scored in the probes. Default: `appearance`.\n\n- `appearance` (DINOv2): the person crop, best match against the references.\n- `anchored` (SigLIP 2 + DINOv2): the body window with its photographic look taken out; 0 is the step-0 probe's base-model renders, 100 is the references' mean.\n- `proportions` (2D skeleton): skeleton ratios from the pose backend, plus SAM 3 silhouette widths with `mediapipe+sam3`.\n- `skeleton3d`: 3D bone ratios, plus silhouette widths where the person is upright and frontal.\n- `smplx` (NLF): SMPL-X body shape measured in the T-pose. NLF's model is downloaded by hand: see [NLF model](setting:nlf_model).\n- `smplx_ratio`: the same fit, nine neck-to-knee measurements, log-ratio to the references' median.\n\nNeeds [Body reference images](setting:body_refs).",
+  "topics": [
+   "likeness-probes",
+   "identity-training"
+  ]
+ },
+ "body_weight": {
+  "long": "How much the body counts in the combined likeness score. Default: 0.3. Minimum 0, step 0.1. The combined score is a weighted mix of the face score and the body score, with [Face weight (combined score)](setting:face_weight) at 0.7 by default. The best-checkpoint, stop and lookahead decisions follow this combined score. With the `keel_fb` or `keel3_fb` optimizer, set the face and body weights equal.",
+  "topics": [
+   "likeness-probes",
+   "optimizers"
+  ]
+ },
+ "boft_stages": {
+  "long": "For the BOFT adapter only: how many butterfly stages. Default 2, range 1 to 16. Each stage rotates the channels in blocks after a shuffle, so stage k mixes channels across twice the span of stage k - 1. Each stage adds about one OFT's weights, step time and activation memory. A layer without enough even blocks gets fewer stages, and the log says so. BOFT reuses **OFT block size** (`oft_block_size`), **OFT constraint** (`oft_constraint`) and **Scaled OFT lr** (`oft_scaled_lr`). BOFT is untested in RulZ AI Trainer.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "cache_dir": {
+  "long": "**Cache folder** (`cache_dir`) is where the caches (latents, text embeddings, face and body analysis, region maps) are kept. Empty (default) puts them in `.rulz_cache` inside each dataset folder. A run's own files use the first dataset's.\n\nThe classic UI has no control for it; it is a config-file setting. Because each dataset caches in its own folder, a dataset trains again without re-encoding whatever it is combined with.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "caption_dropout": {
+  "long": "**Caption dropout** (`caption_dropout`) is the chance, from 0 to 0.5, that a picture trains with its caption dropped, so the model also learns without a prompt. Default 0.05.\n\nWhat a dropped caption becomes is set by **Dropped captions keep the trigger word**. Regularisation pictures are never dropped; they train whole and plain.",
+  "topics": [
+   "datasets",
+   "identity-training"
+  ]
+ },
+ "caption_dropout_keep_trigger": {
+  "long": "**Dropped captions keep the trigger word** (`caption_dropout_keep_trigger`) makes a dropped caption the trigger word alone instead of the empty prompt. Default on.\n\nWith it on, the trigger by itself summons the subject, the way the LoRA is prompted. Off gives the empty prompt (for FIBO, its null caption). It matters only when **Caption dropout** is above 0.",
+  "topics": [
+   "datasets",
+   "identity-training"
+  ]
+ },
+ "caption_ext": {
+  "long": "**Caption file ending** (`caption_ext`) is the file ending of the caption files. Default `.txt`. A `.json` caption with the same name also works.\n\nThe classic UI has no control for it; it is a config-file setting. Caption files sit beside their pictures with the same name, for example `photo.png` and `photo.txt`. A plain `.txt` caption gets the trigger word in front.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "caption_lines": {
+  "long": "**One caption per line** (`caption_lines`) treats every non-empty line of a `.txt` caption file as its own caption, with the trigger word added to each. Each time the picture trains, one line is picked at random. Default off: the whole file is one caption.\n\nA `.json` caption is always one caption.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "checkpoint_keep_blocks": {
+  "long": "Checkpointing runs every block's forward twice per step. Blocks kept here store their activations instead and skip the recompute, about a third of that block's time, with identical results. -1 (default) measures the largest training bucket at the start and keeps as many of the last blocks as the free GPU memory allows; a step that still runs out keeps fewer. 0 checkpoints every block. On 16 GB cards the gain is small (0 to 4% per step). Not for SDXL.",
+  "topics": [
+   "memory-and-speed"
+  ]
+ },
+ "checkpoint_save_attention": {
+  "long": "Experimental. Checkpointed blocks keep their attention outputs, so recomputing skips attention, at the cost of extra GPU memory. The automatic kept-block measurement includes that memory. Compiling takes longer, and compiled block-swapped blocks use plain checkpointing. Measured 6% faster per step at 2 MP with every block checkpointed (Krea 2, RTX 5090); no gain when most blocks are kept. Needs gradient checkpointing. Off by default; not for SDXL.",
+  "topics": [
+   "memory-and-speed"
+  ]
+ },
+ "clean_share": {
+  "long": "Experimental. The share of training steps at the clean end (noise below half), where faces and fine detail are refined; the sampling curve is moved to hit it. Empty (default) uses the sampler's own. `40` is 40% all run. `75:5:40` is 75% for 5 epochs, then 40%. Commas give each epoch its own share, the last held. A full fine-tune counts rotations, not epochs. Fizgig's MOSS schedule is `60:7:30:8:3` (`11:7:40:8:3` with Muon). On Krea 2 here `60:7:30:8:3` tied plain.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "combined_lokr_lr_ratio": {
+  "long": "For the combined adapter kinds that contain a LoKr part (OFT + LoKr, LoRA + LoKr, OFT + LoRA + LoKr). The LoKr tensors learn at the learning rate times this ratio. The other parts learn at the learning rate itself, and LoRA+ applies to the LoRA part. Default 1.0, which means one rate for all; minimum 0.001. Automagic, Keel and Hull ignore it, because they pick their own rates. Raise it to make the LoKr part learn faster than the rest, lower it to slow that part down.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "compile_cache": {
+  "long": "Keeps the compiled kernels in a file, so another machine with the same GPU model, torch, triton, Python and operating system skips most of the compiling. Default `auto`: `<models folder>/.rulz_compile`. Or give a folder, or `off`. On a fresh vast.ai rental, put a file a rental made (its name ends in `-linux.bin`) in your model bucket's `.rulz_compile` folder; a Windows file does not help there. Qwen-Image 2.1, to step 5: 82 to 32 s on Windows, 52 to 58 to 30 to 37 s on Linux.",
+  "topics": [
+   "compile",
+   "memory-and-speed"
+  ]
+ },
+ "compile_model": {
+  "long": "torch.compile fuses the work between the matrix multiplies into fewer GPU kernels. Default `auto`: it compiles runs of 100 steps or more, and needs triton (installed with the requirements). Measured at 1 MP on an RTX 5060 Ti: MOSS-Image 26% and Krea 2 12% faster per step, after a 25 to 40 s warm-up. A block that fails to compile then runs uncompiled. Block swap turns it off unless Compile with block swap is on. Not for Wan 2.2 A14B beyond off and auto.",
+  "topics": [
+   "compile",
+   "memory-and-speed"
+  ]
+ },
+ "content_power": {
+  "long": "The power that bends the noise-level draw in `content` and `style` mode: sigma = u^p for content, 1 - u^p for style, where u is a uniform draw. Default 3. A higher power pushes the draws harder toward low noise (content) or high noise (style). It shows only with those two modes.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "copy_check": {
+  "long": "A copy detector (SSCD, about 99 MB, downloaded once) compares pictures with your training photos. It leaves out a self-training picture that copies a photo (same pose, outfit and background), because training on it teaches the photo again, not the person in a new scene. The probes log their closest photo too (Monitor: copy). Values: `auto` (the default: on with self-training), `on` (for any run with probes) or `off`. Turn it on for races: in one race the highest score was also the only run over the copy limit, memorising one photo. Before training, unless it is off, it also compares your training photos with each other and warns about near-duplicate pairs. Set the threshold with [Copy limit](setting:copy_max).",
+  "topics": [
+   "copy-check",
+   "near-duplicate-photos",
+   "likeness-probes"
+  ]
+ },
+ "copy_max": {
+  "long": "The SSCD cosine above which a picture counts as a copy of a photo. Default: 0.5 (a likely partial copy in diffusion memorization studies). Allowed 0.05 to 1, step 0.05. The limit is raised to the photos' own typical match among themselves plus 0.1 when they already look alike (one shoot, one room). The same limit also names pairs of near-duplicate training photos before training. Shown only when [Copy check](setting:copy_check) is not off.",
+  "topics": [
+   "copy-check",
+   "near-duplicate-photos"
+  ]
+ },
+ "crop_augment": {
+  "long": "**Auto crops** (`crop_augment`) adds a face crop and/or a bust crop of each picture that has a clearly detected face, as extra training items with templated captions. Values: `none` (default), `face`, `face+bust`. It needs insightface.\n\nA crop is skipped when it would be upscaled or would cover most of the picture. The measured identity recipe uses crops only when your photos are high-resolution: crops are never upscaled by default, and auto crops hurt when they had to be upscaled in one small test.",
+  "topics": [
+   "datasets",
+   "identity-training"
+  ]
+ },
+ "crop_augment_min_px": {
+  "long": "**Min crop px (0 = resolution)** (`crop_augment_min_px`) is the smallest crop side, in pixels of the original picture. Default 0, which uses the training resolution, so a crop is never upscaled.\n\nIt applies only with **Auto crops** on. Raise it to skip small crops.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "crop_augment_weight": {
+  "long": "**Crop sampling weight** (`crop_augment_weight`) is how often crops are drawn against the full pictures. Default 1.0, in steps of 0.1: 1 draws them equally often, 0.5 half as often.\n\nIt applies only with **Auto crops** on. The default draws crops and full pictures equally. The crops themselves are made by **Auto crops**, with their own size and skip settings.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "crop_bust_caption": {
+  "long": "**Bust crop caption** (`crop_bust_caption`) is the caption given to bust crops. Default `head and shoulders photo of {caption}`.\n\nIt uses the same placeholders as **Face crop caption**: `{caption}` is the picture's caption, `{raw}` the same without the trigger word, and `{trigger}` the trigger word. It applies only with **Auto crops** set to `face+bust`.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "crop_bust_scale": {
+  "long": "**Bust crop x face size** (`crop_bust_scale`) is the bust crop's side as a multiple of the face box's longer side, centred below the face. Default 5.0, in steps of 0.5.\n\nIt applies only with **Auto crops** set to `face+bust`. With the default 5, a face box 100 px on its longer side gives a bust crop 500 px on a side. The face crop has its own size, **Face crop x face size**.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "crop_face_caption": {
+  "long": "**Face crop caption** (`crop_face_caption`) is the caption given to face crops. Default `close-up portrait photo of {caption}`.\n\nPlaceholders: `{caption}` is the picture's caption, `{raw}` the same without the trigger word, and `{trigger}` the trigger word. It applies only with **Auto crops** on.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "crop_face_scale": {
+  "long": "**Face crop x face size** (`crop_face_scale`) is the face crop's side as a multiple of the face box's longer side. Default 2.5, in steps of 0.5.\n\nIt applies only with **Auto crops** on. With the default 2.5, a face box 100 px on its longer side gives a face crop 250 px on a side. The bust crop has its own size, **Bust crop x face size**.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "crop_skip_cover": {
+  "long": "**Skip crop covering > frac** (`crop_skip_cover`) skips any crop that would cover more than this share of the picture, because it would repeat the picture. Default 0.7, in steps of 0.05.\n\nIt applies only with **Auto crops** on. A crop that covers most of the picture adds nothing new, so it is dropped. The face crop has a second skip rule, **Skip face crop if face > frac**, for pictures that are already close-ups.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "crop_skip_face_frac": {
+  "long": "**Skip face crop if face > frac** (`crop_skip_face_frac`) skips the face crop when the face already covers more than this share of the picture, because the picture is a close-up. Default 0.15, in steps of 0.05.\n\nIt applies only with **Auto crops** on.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "dataset_dir": {
+  "long": "**Dataset folder** (`dataset_dir`) is the folder of pictures when only one dataset is used. Default `datasets/my_dataset`. It is used only when the **Datasets** list is empty. A config file with `datasets:` entries takes priority; a single `dataset_dir` still works.\n\nIn the interface you set it by picking a dataset in the dataset picker, not by typing the path. On Fleet, a local dataset folder can be uploaded first.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "datasets": {
+  "long": "**Datasets** (`datasets`) is the list of folders a run trains on. Each entry has a `path`, optional `resolutions` (megapixels; empty uses the run's) and `repeats` (how many times each image comes up per epoch, default 1). A dataset at 2 counts twice as much as one at 1.\n\nEach dataset caches its latents in its own `.rulz_cache`. If the list is empty, `dataset_dir` alone is used. The dataset rows can also carry a trigger and a **Control folder** (for FIBO edit training: a subfolder of the dataset, usually `control`).",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "delora_lambda": {
+  "long": "For the DeLoRA adapter only. Sets the size of each layer's change, measured in the frame scaled by the base weight's column norms. Default 15 (PEFT's default), minimum 0.01. **Alpha** does nothing for DeLoRA. PEFT trained DeLoRA at a learning rate of 1e-3, which is 10 to 100 times a LoRA's, so set the learning rate for that. DeLoRA learns each rank component's direction and its strength apart, and lambda caps the strength. The saved file is a plain LoRA that every loader reads. DeLoRA is untested on real weights.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "device": {
+  "long": "**Training GPU** (`device`) is the GPU that trains. Default `cuda:0`. Pick the one with the most memory.\n\nIt shows when **Multi-GPU** is off. With several GPUs, use **Devices**.\n\nTo use native FP4 for nvfp4 layers, pick the RTX 50 / Blackwell card here; GPUs without FP4 tensor cores always dequantize. The log says which GPUs run native.",
+  "topics": [
+   "multi-gpu",
+   "quantization"
+  ]
+ },
+ "devices": {
+  "long": "**Devices (first = primary)** (`devices`) lists the GPUs to use, separated by commas, for example `cuda:0,cuda:1`. The first is the primary. Default `cuda:0,cuda:1`.\n\nIt shows with **Multi-GPU** set to data parallel or model split, and replaces **Training GPU** then. With model split, give the faster GPU more blocks through **Split plan**.",
+  "topics": [
+   "multi-gpu"
+  ]
+ },
+ "dop_every": {
+  "long": "Runs the trigger-free pass of LoRA Isolation (DOP, the pass that holds the model to its own prediction) every this many steps. Default: 2, which is every other step. Minimum 1. The pass's weight is set by [DOP weight](setting:dop_weight).",
+  "topics": [
+   "lora-isolation"
+  ]
+ },
+ "dop_weight": {
+  "long": "The weight of the trigger-free pass in LoRA Isolation (DOP). That pass holds the model to its own prediction without your LoRA. Default: 2. Minimum 0, step 0.5. 0 turns the pass off. The pass runs every [DOP every N steps](setting:dop_every) steps.",
+  "topics": [
+   "lora-isolation"
+  ]
+ },
+ "dora": {
+  "long": "Weight-decomposed adaptation. Each layer's weight is split into a direction, which the adapter changes, and a magnitude per input channel, which trains on its own. Off by default; experimental. Works with LoRA, LoKr, LoHa and GLoRA. It is not available with OFT, BOFT, DeLoRA, PSOFT, HRA or the combined kinds, nor for Anima or SDXL. The file stores `dora_scale` keys that ComfyUI applies; diffusers cannot read them, and a DoRA file cannot be souped. Each step also computes the layer's norm from its full weight, so steps are about 30 to 40% slower (measured on Krea 2). The one small test run gap against plain AdamW was too small to count on.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "dp_balance": {
+  "long": "**Data parallel balance** (`dp_balance`) splits each step between GPUs of unequal speed. It applies with **Multi-GPU** set to data parallel. Values: `auto` (default), `grow`, `off`.\n\n- `auto` times each GPU in the first steps and splits a step's images by speed when that is at least 5% faster per image. The images per step stay the same. It needs several batches per step.\n- `grow` lets faster GPUs run more batches in the slowest one's time, so a step holds more images. Lower the steps to match.\n- `off` is lockstep: every step waits for the slowest GPU.\n\nThe log says what was measured and chosen.",
+  "topics": [
+   "unequal-gpus",
+   "multi-gpu"
+  ]
+ },
+ "element_boost": {
+  "long": "Experimental, untested on a real run. After Fizgig. Early in the run the chosen areas count several times as much in the loss, in boosted stretches with a normal stretch between them. Then it ends and the rest of the run trains as normal. Each picture is rescaled to mean 1. Regularisation pictures and pictures with no face found are left alone. It needs MediaPipe (parts maps, built once) and only boosts pictures trained at 0.75 MP or more. Default: off. Not with the region-weighted loss, region class weights, region steering, Hull's region gains or a parallel race. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. See [Boost](setting:element_boost_areas), [Weight](setting:element_boost_weight) and the cycle and end settings.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "element_boost_areas": {
+  "long": "Which areas **Element boost** ([element_boost](setting:element_boost)) counts more. Choices: face and hair (`face,hair`, the default, Fizgig's 'Face and hair'), face only, hair only, face, hair and body skin (`face,hair,skin`), or body skin only. Shown only when the element boost is on. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "element_boost_cycle_off": {
+  "long": "How many normal stretches follow each run of boosted stretches in **Element boost** ([element_boost](setting:element_boost)). Default: 1. Minimum 0; 0 means boosted throughout. Fizgig uses 3 boosted then 1 normal. See [Boosted stretches](setting:element_boost_cycle_on) for how long a stretch is. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "element_boost_cycle_on": {
+  "long": "How many boosted stretches run in a row in **Element boost** ([element_boost](setting:element_boost)) before the normal ones. Default: 3 (Fizgig: 3 then 1). Minimum 1. With an end limit set, a stretch is that limit cut into 12 equal blocks of steps (an epoch at most). With no limit, a stretch is an epoch. Normal stretches: [Normal stretches](setting:element_boost_cycle_off). Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "element_boost_until_epochs": {
+  "long": "The epoch after which **Element boost** ([element_boost](setting:element_boost)) ends. The boost ends after this epoch or after the step limit, whichever comes first. Default: 12 (Fizgig: 12 epochs or 600 steps). 0 means no limit. A resumed run carries on the same schedule. See [Ends after step](setting:element_boost_until_steps). Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "element_boost_until_steps": {
+  "long": "The step after which **Element boost** ([element_boost](setting:element_boost)) ends. The boost ends after this step or after the epoch limit, whichever comes first. Default: 600. Step 50, 0 means no limit. With a limit, a boosted or normal stretch is this window divided by 12 steps (an epoch at most). See [Ends after epoch](setting:element_boost_until_epochs). Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "element_boost_weight": {
+  "long": "The loss weight of the boosted areas in **Element boost** ([element_boost](setting:element_boost)). Default: 9 (Fizgig used 9). Allowed 0 to 20, step 0.5. 0 trains the areas not at all. Each picture is rescaled to mean 1, so the weight sets the boosted areas against the rest. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "ema_on_cpu": {
+  "long": "Where the weight average's fp32 copy of the adapter lives. Auto (default): in system memory when it is 256 MiB or more, or 32 MiB or more with block swap. On: always in system memory. Off: always on the card. The numbers are the same; the update runs on a CPU thread while the next step trains. In system memory it saves up to about 1 GB on the card. It matters for LoKr, high ranks, or when blocks are swapped.",
+  "topics": [
+   "weight-average",
+   "block-swap"
+  ]
+ },
+ "enable_buckets": {
+  "long": "**Aspect-ratio buckets** (`enable_buckets`) trains each picture at the size nearest its own shape, at about the resolution's pixel count. A centre crop trims the rest. Default on. Off centre-crops every picture to a square.\n\nThe bucket sides are limited by **Smallest bucket side** (default 512 px) and **Largest bucket side** (default 2048 px), which are config-file settings.",
+  "topics": [
+   "datasets",
+   "training-resolutions"
+  ]
+ },
+ "eva_batches": {
+  "long": "Used only when **LoRA start** (`lora_init`) is EVA. The most batches the start pass reads, default 32, range 2 to 512. The pass stops sooner once every layer's directions have settled (see **EVA settle tau**). Each batch is one forward pass with no gradient, so the cost is small next to training.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "eva_rho": {
+  "long": "Used only when **LoRA start** (`lora_init`) is EVA. A layer may take up to rank times rho directions. The total rank stays the same, so the layers that explain the most variance get the rank. Default 2, range 1 to 8. A value of 1 keeps every layer at the LoRA rank (no redistribution). A [configuration race](topic:configuration-race) needs 1.",
+  "topics": [
+   "adapters",
+   "configuration-race"
+  ]
+ },
+ "eva_tau": {
+  "long": "Used only when **LoRA start** (`lora_init`) is EVA. A layer has settled when its directions from one batch to the next have a cosine of at least this value. Default 0.99, range 0.5 to 1. A lower value settles sooner, on rougher directions. The start pass ends when every layer has settled or **EVA batches** is reached.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "eva_whiten": {
+  "long": "Used only when **LoRA start** (`lora_init`) is EVA. Off by default. When on, each direction is divided by the square root of its singular value, so a layer's directions start at equal scale instead of unit length.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "experiment": {
+  "long": "A name that groups runs so **Compare** can set them side by side (the classic UI lists them under Previous Runs > Experiments). It only tags the run: training does not change. The limit is 80 characters. Default: empty.\n\nAn experiment repeats each configuration with several training seeds, because runs of the same settings differ by several points and one run cannot tell a better setting from luck. Give every run of the experiment the same **Experiment** name, one **Arm** name per configuration, and a different **Seed** for each run. The other way to make one is to tick finished runs and use Queue again with Seeds such as `1-4` and an experiment name (since 4.16.0).\n\nThe experiment view then gives each arm's mean, spread and 95% interval, and a verdict against the baseline arm.",
+  "topics": [
+   "configuration-race",
+   "previous-runs"
+  ]
+ },
+ "experiment_arm": {
+  "long": "Which configuration of the experiment this run is. Runs with the same arm name are repeats of one configuration: give each repeat a different **Seed**. It only tags the run; training does not change. The limit is 80 characters. Default: empty.\n\nA run with an empty arm is listed under (no arm). When you make an experiment with Queue again, each ticked run becomes one arm: it keeps its own arm name if it has one, otherwise its label cut to 40 characters.\n\nSet **Experiment** as well, or the run is not grouped with the others.",
+  "topics": [
+   "configuration-race",
+   "previous-runs"
+  ]
+ },
+ "expert_switch_every": {
+  "long": "For Wan 2.2 A14B only. It is the number of optimizer steps spent on one expert before the trainer swaps to the other. Default 10, minimum 1.\n\nIt is used only when **Experts to train** (`wan_experts`) is `both`. With both experts, each expert gets about half the run's steps. Raise it for longer stretches on one expert; lower it to alternate more often. The source gives no measured advice on the value, so change it only with a reason.\n\nIt is ignored for every other family.",
+  "topics": [
+   "wan-2-2-a14b"
+  ]
+ },
+ "face_det_size": {
+  "long": "The face detector's input size in pixels, as a square. Every picture is scaled to it first. Default: 640.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "face_gold": {
+  "long": "A second face recognizer, AdaFace or FaceNet (downloaded once), scores every probe face too. Nothing trains on it, so it can judge a run that trains against the probes' own ArcFace: the reward stage, the identity loss on its arcface backend, and identity alignment. Values: `auto` (the default: AdaFace, when training against ArcFace and for the probe noise check), `off`, `adaface` (always) or `facenet` (always; the gold scorer before 3.14.0). FaceNet cannot judge when the identity loss trains on FaceNet. The Monitor draws it as a dashed line; ArcFace pulling away from it is the warning sign. By default its score replaces ArcFace's in the best-checkpoint, early-stop and race decisions: see [Best checkpoint, early stop and race follow it](setting:face_gold_select).",
+  "topics": [
+   "gold-face-scorer",
+   "likeness-probes"
+  ]
+ },
+ "face_gold_select": {
+  "long": "On (the default): with the gold scorer on, its face score replaces ArcFace's in the combined score that keeps the best checkpoint, stops early and ranks a race. The lr control and the face/body curriculum keep ArcFace. Off: the gold score is only logged and drawn next to ArcFace. Shown only when [Gold face scorer](setting:face_gold) is not off. Nothing ever trains on the gold scorer, so it is the honest judge.",
+  "topics": [
+   "gold-face-scorer",
+   "likeness-probes"
+  ]
+ },
+ "face_loss_weight": {
+  "long": "The loss weight of the face region in the region-weighted loss. Default: 3.0. Step 0.5. Higher values make training pay more attention to the face. Works with [Person weight](setting:body_loss_weight) (1.5) and [Background weight](setting:background_loss_weight) (0.3). The face region is the face box, widened by [Face box margin](setting:face_margin).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "face_margin": {
+  "long": "How far the face box is widened on each side, as a share of its own width and height. Default: 0.25, which is 25%. Step 0.05. The face region is used by the region-weighted loss.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "face_model": {
+  "long": "The InsightFace pack that the face score embeds with: probes, samples, reward and self-training. Choices: ArcFace R50 (`buffalo_l`, the default) or ArcFace R100 (`antelopev2`, glintr100, about 360 MB, downloaded once). On one test set R100 showed training progress about 1.4x as clearly, with less seed noise. The dataset's face analysis, identity alignment and the identity loss stay on `buffalo_l`. Scores of the two models are not comparable across runs.",
+  "topics": [
+   "likeness-probes",
+   "identity-training"
+  ]
+ },
+ "face_provider": {
+  "long": "Whether the face model (InsightFace, run through onnxruntime) runs on the `cpu` (the default) or on `cuda` (the GPU).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "face_refs": {
+  "long": "Pictures or folders of the person's face, one path per line. The likeness score compares the probes' faces against them. The largest face in each picture is the reference identity. Default: empty. Use a few clear pictures of the person; a folder uses the pictures in it.",
+  "topics": [
+   "likeness-probes",
+   "identity-training"
+  ]
+ },
+ "face_scale_curve": {
+  "long": "Bends the face score so it starts slower and leaves room to keep improving. The face score is its position on the scale raised to this power. Default: 1.5. Minimum 1; 1 is linear (the old scale). With the defaults (span 1.35, curve 1.5) your references' own face level reads about 64. Shown only when likeness normalizing is on. See also [Body scale curve](setting:body_scale_curve) and [Face scale span](setting:face_scale_span).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "face_scale_span": {
+  "long": "How far above a stranger the face's 100 sits, compared with your references. An ArcFace cosine saturates: a decent likeness already matches your references, so the face read about 90 while the body read about 50 for pictures that looked equally close. The face's 100 sits this many times as far above a stranger as your references do. Default: 1.35. Minimum 1; 1 means the references themselves (the old scale). Shown only when likeness normalizing is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "face_weight": {
+  "long": "How much the face counts in the combined likeness score. Default: 0.7. Minimum 0, step 0.1. The combined score mixes it with [Body weight (combined score)](setting:body_weight) (default 0.3). The best-checkpoint, stop and lookahead decisions follow this combined score. With the `keel_fb` or `keel3_fb` optimizer, set the face and body weights equal.",
+  "topics": [
+   "likeness-probes",
+   "optimizers"
+  ]
+ },
+ "finetune": {
+  "long": "Trains the target layers' own weights instead of an adapter, then extracts a LoRA from the changes at each save. One window of layers at a time is held in fp32, trained for a few epochs, then written back. Off by default. Needs a much lower learning rate (1e-5; the switch sets it with adafactor) and a long run. Not available for Anima, SDXL or Wan 2.2 A14B. Not with a race, data parallel, torch.compile, the weight average, training states or the region prior. The LoRA settings (rank and so on) are not used while it is on; the extract ranks are set separately.",
+  "topics": [
+   "full-fine-tune",
+   "adapters"
+  ]
+ },
+ "finetune_anchor": {
+  "long": "Only with fine-tune. After each step the weights move this much times the learning rate back toward the original model's: a bounded drift (Preserve and Personalize, ICLR 2026), measured above an unheld fine-tune in likeness and prompt-following. Default 0.01; 0 turns it off. It replaces weight decay, which would shrink the model's own weights toward zero. It keeps the window's original weights on the GPU, 1 to 2 bytes each.",
+  "topics": [
+   "full-fine-tune",
+   "adapters"
+  ]
+ },
+ "finetune_extract_ranks": {
+  "long": "Only with fine-tune. The LoRA rank, or several ranks separated by commas such as 64, 128, extracted at every save. Default 64. Each save makes one LoRA per rank, from the deltas, at the end of a cycle. Rank 64 was indistinguishable from the full checkpoint in Fizgig's tests. To extract at other ranks later, save the deltas and use `python -m rulztrainer.extract_finetune`.",
+  "topics": [
+   "full-fine-tune",
+   "adapters"
+  ]
+ },
+ "finetune_reserve_gb": {
+  "long": "Only with fine-tune. VRAM kept out of the windows for activations and fragmentation, in GB. Default 0, which means automatic: 3 GB plus 3 GB per megapixel.",
+  "topics": [
+   "full-fine-tune",
+   "adapters"
+  ]
+ },
+ "finetune_resume": {
+  "long": "Only with fine-tune. Optional path to a `<job>_finetune.safetensors` delta file saved earlier by **Also save the deltas**. The fine-tune continues from those deltas. Leave empty to start from the model as loaded.",
+  "topics": [
+   "full-fine-tune",
+   "adapters"
+  ]
+ },
+ "finetune_rotate_epochs": {
+  "long": "Only with fine-tune. How many epochs each window of layers trains before the next window. A cycle trains every window once. Default 1 (Fizgig's value), minimum 0.05. A cycle ends with the LoRA extraction, so a saved file always has every layer trained alike.",
+  "topics": [
+   "full-fine-tune",
+   "adapters"
+  ]
+ },
+ "finetune_save_delta": {
+  "long": "Only with fine-tune. Also writes `<job>_finetune.safetensors`: the fine-tune's changes at 2 bytes per trained weight (about 10 GB for MOSS). Off by default. Use the file to continue the fine-tune later (**Continue from deltas**) or to extract a LoRA at other ranks with `python -m rulztrainer.extract_finetune`.",
+  "topics": [
+   "full-fine-tune",
+   "adapters"
+  ]
+ },
+ "finetune_step_in_backward": {
+  "long": "Only with fine-tune and the adafactor optimizer. Each layer steps as soon as its gradient is complete, and the gradient is freed. A window then needs about 7 bytes per weight instead of 10, so fewer windows make a cycle (after ai-toolkit). Off by default. The update is Adafactor's own, but **Max grad norm** is not applied, gradient accumulation must be 1, and a layer whose gradient is not finite sits that step out while the others step. Untested on a GPU: compare a short run with it off.",
+  "topics": [
+   "full-fine-tune",
+   "adapters"
+  ]
+ },
+ "finetune_window_gb": {
+  "long": "Only with fine-tune. How much VRAM one window may hold: fp32 weights, gradients and optimizer state, in GB. Default 0, which means automatic: the free VRAM after the model loads, less the activation reserve.",
+  "topics": [
+   "full-fine-tune",
+   "adapters"
+  ]
+ },
+ "flip_augment": {
+  "long": "**Horizontal flip augment** (`flip_augment`) mirrors each picture half the time, from a second cached latent, so the cache doubles. Default off.\n\nLeave it off when the subject has a one-sided mark such as a mole or a tattoo, or when an object is not symmetric (text, a logo).",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "folder_repeats": {
+  "long": "**Repeats from folder names** (`folder_repeats`) is kohya style: a picture inside a sub-folder named like `10_portraits` trains 10 times per epoch, times its dataset's own repeats. Default off.\n\nThe nearest folder named that way below the dataset's folder counts. The dataset folder itself never does. It is not applied to the regularisation folder.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "fused_lora": {
+  "long": "For a plain LoRA on int8 layers only (not DoRA, LoKr or OFT): adds the LoRA inside the int8 layer's own kernels, its up projection in the forward's rescale pass and its input gradient in the backward's grad_x GEMM. The same result up to rounding, a little less memory traffic per layer. Off: the LoRA runs as separate matmuls. Untested on a GPU so far. Shows only with int8 compute on.",
+  "topics": [
+   "memory-and-speed"
+  ]
+ },
+ "gradient_accumulation": {
+  "long": "Passes added up before each optimizer step, for a bigger effective batch without more memory. Default 1. Keel's Consensus gate needs 2 or more, because it compares the gradients of a step's micro-batches. One step holds Batch size x Grad accumulation pictures.",
+  "topics": [
+   "training-length"
+  ]
+ },
+ "gradient_checkpointing": {
+  "long": "Runs each block's forward a second time during the backward pass, so its activations need not be kept: much less memory for more compute. On by default. Leave it on unless memory is plentiful. Block swap, activation offloading, kept blocks and Keep attention outputs all need it. SDXL's checkpointing is all or nothing.",
+  "topics": [
+   "memory-and-speed",
+   "block-swap"
+  ]
+ },
+ "holdout_images": {
+  "long": "Experimental. Keeps N photos, and every crop made from them, out of training. They are spread evenly through the set by file name. Once an epoch the model is run on them at three fixed noise levels and compared with the training pictures: what the model learns on photos it never trained on, it has learned of the subject and not of the photos. The gap to the training pictures is memorising. Default: 0 (none). Needs at least 10 photos, and at most a fifth held out; 2 or 3 of a set of 20 or more is typical. A held-out photo that nearly matches a training photo is not unseen. Sweeps every epoch unless set otherwise. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Related: [Keep the held-out best](setting:holdout_track_best) and [Stop after N sweeps](setting:holdout_patience).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "holdout_patience": {
+  "long": "Ends training when the held-out subject score has not improved for this many sweeps in a row. Default: 0, which never stops. With two or three held-out photos that score rests on very few pictures, so a small number can stop a run too early. Needs [Hold out N photos](setting:holdout_images) above 0. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "holdout_track_best": {
+  "long": "Saves `<job>_holdout_best.safetensors` whenever the held-out photos' subject score (face, hair and skin together) reaches a new best. Default: off. Needs [Hold out N photos](setting:holdout_images) above 0. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "hull_betas": {
+  "long": "Hull's momentum and second-moment decay rates, as two numbers. Default 0.9, 0.99. It has no control in the classic UI; it is set in the config file. Applies to the `hull` optimizer only.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "hull_clip": {
+  "long": "Hull's per-channel RMS clip in its balanced frame. It replaces the gradient-norm clip, so Max grad norm is ignored with Hull. Default 5.0. Config file only.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "hull_damping": {
+  "long": "Damping of Hull's Gram matrices, as a fraction of their mean eigenvalue. Default 1e-6. Config file only.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "hull_face_safe": {
+  "long": "With Hull body regions on `parts`: the gained excess cannot undo the face's part of a step. On by default. Config file only.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "hull_factor_cap": {
+  "long": "The most a Hull step may move a factor, as a share of its balanced norm. Default 0.2. Config file only.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "hull_gain_background": {
+  "long": "With Hull body regions on `parts`: the background's gain, at most 1. Default 1.0. The face, text, hair and clothing stay at 1. Config file only.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "hull_gain_body": {
+  "long": "With Hull body regions on `parts`: how much harder body cells push the update. 1 changes nothing. Default 1.5, range 0.5 to 2. The gain is flat across noise levels. In races on one set the body gain did not help the body.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "hull_gain_max": {
+  "long": "Hull's largest region gain, and with it the safety cap. Default 2.0. Config file only.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "hull_ns_iters": {
+  "long": "Newton-Schulz iterations Hull uses per matrix root. Default 30. Config file only.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "hull_regions": {
+  "long": "Off by default. `parts` finds skin, hair and clothes in each photo and pushes the Hull update harder on body skin and the body's outline; the face keeps its own share. It is experimental: in two races on one set it did not improve the body, so leave it off unless you are testing it. It scans the photos once, turns torch.compile off, and refuses flip augmentation, region-weighted loss and data parallel.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "hull_retreat": {
+  "long": "With Hull body regions on `parts`: a tensor whose gains oppose its gradient for a probe interval has its excess multiplied by this. It never rises. Default 0.5. Config file only.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "hull_rho": {
+  "long": "How far each Hull step moves a layer, as a share of that layer's own weight. It is required: the default 0 is not a working value. Start at 0.0002: in races on one set it matched AdamW 8-bit, and 0.0001 scored clearly lower without copying less (`docs/keel-test-results.md`). Runs vary a lot, so watch the copy score. The learning-rate schedule acts on it. Hull is experimental.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "hull_ring_cells": {
+  "long": "With Hull body regions on `parts`: the half width of the body's silhouette ring, in 16 px cells. Default 1. Config file only.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "hull_safety_cap": {
+  "long": "The cap on Hull's realised step, in steps of Hull step. 0 (default) means automatic: 2 times the larger of 1 and Hull largest gain. Config file only.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "hull_state_dtype": {
+  "long": "The number format of Hull's momentum. Default `fp32`; `bf16` is ignored with a warning. Config file only.",
+  "topics": [
+   "optimizers-hull",
+   "optimizers"
+  ]
+ },
+ "id_align": {
+  "long": "Experimental. Identity feature alignment (REPA pointed at identity). After one block, the image tokens inside the face box are averaged and a small projector maps them onto that photo's ArcFace embedding. This gives identity feedback at every noise level, without the identity loss's decode. The projector is thrown away, so the LoRA file is the same. Default: off. It trains against ArcFace, so the probes add AdaFace as a held-out second score ([Gold face scorer](setting:face_gold), auto). First GPU only. Not in a full fine-tune or a parallel race. Not available for SDXL, LTX-2.3, LTX-2.5 or Wan 2.2 A14B. No gain showed in the one test (29.3 combined on one seed of one small Krea 2 set, below its own base 37.1). Choose the block with [Block](setting:id_align_layer); the strength is set elsewhere with the identity weight.",
+  "topics": [
+   "trigger-attention-identity-alignment",
+   "identity-training",
+   "gold-face-scorer"
+  ]
+ },
+ "id_align_layer": {
+  "long": "The block whose output is aligned by the face and body alignment options ([id_align](setting:id_align), [body_align](setting:body_align)). Default: -1, which picks one for you: a third of the model's depth. Minimum -1. Only used when one of the alignment options is on. Experimental.",
+  "topics": [
+   "trigger-attention-identity-alignment",
+   "identity-training"
+  ]
+ },
+ "id_align_weight": {
+  "long": "How strongly the identity alignment of **Align the face tokens with the photo's identity** ([id_align](setting:id_align)) counts in the loss. Default: 0.05. Minimum 0, step 0.01. Only used when identity alignment is on. Experimental.",
+  "topics": [
+   "trigger-attention-identity-alignment",
+   "identity-training"
+  ]
+ },
+ "id_loss_backend": {
+  "long": "Which face model the identity loss trains against. `arcface` (the default) is the probe metric itself (run through onnx2torch). `facenet` is independent of the probe. With the ArcFace backend the probes' own scorer becomes the training target, so the probes add AdaFace as a held-out second score ([Gold face scorer](setting:face_gold), auto). With the FaceNet backend ArcFace stays the judge, but FaceNet cannot then act as the gold scorer. Only used when [Identity loss weight](setting:id_loss_weight) is above 0.",
+  "topics": [
+   "identity-training",
+   "gold-face-scorer"
+  ]
+ },
+ "id_loss_every": {
+  "long": "Applies the identity loss to every k-th eligible sample. Default: 1, which uses all of them. Minimum 1. Only used when [Identity loss weight](setting:id_loss_weight) is above 0. A higher number applies the loss to fewer samples.",
+  "topics": [
+   "identity-training"
+  ]
+ },
+ "id_loss_margin_cells": {
+  "long": "How many latent cells of context are decoded around the face box for the identity loss. A cell is 16 px. Default: 2. Minimum 0. Only used when [Identity loss weight](setting:id_loss_weight) is above 0.",
+  "topics": [
+   "identity-training"
+  ]
+ },
+ "id_loss_min_face_cells": {
+  "long": "Faces whose box is smaller than this many latent cells (16 px each) on its short side are skipped by the identity loss. Default: 4. Minimum 1. Only used when [Identity loss weight](setting:id_loss_weight) is above 0.",
+  "topics": [
+   "identity-training"
+  ]
+ },
+ "id_loss_random_ref": {
+  "long": "Uses one random reference face per step instead of the mean reference embedding. Default: on. Off compares each step with the average of the references. Only used when [Identity loss weight](setting:id_loss_weight) is above 0.",
+  "topics": [
+   "identity-training"
+  ]
+ },
+ "id_loss_sigma_max": {
+  "long": "The highest noise level (0 to 1) the identity loss applies at. Noisier samples skip it, because only low-noise samples let the predicted clean picture show a recognisable face. Default: 0.35. Step 0.05. Only used when [Identity loss weight](setting:id_loss_weight) is above 0.",
+  "topics": [
+   "identity-training"
+  ]
+ },
+ "id_loss_weight": {
+  "long": "Adds a face-recognition score to what training minimises. It decodes the face the model predicts during training and adds a term of weight x (1 - cosine between the face embedding and the reference), so the LoRA is pulled straight toward your references. Default: 0, which is off. The applied weight is capped at 0.5 (the field allows 0 to 0.5, step 0.05); 0.2 is the tested weight. Experimental. It hurt on a full run on one small Krea 2 set: 0.2 gave 27.5 combined against about 31 plain and 37.1 for its own base; ArcFace read 7.7 points over the held-out FaceNet and the body fell to 8.7. It costs peak memory (8.0 GB against 6.05 GB) and about 7% slower steps. Needs face references. Not in a parallel race. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Other settings: [Backend](setting:id_loss_backend), [Max sigma](setting:id_loss_sigma_max).",
+  "topics": [
+   "identity-training",
+   "gold-face-scorer"
+  ]
+ },
+ "int8_backward": {
+  "long": "For int8 layers. `int8` (default since 4.33.0) also quantizes the gradient per token and multiplies it with the int8 weight: about 1% gradient error, saves the bf16 weight copy in backward, and measured 13 to 18% less step time on an RTX 5090. A 2026-12-02 Krea 2 likeness race showed no loss, within noise. `bf16` is exact: the weight is widened to bf16 for the gradient.",
+  "topics": [
+   "memory-and-speed"
+  ]
+ },
+ "int8_matmul": {
+  "long": "For `int8` and `int8_convrot` layers. W8A8 (default, on) quantizes the activations per token to int8 and multiplies them with the stored int8 weight (`torch._int_mm`), so the weight is never dequantized: about 1.2 to 1.5x faster than bf16 and far faster than the dequantize path, at under 1% extra forward error. Off dequantizes to bf16, the old slow path, kept for A/B comparison. nvfp4 layers have their own setting.",
+  "topics": [
+   "memory-and-speed"
+  ]
+ },
+ "isolation": {
+  "long": "Keeps the person's face off everyone else in the picture. A character LoRA tends to put its subject's face on other people. LoRA Isolation (after Fizgig) does four things: it also trains every photo whose caption names a subject without its trigger word, held to what the model draws without the LoRA (DOP); it fuses the trigger into one word (you then prompt with it joined, for example gweltman); it adds pictures of the subject next to a generated stranger (side-by-sides); and it balances the subjects. Needs a trigger word, and you must prompt with the joined word. It downloads a set of stranger pictures. Costs about 1.5x the training time over a run (Fizgig; about 2x per isolation step here). Default: off. Experimental. Not with a full fine-tune or a parallel race. Not available for Wan 2.2 A14B. Fizgig on Krea 2: strangers read as the subject in 48 of 50 pictures without it and 0 of 50 with it, while the subject's own likeness held (0.77 to 0.78). In RulZ AI Trainer likeness was unsettled on one small set, and copy reached 0.68, so check for memorising.",
+  "topics": [
+   "lora-isolation",
+   "identity-training"
+  ]
+ },
+ "isolation_balance": {
+  "long": "Repeats smaller subject datasets so each trains about as often as the largest. Default: on. Only matters when LoRA Isolation ([isolation](setting:isolation)) trains several subjects.",
+  "topics": [
+   "lora-isolation"
+  ]
+ },
+ "isolation_class": {
+  "long": "What the subject is (man, woman, dog), for a single dataset folder. With several datasets, each row's 'Is a' field is used instead. Default: empty, so the subject comes from the captions (the box shows 'from captions'). Used by LoRA Isolation ([isolation](setting:isolation)) to pick the stranger pictures.",
+  "topics": [
+   "lora-isolation",
+   "datasets"
+  ]
+ },
+ "isolation_keep_optimizer": {
+  "long": "Experimental, untested. Off (the default): an Automagic or Keel pick trains with AdamW under LoRA Isolation (at the learning rate when it is 1e-3 or less, else 2e-4), and its min and max lr do nothing. On: it trains as picked, within its min and max lr. On Automagic the pull-back every other step drove the rate to its floor. Keel has not been measured, so watch the lr in the log. Only matters when [LoRA Isolation](setting:isolation) is on.",
+  "topics": [
+   "lora-isolation",
+   "optimizers"
+  ]
+ },
+ "isolation_kind": {
+  "long": "Whether the subject is a person, a thing or a style, for a single dataset. Choices: `auto` (the default), `person`, `thing` (shown as animal / thing) or `style`. With several datasets, each entry's own kind is used. Used by LoRA Isolation ([isolation](setting:isolation)).",
+  "topics": [
+   "lora-isolation",
+   "datasets"
+  ]
+ },
+ "isolation_pair_weight": {
+  "long": "The loss weight of the side-by-side pictures (a training photo next to a stranger) that LoRA Isolation adds. Default: 2.0. Minimum 0, step 0.5. Set how many pictures with [Side-by-sides per person](setting:isolation_pairs).",
+  "topics": [
+   "lora-isolation"
+  ]
+ },
+ "isolation_pairs": {
+  "long": "How many side-by-side pictures LoRA Isolation makes per person subject. Each shows a training photo next to a stranger. Default: 16. Minimum 0. Experimental. Their loss weight is set by [Their weight](setting:isolation_pair_weight).",
+  "topics": [
+   "lora-isolation"
+  ]
+ },
+ "job_name": {
+  "long": "Names the run. Its files are saved in the output folder, in a folder of this name. The LoRA is `<job name>.safetensors`. Default `my_lora`. Queue again with several seeds names each run `<job>_s<seed>`.",
+  "topics": [
+   "getting-started",
+   "previous-runs"
+  ]
+ },
+ "keel_band_weights": {
+  "long": "A multiplier on the step's update per noise band. Empty (default) is 1 everywhere. `identity` is a hump over the face bands, sigma 0.12 to 0.5. `subject` is a plateau over the face's and the body's bands alike, sigma 0.18 to 0.82, meant for `keel_fb` and `keel3_fb`. Or give one number per band, comma-separated (as many as Noise bands).",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_bands": {
+  "long": "Splits the noise level (logit sigma -4 to 4) into this many bands. Each weight tensor keeps the gradient power it sees per band, so the quiet bands, where the face forms, are not drowned by the loud ones. Default 8, range 1 to 64; 1 turns it off. It needs Paired sigma or one micro-batch per step.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_body_weight": {
+  "long": "For `keel_fb` and `keel3_fb`: the weight of the body's tokens against the face's in the token gain. 1 (default) is equal; 0 is face only; range 0 to 4. It needs Face gain above 0: without it the `_fb` names differ from the plain versions by the consensus vote alone. Set the probes' face and body weights equal too.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_cautious": {
+  "long": "Zeroes a preconditioned gradient element that points against the raw gradient (Cautious Optimizers, ICLR 2026), so the step never climbs the loss along a weight. On by default. The kept share is logged every 250 steps; if it falls well under 1, raise Gauge eps. Keel family only.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_consensus": {
+  "long": "Scales each weight's update by how many of the step's gradients agree on its sign, so what every photo shares (the face) moves and what varies (outfit, background, light) moves less. 0 is off; 1 lets only unanimous elements move. Default 0.5. It needs gradient accumulation of 2 or more.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_consensus_mode": {
+  "long": "How the step's gradients vote on an element. `sign`: one vote per micro-batch, 1 byte per weight for the step. `magnitude`: votes weighted by gradient size, so a photo that says little about a weight barely votes, at 4 bytes per weight. `auto` (default): sign for `keel` and `keel3`, magnitude for `keel_fb` and `keel3_fb`. It only matters while the Consensus gate is above 0.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_consensus_power": {
+  "long": "The exponent on the consensus gate's agreement share. Higher is stricter on partial agreement: at 2 (default), a 3-of-4 split counts as 0.25 agreement, before the floor. Range 0.1 to 8. It only matters while the Consensus gate is above 0.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_face_gain": {
+  "long": "Scales each LoRA pair's step by how much of its gradient comes from the face's tokens, against the median pair, so the weights that serve the face move more and the background's less. 0 (default) is off; try 0.5. It needs region maps with faces. `keel_fb` and `keel3_fb` measure the body's tokens too (Body weight). Not available on SDXL, LTX-2.3, LTX-2.5 or Wan 2.2 A14B (must stay 0).",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_face_gain_beta": {
+  "long": "How much of the previous face gain each step keeps (an exponential moving average). Default 0.9, range 0 to 0.99. At 0.9, one batch without a face barely moves it. Used only when Face gain is above 0.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_face_gain_max": {
+  "long": "The limit of the face gain: it stays within 1 / limit and the limit. Default 2.0, range 1 to 10. A smaller limit keeps the weights serving the face from being pushed far from the rest. Used only when Face gain is above 0.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_gauge": {
+  "long": "Scales each LoRA pair's gradient by the other factor's r x r Gram (Riemannian preconditioned LoRA), so the update does not depend on how the change is split between `lora_down` and `lora_up`, and neither factor takes it all. On by default. LoKr, LoHa, GLoRA, OFT, BOFT and HRA have no pairs, so nothing happens there (the LoRA part of a combined kind does get it). Keel family only.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_gauge_eps": {
+  "long": "The gauge preconditioner's floor, as a fraction of the larger Gram's mean diagonal. Default 0.01, range 0.0001 to 1. The factor that is still small (`lora_up` starts at zero) is scaled by about the identity until it has grown. Raise it if the cautious mask's kept share in the log falls well under 1.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead": {
+  "long": "Anchors the weights each time a probe sets a new best likeness. After the grace probes without a gain, the weights are pulled part of the way back toward the anchor and the learning rate is cut. It needs likeness probes with face references. Off by default. The settings that follow it (grace, pull-back, rate factor, pull to lr, lock) only matter while it is on.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_grace": {
+  "long": "Likeness probes without a gain before a lookahead pull. Default 2, range 0 to 20. The count starts over after a pull or an accept. A larger value waits longer before pulling back.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_lock": {
+  "long": "After a lookahead pull, Max lr becomes the pulled rate for the rest of the run, so the rate can only drop or hold: start high, then finish low once likeness stops improving. Kept across a resume. Off by default.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_lr": {
+  "long": "The learning-rate multiplier at each lookahead pull, within the Automagic limits. Default 0.7, range 0.1 to 1. It is used when **Pull to lr** is 0.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_lr_to": {
+  "long": "At each lookahead pull, set the learning rate to this value instead of multiplying it. 0 (default) uses the Pull lr factor. The value can be below the start rate; below Min lr lands on Min lr; it must be below Max lr.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_pullback": {
+  "long": "How far a lookahead pull moves the weights toward the anchor. 1 is all the way. Default 0.5, range 0.05 to 1. Applies only with Lookahead on.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_pair_sigma": {
+  "long": "Gives all of a step's micro-batches (and the DOP pass) one noise level, so the step's gradient sits in one noise band. That is what the noise bands need, and it makes the micro-batches comparable. On by default. Keel family only.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keep_checkpoints": {
+  "long": "Keeps only this many of the step checkpoints (the LoRA or LoKr files saved every N steps). Each new one deletes the oldest. Default 0 keeps every one. The final file, the best-likeness file and a race's dropped files are never deleted.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "keep_states": {
+  "long": "How many training-state folders to keep. The oldest are deleted first. Default 1; 0 keeps all. Each state takes about 3 times the size of the LoRA in fp32.",
+  "topics": [
+   "training-states"
+  ]
+ },
+ "learning_rate": {
+  "long": "How far each step moves the adapter. Default 1e-4, a usual value for a LoRA with AdamW or Muon. Raise it for a faster, riskier run; lower it if the LoRA overcooks (loses prompt-following, or the likeness peaks and then falls). Automagic and Keel only start from this value and tune their own rate. Hull uses its own Hull step instead. With `prodigyplus` the box is a multiplier locked to 1.0. A full fine-tune needs a much smaller rate: the switch sets 1e-5 with adafactor, because the weights themselves move.",
+  "topics": [
+   "optimizers",
+   "training-length"
+  ]
+ },
+ "likeness_best_any_rise": {
+  "long": "Off (the default): a best checkpoint (overall, face, body) is replaced only when the smoothed score beats it by more than the noise band, so the file does not churn on noise. The log can then show a probe slightly above 'best' (for example 35.1 against best 34.1 with a 1.0 band) without a new save. On: any higher smoothed score replaces it, so the file is always the highest score seen, even by a hair. Either way, early stop and the resolution step-up count only a rise beyond the noise band as progress. See [noise band](setting:likeness_noise_band).",
+  "topics": [
+   "likeness-probes",
+   "probe-noise-check"
+  ]
+ },
+ "likeness_best_min_kept": {
+  "long": "Experimental, unit-tested only. Reads the prompt check: a probe whose renders keep their prompt's frame in less than this share (in the prompt that drifted most, against the step-0 probe) cannot set a new best checkpoint, overall, face or body. It stops a best from resting on a body score taken from the two renders of eight that still show a body. Default: 0, which is off. Allowed 0 to 1, step 0.05. 0.5 means at least half the renders must still be on-prompt. Needs a probe whose frame is known (a Face / Body probe should show).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "likeness_curriculum": {
+  "long": "Experimental. Weights the face and body datasets and the noise levels by the gap between the face and body scores: the face/body curriculum (dataset weighting plus timestep bias). Default: off. It follows the probes' ArcFace score, not the gold scorer. Set its effect with [Strength](setting:likeness_curriculum_strength) and, optionally, [Count lost framing](setting:likeness_curriculum_framing). Needs likeness probes with face and body references.",
+  "topics": [
+   "likeness-probes",
+   "identity-training"
+  ]
+ },
+ "likeness_curriculum_framing": {
+  "long": "Experimental, untested. A body probe render that shows no measurable body (a head-and-shoulders picture where a body was asked for) counts against the body for the curriculum, so a body probe turning into portraits pulls training towards the full-body photos. Default: 0, which is off. Allowed 0 to 1, step 0.1. 1 means a probe with no body in any render reads as a body score of 0. The log reports the count either way. Shown when [Face/body curriculum](setting:likeness_curriculum) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "likeness_curriculum_strength": {
+  "long": "How strongly the face/body curriculum acts. Default: 1.0. Allowed 0 to 1, step 0.1. Shown only when [Face/body curriculum](setting:likeness_curriculum) is on. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "likeness_framing": {
+  "long": "On (the default): a full-body probe render that no longer shows a body counts as zero in the body score, against how many showed one at the first probe, and one render's score stops at the top of the scale. Off: the body score is the average of the renders that still show a body, so the last few of them, or a score left over from when some did, can set a best checkpoint. That was the behaviour before 3.4.0, and it happened in 8 of 9 test runs. The 'Body probe framing' log line gives the count either way.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "likeness_lr_control": {
+  "long": "Experimental. Lets the probe trend move the learning rate within limits: the rate is scaled by a multiplier (0.5x to 2x by default) that goes up while the likeness score rises and down when it falls. Default: off. Needs the likeness probes. With the automagic4 optimizer its own controller may pull the rate back. It follows ArcFace, not the gold scorer. No gain in the one test: the rate climbed to 2x and it read 30.4 combined on one seed of one small Krea 2 set, level with plain and below its own base. Limits: [Min factor](setting:likeness_lr_min), [Max factor](setting:likeness_lr_max); change per decision: [Step](setting:likeness_lr_step).",
+  "topics": [
+   "likeness-probes",
+   "optimizers"
+  ]
+ },
+ "likeness_lr_max": {
+  "long": "The highest learning-rate multiplier the probe trend may apply. Default: 2.0. Step 0.1. Shown only when [LR multiplier from probe trend](setting:likeness_lr_control) is on. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "likeness_lr_min": {
+  "long": "The lowest learning-rate multiplier the probe trend may apply. Default: 0.5. Step 0.1. Shown only when [LR multiplier from probe trend](setting:likeness_lr_control) is on. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "likeness_lr_step": {
+  "long": "How much the learning-rate multiplier changes per decision, as a relative amount. Default: 0.1. Step 0.05. Shown only when [LR multiplier from probe trend](setting:likeness_lr_control) is on. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "likeness_noise_band": {
+  "long": "The number of percent points a likeness score change must exceed to count. Default: 1.0. Step 0.5. A new best checkpoint is saved only when the smoothed score beats the best by more than this band, and early stop and the resolution step-up count only a rise beyond it as progress. This keeps the run from reacting to noise. Runs of the same settings can differ by several points, so a band of 1 is a minimum. See [New best on any rise](setting:likeness_best_any_rise).",
+  "topics": [
+   "likeness-probes",
+   "probe-noise-check"
+  ]
+ },
+ "likeness_normalize": {
+  "long": "Puts the face and body scores on one scale: 0 is what a stranger scores (the step-0 probe), and 100 is what your references score against each other. Default: on. Raw, the face score moves much further than the body's, so the combined score, the curriculum and the noise band would follow the face alone. The scale is stretched by the face and body span and curve settings ([Face scale span](setting:face_scale_span), [Face scale curve](setting:face_scale_curve), [Body scale span](setting:body_scale_span), [Body scale curve](setting:body_scale_curve)), which are shown only when this is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "likeness_patience": {
+  "long": "Stops the run early after this many likeness checks (probes) in a row without improvement. Default: 0, which never stops early. Not used while the resolution step-up is on: its own two counts replace it. An improvement counts only beyond the [noise band](setting:likeness_noise_band). Needs the likeness probes.",
+  "topics": [
+   "likeness-probes",
+   "probe-noise-check"
+  ]
+ },
+ "likeness_per_person": {
+  "long": "For LoRA Isolation with two or more people ([isolation](setting:isolation)). `auto` (the default): each person gets their own likeness check, with their own references, probe prompts, 0-100 scale and `<job>_best_<person>` file, and the run's decisions follow the weakest person. `off`: one check over everyone's references mixed, as before 4.27.",
+  "topics": [
+   "lora-isolation",
+   "likeness-probes",
+   "identity-training"
+  ]
+ },
+ "likeness_track_best": {
+  "long": "Keeps the best checkpoint as `<job>_best.safetensors`. It is saved whenever the smoothed combined score beats its best so far by more than the [noise band](setting:likeness_noise_band). Default: on. Needs the likeness probes. With the gold scorer on, the decision follows its face score ([Best checkpoint, early stop and race follow it](setting:face_gold_select)). Separate face and body files can be kept as well.",
+  "topics": [
+   "likeness-probes",
+   "gold-face-scorer"
+  ]
+ },
+ "likeness_track_best_body": {
+  "long": "Also keeps the best body checkpoint as its own file, `<job>_best_body.safetensors`: the checkpoint at the best smoothed body score, whatever the face scores then (same rule as the overall best). Independent of the overall best checkpoint. Default: off. Needs a body probe.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "likeness_track_best_face": {
+  "long": "Also keeps the best face checkpoint as its own file, `<job>_best_face.safetensors`: the checkpoint at the best smoothed face score, whatever the body scores then (same rule as the overall best). Independent of the overall best checkpoint. Default: off.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "logit_mean": {
+  "long": "The centre of the logit-normal bell curve of noise levels. Default 0, which centres it on the middle noise level. Negative values lean toward low noise. It shows only with `logit_normal` sampling.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "logit_std": {
+  "long": "The width of the logit-normal bell curve of noise levels. Default 1. A larger value spreads the draws toward both ends. It shows only with `logit_normal` sampling.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "logsnr_mean": {
+  "long": "The centre of the log-SNR draw in `logsnr` mode (the style-friendly schedule of arXiv 2411.14793). Default -6, very noisy. The paper recommends -6 and a std of 2 or 3. It shows only with `logsnr` sampling.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "logsnr_std": {
+  "long": "The spread of the log-SNR draw in `logsnr` mode. Default 2, minimum 0.1. The paper recommends 2 or 3 with a mean of -6. It shows only with `logsnr` sampling.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "lokr_factor": {
+  "long": "For LoKr, and the combined kinds with a LoKr part. w1 is [a, b], where a and b are the largest divisors of each layer's output and input size that are no larger than the factor; w2 holds the rest. A lower factor gives more capacity and bigger files: about 400 MB on a 12B model at 8, about 100 MB at 16. Default 8, range 1 to 64. Fizgig found no quality gain above 8. Rank, alpha and LoRA+ do not apply to LoKr.",
+  "topics": [
+   "adapters",
+   "identity-training"
+  ]
+ },
+ "look_warmup": {
+  "long": "Images that the look consistency filter (Dataset) put under its fence, real but unusual shots such as tight angles and profiles, start at a lower loss weight and reach full weight after a few epochs, while the identity forms from the typical images. Default: off. Needs a look scan of the dataset; it works without the loss watch. Set the start with [Start weight](setting:look_warmup_start) and the length with [Full weight after (epochs)](setting:look_warmup_epochs).",
+  "topics": [
+   "likeness-probes",
+   "datasets"
+  ]
+ },
+ "look_warmup_epochs": {
+  "long": "How many epochs (of their dataset) the unusual-looking pictures take to reach full loss weight. Default: 4.0. Minimum 0, step 0.5. Shown only when [Warm up look outliers](setting:look_warmup) is on.",
+  "topics": [
+   "likeness-probes",
+   "datasets"
+  ]
+ },
+ "look_warmup_start": {
+  "long": "The loss weight the unusual-looking pictures start at, rising linearly to 1. Default: 0.4. Allowed 0 to 1, step 0.05. Shown only when [Warm up look outliers](setting:look_warmup) is on.",
+  "topics": [
+   "likeness-probes",
+   "datasets"
+  ]
+ },
+ "lora_alpha": {
+  "long": "Scales the adapter's output by alpha divided by rank, so alpha equal to rank is a scale of 1. Default 16. Used by LoRA, LoHa, GLoRA and the LoRA part of the combined kinds. LoKr (also as a combined part), OFT, BOFT and HRA do not use it, and it has no effect for DeLoRA and PSOFT.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "lora_blocks": {
+  "long": "Which blocks of the model to train, written as a range or list such as `0-41`, `21-41`, `10-31,40` or `even`. Empty (default) trains all. Training only later blocks also skips the backward pass through the earlier ones. The exception is when LoRA layers sit before the blocks (Krea's text fusion, embedders, MOSS's text projection): their gradient passes through every block.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "lora_dropout": {
+  "long": "Dropout inside the LoRA while training. Default 0, which is off. It has no control in the classic UI and is set only in a config file. It does not apply to HRA.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "lora_ema": {
+  "long": "Weight average decay. Checkpoints, samples and likeness probes use a running average of the LoRA over about the last 1 / (1 - decay) images (50 at 0.98). Training goes on with the raw weights. Default 0.98; range 0 to 0.999; 0 is off. Fizgig measured 0.98 at +5 likeness points late in a run with half the swing between checkpoints; 0.995 lagged behind. Ignored for Wan 2.2 A14B.",
+  "topics": [
+   "weight-average"
+  ]
+ },
+ "lora_init": {
+  "long": "How the LoRA starts, for the LoRA adapter only. Default: lora_down random, lora_up zero. EVA (Explained Variance Adaptation): a short pass over your pictures finds the main directions each layer's input varies in, and lora_down starts as those. lora_up is still zero, so step 0 is the base model. With **EVA rho** above 1, the rank is also shared out between the layers by how much each explains. EVA has language-model evidence only and is not yet tested on real diffusion weights.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "lora_plus_ratio": {
+  "long": "LoRA+: lora_up learns at the learning rate times this ratio, which converges faster. Default 0 (off); 16 is the paper's value. Applies to LoRA and the LoRA part of a combined adapter only. Automagic, Keel and Hull ignore it. In the identity recipe a ratio of 4 with adamw8bit gave a small gain; ratio 16 on a 2e-4 learning rate was unstable.",
+  "topics": [
+   "adapters",
+   "identity-training"
+  ]
+ },
+ "lora_rank": {
+  "long": "The size of the adapter: higher learns more detail and makes a bigger file. Default 16, range 1 to 256. For LoRA, LoHa, GLoRA, DeLoRA and the combined kinds with a LoRA part it is the rank of the pairs. For PSOFT it is the size of the rotation. For HRA it is the number of Householder vectors per layer and must be even. LoKr, OFT and BOFT do not use it. A race can change it per row (`lora_rank=32`), but not with relay.",
+  "topics": [
+   "adapters",
+   "configuration-race"
+  ]
+ },
+ "lora_save_dtype": {
+  "long": "The number format of the saved LoRA files: bf16, fp16 or fp32. Default bf16. fp32 files are about twice the size of bf16 or fp16.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "lora_targets": {
+  "long": "Which layer groups get an adapter, such as q, k, v, o and the feed-forward groups. Empty uses the model's own list. In the new UI it is set by the group tick boxes. A race row can set it, for example `lora_targets=[q, k, v, o]`. Training MLP layers is kept in the identity recipe. A race row may not change layers when relay is on.",
+  "topics": [
+   "adapters",
+   "configuration-race",
+   "identity-training"
+  ]
+ },
+ "loss_type": {
+  "long": "`mse` (default) is the plain loss. `band` (experimental, from AI-Toolkit) splits each error into fine-to-coarse detail bands and drops the bands the noise has buried at that step, so very noisy steps stop pushing on details nobody could see. Near no noise it is the same as `mse`. Its loss value runs lower than `mse`, most at high noise: compare runs by samples and probes, not by the loss. It scored poorly at 1e-4 on one small Krea 2 set. SDXL uses `mse` only.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "loss_watch": {
+  "long": "Tracks every picture's timestep-normalised loss and gives a verdict once an epoch about which pictures are hard or easy. Default: off. It only observes unless you turn on [Per-image learning rate](setting:per_image_lr). The verdicts use the thresholds [Hard above median x](setting:loss_watch_high), [Easy below median x](setting:loss_watch_low) and [Improving = drop >](setting:loss_watch_improve_tol).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "loss_watch_beta": {
+  "long": "How fast each picture's loss average (its residual EMA) moves in the loss watch. Default: 0.9. Allowed 0 to 0.99, step 0.05. A higher value moves the average more slowly. Only used when [Loss watch](setting:loss_watch) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "loss_watch_buckets": {
+  "long": "How many noise-level (sigma) buckets the loss is normalised in by the loss watch. Default: 40. Only used when [Loss watch](setting:loss_watch) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "loss_watch_exclude_after": {
+  "long": "Leaves a picture out of training after it has spent this many epochs at the lowest throttle of the per-image learning rate. Default: 0, which never excludes. Needs [Per-image learning rate](setting:per_image_lr), which does the throttling, and the loss watch.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "loss_watch_fence": {
+  "long": "A hard picture that has stopped improving is called stuck only when it is also an outlier: above the median by this many times the spread of the middle half of the pictures (the interquartile range). Late in a run few pictures still improve, so without it every hard picture ends up throttled. Default: 1.5. Minimum 0, step 0.25. 0 turns it off (the rule before 3.7.1). Only used when [Loss watch](setting:loss_watch) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "loss_watch_healthy_mult": {
+  "long": "The learning-rate multiplier for healthy pictures when [Per-image learning rate](setting:per_image_lr) acts on the loss watch's verdicts. Default: 1.0 (Fizgig uses 1.1). Step 0.05.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "loss_watch_high": {
+  "long": "A picture counts as hard when its loss residual is above the median times this value. Default: 1.3. Step 0.05. Only used when [Loss watch](setting:loss_watch) is on. See also [Easy below median x](setting:loss_watch_low).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "loss_watch_improve_tol": {
+  "long": "How much a picture's loss must drop from one epoch to the next, as a relative amount, to count as improving. Default: 0.03. Step 0.01. A hard picture that no longer improves may be called stuck (see [Stuck above median + x IQR](setting:loss_watch_fence)). Only used when [Loss watch](setting:loss_watch) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "loss_watch_low": {
+  "long": "A picture counts as easy (learned) when its loss residual is below the median times this value. Default: 0.7. Step 0.05. Only used when [Loss watch](setting:loss_watch) is on. See also [Hard above median x](setting:loss_watch_high).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "loss_weighting": {
+  "long": "Weights the loss by noise level. `none` (default), `min_snr` (sigma-based) or `sigma_sqrt`. SDXL does not take `sigma_sqrt`, a flow-matching weight with no meaning for its loss. The sources give no measurements for `min_snr` or `sigma_sqrt` here, so race them before relying on them.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "lr_alpha_scale": {
+  "long": "For a LoRA: take the learning rate as the rate at alpha = rank and train at the rate x rank / alpha, with weight decay divided by the same factor. A LoRA whose alpha differs from its rank then acts like one at alpha = rank, close to it though not identical with Adam-type optimizers. Off by default: the learning rate is used as set. It does nothing with Automagic, Keel or Hull, on a fine-tune, with LoKr, OFT, BOFT, HRA or the combined kinds, or when alpha equals rank.",
+  "topics": [
+   "training-length"
+  ]
+ },
+ "lr_cycles": {
+  "long": "For the `cosine_restarts` schedule: how many cosine falls the steps after the warm-up are split into. Each one starts again at the full rate. Default 1, minimum 1. It shows only with that schedule.",
+  "topics": [
+   "training-length"
+  ]
+ },
+ "lr_min_factor": {
+  "long": "The share of the learning rate the schedule ends at instead of 0. Default 0, range 0 to 1. The cosine, linear, rex and restart schedules end at the Learning rate times this: 0.1 is a tenth of the rate. It does not show with the `constant` schedule.",
+  "topics": [
+   "training-length"
+  ]
+ },
+ "lr_scheduler": {
+  "long": "How the learning rate changes over the run. `constant` (default) keeps it. `cosine`, `linear` and `rex` fall from the rate toward the final share, reaching it at the end of the run; `rex` stays higher for longer, then drops fast. `cosine_restarts` runs the cosine fall several times, jumping back to the full rate each time. It does not apply to the Automagic family or `prodigyplus`; it does act on Hull's step.",
+  "topics": [
+   "training-length"
+  ]
+ },
+ "maps_async": {
+  "long": "**Training maps on the second GPU** (`maps_async`) captures the training maps on the second GPU, with a copy of the model you train, while training goes on. Default off. It is experimental and has never run on a real GPU yet.\n\nThe maps are recorded when they come back, up to one interval later, from the weights they read. With a separate sampling model the second GPU holds two models. If the training copy does not fit, maps run on the training GPU as before. It needs **Multi-GPU** off and no race. Not available for Wan 2.2 A14B.",
+  "topics": [
+   "multi-gpu"
+  ]
+ },
+ "max_bucket_side": {
+  "long": "**Largest bucket side (px)** (`max_bucket_side`) is the largest side a bucket may have. Default 2048.\n\nThe classic UI has no control for it; it is a config-file setting. It works with **Aspect-ratio buckets**. Buckets are sizes with sides that are multiples of 16, at about the pixel count of the chosen resolution. The smallest and largest bucket sides are the limits.",
+  "topics": [
+   "datasets",
+   "training-resolutions"
+  ]
+ },
+ "max_grad_norm": {
+  "long": "Gradient clip. When a step's gradients together are larger than this, they are scaled down to it. Default 1.0. Set 0 to turn the clip off. Hull ignores it: it clips per channel instead (`hull_clip`). With `prodigyplus` the clip is off and locked, and a full fine-tune that steps inside the backward pass has no clip either. A lower value gives gentler steps on noisy batches.",
+  "topics": [
+   "optimizers"
+  ]
+ },
+ "max_token_length": {
+  "long": "**Max caption tokens** (`max_token_length`) is the longest caption in tokens. Longer text is cut off. Default 1024, range 64 to 4096 in steps of 64.\n\nIt is ignored by LTX-2.3, LTX-2.5 and Wan 2.2, where it is fixed or unused. For SDXL it is held at 77 by validation. Ideogram 4 can use long JSON captions: set it to 2048 for those.",
+  "topics": [
+   "datasets",
+   "ideogram-4"
+  ]
+ },
+ "merge_loras": {
+  "long": "LoRA files merged into the model's weights as it loads, before quantizing. Each row has a `.safetensors` path, a strength (-10 to 10, default 1) and, for Wan 2.2 A14B only, which expert it goes to (both, high-noise or low-noise). Rows are applied in list order. The merged LoRAs are in while training, sampling and probing, but never part of the saved LoRA; its metadata names them.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "min_bucket_side": {
+  "long": "**Smallest bucket side (px)** (`min_bucket_side`) is the smallest side a bucket may have. Default 512.\n\nThe classic UI has no control for it; it is a config-file setting. It works with **Aspect-ratio buckets**. Buckets are sizes with sides that are multiples of 16, at about the pixel count of the chosen resolution. The smallest and largest bucket sides are the limits.",
+  "topics": [
+   "datasets",
+   "training-resolutions"
+  ]
+ },
+ "model_arch": {
+  "long": "**Model type** (`model_arch`) names the model family the run trains. The default is `auto`: the family is found from the model's transformer config, or from the path. Normally you do not set it, because it follows the model card you pick.\n\nThe config comment lists `auto`, `moss_image`, `fibo2`, `krea2`, `qwen_image21` and `flux3_klein`. The other families have their own ids too. There is no control for it in the classic UI: it is a config-file setting.",
+  "topics": [
+   "model-files"
+  ]
+ },
+ "model_file_quant": {
+  "long": "**Diffusion model download** (`model_file_quant`) is the format of the diffusion model file that is downloaded. It applies only when **Model source** is `files` and the diffusion model file is left empty. The file comes from Comfy-Org's ComfyUI repackage of the model that you picked.\n\nValues: `int8_convrot` (default, about half the size of bf16 and trains as fast), `bf16`, and `fp8_scaled` (Krea 2 only). The options shown depend on the family.\n\nThis is not the same as **Diffusion model quant** (`transformer_quant`), which quantizes a file on load.",
+  "topics": [
+   "model-files",
+   "quantization"
+  ]
+ },
+ "model_path": {
+  "long": "**Custom path or HF repo id** (`model_path`) names a model that is not in the Model list: a Hugging Face repo id, or a local folder with `transformer/`, `text_encoder/` and `vae/`. The default is `OpenMOSS-Team/MOSS-Image-Base`.\n\nThe box shows only when the **Model** card is set to Custom. For the listed models, picking the card is enough; the page's model-specific settings follow the card, and picking another model puts the target layers and blocks back to that model's defaults.",
+  "topics": [
+   "model-files"
+  ]
+ },
+ "model_source": {
+  "long": "**Model source** (`model_source`) says where the model comes from. `files` (default) uses single ComfyUI-style safetensors files. Any file you leave empty is downloaded for the model you picked. `hf` uses a Hugging Face repo id or a diffusers folder.\n\nFamily limits: LTX-2.5 needs `hf` (`files` is refused, and the repo is gated: accept the licence and run `hf auth login` first). LTX-2.3 takes single files only. Wan 2.2 A14B works with either; with `hf`, `transformer/` is the high-noise expert and `transformer_2/` the low-noise one.",
+  "topics": [
+   "model-files",
+   "ltx-2-5",
+   "ltx-2-3",
+   "wan-2-2-a14b"
+  ]
+ },
+ "models_dir": {
+  "long": "**Model download folder** (`models_dir`) is where Hugging Face models are downloaded. The default is `models`.\n\nThe classic UI has no control for it; the new UI's Settings page may take it.  Models downloaded from a link (**Or a link**) go into `models/linked/` when the run starts.",
+  "topics": [
+   "model-files"
+  ]
+ },
+ "multi_gpu": {
+  "long": "**Multi-GPU** (`multi_gpu`) uses several GPUs. Values: `off` (default, a single GPU), `data_parallel` and `model_split`.\n\n- **Data parallel**: a model copy per GPU. Each trains its own images and the LoRA gradients are averaged. About 1.7x to 2x throughput.\n- **Model split**: blocks are divided across GPUs. It halves the memory per GPU and is not faster.\n\nUse **Devices** to list the GPUs. Block swap turns it off. Not available for SDXL or Wan 2.2 A14B. With one GPU training and the other idle, leave it off and use the second-GPU switches instead.",
+  "topics": [
+   "multi-gpu",
+   "unequal-gpus",
+   "block-swap"
+  ]
+ },
+ "network_type": {
+  "long": "The adapter kind. Default LoRA. Other kinds: LoKr, OFT, BOFT, the combined OFT + LoRA, OFT + LoKr, LoRA + LoKr and OFT + LoRA + LoKr, LoHa, GLoRA, DeLoRA, PSOFT and HRA. Each kind has its own sub-settings that show only when it is picked. Not available for Anima or SDXL, which accept only LoRA, PSOFT and HRA (the last two save as a plain LoRA). LoKr, OFT, BOFT, LoHa and GLoRA are LyCORIS files that load in ComfyUI; diffusers cannot load them. Most kinds other than LoRA, LoKr and OFT are untested on real weights.",
+  "topics": [
+   "adapters",
+   "identity-training"
+  ]
+ },
+ "nlf_model": {
+  "long": "The NLF file used for the SMPL-X body scores. Enter the file or its folder; empty uses `models/nlf`. Shown only when [Body score](setting:body_score) is `smplx` or `smplx_ratio`. NLF has a noncommercial research license and is not downloaded for you: get `nlf_l_multi_0.3.2.patch6.torchscript` (550 MB) from github.com/isarandi/nlf/releases (v0.3.2) and put it in `models/nlf/`. Where it runs while scoring is set by [SAM 3 / NLF device](setting:body_device).",
+  "topics": [
+   "likeness-probes",
+   "identity-training"
+  ]
+ },
+ "noise_files": {
+  "long": "For the probe noise check, a tool and not a training setting. List LoRA files, one per line; two from one run is best. The check probes each file at many seeds to measure how much the score moves by chance. With **Run the noise check when I press Start** on, Start trains nothing: it probes the base model (the scale's zero) and each file at the chosen number of seeds (face and body: two renders per seed). Not available for Wan 2.2 A14B.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "noise_seeds": {
+  "long": "For the probe noise check. How many seeds each file is probed at, the same seeds for every file (paired). Default 16, range 3 to 64. Face and body take two renders per seed.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "nvfp4_backward": {
+  "long": "For native nvfp4 layers. `bf16` (default) is exact. `fp4` quantizes the gradient to NVFP4 with stochastic rounding (unbiased) and multiplies it with the weight requantized along the other axis, on the FP4 tensor cores. Krea 2 on an RTX 5060 Ti: 9% faster per step, LoRA gradients at cosine 0.93 to 0.99 to the exact ones, same loss over 20 steps. The gradients are noisier: compare samples before a final run.",
+  "topics": [
+   "memory-and-speed"
+  ]
+ },
+ "nvfp4_backward_cache": {
+  "long": "FP4 backward only. Keeps every nvfp4 layer's weight, requantized along the other axis, on the GPU instead of making it again in every backward: about half a byte more per weight (about 6.8 GB for Krea 2), built before the kept-block memory is measured. Faster but uses much more memory. Not with full fine-tune or block swap; off for Wan 2.2 A14B expert pairs. Untested on a GPU so far.",
+  "topics": [
+   "memory-and-speed"
+  ]
+ },
+ "nvfp4_matmul": {
+  "long": "For nvfp4 layers. On (default) with an RTX 50 (Blackwell) card, the activations are quantized to NVFP4 too and multiplied on the FP4 tensor cores: about 4x faster than a bf16 matmul, with the forward error growing from about 9.5% to 13% on random data (W4A4). The backward stays exact in bf16. GPUs without FP4 tensor cores (RTX 40 and older) always dequantize; pick the RTX 50 card as the training GPU to use it.",
+  "topics": [
+   "memory-and-speed"
+  ]
+ },
+ "oft_block_size": {
+  "long": "For OFT, BOFT and the combined kinds with an OFT part. Each layer's output channels are rotated in blocks of this size (the largest divisor of the layer's outputs up to it). Default 32, range 2 to 256. Larger blocks rotate more channels together: more freedom and weights. At 32 the count is about that of a rank 16 LoRA on a square layer.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "oft_constraint": {
+  "long": "For OFT, BOFT and the combined kinds with an OFT part. COFT: caps how far each layer may rotate away from the base model, as the norm of its rotation generator. The cap is saved as the file's alpha, which ComfyUI applies the same way. Default 0, which means no cap.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "oft_scaled_lr": {
+  "long": "Experimental, for OFT and BOFT. Gives each block size its own learning rate so every size moves about as far per step as a block of 32 (OneTrainer's Scaled OFT). Off, a block of 64 steps about twice as far as one of 16 at the same rate, which skews a race of block sizes. Block 32 is unchanged. Off by default. Ignored by the self-tuning optimizers and Hull. Untested in RulZ AI Trainer.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "oftlora_oft_lr_ratio": {
+  "long": "For the combined kinds with an OFT part. The rotation blocks learn at the learning rate times this ratio. The other parts learn at the learning rate itself, LoRA+ included. Default 1, which means one rate for all; minimum 0.001. Automagic, Keel and Hull ignore it.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "oom_retries": {
+  "long": "When a run ends because GPU or system memory ran out, the WebUI starts it again by itself, before the next queued run, from its newest training state: first on the same settings, then one step lighter (checkpointing on, then no kept blocks, then more block swap) if it runs out again at about the same point. This many tries at most. Default 3; 0 is off. Batch size, resolution and precision are never changed. The failed try's logs are kept as `train_oom1.log` and `console_oom1.log`.",
+  "topics": [
+   "memory-and-speed",
+   "training-states"
+  ]
+ },
+ "optimizer": {
+  "long": "Picks the optimizer: the rule that decides how far each weight moves on every step. The starting choice is `adamw8bit` (AdamW with 8-bit state). A config that names no optimizer uses `adamw`, which keeps full-precision state. Others: `adafactor` (smaller state, the fine-tune choice), `came`, `muon`, `normuon`, `automagic3`, `automagic4`, `keel`, `keel_fb`, `keel3`, `keel3_fb`, `hull` and `prodigyplus`. The self-tuning ones find their own learning rate. Which one reaches likeness first is not measured for most of them, so race them. `keel_fb`, `keel3_fb` and `hull` are refused on SDXL, LTX-2.3, LTX-2.5 and Wan 2.2 A14B.",
+  "topics": [
+   "optimizers"
+  ]
+ },
+ "output_dir": {
+  "long": "The folder where runs are saved. Default `output`. Each run gets a folder of its job name inside it. The run history is kept in `output/_history/` and spreadsheet scores in `output/_compare/`.",
+  "topics": [
+   "getting-started",
+   "previous-runs"
+  ]
+ },
+ "parallel_jobs": {
+  "long": "**Split samples, probes and caching across GPUs** (`parallel_jobs`) is on by default. It shows with **Multi-GPU** on. Each GPU then renders its own share of the sample and probe images, encodes its share of the latent cache, and builds its share of the SAM 3 region masks. A second text encoder copy is loaded when a quantized one fits on each GPU.\n\nIn model split the training model spans both GPUs, so samples and probes split only when a separate sampling model is set.",
+  "topics": [
+   "multi-gpu"
+  ]
+ },
+ "per_image_lr": {
+  "long": "Acts on the loss watch's verdicts: lowers the learning rate of pictures that are stuck or learned. Default: off. A stuck picture's rate is multiplied by 0.5, then 0.25; an exhausted one by 0.6. Not with the automagic3 or automagic4 optimizers. The healthy pictures' multiplier is [Healthy multiplier](setting:loss_watch_healthy_mult). Needs [Loss watch](setting:loss_watch) to be on to give the verdicts.",
+  "topics": [
+   "likeness-probes",
+   "optimizers"
+  ]
+ },
+ "preset": {
+  "long": "**Identity training preset** (`preset`) applies the measured recipe for character LoRAs in one go. Switching it off restores your previous settings. In the new UI it is the **Recipe** choice at the top of Train, and it sets many Likeness settings together.\n\nThe stored value is the name of the preset that was applied (`identity`) and is informational; the default is empty. The command-line equivalent is `--preset identity`.\n\nIn the Wizard, **Character / person** applies it and then asks how much of the person the likeness covers.",
+  "topics": [
+   "identity-training",
+   "wizard"
+  ]
+ },
+ "probe_async": {
+  "long": "**Render probes on the second GPU** (`probe_async`) has a copy of the model on the other GPU render each probe while training goes on, instead of training pausing for it. Default off.\n\nThe decisions (best checkpoint, early stop, lr control) land when the probe is scored, up to **Probe every** steps later. A best checkpoint still saves exactly the weights that were scored. It needs **Multi-GPU** off and a model that fits the second GPU, and it is not used in a configuration race. Not available for Wan 2.2 A14B.",
+  "topics": [
+   "probes-second-gpu",
+   "multi-gpu"
+  ]
+ },
+ "probe_at_start": {
+  "long": "Also runs a likeness probe at step 0, so the base model's score is known. Default: on. The step-0 probe is the 0 of the normalized scale and the reference for the prompt check.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "probe_body_expect": {
+  "long": "The framing the body probe should show. Full body means the body at least down to the hips with a small face; the models draw 'full body' from head to thigh as often as head to toe. Empty (the default) guesses it from the prompt, reading words such as full-body, waist-up, headshot and close-up. The prompt check compares each render's frame with this and with the step-0 probe of the same seed. The face probe has the same kind of setting. Used by [No new best under this share on-prompt](setting:likeness_best_min_kept).",
+  "topics": [
+   "likeness-probes",
+   "probe-prompt-presets"
+  ]
+ },
+ "probe_body_prompt": {
+  "long": "The full-body prompt for the body probe. Use a full-body, upright prompt. Empty (the default) means no body probe, so no body score. A preset list beside the field writes a ready-made prompt with your trigger word and subject. What the probe should show is set by [Body probe should show](setting:probe_body_expect).",
+  "topics": [
+   "likeness-probes",
+   "probe-prompt-presets"
+  ]
+ },
+ "probe_cfg": {
+  "long": "The guidance (CFG) used for the probe renders. Default: 1.0. Step 0.5. It is also used for the reward stage pictures.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "probe_check_seeds": {
+  "long": "How many seeds each extra check prompt renders at every probe. It uses the first of the probe's seeds. Default: 4. Allowed 1 to 16. Each extra prompt costs this many renders per probe. Only used when [Extra prompts to check](setting:probe_checks) has prompts.",
+  "topics": [
+   "likeness-probes",
+   "probe-prompt-presets"
+  ]
+ },
+ "probe_checks": {
+  "long": "Preset prompts rendered at every probe and read by the prompt check, without entering the likeness score: its scale stays as it is. Use them to watch poses and framings the two likeness prompts do not cover. Each costs its seeds in renders per probe ([Seeds per extra prompt](setting:probe_check_seeds)). Pick presets from the list. Prompts of your own go into the config file under `probe_checks`, as a preset key or as an entry with name, prompt, expected frame and kind (face or body). Default: none.",
+  "topics": [
+   "probe-prompt-presets",
+   "likeness-probes"
+  ]
+ },
+ "probe_device": {
+  "long": "**Probe GPU** (`probe_device`) is the second GPU, for example `cuda:1`, that renders probes and reads the region sweeps and training maps. Empty (default) means the first of **Devices** that is not the training GPU. The placeholder is `auto`.\n\nIt matters only when one of the second-GPU switches (probes, samples, maps, sweeps) is on.",
+  "topics": [
+   "multi-gpu",
+   "probes-second-gpu"
+  ]
+ },
+ "probe_ema": {
+  "long": "Smoothing of the probe scores: the weight on the previous value. The smoothed score is what the best checkpoint, early stop and other decisions follow. Default: 0.5. Allowed 0 to 0.95, step 0.05. A higher value smooths more and reacts more slowly; 0 uses each probe's raw score. See also the [noise band](setting:likeness_noise_band).",
+  "topics": [
+   "likeness-probes",
+   "probe-noise-check"
+  ]
+ },
+ "probe_every": {
+  "long": "Renders the likeness probes every N steps. Default: 0, which is off. It needs face references and/or body references ([Face reference images](setting:face_refs), [Body reference images](setting:body_refs)). The run is also probed once at the last step, so the final LoRA has its own score. The probes feed the best checkpoint, early stop, the controller options and race decisions.",
+  "topics": [
+   "likeness-probes",
+   "identity-training"
+  ]
+ },
+ "probe_face_expect": {
+  "long": "The framing the face probe should show. This sets up the prompt check: every probe render is read for its framing (from the face's size and whether the hips are in the picture) and compared with the step-0 probe of the same seed. The log and the Monitor then say how many renders still keep their prompt's frame, and how many drifted (a full-body prompt coming back as a portrait). Choices are none, headshot, upper or full; empty (the default) guesses it from the prompt. It only reports, unless [No new best under this share on-prompt](setting:likeness_best_min_kept) or the race's drift drop act on it. It sees framing and the number of faces, not clothing or setting.",
+  "topics": [
+   "probe-prompt-presets",
+   "likeness-probes"
+  ]
+ },
+ "probe_face_prompt": {
+  "long": "The headshot prompt for the face probe. Empty (the default) means no face probe. A preset list beside the field writes a ready-made prompt with your trigger word and subject. What the probe should show is set by [Face probe should show](setting:probe_face_expect), and the preset wording by [Subject](setting:probe_subject).",
+  "topics": [
+   "probe-prompt-presets",
+   "likeness-probes"
+  ]
+ },
+ "probe_floor_seeds": {
+  "long": "The step-0 probe (the base model: the 0 of the normalized scale) renders at least this many seeds, for a steadier zero. Later probes render [Seeds per probe](setting:probe_seeds). Default: 4. Allowed 1 to 16. It costs a few extra renders once, at the start.",
+  "topics": [
+   "likeness-probes",
+   "probe-noise-check"
+  ]
+ },
+ "probe_frames": {
+  "long": "Frames per probe render, for video models only: PAN 2, Wan 2.2 TI2V-5B, LTX-2.3, LTX-2.5 and MiniMax H3. Default: 1, which scores a still. More renders each probe as a clip (24 frames per second) and scores its middle frame, so the score tells how the likeness holds in motion. Frame counts: PAN 2 and Wan 2.2 TI2V-5B 4k + 1, LTX-2.3 and LTX-2.5 8k + 1, MiniMax H3 17n + 5. Allowed 1 to 481. Much slower. Refused on image models such as Krea 2, Anima, FIBO 2.0, FLUX 3 Klein, FLUX.2 Klein and Ideogram.",
+  "topics": [
+   "likeness-probes",
+   "wan-2-2-ti2v-5b",
+   "ltx-2-3",
+   "ltx-2-5",
+   "minimax-h3"
+  ]
+ },
+ "probe_seed": {
+  "long": "The first probe seed. Default: 1234. It is the first of the seeds each probe renders; how many seeds a probe renders is set by [Seeds per probe](setting:probe_seeds) (default 1). The step-0 probe renders at least [Step-0 seeds](setting:probe_floor_seeds).",
+  "topics": [
+   "likeness-probes",
+   "probe-noise-check"
+  ]
+ },
+ "probe_seeds": {
+  "long": "How many seeds each probe renders; the scores are averaged. Default: 1. Allowed 1 to 8. Use 8 for a race. Even then, gaps of about 3 body points did not hold up across seeds on a varied probe, and single runs differed by up to about 15 points, so repeat a close race with a second training seed. Each seed costs one render per probe prompt. The step-0 probe uses at least [Step-0 seeds](setting:probe_floor_seeds).",
+  "topics": [
+   "likeness-probes",
+   "configuration-race",
+   "probe-noise-check"
+  ]
+ },
+ "probe_size": {
+  "long": "The probe picture size in pixels. The face probe is size x size. The body probe is a 2:3 portrait with the same pixel count (1024 gives 832 x 1248), so it fits wherever samples of that size do. Default: 512. Step 64. MiniMax-H3-Image renders badly this small: picking it moves this to 2048 (saved at half size).",
+  "topics": [
+   "likeness-probes",
+   "minimax-h3-image"
+  ]
+ },
+ "probe_steps": {
+  "long": "The number of denoising steps for each probe render. Default: 8. The reward stage uses it too when its own step count is 0.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "probe_subject": {
+  "long": "What the preset prompts call the person, next to the trigger word: a few words such as 'a young woman with long dark brown hair'. Empty (the default) uses a dataset's class (LoRA Isolation), else 'a person'. Only the preset prompts read it, not prompts you type yourself.",
+  "topics": [
+   "probe-prompt-presets",
+   "likeness-probes"
+  ]
+ },
+ "prodigyplus_args": {
+  "long": "Options for the `prodigyplus` optimizer, written as `key=value` words with values as in Python (`True`, `1e-5`, `None`, `0.9,0.99`). Other optimizers ignore it. Default `d0=1e-5 use_orthograd=True eps=None`: Fizgig's recipe without bias correction. Add `use_bias_correction=True` for its warm-up, which on a run of a few hundred steps kept the rate at its start in Fizgig's test. The Weight decay field sets `weight_decay`; the learning rate (1.0) is locked. Never run on a real model here.",
+  "topics": [
+   "optimizers"
+  ]
+ },
+ "psoft_orthogonal": {
+  "long": "For PSOFT. Keeps the rank by rank rotation orthogonal using a Cayley transform, as PSOFT's paper does. On by default. Off, the layer learns a free matrix added to the identity.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "psoft_scales": {
+  "long": "For PSOFT. Also trains two vectors of rank values per layer that scale the rotation's input and output (rank squared plus 2 times rank trained numbers per layer). On by default. Off, only the rotation trains.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "psoft_svd": {
+  "long": "For PSOFT. How each layer's top singular directions are found, once at the start of a fresh run. Fast (lowrank), the default: a seeded approximation, seconds per layer on a CPU and quicker on a GPU. Exact (full SVD): the true directions, but much slower (144 s for one 3072 x 3072 layer on a CPU).",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "psoft_svd_niter": {
+  "long": "For PSOFT with the fast SVD. The number of power iterations. Default 10, minimum 0. More iterations come closer to the exact directions and take longer. The exact SVD ignores it.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "race": {
+  "long": "Trains several versions of this setup on the same photos and probes, and lets the likeness probes drop the weakest. Use it to find out whether an untested setting helps your person. Experimental. Default: off.\n\nThe configurations train in turn: each trains until its next probe, then the next one. After a round the one with the lowest smoothed likeness score is dropped. The last one trains until **Steps**, counted in its own steps, so the race adds the others' steps. Each configuration is a row in **Race configurations** that changes a few settings.\n\nThe time is predictable: 10 racers take about 3.1x one run when the lowest is dropped every round. There is no resume and no resolution step-up in a race. Not available for Wan 2.2 A14B.",
+  "topics": [
+   "configuration-race"
+  ]
+ },
+ "race_configs": {
+  "long": "The configurations in the race. Each row has a name and the settings it changes; the rest of the page is shared. You need 2 or more rows. Only used with **Race these configurations**. Default: none.\n\nExamples of a row: `learning_rate=2e-4, lora_rank=32`, or `lora_targets=[q, k, v, o], timestep_sampling=identity`. All configurations start from the same LoRA initialisation and see the same images and noise.\n\nWhile the race runs, a configuration's files carry its name (`<job>_<name>_<step>`, `<job>_<name>_best`). A dropped one is saved as `<job>_<name>_dropped`. The winner continues with the run's own names, and `<job>_winner.yaml` holds its settings. Training states are only saved after the race.\n\nNot available for Wan 2.2 A14B.",
+  "topics": [
+   "configuration-race"
+  ]
+ },
+ "race_drop_confidence": {
+  "long": "An extra check before the lowest configuration is dropped. Above 0, the lowest leaves only when a paired test over the probe seeds puts it below the round's leader with this confidence. Default: 0, which drops at once. Allowed: 0.5 to 0.99 in steps of 0.05. 0.9 is a good start.\n\nThe racers are probed on the same seeds, so each seed compares them like for like. The test uses the seeds of the current round and of the rounds since the last drop. It checks that the seeds agree on the gap. It cannot see training noise, which the smallest-gap setting covers.\n\nA round too close to call drops nobody. **Close calls before it leaves anyway** limits how many such rounds in a row. Use 2 or more probe seeds. The switch next to it (*Drop only when the probe seeds agree*) turns this on.",
+  "topics": [
+   "configuration-race",
+   "likeness-probes"
+  ]
+ },
+ "race_drop_drift": {
+  "long": "Experimental, unit-tested only. Drops a configuration whose probe renders have left their prompt's frame, for example a full-body prompt coming back as a portrait. Default: 0 (off). Allowed: 0 to 1 in steps of 0.05.\n\nIt reads the prompt check. A configuration leaves when, in at least this share of its renders, in the prompt that drifted most and against the step-0 probe, they have drifted for **Probes in a row** of its own probes. The last configuration never leaves. When all of them are over the limit, the least drifted stays. A dropped one cannot win on an earlier best score.\n\nFor racing seeds, turn **Drop the lowest after each round** off, because score gaps between seeds are mostly noise, and set this to 0.5. It sees framing only. Not in a relay race.",
+  "topics": [
+   "configuration-race",
+   "likeness-probes"
+  ]
+ },
+ "race_drop_drift_probes": {
+  "long": "How many of a configuration's own probes in a row must show it has left its prompt's frame before it is dropped. Default: 2. Minimum: 1.\n\nIt only matters when **Drop one that leaves the prompt: drift share** is above 0. A higher number waits longer and so makes a drop less likely; 1 drops at the first probe over the share. See that setting for how drift is measured.",
+  "topics": [
+   "configuration-race",
+   "likeness-probes"
+  ]
+ },
+ "race_drop_lowest": {
+  "long": "After each round, the lowest-scoring configuration leaves the race. Default: on.\n\nOff: nobody is dropped for being behind. Every configuration trains all the steps, unless the patience drop ends it, and the winner is the highest score any of them reached. That costs up to one full run per configuration.\n\nTwo settings make this drop more careful: **Smallest gap to drop** (the lowest must be at least that many points behind) and **Confidence** (a paired test over the probe seeds). **Warm-up probe rounds** delays the first drop.",
+  "topics": [
+   "configuration-race"
+  ]
+ },
+ "race_drop_margin": {
+  "long": "The lowest configuration leaves only when its smoothed likeness score is at least this many points below the round leader's. Default: 7.5. Minimum: 0, which drops at any gap. Step: 0.5.\n\nIdentical settings trained twice were up to 7 points apart mid-run in a test race, so a smaller gap can be noise. Rounds that are closer than this drop nobody, until the close-call limit (**Close calls before it leaves anyway**) is reached.",
+  "topics": [
+   "configuration-race"
+  ]
+ },
+ "race_follow": {
+  "long": "A relay: nobody is dropped. After each round (every configuration probed once) the others take over the round winner's LoRA, optimizer state, weight average and likeness history. Each keeps its own settings, seed, image order and noise. Default: off.\n\nEvery configuration trains all the steps, so a relay costs one run's steps per configuration. The last round's winner is the run's LoRA, the others are `_final` files, and `<job>_best` is the best any of them reached.\n\nThe rows may not change the LoRA's shape (no rank, alpha, layer or adapter rows). Not with one configuration per GPU. Not available for Wan 2.2 A14B. *Add seed racers* (seeds such as `1-4`) adds one `seed=` row per seed and turns this on.",
+  "topics": [
+   "configuration-race"
+  ]
+ },
+ "race_max_close_rounds": {
+  "long": "Bounds the extra cost of careful dropping. The race keeps everyone at most this many rounds in a row when the gap is too close to call. After that the lowest leaves anyway. It also leaves once it has trained all the steps. Default: 3. Minimum: 0.\n\nIt only has an effect with **Smallest gap to drop** above 0 or with **Confidence** set.",
+  "topics": [
+   "configuration-race"
+  ]
+ },
+ "race_parallel": {
+  "long": "With data parallel on 2 or more GPUs, each GPU trains its own configuration at the same time, instead of every configuration training over all the GPUs in turn. Default: off. Shown only with data parallel.\n\nAn odd configuration left over trains over the GPUs together when its step has enough batches (Gradient accumulation 2 or more) and that is faster. Otherwise it runs on the first GPU. Every configuration then sees Batch size x Gradient accumulation images per step, the same for all.\n\nNot with the identity loss, and no torch.compile. Not with a relay (*Relay: everyone continues from the round's winner*).",
+  "topics": [
+   "configuration-race",
+   "unequal-gpus"
+  ]
+ },
+ "race_patience": {
+  "long": "How many of a configuration's own probes in a row may show no improvement before it is dropped. An improvement means beating its best by more than the noise band. Default: 3. Minimum: 1.\n\nIt only has an effect with **Drop each one when it stops improving** on.",
+  "topics": [
+   "configuration-race"
+  ]
+ },
+ "race_patience_drop": {
+  "long": "Drops a configuration once its own probes have not improved (by more than the noise band) for **Probes without improvement** in a row, whatever the others score. The others race on. Default: off.\n\nA setting that learns slowly but ends higher is not cut for being behind. The winner is the configuration whose best smoothed score was the highest at any point. Its best checkpoint becomes `<job>_best.safetensors`.\n\n**Keep one whose likeness is rising again** gives a configuration a chance after a dip.",
+  "topics": [
+   "configuration-race"
+  ]
+ },
+ "race_patience_rising": {
+  "long": "Gives a configuration a chance to come back after a dip. When it is out of patience, it is not dropped while its smoothed likeness is higher than at its previous probe. It leaves at the first probe that does not rise. Beating its best resets the patience count. Default: off.\n\nIt only has an effect with **Drop each one when it stops improving** on. The Monitor and the log show who stayed.",
+  "topics": [
+   "configuration-race"
+  ]
+ },
+ "race_pick": {
+  "long": "Relay only. After each round the run waits while you look at the round's probe images. Then you press **Continue from** on a racer in the race table, and everyone continues from the one you pick, instead of the highest likeness score. Default: off.\n\nIn the last round your pick is the run's LoRA. The GPUs sit idle while the run waits, and a rented GPU bills for that time. If no pick comes within **Wait for the pick** minutes, the highest likeness score leads as usual. So does a Stop while it waits, and the run then stops.",
+  "topics": [
+   "configuration-race"
+  ]
+ },
+ "race_pick_minutes": {
+  "long": "How long a round waits for your pick, in minutes. Default: 30. Minimum: 0, which means no limit: the round waits until you pick.\n\nWith no pick by then, the highest likeness score leads, as without picking. A Stop while it waits does the same and then stops. The GPUs sit idle while it waits.\n\nIt only has an effect with **Pick the leader yourself after each round** on.",
+  "topics": [
+   "configuration-race"
+  ]
+ },
+ "race_prep_regions": {
+  "long": "Not a setting you change. The trainer sets it on a race's preparation config when some configuration needs region maps (training maps). It is written by the trainer into the run's config and has no control in the UI, so leave it alone. Default: off.",
+  "topics": [
+   "configuration-race"
+  ]
+ },
+ "race_warmup_probes": {
+  "long": "How many probe rounds run before the first configuration is dropped. During these rounds nobody is dropped. Default: 0. Minimum: 0.\n\nA round is every configuration probed once more. The lowest-scoring configuration is dropped only after these warm-up rounds. See **Drop the lowest after each round**.",
+  "topics": [
+   "configuration-race"
+  ]
+ },
+ "recache": {
+  "long": "**Force re-cache** (`recache`) rebuilds every cache (latents, text embeddings, face and body analysis, region maps) instead of reusing what is on disk. Default off.\n\nIt is slow. Use it only when a cache looks wrong. It lives under Advanced in the classic UI. Caches are normally reused: each dataset keeps its own in `.rulz_cache`, so adding a dataset does not re-encode the others.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "reg_caption": {
+  "long": "**Caption for pictures without one** (`reg_caption`) is the caption a regularisation picture takes when it has no caption file, for example `a woman`. Default empty: such a picture stops the run, as before.\n\nDo not use your trigger word in it. It applies only when a **Regularisation folder** is set.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "reg_dir": {
+  "long": "**Regularisation folder (empty = off)** (`reg_dir`) is a folder of pictures of the same kind of thing as your subject: other people for a person, other pictures in the genre for a style. They train beside your datasets so the LoRA changes less besides its subject. Sub-folders are included. Empty (default) is off.\n\nIts pictures train whole and plain: no trigger word, no caption dropout, no crops, region weights, loss watch, likeness references or training maps. See **Pictures per epoch**, **Loss weight** and **Caption for pictures without one**.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "reg_per_epoch": {
+  "long": "**Pictures per epoch** (`reg_per_epoch`) is how many regularisation pictures an epoch trains. `-1` (default) is as many as your own pictures (repeats counted), so about half of the steps train them; `0` is the whole folder every epoch; N is that many.\n\nEach epoch takes the next pictures of a shuffled pass, so the whole folder is seen before any picture repeats. With `-1`, a run needs about twice the steps for the same number of passes over your pictures. It applies only when a folder is set.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "reg_weight": {
+  "long": "**Loss weight** (`reg_weight`) is how much a regularisation picture's loss counts against one of yours. Default 1.0 (the same), minimum 0.01, in steps of 0.1. Lower is a lighter anchor.\n\nIt does not change how often they train; that is **Pictures per epoch**. It applies only when a folder is set.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "region_class_weights": {
+  "long": "Experimental. One fixed loss weight per region for the whole run, written like `face=3,hair=1.5,skin=1.5,clothes=0.5,background=0.3`. The regions are face, hair, skin, clothes and background. A region left out stays at 1, 0 masks it out, and the weights are rescaled to mean 1 per picture. Empty (the default) is off. Not with the region-weighted loss or Hull's region gains. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Measured once, on a Qwen-Image 2.1 fine-tune: the training faces were learned much further (47% of their error gone against 30%), but held-out faces ended worse (7% against 12%) and likeness was level; it memorised the training faces faster.",
+  "topics": [
+   "likeness-probes",
+   "qwen-image-2-1"
+  ]
+ },
+ "region_feather_cells": {
+  "long": "Softens the edges of the region weight map with this many passes of 3 x 3 averaging, counted in cells (16 px each). Default: 1. 0 gives hard edges. Used by the region-weighted loss.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_prior_weight": {
+  "long": "Regularises the background cells toward the base model's prediction. It needs an extra no-grad forward pass, so it adds about 35% step time. Default: 0, which is off. Step 0.1. The weight sets how strongly the background is held to the base model.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_steer": {
+  "long": "Experimental. Acts on the region watch (and turns it on): once an epoch it moves loss weights a step, by the rules beside it; each rule is off at 0. What is taken from a region goes to the rest of that picture. Default: off. Not in a race. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. No benefit shown yet: measured once on a Qwen-Image 2.1 fine-tune (59 pictures, 2000 steps), every reading stayed within about half a point of the plain run. The rules are the cap ([Cap](setting:region_steer_cap)), the per-picture rule ([Ahead](setting:region_steer_ahead)), a boost for lagging regions ([Boost up to](setting:region_steer_boost)), a held-out gap rule ([Held-out gap over](setting:region_steer_holdout)) and a background prior ([Background prior up to](setting:region_steer_prior)).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_steer_ahead": {
+  "long": "A per-picture rule of region steering. One picture at a time: its region is turned down when its contrast (the Region watch table) is under this share of the median picture's, whatever the others do. It reads one noisy training sample per picture per epoch, unless [Per-picture reading](setting:region_steer_signal) is set to sweeps. Default: 0.7. Allowed 0 to 0.95, step 0.05. 0 turns it off. Only used when [Region steering](setting:region_steer) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_steer_boost": {
+  "long": "A rule of region steering for all pictures together: a face, hair or skin that lags the subject as a whole by more than a tenth is raised, up to this weight (1.5, say). Default: 0, which never raises. Allowed 0 to 3, step 0.1. It is off by default because a region that stays hard is often a bad picture, and raising it trains on that. Only used when [Region steering](setting:region_steer) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_steer_cap": {
+  "long": "A rule of region steering for all pictures together: a steered region may be learned at most this share of what the subject (face, hair, skin) has been learned. Past it, the region is turned down in every picture, further where it runs further ahead. Lower is stricter. Default: 0.6. Allowed 0 to 2, step 0.05. 0 turns it off. Which regions may be turned down is set by [May be turned down](setting:region_steer_regions). Only used when [Region steering](setting:region_steer) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_steer_holdout": {
+  "long": "A rule of region steering that needs held-out photos ([Hold out N photos](setting:holdout_images)). A region learned this much further on the training pictures than on the held-out ones (0.15 means 15 points), and no better on those for two sweeps, is turned down in every picture. It is the one rule that may turn the face, hair or skin down. Default: 0, which is off. Allowed 0 to 0.95, step 0.05. Only used when [Region steering](setting:region_steer) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_steer_min": {
+  "long": "The lowest loss weight a steered region may get. Default: 0.3. Allowed 0 to 0.95, step 0.05. At 0, steering may mask a region out of a picture altogether, and the model is then free to do anything there. Only used when [Region steering](setting:region_steer) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_steer_prior": {
+  "long": "While the background is past its cap, also pulls the background's prediction towards the base model's, with up to this weight. Needs the cap rule ([Cap](setting:region_steer_cap)) and the background among the steered regions. It costs one more forward pass a step while it acts. Default: 0, which is off. Allowed 0 to 2, step 0.05. Only used when [Region steering](setting:region_steer) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_steer_regions": {
+  "long": "Which regions the cap and ahead rules of region steering may turn down. Choices: background and clothes (`background,clothes`, the default), background only, or clothes only. Shown only when [Region steering](setting:region_steer) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_steer_signal": {
+  "long": "What the cap rule's per-picture share and the ahead rule read. `steps` (the default) reads each picture's one training step per epoch: free but noisy. `sweep` reads its fixed-noise sweep: a cleaner reading, as fresh as that picture's last sweep (set the sweeps with the region sweep settings). Only used when [Region steering](setting:region_steer) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_steer_step": {
+  "long": "The most a loss weight moves in one epoch under region steering, as a share of itself. Moving back up is half as fast. Default: 0.2. Allowed 0.01 to 0.5, step 0.01. Only used when [Region steering](setting:region_steer) is on. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_steer_strength": {
+  "long": "How hard a region steering rule pulls: the weight aimed for is (the share within the limit) raised to the power of 2 x this value. Default: 1.0. Allowed 0.1 to 4, step 0.1. Only used when [Region steering](setting:region_steer) is on. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_steer_subject_ahead": {
+  "long": "The only per-picture rule of region steering for the person themselves. It needs sweeps of the training pictures ([Region sweep every N epochs](setting:region_sweep_every)). One picture at a time: its face, hair or skin is turned down in that picture when the sweeps show it with less than this share of the median picture's error left (0.7, say). That means that one photo's face is being learned far ahead of the others'. Default: 0, which is off. Allowed 0 to 0.95, step 0.05. Only used when [Region steering](setting:region_steer) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_sweep_every": {
+  "long": "Experimental. Runs the model again on the training pictures at three fixed noise levels with fixed noise, so a picture's learned share is measured against its own first sweep: a cleaner reading than the region watch's. Default: 0, which is off (with held-out photos, a sweep runs every epoch). The cost is 3 forward passes per picture per sweep, so sweeping every picture every epoch about doubles the training time; the first sweep always takes all of them. In a race the sweeps only report. Not with the resolution step-up. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Limit the cost with [Pictures per sweep](setting:region_sweep_pictures).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_sweep_pictures": {
+  "long": "How many training pictures a region sweep takes. 0 (the default) is all of them; a number K takes K in turn; -1 takes none, so only the held-out photos are swept, which is the cheapest. The held-out photos are always all swept, so 8 in turn keeps the training-versus-held-out gap at a fraction of the cost: about an eighth of a full sweep on a set of 62. Used with [Region sweep every N epochs](setting:region_sweep_every). Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_watch": {
+  "long": "Observe only. Splits each step's loss by the picture's face, hair, skin, clothes and background, and reports once an epoch how much of each region's starting error is gone, per picture too. It makes no extra model calls and training is unchanged. Default: off. Needs MediaPipe (parts maps, built once). Not in a race. The numbers are noisy: read the sweeps ([Region sweep every N epochs](setting:region_sweep_every)) before acting on them. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Region steering acts on it.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_weights": {
+  "long": "Counts the face, body and background differently in the training loss: the loss is weighted by region, face above person above background (needs insightface). Default: off. The weights are [Face weight](setting:face_loss_weight) (3.0), [Person weight](setting:body_loss_weight) (1.5) and [Background weight](setting:background_loss_weight) (0.3), with edges softened by [Feather](setting:region_feather_cells). On a small test set (120 steps, same seeds) it gave the best face likeness, +2 points over baseline. Not with region class weights or Hull's region gains. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Edit runs of FIBO 2.0 refuse it. It is also needed for [Reduce the background sent through the model](setting:background_kept).",
+  "topics": [
+   "identity-training",
+   "likeness-probes",
+   "fibo-2-0-edit-training"
+  ]
+ },
+ "remote_render": {
+  "long": "**Remote render** (`remote_render`) hands samples and probes to a render helper on your PC when one is connected. Values: `auto` (default) and `off`. Nothing happens without a helper.\n\nIt has no control in the classic UI and is set by the vast.ai send flow. It is not used in a race, in a fine-tune, or with Multi-GPU. It is also not available for Wan 2.2 A14B.",
+  "topics": [
+   "vast-ai",
+   "multi-gpu"
+  ]
+ },
+ "resolution": {
+  "long": "**Training size (old setting, px)** (`resolution`) is the old single training size in pixels. Default 1024: the target is total pixels = resolution squared, with the aspect kept and buckets at multiples of 16.\n\n**Training resolutions** replaces it. When that list is empty, this value is used. It has no control in the classic UI.",
+  "topics": [
+   "datasets",
+   "training-resolutions"
+  ]
+ },
+ "resolution_shift": {
+  "long": "Shifts the sampled noise levels by the picture's size, the way the model's own sampler does: the larger the picture, the more of its steps go to high noise (about x1.8 at 512 px, x2 to x3 at 1024 px, by model). Off by default. It works with every mode except `reference`, whose curve already carries the shift, on top of Timestep shift. Community reports say 1024 px barely learns without a higher shift. Ignored by SDXL and MiniMax-H3-Image.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "resolution_step_up": {
+  "long": "**Resolution step-up** (`resolution_step_up`) trains the lowest selected resolution first. When the probe likeness score stops improving it moves to the next selected resolution. When it stops improving at the highest one, training stops and the final LoRA is saved. Default off. It is experimental.\n\nIt needs likeness probes (face/body references, probe every N steps) and replaces their early-stop patience. It is not used in a race. One run on one small Krea 2 set stalled at 0.25 MP until step 1600, nothing clearly moved after 0.5 MP began, and steps took twice as long, so the result is not settled. Two counts, **Probes w/o improvement before next resolution** and **at the highest before stopping**, control it (default 1 each).",
+  "topics": [
+   "training-resolutions"
+  ]
+ },
+ "resolutions": {
+  "long": "**Training resolutions (megapixels)** (`resolutions`) is the area each image is bucketed to, aspect ratio kept (1 MP = 1024x1024). Values run 0.25 to 4 in steps of 0.25. The form starts on 1.0; an empty list uses the old **Training size**.\n\nPick several to train them all, mixed in every epoch, or with **Resolution step-up** one after another from the lowest. Latents are cached per resolution. A dataset with its own resolutions trains at those instead.",
+  "topics": [
+   "datasets",
+   "training-resolutions"
+  ]
+ },
+ "resume_force": {
+  "long": "Off by default. With it off, resuming from a training state that was trained as a different model, network, rank, LoKr factor, OFT block size, BOFT stages, DoRA setting or target groups is refused. With it on, those differences become warnings and the run still starts. A different transformer file or quantization only warns either way, so an int8 run can continue on nvfp4.",
+  "topics": [
+   "training-states"
+  ]
+ },
+ "resume_from": {
+  "long": "Optional path to a LoRA `.safetensors` file exported earlier. Training starts from those weights only: no optimizer state, scheduler or random state. To continue a run exactly, use a training state instead (**Resume from training state folder**).",
+  "topics": [
+   "training-states",
+   "adapters"
+  ]
+ },
+ "resume_state": {
+  "long": "Optional path to a `state_XXXXXX` folder. Training continues from it with the optimizer, scheduler and random state saved there, which needs **Save training state** to have been on. The new UI mostly reaches this through Run again. See **Resume even when the model, rank or targets differ** for what is refused.",
+  "topics": [
+   "training-states"
+  ]
+ },
+ "reward_group": {
+  "long": "How many pictures of one prompt the reward stage renders per step. Only the differences between them count (their scores are relative to each other), so use 4 or more. Default: 4. Allowed 2 to 16. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
+  "topics": [
+   "reward-fine-tuning"
+  ]
+ },
+ "reward_kl": {
+  "long": "The KL penalty of the reward stage. It keeps each step's moves near the first stage's LoRA (the LoRA as the stage started): higher is safer and slower. Default: 0.04. Minimum 0, step 0.01. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
+  "topics": [
+   "reward-fine-tuning"
+  ]
+ },
+ "reward_lr": {
+  "long": "The learning rate of the reward stage (the second stage after the normal steps). Default: 2e-5. Minimum 0, step 1e-5. It is separate from the learning rate of the main run. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
+  "topics": [
+   "reward-fine-tuning"
+  ]
+ },
+ "reward_noise": {
+  "long": "The noise level of the stochastic sampler used for the reward stage's pictures (Flow-GRPO's). The pictures vary more above the default. Default: 0.7. Allowed 0.05 to 1.5, step 0.05. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
+  "topics": [
+   "reward-fine-tuning"
+  ]
+ },
+ "reward_probe_every": {
+  "long": "Gives the reward stage its own probe cadence. 0 (the default) means [Probe every N steps](setting:probe_every). Otherwise the likeness probes run after every this many reward steps (1 means each step, even when Probe every is 0) and only watch: they never end the stage. Each one reports the likeness and how much the pictures changed since the stage began. A baseline probe at the stage's start is run, or the last probe is reused when it scored the same weights. Needs face or body references. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
+  "topics": [
+   "reward-fine-tuning",
+   "likeness-probes"
+  ]
+ },
+ "reward_prompts": {
+  "long": "The prompts the reward stage renders, one per line. Empty (the default) builds varied close-up, upper-body and full-body prompts from the trigger word. Each picture's face and body scores are capped far below a stranger's, so a body that differs from your body references only in clothing cannot outweigh the face; prompts like your body references, or a body weight of 0, let the body count. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
+  "topics": [
+   "reward-fine-tuning"
+  ]
+ },
+ "reward_sample_steps": {
+  "long": "The number of denoising steps for each picture the reward stage renders. 0 (the default) uses [Probe steps](setting:probe_steps); the guidance comes from [Probe CFG](setting:probe_cfg). Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
+  "topics": [
+   "reward-fine-tuning"
+  ]
+ },
+ "reward_size": {
+  "long": "The picture size for the reward stage, in pixels. The pictures are square; full-body prompts are 2:3. 0 (the default) uses [Probe size](setting:probe_size). Step 64. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
+  "topics": [
+   "reward-fine-tuning"
+  ]
+ },
+ "reward_steps": {
+  "long": "Adds a second stage after the normal steps: the LoRA renders groups of pictures of new prompts, the probes' scorers rate their likeness, and the better ones are made more likely and the worse ones less (Flow-GRPO), held near the first stage's LoRA. This is the number of optimizer steps of the stage; 0 (the default) is off; 100-200 steps is a try. It starts from the LoRA the steps saved. `<job>.safetensors` stays the first stage's and the stage saves `<job>_reward.safetensors`. It aims straight at likeness but is slow (seconds to a minute or more a step) and can learn what the scorer likes more than what you see: keep the probes on and look at the pictures. Because it trains against ArcFace, the probes add AdaFace as a second score. No visible gain in the one test (29.0 to 27.9 combined, 150 steps). One GPU, not with a full fine-tune or a parallel race. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Experimental.",
+  "topics": [
+   "reward-fine-tuning",
+   "gold-face-scorer"
+  ]
+ },
+ "reward_train_steps": {
+  "long": "Of each reward picture's denoising steps, how many the update trains on, picked at random. Default: 4. Minimum 1. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
+  "topics": [
+   "reward-fine-tuning"
+  ]
+ },
+ "run_report": {
+  "long": "When training ends, writes a report into the job folder's `report/`. A summary picture shows the settings, the scores, the probe renders at several points of the run with the best checkpoint marked, examples of the dataset and the training maps. A longer PDF has every probe step, every changed setting, captions and the log's warnings. Off by default. It takes about half a minute at the end. A run's page can make the same report for an earlier run. Needs matplotlib.",
+  "topics": [
+   "previous-runs"
+  ]
+ },
+ "sam3_model": {
+  "long": "The SAM 3 model used for person masks: a Hugging Face repo id or a local folder in transformers format. Default: `facebook/sam3`. Shown only when [Pose / mask backend](setting:body_backend) is `mediapipe+sam3`.",
+  "topics": [
+   "likeness-probes",
+   "identity-training"
+  ]
+ },
+ "sample_async": {
+  "long": "**Render samples on the second GPU** (`sample_async`) renders the in-loop sample rounds on the second GPU (the sampling model, in a separate process) while training goes on. Default off. It is experimental and has never run on a real GPU yet.\n\nThe pictures appear under that step's name when done, up to **Sample every** steps later. Samples before training and the final ones render on the training GPU. It takes precedence over **Render on this PC**. It needs **Multi-GPU** off, no race and no full fine-tune. Not available for Wan 2.2 A14B.",
+  "topics": [
+   "multi-gpu"
+  ]
+ },
+ "sample_before_training": {
+  "long": "Also renders the sample prompts before the first step (step 0). Off by default.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_cfg": {
+  "long": "How strictly previews follow the prompt (classifier-free guidance scale). Default 1.0. With a turbo LoRA, previews run at CFG 1.",
+  "topics": [
+   "sampling-model",
+   "turbo-lora"
+  ]
+ },
+ "sample_downscale": {
+  "long": "Saves samples and likeness probes at 1/n of the rendered width and height, as an area average (each saved pixel is the average of an n by n block). Default 1 (as rendered); range 1 to 4. At 2, a 4096 sample is kept at 2048 and a 2048 probe at 1024. Probes are scored as saved. MiniMax-H3-Image starts at 2, because it renders at 16 MP. Not for video clips or self-training pictures.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_end_images": {
+  "long": "MiniMax H3 (FL2VA) only. The last frame of each sample clip, one path per line, matching the sample prompts. Needs sample start pictures. Empty: the clips end where the model takes them. The prompt is read as text only (the pictures do not reach the text encoder, unlike ComfyUI's MiniMax H3 Image to Video node). Not yet checked against real weights.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_every": {
+  "long": "Renders the sample prompts every this many steps. Default 250. 0 renders none during the run; with sample prompts set, the final samples are still made at the end.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_frames": {
+  "long": "Video models only (PAN 2, MiniMax H3, Wan 2.2 TI2V-5B and the others that render video). Frames per sample at the model's frame rate. Default 1, a still; range 1 to 481. More than 1 renders a clip. PAN 2 and Wan use 4k + 1 frames, and MiniMax H3 uses 17n + 5. Image models accept only 1.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_height": {
+  "long": "The height of sample pictures, in pixels (default 1024). It is set together with the width by **Sample aspect ratio** and **Sample resolution**: pick the ratio and the area, and the width and height follow. MiniMax-H3-Image is tuned for 16 MP (4096 x 4096) and renders badly at 1 MP and below (community reports, not measured here): picking it moves the resolution to 16 MP with the downscale at 2.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_int8_attention": {
+  "long": "**INT8 attention in samples (H3 Image)** (`sample_int8_attention`) is for MiniMax-H3-Image files whose blocks ask for int8 attention (the int8 file). Samples, probes and LoRA tests then render with the INT8 attention that ComfyUI uses for them, so a sample matches the same seed in ComfyUI more closely. Training attention is unchanged. Default off.\n\nIt needs the optional package `comfy-kitchen` (install.sh and vast.ai rentals install it; on Windows run `pip install comfy-kitchen`) and an NVIDIA GPU of compute capability 7.5 or newer. Without the package or on an unsupported GPU the log says so and normal attention runs.\n\nIt has not been compared on a GPU here: compare pictures before relying on it.",
+  "topics": [
+   "minimax-h3-image"
+  ]
+ },
+ "sample_lcm_noise": {
+  "long": "**LCM noise (first step)** (`sample_lcm_noise`) applies only to MiniMax-H3-Image and only when **Sampler** is `lcm`. It is how much fresh noise goes back on the first noisy step, from 0 to 1 in steps of 0.05. Default 0.95.\n\nThe last step has its own value, **LCM noise (last step)**; the steps between go in a straight line from one to the other. The LCM-style sampler is a community report and is not measured here, so compare pictures before relying on it.",
+  "topics": [
+   "minimax-h3-image"
+  ]
+ },
+ "sample_lcm_noise_end": {
+  "long": "**LCM noise (last step)** (`sample_lcm_noise_end`) applies only to MiniMax-H3-Image and only when **Sampler** is `lcm`. It is the same fresh-noise strength as **LCM noise (first step)**, but on the last noisy step. The steps between go in a straight line from the first value to this one. Range 0 to 1 in steps of 0.05. Default 0.90.\n\nThe LCM-style sampler is a community report and is not measured here, so compare pictures before relying on it.",
+  "topics": [
+   "minimax-h3-image"
+  ]
+ },
+ "sample_lora": {
+  "long": "A second LoRA used only while rendering samples and probes, together with the turbo LoRA. It is never used in training. Auto (default): on MOSS-Image Base, Kijai's SFT LoRA (1.2 GB, SFT minus Base), so previews show the LoRA as it looks on SFT. Nothing for the other models or for a separate sampling model. None means no second LoRA. Or give a `.safetensors` path. Not available for SDXL.",
+  "topics": [
+   "sampling-model",
+   "turbo-lora"
+  ]
+ },
+ "sample_lora_strength": {
+  "long": "How strong the second sampling LoRA is. Default 1.0, step 0.05. Shown when the sampling LoRA is not set to none.",
+  "topics": [
+   "sampling-model",
+   "turbo-lora"
+  ]
+ },
+ "sample_model_path": {
+  "long": "An optional different diffusion model used for samples only, such as a Turbo one. Give a `.safetensors` file, a diffusers folder or a repo id. Empty (default): samples use the model being trained. Not available for Wan 2.2 A14B, which has two experts (use the Lightning LoRA pair there instead).",
+  "topics": [
+   "sampling-model"
+  ]
+ },
+ "sample_model_quant": {
+  "long": "How the sampling model is stored in memory: auto (default), none, int8, int8_convrot or nvfp4. SDXL has no nvfp4. It applies to the separate sampling model.",
+  "topics": [
+   "sampling-model",
+   "quantization"
+  ]
+ },
+ "sample_negative": {
+  "long": "A negative prompt for the previews. Optional; empty by default.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_prompts": {
+  "long": "The prompts rendered as previews, one per line. Empty (default) means no samples. They are rendered every **Sample every N steps** and at the end.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_reference_images": {
+  "long": "MiniMax H3 (Ref2VA) only, for clip samples (Sample frames above 1). The pictures each sample clip is made from: one line per sample prompt, up to 2 paths separated by `;`. An empty line leaves that prompt text-only. Name the pictures in the prompt as `<Picture 1>` and `<Picture 2>`. Each picture is read by the text encoder's vision tower (loaded at the start, then freed) and packed as reference rows, as ComfyUI's MiniMax H3 Reference to Video node does. Probes never use them. Not yet checked against real weights.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_sampler": {
+  "long": "**Sampler (H3 Image)** (`sample_sampler`) sets the sampler for MiniMax-H3-Image samples and probes. `euler` (default) is the model's own sampler. `lcm` is an LCM-style step: it takes the clean estimate each step and puts fresh noise back at the next level, which community reports find less crusty.\n\nWhen you pick `lcm`, the two **LCM noise** settings apply. The LCM-style sampler has not been compared here, so compare the pictures before relying on it.",
+  "topics": [
+   "minimax-h3-image"
+  ]
+ },
+ "sample_seed": {
+  "long": "The seed of the first preview picture. Default 42. With **Walk seed** on, each later prompt uses the next seed.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_shift": {
+  "long": "The sampler's noise shift. Only MOSS-Image reads it; other models set their own noise schedule and ignore it. Default 5.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_skip_layer": {
+  "long": "MOSS-Image only: the layer skipped in the negative branch (skip-layer guidance). Default 22; -1 turns it off. Other models ignore it.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_speed_boost": {
+  "long": "**Speed boost in samples (H3 Image)** (`sample_speed_boost`) speeds up MiniMax-H3-Image training samples. The first steps (2 of the usual 6) render at half width and height, then the picture grows to full size and the rest run there. The idea is SPEED (Spectral Progressive Diffusion), as in LC Speed Boost. Default off.\n\nLikeness probes and LoRA tests always stay at full size. It has not been timed in RulZ AI Trainer yet: compare the pictures before relying on it.",
+  "topics": [
+   "minimax-h3-image"
+  ]
+ },
+ "sample_start_images": {
+  "long": "Wan 2.2 I2V-A14B: the start picture for each sample prompt, one path per line; empty uses the first frames of the first 3 training clips or pictures. MiniMax H3 (FL2VA): the first frame of each sample clip, one path per line (Sample frames above 1); empty renders text-only clips. Probes never use them.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_steps": {
+  "long": "Denoising steps per preview picture. Default 12, which is the MOSS-Image turbo LoRA's count; each model family has its own. With a turbo LoRA keep the model's step count (see the turbo LoRA topic).",
+  "topics": [
+   "turbo-lora",
+   "sampling-model"
+  ]
+ },
+ "sample_walk_seed": {
+  "long": "Adds 1 to the seed for each prompt (the i-th prompt uses seed + i). On by default. Off uses one seed for every prompt.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_width": {
+  "long": "The width of sample pictures, in pixels (default 1024). It is set together with the height by **Sample aspect ratio** and **Sample resolution**. MiniMax-H3-Image is tuned for 16 MP (4096 x 4096): picking it moves the resolution to 16 MP with the downscale at 2.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "save_every": {
+  "long": "Saves a checkpoint every this many steps. Default 250. 0 saves the final file only. Use **Checkpoints to keep** to limit how many step checkpoints stay on disk.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "save_state": {
+  "long": "Also saves the optimizer, scheduler and random state, so a stopped or crashed run can continue where it was. On by default. The final state is saved too. Each state takes about 3 times the size of the LoRA in fp32. Turn it off to save disk if you will never resume.",
+  "topics": [
+   "training-states"
+  ]
+ },
+ "save_state_every": {
+  "long": "Steps between state saves. Default 0, which saves a state with each LoRA save (the same as **Save every N steps**). Set a value to save states less often than LoRAs.",
+  "topics": [
+   "training-states"
+  ]
+ },
+ "sdxl_prediction": {
+  "long": "**SDXL prediction** (`sdxl_prediction`) is what the SDXL UNet predicts. Values: `auto` (default), `epsilon` (noise) and `v_prediction`.\n\n`auto` reads the model's `scheduler_config.json` (a folder) or the `v_pred` key of an all-in-one checkpoint, and otherwise uses epsilon. SDXL base and most fine-tunes are epsilon models; some, such as NoobAI v-pred, are v-prediction. Set it by hand when a checkpoint does not say.\n\nOnly SDXL has this choice. For every other family it is ignored.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "sdxl_zero_terminal_snr": {
+  "long": "**Zero terminal SNR** (`sdxl_zero_terminal_snr`) is a noise schedule that ends at pure noise, as v-prediction fine-tunes are made. Default off.\n\nA checkpoint's own `ztsnr` key turns it on by itself. Leave it off for SDXL base. Turn it on by hand only for a model made that way that does not say so.\n\nOnly SDXL has this option. For every other family it is ignored.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "seed": {
+  "long": "The number that seeds the run's random draws: the LoRA's starting weights, the order of the pictures and the noise. Default: 42.\n\nTwo runs with the same settings and the same seed start the same way. Runs of the same settings with different seeds differ by several points of likeness, so one run cannot tell a better setting from luck. To compare settings fairly, repeat each configuration with several seeds and group the runs with **Experiment** and **Arm**.\n\nIn a race, all configurations start from the same LoRA initialisation and see the same images and noise, unless a row sets `seed=`. *Add seed racers* (seeds such as `1-4`) adds one `seed=` row per seed and turns on the relay.",
+  "topics": [
+   "configuration-race",
+   "previous-runs"
+  ]
+ },
+ "selftrain": {
+  "long": "Self-training on the LoRA's best pictures. Halfway through the run (see [At](setting:selftrain_at)), the LoRA draws about 30 pictures of the person in new scenes; the few that are clean, sharp and look more like them than the probes do train beside your photos for the rest of the run, at half weight and never more than a fifth of them. Default: off. Experimental. The copy check ([Copy check](setting:copy_check), auto) leaves out pictures that copy a photo. Barely tested: on one small Krea 2 set it kept 2 of 32 pictures at its bar of 60 (34.4 combined, one seed). It can copy the model's own flaws, so judge the samples by eye. It costs a few minutes. Not in a parallel race. Not available for Wan 2.2 A14B.",
+  "topics": [
+   "likeness-probes",
+   "copy-check"
+  ]
+ },
+ "selftrain_at": {
+  "long": "When a self-training round runs, as fractions of the steps. Default: `0.5`. For two rounds use `0.5, 0.75`; each round replaces the last one's pictures. Only used when [Self-train on its best pictures](setting:selftrain) is on. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "selftrain_images": {
+  "long": "How many pictures each self-training round renders. Default: 32. Allowed 1 to 256. They render at the sample steps and CFG, at the largest resolution. Only a few are kept: see [Likeness floor](setting:selftrain_min_likeness). Only used when [Self-train on its best pictures](setting:selftrain) is on.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "selftrain_min_likeness": {
+  "long": "A kept self-training picture must score at least this on the probes' scale (0 is a stranger, 100 is the references), and must also beat the probes' current smoothed score. Default: 60. Step 5. Only used when [Self-train on its best pictures](setting:selftrain) is on. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "selftrain_prompts": {
+  "long": "The prompts self-training renders, one per line. Empty (the default) uses the reward stage's varied close-up, upper-body and full-body prompts. Only used when [Self-train on its best pictures](setting:selftrain) is on. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "selftrain_share": {
+  "long": "Uses at most this share of the real photos' count (repeats counted) as self-training pictures per round. Default: 0.2. Allowed 0.01 to 1, step 0.05. Only used when [Self-train on its best pictures](setting:selftrain) is on. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "selftrain_weight": {
+  "long": "The loss weight of the kept self-training pictures. Default: 0.5. Allowed 0.05 to 1, step 0.05. Only used when [Self-train on its best pictures](setting:selftrain) is on. Experimental.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "sigma_max": {
+  "long": "The highest noise level trained on, 0 to 1. 1 (default) is pure noise. The drawn levels are rescaled into the range between Sigma min and Sigma max. Lowering it keeps the run off the noisiest levels.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "sigma_min": {
+  "long": "The lowest noise level trained on, 0 to 1. 0 (default) is a clean picture. The drawn levels are rescaled into the range between Sigma min and Sigma max. Raising it stops the run from training on nearly clean pictures.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "sigmoid_scale": {
+  "long": "The spread of the sigmoid noise-level draw: sigma = sigmoid(randn x scale). Default 1. It shows only with `sigmoid` sampling.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "soup_files": {
+  "long": "For the seed soup, a tool and not a training setting. List two or more LoRA or LoKr files, one per line. With **Pick the soup with the probes when I press Start** on, Start trains nothing. It probes each file alone, adds the others best-first and keeps each only if the soup's probe score does not drop. It saves `<job>_soup.safetensors` and `soup/soup.json`, using this page's model, references and probe settings. Not available for Wan 2.2 A14B.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "soup_rank": {
+  "long": "For the seed soup. The soup's rank. Default 32. The average of three rank-16 LoRAs has rank up to 48. 0 keeps it exactly (LoRA files only). A rank keeps the directions the files share and drops the rest.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "soup_strengths": {
+  "long": "For the seed soup. Strengths to try for each candidate soup, numbers above 0 separated by commas. Default `1.0, 1.15, 1.3`. 1.0 is always tried. An average is weaker than its parts, so a higher strength can make up for it. The average-now action always uses 1.",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "split_plan": {
+  "long": "**Split plan (empty = auto-balance)** (`split_plan`) says which blocks go on which GPU for model split. Example: `cuda:0=0-25;cuda:1=26-41`. Default empty.\n\nIt shows only with **Multi-GPU** set to model split. Give the faster GPU more blocks. Auto-balance counts blocks before the first trained block as forward-only (cheap) and every later block as forward plus backward.",
+  "topics": [
+   "multi-gpu"
+  ]
+ },
+ "step_up_patience": {
+  "long": "**Probes w/o improvement before next resolution** (`step_up_patience`) is how many likeness probes in a row may show no gain before **Resolution step-up** moves to the next resolution. Default 1, minimum 1.\n\nIt applies only with Resolution step-up on, and it is experimental.",
+  "topics": [
+   "training-resolutions"
+  ]
+ },
+ "step_up_stop_patience": {
+  "long": "**Probes w/o improvement at the highest before stopping** (`step_up_stop_patience`) is how many likeness probes in a row may show no gain at the highest selected resolution before training stops. Default 1, minimum 1. It is a separate count from the one for moving to the next resolution.\n\nIt applies only with **Resolution step-up** on, and it is experimental.",
+  "topics": [
+   "training-resolutions"
+  ]
+ },
+ "steps": {
+  "long": "How many training steps the run takes. Default 2000. One step trains Batch size x Grad accumulation pictures, times the GPUs in data parallel. More steps give the LoRA more time to learn and more room to overcook; with likeness probes the best checkpoint is kept, so a longer run is safer. Keel's test runs were still rising at 1000 steps, so plan on more for it.",
+  "topics": [
+   "training-length"
+  ]
+ },
+ "still_lora_blocks": {
+  "long": "Video models only, for a dataset that mixes clips and photos. Which blocks a batch of photos trains, so photos stay out of the motion blocks. Empty (default) means photos train the same blocks as clips (**Blocks**). The rest of the LoRA still runs in that batch's forward pass but gets no gradient from it, so those layers learn from the clips alone. A run with no clips trains these alone. Ignored by image models.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "still_lora_targets": {
+  "long": "Video models only, for a dataset that mixes clips and photos. Which layer groups a batch of photos trains (adamanthy's recipe in musubi-tuner: photos train the feed-forward layers, clips train everything, so photos stay off the layers that make motion). Empty (default) means photos train what clips train. The other layers still run in that batch but get no gradient from it. A run with no clips trains these alone. Ignored by image models.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "sweep_async": {
+  "long": "**Region sweeps on the second GPU** (`sweep_async`) reads the region sweeps, and the held-out photos, on the second GPU with a copy of the model you train while training goes on. Default off. It is experimental and has never run on a real GPU yet.\n\nResults are recorded when they come back, up to one interval later. **Best held-out checkpoint** saves exactly the weights that were swept, and held-out patience and region steering act then. It uses the same model copy and fallback as the maps. It is not used in a race (race sweeps run on the training GPU). Not available for Wan 2.2 A14B.",
+  "topics": [
+   "multi-gpu"
+  ]
+ },
+ "sweep_split": {
+  "long": "**Split the region sweeps with the training GPU** (`sweep_split`) divides each sweep's pictures between the second GPU and the training GPU. Default off. It is experimental and has never run on a real GPU yet, and it needs the sweeps on the second GPU.\n\nThe second GPU reads as many as it finishes before the next sweep is due (measured from the run's own sweeps and step time; the held-out pictures always go there). Training reads the rest at once between steps. The two parts are merged into one sweep, so training waits less when a sweep is long. The first and last sweep are split by the two GPUs' speed.",
+  "topics": [
+   "multi-gpu"
+  ]
+ },
+ "text_encoder_device": {
+  "long": "**Text encoder device (caching)** (`text_encoder_device`) is where the text encoder runs while captions are cached. Default `auto`, which splits it across the GPUs and the CPU as needed. You can also give `cuda:0`, `cuda:1` or `cpu`.\n\nIt only affects the caching step, not training.",
+  "topics": [
+   "multi-gpu"
+  ]
+ },
+ "text_encoder_file": {
+  "long": "**Text encoder file (optional)** (`text_encoder_file`) is your own ComfyUI text encoder file (`text_encoders/*.safetensors`, for example Qwen3.5-9B for the family that uses it). Left empty it is downloaded.\n\nIt applies when **Model source** is `files`. The format of the downloaded file is **Text encoder download** (`text_encoder_file_quant`). Quantizing it on load is **Text encoder quant**.\n\nThe text encoder is loaded only to cache the captions and is unloaded before the diffusion model loads.",
+  "topics": [
+   "model-files"
+  ]
+ },
+ "text_encoder_file_quant": {
+  "long": "**Text encoder download** (`text_encoder_file_quant`) is the format of the text encoder file that is downloaded when you do not set a file. Default `int8_convrot`. The options shown depend on the family.\n\nFor the LTX-2.3 Gemma 3 12B encoder the manual names `fp8_scaled` (13.2 GB, the default there), `bf16` (24.4 GB) and `fp4_mixed` (9.4 GB). Pick a smaller one to save disk and memory.\n\nIt applies only to a download. To quantize the encoder on load, use **Text encoder quant** (`text_encoder_quant`).",
+  "topics": [
+   "model-files",
+   "quantization",
+   "ltx-2-3"
+  ]
+ },
+ "text_encoder_quant": {
+  "long": "The same choices as the diffusion model quant, for the text encoder: `auto` (default, keeps the file's format), `none`, `int8`, `int8_convrot` or `nvfp4`. Only the frozen weights are quantized. Anima's 0.6B text encoder stays fp32 (use `auto` or `none`), and SDXL's CLIP encoders stay unquantized.",
+  "topics": [
+   "memory-and-speed",
+   "quantization"
+  ]
+ },
+ "timestep_buckets": {
+  "long": "Experimental. Cuts the sampling curve into this many equal slices and makes every that many draws take one from each, so a short run or a small dataset covers the whole curve evenly. The curve's shape stays the same. 0 (default) is off; 2 and more; 10 to 20 is a usual start (musubi-tuner's `num_timestep_buckets`). Not with the `reference` sampler. On one small Krea 2 set 16 buckets lost (26.8 combined), unexplained and not repeated.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "timestep_sampling": {
+  "long": "How noise levels are drawn for training. `logit_normal` (default) is a bell curve that favours the middle levels, set by Logit mean and std. `sigmoid` is the same with a single scale. `uniform` draws every level equally. `identity` is a bell centred on low noise, where detail is. `content` leans toward low noise, `style` toward high. `logsnr` is mostly very noisy steps, for style LoRAs. `reference` is the model family's own recipe. On one small Krea 2 set `identity` and `content` tied plain.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "timestep_shift": {
+  "long": "Shifts the drawn noise levels. 1 (default) leaves them as they are. It works on top of every mode; with Resolution shift on, both apply. Not used by `reference` curves, which carry their own shift, and ignored by Wan 2.2 A14B.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "tokenizer_path": {
+  "long": "**Tokenizer folder (optional)** (`tokenizer_path`) is a folder with `tokenizer_config.json`. It applies when **Model source** is `files`. Empty (default) downloads the tokenizer automatically.\n\nLTX-2.3 takes its tokenizer from the text encoder file. It only matters in single-files mode; with a Hugging Face repo the tokenizer comes with the repo. For the tokenizer, LTX-2.3 takes it from its text encoder file.",
+  "topics": [
+   "model-files"
+  ]
+ },
+ "train_frames": {
+  "long": "**Frames per training clip** (`train_frames`) is for video models. `1` (default) trains on pictures only and leaves video files (`.mp4`, `.mov`, `.webm`, `.mkv`, `.avi`, `.m4v`) out. More trains every video file of the dataset as a clip of that many frames at 24 frames per second, with its caption file beside it. Pictures in the same dataset still train as stills. Range 1 to 361.\n\nThe count is snapped to what the model's VAE takes: PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 (49 is 2 seconds), LTX-2.3 and LTX-2.5 down to 8k + 1 (49 is 2 seconds), MiniMax H3 up to 17n + 5 (39, 56, ...). Face crops, region weights and the identity loss work on pictures only.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "train_text_embedder": {
+  "long": "Also trains the 2-block text projection inside the model's diffusion transformer (the DiT). Off by default. The classic UI shows it for MOSS-Image. Not available for Anima, LTX-2.3, LTX-2.5, SDXL or Wan 2.2 A14B, where the text projection is outside the transformer, absent or not trained.",
+  "topics": [
+   "adapters"
+  ]
+ },
+ "train_video_mode": {
+  "long": "**Clip frames** (`train_video_mode`) says which frames of a video are taken. `fps` (default, \"Real time from the start\") keeps motion at its speed: the clip is the first seconds of the video at 24 fps, and a video too short for it is spread instead. `spread` squeezes the whole video onto the clip's frames, which speeds motion up. On LTX-2.3 and LTX-2.5, spread clips train video only, without sound.\n\nTrim your videos to the part you want for real time.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "training_adapter": {
+  "long": "**Training adapter file** (`training_adapter`) is a LoRA that stays on while your LoRA trains. It is off for samples and probes and is never saved into your file, so your LoRA works on the plain model.\n\nDefault `auto`: download the model family's own. Qwen-Image 2.1, MiniMax H3, P-H3-Image, MiniMax-H3-Image, Z-Image Turbo and Ideogram 4.6 (Fizgig's) have one. Z-Image Base and the other models use none. An empty value means none. A file path works on any model. For Ideogram 4.6 you can instead download ostris' `ideogram46_training_adapter_v1.safetensors` from `ostris/ideogram_4_training_adapter` and pick it here; that is not tested in RulZ AI Trainer yet.\n\nNot available for SDXL.",
+  "topics": [
+   "turbo-lora"
+  ]
+ },
+ "training_adapter_strength": {
+  "long": "**Adapter strength** (`training_adapter_strength`) is how strong the training adapter is. Default 1.0, in steps of 0.05.\n\nIt matters only when a training adapter is on, and it is hidden when the adapter is set to none. Leave it at 1.0 unless you have a reason; the source gives no measured advice for other values.",
+  "topics": [
+   "turbo-lora"
+  ]
+ },
+ "training_maps": {
+  "long": "Captures attention heat maps of a few pictures during training. Observe only: nothing about training changes. Off by default. Not available for SDXL, LTX-2.3, LTX-2.5 or Wan 2.2 A14B.",
+  "topics": [
+   "training-maps"
+  ]
+ },
+ "training_maps_every": {
+  "long": "Steps between training-map captures. Default 0, which means once per epoch.",
+  "topics": [
+   "training-maps"
+  ]
+ },
+ "training_maps_images": {
+  "long": "How many pictures to map. Default 3, range 1 to 12. At least one per dataset, so more with several datasets.",
+  "topics": [
+   "training-maps"
+  ]
+ },
+ "training_maps_trigger_off": {
+  "long": "Also maps each picture with the trigger word taken out of its caption, to show where the LoRA changes the prediction although it was not asked for. Off by default. The log gives one number per capture, the bleed: how much the LoRA acts without the trigger against with it (near 0 means tied to its trigger, near 1 means it acts the same either way). It costs two more forward passes per picture and noise level. On its first real run, with long captions that describe the person, it read 0.98 to 0.99 all run and told nothing.",
+  "topics": [
+   "training-maps"
+  ]
+ },
+ "transformer_file": {
+  "long": "**Diffusion model file (optional)** (`transformer_file`) is your own ComfyUI diffusion model file (`diffusion_models/*.safetensors` in bf16, fp8, int8 or nvfp4). Left empty it is downloaded for the model you picked.\n\nIt applies when **Model source** is `files`. For Wan 2.2 A14B this box holds the high-noise expert, and **Low-noise expert file** holds the other; give both or neither. The LTX-2.3 nvfp4 file is refused as an unsupported format.\n\n**Or a link** (`transformer_link`) can be used instead of a file.",
+  "topics": [
+   "model-files",
+   "wan-2-2-a14b"
+  ]
+ },
+ "transformer_file_2": {
+  "long": "**Low-noise expert file (optional)** (`transformer_file_2`) is the low-noise expert for Wan 2.2 A14B (`wan22_14b` and `wan22_14b_i2v`) in single-files mode. The **Diffusion model file** is the high-noise expert.\n\nIn files mode give both expert files or neither. Both are needed because the untrained expert still renders its half of every sample. The Comfy-Org split files are `wan2.2_{t2v|i2v}_{high|low}_noise_14B_fp16` (28.6 GB each) or `_fp8_scaled` (14.3 GB each).",
+  "topics": [
+   "wan-2-2-a14b",
+   "model-files"
+  ]
+ },
+ "transformer_link": {
+  "long": "**Or a link (Civitai / Hugging Face)** (`transformer_link`) is a Civitai or Hugging Face link to the diffusion model, used instead of **Diffusion model file**. It is downloaded into `models/linked/` when the run starts. Default empty. For SDXL it is the all-in-one checkpoint.\n\nPaste the model page's address, with its version when the page has several. It applies when **Model source** is `files`.",
+  "topics": [
+   "model-files"
+  ]
+ },
+ "transformer_quant": {
+  "long": "How the diffusion model is held in memory. `auto` (default) keeps the file's format (bf16 stays bf16, a ComfyUI int8 or nvfp4 file stays quantized). `none` reads it up to bf16. `int8`, `int8_convrot` and `nvfp4` quantize on load. Only the frozen base weights are quantized; the LoRA itself always trains in fp32. int8 roughly halves the base weights; nvfp4 uses about a quarter of their bf16 size. SDXL has no nvfp4.",
+  "topics": [
+   "memory-and-speed",
+   "quantization"
+  ]
+ },
+ "trigger_word": {
+  "long": "**Trigger word** (`trigger_word`) is prepended to every caption, so you can call the subject in a prompt. Default empty.\n\nIt is added according to the model family. Dropped captions keep it by default. For Ideogram 4, trainers report that a plain \"woman\" or \"man\" (or a real name) works better than a made-up token, which got printed as text. The option that keeps the trigger's attention on the subject needs a trigger word.",
+  "topics": [
+   "datasets",
+   "identity-training",
+   "wizard",
+   "quick-start"
+  ]
+ },
+ "turbo_lora": {
+  "long": "A step-distilled LoRA used only to render samples and probes, never in training. Auto (default) downloads the model's own, at CFG 1: MOSS-Image 12 steps; Krea 2, Qwen-Image 2.1, MiniMax H3, SDXL and Ideogram 4 (a new setup starts with none) 8 steps; FIBO 2.0 and FLUX.2 Klein 9B 4 steps. The other models have none; Ideogram 4.6 renders in 12 steps at CFG 1 by itself. Or give a `.safetensors` path, or pick none.",
+  "topics": [
+   "turbo-lora"
+  ]
+ },
+ "turbo_lora_2": {
+  "long": "Wan 2.2 A14B only: the Lightning LoRA of the low-noise expert. `turbo_lora` is the high-noise expert's. Auto (default) uses the family's file, downloaded; empty means none; or give a `.safetensors` path.",
+  "topics": [
+   "turbo-lora"
+  ]
+ },
+ "turbo_lora_strength": {
+  "long": "How strong the sampling turbo LoRA is. Default 1.0, step 0.05. Shown when the turbo LoRA is not set to none.",
+  "topics": [
+   "turbo-lora"
+  ]
+ },
+ "vae_file": {
+  "long": "**VAE file (optional)** (`vae_file`) is your own ComfyUI VAE file (`vae/*.safetensors`, for example the Flux2 VAE for the family that uses it). Left empty it is downloaded.\n\nIt applies when **Model source** is `files`. Use the VAE that belongs to the family: for Wan 2.2 A14B it is the Wan 2.1 VAE (`wan_2.1_vae`, 254 MB), not the 5B's.",
+  "topics": [
+   "model-files"
+  ]
+ },
+ "video_resolution": {
+  "long": "**Clip size (px, 0 = training resolution)** (`video_resolution`) is a clip's square-equivalent side in pixels, with its aspect ratio kept. Default 512, in steps of 64. `0` uses the run's first training resolution.\n\nA clip costs about a picture per latent frame: PAN 2 and Wan 2.2 TI2V-5B one per 4 frames, LTX-2.3 and LTX-2.5 one per 8, MiniMax H3 5 per 17. So 512 keeps a 2 second clip near a 4 MP picture's memory.",
+  "topics": [
+   "datasets"
+  ]
+ },
+ "wan_experts": {
+  "long": "**Experts to train** (`wan_experts`) is for Wan 2.2 A14B, which has two 14B experts: a high-noise one for early noisy steps and a low-noise one for later steps. Values: `both` (default), `high`, `low`.\n\n`both` trains a LoRA for each expert, alternating every **Switch experts every** steps, so each gets about half the steps. `high` or `low` trains one expert alone and saves only its file. The source calls the family experimental.\n\nWith these experts, noise levels are drawn evenly inside each expert's range, so timestep sampling, shift and the sigma bounds are ignored (the run logs it).",
+  "topics": [
+   "wan-2-2-a14b"
+  ]
+ },
+ "warmup_fraction": {
+  "long": "The warm-up as a share of all steps, range 0 to 0.5. Above 0, the warm-up is this share of the Steps (0.05 of 2000 is 100 steps) and replaces Warmup steps. 0 (default) uses Warmup steps.",
+  "topics": [
+   "training-length"
+  ]
+ },
+ "warmup_steps": {
+  "long": "Steps over which the learning rate climbs from near 0 to its full value. Default 50. It is used only when the Warm-up share is 0. The warm-up does nothing with the Automagic family or `prodigyplus`.",
+  "topics": [
+   "training-length"
+  ]
+ },
+ "weight_decay": {
+  "long": "A small pull that shrinks the trained weights a little on every step. Default 0.01. It applies to the optimizers that use it; Hull ignores it, and a full fine-tune uses **Pull toward the original** instead. With **Scale LR to alpha = rank** on, weight decay is divided by the same factor as the learning rate. With `prodigyplus`, this field sets its `weight_decay`.",
+  "topics": [
+   "optimizers"
+  ]
+ },
+ "weight_noise": {
+  "long": "Adds small random Gaussian noise to the adapter's own weights after every optimizer step. ai-toolkit-perceptual reports better likeness and less overcooking on small datasets; this is not yet measured here. 0 (default) is off, range 0 to 0.1; 0.0125 (relative) is the port's pick. It works on LoRA and LoKr, and has no effect on a fine-tune, OFT or BOFT. Skipped with HRA; not taken by `prodigyplus`.",
+  "topics": [
+   "weight-noise"
+  ]
+ },
+ "weight_noise_bound_norm": {
+  "long": "After the weight noise, scales each weight tensor back to the norm it had before the noise, so the noise moves the weights but cannot grow them. Relative noise alone can let the norm drift up over a long run. Off by default. It has an effect only when Weight noise sigma is above 0.",
+  "topics": [
+   "weight-noise"
+  ]
+ },
+ "weight_noise_mode": {
+  "long": "How the weight noise is sized. `relative` (default): sigma times each weight tensor's own size (RMS), so a LoRA-up that has not learned yet gets none until it does. `absolute`: sigma as it is, on every tensor. It has an effect only when Weight noise sigma is above 0.",
+  "topics": [
+   "weight-noise"
+  ]
+ },
+ "zimage_variant": {
+  "long": "**Z-Image variant** (`zimage_variant`) is Base or Turbo. Values: `auto` (default), `base`, `turbo`.\n\nIt sets the training adapter (Turbo only), the sample steps and CFG, and the fine-tune warning. `auto` reads the model name: \"turbo\" in it, but not \"de-turbo\" (trained as Base). Set it by hand when the file name does not say.\n\nOnly Z-Image has this choice. For every other family it is ignored.",
+  "topics": [
+   "turbo-lora"
+  ]
+ }
+}

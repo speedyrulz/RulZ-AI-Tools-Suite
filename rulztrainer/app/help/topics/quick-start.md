@@ -1,0 +1,54 @@
+---
+id: quick-start
+title: Quick start
+group: Getting started
+families:
+- all
+settings:
+- datasets
+- trigger_word
+- job_name
+replaces:
+- Quick start
+dropped:
+- item: '''The bar at the bottom of the Train and Monitor tabs'' placement of Start training'
+  reason: classic layout; the new UI has Start and Add to queue in the Train summary panel
+- item: The Monitor's 'Queue section' as the home of reorder/pause/notifications
+  reason: reworded to Runs and Settings, my reading of the brief's place map (not confirmed in the new UI)
+summary: 'The shortest path to a first LoRA: make a dataset, pick a model, start the run, then find the queue, notifications and the output files.'
+---
+This is the shortest path to a first LoRA. Follow the four steps. Use [Wizard](topic:wizard) instead if you want the basics chosen for you.
+
+## 1. Make a dataset
+
+In **Datasets**, use **Create dataset**, open it and upload images with same-name `.txt` captions. You can also copy a folder that is on the machine running RulZ AI Trainer. Then tick one or more datasets for training. The trigger word is added according to the model family. See [Datasets](topic:datasets) and [Trigger word](setting:trigger_word).
+
+## 2. Pick the model
+
+The form starts on MOSS-Image. Other families use their own diffusion model, text encoder and VAE files. See [Model files](topic:model-files).
+
+## 3. Start
+
+Press **Start**. The first run caches VAE latents and text embeddings. The text encoder is loaded once for caching and unloaded before the diffusion model is loaded.
+
+**Add to queue** instead starts the run after the current one, and any queued before it, is done. In **Runs** you can reorder, remove, pause and resume the waiting runs.
+
+- **Kill** pauses the queue when runs are waiting.
+- **Stop** saves after the current step and goes on to the next run.
+- Keep the WebUI open to start the next run.
+
+### Notifications and the end of the queue
+
+In the classic UI these are buttons in the Queue section. In the new UI they are under **Settings** (the gear).
+
+- **Notifications** sends a message (ntfy, Discord or a webhook) when a run finishes, fails or is stopped, when a vast.ai run needs you, or when the queue is empty. Only job names, steps and instance numbers leave this PC, and nothing is sent until you add a channel. The channel URLs are secrets kept in `.rulz_settings.json`.
+- **When the queue is empty** can sleep, hibernate or shut down the PC, or run a command. It happens once, after a 60 s countdown you can cancel. It does not happen while anything still runs.
+
+## 4. Find the LoRA
+
+LoRAs are written to:
+
+- `output/<job>/<job>_<step>.safetensors` (one per checkpoint)
+- `output/<job>/<job>.safetensors` (the final one)
+
+They are saved in bf16 by default. `<job>` is the [Job name](setting:job_name).
