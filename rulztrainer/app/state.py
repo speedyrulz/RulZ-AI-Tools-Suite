@@ -59,6 +59,10 @@ class Hooks:
     request_race_pick: Callable[[Any, str], None] | None = None
     busy_job_names: Callable[[], set] | None = None
     queue: Callable[[], Any] | None = None  # webui.QUEUE (train_queue.TrainQueue)
+    # ---- parity release: classic(name) -> webui's module-level name (function, lock, constant), looked up at each
+    # call so a test that replaces it is seen; None when webui has no such name. Route modules call it with fixed
+    # names written in their own code (never a name from a request). Tests pass a fake mapping lookup.
+    classic: Callable[[str], Any] | None = None
     after_queue: Callable[[], Any] | None = None  # webui.AFTER_QUEUE (power.AfterQueue)
     settings_file: Any = None  # webui.SETTINGS_FILE (.rulz_settings.json)
     notifier: Callable[[], Any] | None = None  # webui.notifier()

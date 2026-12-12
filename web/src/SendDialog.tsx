@@ -1,15 +1,17 @@
 // Send to vast.ai from the Train page: pick a target (an instance you have, or rent one that fits), read the preview
 // (uploads, model sources, datasets, notes, blockers, cost, after-run), confirm, send, watch the steps.
 // A dialog on a desktop, a full-width sheet on a phone. docs/new-ui-contract-p6-send.md.
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as I from './icons'
 import { ApiError } from './api'
 import { draftStore } from './trainData'
 import { holdText } from './trainModel'
 import { Dialog, CheckBox } from './ui'
-import { fitBadge, orderOffers, offerFacts, offerTitle, perHour, usd, rentLockAfter, RENT_SENDING, type Offer } from './gpusModel'
+import { errorText, fitBadge, LOCAL_REASON, orderOffers, offerFacts, offerTitle, perHour, usd, rentLockAfter, RENT_SENDING, type Offer } from './gpusModel'
+import { SETTINGS_HREF } from './route'
 import { getRentLock, searchOffers, setRentLock, useRentLock } from './useGpus'
 import {
+  bucketCheckText, bucketValid, hfSignInNote, type HfState,
   blockerText, chooseOfferGate, clampIdle, isRentTarget, fmtBytes, initialChoice, instanceGate, instanceNote, instanceTitle, isFinalResult, postSend, rentGateForSend, sendBlocked,
   sendCalls, sendResult, sendRoute, type InstancePreviewTarget, type SendChoice, type SendPreview, type SendResult, type SendTarget, type SendTargets
 } from './sendModel'
@@ -121,7 +123,7 @@ export function SendDialog({ onClose }: { onClose: () => void }) {
           <TargetStage targets={targets} offers={offers} lock={lock} busy={busy} onInstance={(id) => loadPreview({ kind: 'instance', id })} onFind={findOffers} onOffer={(o) => loadPreview({ kind: 'rent', offer_id: o.id, ...(o.type === 'bid' && o.min_bid != null ? { bid: o.min_bid } : {}) })} />
         )}
         {stage === 'preview' && preview && choice && (
-          <PreviewStage p={preview} c={choice} onChange={setChoice} blocked={blocked} result={result} />
+          <PreviewStage p={preview} c={choice} onChange={setChoice} blocked={blocked} result={result} local={local} />
         )}
         {stage === 'sent' && result && <SentStage result={result} local={local} />}
       </div>
@@ -190,7 +192,134 @@ function TargetStage(props: {
   )
 }
 
-function PreviewStage({ p, c, onChange, blocked, result }: { p: SendPreview; c: SendChoice; onChange: (c: SendChoice) => void; blocked: string; result: SendResult | null }) {
+type Note = { text: string; tone: 'ok' | 'warn' | 'err' }
+
+/** The Hugging Face bucket of a send: sign in (a token typed once, cleared at once, never kept or shown), pick one of your buckets or type
+ *  owner/name, check it (a public bucket is warned about), create a private one, save it as the default. Signing in and creating are
+ *  this PC only (greyed with the reason elsewhere). The "right bucket" confirmation stays: the send checks the bucket again itself. */
+function BucketBox({ c, set, signedHint, local }: { c: SendChoice; set: (patch: Partial<SendChoice>) => void; signedHint: boolean | null; local: boolean }) {
+  const [hf, setHf] = useState<HfState | null>(null)
+  const [token, setToken] = useState('')
+  const [busy, setBusy] = useState<'' | 'login' | 'check' | 'create' | 'read'>('')
+  const [note, setNote] = useState<Note | null>(null)
+  const [canCreate, setCanCreate] = useState(false)
+  const [save, setSave] = useState<boolean | null>(null)
+  const [startDefault, setStartDefault] = useState<string | null | undefined>(undefined) // the default as first read: saving one does not untick the box
+  const [err, setErr] = useState('')
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
+  const read = useCallback(async () => {
+    setBusy('read')
+    try {
+      const s = await sendCalls.hfState(true)
+      if (alive.current) { setHf(s); setErr(s.error ?? ''); setStartDefault((d) => (d === undefined ? s.default : d)) }
+    } catch (e) {
+      if (alive.current) setErr(errorText(e))
+    } finally {
+      if (alive.current) setBusy('')
+    }
+  }, [])
+  useEffect(() => { void read() }, [read])
+
+  const signed = hf ? hf.signed_in : signedHint
+  const buckets = hf?.buckets ?? []
+  const saveDefault = save ?? !startDefault
+  const forget = () => { setNote(null); setCanCreate(false) }
+  const pick = (bucket: string) => { set({ bucket, bucketConfirmed: false }); forget() }
+
+  const signIn = async () => {
+    const t = token
+    setToken('') // cleared at once: the box never holds it while the request is on its way
+    if (!t.trim()) return
+    setBusy('login')
+    setErr('')
+    try {
+      await sendCalls.hfLogin(t)
+      if (alive.current) setNote({ text: 'Signed in to Hugging Face.', tone: 'ok' })
+      await read()
+    } catch (e) {
+      if (alive.current) setErr(errorText(e, 'Hugging Face did not accept that token.'))
+    } finally {
+      if (alive.current) setBusy('')
+    }
+  }
+  const check = async () => {
+    const bucket = c.bucket.trim()
+    if (!bucketValid(bucket)) { setNote({ text: 'A bucket is named owner/name.', tone: 'warn' }); setCanCreate(false); return }
+    setBusy('check')
+    setErr('')
+    try {
+      const r = await sendCalls.hfCheck(bucket, saveDefault)
+      if (!alive.current) return
+      const t = bucketCheckText(r)
+      setNote({ text: t.text, tone: t.tone })
+      setCanCreate(t.canCreate && local)
+      if (r.saved_default) setHf((h) => (h ? { ...h, default: bucket } : h))
+    } catch (e) {
+      if (alive.current) { setNote({ text: errorText(e, 'That bucket could not be checked.'), tone: 'err' }); setCanCreate(false) }
+    } finally {
+      if (alive.current) setBusy('')
+    }
+  }
+  const create = async () => {
+    const bucket = c.bucket.trim()
+    setBusy('create')
+    setErr('')
+    try {
+      await sendCalls.hfCreate(bucket)
+      if (!alive.current) return
+      setBusy('')
+      await check()
+      if (alive.current) void read()
+    } catch (e) {
+      if (alive.current) { setNote({ text: errorText(e, 'The bucket could not be created.'), tone: 'err' }); setBusy('') }
+    }
+  }
+
+  return (
+    <div className="sd-bucket">
+      <label className="tc-dlg__f"><span>Hugging Face bucket (owner/name)</span>
+        <input className="rz-input" value={c.bucket} spellCheck={false} autoComplete="off" onChange={(e) => pick(e.target.value)} />
+      </label>
+      {signed === false && (
+        <div className="sd-hfin" data-hf="sign-in">
+          <p className="rz-faint sd-small">{hfSignInNote(signed, local)}</p>
+          {local && (
+            <div className="sd-after">
+              <label className="tc-dlg__f"><span>Hugging Face access token (write access)</span>
+                <input className="rz-input" type="password" autoComplete="off" spellCheck={false} aria-label="Hugging Face access token" value={token} onChange={(e) => setToken(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void signIn() } }} />
+              </label>
+              <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy !== '' || !token.trim()} onClick={() => void signIn()}>Sign in</button>
+            </div>
+          )}
+          <p className="rz-faint sd-small">You can also add the token under <a href={SETTINGS_HREF} target="_blank" rel="noopener noreferrer">Settings, Keys</a>{local ? '' : ' on the PC'}, then <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy !== ''} onClick={() => void read()}>look again</button>.</p>
+        </div>
+      )}
+      {signed === true && <p className="rz-faint sd-small" data-hf="signed-in">Signed in to Hugging Face.</p>}
+      {buckets.length > 0 && (
+        <label className="tc-dlg__f"><span>Your buckets</span>
+          <select className="rz-select" aria-label="Your Hugging Face buckets" value={buckets.some((b) => b.id === c.bucket.trim()) ? c.bucket.trim() : ''} onChange={(e) => { if (e.target.value) pick(e.target.value) }}>
+            <option value="">Pick one...</option>
+            {buckets.map((b) => <option key={b.id} value={b.id}>{b.id}{b.private === false ? ' (public)' : ''}</option>)}
+          </select>
+        </label>
+      )}
+      {hf?.default && <p className="rz-faint sd-small">Your default bucket is {hf.default}.</p>}
+      {signed !== false && (
+        <div className="sd-after">
+          <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy !== '' || !c.bucket.trim()} onClick={() => void check()}>Use this bucket</button>
+          {canCreate && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy !== '' || !local} title={local ? undefined : LOCAL_REASON} onClick={() => void create()}>Create it (private)</button>}
+          <CheckBox checked={saveDefault} onChange={() => setSave(!saveDefault)} label="Save as my default bucket" />
+        </div>
+      )}
+      {note && <p className={note.tone === 'err' ? 'sd-err sd-small' : `sd-small${note.tone === 'warn' ? ' sd-why' : ''}`} role={note.tone === 'ok' ? 'status' : 'alert'} data-bucket-note={note.tone}>{note.text}</p>}
+      {err && <p className="sd-err sd-small" role="alert">{err}</p>}
+      <div className="sd-confirm"><CheckBox checked={c.bucketConfirmed} onChange={() => set({ bucketConfirmed: !c.bucketConfirmed })} label="This is the right bucket" /><span>This is the bucket to use. The send checks it again.</span></div>
+    </div>
+  )
+}
+
+function PreviewStage({ p, c, onChange, blocked, result, local }: { p: SendPreview; c: SendChoice; onChange: (c: SendChoice) => void; blocked: string; result: SendResult | null; local: boolean }) {
   const set = (patch: Partial<SendChoice>) => onChange({ ...c, ...patch })
   const bucketUsed = p.files.some((f) => c.choices[f.key] === 'bucket')
   const t = p.target
@@ -247,13 +376,7 @@ function PreviewStage({ p, c, onChange, blocked, result }: { p: SendPreview; c: 
             ))}
           </ul>
           {bucketUsed && (
-            <div className="sd-bucket">
-              <label className="tc-dlg__f"><span>Hugging Face bucket</span>
-                <input className="rz-input" value={c.bucket} spellCheck={false} onChange={(e) => set({ bucket: e.target.value, bucketConfirmed: false })} />
-              </label>
-              {!p.bucket.signed_in && <p className="rz-faint sd-small">Not signed in to Hugging Face here. Signing in and making a bucket are only from the classic Send dialog on this PC for now.</p>}
-              <div className="sd-confirm"><CheckBox checked={c.bucketConfirmed} onChange={() => set({ bucketConfirmed: !c.bucketConfirmed })} label="This is the right bucket" /><span>This is the bucket to use. The send checks it again.</span></div>
-            </div>
+            <BucketBox c={c} set={set} signedHint={p.bucket.signed_in} local={local} />
           )}
         </section>
       )}

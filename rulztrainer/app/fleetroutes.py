@@ -22,7 +22,9 @@ Rules kept here (docs/new-ui-contract-p6-fleet.md has the list):
 - Nothing from an instance is trusted: record keys, entry ids and watch ids are checked against a pattern, a report is
   served only from the run's own folder (inside the downloads root) as a download with nosniff, never as a page.
 - Not mounted on a vast.ai instance (Hooks.instance): there is no fleet there, and the requests fall to the API's 404.
-No route here is local-only: the classic Fleet tab has none either (docs: "Local-only today").
+No route here is local-only: the classic Fleet tab has none either (docs: "Local-only today"). One checks the browser in
+its body (not registered in security.LOCAL_ONLY_ROUTES): POST /fleet/instances/{iid}/webui, whose answer holds the
+Instance Portal's token inside the address.
 """
 from __future__ import annotations
 
@@ -46,7 +48,7 @@ from rulztrainer import hfzip, storage
 
 from . import state
 from .fleet import ROOT
-from .security import ApiError
+from .security import ApiError, is_local_viewer
 from .testroutes import _AMZ, _AUTH, _HEX, _SECRET, ANSWERS_KEPT_FOR, START_KEY_RE, StartKeys, fingerprint, redact
 
 KEY_RE = re.compile(r"^[A-Za-z0-9._-]{1,200}$")  # a Fleet record key (rulz_fleet.run_key)
@@ -623,6 +625,25 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
         f = fleet_()
         inst = call(f.set_instance, n, accept=b["accept"])
         return reply({"id": n, "accept": bool(inst.get("accept", True))})
+
+    @api.post("/fleet/instances/{iid}/webui")
+    def api_instance_webui(request: Request, iid: str) -> Response:
+        """Open the instance's own WebUI (the classic Fleet card's "Open WebUI"): {"instance", "url", "signed_in",
+        "https", "webui_running"}. The address is asked of the instance at each press (Fleet.webui_link) and carries the
+        Instance Portal's token so the new tab is signed in, exactly as the classic button's link does; it is answered
+        to this press only (no-store), never kept, listed or logged here. Only from a browser on this PC (the token is
+        a key to the instance), checked in the route; a text from the instance is redacted (its address and tokens)."""
+        if not is_local_viewer(request):
+            raise ApiError(403, "local_only", "Only from a browser on this PC.")
+        n = instance_id(iid)
+        link = call(fleet_().webui_link, n)
+        url = link.get("url") if isinstance(link, dict) else None
+        if not isinstance(url, str) or not re.match(r"^https?://[^\s]+$", url):
+            raise ApiError(409, "refused", f"Instance {n} did not say where its WebUI is.")
+        return reply({"instance": n, "url": url, "signed_in": bool(link.get("signed_in")),
+                      "https": bool(link.get("https")),
+                      "webui_running": link.get("webui_running") if isinstance(link.get("webui_running"), bool)
+                      else None})
 
     def helpers_():
         make = getattr(hooks, "render_helpers", None)

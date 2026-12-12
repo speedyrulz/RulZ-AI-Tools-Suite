@@ -1,0 +1,15 @@
+/* Intruder reduction in the Test LoRAs panel (parity release, slice A): the guide's tokens only, beside tests.css. */
+.it-sec summary { cursor: pointer; font: var(--text-card-title); }
+.it-body { display: flex; flex-direction: column; gap: var(--space-3); padding-top: var(--space-2); min-width: 0; }
+.it-body p { margin: 0; }
+.it-nums { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: var(--space-3); }
+.it-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.it-run { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel-2); min-width: 0; }
+.it-run__row { display: flex; align-items: baseline; gap: var(--space-3); flex-wrap: wrap; font: var(--text-ui); }
+.it-run__row b { overflow-wrap: anywhere; }
+.it-log { margin: 0; font: var(--text-code); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
+.it-done { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-1); color: var(--muted); font: var(--text-caption); overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .it-nums { grid-template-columns: 1fr 1fr; }
+  .it-nums > :first-child { grid-column: 1 / -1; }
+}
