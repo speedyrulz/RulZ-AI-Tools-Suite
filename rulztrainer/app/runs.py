@@ -35,6 +35,35 @@ RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$",
             *(f"{d}{n}" for d in ("COM", "LPT") for n in [*"0123456789", chr(0xB9), chr(0xB2), chr(0xB3)])}
 
 
+_DRIVE_PATH = re.compile(r"[A-Za-z]:[\\/]")
+
+
+def network_path(value) -> bool:
+    """True for a folder or file a record names that is not a plain local path, so it is never resolved, stat'ed or
+    read here: on Windows anything but a drive path ("C:\\..."): UNC (\\\\host\\share, //host/share), device and NT
+    forms (\\\\?\\, \\\\.\\, \\??\\), rooted (\\x) or relative text; elsewhere anything not absolute or starting with
+    two slashes. Told by the text alone: on Windows a lookup of such a path can reach a host over SMB and hand it the
+    person's credentials (the 4d rule, scoreroutes.record_network_path)."""
+    text = os.fspath(value) if isinstance(value, os.PathLike) else value
+    text = text.strip() if isinstance(text, str) else ""
+    if not text or "\x00" in text:
+        return True
+    if os.name == "nt":
+        return not _DRIVE_PATH.match(text)
+    return not text.startswith("/") or text.startswith("//")
+
+
+def record_folder_unsafe(rec: dict) -> bool:
+    """A record whose job folder must not be looked for: a `job_dir` that is a network path (network_path), or none
+    and a job name that is not a plain folder name (the folder would be <root>/output/<job>, and an absolute job name
+    replaces the root)."""
+    d = rec.get("job_dir")
+    if d:
+        return network_path(d)
+    job = rec.get("job")
+    return job is not None and (not isinstance(job, str) or any(c in job for c in "/\\:\x00"))
+
+
 # ---------------------------------------------------------------- ids
 
 
@@ -433,6 +462,8 @@ class Resolver:
             src = src if isinstance(src, dict) else {}
             # a `local:` id is a run of this PC; a downloaded vast.ai run keeps its files under its `history:` id
             if d and src.get("kind") in (None, "local"):
+                if network_path(d):  # never resolved: a network job_dir is no folder of this PC
+                    continue
                 try:
                     tok = local_token(d)
                 except (OSError, RuntimeError, ValueError):
@@ -509,10 +540,17 @@ class Resolver:
 
     # -- resolve
 
-    def resolve(self, run_id) -> Run | None:
+    def resolve(self, run_id, allow_subrun: bool = False) -> Run | None:
+        """The run an id names, or None. A race configuration's id (`<race id>~<name>`, subruns.py) resolves only
+        with allow_subrun=True: every other caller gets None (fail closed), and a route that wants to say why asks
+        refuses(run_id) (409 `race_config`)."""
         parts = split_id(run_id)
         if parts is None:
-            return None
+            if not allow_subrun or "~" not in str(run_id or ""):
+                return None
+            from .subruns import resolve_subrun
+
+            return resolve_subrun(self, run_id)
         kind, rest = parts
         try:
             if kind == "local":
@@ -524,6 +562,31 @@ class Resolver:
             return self._fleet_run(f"fleet:{rest}", rest)
         except (OSError, RuntimeError, ValueError):
             return None
+
+    def resolve_any(self, run_id) -> Run | None:
+        """resolve() for a route that takes a race configuration too (only an id with `~` asks for one, so a plain id
+        goes through resolve(run_id) exactly as before)."""
+        if "~" in str(run_id or ""):
+            return self.resolve(run_id, allow_subrun=True)
+        return self.resolve(run_id)
+
+    def refuses(self, run_id) -> bool:
+        """Is this the id of a real race configuration (that a route which has not opted in refuses with 409
+        `race_config`, rather than 404)?"""
+        return "~" in str(run_id or "") and self.resolve(run_id, allow_subrun=True) is not None
+
+    def get(self, run_id, allow_subrun: bool = False) -> Run:
+        """resolve() for a route: ApiError 404 `run` for no run, 409 `race_config` for a race configuration on a
+        route that does not take one."""
+        from .security import ApiError
+        from .subruns import REFUSAL
+
+        run = self.resolve_any(run_id) if allow_subrun else self.resolve(run_id)
+        if run is None:
+            if not allow_subrun and self.refuses(run_id):
+                raise ApiError(409, "race_config", REFUSAL)
+            raise ApiError(404, "run", "No such run.")
+        return run
 
     def _local(self, run_id: str, token: str) -> Run | None:
         current = self.job.job_dir
@@ -556,7 +619,7 @@ class Resolver:
         if rec is None:
             return None
         folder = None
-        if self.history_job_dir is not None:
+        if self.history_job_dir is not None and not record_folder_unsafe(rec):  # (a network job_dir: never looked up)
             try:
                 folder = self.history_job_dir(rec, index.records)
             except Exception:  # noqa: BLE001  (an odd record: no files, the summary still answers)

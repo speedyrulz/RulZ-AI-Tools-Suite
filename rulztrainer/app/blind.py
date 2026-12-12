@@ -353,7 +353,15 @@ def vote_item_text(item: dict, names: dict, test_label=None) -> str:
             if got:
                 return got
         return f"Test {item.get('test')} · {item.get('contestant')} at strength {float(item.get('strength', 0)):.2f}"
-    return f"{names.get(item.get('run'), 'a removed run')} step {int(item.get('step', 0)):,}"
+    run = item.get("run")
+    name = names.get(run)
+    if name is None:  # a race configuration's vote key (`<race record id>~<name>`): "<race label>: <name>"
+        from .subruns import vote_parent
+
+        got = vote_parent(run)
+        if got is not None and got[0] in names:
+            name = f"{names[got[0]]}: {got[1]}"
+    return f"{name or 'a removed run'} step {int(item.get('step', 0)):,}"
 
 
 def _pct(share) -> str:
@@ -422,11 +430,19 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         return body
 
     def record_of(run_id) -> dict | None:
-        """The Previous Runs record of a run id (`history:<id>`, or a `local:` id a record holds), else None."""
+        """The Previous Runs record of a run id (`history:<id>`, or a `local:` id a record holds), else None. A race
+        configuration's (release 4e): its own view of the record (its kept pictures only, subruns.py) with "id" its
+        vote key (`<race record id>~<name>`), so its pairs and votes are its own and two configurations of one race
+        at one step are two sides. That copy is used for the pairs only and never written."""
         if not isinstance(run_id, str):
             return None
-        run = ui.resolver.resolve(run_id)
-        return run.record if run is not None and isinstance(run.record, dict) else None
+        run = ui.resolver.resolve_any(run_id)
+        if run is None or not isinstance(run.record, dict):
+            return None
+        if getattr(run, "subrun", False):
+            key = run.vote_key
+            return {**run.record, "id": key} if key else None
+        return run.record
 
     def side_of(body, name: str) -> tuple[dict, int]:
         s = body.get(name)
@@ -437,7 +453,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
             raise ApiError(400, "bad_request", f"{name}.step must be a whole number.")
         rec = record_of(s.get("run"))
         if rec is None:
-            if ui.resolver.resolve(s.get("run")) is None:
+            if ui.resolver.resolve_any(s.get("run")) is None:
                 raise ApiError(404, "run", "No such run.")
             raise ApiError(409, "no_record", NO_RECORD)
         return rec, step

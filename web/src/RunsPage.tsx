@@ -6,12 +6,13 @@ import { useSnapshot } from './store'
 import { useRunsList } from './useRuns'
 import { useMedia, PHONE_QUERY } from './useMedia'
 import { CheckBox, MenuItem, PopMenu, StateBadge } from './ui'
-import { ApiError, sendJson } from './api'
+import { ApiError, getJson, sendJson } from './api'
 import { toast } from './toast'
 import { ClearQueueDialog, QueueAgainDialog, RemoveDialog, RenameDialog } from './RunDialogs'
 import { openRunInTrain } from './trainActions'
 import { COMPARE_READY, compareHref, runHref } from './route'
-import { MAX_RUNS, REFUSE_RACE } from './compareModel'
+import { MAX_RUNS } from './compareModel'
+import type { RaceParts } from './useCompare'
 import { etaText, whenText } from './format'
 import {
   applyFilter, bestText, buildItems, ChipId, chipCounts, Filter, groupItems, GroupId, Item, NO_FILTER, percentText, placeText,
@@ -22,6 +23,8 @@ const CHIPS: { id: ChipId; label: string }[] = [
   { id: 'all', label: 'All' }, { id: 'running', label: 'Running' }, { id: 'queued', label: 'Queued' },
   { id: 'finished', label: 'Finished' }, { id: 'problem', label: 'Stopped or failed' }
 ]
+
+const PARTS_FRESH_MS = 15000
 
 const SUB_ICON = { clock: I.Clock, stop: I.Stop, error: I.Error, layers: I.Layers } as const
 
@@ -75,6 +78,9 @@ interface QueueOps {
   remove: (entry: string) => void
   dragging: string | null
   setDragging: (e: string | null) => void
+  /** The Fleet split parts of runs whose menu was opened (null: not a split part). */
+  parts: Record<string, RaceParts | null>
+  loadParts: (id: string) => void
 }
 
 function QueueButtons({ item, ops, handle }: { item: Item; ops: QueueOps; handle?: boolean }) {
@@ -91,15 +97,32 @@ function QueueButtons({ item, ops, handle }: { item: Item; ops: QueueOps; handle
 }
 
 /** Run again, Continue and Queue again for a run, only the ones the server says it may. */
-function RunMenu({ item, onQueueAgain }: { item: Item; onQueueAgain: (id: string) => void }) {
+function RunMenu({ item, onQueueAgain, ops }: { item: Item; onQueueAgain: (id: string) => void; ops: QueueOps }) {
   const act = item.row?.actions
-  if (!act || !(act.again || act.continue || act.queue_again)) return null
-  const open = (mode: 'again' | 'continue') => { openRunInTrain(item.id, mode).then((why) => { if (why) toast(why, 'error') }) }
+  const race = !!item.row?.race
+  // a part of a Fleet split can itself be a race: both actions then apply
+  const split = ops.parts[item.id] ?? null
   const items: MenuItem[] = []
-  if (act.again) items.push({ label: 'Run again', icon: 'Play', onClick: () => open('again') })
-  if (act.continue) items.push({ label: 'Continue', icon: 'RotateCcw', onClick: () => open('continue') })
-  if (act.queue_again) items.push({ label: 'Queue again', icon: 'ListPlus', onClick: () => onQueueAgain(item.id) })
-  return <PopMenu label={`Actions for ${item.name}`} icon="More" items={items} small />
+  if (race) items.push({ label: 'Compare configurations', icon: 'GitCompare', onClick: () => navigate(compareHref([item.id])) })
+  const open = (mode: 'again' | 'continue') => { openRunInTrain(item.id, mode).then((why) => { if (why) toast(why, 'error') }) }
+  if (act && (act.again || act.continue || act.queue_again)) {
+    if (items.length) items.push({ sep: true, label: '' })
+    if (act.again) items.push({ label: 'Run again', icon: 'Play', onClick: () => open('again') })
+    if (act.continue) items.push({ label: 'Continue', icon: 'RotateCcw', onClick: () => open('continue') })
+    if (act.queue_again) items.push({ label: 'Queue again', icon: 'ListPlus', onClick: () => onQueueAgain(item.id) })
+  }
+  // last, so that it appears below what the pointer is already on when the answer arrives
+  if (split) {
+    if (items.length) items.push({ sep: true, label: '' })
+    items.push({
+      label: 'Compare all parts', icon: 'GitCompare', onClick: () => navigate(compareHref(split.ids, item.id)),
+      note: split.missing.length ? `${split.missing.length === 1 ? '1 part is' : `${split.missing.length} parts are`} not downloaded` : undefined
+    })
+  }
+  // a finished saved run with no action of its own still has a menu: it may turn out to be a Fleet split part once it is opened
+  const maybePart = item.row?.kind === 'history' && item.row.state !== 'running'
+  if (!items.length && !maybePart) return null
+  return <PopMenu label={`Actions for ${item.name}`} icon="More" items={items.length ? items : [{ label: 'No actions for this run', disabled: true }]} small onOpen={() => ops.loadParts(item.id)} />
 }
 
 function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps; onQueueAgain: (id: string) => void }) {
@@ -131,7 +154,7 @@ function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: Queu
       <td className="rn-num">{r?.adapter ?? item.queue?.adapter ?? ''}</td>
       <td><Best item={item} /></td>
       <td className={`rn-num${r?.started ? '' : ' rz-faint'}`}>{r?.started ? whenText(r.started) : 'Not started'}</td>
-      <td className="rn-act">{q ? <QueueButtons item={item} ops={ops} handle /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} />}</td>
+      <td className="rn-act">{q ? <QueueButtons item={item} ops={ops} handle /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} ops={ops} />}</td>
     </tr>
   )
 }
@@ -169,7 +192,7 @@ function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: Que
         <div><dt>Adapter</dt><dd>{r?.adapter ?? item.queue?.adapter ?? '-'}</dd></div>
         <div><dt>{item.group === 'queued' ? 'Steps' : 'Started'}</dt><dd>{item.group === 'queued' ? stepsText(item) : r?.started ? whenText(r.started) : 'Not started'}</dd></div>
       </dl>
-      {item.queue ? <QueueButtons item={item} ops={ops} /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} />}
+      {item.queue ? <QueueButtons item={item} ops={ops} /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} ops={ops} />}
     </div>
   )
 }
@@ -209,16 +232,36 @@ export function RunsPage() {
   })
   const toggleGroup = (g: GroupId) => setCollapsed((c) => ({ ...c, [g]: !c[g] }))
   const n = validTicked.length
-  // Compare takes local runs, 2 to 12; a race run waits for a later release
+  // Compare takes 2 to 12 runs; a race stands for its configurations, so one ticked race alone is enough
   const raceTicked = all.some((it) => validTicked.includes(it.id) && it.row?.race)
-  const compareOff = n < 2 ? 'Tick two or more runs to compare them' : raceTicked ? REFUSE_RACE : n > MAX_RUNS ? `Compare takes at most ${MAX_RUNS} runs: untick ${n - MAX_RUNS}` : ''
+  const raceAlone = n === 1 && raceTicked
+  const compareOff = raceAlone ? '' : n < 2 ? 'Tick two or more runs to compare them' : n > MAX_RUNS ? `Compare takes at most ${MAX_RUNS} runs: untick ${n - MAX_RUNS}` : ''
+  const compareLabel = raceAlone ? 'Compare configurations' : 'Compare'
   const compare = () => { if (!compareOff) navigate(compareHref(validTicked)) }
+  // Fleet split parts: asked of the server only when a row's menu is opened (404: the run is not a split part, no button)
+  const [parts, setParts] = useState<Record<string, RaceParts | null>>({})
+  // asked again when the menu is opened after 15 seconds: a part downloaded meanwhile counts
+  const partsAsked = useRef(new Map<string, number>())
+  const loadParts = (id: string) => {
+    const at = partsAsked.current.get(id)
+    if (at != null && Date.now() - at < PARTS_FRESH_MS) return
+    partsAsked.current.set(id, Date.now())
+    getJson<RaceParts>(`/api/v1/compare/race-parts?run=${encodeURIComponent(id)}`).then(
+      (d) => setParts((p) => ({ ...p, [id]: d })),
+      (e: unknown) => {
+        if (e instanceof ApiError && e.status === 404) setParts((p) => ({ ...p, [id]: null }))
+        else partsAsked.current.delete(id)
+      }
+    )
+  }
   const queue = data?.queue
   const ops: QueueOps = {
     count: queue?.waiting.length ?? 0,
     busy,
     dragging,
     setDragging,
+    parts,
+    loadParts,
     move: (entry, to) => queueCall(() => sendJson('POST', `/api/v1/queue/${encodeURIComponent(entry)}/move`, { to })),
     remove: (entry) => queueCall(() => sendJson('DELETE', `/api/v1/queue/${encodeURIComponent(entry)}`))
   }
@@ -267,7 +310,7 @@ export function RunsPage() {
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRemove} title={canRemove ? 'Remove the ticked runs from the list (their files stay)' : 'Tick saved runs to remove them from the list'} onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden />Remove</button>
         {COMPARE_READY && (
           <button type="button" className="rz-btn rz-btn--primary rn-desktop-only" disabled={!!compareOff} title={compareOff || 'Compare the ticked runs'} onClick={compare}>
-            <I.GitCompare className="rz-icon" aria-hidden />Compare
+            <I.GitCompare className="rz-icon" aria-hidden />{compareLabel}
           </button>
         )}
         {COMPARE_READY && n >= 2 && compareOff && <span className="rn-sel rn-desktop-only" role="note">{compareOff}</span>}
@@ -328,7 +371,7 @@ export function RunsPage() {
           {againTicked.length > 0 && <button type="button" className="rz-iconbtn" aria-label="Queue again" title="Queue again" onClick={() => queueAgainFor(againTicked)}><I.ListPlus className="rz-icon" aria-hidden /></button>}
           {canRename && <button type="button" className="rz-iconbtn" aria-label="Rename" title="Rename" onClick={() => setDialog('rename')}><I.Pencil className="rz-icon" aria-hidden /></button>}
           {canRemove && <button type="button" className="rz-iconbtn" aria-label="Remove from the list" title="Remove from the list" onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden /></button>}
-          {COMPARE_READY && n >= 2 && <button type="button" className="rz-btn rz-btn--primary" disabled={!!compareOff} title={compareOff || undefined} onClick={compare}><I.GitCompare className="rz-icon" aria-hidden />Compare</button>}
+          {COMPARE_READY && (n >= 2 || raceAlone) && <button type="button" className="rz-btn rz-btn--primary" disabled={!!compareOff} title={compareOff || undefined} onClick={compare}><I.GitCompare className="rz-icon" aria-hidden />{compareLabel}</button>}
           {COMPARE_READY && n >= 2 && compareOff && <small className="rz-faint" role="note">{compareOff}</small>}
         </div>
       )}

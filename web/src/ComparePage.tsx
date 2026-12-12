@@ -1,12 +1,12 @@
 // The Compare page (phase 4, release 4a): runs ticked on the Runs list side by side. Run chips (each with its colour and
 // dash), a step slider, charts above the pictures, and Pick this file on every run's column.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chart } from './Chart'
 import { compareOption, tableData } from './compareChart'
 import { ChartKind, KINDS, KindInfo, LineInput, RunLine, chartLines } from './compareLines'
 import {
-  addEntry, compareAddress, defaultStep, DASH_SVG, DASH_WORDS, Entry, isRaceAnswer, lastStep, MAX_RUNS, neighbourStep, parseRuns, probeSteps,
-  REFUSE_RACE, removeEntry, sliderMax, slotLook, StepRun
+  addEntry, compareAddress, configLabel, configStateText, defaultStep, DASH_SVG, DASH_WORDS, Entry, expandRace, isRaceAnswer, joinedName,
+  lastStep, MAX_RUNS, neighbourStep, notAddedText, parsePartsOf, parseRuns, probeSteps, raceConfigOf, removeEntry, sliderMax, slotLook, splitConfigId, StepRun, voteKey
 } from './compareModel'
 import { BlindChooser, BlindView, Started } from './BlindCompare'
 import { PickPanel } from './ComparePick'
@@ -21,7 +21,7 @@ import { readSmooth } from './ChartsView'
 import { groupInt } from './format'
 import * as I from './icons'
 import { replaceAddress, useSearch } from './nav'
-import { liveSignature, useCompareRuns, useScale } from './useCompare'
+import { liveSignature, useCompareRuns, useRaceConfigs, useRaceParts, useScale } from './useCompare'
 import { useMedia } from './useMedia'
 import { useRunsList } from './useRuns'
 
@@ -87,18 +87,30 @@ export function ComparePage() {
 
   const nameOf = (id: string): string => {
     const r = rows.get(id)
-    return r?.label || r?.name || r?.job || id
+    if (r) return r.label || r.name || r.job || id
+    const c = splitConfigId(id)
+    if (!c) return id
+    // no list row for the race: its own words from the configuration's answer, else the parent's id
+    const rc = raceConfigOf(slices[id]?.answer ?? null)
+    return configLabel(rows.get(c.parent) ? nameOf(c.parent) : rc?.parent ?? nameOf(c.parent), rc?.name ?? c.name)
   }
-  // Race runs are refused before anything is asked or drawn: nothing is fetched until the Runs list (which flags a race
-  // run) has arrived, and if it cannot be read nothing is accepted (the page says so and offers Try again). A run's own
-  // answer that says it is a race (its kept settings) is refused too, as a second check.
+  // A race (from the Runs list's `race` flag, or its own answer saying so) is never a column: it is replaced in the address
+  // by its configurations' ids (one column each), as soon as /race-configs has answered. Nothing is fetched until the Runs
+  // list has arrived, and if it cannot be read nothing is accepted (the page says so and offers Try again).
   const listReady = list.loaded && !!list.data
   const listFailed = list.loaded && !list.data
   const rowRace = (id: string): boolean => !!rows.get(id)?.race
   const candidates = listReady ? entries.filter((e) => !rowRace(e.id)) : []
   const slices = useCompareRuns(candidates.map((e) => e.id))
   const isRace = (id: string): boolean => rowRace(id) || isRaceAnswer(slices[id]?.answer ?? null)
+  const raceEntries = listReady ? entries.filter((e) => isRace(e.id)) : []
   const active = candidates.filter((e) => !isRace(e.id))
+  // the race of every configuration column (its states and the after-race note) and the races waiting to be expanded
+  const parents = [...new Set([...raceEntries.map((e) => e.id), ...entries.map((e) => splitConfigId(e.id)?.parent).filter((p): p is string => !!p)])]
+  const races = useRaceConfigs(listReady ? parents : [])
+  const partsOf = useMemo(() => parsePartsOf(search), [search])
+  const parts = useRaceParts(partsOf)
+  const [notAdded, setNotAdded] = useState(0)
   const [scaleOn, setScaleOn] = useState(false)
   const scale = useScale(active.map((e) => e.id), scaleOn, liveSignature(slices, active.map((e) => e.id)))
   const [userStep, setUserStep] = useState<number | null>(null)
@@ -127,9 +139,45 @@ export function ComparePage() {
   const dflt = allLoaded ? defaultStep(stepRuns) : 0
   const step = Math.min(userStep ?? dflt, Math.max(max, 0))
 
-  const write = (next: Entry[]) => replaceAddress(compareAddress(next))
-  const add = (id: string) => write(addEntry(entries, id))
-  const remove = (id: string) => write(removeEntry(entries, id))
+  // the entries last written by this page: a different address (back or forward) is a new comparison, and the "not added" count goes
+  const written = useRef<string | null>(null)
+  const entriesKey = entries.map((e) => e.id).join(',')
+  const write = (next: Entry[], split: string | null = partsOf) => {
+    written.current = next.map((e) => e.id).join(',')
+    replaceAddress(compareAddress(next, split))
+  }
+  const add = (id: string) => { setNotAdded(0); write(addEntry(entries, id)) }
+  const remove = (id: string) => { setNotAdded(0); write(removeEntry(entries, id)) }
+  useEffect(() => { if (written.current !== entriesKey) setNotAdded(0) }, [entriesKey])
+  // a race whose configurations have arrived becomes their columns, in the race's place in the address. Races go in the order of
+  // the comparison, so the 12 cutoff never depends on which answer came first: one still being read holds back the ones after it.
+  const readyIds: string[] = []
+  for (const e of raceEntries) {
+    const rs = races[e.id]
+    if (!rs?.loaded) break
+    if (rs.data) readyIds.push(e.id)
+  }
+  const readyRaces = readyIds.join(',')
+  useEffect(() => {
+    if (!readyRaces) return
+    let cur = entries
+    let more = 0
+    for (const id of readyRaces.split(',')) {
+      const data = races[id]?.data
+      if (!data) continue
+      const r = expandRace(cur, id, data.configs.map((c) => c.id))
+      cur = r.entries
+      more += r.notAdded
+    }
+    if (more) setNotAdded((n) => n + more)
+    write(cur)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readyRaces])
+  // the note about missing parts goes when none of the split's runs is a column any more
+  useEffect(() => {
+    if (partsOf && parts.data && parts.data.ids.length > 0 && !parts.data.ids.some((id) => entries.some((e) => e.id === id))) write(entries, null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partsOf, parts.data, entriesKey])
   useEffect(() => { if (userStep != null && userStep > max && max > 0) setUserStep(null) }, [max, userStep])
 
   const inputs: LineInput[] = useMemo(() => runs.map((r) => ({
@@ -147,19 +195,27 @@ export function ComparePage() {
   }, [inputs, smoothing])
 
   const picRuns: PicRun[] = runs.map((r) => ({
-    id: r.entry.id, name: r.name, slot: r.entry.slot, answer: r.slice?.answer ?? null, pictures: r.slice?.pictures ?? null, steps: r.steps, loaded: !!r.slice?.loaded
+    id: r.entry.id, name: r.name, slot: r.entry.slot, answer: r.slice?.answer ?? null, pictures: r.slice?.pictures ?? null, steps: r.steps, loaded: !!r.slice?.loaded, refused: r.slice?.refused ?? null
   }))
   const pickRun = picRuns.find((r) => r.id === pick) ?? null
   const panelKey = active.map((e) => `${e.id}:${e.slot}`).join(',')
+  // the names too (a race's label arrives after its configurations' answers), but not every refresh of a slice
+  const namesKey = active.map((e) => nameOf(e.id)).join('\n')
   const panelRuns: PanelRun[] = useMemo(() => active.map((e) => ({ id: e.id, name: nameOf(e.id), slot: e.slot })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [panelKey, rows])
+    [panelKey, rows, namesKey])
   const exactEntry = pickExact ? entries.find((e) => e.id === pickExact.id) ?? null : null
   const exactRun = pickExact ? picRuns.find((r) => r.id === pickExact.id) ?? null : null
   useEffect(() => { if (pickExact && !exactEntry) setPickExact(null) }, [pickExact, exactEntry]) // its run was removed from the page
   useEffect(() => { if (testOnly && !entries.some((e) => e.id === testOnly)) setTestOnly(null) }, [testOnly, entries])
 
-  const addable = (list.data?.runs ?? []).filter((r) => !entries.some((e) => e.id === r.id))
+  // once per race that has columns here: its after-race data belongs to no one configuration
+  const afterNotes = [...new Set(entries.map((e) => splitConfigId(e.id)?.parent).filter((p): p is string => !!p))].flatMap((p) => {
+    const d = races[p]?.data
+    // the server sends note: null when there is no after-race data at all: then there is nothing to say
+    return d?.after_race === 'unattributed' && d.note ? [{ parent: p, label: nameOf(p), text: d.note }] : []
+  })
+  const addable =(list.data?.runs ?? []).filter((r) => !entries.some((e) => e.id === r.id))
   const full = entries.length >= MAX_RUNS
   const rowHasRuns = [0, 1].map((n) => inputs.some((i) => slotLook(i.slot).row === n))
   const ownNotes = scaleOn && scale.data ? scale.data.own.map((o) => `${nameOf(o.id) || o.label} has no raw scores and stays on its own scale`) : []
@@ -170,14 +226,22 @@ export function ComparePage() {
         <h1 className="rn-h1">Compare</h1>
         <ul className="cp-chips" aria-label="Runs on this page">
           {entries.map((e) => {
-            const race = isRace(e.id)
+            const race = raceEntries.some((r) => r.id === e.id)
             const s = slices[e.id]
+            const rs = races[e.id]
+            const cfg = splitConfigId(e.id)
+            const parent = cfg ? races[cfg.parent]?.data ?? null : null
+            const state = configStateText(parent?.configs.find((c) => c.id === e.id))
+            const continues = !!cfg && joinedName(parent) === cfg.name
             return (
-              <li key={e.id} className="cp-chip" data-refused={race || undefined}>
+              <li key={e.id} className="cp-chip" data-pending={race || undefined}>
                 {!race && <Swatch slot={e.slot} />}
                 <span className="cp-chip__name" title={nameOf(e.id)}>{nameOf(e.id)}</span>
-                {race && <small className="rz-faint">{REFUSE_RACE}</small>}
-                {!race && s?.loaded && s.error && !s.answer && <small className="rz-faint">{s.notFound ? 'Not found' : 'Could not load'}</small>}
+                {race && <small className="rz-faint">{rs?.loaded ? (rs.notRace ? 'Not a race' : 'Could not read its configurations') : 'Reading its configurations'}</small>}
+                {!race && state && <small className="rz-faint" data-state={state}>{state}</small>}
+                {!race && continues && <small className="rz-faint">continues after the race</small>}
+                {!race && s?.loaded && s.refused && <small className="rz-faint">{s.refused}</small>}
+                {!race && s?.loaded && !s.refused && s.error && !s.answer && <small className="rz-faint">{s.notFound ? 'Not found' : 'Could not load'}</small>}
                 {!race && s?.answer?.state === 'running' && <small className="rz-faint">running</small>}
                 <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label={`Remove ${nameOf(e.id)} from the comparison`} title="Remove" onClick={() => remove(e.id)}><I.X className="rz-icon" aria-hidden /></button>
               </li>
@@ -186,8 +250,9 @@ export function ComparePage() {
         </ul>
         <select className="rz-select cp-add" aria-label="Add run" value="" disabled={full || !addable.length} onChange={(e) => { if (e.target.value) add(e.target.value) }}>
           <option value="">{full ? `At most ${MAX_RUNS} runs` : 'Add run'}</option>
-          {addable.map((r) => <option key={r.id} value={r.id} disabled={!!r.race}>{(r.label || r.name || r.job)}{r.race ? ` (${REFUSE_RACE})` : ''}</option>)}
+          {addable.map((r) => <option key={r.id} value={r.id}>{(r.label || r.name || r.job)}{r.race ? ' (race: its configurations)' : ''}</option>)}
         </select>
+        {notAdded > 0 && <span className="cp-over rz-faint" role="note">{notAddedText(notAdded)}</span>}
         <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={!active.length} title="Vote on two sides' probe pictures with the names hidden" onClick={() => setBlind('choose')}>
           <I.EyeOff className="rz-icon" aria-hidden />Blind compare
         </button>
@@ -208,6 +273,13 @@ export function ComparePage() {
         </p>
       )}
       {parsed.over > 0 && <p className="cp-banner" role="note">Compare takes at most {MAX_RUNS} runs: {parsed.over} more in the address {parsed.over === 1 ? 'was' : 'were'} left out.</p>}
+      {afterNotes.map((n) => <p key={n.parent} className="cp-banner" role="note" data-after-race>{n.text} <span className="rz-faint">({n.label})</span></p>)}
+      {parts.data && parts.data.missing.length > 0 && (
+        <ul className="cp-notes cp-parts" role="note" aria-label="Parts that could not be compared">
+          {parts.data.missing.map((m) => <li key={m.part}>Part {m.part}: {m.why}</li>)}
+        </ul>
+      )}
+      {parts.error && <p className="cp-banner" role="alert">The parts of this split could not be listed: {parts.error}</p>}
 
       {entries.length === 0 && (
         <div className="cp-body">
@@ -247,7 +319,7 @@ export function ComparePage() {
           {active.length >= 1 && <ExperimentSection ids={active.map((e) => e.id)} />}
 
           <PictureGrid runs={picRuns} step={step} phone={phone} onPick={setPick} />
-          <YourVotes runs={active.map((e) => ({ id: e.id, slot: e.slot, recordId: typeof slices[e.id]?.answer?.record?.id === 'string' ? (slices[e.id]!.answer!.record!.id as string) : null }))}
+          <YourVotes runs={active.map((e) => ({ id: e.id, slot: e.slot, recordId: voteKey(e.id, slices[e.id]?.answer ?? null) }))}
             version={votesVersion} onChanged={() => setVotesVersion((n) => n + 1)} open={votesOpen} onOpen={setVotesOpen} />
         </div>
       )}
