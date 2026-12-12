@@ -20,6 +20,7 @@ import { NoSuchTest, TestPage } from './TestPage'
 import { Toasts } from './Toasts'
 import { SettingsPage } from './SettingsPage'
 import { TrainPage } from './TrainPage'
+import { DatasetsRoute } from './DatasetsPage'
 import { parseRoute, SETTINGS_HREF } from './route'
 import { ModelCleanupHost } from './ModelsPanel'
 import * as I from './icons'
@@ -105,7 +106,8 @@ export function App() {
         {route.page === 'compare' && route.test && <TestPage key={`${route.test.where}/${route.test.id}`} where={route.test.where} id={route.test.id} />}
         {onTrain && <TrainPage key={trainEpoch} />}
         {route.page === 'place' && place === 'gpus' && <GpusPage />}
-        {route.page === 'place' && !onTrain && place !== 'gpus' && <PlacePage place={place} pill={pill} showRun={false} stale={stale} loading={loading} />}
+        {route.page === 'place' && place === 'datasets' && <DatasetsRoute path={path} />}
+        {route.page === 'place' && !onTrain && place !== 'gpus' && place !== 'datasets' && <PlacePage place={place} pill={pill} showRun={false} stale={stale} loading={loading} />}
       </main>
       {help && <HelpPanel returnFocus={helpBtn} />}
       <SearchPalette />

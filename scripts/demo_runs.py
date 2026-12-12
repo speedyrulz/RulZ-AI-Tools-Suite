@@ -743,6 +743,10 @@ def build(root: Path, live: bool = False) -> dict:
     import demo_vast
 
     info["vast"] = demo_vast.seed_vast(root)  # phase 6: vast.ai's fakes (account, offers, machine lists, spend)
+
+    import demo_datasets  # phase 5 (Datasets): a few small datasets under DIR/datasets
+
+    info["datasets"] = demo_datasets.seed(root)
     write_json(root / "demo.json", info)
     return info
 
@@ -1583,6 +1587,11 @@ def make_hooks(root: Path, info: dict | None = None, patch=None, fleet: bool = F
     h.demo_hub = hub
     patch.setattr(webui, "sf_root", lambda: root / "output" / "_compare")
     h.scorer = webui.sf_api(root=root / "output" / "_compare", launch=demo_score_launch, gpus=[])
+    # ---- phase 5 (Datasets): every Datasets route inside DIR/datasets, no network, no Recycle Bin
+    import demo_datasets
+
+    demo_datasets.use(h, root, patch)
+
     # ---- phase 7: the keys on Settings never reach the real ones: the Hugging Face token file and the vastai CLI's
     # key file live under DIR/home with an environment of the demo's own (VAST_API_KEY set to a made-up value there,
     # so the page shows a key from the environment, which cannot be removed); the Civitai token is DIR/home's file

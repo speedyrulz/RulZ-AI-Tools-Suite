@@ -145,6 +145,10 @@ class Hooks:
     # Score sample folders (webui's sf_* functions): an object with root(), gpus(), check(spec), start(spec),
     # stop(id) (webui.sf_api; the demo gives its own, rooted in its folder, whose launch runs nothing)
     scorer: Any = None
+    # ---- Phase 5 (Datasets, slice 1): the classic Dataset tab's functions bound to one datasets folder
+    # (webui.ds_api: listing, captions, upload, delete, copy, the Hugging Face zips; datasets.py lists what it calls).
+    # None: the /api/v1/datasets routes answer 503. Tests and scripts/demo_datasets.py pass one rooted in their folder.
+    datasets: Any = None
     # ---- Phase 7 (Help and search; the keys on Settings)
     help_dir: Any = None  # the help content's folder (helproutes.py; None: rulztrainer/app/help)
     # {"hf" | "civitai" | "vast": a store with status(), save(value), clear()} (keystores.py): webui gives the real

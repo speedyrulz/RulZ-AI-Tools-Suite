@@ -209,6 +209,17 @@ and reopens from Help > Getting started. **Settings > Keys** shows whether the H
 token and the vast.ai API key are set and where from, with **Set** and **Remove** from a browser on this PC only
 (never on a rented instance); a key's value is never shown, and one that comes from an environment variable cannot
 be removed there. On a phone, Help and search open full screen.
+Since 4.103.0 the new UI has **Datasets**: a list of your dataset folders (create one, add a folder by typing its
+path, add a Hugging Face zip with its password) and a page per dataset, also opened as a side panel from Train's
+Dataset section. The page has the pictures with their captions, which save as you type but never over a caption
+that changed on disk since the page read it (**Use mine** or **Load theirs**); Face ref, Body ref and **Train on
+this dataset**; **Captions in bulk** (find and replace, or add a trigger word, with a preview first and one
+undo); upload in pieces that resume; Copy from a folder; Delete (Recycle Bin where it can, and it says so) and
+Remove from list; **Check** with each finding next to its pictures and near-duplicates you can move out; and the
+**Look filter** (Face on the CPU, Body on the device set in Train, which waits while training, a test or scoring
+holds the GPU). Moved pictures go to `excluded_by_look` and leave the reference lists; **Move all back** returns
+them. Folders that come only from a loaded setting or run must be added to the list before anything in them is
+read.
 Since 4.104.0 the new UI runs vast.ai rentals end to end. The **GPUs** page shows this PC, your vast.ai instances
 (state, price, run, disk, Trainer version), **Rent** (offers that fit the run, the shared favorite and ignored
 machine lists applied), **Spend** and **Automation** (the Fleet queue and its rules). **Send to vast.ai** on Train
@@ -218,7 +229,7 @@ sends the run to an instance you have or one you rent, with a preview of every s
 instance appear in the Runs list and on the run page with live status and log through the Fleet's connection, with
 **Stop run** and **Download now**. Stop instance and Stop run also work from a phone (with a confirm); rent, start,
 destroy and adding an ssh key work only from a browser on this PC, and a destroy asks you to type the instance id.
-Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
+For everything else, use the classic UI at `/`, which works
 exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
 (comma-separated). Its rules for developers are in [docs/new-ui-contract.md](docs/new-ui-contract.md).
