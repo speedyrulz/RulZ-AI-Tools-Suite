@@ -10,9 +10,10 @@ import { RUNS_HREF, runHref } from './route'
 import { toast } from './toast'
 import { etaText } from './format'
 import {
-  applyOverrides, chainedPoll, errorText, instanceMenu, markText, newerText, overlayFleet, perHour, releasedRemoved, runIdFor, runLine, settledPending, STARTING_POLL_MS, stateLook, trainerText
+  applyOverrides, chainedPoll, errorText, instanceMenu, markText, newerText, openInstanceWebui, overlayFleet, perHour, releasedRemoved, runIdFor, runLine, settledPending, STARTING_POLL_MS, stateLook, trainerText, webuiGate
 } from './gpusModel'
-import type { FleetTopic, MenuId, RenderAnswer, VastInstance } from './gpusModel'
+import type { FleetTopic, MenuId, RenderAnswer, VastInstance, WebuiLink } from './gpusModel'
+import { sendJson } from './api'
 import { DestroyDialog, MarkDialog, RebootDialog, RemoveFleetDialog, RenderDialog, StartDialog, StopDialog, UpdateDialog } from './GpusDialogs'
 import type { DialogProps } from './GpusDialogs'
 import { forgetOverrides, freshInstances, getOverrides, setRender, unmark, useFleetTopic, useInstances, useOverrides, useRender } from './useGpus'
@@ -35,6 +36,15 @@ export function InstanceCard(props: { inst: VastInstance; topic: FleetTopic | nu
   const newer = newerText(inst)
   const mark = markText(inst.mark)
   const fl = inst.fleet
+  const web = webuiGate(inst, local)
+  const [opening, setOpening] = useState(false)
+  const openWebui = () => {
+    setOpening(true)
+    openInstanceWebui(inst.id, (id) => sendJson<WebuiLink>('POST', `/api/v1/fleet/instances/${id}/webui`), (u, t, f) => window.open(u, t, f)).then((r) => {
+      if (!r.ok) toast(r.text, 'error')
+      else for (const n of r.notes) toast(n)
+    }).finally(() => setOpening(false))
+  }
   return (
     <article className={`gp-card gp-card--${look.tone}`} aria-label={`Instance ${inst.id}`} data-testid={`inst-${inst.id}`}>
       <header className="gp-card__h">
@@ -66,6 +76,14 @@ export function InstanceCard(props: { inst: VastInstance; topic: FleetTopic | nu
         {inst.send && <span className="rz-badge rz-badge--sm" title={inst.send.job}>Send {inst.send.state}</span>}
         {!inst.ours && inst.on_account && <span className="rz-badge rz-badge--sm" title="Not rented by this app">Not ours</span>}
       </div>
+      {web.show && (
+        <div className="gp-tags">
+          <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" data-webui={inst.id} disabled={web.disabled || opening} title={web.reason || "Opens the instance's own WebUI in a new tab"} onClick={openWebui}>
+            <I.ExternalLink className="rz-icon" aria-hidden />Open the instance's WebUI
+          </button>
+          {web.disabled && <span className="rz-faint gp-small">{web.reason}</span>}
+        </div>
+      )}
       {inst.update_job && inst.update_job.state !== 'done' && <p className={`gp-small ${inst.update_job.state === 'failed' ? 'gp-bad' : 'rz-muted'}`} role="status">{inst.update_job.message}</p>}
       {fl?.error && <p className="gp-small gp-bad" title={fl.error}>{fl.error}</p>}
     </article>

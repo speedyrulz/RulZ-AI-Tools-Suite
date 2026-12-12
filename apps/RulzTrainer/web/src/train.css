@@ -62,8 +62,10 @@
 .tf__head { display: flex; align-items: center; gap: var(--space-2); min-height: 24px; margin-bottom: 4px; flex-wrap: wrap; }
 .tf__label { font-size: 13px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .tf__inline { margin-left: auto; display: inline-flex; align-items: center; }
-.tf--inline .tf__head { flex-wrap: nowrap; min-height: var(--control-sm); margin-bottom: 0; }
-.tf--inline .tf__label { flex: 1 1 auto; min-width: 0; }
+/* a switch's name keeps room for whole words (about 16 characters): in a narrow column the badges, the marks and the
+   switch move to the next line instead of squeezing the name to a few letters a line */
+.tf--inline .tf__head { flex-wrap: wrap; row-gap: 4px; min-height: var(--control-sm); margin-bottom: 0; }
+.tf--inline .tf__label { flex: 1 1 16ch; min-width: min(16ch, 100%); overflow-wrap: break-word; }
 .tf__ctl { min-width: 0; }
 .tf__ctl--multi { display: flex; flex-direction: column; gap: var(--space-2); }
 .tf__sub { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -205,6 +207,7 @@
 .tc-dlg__f { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .tc-dlg__err { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; font-size: 12.5px; color: var(--danger-text); overflow-wrap: anywhere; }
 .tc-dlg__err .rz-icon { flex: none; margin-top: 1px; }
+.tc-dlg__where { margin: -8px 0 0; font: var(--text-caption); color: var(--faint); overflow-wrap: anywhere; }
 .sp-why { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .sp-refusal { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-2\.5); border-radius: var(--radius-lg); border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger-text); font-size: 12.5px; overflow-wrap: anywhere; }
 

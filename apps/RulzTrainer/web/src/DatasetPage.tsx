@@ -8,6 +8,7 @@ import { navigate } from './nav'
 import { placeHref } from './router'
 import { datasetHref } from './route'
 import { toast } from './toast'
+import { useKept } from './kept'
 import { CheckBox, Dialog } from './ui'
 import { useMedia, PHONE_QUERY } from './useMedia'
 import { useDraft, draftStore } from './trainData'
@@ -171,9 +172,10 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
   const snap = useDraft()
   const item = lst.list?.find((d) => d.id === id) ?? null
   const usable = item != null && canOpen(item) && item.exists !== false
-  const [tool, setTool] = useState<Tool>('pictures')
-  const [offset, setOffset] = useState(0)
-  const [cols, setCols] = useState(DEFAULT_COLUMNS)
+  // which tool is open, which page of pictures, how many columns: kept per dataset for the next visit
+  const [tool, setTool] = useKept<Tool>(`ds:${id}:tool`, 'pictures')
+  const [offset, setOffset] = useKept(`ds:${id}:offset`, 0)
+  const [cols, setCols] = useKept(`ds:${id}:cols`, DEFAULT_COLUMNS)
   const [viewer, setViewer] = useState<{ names: string[]; index: number } | null>(null)
   const [dialog, setDialog] = useState<'copy' | 'password' | 'forget' | 'remove' | null>(null)
   const [plan, setPlan] = useState<Plan | null>(null)
@@ -185,13 +187,13 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
   const seeded = useRef(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const pics = usePictures(id, offset, usable)
-  const [lookMode, setLookMode] = useState<'face' | 'body' | null>(null)
+  const [lookMode, setLookMode] = useKept<'face' | 'body' | null>(`ds:${id}:lookmode`, null)
   const lookRead = useLook(id, usable, lookMode)
   // the savers, uploads and Check / Look jobs of this dataset live above the page: they are here when the page opens again
   const stores = useMemo(() => storesFor(id), [id])
   const registry = stores.savers
   useEffect(() => () => registry.flushAll(), [registry])
-  useEffect(() => { setOffset(0); setTool('pictures'); seeded.current = false }, [id])
+  useEffect(() => { seeded.current = false }, [id])
   // a pictures answer is taken by the boxes that are saved and were not saved after it was asked
   useEffect(() => { if (pics.data) registry.sync(pics.data.pictures, pics.askedAt) }, [pics.data, pics.askedAt, registry])
   useEffect(() => {
@@ -229,6 +231,11 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
   const training = item ? item.training : false
   const columns = phone ? PHONE_COLUMNS : cols
   const total = pics.data?.total ?? 0
+  // a kept page of pictures may be past the end now (the dataset shrank): go to the last page that exists
+  useEffect(() => {
+    if (!pics.data || pics.loading || offset <= 0 || offset < total) return
+    setOffset(total <= 0 ? 0 : Math.floor((total - 1) / PAGE_SIZE) * PAGE_SIZE)
+  }, [pics.data, pics.loading, total, offset, setOffset])
   const pictures = pics.data?.pictures ?? []
   const names = pictures.map((p) => p.name)
   const look = lookRead.look

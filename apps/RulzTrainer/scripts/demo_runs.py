@@ -840,6 +840,31 @@ def demo_score_launch(folder: Path, cmd: list[str], base=None) -> int:
     return os.getpid()
 
 
+DEMO_NO_INTRUDERS = "The demo does not run Intruder reduction: nothing was started."
+
+
+def demo_intruder_launch(folder: Path, cmd: list[str], base=None) -> int:
+    """The demo's Intruder reduction launch (webui.it_launch): no process; the run ends at once as failed, saying the
+    demo does not reduce."""
+    write_json(Path(folder) / "status.json", {"state": "failed", "text": "", "updated": time.time(),
+                                              "error": DEMO_NO_INTRUDERS})
+    return os.getpid()
+
+
+DEMO_NO_HELPER = "The demo does not load models or download anything: nothing was done."
+
+
+def demo_helper_text(*a, **k) -> str:
+    """The demo's Download / verify model, Download now and Check body references (webui's): no model, no network."""
+    return DEMO_NO_HELPER
+
+
+def demo_helper_pictures(*a, **k) -> tuple[str, list]:
+    """The demo's Analyse faces & preview crops, Preview region maps, Preview reference faces and Scan dataset: no
+    face model, and no folder outside DIR is read."""
+    return DEMO_NO_HELPER, []
+
+
 def no_network_hub(*a, **k):
     raise RuntimeError("demo: the real Hugging Face client must not be used here")
 
@@ -1567,6 +1592,15 @@ def make_hooks(root: Path, info: dict | None = None, patch=None, fleet: bool = F
     patch.setattr(modelstore, "LOCK_FILE", root / "output" / "_model_cleanup.lock")
     patch.setattr(webui, "lt_root", lambda: root / "output" / "_tests")
     patch.setattr(webui, "lt_pulls_root", lambda: root / "fleet")
+    # parity release slice A: Intruder reduction runs live in DIR/output/_intruders and the launch starts nothing
+    patch.setattr(webui, "it_root", lambda: root / "output" / "_intruders")
+    patch.setattr(webui, "it_launch", demo_intruder_launch)
+    # parity release slices E and F (Train helpers): no model loaded, nothing downloaded, presets kept in DIR
+    for name in ("download_model", "download_files", "body_preview"):
+        patch.setattr(webui, name, demo_helper_text)
+    for name in ("analyse_and_preview", "face_preview", "scan_dataset"):
+        patch.setattr(webui, name, demo_helper_pictures)
+    patch.setattr(webui, "PROBE_PRESETS_FILE", root / "configs" / "probe_presets.json")
     h.tester = demo_tester(root, webui)
     # ---- release 4d slice 2: the hub is the demo's fake (DemoHub, no saved login); the real client and the saved
     # token are replaced by raisers, and huggingface_hub's offline switch is on. Scoring runs live in

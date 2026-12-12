@@ -1,5 +1,5 @@
 import { KeyboardEvent as ReactKeyboardEvent, MouseEvent, ReactNode, useEffect, useRef, useState } from 'react'
-import { PLACES, Place, placeHref } from './router'
+import { PLACES, Place, placeHref, tabHref } from './router'
 import { navigate } from './nav'
 import { ChipModel, PillModel, chipLabel, pillLabel } from './pill'
 import * as I from './icons'
@@ -38,7 +38,7 @@ export function Tabs({ place }: { place: Place | null }) {
       {PLACES.map((p) => {
         const Icon = PLACE_ICON[p.id]
         return (
-          <AppLink key={p.id} href={placeHref(p.id)} className="rz-tab" current={p.id === place} title={p.label}>
+          <AppLink key={p.id} href={tabHref(p.id, p.id === place)} className="rz-tab" current={p.id === place} title={p.label}>
             <Icon className="rz-icon" aria-hidden />
             <span className="rz-tab__label">{p.label}</span>
           </AppLink>
@@ -54,7 +54,7 @@ export function BottomBar({ place }: { place: Place | null }) {
       {PLACES.map((p) => {
         const Icon = PLACE_ICON[p.id]
         return (
-          <AppLink key={p.id} href={placeHref(p.id)} current={p.id === place}>
+          <AppLink key={p.id} href={tabHref(p.id, p.id === place)} current={p.id === place}>
             <Icon className="rz-icon rz-icon-lg" aria-hidden />
             <span>{p.label}</span>
           </AppLink>

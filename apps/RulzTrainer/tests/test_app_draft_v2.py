@@ -573,3 +573,27 @@ def test_the_live_topic_draft_sends_id_and_rev(server):
         assert done == [{"id": body["id"], "rev": 1}]
     from rulztrainer.app import live
     assert "draft" in live.GLOBAL_TOPICS and live.Timing().every("draft") == 1.0
+
+
+# ---------------------------------------------------------------- the block boxes' count (parity release, slice J)
+
+def test_the_blocks_field_carries_the_models_block_count(server):
+    """fields.lora_blocks.blocks is the classic page's n_blocks: it follows the preset and a custom path's name."""
+    body = server.get()
+    assert body["fields"]["lora_blocks"]["blocks"] == rules.N_BLOCKS["moss_image"] == 42  # (the default model)
+    assert "blocks" not in body["fields"]["lora_rank"]  # (that field alone carries it)
+    ltx = server.change({"model_preset": "LTX-2.5"})
+    assert ltx["fields"]["lora_blocks"]["blocks"] == rules.N_BLOCKS["ltx25"] == 48
+    custom = server.change({"model_preset": rules.CUSTOM, "model_path": "someone/Anima-Base"})
+    assert custom["fields"]["lora_blocks"]["blocks"] == rules.N_BLOCKS["anima"] == 28
+    big = server.change({"model_path": "someone/Anima-2.9B-Base"})  # (the community's 40-block expansion, by its name)
+    assert big["fields"]["lora_blocks"]["blocks"] == 40
+
+
+def test_the_blocks_field_is_left_out_when_the_count_cannot_be_told(server, monkeypatch):
+    def boom(self):
+        raise RuntimeError("no model yet")
+
+    monkeypatch.setattr(rules.RulesEngine, "n_blocks", boom)
+    body = server.get()
+    assert "lora_blocks" in body["fields"] and "blocks" not in body["fields"]["lora_blocks"]

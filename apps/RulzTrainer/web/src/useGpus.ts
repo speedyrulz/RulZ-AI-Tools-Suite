@@ -5,6 +5,7 @@ import { ApiError, getJson, sendJson } from './api'
 import { onTopic } from './liveBus'
 import { useLiveTopics } from './store'
 import { pressOutcome, PressKeys, REMOVED_MAX } from './gpusModel'
+import { KeptCache } from './kept'
 import type {
   AccountAnswer, CreditTopic, DestroyCheck, DownloadsAnswer, EventsAnswer, FiltersAnswer, FleetTopic, Intent, InstancesAnswer, MachineEntry, Offer, OffersAnswer,
   Outcome, RenderAnswer, RentPreview, SpendAnswer, SpendSettings, UpdatePlan, WatchesAnswer
@@ -26,26 +27,46 @@ export interface Route<T> {
 
 const msg = (e: unknown): string => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'The request failed')
 
+/** The last answer of each GPUs route, by address: back on the page it is drawn at once and read again. */
+const routeKeep = new KeptCache<unknown>()
+let lastFleet: FleetTopic | null = null
+let lastCredit: CreditTopic | null = null
+/** Tests: forget the kept answers. */
+export function forgetGpuRoutes(): void {
+  routeKeep.clear()
+  lastFleet = null
+  lastCredit = null
+}
+
 /** One GET kept in state: read on mount (and when `path` changes), again every `every` ms while `enabled`, and on reload(). */
 export function useRoute<T>(path: string | null, every = 0): Route<T> {
-  const [st, setSt] = useState<{ data: T | null; error: string | null; missing: boolean; loaded: boolean }>({ data: null, error: null, missing: false, loaded: false })
+  const [st, setSt] = useState<{ data: T | null; error: string | null; missing: boolean; loaded: boolean }>(() => {
+    const k = path ? (routeKeep.get(path) as T | undefined) : undefined
+    return { data: k ?? null, error: null, missing: false, loaded: k != null }
+  })
   const seq = useRef(0)
   const load = useCallback(() => {
     if (!path) return
     const n = ++seq.current
+    const g = routeKeep.begin(path)
     getJson<T>(path)
       .then((d) => {
+        routeKeep.put(path, g, d)
         if (n === seq.current) setSt({ data: d, error: null, missing: false, loaded: true })
       })
       .catch((e: unknown) => {
-        if (n !== seq.current) return
         const missing = e instanceof ApiError && (e.status === 404 || e.status === 503)
-        setSt((s) => ({ ...s, error: msg(e), missing, loaded: true }))
+        // the route is gone: the kept answer goes (only if this is still the newest read), and the old answer is not shown any more
+        if (missing) routeKeep.dropIf(path, g)
+        if (n !== seq.current) return
+        setSt((s) => ({ data: missing ? null : s.data, error: msg(e), missing, loaded: true }))
       })
   }, [path])
   useEffect(() => {
     if (!path) return
-    setSt({ data: null, error: null, missing: false, loaded: false })
+    // the kept answer of this address (back from another tab) is drawn at once and read again; another address never shows it
+    const k = routeKeep.get(path) as T | undefined
+    setSt(k != null ? { data: k, error: null, missing: false, loaded: true } : { data: null, error: null, missing: false, loaded: false })
     load()
     if (!every) return
     const t = setInterval(load, every)
@@ -53,19 +74,24 @@ export function useRoute<T>(path: string | null, every = 0): Route<T> {
   }, [path, every, load])
   const setData = useCallback((d: T) => {
     seq.current += 1
+    if (path) routeKeep.set(path, d)
     setSt({ data: d, error: null, missing: false, loaded: true })
-  }, [])
+  }, [path])
   return { ...st, reload: load, setData }
 }
 
 /** The live `fleet` topic: instances' states and the running runs (their ids give the cards their link). */
 export function useFleetTopic(enabled: boolean): FleetTopic | null {
-  const [t, setT] = useState<FleetTopic | null>(null)
+  // the last value is kept: back on the page it is drawn until the next push (every 2 s)
+  const [t, setT] = useState<FleetTopic | null>(lastFleet)
   useLiveTopics(enabled ? ['fleet'] : [])
   useEffect(() => {
     if (!enabled) return
     return onTopic('fleet', (d) => {
-      if (d && typeof d === 'object') setT(d as FleetTopic)
+      if (d && typeof d === 'object') {
+        lastFleet = d as FleetTopic
+        setT(lastFleet)
+      }
     })
   }, [enabled])
   return t
@@ -73,12 +99,15 @@ export function useFleetTopic(enabled: boolean): FleetTopic | null {
 
 /** The live `vast.credit` topic (the account watch's last look, every 10 s). */
 export function useCreditTopic(enabled: boolean): CreditTopic | null {
-  const [t, setT] = useState<CreditTopic | null>(null)
+  const [t, setT] = useState<CreditTopic | null>(lastCredit)
   useLiveTopics(enabled ? ['vast.credit'] : [])
   useEffect(() => {
     if (!enabled) return
     return onTopic('vast.credit', (d) => {
-      if (d && typeof d === 'object') setT(d as CreditTopic)
+      if (d && typeof d === 'object') {
+        lastCredit = d as CreditTopic
+        setT(lastCredit)
+      }
     })
   }, [enabled])
   return t

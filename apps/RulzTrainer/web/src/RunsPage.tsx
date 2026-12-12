@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AppLink } from './components'
 import { navigate } from './nav'
 import * as I from './icons'
@@ -17,7 +17,10 @@ import { useMedia, PHONE_QUERY } from './useMedia'
 import { CheckBox, MenuItem, PopMenu, StateBadge } from './ui'
 import { ApiError, getJson, sendJson } from './api'
 import { toast } from './toast'
+import { useKept } from './kept'
 import { ClearQueueDialog, QueueAgainDialog, RemoveDialog, RenameDialog } from './RunDialogs'
+import { useLocalViewer } from './useDatasets'
+import { followImport, importCalls, LOCAL_ONLY_TEXT, type ImportJob } from './runsParityModel'
 import { openRunInTrain } from './trainActions'
 import { COMPARE_READY, compareHref, runHref } from './route'
 import { MAX_RUNS } from './compareModel'
@@ -232,13 +235,16 @@ function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: Que
   )
 }
 
+const EMPTY_TICKS: Set<string> = new Set()
+
 export function RunsPage() {
   const { data, error, loaded, reload } = useRunsList()
   const snap = useSnapshot()
   const phone = useMedia(PHONE_QUERY)
-  const [filter, setFilter] = useState<Filter>(NO_FILTER)
-  const [ticked, setTicked] = useState<Set<string>>(new Set())
-  const [collapsed, setCollapsed] = useState<Partial<Record<GroupId, boolean>>>({})
+  // the filter, the ticks and the folded groups come back when the page is shown again (kept per page, not in the address)
+  const [filter, setFilter] = useKept<Filter>('runs:filter', NO_FILTER)
+  const [ticked, setTicked] = useKept<Set<string>>('runs:ticked', EMPTY_TICKS)
+  const [collapsed, setCollapsed] = useKept<Partial<Record<GroupId, boolean>>>('runs:collapsed', {})
   const [dialog, setDialog] = useState<'rename' | 'remove' | 'clear' | 'again' | null>(null)
   /** The runs the Queue again dialog is for (one from a row's menu, or the ticked ones). */
   const [againIds, setAgainIds] = useState<string[]>([])
@@ -320,6 +326,45 @@ export function RunsPage() {
   const afterRemove = () => { setTicked(new Set()); reload() }
   const againTicked = tickedItems.filter((it) => it.row?.actions?.queue_again).map((it) => it.id)
   const queueAgainFor = (ids: string[]) => { setAgainIds(ids); setDialog('again') }
+  const againVast = all.some((it) => againIds.includes(it.id) && /vast/i.test(it.row?.where.place ?? ''))
+  // Import old runs: a background job on the server (it survives a reload of this page; found again on the next visit)
+  const local = useLocalViewer().local
+  const [importing, setImporting] = useState(false)
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
+  const settleImport = (job: ImportJob | null) => {
+    if (!alive.current) return
+    setImporting(false)
+    if (!job) return void toast('The import is still going. Look at the list again in a minute.', 'info')
+    toast(job.message, job.state === 'failed' ? 'error' : 'info')
+    if (job.state === 'done') reload()
+  }
+  useEffect(() => {
+    let dead = false
+    importCalls.jobs().then((r) => {
+      const going = r.jobs.find((j) => j.state === 'running')
+      if (dead || !going) return
+      setImporting(true)
+      followImport(going).then(settleImport, () => settleImport(null))
+    }, () => undefined)
+    return () => { dead = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const importOld = async () => {
+    if (importing) return
+    setImporting(true)
+    try {
+      const { job } = await importCalls.start()
+      if (job.state === 'busy') {
+        setImporting(false)
+        return void toast(job.message, 'info')
+      }
+      settleImport(await followImport(job))
+    } catch (e) {
+      setImporting(false)
+      toast(e instanceof ApiError ? e.message : 'The request failed', 'error')
+    }
+  }
   const names = Object.fromEntries(all.map((it) => [it.id, it.name]))
   /** One start key per press, kept over retries after a lost answer (a KeyHolder drops it once the server answered). */
   const holders = useRef(new Map<string, KeyHolder>())
@@ -361,8 +406,9 @@ export function RunsPage() {
         <span className="grow rn-desktop-only" />
         <span className="rn-sel rn-desktop-only">{n ? `${n} ticked` : 'Tick runs to rename or remove them'}</span>
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRename} title={canRename ? 'Name the ticked run' : 'Tick one saved run to name it'} onClick={() => setDialog('rename')}><I.Pencil className="rz-icon" aria-hidden />Rename</button>
-        <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={againTicked.length === 0} title={againTicked.length ? 'Queue the ticked runs again on this PC' : 'Tick runs that can be queued again'} onClick={() => queueAgainFor(againTicked)}><I.ListPlus className="rz-icon" aria-hidden />Queue again</button>
+        <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={againTicked.length === 0} title={againTicked.length ? 'Queue the ticked runs again, on this PC or on the Fleet' : 'Tick runs that can be queued again'} onClick={() => queueAgainFor(againTicked)}><I.ListPlus className="rz-icon" aria-hidden />Queue again</button>
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRemove} title={canRemove ? 'Remove the ticked runs from the list (their files stay)' : 'Tick saved runs to remove them from the list'} onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden />Remove</button>
+        <button type="button" className="rz-btn rz-btn--secondary rn-import" disabled={!local || importing} title={!local ? LOCAL_ONLY_TEXT : importing ? 'Importing the earlier runs' : 'Bring in runs from before the history existed, and the Fleet\'s vast.ai runs'} onClick={importOld}><I.Archive className="rz-icon" aria-hidden />{importing ? 'Importing' : 'Import old runs'}</button>
         {COMPARE_READY && (
           <button type="button" className="rz-btn rz-btn--primary rn-desktop-only" disabled={!!compareOff} title={compareOff || 'Compare the ticked runs'} onClick={compare}>
             <I.GitCompare className="rz-icon" aria-hidden />{compareLabel}
@@ -434,7 +480,7 @@ export function RunsPage() {
       )}
       {dialog === 'rename' && tickedItems[0]?.row && <RenameDialog id={tickedItems[0].id} current={tickedItems[0].row.label} onClose={() => setDialog(null)} onDone={afterRemove} />}
       {dialog === 'remove' && <RemoveDialog ids={validTicked} hasVast={tickedItems.some((it) => /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
-      {dialog === 'again' && <QueueAgainDialog ids={againIds} names={names} onClose={() => setDialog(null)} onDone={reload} />}
+      {dialog === 'again' && <QueueAgainDialog ids={againIds} names={names} vast={againVast} onClose={() => setDialog(null)} onDone={reload} />}
       {dialog === 'clear' && <ClearQueueDialog onClose={() => setDialog(null)} onDone={reload} />}
       {fleetDlg?.what === 'download' && (
         <DownloadKindsDialog

@@ -2989,3 +2989,527 @@ network, touches git's credentials, or returns, logs or raises a value.
   which `VAST_API_KEY` is a made-up value (the "from the environment, cannot be removed" case); `env_for` empties
   `CIVITAI_TOKEN`, `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN` and `VAST_API_KEY` in the process, so the real environment and
   home are never read.
+
+## Parity release: Intruder reduction (Compare > Test LoRAs)
+
+Routes in `rulztrainer/app/intruderroutes.py`, registered by `api.mount` before the catch-all. The classic Test LoRAs
+tab's "Intruder reduction" section, as a collapsible section of the Test LoRAs panel on Compare
+(`web/src/IntruderPanel.tsx`, `web/src/intruderModel.ts`, `web/src/intruder.css`), below the test form and above
+Earlier tests.
+
+### One path with the classic section
+
+- Every action calls webui.py's own module-level functions through `Hooks.classic` (fixed names in the route module):
+  `it_parse_lambdas`, `it_parse_top_k`, `it_parse_threshold` (the refusal texts), `it_local_options`,
+  `it_local_gpus`, `it_held_gpus`, `it_device_options`, `it_start`, `it_stop`, `it_state`, `it_latest_run`,
+  `it_status_text`, `it_fail_text`, `it_log_tail`, `it_done_lines`, `it_stopped_text`, `it_option_for`,
+  `it_prefill`, `it_root`, `lt_read_json` and the constants `IT_EXPLAIN`, `IT_REMOTE_HINT`, `IT_DEFAULT_LAMBDAS`,
+  `IT_ACTIVE_STATES`. No hook or no such name: 503 `unavailable`, "Intruder reduction is not available here." (the
+  panel shows that line inside the section and nothing else). The run options are `Hooks.tester.run_options()` (the
+  list the classic section takes); no tester: 503 `tester`.
+- Start is `it_start(path, lambdas, top_k, threshold, lowrank, device, {}, held_fn=...)`, exactly the classic call: the
+  model cleanup guard and the start lock, one run at a time ("Not started: a run is still going (...)"), the busy GPUs
+  asked again inside the lock (`it_held_gpus` over `it_local_gpus`: the training job's or a queue run's GPUs, a live
+  LoRA test's devices, a Score sample folders run's), the tool's file check, no `config.yaml`, and an output that
+  already exists ("Not started: <name> already exists. ..."): a new output never replaces a file.
+- The run is the classic detached process in `output/_intruders/<YYYYmmdd-HHMMSS>-<stem>/` (`status.json` the tool's,
+  `run.json` and `log.txt` ours). It outlives a page reload and a restart, so it is not a `jobs.py` job: the page reads
+  `GET /intruders` again (every 2 s while a run is going, every 5 s while the section is open, not at all otherwise).
+  A live run is found by `it_latest_run` after a reload; a LoRA test refuses the GPU it uses (`lt_local_busy`).
+
+### Ids and what an answer carries
+
+- Run option keys and file keys are the tester's: `<option key>` (`run:<record id>` or `dir:<folder>`) and
+  `<option key>::<file name>`, the same keys `GET /tests/options` gives, so the hand-off's picks go straight into a
+  test draft. A file to reduce is named by its key and looked up again in the run options at Start; a path never comes
+  from a request.
+- A run id is the run folder's name (`^\d{8}-\d{6}-[A-Za-z0-9._-]{1,80}$`), found with `contained` inside `it_root()`
+  (links followed, nothing outside); anything else is 404 `intruder_run`.
+- No answer holds an absolute path: the run's file is its name; a failed run's error and log lines, the tool's status
+  line and a refusal from the tool have the install folder, the runs folder, the run's folder and the LoRA's folder
+  (either slash) and any quoted absolute path (a traceback's `File "C:\Program Files\..."`) replaced by `<path>`, then
+  go through `testroutes.redact` (whose path patterns stop at a space); error and log cut at 4000 characters.
+
+### Routes
+
+- The reduction run's id is called `reduction` (query) and `rid` (path), never `run` / `run_id`: it is a folder of
+  `output/_intruders`, not a training run, so the race configuration gate (tests/test_race_columns.py) does not
+  take it for one.
+- `GET /api/v1/intruders?target=pc&reduction=<id>` (any device) -> `{"available": true, "local", "target", "explain",
+  "remote_hint", "defaults": {"lambdas": "0.75, 0.5", "top_k": "10", "threshold": "0.5", "lowrank": true, "device":
+  "cpu"}, "runs": [{"key", "label", "files": [{"key", "label", "name"}]}], "devices": [{"id", "label", "busy"}],
+  "live": run id or null, "run": a run view or null}`. `runs` is empty unless `target` is `pc` (the classic
+  `it_local_options`: an instance's files are not here). `devices`: `cpu` ("CPU (slow)") first, then this PC's GPUs
+  (`it_local_gpus`: none when none is found), `busy` the reason a GPU is held now (`it_held_gpus`), else null. `run`:
+  the run named by `run` (the id the page started, also after it ended; an unknown id is ignored), else the live run.
+  A live run always wins (one started from the classic page or another tab is shown, with Stop). `local`: whether
+  this browser may start and stop.
+- Run view: `{"id", "state" (checking, loading, running, saving, done, failed, stopped), "word" (IT_STATE_WORDS),
+  "progress" (0 to 1), "line", "eta", "active", "can_stop", "error" (a failed run's error and last log lines, or the
+  stopped text "Stopped. Already saved: ..." / "Stopped. Nothing was saved."), "done" (it_done_lines: layers with
+  intruders, directions turned down, the layers with the most, time taken, the new files' names), "can_test" (done),
+  "file" (the reduced file's name), "lambdas", "device"}`.
+- `GET /api/v1/intruders/{rid}` -> a run view.
+- `POST /api/v1/intruders` (this PC only: 403 `local_only`) `{"confirm": true, "target", "file" (a file key), "lambdas",
+  "top_k", "threshold" (the fields' texts as typed), "lowrank", "device" ("cpu" or "cuda:N")}` -> 200 `{"started",
+  "message", "run"}` (`started` false with a run view when the run was saved but the process did not start). Every
+  refusal is 409 `{"error": "not_started", "message"}`, in the classic order and words: no file ("Pick a run and a LoRA
+  file first"), the numbers (it_parse_*), Run on not This PC (IT_REMOTE_HINT), a file key no longer listed ("That run or
+  file is not in the list any more: pick it again."), a device that is not CPU or one of this PC's GPUs, then every
+  `it_start` refusal. A missing `confirm` or a field of the wrong type: 400.
+- `POST /api/v1/intruders/{rid}/stop` (this PC only) `{"confirm": true}` -> `{"stopped": true, "message" (the classic
+  stopped text), "run"}`; a run whose process is gone: 409 `not_stopped` "That run is not going any more." with the run.
+- `GET /api/v1/intruders/{rid}/handoff` (any device; it changes nothing) -> for a finished run, `{"error": null,
+  "option": <run option key>, "picks": [{"key", "label"}] (the original, then each new file, labelled as the classic
+  "<run> · <file> · original" / "· lambda 0.75"), "strengths": "1.0", "prompts": [{"text", "kind"}] (the first face
+  and body presets with the run's trigger word)}`, from `it_option_for` and `it_prefill` over the run options read
+  again now. `error` (with empty picks) in the classic words: "That run or file is not in the tester's list any more.",
+  "The new files are not in the run's folder, so the tester cannot list them.", or the run option's own problem. A run
+  that is not done: 409 `not_done`.
+
+### The page
+
+- "Intruder reduction" (collapsed; opens by itself once per running reduction, stays closed when closed by hand,
+  keeps asking after a failed read, and says "(finding intruders)" etc. in its
+  title): the classic explanation, Run and LoRA file (the tester's first picked file that the section lists is chosen
+  first, until a run is chosen by hand), Lambdas (with the classic tooltip), Top k, Threshold, Low-rank pre-filter,
+  Device (a busy GPU disabled, "GPU 0 (busy: a LoRA test uses it)"), Start, Stop while a run is going, then the run:
+  state word and id, the progress bar, the live line and ETA, the error or stopped text (monospace, wrapped), the
+  result lines and "Test in LoRA tester".
+- Test in LoRA tester: the hand-off is held while the panel reads `GET /tests/options` again (so the new files are
+  listed), then fills the form as the classic `it_apply_prefill`: the picks are replaced by the original and the new
+  files (a run that is not compared comes in as a file from another run), soups and ticks cleared, the prompts
+  replaced, Strengths "1.0"; the note "The tester's form is filled: the original and the new files at strength 1.0, a
+  face and a body prompt. Press Start when ready." Run on an instance: "Set Run on to This PC first: these files are
+  on this PC." (and Start shows IT_REMOTE_HINT, the run list is empty).
+- A phone or any browser not on this PC: Start and Stop greyed with "Only from a browser on this PC.", the run still
+  shown. The run id the page started is kept in sessionStorage, so a finished run is still shown after a reload of
+  that tab.
+
+### Feature map
+
+- Row "Test LoRAs W:15915 | Intruder reduction": new place "Compare > Test LoRAs (Intruder reduction section)" (was
+  "Run page Files": the owner chose the tester's panel), status `done`.
+
+## Parity release 4.105.0, slices B, H, I: Hugging Face buckets in Send, the GPUs key text, the instance's WebUI
+
+No API route of the Hugging Face flow is new: `GET /sends/hf/state?buckets=1`, `POST /sends/hf/login` (this PC only),
+`POST /sends/hf/bucket` (check, optional save as default) and `POST /sends/hf/buckets` (create, private, this PC only)
+were built in phase 6 slice S4 and are now used by the Send dialog. One route is new (slice I).
+
+### Slice B: sign-in and buckets in the Send dialog (front end only)
+
+Where a model file is sent "Via a Hugging Face bucket", the dialog's bucket box (`SendDialog.tsx` BucketBox) shows:
+
+- the bucket name box (owner/name) and, once signed in, "Your buckets" (a pick list from `GET /sends/hf/state?buckets=1`;
+  a public one is marked "(public)");
+- not signed in, on this PC: "Not signed in to Hugging Face. Paste an access token with write access: it is used once
+  and not kept by this page." with a password box and Sign in. The token is cleared from the box the moment Sign in is
+  pressed, travels only in the body of `POST /sends/hf/login` (the server answers a fixed sentence on a refusal and never
+  echoes it), and the state is read again after it. On another device the box is not drawn: "Signing in to Hugging Face
+  needs a browser on this PC."
+- both cases: "You can also add the token under Settings, Keys" (a link to `/app/settings` in a new tab,
+  `target=_blank rel="noopener noreferrer"`) and a "look again" button that reads the state again. Settings > Keys writes
+  the same token file `rulz_files.hf_token()` reads (keystores.HfStore), so a token added there counts as signed in at
+  the next read;
+- "Use this bucket" (`POST /sends/hf/bucket` with `save_default` from the box "Save as my default bucket", ticked when no
+  default was saved when the box opened): says "Using owner/name." (plus "Saved as your default bucket."), or warns for a
+  public bucket ("It is a public bucket: anyone with the link can download your model files."), or says it does not
+  exist yet and shows "Create it (private)" (this PC only; greyed with "Only from a browser on this PC." elsewhere, and
+  not drawn after a check on another device). Create posts `{bucket, confirm: true}`, then checks the bucket again;
+- the existing "This is the right bucket" confirmation stays and is still required to send; the send checks the bucket
+  again itself (409 `bucket` / `confirm_bucket`). Picking or typing another bucket forgets the earlier check and
+  unticks the confirmation.
+
+`sendBlocked` now also says "A bucket is named owner/name." for a name that is not owner/name (same pattern as the
+server's `BUCKET_RE`).
+
+### Slice H: the GPUs page
+
+With no vast.ai key the note reads "This PC has no vast.ai key yet. Add it under Settings, Keys." (link to
+`/app/settings`); on another device "Adding it needs a browser on this PC: open Settings, Keys there."
+
+### Slice I: Open the instance's WebUI
+
+`POST /api/v1/fleet/instances/{iid}/webui` (no body; plain def, so it runs in the worker pool; the call asks the
+instance over ssh): `{"instance", "url", "signed_in", "https", "webui_running"}`.
+
+- Fleet.webui_link, asked at each press, never kept, no-store. The address carries the Instance Portal's token so the new
+  tab is signed in: the classic Fleet card's "Open WebUI" does exactly the same (`fleet_tab_js` puts the same address in
+  the tab), so this is no new exposure; the page never prints, stores or logs it, and the route never logs it.
+- Only a browser on this PC: the route refuses another device with 403 `local_only` inside its body. It is NOT
+  registered in `security.LOCAL_ONLY_ROUTES` and has no `local_only` dependency, because
+  `tests/test_app_fleet_routes.py` asserts that no fleet route has one (that test would have to change to register it).
+- 404 for an id that is not a plain positive whole number; 409 `refused` (the Fleet's own sentence, addresses and tokens
+  redacted; also when the answer is not an http(s) address); 502 `unreachable`; 503 when the fleet is not available.
+- Not mounted on a vast.ai instance (the fleet routes are not).
+- Page: each instance card of a running Fleet instance (`in_fleet`, up, not stopped, stopping or a placeholder) has "Open
+  the instance's WebUI" (greyed with "Only from a browser on this PC." on another device). The press opens a blank tab
+  itself (so a pop-up blocker allows it), cuts its opener, asks the route, and points the tab at the address; a failure
+  closes the blank tab and shows the sentence in a toast. A toast says "Instance N's WebUI is not running at the moment:
+  its page may not answer." or, with no portal token, "The instance did not give its portal token: the page asks for a
+  login (user vastai, password the instance's OPEN_BUTTON_TOKEN)." (the classic page's words). If the blank tab was
+  blocked, a new tab is opened with `noopener,noreferrer`.
+
+### Feature map
+
+- Row `Fleet | Open WebUI (second browser tab) | Run page through the relay | 6 |` : replace the new-UI column with
+  "GPUs > instance card: Open the instance's WebUI" and add to the last column "done 4.105.0 (this PC only)".
+- Row `Send dialog V:2717 ...`: add "HF sign-in, bucket pick, create and default: done 4.105.0".
+- Settings keys / GPUs: "vast.ai key text on GPUs points to Settings > Keys: 4.105.0".
+
+## Parity 4.105.0, slices C, D, G: Queue again on the Fleet, Import old runs, a live vast.ai run with no relay
+
+Routes in `rulztrainer/app/runactions.py` (registered by `api.mount` as before, no new module). The classic page's
+functions come through `Hooks.classic(name)` with fixed names written in the code; a name that answers None is "not
+available here" (503 `unavailable`). `rulztrainer/app/runroutes.py`, `remoterun.py`, `runview.py` and `webui.py` are
+unchanged.
+
+### Queue again on the Fleet (the classic Queue again dialog's "Fleet" choice)
+
+The classic dialog offers This PC or Fleet when a Fleet with instances exists, and for the Fleet it plans each run
+(`again_runs`, `again_variant(..., fleet=True)`, `Fleet.plan(job, config, local="refuse", take_known=True)`), asks about
+the files of this PC it would upload (`rulz_fleet.uploads_of`) run by run, then runs the instance's checks
+(`rulz_fleet.check_entries`) and `Fleet.enqueue(entries=...)`. The new UI does the same in two calls, with one confirm for
+the whole plan. Planning and committing are local-only (`security.register_local_only`): they may upload files of this PC.
+
+- `GET /api/v1/runs/queue-again/targets` (any device) -> `{"fleet": a Fleet with instances is here, "local": this
+  browser is on this PC}`. The dialog shows the This PC / Fleet choice only when `fleet`; the Fleet option is greyed with
+  "Only from a browser on this PC." when not `local`. Default: the Fleet when a ticked run is a vast.ai run, else This PC.
+- `POST /api/v1/runs/queue-again/plan` (local-only) `{"ids", "seeds", "experiment"}` -> `{"plan": id | null, "uploads_hash":
+  hash | null, "runs": [{"id", "name", "job", "uploads": [{"path", "size", "kind"}], "upload_text"}], "refused": [{"id",
+  "message"}], "upload_bytes", "upload_text", "needs_confirm"}`. Nothing is queued or written. One entry per run and
+  seed (the classic names and tags, a second run of a name gets the next free one, a name the Fleet queue holds is busy).
+  Refused, with the classic texts: a run whose settings were not all recorded, an id that is no run, a run the Fleet plan
+  refuses (a path of this PC in a past run's settings, an invalid setting, an unreachable instance; the text of an
+  instance is redacted). `plan` is null when every run was refused. 400 for a body or Seeds text that is not one (the
+  words of `parse_again_seeds`); 503 with no Fleet (an instance) or no classic page.
+- `POST /api/v1/runs/queue-again/fleet` (local-only) `{"plan", "uploads_hash"?, "confirm_uploads"?: true, "start_key"}`
+  -> `{"queued": n, "refused": [{"id", "message"}], "message": the classic notice ("Queued 2 runs in the Fleet queue. 1 not
+  queued: ...")}`. Queues exactly the planned entries (never planned again), each run after `check_entries`; a refused run
+  (the instance's check, a name the queue took meanwhile) does not stop the others and is listed with the plan's own
+  refusals. With files of this PC to upload, `confirm_uploads: true` and the plan's `uploads_hash` are needed (409
+  `confirm_uploads`), and the files must still be what the plan listed (path, size, kind: 409 `plan_changed`, the plan is
+  dropped, plan again). 409 `plan_changed` also for an `uploads_hash` that is not the plan's; 409 `plan_gone` for a plan
+  that expired (30 minutes), was used or never existed. Idempotent by `start_key` (the Fleet routes' rule: a repeat gets
+  the first answer with `"repeat": true`, one still on its way 409 `in_progress`, the same key for another plan 409
+  `start_key_reused`). One commit at a time.
+- `POST /api/v1/runs/queue-again` (This PC) is unchanged and still not local-only (it uploads nothing).
+
+The dialog: Seeds, Experiment name, and (Fleet offered) "Queue on". "Plan on the Fleet" shows "Nothing is queued yet": how
+many runs, each run's job name with the run it came from, the distinct files of this PC with their kind and size and the
+total, a checkbox "Upload these files", the refused runs with their reasons ("Not queued"). Back returns to the form.
+"Upload and queue" (or "Queue on the Fleet" with no uploads) is enabled after the checkbox; a used or changed plan returns
+to the form with the server's words and "Nothing was queued."; a lost answer keeps the same start key for the next press.
+Phone: the same dialog.
+
+### Import old runs
+
+- `POST /api/v1/runs/import-old` (local-only), no body -> 202 `{"job": {"id", "state": "running" | "done" | "failed",
+  "message", "result": {"local", "fleet"} | null, "started", "ended"}}`. The classic `import_old`: `history.import_jobs()`
+  in a background thread while webui's `_history_importing` lock is held (the start-up import's too: the two never
+  overlap), then the Fleet's runs into the history (`history.import_fleet_runs()`; a failure there counts as 0). A job
+  that is still going is returned as it is (202, no second import). The start-up import going: 200 `{"job": {"id": null,
+  "state": "busy", "message": "The earlier runs are being imported already; they show up here when it is done."}}`.
+  Messages as the classic notice ("Imported 3 earlier run(s) from the output folder and 2 from vast.ai", "Imported 1
+  earlier run(s) from the output folder", "Nothing new to import: every job folder with scores already has a saved run, and
+  so does every run of the Fleet."); a failure: state `failed`, "The earlier runs could not be imported: ..." (redacted).
+- `GET /api/v1/runs/import-old/jobs` -> `{"busy": the lock is held, "jobs": [the last 20, newest first]}` (a reloaded Runs
+  page finds a running job here and follows it); `GET /api/v1/runs/import-old/jobs/{jid}` -> `{"job"}`, 404 `job`.
+- Runs page: an "Import old runs" button in the bar (any screen width), greyed with "Only from a browser on this PC." on
+  another device and while it runs ("Importing"); it follows the job, says the message as a notice (an error notice for a
+  failure) and reads the list again after a `done`.
+- Finding: opening only the new UI never starts the start-up import. Classic's `start_history_import()` is called only
+  when the Previous Runs tab is built (webui.py ~18219). Smallest fix (not made here: it is webui.py's `__main__` block, or
+  a route the other routes' tests would then run against the real history): call `start_history_import()` once after
+  `api.mount` in the `__main__` block, or on the first `GET /api/v1/runs` through `hooks.classic("start_history_import")`.
+
+### A live vast.ai run with no relay (run page)
+
+The run page's old line "Runs on vast.ai: stop it on the classic Fleet tab for now. Open the classic UI" showed when the run
+is live, on vast.ai and the status answer has no `remote` block. Only a `fleet:` run has `remote` (the Fleet's record, the
+relay, `POST /runs/{id}/fleet/stop`). The records without one: a Previous Runs record imported from a Fleet run
+(`history:<id>`, source `vast`) whose state still says running and whose key the Fleet has no record of (forgotten, another
+PC's history, no Fleet here); and, for one moment, the same record's own address before the page moves to its canonical
+`fleet:<key>` (the Fleet knows it: the answer's `canonical` says so). A record's `source.instance` is what an instance
+wrote, so no instance is ever guessed from it. The page now:
+- shows nothing while `canonical` starts with `fleet:` (it is moving to the run's Fleet address, which has Stop run);
+- otherwise says: "This run is on vast.ai, but this PC's Fleet has no record of it, so it cannot be stopped from here. Look
+  for its instance on the GPUs page." with a link to `/app/gpus`, no link to the classic UI. No server change.
+
+### Feature map
+
+- Previous Runs > Queue again: "Run again done (4.84.0)" row, add: Queue again to the Fleet (plan, upload confirm, commit):
+  done (4.105.0).
+- Previous Runs > Import old runs (W: import_old): Runs list button: done (4.105.0).
+- New row: Run page, a live vast.ai run with no Fleet record: honest line and GPUs link, no classic UI link: done (4.105.0).
+
+## Parity release 4.105.0, slices E and F: the Train page's helper buttons
+
+The classic Train tab's helper buttons, each beside the settings it checks (All settings), and Scan dataset also in
+Guided's photo step. Server: `rulztrainer/app/helperroutes.py`. Web: `TrainHelpers.tsx`, `trainHelpersModel.ts`,
+`trainHelpers.css`. Every button runs the classic page's own function, reached through `Hooks.classic` by a fixed name
+(`analyse_and_preview`, `face_preview`, `body_preview`, `scan_dataset`, `download_model`, `download_files`,
+`load_probe_presets`, `save_probe_presets`, `look_gpu_claim`, `look_gpu_release`, `hf_scrub`, `_task_progress`, `ROOT`),
+on the settings the draft holds **at the click** (`Draft.config()`; a setting that is not valid is 409 `invalid`, "A
+setting is invalid: ..."). None of them is stopped by the classic page, so the jobs have no Stop. A name the hook does
+not give is 503 `unavailable` ("<what> is not available here.").
+
+### Who may call what
+
+Every start (POST of a preview, scan, download, preset save and delete) is **this PC only**: 403 `local_only`, "Only from
+a browser on this PC." (they write caches, preview pictures, model files and `configs/probe_presets.json`; registered
+with `register_local_only`). The reads (the jobs, their pictures, the preset list, filling a preset in) are for any
+device. The page greys the buttons and gives the reason when `GET /train/checks/jobs` says `local: false`, or after
+a start answers 403.
+
+### Jobs
+
+`{"id", "kind": "crops" | "regions" | "faces" | "body" | "scan" | "model" | "files", "state": "running" | "done" |
+"failed", "progress": 0..1, "text", "result"?: {"text", "pictures": [{"n", "caption", "has"}], "ok"}, "error"?}`. One
+running job per kind; a second start is 409 `busy` with `{"error", "message", "job"}` (the page follows that job). A
+finished job is answered for 10 minutes (404 `job` after). A failed job's `error` is `"Error: <the classic text>"`
+(through `hf_scrub`: no token, no signed address). While a job runs, its `text` and `progress` follow what the classic
+function reports in webui's `_task_progress` (read only, every 0.4 s).
+
+- `GET /api/v1/train/checks/jobs` -> `{"jobs": [job...] (running first, then newest), "local": bool}`. The page reads it
+  once on open, so a reload finds a running or finished job again.
+- `GET /api/v1/train/checks/jobs/{job_id}` -> `{"job"}`; 404 `job`.
+- `GET /api/v1/train/checks/jobs/{job_id}/picture/{n}` -> a JPEG, 404 `picture`. By job id and number, never by a path.
+  A preview picture is served only from the app's `output/` folder (the classic functions write `_crops/crop_N.jpg`,
+  `_regions/region_N.jpg`, `_face_refs/ref_N.jpg` there; a picture outside it has `has: false`, and the older
+  files of the same names a shorter run leaves behind are removed when the job ends). A scan picture is the dataset's own
+  photo, sent as a 256 px thumbnail made on the way; a file that is not a picture (png, jpg, jpeg, webp, bmp) or cannot be
+  read is 404.
+
+### The buttons (all `POST`, body `{}`, answer `{"job"}`, this PC only)
+
+| Route | Classic button | Settings used | Result text |
+| --- | --- | --- | --- |
+| `/train/checks/previews/crops` | Analyse faces & preview crops | the whole config (`analyse_and_preview(cfg_dict, "crops")`) | the classic line; up to 24 crop pictures |
+| `/train/checks/previews/regions` | Preview region maps | the whole config (`"regions"`) | the classic line; up to 12 overlays |
+| `/train/checks/previews/faces` | Preview reference faces | `face_refs`, `face_provider`, `face_det_size`, `face_model` | the classic line; one crop (or "NO FACE FOUND") per reference |
+| `/train/checks/previews/body` | Check body references | `body_refs`, `body_backend`, `sam3_model`, `body_device`, `body_score`, `nlf_model` | the classic diagnostic text |
+| `/train/checks/scan` | Scan dataset | the config's datasets (`scan_dataset(cfg)`) | images, buckets, captions missing; the first 24 photos with captions |
+| `/train/checks/download/model` | Download / verify model | `model_path`, the family (`cfg.arch_name()`) | `Ready: ...` / `Failed: ...` as classic |
+| `/train/checks/download/files` | Download now | the config (the single files and turbo LoRA) | `Ready: ...` / `Nothing to download...` / `Download failed: ...` |
+
+`result.ok` is false only for a download whose classic text is not `Ready...` / `Nothing to download...`; the previews and the scan always set it true (their text says what was found, a missing face package included).
+Refusals before a job starts: `faces` / `body` with no references listed are 409 `nothing` ("No reference images listed."
+/ "No body reference images listed."); `download/model` for a run that uses single files, and `download/files` for one that
+uses a repo or folder, are 409 `source` (the classic page hides the other button); both answers name the right button.
+
+### GPU
+
+A face model on a GPU provider (`face_provider` "cuda" is cuda:0; "cuda:N") and a body model whose score and backend run on
+the chosen device (appearance, anchored, smplx, smplx_ratio, or any 2D score with SAM 3; never the 3D skeleton or
+MediaPipe alone) take the classic Score claim first: `look_gpu_claim(device)` (the start lock, the training / queue /
+tester / reduction refusals), as the Datasets look scan does. A refusal is 409 `gpu_busy` with the classic text and nothing
+runs; with no claim function the start is 503 (never an unchecked GPU). The claim is made after the busy check, so a refused
+start never holds the GPU, and is let go when the job ends (`gc` and torch's cache emptied first, only if torch is already
+loaded), whatever the job's end. The CPU needs no claim. No test loads a model.
+
+### Probe prompt presets (the built in ones from `promptcheck`, yours from `configs/probe_presets.json`)
+
+- `GET /api/v1/train/checks/probe-presets` -> `{"presets": {"face": [{"key", "label", "mine"}], "body": [...]}}`. A key of
+  yours is `my:<kind>:<name>`.
+- `POST /api/v1/train/checks/probe-presets/apply` `{"kind", "key"}` -> `{"prompt", "expect"}` (any device): the preset with
+  the draft's trigger word and subject filled in; the page puts them in `probe_<kind>_prompt` and `probe_<kind>_expect`
+  with two ordinary draft changes. 404 `preset` for one deleted meanwhile; 400 for a preset of the other kind.
+- `POST /api/v1/train/checks/probe-presets` `{"kind", "name"}` (this PC only) -> the list with `{"key", "replaced",
+  "template", "message"}`: saves the draft's prompt of that kind, its trigger word and subject kept as placeholders; a
+  name already used is replaced ("Replaced the face probe preset 'x'" / "Saved ..."). 409 `empty` with no prompt written,
+  409 `save` when the file cannot be written, 400 for an empty name or one over 80 characters.
+- `POST /api/v1/train/checks/probe-presets/delete` `{"kind", "key"}` (this PC only) -> the list with `{"message"}`; only a
+  preset of yours (400 otherwise). The prompt it wrote stays in the draft.
+
+### What the page shows
+
+Under the setting it checks, a full-width row: the button (outline, small), a line saying what it checks, then while it
+runs a progress bar or spinner with the classic status text, then the result line, a grid of small pictures with their
+captions, and Clear. A refusal (an invalid setting, a busy GPU, no references) is a red line under the button. On a phone
+the button is full width and the pictures are 96 px tiles. Positions (the first of the anchors the card shows):
+Scan dataset after Trigger word (and in Guided's photo step); Analyse faces & preview crops after Auto crops; Preview
+reference faces after Face score model (else the detector size, provider, or the reference list); Check body references
+after SAM 3 / NLF device (else the backend, score or list); Preview region maps after Background weight (else the other
+loss weights or the switch); Download / verify model after Model path (a repo or folder); Download now after the download
+format (single files); the preset select, with Save and Delete, under each probe prompt.
+
+### After the review (also 4.105.0)
+
+- One running job per slot, not per kind: the previews (crops, regions, faces, body) and the scan share the slot
+  `check` (they write the same face cache and report through webui's one progress dict); the two downloads share the
+  slot `download`. A start in a held slot answers 409 `busy` with the holding job, and its message names that job's
+  kind; the page shows the holder running on its own card.
+- A new preview of crops, regions or faces writes the same picture names, so the earlier jobs of that kind lose their
+  pictures: `result.pictures` becomes `[]`, `result.note` is "A newer preview replaced these pictures.", and their
+  picture route answers 404.
+- No absolute path leaves the server: every job text, progress text, error, result text and picture caption goes
+  through `hf_scrub`, then `scrub_paths` (a path inside the app folder becomes relative to it, any other absolute path
+  becomes `<path>`; an unquoted Windows or UNC path is cut to the end of its line, since folder names may hold spaces).
+- Saving and deleting a probe preset hold one module lock around the read, change and write of the presets file.
+
+### Feature map rows this ticks
+
+Train > Dataset > Scan dataset; Train > Dataset > Analyse faces & preview crops; Train > Likeness > Preview reference
+faces; Train > Likeness > Check body references; Train > Likeness > Preview region maps; Train > Model > Download /
+verify model and Download now; Train > Likeness > Probe prompt presets (pick, save, replace, delete); Wizard > Check my
+photos (Scan dataset in Guided's photo step: the Dataset tab's scan with thumbnails; the Wizard's own summary, photos / captioned / typical size, is Guided's existing "Photos" fact line).
+
+## Parity release 4.105.0, slice J: block boxes and Browse for paths (Train)
+
+### Draft: the block count
+`GET /draft` and every draft answer: `fields.lora_blocks.blocks` (int, only on that field) is the number of blocks of the
+model the form names, the classic page's `n_blocks` (`rules.family_blocks(preset, model_path, effective family)`: the
+family's `N_BLOCKS`, 40 for an Anima 2.9B path). It follows the preset and a custom path. Left out when it cannot be
+told. The page draws one tick box per block (0 .. blocks-1) under the Blocks text box, and nothing without it.
+
+### The block boxes (web only)
+Presets All, None, First half, Second half, Middle, Even, Odd, Invert (the classic's), and one tick box per block, two-way
+with `lora_blocks`: a tick writes the compact text (`6-13`, `0-5,8`, `none`; every block ticked: empty), a preset writes
+the same text, except All, which writes `all` (classic `set_blocks`); typing moves the ticks (empty and `all` = every
+box); a text the trainer cannot read leaves the boxes as they were. `still_lora_blocks` has no boxes in classic: none here.
+
+### Browse routes (`rulztrainer/app/browseroutes.py`, `register(api, ui, json_body=, no_store=)`)
+All plain defs (worker pool). Classic functions through `Hooks.classic` (fixed names `list_folder`, `file_suffixes`,
+`browse_shortcuts`, `dialog_start_dir`, `_relative`, `ROOT`, `BROWSE_LIMIT`); missing: 503 `unavailable`. Paths in
+answers use forward slashes.
+- `POST /browse/pick` {kind: "file"|"dir", initial?}: native dialog (`Hooks.tk_dialog`). Local only (403 `local_only`).
+  503 `no_dialog` (no desktop or the dialog failed: the page opens its own browser), 409 `busy` (one dialog at a time).
+  Answer {picked, path, value}; cancelled: {picked: false, path: "", value: ""}.
+- `POST /browse/list` {kind, path?, initial?, all?}: any device. {path, parent|null, folders[{name,path}],
+  files[{name,path,size}], error, limit, limited, types (".safetensors" for a file pick, else null), all, shortcuts}.
+  Same reach as the classic in-page browser: any folder the server can read, dot names hidden, at most BROWSE_LIMIT
+  (2000) of each kind, files filtered to `.safetensors` unless `all`. The classic browser has no further limit, so
+  neither has this one; it is a POST, so the page token is needed. 404 `not_found` for a path that is not a folder.
+- `POST /browse/choose` {kind, path}: checks the pick exists (file or folder) and answers {path, value}; `value` is
+  what goes in the box (`webui._relative`: relative to the app folder when inside it).
+
+### What the page shows
+A Browse icon button beside every `file` / `folder` control of the settings (the classic `path_field` set: output
+folder, diffusion model / low-noise expert / text encoder / VAE files, tokenizer folder, training adapter, resume
+weights and state folder, Turbo LoRAs, sampling model and LoRA, regularisation folder), beside each LoRA file of
+Merge LoRAs, and beside the dataset "Add a folder" box (picks and adds). Viewer on this PC with a desktop: native
+dialog; otherwise (phone, vast.ai page, no display): a dialog with Up, a Folder box, place buttons, folders, files
+(All files switch), Cancel and Select. The value goes into the box and the draft is saved like a typed value.
+
+### Feature-map rows ticked
+Train > Blocks: preset buttons and per-block boxes; Train > path settings: Browse button (file / folder).
+
+## Parity release: Train readouts (slice K)
+
+The classic Train tab prints a few readouts under settings and puts a few shortcut buttons beside them. The new UI now
+has them all (parity items 2 to 7). Source: `rulztrainer/app/extrasroutes.py`, `web/src/SettingExtras.tsx`,
+`settingExtrasModel.ts`, `settingExtras.css`. `TrainHelpers.HelpersAfter` makes the one call
+(`<SettingExtras itemId shown />`); where each extra sits uses the helper buttons' rule: after the first of its anchor
+settings that the card shows, so it is drawn once.
+
+### `GET /api/v1/train/extras?parts=steps,alpha,clean,sample`
+
+Read-only, any device, no token, plain `def`. No route of this slice is local-only: a shortcut changes the draft, which
+any device may. Answer:
+
+```json
+{"id": "...", "rev": 12, "family": "krea2",
+ "steps": "About 6.5 epochs: 124 photos per epoch (repeats counted), 8 per step.",
+ "alpha": {"text": "LoRA alpha 8 at rank 32 scales each update by 8/32 ...", "warn": false},
+ "clean": "These timestep settings put 38% of steps at the clean end on their own.",
+ "sample": "= 4096 x 4096, saved at 2048 x 2048",
+ "presets": {"clean": [{"id": "slide", "label": "Slide", "value": "60:7:30:8:3", "tip": "..."}],
+             "h3_likeness": {"label", "tip", "note", "family": "minimax_h3_image", "set": {"clean_share": "...", ...}} | null,
+             "still": {"targets": ["ffn_up_gate", "ffn_down"], "tip": "..."}}}
+```
+
+- `parts` (comma list of `steps`, `alpha`, `clean`, `sample`; default all four) picks the readouts worked out; the others
+  are left out of the answer. Another word is 400 `bad_request`. `presets` is in every answer.
+- Every number is the classic function's, read through `Hooks.classic` (fixed names; a missing one gives `""` / null,
+  and no preset button): `steps_readout`, `dataset_counts`, `aspect_size`, `clean_share_hint`, `wizard_recommendations`
+  (falls back to `guide.wizard_recommendations`), `CLEAN_SLIDE`, `CLEAN_SLIDE_MUON`, `CLEAN_SLIDE_FT`, `CLEAN_H3_IMAGE`,
+  `H3_LIKENESS_RECIPE`. `config.alpha_lr_note` and `config.STILL_FFN_TARGETS` are imported (they never needed the page).
+  Tests compare each text with the classic function's answer for the same values.
+- `steps`: from the draft's ticked dataset rows (repeats, "samples per epoch"), batch size, gradient accumulation, the
+  devices (counted only while Multi-GPU is `data_parallel`) and Auto crops (says "automatic crops are not counted"). A
+  ticked folder that cannot be counted makes it `""`, as the classic page waits. The summary panel already prints the
+  same text (`notes.steps`), so the new UI shows it in both places, as the classic page does. A folder's picture count is
+  kept 8 s. No path is in the answer.
+- `alpha`: null while alpha equals rank (and Scale LR is off); `warn` is true when the equivalent learning rate is far from
+  the recommended one (the classic `rz-warn`).
+- `clean`: the classic hint, including "Check the clean-end share: ..." (a schedule that cannot be read) and "This model has
+  no reference timestep recipe: pick another timestep sampling." Kept per config (the solve is not cheap).
+- `sample`: `= W x H` from Sample aspect ratio and Sample resolution, plus `, saved at w x h` when Save samples at 1/n size
+  is above 1.
+- `family`: the config's `arch_name()` (null when the form holds no config), used for the MiniMax-H3-Image button when the
+  draft has no Guide family.
+
+### What the page shows
+
+| After the setting | Extra | Where the classic page has it |
+| --- | --- | --- |
+| Steps | the steps-to-epochs line | under the steps row (and in the summary) |
+| Scale LR to alpha = rank (else Learning rate) | the alpha note, as a warning when far from the recommendation | above the checkbox |
+| Clean-end share | Slide, Slide Muon, Slide FT, H3 Image 40, and H3 Image likeness for MiniMax-H3-Image; the readout under them | the row of buttons and the hint |
+| Save samples at 1/n size (else Sample aspect ratio) | "Sample size = 1024 x 1024, saved at 512 x 512" | the label after the choices |
+| Blocks photos train (else Layers photos train) | Feed-forward only, Clear | the two buttons in "Photos in a video dataset" |
+
+- A button writes through `draftStore.set` like a typed value (one PATCH after the other, in the recipe's order).
+  Slide etc. write `clean_share`; Feed-forward only writes `still_lora_targets`; Clear writes `still_lora_targets: []` and
+  `still_lora_blocks: ""`; H3 Image likeness writes the classic recipe (`clean_share`, `optimizer`, `learning_rate`,
+  `automagic_max_lr`, `resolutions`, `timestep_sampling`) and toasts the classic note. A button whose setting is greyed
+  out is disabled; one whose value is in force is `aria-pressed`. The photo shortcuts show only where the setting shows
+  (video families), by the draft's visibility table.
+- The readouts follow the draft: asked once at mount, again 350 ms after the draft's rev changes, the old text kept until
+  the new one is in. A server without the route (404, 503) shows nothing.
+- Phone: the same rows at full width; the preset buttons share the width two to a line.
+
+### Registering the route
+
+`api.py`, next to the other routers (before the catch-all): `extrasroutes.register(api, ui, no_store=NO_STORE)` (and add
+`extrasroutes` to the `from . import (...)` list).
+
+### Feature-map rows this ticks
+
+Parity items 2 (photo-training layer shortcuts), 3 (clean-end presets), 4 (clean-end readout and checks), 5 (steps to
+epochs), 6 (alpha vs rank note), 7 (sample size readout).
+
+## Parity release 4.105.0, slice L: Suggest prompts, the racer grid and the race summary
+
+Server module `rulztrainer/app/raceextrasroutes.py` (registered from api.py: `raceextrasroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)`). Both routes only read and change no draft or file, so neither is local-only; the writes that follow (the sample prompts, the race rows) go through the draft's PATCH as every other edit.
+
+### POST /api/v1/suggested-prompts
+Body `{"goal"?, "trigger"?, "focus"?}`: goal is one of the Guide's goals or null, trigger is text (at most 400 characters, trimmed), focus is one of the five focuses (default `face_focus`). Answer `{"prompts": [...], "text": "a\nb\nc"}`: exactly what the classic Wizard's Suggest prompts writes (`guide.suggested_prompts`, the function webui imports; the classic joins it with newlines). 400 `bad_request` for a wrong type, an unknown goal or focus, or a key it does not take.
+
+### GET /api/v1/race/summary
+Query `rows` (0 to 64) and `steps`, `probe_every`, `race_warmup_probes`, `race_patience` (whole numbers), `race_drop_lowest`, `race_follow`, `race_pick`, `race_patience_drop`, `race_patience_rising` (`true` / `false`). A missing number is 0 and a missing switch is off. Answer `{"text"}`: `webui.race_summary_text` (reached through `Hooks.classic("race_summary_text")`), the classic Train tab's live line on how long the race runs ("Add at least two configurations.", "Set 'Probe every N steps'...", the relay, drop-lowest and no-drop texts, the patience tail, "Steps must be ..."). 400 for a value of the wrong type, 503 `unavailable` when the hook is absent. A GET so a page that polls it adds no POST to the draft's write traffic.
+
+### The page
+- **Guided view**: in the step that holds Sample prompts, a Suggest prompts button (lightbulb) with one line of text. It sends the Guide's goal and focus and the Trigger word box. A box that is empty (or already holds the suggestions) is written at once; a box with other text asks "Replace your sample prompts?" showing the suggestions, with Keep mine / Replace them (the classic replaced without asking). The write is the draft's ordinary change to `sample_prompts` (a note says what was done).
+- **Race editor** (Train, Experiment, Race configurations): a Fill a grid button beside Add configuration opens a small form: Racers (2 to 8), a find box and the settings the editor offers in their groups, with a tick for each. Create the racers makes that many configurations, each holding a pair for every ticked setting with the draft's base value, named base, r2, r3 (as the classic; a taken name is skipped). Needs at least one setting. With configurations already in the editor it asks: Keep mine, no grid / Add after mine / Replace mine; nothing is removed unless Replace. The rows are written as the editor writes them (one change, to `race_configs`).
+- **Race length**: under the editor the classic's line, kept live (asked 250 ms after the configuration count or a race setting changes). Shown with a remote browser too; nothing is shown when the server has no text.
+- Phone: the form and its buttons take the full width; the settings list is one column.
+
+### Feature-map rows ticked
+Wizard: Suggest prompts; Wizard: racer count and "what differs" grid; Train tab: race-length summary.
+
+## Parity 4.105.0, the owner's test round: pages keep what they showed, and smaller fixes
+
+- **Tabs remember where you were** (`router.ts` `rememberAddress` / `tabHref`, `nav.ts`): each place's tab goes back to
+  the last address seen inside it (path and query: an open run and its view, an open dataset, Compare's picks, a Train
+  section). Clicking the tab of the place you are in goes to its start. Kept in memory until the browser page reloads.
+- **Pages keep their data and choices** (`kept.ts`): `KeptCache<T>` keeps the last answer per key (bounded, 20 keys by
+  default) with a per-key generation, so only the newest read of a key may write it, a live update outranks a read in
+  flight, and a late 404 never deletes a newer answer (`dropIf`). `useKept(key, init)` keeps an on-screen choice per key
+  (200 keys, least recently used dropped). Used by the runs list and Fleet queue, the run page's status, pictures, log,
+  maps, files and settings, Compare and the LoRA tests, Train's schema, options and datasets list, GPUs routes, the
+  Datasets list, a dataset's pictures and look scores, and Settings. A page draws the kept answer at once and reads
+  again behind it. Hidden pages are still unmounted (live topics cost nothing for them). Not kept on purpose: caption
+  edits and uploads (their own stores), unsaved Train settings, rent dialogs and search offers, the sends list, keys.
+- **The GPUs bar** (`GpuBar.tsx`): every GPU's VRAM and load and the PC's memory under the top bar on every page, from
+  the live `gpus` topic; nothing until the first reading; one scrolling line on a phone. The run Overview keeps only its
+  second-GPU note.
+- **Save as a config file** (`TrainConfigMenu.tsx` `configSavePath`): a bare name is saved as `configs/<name>.yaml`; a
+  typed folder or `.yaml` / `.yml` ending is kept; empty still means `configs/<job name>.yaml`.
+- **Switch names** (`train.css` `.tf--inline`): a switch's name keeps room for whole words in a narrow column; the
+  badges, marks and the switch move to the next line instead.
+- **Review fixes:** `/api/v1/train/extras` reads the values, config, id and revision in one snapshot under the draft's
+  lock; Suggest prompts asks about text typed while the suggestions were on their way; the Browse dialog and Suggest
+  prompts survive React StrictMode.

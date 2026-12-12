@@ -506,6 +506,45 @@ export function instanceMenu(i: VastInstance, local: boolean, render: RenderView
   return out
 }
 
+// ---------------------------------------------------------------- the instance's own WebUI
+
+export interface WebuiLink { instance: number; url: string; signed_in: boolean; https: boolean; webui_running: boolean | null }
+
+/** "Open the instance's WebUI" on a card: shown for a running instance of the Fleet (the address is asked of it at each press, never
+ *  kept); only a browser on this PC may press it (the address carries the Instance Portal's token). */
+export function webuiGate(i: VastInstance, local: boolean): { show: boolean; disabled: boolean; reason: string } {
+  const show = i.in_fleet && i.up && !i.stopped && !i.stopping && !i.placeholder
+  return { show, disabled: !local, reason: local ? '' : LOCAL_REASON }
+}
+
+export interface TabLike { closed?: boolean; opener?: unknown; location: { replace: (u: string) => void }; close: () => void }
+export type OpenTab = (url: string, target: string, features?: string) => TabLike | null
+
+export const WEBUI_NOT_RUNNING = (id: number): string => `Instance ${id}'s WebUI is not running at the moment: its page may not answer.`
+export const WEBUI_NO_TOKEN = "The instance did not give its portal token: the page asks for a login (user vastai, password the instance's OPEN_BUTTON_TOKEN)."
+
+/**
+ * The classic Fleet's Open WebUI: a blank tab is opened by the press itself (so a pop-up blocker allows it) with its opener cut, then
+ * pointed at the address the server asked the instance for. Nothing is kept or shown of the address; a failure closes the blank tab.
+ */
+export async function openInstanceWebui(id: number, ask: (id: number) => Promise<WebuiLink>, open: OpenTab): Promise<{ ok: true; notes: string[] } | { ok: false; text: string }> {
+  const tab = open('', '_blank')
+  if (tab) { try { tab.opener = null } catch { /* a tab of another origin */ } }
+  let link: WebuiLink
+  try {
+    link = await ask(id)
+  } catch (e) {
+    if (tab && !tab.closed) tab.close()
+    return { ok: false, text: errorText(e, 'The instance did not say where its WebUI is.') }
+  }
+  if (tab && !tab.closed) tab.location.replace(link.url)
+  else open(link.url, '_blank', 'noopener,noreferrer')
+  const notes: string[] = []
+  if (link.webui_running === false) notes.push(WEBUI_NOT_RUNNING(id))
+  else if (!link.signed_in) notes.push(WEBUI_NO_TOKEN)
+  return { ok: true, notes }
+}
+
 export const STARTING_POLL_MS = 3000
 export const STARTING_GIVE_UP_MS = 60_000
 

@@ -1,9 +1,10 @@
 // The Datasets place and the dataset page: reads and the actions that change the list (phase 5).
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { getJson, sendJson } from './api'
+import { ApiError, getJson, sendJson } from './api'
 import { draftStore } from './trainData'
 import { PAGE_SIZE, dsPath, errText, tick, type DatasetItem, type DatasetList, type Job, type LookData, type PicturesAnswer } from './datasetModel'
 import { JobStore, UploadStore, type UploadItem } from './datasetStore'
+import { KeptCache } from './kept'
 
 // ---------------------------------------------------------------- the list
 
@@ -21,15 +22,41 @@ export interface DatasetListState {
   unlist: (id: string) => Promise<string | null>
 }
 
+/** The last list read: back on the page it is drawn at once and read again. A change made here (create, add, unlist) is kept too. */
+const listKeep = new KeptCache<{ list: DatasetItem[]; root: string }>()
+const LIST_KEY = 'list'
+const lookKeep = new KeptCache<LookData>()
+const picsKeep = new KeptCache<PicturesAnswer>()
+
+/** Tests: forget what the dataset pages keep. */
+export function forgetDatasetKeep(): void {
+  listKeep.clear()
+  lookKeep.clear()
+  picsKeep.clear()
+}
+
 export function useDatasetList(): DatasetListState {
-  const [st, setSt] = useState<{ list: DatasetItem[] | null; root: string; error: string | null; loading: boolean }>({ list: null, root: '', error: null, loading: true })
+  const [st, setSt] = useState<{ list: DatasetItem[] | null; root: string; error: string | null; loading: boolean }>(() => {
+    const k = listKeep.get(LIST_KEY)
+    return k ? { list: k.list, root: k.root, error: null, loading: false } : { list: null, root: '', error: null, loading: true }
+  })
   const seq = useRef(0)
   const alive = useRef(true)
-  const take = useCallback((d: DatasetList) => setSt({ list: d.datasets ?? [], root: d.root ?? '', error: null, loading: false }), [])
+  const take = useCallback((d: DatasetList) => {
+    const list = d.datasets ?? []
+    // an answer to a change (it carries no root) keeps the root read before
+    const root = d.root ?? listKeep.get(LIST_KEY)?.root ?? ''
+    listKeep.set(LIST_KEY, { list, root })
+    setSt({ list, root: d.root ?? root, error: null, loading: false })
+  }, [])
   const load = useCallback(() => {
     const n = ++seq.current
+    const g = listKeep.begin(LIST_KEY)
     getJson<DatasetList>('/api/v1/datasets')
-      .then((d) => { if (alive.current && n === seq.current) take(d) })
+      .then((d) => {
+        listKeep.put(LIST_KEY, g, { list: d.datasets ?? [], root: d.root ?? '' })
+        if (alive.current && n === seq.current) setSt({ list: d.datasets ?? [], root: d.root ?? '', error: null, loading: false })
+      })
       .catch((e: unknown) => { if (alive.current && n === seq.current) setSt((s) => ({ ...s, error: errText(e, 'The datasets could not be read'), loading: false })) })
   }, [take])
   useEffect(() => {
@@ -121,7 +148,12 @@ export interface PicturesState {
 
 /** One page of pictures (24 at a time). A newer request wins; the page shown stays while the next one loads. */
 export function usePictures(id: string, offset: number, enabled = true): PicturesState {
-  const [st, setSt] = useState<{ data: PicturesAnswer | null; askedAt: number; error: string | null; loading: boolean }>({ data: null, askedAt: 0, error: null, loading: true })
+  // The kept page is drawn at once with askedAt 0: a caption box never takes its text (a save is always newer than it), and the
+  // fresh read that follows is the one the boxes sync to.
+  const [st, setSt] = useState<{ data: PicturesAnswer | null; askedAt: number; error: string | null; loading: boolean }>(() => {
+    const k = enabled ? picsKeep.get(`${id}|${offset}`) : undefined
+    return { data: k ?? null, askedAt: 0, error: null, loading: true }
+  })
   const seq = useRef(0)
   const [again, setAgain] = useState(0)
   useEffect(() => {
@@ -129,12 +161,17 @@ export function usePictures(id: string, offset: number, enabled = true): Picture
     const n = ++seq.current
     const ac = new AbortController()
     const askedAt = tick()
+    const ck = `${id}|${offset}`
+    const g = picsKeep.begin(ck)
     setSt((s) => ({ ...s, loading: true }))
     getJson<PicturesAnswer>(dsPath(id, `/pictures?offset=${offset}&limit=${PAGE_SIZE}`), ac.signal)
-      .then((d) => { if (n === seq.current) setSt({ data: d, askedAt, error: null, loading: false }) })
+      .then((d) => { picsKeep.put(ck, g, d); if (n === seq.current) setSt({ data: d, askedAt, error: null, loading: false }) })
       .catch((e: unknown) => {
-        if (n !== seq.current || ac.signal.aborted) return
-        setSt((s) => ({ ...s, error: errText(e, 'The pictures could not be read'), loading: false }))
+        if (ac.signal.aborted) return
+        const gone = e instanceof ApiError && e.status === 404
+        if (gone) picsKeep.dropIf(ck, g)
+        if (n !== seq.current) return
+        setSt((s) => ({ ...s, data: gone ? null : s.data, error: errText(e, 'The pictures could not be read'), loading: false }))
       })
     return () => ac.abort()
   }, [id, offset, again, enabled])
@@ -195,15 +232,23 @@ export function useUploads(store: UploadStore, onDone: () => void): UploadQueue 
 // ---------------------------------------------------------------- look
 
 export function useLook(id: string, enabled: boolean, mode: 'face' | 'body' | null = null): { look: LookData | null; error: string | null; reload: () => void } {
-  const [st, setSt] = useState<{ key: string; look: LookData | null; error: string | null }>({ key: '', look: null, error: null })
-  const [again, setAgain] = useState(0)
   const key = `${id}|${mode ?? ''}`
+  const [st, setSt] = useState<{ key: string; look: LookData | null; error: string | null }>(() => {
+    const k = enabled ? lookKeep.get(key) : undefined
+    return { key: k ? key : '', look: k ?? null, error: null }
+  })
+  const [again, setAgain] = useState(0)
   useEffect(() => {
     if (!enabled) return
     let dead = false
+    const g = lookKeep.begin(key)
     getJson<LookData>(dsPath(id, mode ? `/look?mode=${mode}` : '/look'))
-      .then((l) => { if (!dead) setSt({ key, look: l, error: null }) })
-      .catch((e: unknown) => { if (!dead) setSt((s) => ({ key, look: s.key === key ? s.look : null, error: errText(e, 'The look scores could not be read') })) })
+      .then((l) => { lookKeep.put(key, g, l); if (!dead) setSt({ key, look: l, error: null }) })
+      .catch((e: unknown) => {
+        const gone = e instanceof ApiError && e.status === 404
+        if (gone) lookKeep.dropIf(key, g)
+        if (!dead) setSt((s) => ({ key, look: !gone && s.key === key ? s.look : null, error: errText(e, 'The look scores could not be read') }))
+      })
     return () => { dead = true }
   }, [id, enabled, mode, key, again])
   // what was read for another kind (or dataset) is not shown while this one loads

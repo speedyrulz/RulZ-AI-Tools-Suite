@@ -37,16 +37,25 @@ export function useDraft() {
 // ---------------------------------------------------------------- the settings list
 
 let schemaPromise: Promise<Schema> | null = null
+/** What the once-only reads brought: the page drawn again (back from another tab) has them in its first render, no "Loading". */
+let schemaKept: Schema | null = null
+let optionsKept: TrainOptions | null | undefined
+let datasetsKept: { list: DatasetInfo[]; gen: number } | null = null
+let datasetsGen = 0
 const layouts = new WeakMap<Schema, Layout>()
 
-/** Forget what was fetched once (the settings list, what this machine offers): for tests that serve another one. */
+/** Forget what was fetched once (the settings list, what this machine offers, the datasets): for tests that serve another one. */
 export function forgetFetched(): void {
   schemaPromise = null
   optionsPromise = null
+  schemaKept = null
+  optionsKept = undefined
+  datasetsKept = null
+  datasetsGen = 0
 }
 
 export function useSchema(): { schema: Schema | null; layout: Layout | null; error: string | null } {
-  const [st, setSt] = useState<{ schema: Schema | null; error: string | null }>({ schema: null, error: null })
+  const [st, setSt] = useState<{ schema: Schema | null; error: string | null }>({ schema: schemaKept, error: null })
   useEffect(() => {
     let dead = false
     schemaPromise ??= getJson<Schema>('/api/v1/schema').catch((e: unknown) => {
@@ -54,7 +63,7 @@ export function useSchema(): { schema: Schema | null; layout: Layout | null; err
       throw e
     })
     schemaPromise.then(
-      (s) => { if (!dead) setSt({ schema: s, error: null }) },
+      (s) => { schemaKept = s; if (!dead) setSt({ schema: s, error: null }) },
       (e: unknown) => { if (!dead) setSt({ schema: null, error: e instanceof Error ? e.message : 'The settings list could not be read' }) }
     )
     return () => { dead = true }
@@ -76,11 +85,11 @@ let optionsPromise: Promise<TrainOptions | null> | null = null
 
 /** GET /api/v1/train/options once; null while loading and on a server that has no such route. */
 export function useTrainOptions(): TrainOptions | null {
-  const [o, setO] = useState<TrainOptions | null>(null)
+  const [o, setO] = useState<TrainOptions | null>(optionsKept ?? null)
   useEffect(() => {
     let dead = false
     optionsPromise ??= getJson<TrainOptions>('/api/v1/train/options').catch(() => null)
-    void optionsPromise.then((v) => { if (!dead) setO(v) })
+    void optionsPromise.then((v) => { optionsKept = v; if (!dead) setO(v) })
     return () => { dead = true }
   }, [])
   return o
@@ -96,13 +105,18 @@ export interface DatasetsState {
 }
 
 export function useDatasets(): DatasetsState {
-  const [st, setSt] = useState<{ list: DatasetInfo[] | null; unavailable: boolean; loading: boolean }>({ list: null, unavailable: false, loading: true })
+  // the last list is drawn at once (back from another tab) and read again behind it; a late answer of a page left behind never replaces a newer one
+  const [st, setSt] = useState<{ list: DatasetInfo[] | null; unavailable: boolean; loading: boolean }>(() => ({ list: datasetsKept?.list ?? null, unavailable: false, loading: !datasetsKept }))
   const seq = useRef(0)
   const load = useCallback(() => {
     const n = ++seq.current
+    const g = ++datasetsGen
     setSt((s) => ({ ...s, loading: true }))
     getJson<{ datasets: DatasetInfo[] }>('/api/v1/train/datasets')
-      .then((d) => { if (n === seq.current) setSt({ list: d.datasets ?? [], unavailable: false, loading: false }) })
+      .then((d) => {
+        if (g === datasetsGen) datasetsKept = { list: d.datasets ?? [], gen: g }
+        if (n === seq.current) setSt({ list: d.datasets ?? [], unavailable: false, loading: false })
+      })
       .catch(() => { if (n === seq.current) setSt((s) => ({ list: s.list, unavailable: true, loading: false })) })
   }, [])
   useEffect(() => load(), [load])

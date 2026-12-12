@@ -2,6 +2,7 @@
 // dash), a step slider, charts above the pictures, and Pick this file on every run's column.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chart } from './Chart'
+import { useKept } from './kept'
 import { compareOption, tableData } from './compareChart'
 import { ChartKind, KINDS, KindInfo, LineInput, RunLine, chartLines } from './compareLines'
 import {
@@ -37,7 +38,7 @@ function Swatch({ slot }: { slot: number }) {
 }
 
 function ChartCard({ kind, lines, step, maxStep }: { kind: KindInfo; lines: RunLine[]; step: number; maxStep: number }) {
-  const [table, setTable] = useState(false)
+  const [table, setTable] = useKept(`compare:table:${kind.id}`, false)
   const drawn = lines.filter((l) => l.data.length)
   const missing = lines.filter((l) => !l.data.length && l.missing)
   const td = useMemo(() => (table ? tableData(lines, step, kind.y.decimals ?? 3) : null), [table, lines, step, kind])
@@ -111,9 +112,10 @@ export function ComparePage() {
   const partsOf = useMemo(() => parsePartsOf(search), [search])
   const parts = useRaceParts(partsOf)
   const [notAdded, setNotAdded] = useState(0)
-  const [scaleOn, setScaleOn] = useState(false)
+  // the common-scale switch, the step looked at and the open Your votes come back with the page (kept for these runs)
+  const [scaleOn, setScaleOn] = useKept(`compare:${search}:scale`, false)
   const scale = useScale(active.map((e) => e.id), scaleOn, liveSignature(slices, active.map((e) => e.id)))
-  const [userStep, setUserStep] = useState<number | null>(null)
+  const [userStep, setUserStep] = useKept<number | null>(`compare:${search}:step`, null)
   const [pick, setPick] = useState<string | null>(null)
   // Blind compare: the chooser, then the blind view; Your votes is read again when a session closes
   const [blind, setBlind] = useState<'choose' | Started | null>(null)
@@ -123,7 +125,7 @@ export function ComparePage() {
   const [scoring, setScoring] = useState(false)
   const [pickExact, setPickExact] = useState<{ id: string; file: string } | null>(null)
   const [testOnly, setTestOnly] = useState<string | null>(null)
-  const [votesOpen, setVotesOpen] = useState(true)
+  const [votesOpen, setVotesOpen] = useKept('compare:votes-open', true)
   const [votesVersion, setVotesVersion] = useState(0)
 
   const runs = useMemo(() => active.map((e) => {
