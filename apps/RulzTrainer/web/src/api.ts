@@ -52,3 +52,11 @@ export function endQuietly(path: string): void {
 export function runPath(id: string, rest = ''): string {
   return `/api/v1/runs/${encodeURIComponent(id)}${rest}`
 }
+
+/** A PUT with a raw body (an upload piece). Sends X-RulZ-Token like every write. */
+export async function putRaw<T>(path: string, body: Blob, signal?: AbortSignal): Promise<T> {
+  const r = await fetch(path, { method: 'PUT', headers: { 'X-RulZ-Token': readToken(), 'content-type': 'application/octet-stream' }, body, cache: 'no-store', signal })
+  const answer = await parse(r)
+  if (!r.ok) fail(r, answer)
+  return answer as T
+}

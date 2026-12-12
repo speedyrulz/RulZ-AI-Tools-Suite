@@ -37,6 +37,7 @@ from .runlist import RunLister
 from .runs import Resolver, contained, split_id
 from .security import ApiError, HostPolicy, TokenStore, is_local_viewer
 from .state import Hooks
+from . import datasetroutes  # phase 5: Datasets
 
 __all__ = ["Hooks", "NewUI", "mount"]
 
@@ -146,6 +147,27 @@ def send_file(path: Path, request: Request, media_type: str, headers: dict, down
     return resp
 
 
+def _scrub_validation_errors(app) -> None:
+    """FastAPI's 422 for a malformed query or path parameter echoes the value sent (`input`): under /api/v1 it is
+    answered {"error": "bad_request", "message": "<where>: <what is wrong>"} without it (a typed password must never
+    come back). Any other path keeps the handler the app had (the classic page's routes are left as they are)."""
+    from fastapi.exception_handlers import request_validation_exception_handler
+    from fastapi.exceptions import RequestValidationError
+
+    before = app.exception_handlers.get(RequestValidationError, request_validation_exception_handler)
+
+    async def handler(request: Request, exc: RequestValidationError) -> Response:
+        if not request.url.path.startswith("/api/v1/"):
+            return await before(request, exc)
+        parts = []
+        for e in exc.errors():
+            where = ".".join(str(x) for x in e.get("loc") or () if x not in ("query", "path", "body"))
+            parts.append(f"{where or 'request'}: {e.get('msg') or 'not valid'}")
+        return error(422, "bad_request", "; ".join(parts)[:400] or "The request is not valid.")
+
+    app.add_exception_handler(RequestValidationError, handler)
+
+
 class NewUI:
     """What mount() made: the token store, the Host policy, the run resolver and the live topics (tests reach them
     through it)."""
@@ -247,6 +269,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
     policy = HostPolicy(instance_mode=inst is not None, names=names, tailscale=security.tailscale_host(tailscale_url))
     ui = NewUI(hooks, DIST if dist_dir is None else dist_dir, policy, timing or live.Timing())
     app.add_exception_handler(ApiError, api_error_handler)
+    _scrub_validation_errors(app)  # phase 5: a 422 under /api/v1 never echoes what was sent
 
     def page_host(request: Request) -> None:
         if not ui.policy.allowed(request.headers.get("host")):
@@ -353,6 +376,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
     fleetroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
     vastroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
     sendroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # (after vastroutes: its offer cache)
+    datasetroutes.register(api, ui, json_body=json_body, send_file=send_file, no_store=NO_STORE)  # phase 5
     helproutes.register(api, ui, no_store=NO_STORE)  # phase 7: help topics, setting texts, the search index
     keyroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # phase 7: the keys on Settings
 

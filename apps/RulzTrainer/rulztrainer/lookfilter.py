@@ -25,6 +25,7 @@ is read too."""
 from __future__ import annotations
 
 import json
+import math
 import logging
 import os
 import shutil
@@ -102,6 +103,22 @@ def suggest(scores: dict, baselines=(), kind: str = "face") -> set[str]:
     return {p for p, s in scores.items() if s is not None and s < cut and p not in keep}
 
 
+def safe_name(n) -> bool:
+    """A pure-string check of a name read from a saved file, before any file system call: a "/"-separated path
+    inside the folder (no drive, no UNC path, no leading separator, no "..", no dot part, no ":", no backslash)."""
+    if not isinstance(n, str) or not n or "\x00" in n or "\\" in n or ":" in n or n.startswith("/"):
+        return False
+    return all(part not in ("", ".", "..") and not part.startswith(".") for part in n.split("/"))
+
+
+def _finite(v) -> float | None:
+    """A score, median or cutoff as a finite float, else None (a string, NaN, Infinity, a list)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    v = float(v)
+    return v if math.isfinite(v) else None
+
+
 def _rel(folder: Path, p) -> str:
     try:
         return Path(p).resolve().relative_to(folder.resolve()).as_posix()
@@ -122,6 +139,8 @@ def save_scores(folder, baselines, scores, kind: str = "face") -> Path:
     """<folder>/look_scores.json (body: look_scores_body.json): the baselines, the fence and every image's score,
     keyed by its path inside the dataset folder (the file travels with the dataset), with each image's stamp."""
     folder = Path(folder)
+    scores = {p: (None if s is None else _finite(s)) for p, s in scores.items()
+              if s is None or _finite(s) is not None}  # (NaN or Infinity is never written: dropped)
     med, cut = fence(scores, kind)
     payload = {"baselines": [_rel(folder, b) for b in baselines], "median": med, "cutoff": cut,
                "scores": {_rel(folder, p): s for p, s in scores.items()},
@@ -147,20 +166,27 @@ def load_scores(folder, kind: str = "face") -> dict | None:
         except (OSError, ValueError):
             log.warning("Could not read %s", p)
             continue
-        scores = data.get("scores") or {}
+        # The file is not trusted: every name passes safe_name before it is joined to the folder (a UNC or ".."
+        # key would make that join a path elsewhere), wrong types are ignored, a score is a finite number or None.
+        if not isinstance(data, dict):
+            data = {}
+        scores = data.get("scores") if isinstance(data.get("scores"), dict) else {}
+        scores = {k: (None if v is None else _finite(v)) for k, v in scores.items()
+                  if safe_name(k) and (v is None or _finite(v) is not None)}
+        bases = data.get("baselines") if isinstance(data.get("baselines"), list) else []
+        base = [str(folder / b) for b in bases if safe_name(b)]
         if name == FIZGIG_FILE:  # keyed by stem: match the images in the folder itself
             from .dataset import IMAGE_EXTS
 
             stems = {q.stem: q for q in folder.iterdir() if q.is_file() and q.suffix.lower() in IMAGE_EXTS}
             scores = {str(stems[k]): v for k, v in scores.items() if k in stems}
-            base = [str(folder / b) for b in data.get("baselines") or []]
             stamps = {}
         else:
             scores = {str(folder / k): v for k, v in scores.items()}
-            base = [str(folder / b) for b in data.get("baselines") or []]
-            stamps = {str(folder / k): v for k, v in (data.get("stamps") or {}).items()}
-        return {"baselines": base, "cutoff": data.get("cutoff"), "median": data.get("median"), "scores": scores,
-                "stamps": stamps, "file": str(p)}
+            raw = data.get("stamps") if isinstance(data.get("stamps"), dict) else {}
+            stamps = {str(folder / k): v for k, v in raw.items() if safe_name(k)}
+        return {"baselines": base, "cutoff": _finite(data.get("cutoff")), "median": _finite(data.get("median")),
+                "scores": scores, "stamps": stamps, "file": str(p)}
     return None
 
 
@@ -181,37 +207,73 @@ def outliers(folder, kinds=KINDS) -> set[str]:
     return out
 
 
-def _move(src: Path, dest: Path) -> Path:
+def _same_bytes(a: Path, b: Path) -> bool:
+    try:
+        return a.read_bytes() == b.read_bytes()
+    except OSError:
+        return False
+
+
+def _free(target: Path, image: Path | None) -> bool:
+    """`target` is free for `image`: no file there, and no caption under its stem either (a picture put there must
+    never read a caption that was there before), except the same caption bytes an earlier sibling left (a.png and
+    a.jpg sharing a.txt)."""
+    if target.exists():
+        return False
+    for ext in CAPTION_EXTS:
+        t = target.with_suffix(ext)
+        if t.exists() and not (image is not None and image.with_suffix(ext).is_file()
+                               and _same_bytes(image.with_suffix(ext), t)):
+            return False
+    return True
+
+
+def _move(src: Path, dest: Path, image: bool = False) -> Path:
+    """Move `src` to `dest`, or to dest_2, dest_3 ... when that is taken; for an image (`image`), the first numbered
+    name whose caption names are free as well (_free)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     target, n = dest, 2
-    while target.exists():
+    while not (_free(target, src) if image else not target.exists()):
         target = dest.with_name(f"{dest.stem}_{n}{dest.suffix}")
         n += 1
     shutil.move(str(src), str(target))
     return target
 
 
-def _move_captions(p: Path, target: Path) -> None:
+def _move_captions(p: Path, target: Path) -> list[str]:
     """The caption / json of image `p` (just moved to `target`) go along. Another image of the same stem still in p's
-    folder (a.png and a.jpg both captioned by a.txt) shares them, so they are copied then and moved with the last."""
+    folder (a.png and a.jpg both captioned by a.txt) shares them, so they are copied then and moved with the last.
+    Returns what could not go along (never skipped silently)."""
     from .dataset import IMAGE_EXTS
 
+    errors: list[str] = []
     key = os.path.normcase(p.stem)  # (on Windows a.png and A.jpg share a.txt)
-    shared = any(q.is_file() and os.path.normcase(q.stem) == key and q != p and q.suffix.lower() in IMAGE_EXTS
-                 for q in p.parent.iterdir())
+    try:
+        shared = any(q.is_file() and os.path.normcase(q.stem) == key and q != p and q.suffix.lower() in IMAGE_EXTS
+                     for q in p.parent.iterdir())
+    except OSError:
+        shared = False
     for ext in CAPTION_EXTS:
         cap = p.with_suffix(ext)
         if not cap.is_file():
             continue
         dest = target.with_suffix(ext)
-        if shared:
-            if not dest.exists():
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(str(cap), str(dest))
-        elif dest.exists() and dest.read_bytes() == cap.read_bytes():  # the copy an earlier sibling left
-            cap.unlink()
-        else:
-            _move(cap, dest)
+        try:
+            if shared:
+                if not dest.exists():
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(str(cap), str(dest))
+                elif not _same_bytes(cap, dest):
+                    errors.append(f"{cap.name}: {dest.name} is there already; the caption stayed where it was")
+            elif dest.exists() and _same_bytes(cap, dest):  # the copy an earlier sibling left
+                cap.unlink()
+            elif dest.exists():
+                errors.append(f"{cap.name}: {dest.name} is there already; the caption stayed where it was")
+            else:
+                _move(cap, dest)
+        except OSError as e:
+            errors.append(f"{cap.name}: {e}")
+    return errors
 
 
 def move_out(folder, paths) -> tuple[list[str], list[str]]:
@@ -231,11 +293,12 @@ def move_out(folder, paths) -> tuple[list[str], list[str]]:
         if rel.parts and rel.parts[0] == EXCLUDED_DIR:
             continue
         try:
-            target = _move(p, folder / EXCLUDED_DIR / rel)
-            _move_captions(p, target)
-            moved.append(str(p))
+            target = _move(p, folder / EXCLUDED_DIR / rel, image=True)
         except OSError as e:
             errors.append(f"{p.name}: {e}")
+            continue
+        moved.append(str(p))  # (moved as soon as the image moved: a caption that could not follow is an error)
+        errors += _move_captions(p, target)
     return moved, errors
 
 
@@ -252,14 +315,21 @@ def move_back(folder) -> tuple[list[str], list[str]]:
     folder = Path(folder)
     root = folder / EXCLUDED_DIR
     moved, errors = [], []
+    if root.is_symlink() or getattr(root, "is_junction", lambda: False)():
+        return [], [f"{EXCLUDED_DIR} is a link, not a folder of this dataset: nothing was moved"]
+    real_root = os.path.normcase(os.path.realpath(root)).rstrip("\\/") + os.sep
     for p in excluded_images(folder):
+        if not os.path.normcase(os.path.realpath(p)).startswith(real_root):  # (a link inside it leads elsewhere)
+            errors.append(f"{p.name}: a link out of {EXCLUDED_DIR}; left where it is")
+            continue
         rel = p.relative_to(root)
         try:
-            target = _move(p, folder / rel)
-            _move_captions(p, target)
-            moved.append(str(target))
+            target = _move(p, folder / rel, image=True)
         except OSError as e:
             errors.append(f"{p.name}: {e}")
+            continue
+        moved.append(str(target))
+        errors += _move_captions(p, target)
     for d in sorted((d for d in root.rglob("*") if d.is_dir()), reverse=True) if root.is_dir() else []:
         try:
             d.rmdir()
@@ -302,6 +372,38 @@ def face_embedder(provider: str = "cpu", det_size: int = 640, progress=None):
 
 
 _BODY: dict = {}
+
+
+def shed_frames(err: BaseException) -> BaseException:
+    """`err` (and the errors it was raised from) without its traceback, returned to be raised again: a traceback's
+    frames keep the functions they ran alive (frame.clear() empties their locals, not the function), so a failed scan's
+    embedder, and the body model its closure holds, would outlive drop_body. Only the error's text is shown anyway."""
+    seen = set()
+    e = err
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        e.__traceback__ = None
+        e = e.__cause__ or e.__context__
+    return err
+
+
+def drop_body(models_dir="models", device: str = "cpu") -> bool:
+    """Forget the body scorer body_embedder keeps for that device and, on a GPU, give its memory back to the driver
+    (torch.cuda.empty_cache), so a Body scan that lets its GPU claim go afterwards leaves that VRAM free. True when
+    there was one."""
+    had = _BODY.pop((str(models_dir), device), None) is not None
+    if str(device).startswith("cuda"):
+        try:
+            import gc
+
+            gc.collect()
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:  # noqa: BLE001 - no torch or no CUDA: nothing held
+            pass
+    return had
 
 
 def body_embedder(models_dir="models", device: str = "cpu", progress=None):

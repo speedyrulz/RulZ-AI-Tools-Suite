@@ -7,6 +7,7 @@
 @import "./tests.css";
 @import "./extras.css";
 @import "./gpus.css";
+@import "./datasets.css";
 @import "./help.css";
 
 /* RulZ AI Trainer, new UI: the frame (top bar, places, run pill, machine chip, side panel, phone bar).

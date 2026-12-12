@@ -2527,6 +2527,379 @@ Routes that take a configuration id: `GET /compare/blind/options`, `POST /compar
   experiment arm is one run of it (`history:<id>`), never its configurations, and a configuration id is no
   experiment name (404).
 
+## Phase 5: Datasets
+
+The Datasets pages of the new UI. Slice 1 is the server: `rulztrainer/app/datasetroutes.py` (the routes),
+`rulztrainer/app/datasets.py` (the work: ids, names, locks, plans), `rulztrainer/app/dsjobs.py` (the jobs), over one
+hook, `Hooks.datasets`, which `webui.new_ui_hooks` sets to `webui.ds_api()`. The routes answer 503 `unavailable` while
+it is None. Every route needs the session token (401 without it) like the rest of `/api/v1`, and every body is read
+with `json_body` (raw JSON, 256 KB cap: 400 `bad_request` for a body that is not JSON, never a 422 that echoes it).
+
+### One path with the classic page
+
+`webui.ds_api(root=None, dispose=None, fetch=None, hf_check=True)` is a namespace of the classic functions, bound to one
+datasets folder (`root`, default `webui.DATASETS_ROOT`, looked up on each call): the list (`dataset_list`,
+`registered_datasets`, `known_datasets`' stats), create (`create_dataset`), add (`add_picked_dataset_folder`), unlist
+(`unregister_dataset`), the delete checks and the delete (`dataset_can_delete`, `dataset_delete_refusal`,
+`dataset_delete_info`, `delete_dataset`), the copy (`copy_into_dataset`), the upload pieces (`write_upload_piece`,
+`clean_upload_parts`), the caption target and write (`caption_target`, `write_caption`, `JSON_CAPTION_ARCHS`), the
+thumbnails (`make_thumbs`), the pairs (`dataset_edit_pairs`), the picture lists (`list_dataset_images`) and the Hugging
+Face zips (`hfzip.list_sources`, `add_source`, `set_password`, `remove_source`, `fetch_here`, with `root` passed
+explicitly). `dispose(folder) -> bool` replaces the Recycle Bin move in a test or the demo; `fetch` replaces the zip
+download; `hf_check=False` skips add_source's network look-up. The small classic changes for this: `delete_dataset`
+takes `dispose`; `copy_into_dataset` takes `progress(i, n)` and `cancel()` (the classic page passes neither: same as
+before); `list_dataset_images` takes `exts`; the upload's refusal while a folder is deleted moved into
+`webui.dataset_write_guard(folder, inside=None)`, which both the classic upload and the new UI's writes use. Review fixes
+added: `write_caption` takes `newline` (the classic tab: None, as before; the new UI: ""), `dataset_edit_pairs` takes
+the picture list it would make (`images`), `webui._ds_media` lists pictures and clips in one walk,
+`caption_text.encode_like` writes a text in a caption's own form, `write_caption` takes `writer` (the new UI's
+atomic write of the typed text's UTF-8 bytes; the classic tab passes none), and in `lookfilter`: `shed_frames` (a
+failed scan's traceback dropped, so its frames do not keep the model alive), `safe_name` (saved names
+checked before any file call, in `load_scores`), finite scores only (`save_scores` drops NaN), numbered names whose
+caption names are free (`_move`), caption errors reported and pictures counted as moved once their file moved
+(`move_out`, `move_back`), Move all back refusing a linked `excluded_by_look` and links inside it, and `drop_body`.
+
+### Ids, sources and trust
+
+- A dataset's id is the first 16 hex characters of the sha256 of its normalized absolute path (`os.path.abspath`,
+  links and junctions resolved with `os.path.realpath` when it is a plain drive path, then `os.path.normcase`: the same
+  id for `C:\X`, `c:/x` and a junction to it on Windows, so they share one lock; a network path is never resolved,
+  never opened to make an id). An id holds no path. A route that takes an id works it out again from the list on each
+  request: an id that is not in today's list is 404 `dataset` "No such dataset." (also for an id that is not 16
+  lower-case hex characters). Only the read-only routes (the list, pictures, thumbnails, images, `GET look`, `GET
+  check`, `GET captions/undo`) may use the list kept for up to 2 s (while the datasets folder's change time holds);
+  every route that writes or starts something (a caption, a bulk change or undo, an upload piece, a move, a mark,
+  a scan, a check, a delete, a copy, a download, a forget, an unlist) reads it fresh, so a folder that left the list a
+  moment ago is refused at once.
+- `source` is `folder` (a folder in the datasets folder), `registry` (added with Add a folder: `.rulz_datasets.json`),
+  `hf` (a Hugging Face zip source, downloaded or not) or `draft` (a row of the Train draft that is none of these, for
+  example from a loaded config). The first three are `owned`; a `draft` row is read-only: every route that reads its
+  files or changes anything answers 409 `not_added` "Add this folder to the list first." (`POST /datasets/add` makes it
+  owned; its id stays the same).
+- On Windows a draft row whose path does not start with a drive letter (`^[A-Za-z]:[\\/]`: a `\\server\share` path, a
+  relative path) is never looked at: no stat, no listing, no link resolution. It is listed with `network: true`,
+  `exists: false`, counts null and `note` "Network folder: add it to use it.". Owned network folders are used as the
+  classic page uses them.
+- An owned dataset whose folder is gone (a zip not downloaded yet) is listed with `exists: false`; its file routes
+  answer 404 `missing` "This dataset's folder is not on this PC.".
+- A file name inside a dataset (`{name:path}` in a URL, `name` in a body) is relative with `/`, and is refused with 400
+  `name` "Not a file name in this dataset." when it is empty, absolute, has a drive, a backslash, an empty, `.` or
+  `..` part, a part starting with a dot, a part ending in a space or dot, a Windows device name as any part's stem
+  (`CON`, `nul.txt`, `LPT1.x.png`), a NUL, a part `.rulz_cache`, a first part `excluded_by_look` (both compared in
+  any case; except where a route says so: none in slice 1), a part with `~` followed by a digit (an 8.3 short name
+  such as `EXCLUD~1` could name either: `photo~1.png` is refused too), or when the resolved file is outside the
+  dataset's resolved folder (a link or junction out of it).
+- A control folder named on a draft row (`control_dir`) is ignored, before anything looks at it, when it is absolute,
+  has a drive or a `:`, or starts with a separator (a UNC folder is never opened); the pictures answer then says so in
+  `control_note`.
+
+### Locks and what runs on a dataset
+
+The order is always: the classic big lock (`_upload_slots_lock`) for a moment, then the new UI's dict lock, then the
+dataset's own write lock; the classic lock is never taken twice. "What runs on a dataset" (`in_use`) is read outside
+the write lock: the new UI's own marks (`bulk`, `delete`, `move`, `marks`, and every running job's kind: `copy`, `hf`,
+`check`, `look`), its running jobs, a classic copy into the
+folder, a classic delete of it and a classic Hugging Face download of it. It is shown in the list as `in_use`
+("A copy", "A Hugging Face download", "Deleting", "A bulk caption change"). A refusal for it is 409 `busy`
+"<what> is running on this dataset.".
+
+- A caption save, a bulk apply, an undo and an upload piece are refused while the dataset is deleted or its zip is
+  downloaded; they take the write guard (the classic lock checks that the folder is not being deleted and has not
+  gone, then the dataset's lock) for one file's write only: a bulk apply or an undo takes it once per caption, under
+  its `bulk` mark, so uploads and the list are never held up by a long pass.
+- Every caption write of the new UI (a save, a bulk apply, an undo) is atomic: the bytes go to a temporary file in the
+  same folder, flushed and synced to disk, which then replaces the caption (`os.replace`; a caption that is a link
+  inside the dataset has the file it points to replaced). A write that fails leaves the old caption whole and no
+  temporary file.
+- A delete is refused while anything runs on the dataset; while it runs (`delete` mark, and the classic mark taken
+  under the classic lock) every write above is refused, and nothing recreates the folder.
+- A bulk apply or an undo is refused while anything else runs on the dataset; a copy is refused during a delete, a
+  download or another copy; a download is refused while anything runs on it, and while the run going on this PC
+  trains on it.
+- What may run together is one rule (`datasets.clash`): `delete`, `hf`, `move` and `bulk` run alone; two of one kind
+  never run together, except two writes of the look marks (the write guard puts them one after the other); a copy and a check never run together; a look scan never runs beside a write of the look marks
+  (`marks`, "Saving the look marks"), and runs beside a copy or a check. Every start
+  takes its mark first, under one lock (two starts can never both pass), then checks the classic side under it: a job's
+  mark is taken before its thread starts and let go when its work ends. A delete, a forget with its folder, a bulk
+  apply, an undo and a move take their mark first, then let the writes already under way finish (the write guard taken
+  once), then check everything and compare the plan's token under the mark, then act. A write checks the `delete` /
+  `hf` marks again under the write guard, so no write lands after a delete took its mark.
+
+### Jobs
+
+A copy and a zip download run as jobs (one running per dataset and kind). A job is
+`{"id", "dataset_id", "kind": "copy" | "hf", "state": "running" | "done" | "failed" | "cancelled", "progress": 0..1 |
+null, "text", "result"?, "error"?}`; a finished job is answered for 10 minutes. Errors are the classic texts, scrubbed
+(no token, no signed address, no password).
+
+- `GET /api/v1/datasets/jobs/{job_id}` -> `{"job"}`; 404 `job`.
+- `POST /api/v1/datasets/jobs/{job_id}/cancel` -> `{"job"}` (text "Stopping..."; the work stops at its next file);
+  404 `job`. A cancelled copy keeps what it copied (`result.cancelled: true`); a cancelled download changes nothing.
+
+### The list, create, add, unlist
+
+- `GET /api/v1/datasets` -> `{"datasets": [row...], "root"}`. A row: `{"id", "name", "path"` (as the classic list
+  writes it: relative to the app folder when inside it, `/`), `"source", "owned", "deletable"` (a `folder` dataset the
+  classic check would let go), `"network", "exists", "images", "captions", "videos", "thumbs"` (up to 4 picture names
+  spread over the dataset, kept while the folder's stamp holds), `"training"` (ticked in the draft),
+  `"draft_rows"` (the indexes in the draft's `datasets` list of the rows the server counts as this dataset: the same
+  match as `training`, by the one spelling of the path; `[]` when none; the page unticks by these indexes), `"check"` (the
+  saved Check dataset report, `{"warnings", "stale"}` or null), `"hf": {"name", "has_password", "downloaded", "link"} | null, "in_use", "note"}`. The
+  password itself is never in it.
+- `POST /api/v1/datasets` `{"name"}` -> `{"id", "datasets"}`: `create_dataset`'s rules; 400 `name` with its reason
+  (taken, a device name, bad characters).
+- `POST /api/v1/datasets/add` `{"path"}` -> `{"id", "datasets"}`: the same work as `POST /train/datasets` (the
+  path gate `dataset`, then `add_picked_dataset_folder`); 400 with the gate's code, or `dataset` with the classic
+  reason.
+- `POST /api/v1/datasets/{id}/unlist` -> `{"draft_rev", "datasets"}`: a `registry` folder leaves the list (its files
+  stay) and is unticked in the draft (`draft_rev` is the draft's new rev, null when it was not ticked); 409
+  `not_registered` for any other source, `not_added` for a draft row, `registry` with the classic reason.
+
+### Delete (plan, then apply)
+
+The plan's token covers every file of the folder (its relative name, size and change time in nanoseconds; `.rulz_cache`
+left out; a link counts as one entry, never followed): any edit, add or remove after the plan is 409 `changed`.
+`POST /api/v1/datasets/{id}/delete` `{"apply": false}` -> the plan `{"images", "captions", "bytes", "disposal":
+"recycle" | "permanent", "why", "token"}` (`bytes` counted from the folder's absolute path, whatever the current
+folder; `why` says where the folder goes: the Recycle Bin of the machine running the
+Trainer, or deleted for good on a network drive, Linux, Docker or vast.ai). `{"apply": true, "token"}` -> `{"deleted":
+true, "disposal", "draft_rev", "datasets"}`: deleted with the classic delete, unticked in the draft. Refusals: 409
+`refused` (not a `folder` dataset: a registry folder only leaves the list, a zip has Forget; or the classic refusal: a
+run, a waiting run, a Fleet run or a queued run whose settings cannot be read uses it), 409 `busy`, 409 `changed` (the
+folder's files changed since the plan: plan again), 404 `dataset` / `missing`, 500 `delete` (some files may be gone).
+
+### Copy from a folder
+
+`POST /api/v1/datasets/{id}/copy-from` `{"path"}` -> `{"job"}`: `copy_into_dataset` from a folder on the machine
+running the Trainer (pictures, videos and their captions; control pictures for an edit dataset). The result is
+`{"copied", "kept"` (already there, left alone), `"skipped"` (not pictures), `"control_copied"?, "cancelled"?}`. The
+classic refusals (the dataset itself or a folder inside it, not a folder) come back as the job's `error`. 400
+`bad_request`, 409 `busy` / `not_added`.
+
+### Pictures, thumbnails, full-size pictures
+
+- `GET /api/v1/datasets/{id}/pictures?offset=0&limit=24` (limit 1 to 96; 400 `bad_request` otherwise) ->
+  `{"total", "offset", "pictures": [{"name", "bytes", "caption": {"file", "kind": "txt" | "json", "text", "stamp"},
+  "refs": {"face", "body"}, "look": {...} | null}], "pairs": {"control_dir", "missing", "duplicates"} | null, "videos",
+  "json_captions", "family", "control_note"?}`. A caption that is a link out of the dataset (its resolved file is
+  elsewhere) or cannot be read (locked, no right) is not read: that picture's `caption` has `"error"` (a sentence),
+  `text` "" and `stamp` "none"; the rest of the page answers as usual. `caption.file` is the caption file a save writes today: `.json` first for the draft's
+  JSON-caption families (`fibo2`, `ideogram4`, `ideogram46`), else `.txt`. `stamp` is the first 16 hex characters of
+  the sha256 of the caption file's bytes, or `"none"` when there is none. `refs` says whether the picture is one of the
+  draft's face or body likeness references. `look` is `{"score", "marked", "baseline"}` from the saved look scan and marks (slice 2), or null. A first page (offset 0) also cleans
+  upload parts left over 6 hours, as the classic tab does.
+- `GET /api/v1/datasets/{id}/thumb/{name}` -> a JPEG thumbnail (`make_thumbs`, kept in the dataset's
+  `.rulz_cache/thumbs`). `GET /api/v1/datasets/{id}/image/{name}` -> the picture. Both: `nosniff`, ETag / 304 as the
+  other file routes; 400 `name`, 404 `name` (no such picture, not a picture type).
+
+### Caption save
+
+`PUT /api/v1/datasets/{id}/caption/{name}` `{"text", "stamp", "file", "force"?}` -> `{"stamp", "warning"?}` (the new
+stamp, of the bytes written: the text is written as UTF-8 exactly as sent, line ends untranslated, so a typed `\r\n`
+is written once; the classic tab's save is unchanged; `warning` when the JSON caption saved is not valid JSON, as the
+classic editor warns). Refusals:
+- 400 `name`: the caption file is a link out of the dataset (never written).
+- 409 `unreadable`: the caption on disk cannot be read now (locked, no right): it is not overwritten.
+- 409 `changed` `{"error", "message", "theirs", "stamp"}`: the caption on disk is not the one the page read (`stamp`
+  differs; `"none"` and a caption made meanwhile differ too). `force: true` writes over it.
+- 409 `target` "The caption file for this picture changed. Reload the dataset.": `file` is not today's target (a
+  `.json` appeared, or the draft's family changed between `.txt` and `.json`). `force` does not pass it.
+- 409 `busy`, `not_added`; 400 `bad_request` (extra keys, wrong types), `name`; 404 `name`, `missing`; 500 `write`.
+
+### Bulk caption change and undo
+
+`POST /api/v1/datasets/{id}/captions/bulk` `{"find", "replace", "match_case", "whole_word", "trigger", "where": "start"
+| "end", "apply"?, "token"?}`. Find and replace is literal text (never a pattern; `\1` stays `\1`); whole word means no
+letter, digit or `_` either side. A trigger word is added (", " joined) where it is not already a whole word, in any
+case. Only `.txt` captions change: a picture whose caption target is `.json` is counted in `json_skipped`, one without a
+caption in `no_caption`.
+- Each caption keeps its own form: its byte-order mark and encoding (UTF-8, UTF-8 with a mark, UTF-16 / UTF-32 with
+  a mark, Windows-1252) and its line ends, byte for byte except the change. A caption that is a link out of the
+  dataset, cannot be read, does not read back to the same bytes (a byte Windows-1252 has no character for) or cannot
+  hold the new text in its encoding is left alone and counted in `unreadable`.
+- Preview (`apply` false or left out) -> `{"count", "changes": [{"name", "before", "after"}]` (the first 20), `"json_skipped",
+  "no_caption", "unreadable", "token", "note"?}` (`note` when the draft's row for this dataset already adds that trigger word at
+  training time).
+- Apply (`apply: true, "token"`) -> `{"count", "undo": {"available", "count"}, "skipped"?: [file...], "failed"?:
+  [file...]}` (`failed`: a caption whose write failed, left as it was; the pass goes on); 409 `changed`
+  when the preview's token no longer matches (another caption changed meanwhile: preview again). A caption another
+  program changes during the pass (its stamp is checked again just before its write) is left alone and named in
+  `skipped`. The undo copy (every caption's bytes before, base64, and the stamp each will have after) is written
+  before the first caption, under the `bulk` mark: when it cannot be written the apply is 500 `undo` and no caption
+  changes; it never makes the dataset folder again (a deleted dataset stays deleted). A new apply replaces the last
+  undo. The captions written before a failure (a classic delete that starts meanwhile: 409 `busy`) are kept and can be
+  undone. 400 `empty` (nothing to find and no trigger), `bad_request`; 409 `busy`, `not_added`.
+- `GET /api/v1/datasets/{id}/captions/undo` -> `{"available", "count", "time"}`. `POST` -> `{"restored", "skipped":
+  [file...], "failed"?: [file...]}`: each caption the last apply wrote goes back to its exact bytes, except a file
+  changed since (its stamp is no longer the one the apply wrote): it is left as it is and named in `skipped`. The undo
+  snapshot (`.rulz_cache/caption_undo.json` in the dataset) is then removed, unless a restore failed (`failed`: the
+  write failed, the caption is as it was): then the snapshot is kept with only those files, for another undo; 409
+  `no_undo` when there is none.
+
+### Upload in pieces
+
+`PUT /api/v1/datasets/{id}/upload?name=&offset=&total=&uid=` with the piece as the raw body (up to 16 MiB: 413
+`too_large`; a piece that did not arrive whole: 408 `partial`) -> `{"done", "have"}`, and `"replaced"` when done (a
+file of that name was there before this upload's first piece; decided at offset 0 and kept by the server for that
+upload id, so a file made meanwhile by something else does not count). The classic `write_upload_piece` writes it: the name only (a folder in it is dropped),
+picture, video and caption types only (400 `upload` with the classic reason), into a hidden part file renamed into
+place when the last piece arrives. Refusals: 409 `offset` `{"error", "message", "have"}` when the piece does not
+continue the part file (the page resends from `have`); 400 `name` for a Windows device name; 400 `upload`; 409
+`busy` (being deleted, its zip downloading), `not_added`; 500 `write` `{"error", "message", "fatal"}` (`fatal`: a
+lasting error such as a full disk; the page stops). A query that is not a number is 422 `bad_request` without the
+value. Deviation from the plan: `uid` (6 to 40 letters and digits, optional) is the page's own id for the file;
+without it the server derives one from the dataset, the name, `total` and the size and change time of the file being
+replaced, so the same file sent again after it finished is a new upload; a last piece sent again after the upload
+finished answers 409 `offset` with `have: 0` (the page starts that file again). The no-`uid` id stays as it is: the
+page always sends a `uid`.
+
+### Hugging Face zips (the password never leaves the request)
+
+A zip password is only ever in a request body. It is not in any answer (body or header), job record, log line, error
+or 422 (a validation error under `/api/v1` answers `{"error": "bad_request", "message": "<where>: <what>"}` without
+the input), and is kept only in the classic password file (`hfzip.PASSWORDS`). An error text from a hook that quotes it
+answers `<password>` in its place. Off the local viewer (a proxied or remote page), every answer of these routes adds
+`remote_note` (`webui.HF_REMOTE_PAGE_NOTE`) to its successful answers (an error answer is the plain
+`{"error", "message"}`).
+
+- `GET /api/v1/datasets/hf` -> `{"sources": [{"name", "id", "path", "link", "repo_id", "file", "size",
+  "has_password", "here", "changed_here", "downloaded"}]}`.
+- `POST /api/v1/datasets/hf` `{"rows": [{"link", "name", "password"}] (1 to 50), "download"?}` -> `{"added": [{"name",
+  "id"}], "failed": [{"row", "name", "message"}], "jobs": [job...], "datasets"}`: each row with `add_source`'s rules
+  (a row that fails does not stop the others); with `download: true` each added zip starts its download job.
+- `POST /api/v1/datasets/hf/{name}/download` `{"apply": false}` -> `{"name", "id", "changed", "message", "token"}`
+  (`changed`: files changed here since it was unzipped; downloading replaces them). `{"apply": true, "token"}` ->
+  `{"job"}`; 409 `changed` (a stale token: it covers the files of the folder as the delete's does, so any edit after
+  the plan; it is worked out again and compared under the download's `hf` mark, after the writes already under way
+  have finished (none to wait for when the zip was never unzipped), so an edit just before the start is caught and no
+  file is touched), 409 `busy` (anything runs on it, or the run going on this PC trains on it),
+  404 `hf`. A download that meets files changed here after the plan fails with the classic "kept" text.
+- `PUT /api/v1/datasets/hf/{name}/password` `{"password"}` (empty removes it) -> `{"name", "has_password"}`; 404 `hf`,
+  400 `hf` (scrubbed reason), 400 `bad_request`.
+- `POST /api/v1/datasets/hf/{name}/forget` `{"delete_folder"?, "apply": false}` -> `{"name", "id", "folder",
+  "can_delete_folder", "images", "captions", "message", "token"}`; `{"apply": true, "token", "delete_folder"?}` ->
+  `{"name", "deleted_folder", "draft_rev", "datasets"}` (unticked in the draft when its folder went). Only a folder
+  this zip unzipped can go with it (400 `bad_request`); 409 `changed`, `busy`, `hf`. The plan also says
+  `"disposal": "permanent"` (a forgotten zip's folder is deleted for good, never to the Recycle Bin), `"bytes"` (the
+  folder's) and `"warning"` (a sentence) when its folder has files changed here since it was unzipped; with
+  `delete_folder` its token covers the folder's files (as the delete's).
+- `POST /api/v1/datasets/hf` with `download: true` runs the same checks as Download here before each job (the run
+  going on this PC trains on it, anything runs on it); a refused one is a `failed` row with the reason.
+
+### The demo
+
+`scripts/demo_datasets.py` (called from `demo_runs.build` and `make_hooks`): three small made-up datasets in
+`DIR/datasets` (`demo-anna` with captions, `demo-pairs` with a near-duplicate pair, a JSON caption and four more photos, the outside
+folder `DIR/elsewhere/street` added to the list) and one zip source `demo-zip` never downloaded. `h.datasets` is bound
+to `DIR/datasets`; `hfzip.DATASETS_ROOT`, `PASSWORDS` (`DIR/home/zip_passwords.json`) and `OPENER` (a raiser: no
+network) are patched; a download is a fake that unpacks two made-up pictures; a delete removes the folder inside DIR
+(never the Recycle Bin); Fleet records are not read. The demo's waiting runs have settings the classic check cannot
+read, so a delete is refused until the demo queue is emptied, as on the classic page. `tests/test_demo_datasets.py`
+calls the routes and checks the real datasets folder and the real zip password file are untouched.
+
+### Slice 2: Check dataset, near-identical photos, the look filter
+
+`rulztrainer/app/dsscan.py` (the work) over the same service, routes in `datasetroutes.py`. The rules are the classic
+ones: `rulztrainer.datacheck` for the check and its saved report (`<dataset>/.rulz_cache/check.json`),
+`rulztrainer.lookfilter` for the scores (`look_scores.json`, `look_scores_body.json` in the dataset), the fence, suggest
+and the moves. The models come through `Hooks.datasets`: `check_run(folder, control_dir, resolutions, progress,
+cancel)` (default `webui.run_dataset_check` on the CPU, the control folder left out as the classic check does),
+`check_load(folder, control_dir)` (`webui.load_dataset_check`), `look_face_embedder(progress)` (the trainer's face
+model, CPU), `look_body_embedder(device, progress)` and `gpu_claim(device)` / `gpu_release(token)`
+(`webui.look_gpu_claim` / `look_gpu_release`). Tests and the demo hand in fakes: nothing loads a model or touches a
+GPU there. Every route resolves the id again (draft-only rows: 409 `not_added`) and checks every name (400 `name`).
+A job start answers `{"job": <job>}` as in slice 1 (the page reads `job.id`).
+
+**The GPU of a Body scan.** `webui.look_gpu_claim(device)` is the classic Score and export claim: on a `cuda` device
+`sf_claim` (the start lock, `sf_refusal`, then `scoreruns.claim`), nothing on the CPU. While a scan holds it, training's
+Start checks, the queue, the LoRA tester and intruder reduction see the GPU held. The classic Dataset tab's look Body
+scan now takes the same claim and lets it go in a `finally` (it says "Look scan failed: Not started: ..." when refused).
+
+- `POST /api/v1/datasets/{id}/check` (no body, or `{}`) -> `{"job"}` (kind `check`, CPU). The resolutions are the
+  draft's Training resolutions (`[1.0]` when none can be read, as the classic check). Cancel stops it between pictures;
+  what it read stays cached for the next check (the job ends `cancelled`). Refused (409 `busy`) while the dataset is
+  deleted, downloaded, copied into or moved, or another check runs.
+- `GET /api/v1/datasets/{id}/check` -> `{"report": <the saved report> | null, "stale", "findings": [{"kind", "text",
+  "pictures": [names]}], "resolutions": {"buckets", "sizes", "target_mp", "upscaled"} | null, "near_dups":
+  [{"pictures": [names], "score"}]}`. `findings` kinds: `no_face`, `ambiguous`, `too_small`, `cut_off`, `upscaled`,
+  `unreadable` (each naming its pictures), then each of the classic warning sentences as `warning` (no pictures).
+  `buckets` is the number of aspect buckets, `sizes` `{"<w>x<h>": count}` at the largest resolution. A picture moved out
+  since the check is left out of the lists and groups; `stale` says the pictures changed since.
+- `POST /api/v1/datasets/{id}/near-dups/move` `{"groups": [{"keep", "others": [names]}], "apply": false}` -> the plan
+  `{"count", "images", "captions", "bytes", "text", "names", "token"}`; `{"groups", "apply": true, "token"}` ->
+  `{"moved": [names], "errors", "draft_rev", "datasets"}`: the others move to `excluded_by_look/` with their captions
+  (`lookfilter.move_out`), and their Face / Body references leave the draft (its own apply: `draft_rev`). Refusals:
+  400 `bad_request` (the kept picture among the others, a picture kept in one group and moved in another, a bad
+  shape), 400 `name`, 400 `empty`, 409 `changed` (not a group of the saved check; "The pictures changed since the
+  check: run it again." when any named picture's size or change time is not the one the saved report holds; or the
+  plan's token, which covers the groups and the kept pictures too, no longer matches), 409 `busy` (anything runs on
+  the dataset), 409 `refused` (see `excluded_by_look` below).
+- `GET /api/v1/datasets/{id}/look?mode=face|body` -> `{"mode": "face" | "body" | null, "scores": {name: number |
+  null}, "marks": [names], "baselines": [names], "median", "cutoff", "device", "excluded", "suggested"?}`. Without
+  `mode`: the kind last scanned or marked, else the one with a saved scan (face first). `device` is `cpu` for faces,
+  the draft's Body score device for bodies. A picture replaced since its score scores null; `suggested` is
+  `lookfilter.suggest` (under the fence: 4 scored pictures at least, median - 1.5 x IQR, floor 0.25 for faces; never a
+  baseline). The pictures route fills each picture's `look` `{"score", "marked", "baseline"}` from the same kind.
+- `POST /api/v1/datasets/{id}/look/scan` `{"mode": "face" | "body", "baselines": [names]}` -> `{"job"}` (kind
+  `look`). Faces on the CPU; bodies on the draft's Body score device, claimed as above when it is asked for: 409
+  `gpu_busy` with the classic refusal text while training, a LoRA test, intruder reduction or a scoring holds it. The
+  claim is let go when the job ends, however it ends. Cancel stops between pictures and saves nothing. The scores are
+  saved as the classic scan saves them, and the kind's marks are cleared. 400 `bad_request`, 400 `baselines` (none),
+  404 `name` (a baseline that is not a picture), 409 `busy` (deleted, downloaded, moved, or another scan runs). A
+  baseline without a face fails the job with the classic text.
+- `PUT /api/v1/datasets/{id}/look/marks` `{"marked": [names], "mode"?}` -> `{"mode", "marks"}`. The marks are kept in
+  `<dataset>/.rulz_cache/look_marks.json` (per kind). Only pictures (the gallery's image types) can be marked: 400
+  `name` for another file, 404 `name` for a picture that is not there; 409 `busy` while a move or a look scan runs on
+  the dataset (or another marks write, a delete, a download or a bulk change). The write takes the `marks` mark under
+  the lock every job and move takes theirs under, so a scan or a move cannot start between the check and the write.
+- `POST /api/v1/datasets/{id}/look/suggest` (no body, `{}` or `{"mode"}`) -> `{"mode", "marks", "cutoff", "note"?}`:
+  the marks become the suggestion (the page reads `GET look` again). 409 `no_scan` before any scan; 409 `busy` while
+  a move or a look scan runs on the dataset (as `PUT look/marks`, under the same mark; the scan is read under it).
+- `POST /api/v1/datasets/{id}/look/move-out` `{"apply": false, "mode"?}` -> the plan (as near-dups; its `text` names
+  the kind: "3 picture(s) marked in the Face scan move to ..."); `{"apply": true, "token", "mode"?}` -> `{"moved",
+  "errors", "draft_rev", "datasets"}`: the pictures marked in that kind (default: the kind `GET look` shows; the page
+  always sends `mode`) move out, their references leave the draft, their marks are cleared. Only picture files are
+  ever moved. 400 `empty` (nothing marked), 400 `bad_request` (a `mode` that is not `face` / `body`), 409 `changed`
+  (the token covers the kind too), 409 `busy`, 409 `refused`.
+- `POST /api/v1/datasets/{id}/look/move-back` `{}` (or no body) -> `{"moved": [names], "kept": [names], "errors",
+  "excluded", "root", "datasets"}`: everything in `excluded_by_look/` goes back where it was (`lookfilter.move_back`;
+  a name taken since gets a numbered name beside it: `blue_2.png`); `kept` is what is still in `excluded_by_look/`.
+  409 `busy`, 409 `refused`.
+
+**`excluded_by_look`, partial moves, saved files (review fixes).**
+- `excluded_by_look` must be a real folder of the dataset (or not there yet): when it is a link, a junction, a file
+  or a folder whose resolved place is outside the dataset, every move (near-dups, move out, move back) is 409
+  `refused` "excluded_by_look in this dataset is a link or not a folder of the dataset: nothing is moved. Fix it on
+  disk first.", plan and apply. Move all back takes only files whose resolved place is inside it (a link inside it is
+  left and named in `errors`).
+- A numbered name (`a_2.png`) is picked so that the picture and every caption name under its stem (`.txt`, `.json`)
+  are free: a picture moved in or back never reads a caption that was there before. A caption that cannot follow its
+  picture is named in `errors`, never skipped silently; a picture whose file moved counts as moved even then. A pass
+  that stops half-way (a write refused: 409 `busy`) still takes the references of what it moved out of the draft and
+  clears their marks.
+- `GET look?mode=` is read-only: it writes nothing (no marks, no mode). `median`, `cutoff` and `suggested` come from
+  one fence over the scores answered (a stale score is null and left out), so every suggested picture is under the
+  `cutoff` answered.
+- The saved look and check files are not trusted: every name in them passes a pure-string check (no drive, no UNC, no
+  leading separator, no `..`, no dot part, no `:`, no backslash) before any file call, and is dropped otherwise; wrong
+  types are ignored (every structure of a check report, `duplicates.groups` and each group's `files` and `pairs`
+  included, is checked by type before it is looped over: a wrong shape is left out, never a 500; a near-identical
+  score that is not a finite number is 0, and NaN or an infinity anywhere in the report answered is null); scores, median and
+  cutoff are finite numbers or null (NaN is never written). `unreadable` and
+  `resolutions.upscaled` leave out pictures no longer there, as the other findings.
+- A scan stops on Cancel between pictures, after the last picture (nothing saved, the job ends `cancelled`) and as
+  soon as the model has loaded. After a Body scan on a GPU (here and on the classic tab), the body model is dropped
+  and its memory given back (`lookfilter.drop_body`, through the hook `look_body_drop(device)`) before the claim is
+  let go: a free claim is a free GPU. The scan lets go of every reference to the model first (its embedder and the
+  job's locals; on a failure the error's traceback too, `lookfilter.shed_frames`), then `drop_body` collects and
+  empties the CUDA cache, then the claim goes.
+
+Moves take the `move` mark (refused while anything runs on the dataset); a move out takes the write guard per
+picture, Move all back one guard for the classic `move_back` (a few file renames). The demo
+(`scripts/demo_datasets.py`): the check's copy detector is `DemoChecker` (pixels; its face and pose models are
+refused, which the report says), the look embedders are `demo_embed` (mean colour) and the Body scan claim is a no-op.
+`seed()` saves a check of `demo-pairs` (one near-identical group, 7 pictures) and a face scan of `demo-anna`.
+
 ## Phase 7: Help and the keys on Settings (server)
 
 Routes in `rulztrainer/app/helproutes.py` (help) and `rulztrainer/app/keyroutes.py` (keys), registered by `api.mount`
