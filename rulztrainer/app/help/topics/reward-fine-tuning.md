@@ -55,7 +55,7 @@ A baseline probe at the stage's start lets the log (and the classic UI's Monitor
 
 ## Scores are capped
 
-Each picture's face and body scores are capped far below a stranger's. A body that differs from your body references only in clothing (a coat against unclothed references) cannot outweigh the face. Use reward prompts like your body references, or Body weight 0, to let the body count.
+Each picture's face and body scores are kept within a range: a score far below a stranger's is raised to a floor, and one far above the references is capped. So a body that differs from your body references only in clothing (a coat against unclothed references) swamps the face less. Use reward prompts like your body references, or Body weight 0, to let the body count.
 
 ## What was measured
 
