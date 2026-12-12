@@ -11,6 +11,8 @@ import {
 import { ControlView, ItemView } from './TrainControls'
 import { useTrain } from './trainCtx'
 import { RunAsCard } from './TrainRunAs'
+import { HelperButton } from './TrainHelpers'
+import { helperById } from './trainHelpersModel'
 import { draftKey } from './trainModel'
 import { draftStore } from './trainData'
 import { showNote, type Call } from './trainActions'
@@ -26,6 +28,8 @@ type Confirm =
   | { kind: 'delete'; recipe: RecipeInfo }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+/** Scan dataset sits in the photos step too: the classic Wizard's "Check my photos". */
+const SCAN = helperById('scan')
 
 function Evidence({ ex }: { ex: GuideExtra }) {
   const tone = evidenceTone(ex.badge)
@@ -351,6 +355,7 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
         <section key={s.id} className="gv-card" aria-label={s.name} data-step={s.id}>
           <h3 className="gv-card__h"><span className="gv-card__n">{i + 2}</span>{s.name}</h3>
           <div className="tf-grid">{s.items.map((it) => <ItemView key={it.id} item={it} />)}</div>
+          {s.id === 'dataset' && SCAN && <HelperButton def={SCAN} />}
         </section>
       ))}
 

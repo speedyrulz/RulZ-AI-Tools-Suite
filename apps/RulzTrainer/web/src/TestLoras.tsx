@@ -5,6 +5,8 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { ApiError, getJson } from './api'
 import { DASH_SVG, slotLook } from './compareModel'
 import * as I from './icons'
+import { HandNote, IntruderPanel } from './IntruderPanel'
+import { FILLED, Handoff, PC_FIRST, applyHandoff } from './intruderModel'
 import { navigate } from './nav'
 import { StateBadge } from './TestParts'
 import { formFits, pressStart, saveForm, savedForm, startSnap, subscribeStart } from './testStore'
@@ -57,10 +59,27 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
   const closeGuard = () => { if (!startSnap().inflight) onClose() }
   useModal(box, closeGuard)
 
+  // an intruder reduction's hand-off waits for the options read again (so its new files are listed), then fills the form
+  const handoff = useRef<Handoff | null>(null)
+  const [handNote, setHandNote] = useState<HandNote | null>(null)
+  const onHandoff = (h: Handoff) => {
+    if (target !== PC) { setHandNote({ text: PC_FIRST, tone: 'warn' }); return }
+    handoff.current = h
+    setHandNote(null)
+    opts.reload()
+  }
+
   useEffect(() => {
     if (!data) { setSt(null); return }
     const f = savedForm()
-    setSt(formFits(f, ids, openStep) && f.state.target === data.target ? restoreState(f.state, data) : initialState(data))
+    let next = formFits(f, ids, openStep) && f.state.target === data.target ? restoreState(f.state, data) : initialState(data)
+    if (handoff.current) {
+      const r = applyHandoff(next, data, handoff.current)
+      handoff.current = null
+      if ('state' in r) next = r.state
+      setHandNote('state' in r ? { text: FILLED, tone: 'ok' } : { text: r.refusal, tone: 'warn' })
+    }
+    setSt(next)
     if (data.targets.length) setTargets(data.targets)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data])
@@ -282,6 +301,8 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
               </section>
             </>
           )}
+
+          <IntruderPanel target={target} preferKeys={st ? st.rows.map((r) => r.key) : []} note={handNote} onHandoff={onHandoff} />
 
           <section className="tl-sec tl-earlier" aria-label="Earlier tests">
             <h3 className="tl-h">Earlier tests</h3>

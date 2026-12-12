@@ -21,6 +21,7 @@ import * as I from './icons'
 import { ApiError, runPath, sendJson } from './api'
 import { COMPARE_READY, compareHref, replaceRunAddress, RUNS_HREF, runHref, View, VIEWS, VIEW_LABEL } from './route'
 import { navigate } from './nav'
+import { placeHref } from './router'
 import { isRaceAnswer } from './compareModel'
 import { useSnapshot } from './store'
 import { useGpus, useRunPictures, useRunRoute, useRunsList, useRunStatus } from './useRuns'
@@ -229,7 +230,11 @@ export function RunPage({ id, view }: { id: string; view: View }) {
           {row?.experiment && <span className="rz-badge rz-badge--sm"><I.Layers className="rz-icon" aria-hidden />{row.experiment.arm ? `${row.experiment.name}, ${row.experiment.arm}` : row.experiment.name}</span>}
           <span className="grow" />
           <div className="rp-actions">
-            {isLive && where.cloud && !remote && <span className="rp-cloudnote" role="note"><I.Info className="rz-icon" aria-hidden />Runs on vast.ai: stop it on the classic Fleet tab for now. <a href="/">Open the classic UI</a></span>}
+            {isLive && where.cloud && !remote && !canonical?.startsWith('fleet:') && (
+              <span className="rp-cloudnote" role="note">
+                <I.Info className="rz-icon" aria-hidden />This run is on vast.ai, but this PC's Fleet has no record of it, so it cannot be stopped from here. Look for its instance on the <AppLink href={placeHref('gpus')}>GPUs page</AppLink>.
+              </span>
+            )}
             {remote && (
               <>
                 {isLive && (
