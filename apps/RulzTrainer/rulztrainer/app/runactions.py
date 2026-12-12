@@ -82,6 +82,10 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             raise bad('mode is "again" or "continue".')
         run = ui.resolver.resolve(run_id)
         if run is None:
+            if ui.resolver.refuses(run_id):  # a race configuration: open the race itself (release 4e)
+                from .subruns import REFUSAL
+
+                raise ApiError(409, "race_config", REFUSAL)
             raise ApiError(404, "run", NO_RUN)
         if mode == "again":
             if run.record is None:
@@ -142,7 +146,10 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
             run = ui.resolver.resolve(rid)
             rec = run.record if run is not None else None
             if rec is None:
-                before.append((rid, f"{rid}: {NO_RUN if run is None else NO_SETTINGS}"))
+                from .subruns import REFUSAL
+
+                why = REFUSAL if run is None and ui.resolver.refuses(rid) else NO_RUN if run is None else NO_SETTINGS
+                before.append((rid, f"{rid}: {why}"))
                 continue
             if rec.get("id") in seen:  # (one run ticked twice, by two of its ids)
                 continue

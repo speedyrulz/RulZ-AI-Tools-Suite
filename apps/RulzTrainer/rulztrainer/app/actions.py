@@ -4,9 +4,7 @@ real work is webui's own functions through `Hooks`. They block (disk, processes)
 from __future__ import annotations
 
 import contextlib
-import os
 from pathlib import Path
-from typing import Any
 
 from .runs import Resolver, Run
 from .security import ApiError
@@ -128,6 +126,10 @@ def remove(res: Resolver, ids) -> dict:
     for i in ids:
         run = res.resolve(i)
         if run is None:
+            if res.refuses(i):  # a race configuration: the race is removed, never one of its configurations
+                from .subruns import REFUSAL
+
+                raise ApiError(409, "race_config", f"{i}: {REFUSAL}")
             raise ApiError(404, "run", f"No such run: {i}")
         if run.kind != "history" or run.record is None:
             raise state_error(f"{i}: only runs in Previous Runs can be removed from the list.")
@@ -219,6 +221,10 @@ def comfyui(run: Run, hooks: Hooks, name, how) -> dict:
     rows = _need(hooks.group_job_loras, "Copy to ComfyUI")(loras)
     row = next((r for r in rows if Path(str(r["key"])).name == name or any(Path(f).name == name for f in r["files"])),
                None)
+    # a race configuration (release 4e): only a row whose every file is attributed to it (subruns.own_file), checked
+    # here at copy time, not only in the listing; its folder is the race's, so any guard keyed by the folder sees it
+    if row is not None and getattr(run, "subrun", False) and not all(run.own_file(Path(f).name) for f in row["files"]):
+        row = None
     if row is None:
         raise ApiError(404, "run", "No such LoRA file in this run.")
     files = [Path(f) for f in row["files"]]

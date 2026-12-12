@@ -36,7 +36,7 @@ def comparescale_answer(resolver, runs: str) -> dict:
     own: list[dict] = []
     unknown: list[str] = []
     for rid in ids:
-        run = resolver.resolve(rid)
+        run = resolver.resolve_any(rid)  # (a race configuration: its own raw scores, subruns.py)
         if run is None:
             unknown.append(rid)
             continue
@@ -62,11 +62,10 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
     def reply(data, status: int = 200) -> Response:
         return JSONResponse(data, status_code=status, headers=no_store)
 
-    def get_run(run_id: str) -> Run:
-        run = ui.resolver.resolve(run_id)
-        if run is None:
-            raise ApiError(404, "run", "No such run.")
-        return run
+    def get_run(run_id: str, allow_subrun: bool = False) -> Run:
+        """The run, 404; a race configuration's id only where the route opts in (allow_subrun), else 409
+        `race_config` (release 4e)."""
+        return ui.resolver.get(run_id, allow_subrun=allow_subrun)
 
     def as_dict(body) -> dict:
         if not isinstance(body, dict):
@@ -84,16 +83,43 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
 
     @api.get("/runs/{run_id}")
     def api_run(run_id: str) -> Response:
+        run = get_run(run_id, allow_subrun=True)
+        # (a race configuration does nothing of its own: no Run again, Continue or Queue again)
+        acts = ui.lister.actions(None) if getattr(run, "subrun", False) else ui.lister.run_actions(run)
+        return reply({**run.summary(), "canonical": run.canonical, "actions": acts})
+
+    @api.get("/runs/{run_id}/race-configs")
+    def api_run_race_configs(run_id: str) -> Response:
+        """Release 4e: the race's configurations as Compare columns (subruns.race_configs_answer); 404 `not_race`
+        for a run that is not a race."""
+        from . import subruns
+
         run = get_run(run_id)
-        return reply({**run.summary(), "canonical": run.canonical, "actions": ui.lister.run_actions(run)})
+        facts = subruns.race_facts(run)
+        if facts is None:
+            raise ApiError(404, "not_race", "This run is not a race.")
+        return reply(subruns.race_configs_answer(run, facts))
+
+    @api.get("/compare/race-parts")
+    def api_compare_race_parts(run: str = "") -> Response:
+        """Release 4e: the parts of a Fleet split race (subruns.race_parts_answer); 404 `not_split` for a run that is
+        not a part of one."""
+        from . import subruns
+
+        got = get_run(run.strip(), allow_subrun=True)
+        got = getattr(got, "parent", got)  # (a configuration of a two-row part: its race is the part)
+        answer = subruns.race_parts_answer(ui.resolver, got)
+        if answer is None:
+            raise ApiError(404, "not_split", "This run is not a part of a Fleet split race.")
+        return reply(answer)
 
     @api.get("/runs/{run_id}/status")
     def api_run_status(run_id: str) -> Response:
-        return reply(runview.status_answer(get_run(run_id), hooks))
+        return reply(runview.status_answer(get_run(run_id, allow_subrun=True), hooks))
 
     @api.get("/runs/{run_id}/pictures")
     def api_run_pictures(run_id: str) -> Response:
-        return reply(runview.pictures_answer(get_run(run_id), hooks))
+        return reply(runview.pictures_answer(get_run(run_id, allow_subrun=True), hooks))
 
     @api.get("/runs/{run_id}/maps")
     def api_run_maps(run_id: str, step: int | None = None) -> Response:
@@ -105,11 +131,11 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
 
     @api.get("/runs/{run_id}/saved")
     def api_run_saved(run_id: str) -> Response:
-        return reply(runview.saved_answer(get_run(run_id), hooks))
+        return reply(runview.saved_answer(get_run(run_id, allow_subrun=True), hooks))
 
     @api.get("/runs/{run_id}/config")
     def api_run_config(run_id: str) -> Response:
-        data = runview.config_answer(get_run(run_id))
+        data = runview.config_answer(get_run(run_id, allow_subrun=True))
         if data is None:
             raise ApiError(404, "run", "This run has no settings here.")
         return reply(data)
@@ -120,7 +146,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
 
     @api.get("/runs/{run_id}/kept/{path:path}")
     def api_run_kept(run_id: str, path: str, request: Request) -> Response:
-        run = ui.resolver.resolve(run_id)
+        run = ui.resolver.resolve_any(run_id)  # (a configuration: its own kept pictures only)
         f = run.open_kept(path) if run is not None else None
         if f is None:
             return error(404, "run", "No such file kept for this run.")
@@ -199,7 +225,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
     @api.post("/runs/{run_id}/comfyui")
     def api_run_comfyui(run_id: str, body=Depends(json_body)) -> Response:
         b = as_dict(body)
-        return reply(actions.comfyui(get_run(run_id), hooks, b.get("name"), b.get("how")))
+        return reply(actions.comfyui(get_run(run_id, allow_subrun=True), hooks, b.get("name"), b.get("how")))
 
     # ---- the queue
 

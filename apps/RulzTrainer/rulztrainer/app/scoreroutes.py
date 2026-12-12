@@ -20,10 +20,11 @@ from fastapi import Depends, Request
 from starlette.responses import JSONResponse, Response
 
 from rulztrainer import scoreruns
-from rulztrainer.score_folders import BASELINE, TooManyFiles, kind_of, picture_files, step_of
+from rulztrainer.score_folders import BASELINE, TooManyFiles, racer_unprefixed, kind_of, racer_files, step_of
 
 from .runs import contained
 from .security import ApiError
+from .subruns import is_subrun
 from .testroutes import ANSWERS_KEPT_FOR, START_KEY_RE, StartKeys, fingerprint, redact
 
 
@@ -54,13 +55,14 @@ WORKBOOK = "likeness_runs.xlsx"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
-def count_pictures(folder: Path) -> dict:
+def count_pictures(folder: Path, racer: dict | None = None) -> dict:
     """{"pictures", "face", "body", "both", "steps", "too_many"} of a folder, by score_folders.picture_files (the walk
     the scoring itself does: links and junctions below the folder are not followed); at most ENTRIES_MAX entries are
-    looked at (too_many then)."""
+    looked at (too_many then). racer: one race configuration's pictures only (score_folders.racer_files, the scorer's
+    own filter)."""
     out = {"pictures": 0, "face": 0, "body": 0, "both": 0, "steps": 0, "too_many": False}
     try:
-        files = picture_files(folder, ENTRIES_MAX)
+        files = racer_files(folder, racer, ENTRIES_MAX)
     except TooManyFiles:
         out["too_many"] = True
         return out
@@ -69,8 +71,9 @@ def count_pictures(folder: Path) -> dict:
     steps = set()
     for p in files:
         out["pictures"] += 1
-        out[kind_of(p, Path(folder))] += 1
-        s = step_of(p)
+        q = racer_unprefixed(p, racer)
+        out[kind_of(q, Path(folder))] += 1
+        s = step_of(q)
         if s is not None:
             steps.add(s)
     out["steps"] = len(steps)
@@ -126,8 +129,10 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
             pass
         return out
 
-    def folder_row(name: str, shown: str | None, path: Path, source: dict) -> tuple[dict, Path]:
-        """(the folder's row, the folder resolved once: what is checked, counted and scored is that one path)."""
+    def folder_row(name: str, shown: str | None, path: Path, source: dict, racer: dict | None = None) \
+            -> tuple[dict, Path]:
+        """(the folder's row, the folder resolved once: what is checked, counted and scored is that one path). racer:
+        a race configuration's filter (its pictures only, counted as the scorer will take them)."""
         row = {"name": name, **source, "path": shown, "ok": False, "reason": None, "pictures": 0, "face": 0, "body": 0,
                "both": 0, "steps": 0}
         try:
@@ -148,7 +153,7 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
         if results is not None and (real == results or results in real.parents):
             row["reason"] = "This is the Trainer's own scoring results folder (being written)."
             return row, real
-        got = count_pictures(real)
+        got = count_pictures(real, racer)
         row.update({k: got[k] for k in ("pictures", "face", "body", "both", "steps")})
         if got["too_many"]:
             row["reason"] = f"More than {ENTRIES_MAX:,} files under it: pick the run's own picture folder."
@@ -159,6 +164,9 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
         return row, real
 
     def run_config(run) -> dict:
+        if is_subrun(run):  # (a race configuration: its own settings, never the race's config.yaml behind them)
+            got = run.settings_view()
+            return dict(got["config"]) if got else {}
         rec = run.record if isinstance(run.record, dict) else {}
         cfg = rec.get("config_all") if isinstance(rec.get("config_all"), dict) else rec.get("config")
         if isinstance(cfg, dict) and cfg:
@@ -196,7 +204,7 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
             raise bad(f"At most {RUNS_MAX} runs and folders together.")
         if len(set(run_ids)) != len(run_ids):
             raise bad("The same run is picked twice.")
-        rows, spec_runs, names, picked = [], [], set(), []
+        rows, spec_runs, names, picked, racers = [], [], set(), [], {}
 
         def unique(name: str) -> str:
             base = re.sub(r"\s+", " ", name.replace("=", "-")).strip()[:NAME_MAX] or "run"
@@ -207,7 +215,7 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
             return out
 
         for rid in run_ids:
-            run = ui.resolver.resolve(rid)
+            run = ui.resolver.resolve_any(rid)  # (release 4e: a race configuration scores its own pictures only)
             if run is None:
                 rows.append({"name": rid, "source": "run", "id": rid, "path": None, "ok": False,
                              "reason": "No such run.", "pictures": 0, "face": 0, "body": 0, "both": 0, "steps": 0})
@@ -223,13 +231,18 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
                 rows.append({"name": name, **src, "path": None, "ok": False, "reason": "This run is running now.",
                              "pictures": 0, "face": 0, "body": 0, "both": 0, "steps": 0})
                 continue
-            row, real = folder_row(name, None, Path(folder) / "probes", src)
+            racer = run.racer() if is_subrun(run) else None
+            row, real = folder_row(name, None, Path(folder) / "probes", src, racer)
             if row["reason"] == "Not a folder on this PC.":
                 row["reason"] = "This run has no probe pictures (probes/)."
+            elif racer is not None and row["reason"] and row["reason"].startswith("No pictures"):
+                row["reason"] = "This race configuration has no probe pictures of its own."
             rows.append(row)
             if row["ok"]:
                 picked.append(run)  # (the default references come from the first picked run that can be scored)
                 spec_runs.append([name, str(real)])
+                if racer is not None:
+                    racers[name] = racer
         for i, f in enumerate(folders):
             only(f, {"path", "name"})
             shown, path = typed_path(f.get("path"), f"folders[{i}]")
@@ -249,7 +262,7 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
             rid = refs.get("from") if isinstance(refs, dict) else None
             if rid is not None and not isinstance(rid, str):
                 raise bad("refs.from: a run id.")
-            run = ui.resolver.resolve(rid) if rid else (picked[0] if picked else None)
+            run = ui.resolver.resolve_any(rid) if rid else (picked[0] if picked else None)
             if rid and run is None:
                 raise bad(f"refs.from: no run {rid} here.")
             if run is not None:
@@ -334,6 +347,8 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
                     "sources": [{"name": r["name"], "source": r["source"], "id": r["id"], "path": r["path"]}
                                 for r in rows if r["ok"]],
                     "baseline_typed": base_row["path"] if base_row else None}
+            if racers:  # (only when a race configuration is scored: the spec of any other scoring is as before)
+                spec["racers"] = racers
         return {"answer": answer, "spec": spec, "picked": [r["id"] for r in rows if r["ok"] and r["source"] == "run"]}
 
     def recheck(p: dict):
@@ -343,7 +358,7 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
 
         def again():
             for rid in p["picked"]:
-                run = ui.resolver.resolve(rid)
+                run = ui.resolver.resolve_any(rid)
                 if run is None or run.live():
                     return f"Not started: run {rid} is running now (or is gone); check again."
             lives = live_folders()

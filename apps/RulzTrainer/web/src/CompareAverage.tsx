@@ -6,7 +6,7 @@ import { ApiError, sendJson } from './api'
 import {
   AvgFile, AvgJob, AvgJobs, AvgOptions, AvgRun, BUSY_TEXT, EmaInput, SoupCheck, SoupInput, SoupRunAnswer, SoupRunBody, SoupRunOutcome, averageable, avgUrl, bodySig, canQueue, canStartNow,
   defaultPicks, emaBody, emaProblems, emaTag, errMsg, fileOfKey, interpretSoupRun, interpretSoupRunError, isRunning, jobLine, orderedPicks, reportLines,
-  settleKind, soupDestination, soupProblems, soupRunBody, soupRunProblems
+  SoupDest, settleKind, soupDestination, soupProblems, soupRunBody, soupRunProblems
 } from './extrasModel'
 import { followJob, followedJob, soupRunAttempt } from './extrasStore'
 import * as I from './icons'
@@ -23,6 +23,13 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'run', label: 'Soup run' },
   { id: 'ema', label: 'Post-hoc EMA' }
 ]
+
+/** Where the seed soup goes, in the server's own rule: a configuration's own soup is in its column, a mixed one in the race's own files. */
+export function destText(d: SoupDest): string {
+  if (d.column) return `It goes in the folder of ${d.label} as ${d.file}, shown in that configuration's column.`
+  if (d.race) return `${d.note ?? ''} It goes in the race's folder (${d.label}) as ${d.file}.`.trim()
+  return `It goes in the folder of ${d.label} as ${d.file}.`
+}
 
 function fileLine(f: AvgFile): string {
   const kind = f.kind === 'step' && f.step != null ? `step ${f.step.toLocaleString('en-US')}` : f.kind
@@ -211,7 +218,7 @@ export function AveragePanel({ runs, onClose, onPick, onTest }: { runs: PanelRun
   const confirmSoup = () => {
     const names = keys.map((k) => fileOfKey(opts!, k)?.name ?? k)
     return (
-      <Dialog title="Average these files?" desc={`${names.length} files become one new file in the folder of ${dest?.run.label ?? 'the first run'}. Nothing is replaced.`}
+      <Dialog title="Average these files?" desc={`${names.length} files become one new file in the folder of ${dest?.label ?? 'the first run'}${dest?.race ? ', in no column' : ''}. Nothing is replaced.`}
         onClose={() => { if (!working) setDialogOpen(false) }}
         foot={<>
           <button type="button" className="rz-btn rz-btn--secondary" disabled={working} onClick={() => setDialogOpen(false)}>Cancel</button>
@@ -300,7 +307,7 @@ export function AveragePanel({ runs, onClose, onPick, onTest }: { runs: PanelRun
 
           {opts && tab === 'soup' && (
             <section className="tl-sec" aria-label="Seed soup" role="tabpanel" id="ex-tabpanel-soup" aria-labelledby="ex-tab-soup">
-              <p className="cp-hint">A plain soup: every ticked file at strength 1, no probes. {dest ? `It goes in the folder of ${dest.run.label} as ${dest.file}.` : ''}</p>
+              <p className="cp-hint">A plain soup: every ticked file at strength 1, no probes. {dest ? destText(dest) : ''}</p>
               {soupErr.map((p) => <p key={p} className="cp-err" role="alert">{p}</p>)}
               <button type="button" className="rz-btn rz-btn--primary ex-go" disabled={soupErr.length > 0 || busy || working} onClick={() => setDialogOpen(true)}>
                 <I.Layers className="rz-icon" aria-hidden />Average now
