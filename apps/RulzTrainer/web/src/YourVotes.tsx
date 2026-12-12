@@ -17,19 +17,21 @@ const msg = (e: unknown): string => (e instanceof ApiError ? e.message : e insta
 
 /** The votes of these runs (all of them with none), read again when `version` changes. */
 export function useVotes(ids: string[], version: number, enabled: boolean): { data: VotesAnswer | null; error: string | null; reload: () => void } {
-  const [st, setSt] = useState<{ data: VotesAnswer | null; error: string | null }>({ data: null, error: null })
+  // the state is filed under the ids it was asked for: another comparison's answer or error is never shown for this one
+  const [st, setSt] = useState<{ key: string | null; data: VotesAnswer | null; error: string | null }>({ key: null, data: null, error: null })
   const [again, setAgain] = useState(0)
   const key = ids.join(',')
   useEffect(() => {
     if (!enabled) return
     let dead = false
     getJson<VotesAnswer>(`/api/v1/compare/votes?runs=${ids.map(encodeURIComponent).join(',')}`)
-      .then((d) => { if (!dead) setSt({ data: d, error: null }) })
-      .catch((e: unknown) => { if (!dead) setSt((o) => ({ data: o.data, error: msg(e) })) })
+      .then((d) => { if (!dead) setSt({ key, data: d, error: null }) })
+      .catch((e: unknown) => { if (!dead) setSt((o) => ({ key, data: o.key === key ? o.data : null, error: msg(e) })) })
     return () => { dead = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, version, again, enabled])
-  return { ...st, reload: useCallback(() => setAgain((n) => n + 1), []) }
+  const mine = st.key === key
+  return { data: mine ? st.data : null, error: mine ? st.error : null, reload: useCallback(() => setAgain((n) => n + 1), []) }
 }
 
 function RunSwatch({ slot }: { slot: number }) {

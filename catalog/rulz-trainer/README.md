@@ -194,6 +194,13 @@ against the references; folders are only read, results go to `output/_compare`, 
 training, queue or LoRA test starts on it). **Pick this file** gains **Model card** and **Upload to Hugging
 Face**: the upload first shows a plan (repo, visibility, files and sizes) and sends nothing until you confirm; a
 token typed there is used for that upload only and never saved.
+Since 4.101.0 Compare reviews races: a race's **Compare configurations** (Runs menu or Add run) gives one
+column per configuration, dropped ones too, each with its own charts, pictures, settings and files; the
+winner's column carries on past the race. Configurations mix with ordinary runs and other races (up to 12
+columns), and a Fleet split race gets **Compare all parts**, joined from the Fleet records and from a split id
+that parts downloaded from now on carry. A configuration's own files work in Pick this file, Model card and
+upload, Test LoRAs, Average and Score folders; a soup that mixes configurations goes in the race's own files,
+not in a column, and blind votes are kept per configuration.
 Since 4.102.0 the new UI has **Help**: the manual, rewritten into 67 topics (grouped, with a filter), and a full
 explanation for every setting behind its (i) button (also Guided's **What is this?**). **Ctrl+K** (or the search
 button) finds settings, runs, places and help topics; it only takes you there and never starts or changes anything
