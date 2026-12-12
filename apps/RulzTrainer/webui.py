@@ -7650,14 +7650,17 @@ def edit_training_note(datasets: list[dict], family: str) -> tuple[str, bool]:
             "Likeness probes are off; samples also render the first 3 pairs.", False)
 
 
-def list_dataset_images(folder: str, control_dir: str = "") -> list[Path]:
+def list_dataset_images(folder: str, control_dir: str = "", exts=None) -> list[Path]:
+    """The dataset's pictures (the gallery's list); `exts` another set of endings under the same rules (the new UI
+    counts a dataset's video clips with VIDEO_EXTS)."""
     root = Path(folder)
     if not root.is_dir():
         return []
+    exts = IMAGE_EXTS if exts is None else exts
     control, _ = resolve_control_dir(root, control_dir)
     out = []
     for p in sorted(root.rglob("*")):
-        if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS or dataset_skipped(p, root):
+        if not p.is_file() or p.suffix.lower() not in exts or dataset_skipped(p, root):
             continue
         if control is not None and p.resolve().is_relative_to(control):
             continue
@@ -7665,9 +7668,10 @@ def list_dataset_images(folder: str, control_dir: str = "") -> list[Path]:
     return out
 
 
-def dataset_edit_pairs(folder, control_dir: str = "") -> dict | None:
+def dataset_edit_pairs(folder, control_dir: str = "", images=None) -> dict | None:
     """Pair training pictures in `folder` with their control pictures using scan_dataset's rule (same relative path
-    and file stem, any image extension). Returns None when the dataset has no control folder."""
+    and file stem, any image extension). Returns None when the dataset has no control folder. `images`: the dataset's
+    list_dataset_images(folder, control_dir) when the caller has it already (None: listed here)."""
     root = Path(folder)
     if not root.is_dir():
         return None
@@ -7680,7 +7684,7 @@ def dataset_edit_pairs(folder, control_dir: str = "") -> dict | None:
             if ref.is_file() and ref.suffix.lower() in IMAGE_EXTS and not dataset_skipped(ref, control):
                 rel = ref.relative_to(control)
                 controls.setdefault((rel.parent, rel.stem), []).append(ref)
-    images = list_dataset_images(str(root), label)
+    images = list_dataset_images(str(root), label) if images is None else images
     paired = 0
     missing: list[str] = []
     duplicates: list[str] = []
@@ -8147,10 +8151,11 @@ def dataset_delete_info(path) -> dict:
             "recycle": os.name == "nt" and not storage.is_network_path(resolved)}
 
 
-def delete_dataset(path, root: Path | None = None) -> bool:
+def delete_dataset(path, root: Path | None = None, dispose=None) -> bool:
     """Delete a dataset folder of the datasets folder: to the Recycle Bin where there is one (True), else for good
     (False). Raises ValueError with the reason when it may not be deleted (dataset_delete_refusal), OSError when the
-    delete failed. The upload tokens of pages open on it are dropped first, so no upload piece can recreate it."""
+    delete failed. The upload tokens of pages open on it are dropped first, so no upload piece can recreate it.
+    `dispose(folder) -> bool` replaces the Recycle Bin move (the new UI's tests and its demo; None: the real one)."""
     root = DATASETS_ROOT if root is None else Path(root)
     target = dataset_delete_target(path, root, ROOT)
     why = dataset_delete_refusal(path, root)
@@ -8167,6 +8172,8 @@ def delete_dataset(path, root: Path | None = None) -> bool:
                 if _same_path(folder, target):
                     _upload_slots.pop(token, None)
     try:
+        if dispose is not None:
+            return bool(dispose(target))
         vast = str(ROOT / "scripts" / "vast")
         if vast not in sys.path:
             sys.path.insert(0, vast)
@@ -8522,9 +8529,32 @@ def write_slot_piece(token: str, folder: str, name: str, offset: int, total: int
     delete_dataset that is dropping the folder's tokens waits for the piece, and a later piece finds its token gone
     (UploadSlotGone), so a piece can never recreate a deleted dataset."""
     with _upload_slots_lock:
-        if _upload_slots.get(token) != folder or _real_key(folder) in _deleting_folders or _vanished_dataset(folder):
+        if _upload_slots.get(token) != folder or _write_refused(folder):
             raise UploadSlotGone(token)
         return write_upload_piece(folder, name, offset, total, data, tag)
+
+
+def _write_refused(folder) -> bool:
+    """Under _upload_slots_lock: True while the dataset folder is being deleted, or is a dataset of the datasets folder
+    that is gone (a write would recreate it). The one check of write_slot_piece and dataset_write_guard."""
+    return _real_key(folder) in _deleting_folders or _vanished_dataset(folder)
+
+
+@contextmanager
+def dataset_write_guard(folder, inside=None):
+    """Held for one write into a dataset folder from the new UI (an upload piece, a caption, a bulk caption change):
+    the classic big lock _upload_slots_lock, as write_slot_piece holds it, so delete_dataset waits for the write and
+    a write never starts on a folder being deleted (UploadSlotGone). `inside`, a context manager (the new UI's lock of
+    that one dataset), is entered under it: always big lock, then the new UI's lock, never the other way. Never call
+    _copy_count, copying_into or delete_dataset inside it: they take the same (not re-entrant) lock."""
+    with _upload_slots_lock:
+        if _write_refused(folder):
+            raise UploadSlotGone(str(folder))
+        if inside is None:
+            yield
+        else:
+            with inside:
+                yield
 
 
 def upload_part_path(target: Path, tag: str) -> Path:
@@ -8663,16 +8693,18 @@ async def _upload_piece(token: str, request: Request, name: str = "", offset: in
     return {"done": done, "have": int(offset) + len(data)}
 
 
-def copy_into_dataset(src, dest, control_dir: str = "") -> dict:
+def copy_into_dataset(src, dest, control_dir: str = "", progress=None, cancel=None) -> dict:
     """the copy below, marked as a copy into `dest` while it runs (see copying_into)."""
     with copying_into(dest):
-        return _copy_into_dataset(src, dest, control_dir)
+        return _copy_into_dataset(src, dest, control_dir, progress, cancel)
 
 
-def _copy_into_dataset(src, dest, control_dir: str = "") -> dict:
+def _copy_into_dataset(src, dest, control_dir: str = "", progress=None, cancel=None) -> dict:
     """Copy the images, video clips and captions (.txt, .json) of a folder on this machine into a dataset, sub-folders included
     and kept; files the dataset already has stay as they are. Returns {"copied", "kept", "ignored"} counts (files inside
-    the control folder are copied along without being counted as images)."""
+    the control folder are copied along without being counted as images). The new UI's copy job passes
+    progress(done, total) (called after each file looked at) and cancel() -> True to stop before the next file (the
+    answer then has "cancelled": True; the files copied so far stay)."""
     src, dest = Path(src), Path(dest)
     if not src.is_dir():
         raise ValueError(f"Folder not found: {src}")
@@ -8681,7 +8713,13 @@ def _copy_into_dataset(src, dest, control_dir: str = "") -> dict:
     control, _ = resolve_control_dir(src, control_dir)
     out = {"copied": 0, "kept": 0, "ignored": 0}
     control_copied = 0
-    for p in sorted(src.rglob("*")):
+    files = sorted(src.rglob("*"))
+    for i, p in enumerate(files):
+        if cancel is not None and cancel():
+            out["cancelled"] = True
+            break
+        if progress is not None:
+            progress(i, len(files))
         if not p.is_file() or ".rulz_cache" in p.parts:
             continue
         in_control = control is not None and p.resolve().is_relative_to(control)
@@ -8982,10 +9020,16 @@ def json_caption_problem(text: str) -> str:
     return ""
 
 
-def write_caption(cap: Path, is_json: bool, text: str) -> tuple[str, bool]:
+def write_caption(cap: Path, is_json: bool, text: str, newline: str | None = None,
+                  writer=None) -> tuple[str, bool]:
     """Writes a caption box's text to `cap` as typed (creating the file) and returns (status text, is a warning).
-    Invalid JSON in a .json caption is saved anyway with a warning, never refused. OSError goes to the caller."""
-    cap.write_text(text, encoding="utf-8")
+    Invalid JSON in a .json caption is saved anyway with a warning, never refused. OSError goes to the caller.
+    `newline` as open()'s (the classic tab: None; the new UI passes "" so a typed "\\r\\n" is written once).
+    `writer(cap, bytes)` given (the new UI's atomic write): the text's UTF-8 bytes as typed go through it instead."""
+    if writer is not None:
+        writer(cap, text.encode("utf-8"))
+    else:
+        cap.write_text(text, encoding="utf-8", newline=newline)
     problem = json_caption_problem(text) if is_json else ""
     if problem:
         return f"saved, but not valid JSON ({problem})", True
@@ -9890,14 +9934,26 @@ def build_dataset_tab(f: Form):
 
         def work():
             note = lambda t, f=None: look.__setitem__("progress", t)  # noqa: E731
-            if kind == "body":
-                device = str(f.w["body_device"].value or "cpu")
-                embed = lookfilter.body_embedder("models", device, progress=note)
-            else:
-                embed = lookfilter.face_embedder(progress=note)
-            scores = lookfilter.score_images(files, bases, embed, progress)
-            lookfilter.save_scores(folder, bases, scores, kind)
-            return scores
+            token = device = embed = None
+            try:
+                if kind == "body":
+                    device = str(f.w["body_device"].value or "cpu")
+                    why, token = look_gpu_claim(device)  # (the classic Score claim: refused while the GPU is held)
+                    if why:
+                        raise RuntimeError(why)
+                    embed = lookfilter.body_embedder("models", device, progress=note)
+                else:
+                    embed = lookfilter.face_embedder(progress=note)
+                scores = lookfilter.score_images(files, bases, embed, progress)
+                lookfilter.save_scores(folder, bases, scores, kind)
+                return scores
+            except BaseException as err:
+                raise lookfilter.shed_frames(err)  # noqa: B904 - (its frames would keep the body model alive)
+            finally:
+                embed = None  # noqa: F841 - (the last reference to the body model, before drop_body collects)
+                if token:  # (the body model's VRAM is given back before the claim goes: a free claim, a free GPU)
+                    lookfilter.drop_body("models", device)
+                look_gpu_release(token)
 
         timer = ui.timer(0.5, look_status)
         try:
@@ -27283,6 +27339,117 @@ def _hf_saved_login() -> bool:
     return modelcard.hub_token() is not None
 
 
+def ds_api(root: Path | None = None, dispose=None, fetch=None, hf_check: bool = True):
+    """What the new UI's Datasets routes call (Hooks.datasets, phase 5): the classic Dataset tab's functions bound to
+    one datasets folder (`root`; None: DATASETS_ROOT, looked up at each call). The Hugging Face zip calls always name
+    that folder to rulztrainer.hfzip (never None, which would mean hfzip's own DATASETS_ROOT). The new UI's tests and
+    its demo pass `dispose(folder) -> bool` (the Recycle Bin move of Delete dataset), `fetch(name, root, progress,
+    cancel, overwrite_changes)` (Download here) and hf_check=False (adding a zip asks Hugging Face nothing)."""
+    from types import SimpleNamespace
+
+    def root_() -> Path:
+        return Path(root) if root is not None else DATASETS_ROOT
+
+    def hf_list(digests: bool = False) -> list[dict]:
+        try:
+            return [s for s in (_hfzip().list_sources(root_(), digests=digests) or [])
+                    if isinstance(s, dict) and s.get("name")]
+        except Exception:  # noqa: BLE001 - as hf_sources: an unreadable list is no sources
+            return []
+
+    def hf_fetch(name: str, progress=None, cancel=None, overwrite_changes: bool = False):
+        if fetch is not None:
+            return fetch(name, root_(), progress, cancel, overwrite_changes)
+        return _hfzip().fetch_here(name, root=root_(), progress=progress, cancel=cancel,
+                                   overwrite_changes=overwrite_changes)
+
+    def hf_add(link: str, name: str, password: str) -> dict:
+        return _hfzip().add_source(link, name, password, root=root_(), check=hf_check)
+
+    def hf_password(name: str, text: str) -> str:
+        try:
+            _hfzip().set_password(name, text, root=root_())
+        except ValueError as e:
+            return hf_scrub(e)
+        except Exception as e:  # noqa: BLE001
+            return hf_scrub(f"Could not save it: {type(e).__name__}: {e}")
+        return ""
+
+    def hf_fetching_here() -> set[str]:
+        fn = getattr(_safe_hfzip(), "fetching", None)
+        try:
+            return {str(n).casefold() for n in (fn(root_()) if callable(fn) else ()) or ()}
+        except Exception:  # noqa: BLE001
+            return set()
+
+    def deleting(folder) -> bool:
+        with _upload_slots_lock:
+            return _real_key(folder) in _deleting_folders
+
+    return SimpleNamespace(
+        root=root_, base=lambda: ROOT,
+        listing=lambda extra, cdirs: dataset_list(extra, root=root_(), control_dirs=cdirs),
+        registered=lambda: registered_datasets(root_()), hf_list=hf_list,
+        hf_path=lambda name: hf_source_path({"name": name}, root_()),
+        can_delete=lambda path: dataset_can_delete(path, root_()), folder_stamp=_folder_stamp,
+        images=lambda folder, cdir="": list_dataset_images(str(folder), cdir),
+        videos=lambda folder, cdir="": list_dataset_images(str(folder), cdir, exts=set(VIDEO_EXTS)),
+        edit_pairs=lambda folder, cdir="", images=None: dataset_edit_pairs(folder, cdir, images),
+        media=lambda folder, cdir="": _ds_media(folder, cdir),
+        thumb=lambda img, folder: make_thumbs([Path(img)], Path(folder))[0],
+        caption_target=caption_target, write_caption=write_caption, json_archs=JSON_CAPTION_ARCHS,
+        create=lambda name: _relative(str(create_dataset(name, root_()))),
+        add=lambda path: add_picked_dataset_folder(path, root_()),
+        unregister=lambda path: unregister_dataset(path, root_()),
+        delete_refusal=lambda path: dataset_delete_refusal(path, root_()),
+        delete_info=lambda path: dataset_delete_info(path),
+        delete=lambda path: delete_dataset(path, root_(), dispose=dispose),
+        copy=lambda src, dest, progress=None, cancel=None: copy_into_dataset(src, dest, "", progress, cancel),
+        copying=lambda folder: _copy_count(folder) > 0, deleting=deleting,
+        write_guard=dataset_write_guard, upload_piece=write_upload_piece, clean_parts=clean_upload_parts,
+        slot_gone=UploadSlotGone, offset_error=UploadOffsetError, lasting=upload_error_is_lasting,
+        piece_max=UPLOAD_PIECE_MAX, file_exts=frozenset(DATASET_FILE_EXTS), image_exts=frozenset(IMAGE_EXTS),
+        hf_fetching=hf_fetching_here, hf_add=hf_add, hf_password=hf_password,
+        hf_remove=lambda name, delete_folder=False: _hfzip().remove_source(name, root=root_(),
+                                                                           delete_folder=delete_folder),
+        hf_fetch=hf_fetch, hf_run_uses=lambda path: hf_run_uses(path), hf_changed_error=hf_changed_here_error,
+        hf_scrub=hf_scrub, hf_kept=HF_KEPT, hf_remote_note=HF_REMOTE_PAGE_NOTE,
+        # ---- slice 2: Check dataset, the look filter (the models are made here: tests and the demo replace these)
+        check_load=lambda folder, cdir="": load_dataset_check(folder, cdir),
+        check_run=lambda folder, cdir, resolutions=None, progress=None, cancel=None: run_dataset_check(
+            folder, cdir, resolutions=resolutions, progress=progress, device="cpu", models_dir="models",
+            cancel=cancel),
+        look_face_embedder=lambda progress=None: lookfilter.face_embedder(progress=progress),
+        look_body_embedder=lambda device, progress=None: lookfilter.body_embedder("models", device,
+                                                                                  progress=progress),
+        gpu_claim=lambda device: look_gpu_claim(device), gpu_release=lambda token: look_gpu_release(token),
+        look_body_drop=lambda device: lookfilter.drop_body("models", device))
+
+
+def _ds_media(folder, cdir: str = "") -> tuple[list[Path], list[Path]]:
+    """(list_dataset_images(folder, cdir), the same for VIDEO_EXTS) from one walk of the folder (the new UI's list and
+    pictures page)."""
+    both = list_dataset_images(str(folder), cdir, exts=set(IMAGE_EXTS) | set(VIDEO_EXTS))
+    images = {e.lower() for e in IMAGE_EXTS}
+    return [p for p in both if p.suffix.lower() in images], [p for p in both if p.suffix.lower() not in images]
+
+
+def look_gpu_claim(device: str) -> tuple[str | None, str | None]:
+    """The look filter's Body scan takes its device as the classic Score and export does (sf_claim: the start lock,
+    sf_refusal, then scoreruns.claim), so training, the queue, the LoRA tester and intruder reduction see the GPU held
+    while it scans. (the refusal, None) or (None, the claim's token; None on the CPU, which needs no claim). Waits at
+    most 5 s for the start lock: never call it on the event loop. The classic look tab and the new UI both use it."""
+    if not str(device or "cpu").startswith("cuda"):
+        return None, None
+    return sf_claim(str(device))
+
+
+def look_gpu_release(token: str | None) -> None:
+    """Let look_gpu_claim's claim go (nothing for None)."""
+    if token:
+        scoreruns.release(token)
+
+
 def _key_stores() -> dict:
     """The new UI's key stores (rulztrainer/app/keystores.py): the real home and environment; the Civitai token goes
     through the same functions as the classic token box (each looked up when called)."""
@@ -27397,6 +27564,8 @@ def new_ui_hooks():
                  # ---- 4d slice 2: the real Hugging Face client and saved-login probe (only here; the probe answers a
                  # bool, the token it reads stays inside huggingface_hub), and Score sample folders
                  hf_api_factory=_hf_api_factory, hf_saved_login=_hf_saved_login, scorer=sf_api(),
+                 # ---- phase 5 (Datasets): the classic Dataset tab's functions (ds_api)
+                 datasets=ds_api(),
                  # ---- phase 7: the keys on the new Settings page (Hugging Face token file, the Civitai token through
                  # the classic token box's actions, the vastai CLI's key file); values never leave the stores
                  key_stores=_key_stores())

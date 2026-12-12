@@ -1,0 +1,212 @@
+// The Datasets place and the dataset page: reads and the actions that change the list (phase 5).
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { getJson, sendJson } from './api'
+import { draftStore } from './trainData'
+import { PAGE_SIZE, dsPath, errText, tick, type DatasetItem, type DatasetList, type Job, type LookData, type PicturesAnswer } from './datasetModel'
+import { JobStore, UploadStore, type UploadItem } from './datasetStore'
+
+// ---------------------------------------------------------------- the list
+
+export interface DatasetListState {
+  list: DatasetItem[] | null
+  root: string
+  error: string | null
+  loading: boolean
+  reload: () => void
+  /** Create under the Datasets folder: the new dataset's id, or an error text. */
+  create: (name: string) => Promise<{ id?: string; error?: string }>
+  /** Add a folder (or a draft-only row) to the list. */
+  add: (path: string) => Promise<{ id?: string; error?: string }>
+  /** Take a registry folder out of the list (the folder stays on disk). */
+  unlist: (id: string) => Promise<string | null>
+}
+
+export function useDatasetList(): DatasetListState {
+  const [st, setSt] = useState<{ list: DatasetItem[] | null; root: string; error: string | null; loading: boolean }>({ list: null, root: '', error: null, loading: true })
+  const seq = useRef(0)
+  const alive = useRef(true)
+  const take = useCallback((d: DatasetList) => setSt({ list: d.datasets ?? [], root: d.root ?? '', error: null, loading: false }), [])
+  const load = useCallback(() => {
+    const n = ++seq.current
+    getJson<DatasetList>('/api/v1/datasets')
+      .then((d) => { if (alive.current && n === seq.current) take(d) })
+      .catch((e: unknown) => { if (alive.current && n === seq.current) setSt((s) => ({ ...s, error: errText(e, 'The datasets could not be read'), loading: false })) })
+  }, [take])
+  useEffect(() => {
+    alive.current = true
+    load()
+    const onFocus = () => load()
+    window.addEventListener('focus', onFocus)
+    return () => {
+      alive.current = false
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [load])
+  const change = useCallback(async (path: string, body: unknown): Promise<{ id?: string; error?: string }> => {
+    try {
+      const r = await sendJson<{ id: string; datasets?: DatasetItem[] }>('POST', path, body)
+      seq.current++ // an older GET that is still out must not overwrite this answer
+      if (r.datasets) take({ datasets: r.datasets })
+      else load()
+      return { id: r.id }
+    } catch (e) {
+      return { error: errText(e) }
+    }
+  }, [load, take])
+  const create = useCallback((name: string) => change('/api/v1/datasets', { name }), [change])
+  const add = useCallback((path: string) => change('/api/v1/datasets/add', { path }), [change])
+  const unlist = useCallback(async (id: string): Promise<string | null> => {
+    try {
+      const r = await sendJson<{ datasets?: DatasetItem[] }>('POST', dsPath(id, '/unlist'))
+      seq.current++
+      if (r.datasets) take({ datasets: r.datasets })
+      else load()
+      // the server unticked it in the draft: the Train page's draft is read again
+      void draftStore.load()
+      return null
+    } catch (e) {
+      return errText(e)
+    }
+  }, [load, take])
+  return { ...st, reload: load, create, add, unlist }
+}
+
+// ---------------------------------------------------------------- is this a viewer on the PC itself
+
+interface LocalInfo {
+  local: boolean
+  native_dialog: boolean
+}
+let localPromise: Promise<LocalInfo> | null = null
+
+/** Forget what was read (tests). */
+export function forgetLocal(): void {
+  localPromise = null
+}
+
+/** Whether the native folder dialog is offered: `local` and `native_dialog` of the settings answer (as the Settings page). */
+export function useLocalViewer(): LocalInfo {
+  const [info, setInfo] = useState<LocalInfo>({ local: false, native_dialog: false })
+  useEffect(() => {
+    let dead = false
+    localPromise ??= getJson<{ local?: boolean; native_dialog?: boolean }>('/api/v1/settings')
+      .then((s) => ({ local: !!s.local, native_dialog: !!s.native_dialog }))
+      .catch(() => ({ local: false, native_dialog: false }))
+    void localPromise.then((v) => { if (!dead) setInfo(v) })
+    return () => { dead = true }
+  }, [])
+  return info
+}
+
+/** The native folder dialog (the Settings page's route): the chosen path, '' when none, or an error text. */
+export async function pickFolder(initial: string): Promise<{ path?: string; error?: string }> {
+  try {
+    const r = await sendJson<{ path?: string }>('POST', '/api/v1/settings/pick-folder', { initial })
+    return { path: r.path ?? '' }
+  } catch (e) {
+    return { error: errText(e) }
+  }
+}
+
+// ---------------------------------------------------------------- the pictures
+
+export interface PicturesState {
+  data: PicturesAnswer | null
+  /** The clock tick at which the request for `data` was made (a save answered after it is newer than the data). */
+  askedAt: number
+  error: string | null
+  loading: boolean
+  reload: () => void
+}
+
+/** One page of pictures (24 at a time). A newer request wins; the page shown stays while the next one loads. */
+export function usePictures(id: string, offset: number, enabled = true): PicturesState {
+  const [st, setSt] = useState<{ data: PicturesAnswer | null; askedAt: number; error: string | null; loading: boolean }>({ data: null, askedAt: 0, error: null, loading: true })
+  const seq = useRef(0)
+  const [again, setAgain] = useState(0)
+  useEffect(() => {
+    if (!enabled) return
+    const n = ++seq.current
+    const ac = new AbortController()
+    const askedAt = tick()
+    setSt((s) => ({ ...s, loading: true }))
+    getJson<PicturesAnswer>(dsPath(id, `/pictures?offset=${offset}&limit=${PAGE_SIZE}`), ac.signal)
+      .then((d) => { if (n === seq.current) setSt({ data: d, askedAt, error: null, loading: false }) })
+      .catch((e: unknown) => {
+        if (n !== seq.current || ac.signal.aborted) return
+        setSt((s) => ({ ...s, error: errText(e, 'The pictures could not be read'), loading: false }))
+      })
+    return () => ac.abort()
+  }, [id, offset, again, enabled])
+  const reload = useCallback(() => setAgain((t) => t + 1), [])
+  return { ...st, reload }
+}
+
+// ---------------------------------------------------------------- jobs
+
+export interface JobHandle {
+  job: Job | null
+  /** Follow a job by its id (the answer of the call that started it). */
+  track: (id: string) => void
+  cancel: () => Promise<string | null>
+  clear: () => void
+}
+
+/** Follow a JobStore (kept outside the page, or made for this component): the job it holds, and `onFinish` once when one ends. */
+export function useJobStore(store: JobStore, onFinish?: (j: Job) => void): JobHandle {
+  const job = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  const done = useRef(onFinish)
+  done.current = onFinish
+  useEffect(() => store.onFinish((j) => done.current?.(j)), [store])
+  return { job, track: (id) => store.track(id), cancel: () => store.cancel(), clear: () => store.clear() }
+}
+
+/** A job of this component only (a copy, a download): polled every second while it runs. */
+export function useJob(onFinish?: (j: Job) => void): JobHandle {
+  const store = useRef<JobStore | null>(null)
+  store.current ??= new JobStore()
+  const h = useJobStore(store.current, onFinish)
+  useEffect(() => () => store.current?.clear(), [])
+  return h
+}
+
+// ---------------------------------------------------------------- upload
+
+export interface UploadQueue {
+  items: UploadItem[]
+  add: (files: { name: string; size: number; slice(a: number, b: number): Blob }[]) => void
+  resume: (key: number) => void
+  cancel: (key: number) => void
+  cancelAll: () => void
+  clear: () => void
+  busy: boolean
+}
+
+/** The upload queue of a dataset (kept outside the page): `onDone` runs after each file arrives while this page is open. */
+export function useUploads(store: UploadStore, onDone: () => void): UploadQueue {
+  const snap = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  useEffect(() => {
+    store.setOnDone(onDone)
+    return () => store.setOnDone(() => undefined)
+  })
+  return { items: snap.items, busy: snap.busy, add: (f) => store.add(f), resume: (k) => store.resume(k), cancel: (k) => store.cancel(k), cancelAll: () => store.cancelAll(), clear: () => store.clear() }
+}
+
+// ---------------------------------------------------------------- look
+
+export function useLook(id: string, enabled: boolean, mode: 'face' | 'body' | null = null): { look: LookData | null; error: string | null; reload: () => void } {
+  const [st, setSt] = useState<{ key: string; look: LookData | null; error: string | null }>({ key: '', look: null, error: null })
+  const [again, setAgain] = useState(0)
+  const key = `${id}|${mode ?? ''}`
+  useEffect(() => {
+    if (!enabled) return
+    let dead = false
+    getJson<LookData>(dsPath(id, mode ? `/look?mode=${mode}` : '/look'))
+      .then((l) => { if (!dead) setSt({ key, look: l, error: null }) })
+      .catch((e: unknown) => { if (!dead) setSt((s) => ({ key, look: s.key === key ? s.look : null, error: errText(e, 'The look scores could not be read') })) })
+    return () => { dead = true }
+  }, [id, enabled, mode, key, again])
+  // what was read for another kind (or dataset) is not shown while this one loads
+  const mine = st.key === key
+  return { look: mine ? st.look : null, error: mine ? st.error : null, reload: useCallback(() => setAgain((t) => t + 1), []) }
+}
