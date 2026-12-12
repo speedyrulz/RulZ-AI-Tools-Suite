@@ -860,7 +860,8 @@ def demo_helper_text(*a, **k) -> str:
 
 
 def demo_helper_pictures(*a, **k) -> tuple[str, list]:
-    """The demo's Analyse faces & preview crops, Preview region maps and Preview reference faces: no face model."""
+    """The demo's Analyse faces & preview crops, Preview region maps, Preview reference faces and Scan dataset: no
+    face model, and no folder outside DIR is read."""
     return DEMO_NO_HELPER, []
 
 
@@ -1597,7 +1598,7 @@ def make_hooks(root: Path, info: dict | None = None, patch=None, fleet: bool = F
     # parity release slices E and F (Train helpers): no model loaded, nothing downloaded, presets kept in DIR
     for name in ("download_model", "download_files", "body_preview"):
         patch.setattr(webui, name, demo_helper_text)
-    for name in ("analyse_and_preview", "face_preview"):
+    for name in ("analyse_and_preview", "face_preview", "scan_dataset"):
         patch.setattr(webui, name, demo_helper_pictures)
     patch.setattr(webui, "PROBE_PRESETS_FILE", root / "configs" / "probe_presets.json")
     h.tester = demo_tester(root, webui)

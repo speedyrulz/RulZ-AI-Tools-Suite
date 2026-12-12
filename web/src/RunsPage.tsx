@@ -327,7 +327,7 @@ export function RunsPage() {
   const local = useLocalViewer().local
   const [importing, setImporting] = useState(false)
   const alive = useRef(true)
-  useEffect(() => () => { alive.current = false }, [])
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const settleImport = (job: ImportJob | null) => {
     if (!alive.current) return
     setImporting(false)

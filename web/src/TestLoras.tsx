@@ -6,7 +6,7 @@ import { ApiError, getJson } from './api'
 import { DASH_SVG, slotLook } from './compareModel'
 import * as I from './icons'
 import { HandNote, IntruderPanel } from './IntruderPanel'
-import { FILLED, Handoff, PC_FIRST, applyHandoff } from './intruderModel'
+import { FILLED, HAND_READ_FAILED, HAND_TARGET_CHANGED, Handoff, PC_FIRST, applyHandoff } from './intruderModel'
 import { navigate } from './nav'
 import { StateBadge } from './TestParts'
 import { formFits, pressStart, saveForm, savedForm, startSnap, subscribeStart } from './testStore'
@@ -59,23 +59,35 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
   const closeGuard = () => { if (!startSnap().inflight) onClose() }
   useModal(box, closeGuard)
 
-  // an intruder reduction's hand-off waits for the options read again (so its new files are listed), then fills the form
-  const handoff = useRef<Handoff | null>(null)
+  // an intruder reduction's hand-off is applied once, to the answer of the options read it asked for (so its new files are
+  // listed): it is marked when that read starts (opts.reload() returns nothing; `loading` turns true), applied to the
+  // first answer after it, and dropped with a note when that read fails or Run on changed meanwhile. Never applied later.
+  const handoff = useRef<{ h: Handoff; target: string; asked: boolean } | null>(null)
   const [handNote, setHandNote] = useState<HandNote | null>(null)
   const onHandoff = (h: Handoff) => {
     if (target !== PC) { setHandNote({ text: PC_FIRST, tone: 'warn' }); return }
-    handoff.current = h
+    handoff.current = { h, target, asked: false }
     setHandNote(null)
     opts.reload()
   }
+  useEffect(() => {
+    if (opts.loading && handoff.current) handoff.current.asked = true
+  }, [opts.loading])
+  useEffect(() => {
+    const p = handoff.current
+    if (!opts.error || !p?.asked) return
+    handoff.current = null
+    setHandNote({ text: `${HAND_READ_FAILED} ${opts.error}`, tone: 'warn' })
+  }, [opts.error])
 
   useEffect(() => {
     if (!data) { setSt(null); return }
     const f = savedForm()
     let next = formFits(f, ids, openStep) && f.state.target === data.target ? restoreState(f.state, data) : initialState(data)
-    if (handoff.current) {
-      const r = applyHandoff(next, data, handoff.current)
+    const p = handoff.current
+    if (p?.asked) {
       handoff.current = null
+      const r = p.target === data.target ? applyHandoff(next, data, p.h) : { refusal: HAND_TARGET_CHANGED }
       if ('state' in r) next = r.state
       setHandNote('state' in r ? { text: FILLED, tone: 'ok' } : { text: r.refusal, tone: 'warn' })
     }

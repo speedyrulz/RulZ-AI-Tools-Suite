@@ -345,6 +345,33 @@ def test_files_that_changed_since_the_plan_refuse_the_commit_and_the_plan_is_gon
     assert commit(world, p, confirm=True).json()["error"] == "plan_gone"
 
 
+def test_a_real_file_that_grew_or_vanished_after_the_plan_refuses_the_commit(tmp_path, monkeypatch):
+    real_uploads_of = rulz_fleet.uploads_of  # (before make_world replaces it)
+    for change in ("grow", "vanish"):
+        w = make_world(tmp_path, monkeypatch)
+        f = tmp_path / f"data-{change}.bin"
+        f.write_bytes(b"x" * 10)
+        orig_plan = w.fleet.plan
+
+        def plan_with_files(job, config, _f=f, _o=orig_plan, **kw):
+            entries = _o(job, config, **kw)
+            for e in entries:  # the size is recorded here, at plan time, as the real Fleet does
+                e["files"] = [{"path": str(_f), "size": _f.stat().st_size, "kind": "file"}]
+            return entries
+
+        w.fleet.plan = plan_with_files
+        monkeypatch.setattr(rulz_fleet, "uploads_of", real_uploads_of)  # the real one: echoes the recorded size
+        p = plan(w).json()
+        assert p["plan"] and p["uploads_hash"]
+        if change == "grow":
+            f.write_bytes(b"x" * 25)
+        else:
+            f.unlink()
+        r = commit(w, p, confirm=True)
+        assert r.status_code == 409 and r.json()["error"] == "plan_changed"
+        assert w.fleet.enqueued == []
+
+
 def test_an_unreadable_file_after_the_plan_is_a_changed_plan_not_a_silent_upload(world, monkeypatch):
     world.fleet.uploads = {"alice": [up("D:/data/a", 5)]}
     p = plan(world).json()

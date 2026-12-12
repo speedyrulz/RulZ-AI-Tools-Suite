@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import gc
 import io
+import re
 import secrets
 import sys
 import threading
@@ -48,6 +49,11 @@ PREVIEW_DIRS = {"crops": ("_crops", "crop_*.jpg"), "regions": ("_regions", "regi
 MY = "my:"  # a preset of your own: "my:<kind>:<name>"
 PRESET_KINDS = ("face", "body")
 NAME_MAX = 80
+# Jobs that cannot run side by side: the previews and the scan write the same face cache / faces.json and report through one
+# classic progress dict; the two downloads share the model cache. One running job per slot.
+SLOTS = {"crops": "check", "regions": "check", "faces": "check", "body": "check", "scan": "check", "model": "download", "files": "download"}
+REPLACED_NOTE = "A newer preview replaced these pictures."
+PRESET_LOCK = threading.Lock()  # (one read-modify-write of the presets file at a time, across every request)
 NO_GPU_CHECK = ("This server cannot check that the GPU is free, so it does not start work on one. Set the CPU, or use "
                 "the classic page.")
 LOCAL_NOTE = "Only from a browser on this PC."
@@ -90,17 +96,21 @@ class HelperJobs:
     def __init__(self, keep: float = KEEP_SECONDS, clock: Callable[[], float] = time.monotonic,
                  scrub: Callable[[str], str] | None = None):
         self.keep, self.clock = float(keep), clock
-        self.scrub = scrub or (lambda text: str(text)[:400])
+        self.scrub = scrub or (lambda text: str(text))
         self._jobs: dict[str, dict] = {}
         self._lock = threading.Lock()
 
-    @staticmethod
-    def _view(job: dict) -> dict:
+    def _view(self, job: dict) -> dict:
+        """What leaves the server: every text through the scrub (no token, no absolute path)."""
         out = {k: job[k] for k in ("id", "kind", "state", "progress", "text")}
+        out["text"] = self.scrub(str(out["text"]))
         if "result" in job:
-            out["result"] = job["result"]
+            res = dict(job["result"])
+            res["text"] = self.scrub(str(res.get("text", "")))
+            res["pictures"] = [{**p, "caption": self.scrub(str(p.get("caption", "")))} for p in res.get("pictures", [])]
+            out["result"] = res
         if "error" in job:
-            out["error"] = job["error"]
+            out["error"] = self.scrub(str(job["error"]))
         return out
 
     def _expire(self) -> None:
@@ -109,10 +119,14 @@ class HelperJobs:
             del self._jobs[jid]
 
     def running(self, kind: str) -> dict | None:
+        """The running job that holds kind's slot (a job of another kind of the same slot too), or None."""
         with self._lock:
-            for j in self._jobs.values():
-                if j["state"] == "running" and j["kind"] == kind:
-                    return self._view(j)
+            return self._holder(kind)
+
+    def _holder(self, kind: str) -> dict | None:
+        for j in self._jobs.values():
+            if j["state"] == "running" and SLOTS[j["kind"]] == SLOTS[kind]:
+                return self._view(j)
         return None
 
     def start(self, kind: str, work: Callable[[Context], Any], text: str = "") -> dict:
@@ -122,9 +136,15 @@ class HelperJobs:
             raise ValueError(f"unknown job kind {kind!r}")
         with self._lock:
             self._expire()
-            for j in self._jobs.values():
-                if j["state"] == "running" and j["kind"] == kind:
-                    raise Busy(self._view(j))
+            held = self._holder(kind)
+            if held is not None:
+                raise Busy(held)
+            if kind in PREVIEW_DIRS:  # (the new job writes the same picture names: the older ones no longer show theirs)
+                for old in self._jobs.values():
+                    if old["kind"] == kind:
+                        old["_pics"] = []
+                        if old.get("result") and old["result"].get("pictures"):
+                            old["result"] = {**old["result"], "pictures": [], "note": REPLACED_NOTE}
             job = {"id": secrets.token_hex(8), "kind": kind, "state": "running", "progress": 0.0,
                    "text": str(text)[:400], "_ended": 0.0, "_pics": []}
             self._jobs[job["id"]] = job
@@ -258,6 +278,33 @@ def thumb_bytes(path: Path, side: int = 256) -> bytes:
         return buf.getvalue()
 
 
+# ---------------------------------------------------------------- no absolute paths leave the server
+
+_QUOTED_PATH = re.compile(r"""(["'])(?:[A-Za-z]:[\\/]|\\\\|/)[^"'\r\n]*\1""")
+_WIN_PATH = re.compile(r"""(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\r\n"'<>|*?]*""")  # (up to the end of the line: a folder name may hold spaces)
+_UNC_PATH = re.compile(r"""\\\\[^\\/\s]+[\\/][^\r\n"'<>|*?]*""")
+_POSIX_PATH = re.compile(r"""(?<![\w:/.\\-])/(?:[^\s/"'<>]+/)+[^\s"'<>]*""")  # (two segments or more; not a URL's path)
+
+
+def scrub_paths(text: str, roots=()) -> str:
+    """Text without absolute paths: a path inside the app folder becomes relative to it, any other becomes <path>."""
+    out = str(text)
+    for root in roots:
+        if not root:
+            continue
+        parts = [re.escape(x) for x in re.split(r"[\\/]+", str(root).rstrip("\\/")) if x]
+        if len(parts) < 2:
+            continue
+        head = r"[\\/]+".join(parts)
+        pat = re.compile(r"(?<![\w.-])" + (r"[\\/]*" if str(root).startswith(("/", "\\")) else "") + head, re.IGNORECASE)
+        out = re.compile(pat.pattern + r"[\\/]+", re.IGNORECASE).sub("", out)
+        out = re.compile(pat.pattern + r"(?![\w-])", re.IGNORECASE).sub(".", out)
+    out = _QUOTED_PATH.sub(lambda m: f"{m.group(1)}<path>{m.group(1)}", out)
+    out = _UNC_PATH.sub("<path>", out)
+    out = _WIN_PATH.sub("<path>", out)
+    return _POSIX_PATH.sub("<path>", out)
+
+
 # ---------------------------------------------------------------- the routes
 
 
@@ -277,11 +324,13 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
         return fn
 
     def scrub(text: str) -> str:
+        """Every text that leaves the server: the classic scrub (no token, no signed address), then no absolute path."""
         fn = cl("hf_scrub")
         try:
-            return str(fn(text)) if fn is not None else str(text)[:400]
+            out = str(fn(text)) if fn is not None else str(text)[:400]
         except Exception:  # noqa: BLE001
-            return str(text)[:400]
+            out = str(text)[:400]
+        return scrub_paths(out, (app_root_or_none(),))
 
     def jobs() -> HelperJobs:
         with made:
@@ -293,6 +342,12 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
 
     def reply(data, status: int = 200) -> Response:
         return JSONResponse(data, status_code=status, headers=no_store)
+
+    def app_root_or_none() -> Path | None:
+        try:
+            return app_root()
+        except Exception:  # noqa: BLE001
+            return None
 
     def app_root() -> Path:
         """The app folder: the hooks' own first (the demo and tests point it into their folder), then webui's ROOT."""
@@ -316,7 +371,9 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
 
     def busy_answer(job: dict) -> Response:
         """409 `busy` with the running job, so the page can follow it instead of starting another."""
-        return reply({"error": "busy", "message": "That check is already running.", "job": job}, 409)
+        what = job.get("kind", "")
+        return reply({"error": "busy", "message": f"The {what} check is already running; wait for it to end (the previews and the scan run one at "
+                      f"a time, and so do the two downloads).", "job": job}, 409)
 
     # ---- the GPU, the classic Score claim
     def claim(device: str | None):
@@ -623,13 +680,14 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
         trigger, subject = str(form.get("trigger_word") or ""), str(form.get("probe_subject") or "")
         template = promptcheck.templatize(prompt, trigger, subject)
         save = need("save_probe_presets", "The probe presets")
-        presets = preset_file_load()
-        replaced = any(p["kind"] == kind and p["name"] == name for p in presets)
-        presets = [p for p in presets if not (p["kind"] == kind and p["name"] == name)]
-        presets.append({"name": name, "kind": kind, "template": template,
-                        "expect": str(form.get(f"probe_{kind}_expect") or "")})
-        if not save(presets):
-            raise ApiError(409, "save", "The probe presets file could not be written.")
+        with PRESET_LOCK:  # (load, change and write as one step: two saves at once keep both)
+            presets = preset_file_load()
+            replaced = any(p["kind"] == kind and p["name"] == name for p in presets)
+            presets = [p for p in presets if not (p["kind"] == kind and p["name"] == name)]
+            presets.append({"name": name, "kind": kind, "template": template,
+                            "expect": str(form.get(f"probe_{kind}_expect") or "")})
+            if not save(presets):
+                raise ApiError(409, "save", "The probe presets file could not be written.")
         return reply({**listing(), "key": f"{MY}{kind}:{name}", "replaced": replaced, "template": template,
                       "message": f"{'Replaced' if replaced else 'Saved'} the {kind} probe preset '{name}'"})
 
@@ -642,10 +700,11 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
         if not key.startswith(f"{MY}{kind}:"):
             raise ApiError(400, "bad_request", "Only a preset of your own can be deleted.")
         save = need("save_probe_presets", "The probe presets")
-        presets = preset_file_load()
-        kept = [p for p in presets if f"{MY}{p['kind']}:{p['name']}" != key]
-        if len(kept) != len(presets) and not save(kept):
-            raise ApiError(409, "save", "The probe presets file could not be written.")
+        with PRESET_LOCK:
+            presets = preset_file_load()
+            kept = [p for p in presets if f"{MY}{p['kind']}:{p['name']}" != key]
+            if len(kept) != len(presets) and not save(kept):
+                raise ApiError(409, "save", "The probe presets file could not be written.")
         return reply({**listing(), "message": f"Deleted the {kind} probe preset '{key.split(':', 2)[2]}'"})
 
     register_local_only("POST", f"/api/v1{BASE}/probe-presets")

@@ -3332,6 +3332,20 @@ after SAM 3 / NLF device (else the backend, score or list); Preview region maps 
 loss weights or the switch); Download / verify model after Model path (a repo or folder); Download now after the download
 format (single files); the preset select, with Save and Delete, under each probe prompt.
 
+### After the review (also 4.105.0)
+
+- One running job per slot, not per kind: the previews (crops, regions, faces, body) and the scan share the slot
+  `check` (they write the same face cache and report through webui's one progress dict); the two downloads share the
+  slot `download`. A start in a held slot answers 409 `busy` with the holding job, and its message names that job's
+  kind; the page shows the holder running on its own card.
+- A new preview of crops, regions or faces writes the same picture names, so the earlier jobs of that kind lose their
+  pictures: `result.pictures` becomes `[]`, `result.note` is "A newer preview replaced these pictures.", and their
+  picture route answers 404.
+- No absolute path leaves the server: every job text, progress text, error, result text and picture caption goes
+  through `hf_scrub`, then `scrub_paths` (a path inside the app folder becomes relative to it, any other absolute path
+  becomes `<path>`; an unquoted Windows or UNC path is cut to the end of its line, since folder names may hold spaces).
+- Saving and deleting a probe preset hold one module lock around the read, change and write of the presets file.
+
 ### Feature map rows this ticks
 
 Train > Dataset > Scan dataset; Train > Dataset > Analyse faces & preview crops; Train > Likeness > Preview reference

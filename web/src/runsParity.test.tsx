@@ -2,7 +2,7 @@
 // Parity release 4.105.0, the web part of slices C, D and G: Queue again on the Fleet (the plan step, the upload confirm, the
 // commit of exactly that plan), Import old runs on the Runs page, and the run page's honest line for a live vast.ai run
 // this PC's Fleet has no record of. Real components, a fake server (no network).
-import { act, createElement } from 'react'
+import { act, createElement, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueueAgainDialog } from './RunDialogs'
@@ -353,6 +353,20 @@ describe('Import old runs on the Runs page', () => {
     expect(s.posts('/api/v1/runs/import-old')).toHaveLength(1)
     await until(() => s.calls.filter((c) => c.path === '/api/v1/runs').length > before, 'the list read again')
     expect(importButton().disabled).toBe(false)
+  })
+
+  it('still settles under StrictMode\'s double mount (the alive flag is set again on the second mount)', async () => {
+    const s = runsServer(true)
+    let polled = 0
+    s.on('POST /api/v1/runs/import-old', { status: 202, body: { job: { id: 'j1', state: 'running', message: '', result: null } } })
+    s.on('GET /api/v1/runs/import-old/jobs/j1', () => ({ status: 200, body: { job: ++polled < 2 ? { id: 'j1', state: 'running', message: '', result: null } : { id: 'j1', state: 'done', message: 'Imported 1 earlier run(s) from the output folder', result: { local: 1, fleet: 0 } } } }))
+    install(s)
+    await mount(createElement(StrictMode, null, createElement(RunsPage)))
+    await until(() => !importButton().disabled, 'the button')
+    await click(importButton())
+    await until(() => toasts.length > 0, 'the notice')
+    expect(toasts[0][0]).toBe('Imported 1 earlier run(s) from the output folder')
+    await until(() => !importButton().disabled && importButton().textContent === 'Import old runs', 'the button back')
   })
 
   it('says "nothing new" in the server\'s words and does not read the list again for nothing', async () => {
