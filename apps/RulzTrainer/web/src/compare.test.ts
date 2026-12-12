@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { compareOption, labelFlags, tableData } from './compareChart'
 import { chartLines, KINDS, runLine } from './compareLines'
 import {
-  addEntry, cellAt, checkpoints, defaultStep, isRaceAnswer, lastStep, neighbourStep, parseRuns, personPrompt, pictureKey, pictureRows,
-  preselect, probeSteps, promptNote, removeEntry, runsSearch, slotLook
+  addEntry, cellAt, checkpoints, configLabel, configStateText, defaultStep, expandRace, isRaceAnswer, joinedName, lastStep, neighbourStep, notAddedText,
+  parsePartsOf, parseRuns, personPrompt, pictureKey, pictureRows, preselect, probeSteps, promptNote, removeEntry, runsSearch, slotLook, splitConfigId, voteKey
 } from './compareModel'
+import { compareHref } from './route'
 import { keepSlices, liveSignature, stillChanging } from './useCompare'
 import { identitySpecs, likenessSpecs, lossSpecs, sweepRegionSpecs } from './chartsModel'
 import { dashType } from './chartOptions'
@@ -45,6 +46,84 @@ describe('the runs in the address', () => {
     expect(addEntry(e, 'history:d')).toBe(e)
     const full = parseRuns(`?runs=${Array.from({ length: 12 }, (_, n) => `history%3Ar${n}`).join(',')}`).entries
     expect(addEntry(full, 'history:z')).toBe(full)
+  })
+})
+
+describe('race configurations', () => {
+  it('splits a configuration id on its last ~ and only for a legal name', () => {
+    expect(splitConfigId('history:abc~fast-lr')).toEqual({ parent: 'history:abc', name: 'fast-lr' })
+    expect(splitConfigId('history:abc~a+b.c')).toEqual({ parent: 'history:abc', name: 'a+b.c' })
+    expect(splitConfigId('history:abc')).toBeNull()
+    expect(splitConfigId('history:abc~')).toBeNull()
+    expect(splitConfigId('history:abc~bad name')).toBeNull()
+    expect(splitConfigId('~x')).toBeNull()
+  })
+  it('keeps a name like a+b.c through the address and back', () => {
+    const e = [{ id: 'history:r~a+b.c', slot: 2 }]
+    expect(runsSearch(e)).toBe('?runs=history%3Ar~a%2Bb.c:2')
+    expect(parseRuns(runsSearch(e)).entries).toEqual(e)
+    expect(parseRuns('?runs=history%3Ar~a+b.c').entries[0].id).toBe('history:r~a+b.c')
+    expect(compareHref(['history:r~a+b.c'])).toBe('/app/compare?runs=history%3Ar~a%2Bb.c')
+  })
+  it('writes and reads the split a page was opened for', () => {
+    expect(runsSearch([{ id: 'history:a', slot: 1 }], 'history:p')).toBe('?runs=history%3Aa:1&partsof=history%3Ap')
+    expect(runsSearch([], 'history:p')).toBe('?partsof=history%3Ap')
+    expect(parsePartsOf('?runs=history%3Aa:1&partsof=history%3Ap')).toBe('history:p')
+    expect(parsePartsOf('?runs=history%3Aa:1')).toBeNull()
+    expect(parseRuns('?runs=history%3Aa:1&partsof=history%3Ap').entries).toEqual([{ id: 'history:a', slot: 1 }])
+    expect(compareHref([], 'history:p')).toBe('/app/compare?partsof=history%3Ap')
+    expect(compareHref(['x~y'], 'history:p')).toBe('/app/compare?runs=x~y&partsof=history%3Ap')
+  })
+  it('puts a race\'s configurations in the free slots, in their order, skipping ones already there', () => {
+    const alone = expandRace(parseRuns('?runs=history%3Arace').entries, 'history:race', ['r~x', 'r~y', 'r~z'])
+    expect(alone.entries.map((e) => `${e.id}:${e.slot}`)).toEqual(['r~x:1', 'r~y:2', 'r~z:3'])
+    const start = parseRuns('?runs=history%3Aa,history%3Arace,history%3Ab').entries
+    const r = expandRace(start, 'history:race', ['r~x', 'r~y', 'history:a'])
+    expect(r.notAdded).toBe(0)
+    expect(r.entries.map((e) => `${e.id}:${e.slot}`)).toEqual(['history:a:1', 'r~x:2', 'history:b:3', 'r~y:4'])
+  })
+  it('stops at 12 columns and counts what was left out', () => {
+    const start = parseRuns(`?runs=${Array.from({ length: 10 }, (_, n) => `history%3Ao${n}`).join(',')},history%3Arace`).entries
+    const r = expandRace(start, 'history:race', ['r~a', 'r~b', 'r~c', 'r~d', 'r~e'])
+    expect(r.entries).toHaveLength(12)
+    expect(r.entries.filter((e) => e.id.startsWith('r~')).map((e) => e.id)).toEqual(['r~a', 'r~b'])
+    expect(r.notAdded).toBe(3)
+    expect(notAddedText(3)).toBe('3 more not added (12 columns at most)')
+  })
+  it('says a configuration\'s state in a few words, and which one goes on after the race', () => {
+    const c = (state: string, extra: object = {}) => ({ id: 'i', name: 'n', state, dropped_at: null, winner: false, ...extra }) as never
+    expect(configStateText(c('dropped', { dropped_at: 1200 }))).toBe('dropped at step 1,200')
+    expect(configStateText(c('winner', { winner: true }))).toBe('winner')
+    expect(configStateText(c('stopped'))).toBe('stopped')
+    expect(configStateText(c('alive'))).toBe('')
+    expect(configStateText(undefined)).toBe('')
+    expect(configLabel('My race', 'fast')).toBe('My race: fast')
+    expect(joinedName({ configs: [], after_race: 'joined:slow', note: null })).toBe('slow')
+    expect(joinedName({ configs: [], after_race: 'unattributed', note: null })).toBeNull()
+    expect(joinedName(null)).toBeNull()
+  })
+  it('files a configuration\'s votes under its own id, not the parent\'s record id', () => {
+    const a = { canonical: 'history:r~x', record: { id: 'parent-rec' }, race_config: { key: 'history:r~x', parent: 'history:r', name: 'x', state: 'alive' } } as unknown as StatusAnswer
+    expect(voteKey('history:r~x', a)).toBe('history:r~x')
+    expect(voteKey('history:r~x', { record: { id: 'parent-rec' } } as unknown as StatusAnswer)).toBe('history:r~x')
+    expect(voteKey('history:a', { record: { id: 'rec-a' } } as unknown as StatusAnswer)).toBe('rec-a')
+    expect(voteKey('history:a', null)).toBeNull()
+  })
+  it('says a configuration with no folder has an unknown state', () => {
+    expect(configStateText({ id: 'i', name: 'n', state: 'unknown', dropped_at: null, winner: false })).toBe('state unknown')
+  })
+  it('keeps a refused slice final, and a phone layout puts the not-added note after Add run', () => {
+    const slice = (over: object) => ({ answer: null, pictures: null, error: 'x', notFound: false, loaded: true, ...over }) as never
+    expect(stillChanging(slice({ refused: 'Not for a race configuration' }))).toBe(false)
+    expect(stillChanging(slice({}))).toBe(true)
+    const css = readFileSync(new URL('./compare.css', import.meta.url), 'utf8')
+    expect(css).toMatch(/\.cp-over \{[^}]*order: 5/)
+    expect(css).toMatch(/\.cp-notes\.cp-parts \{[^}]*margin: var\(--space-2\) var\(--space-5\)/)
+  })
+  it('keeps pictures that carry a racer: a configuration column\'s own', () => {
+    const p = pics([{ step: 100, images: [{ ...img('face', 1, 'u100'), racer: 'fast' } as never] }])
+    expect(pictureRows([p]).map((r) => r.key)).toEqual(['face|1|'])
+    expect(cellAt(p, pictureRows([p])[0], 100)).toMatchObject({ state: 'at', shown: 100 })
   })
 })
 

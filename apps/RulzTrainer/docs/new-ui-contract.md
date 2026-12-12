@@ -2303,3 +2303,226 @@ are raisers, `HF_HUB_OFFLINE=1` (env_for) and `huggingface_hub.constants.HF_HUB_
 `demo.json` `score_run` is a finished scoring of two experiment runs (made-up scores, a real workbook). A scoring start
 runs nothing (`demo_score_launch`: the run ends as failed, saying so). `tests/test_demo_isolation.py` calls every route
 with the network closed (name lookups and non-loopback connects raise) and `webui.ROOT` replaced by a raiser.
+
+## Phase 4, release 4e: race configurations as Compare columns (server slice 1)
+
+Code: `rulztrainer/app/subruns.py`. Tests: `tests/test_race_columns.py`.
+
+### Ids
+
+A race configuration's id is `<race canonical>~<name>`, e.g. `history:race-lowdrop-20261129-210000~lr_low`. The page
+URL-encodes it like any id (`+` becomes `%2B`). A name is race.py's `NAME_RE` (`[A-Za-z0-9_.+-]{1,40}`). It may not
+be only dots, end in a dot, or be a Windows device name (`CON`, `nul.txt`, `COM1` ...). A name given twice in one race,
+or two names that differ only in case (`A` and `a`), are dropped (all copies). Plain run ids never hold `~`, so an id is split on its last `~`, and its parent must be a
+plain id. The parent part is the canonical id the Runs list uses (`history:` when a record exists). An id built from a
+`local:` id resolves too, and answers the `history:` canonical. The known names come from the held status's
+`race.names`, else `race.json`, else the record's `probe_raw.names`, else the config's `race_configs`. An unknown
+name, a parent that is not a race, a Fleet or queue parent, or any data the code cannot read answers 404 `run`.
+
+### The gate
+
+`Resolver.resolve(id)` gives None for a configuration id. Only `resolve(id, allow_subrun=True)` builds one.
+`Resolver.refuses(id)` and `Resolver.get(id, allow_subrun)` turn "a real configuration on a route that does not take
+one" into **409 `race_config`**, "Not for a race configuration: open the race itself." The routes that take one are
+`GET /runs/{id}`, `/status`, `/pictures`, `/config`, `/saved`, `/files/...` and `/kept/...`, plus
+`POST /runs/{id}/comfyui`, `GET /compare/scale`, `GET /compare/settings` and `GET /compare/race-parts`.
+
+Every other route refuses one. Routes in runroutes, runactions and actions answer 409: stop, kill, race drop and pick,
+rename, trim, report, log, maps, zips, likeness.xlsx, race-configs, to-draft, remove, and queue-again (refused per
+id). Routes in other files answer their own 404. The live run topics answer "missing". Slice 2 (below) opens the
+Compare tools to configurations; the routes that take one there are listed in "Slice 2: the Compare tools".
+
+### What a configuration shows
+
+- **`GET /runs/{id}`**: the parent's summary with `id` set to the configuration id, `step` set to its own step (null
+  when unknown, never the race's), `state` set to its own state, and `race_config` added. All actions are false.
+  - The state is mapped from `race_config.state`: alive -> `running`, dropped -> `stopped`, stopped -> `stopped`,
+    finished -> `finished`, winner and unknown -> the race's own state. `/status` answers the same `state`; the
+    guards still use the race's live state.
+- **`/status`**: `canonical` is the configuration id, and `race_config` is
+  `{parent, name, key, state, dropped_at, winner, after_race}`.
+  - `status` keeps only `stage`, `total`, `done`, `error`, `run_id`, `stage_since` and the resolution fields.
+  - Its `step` is the configuration's own step.
+  - `probes`, `samples`, `face_scores` and `saved` keep only the configuration's own entries.
+  - `clock` is `clock_racers[name]`.
+  - It has no `race`, losses, grad norms, step times or lr, and no activity line.
+  - `record` is made per request and never written anywhere. Its `id` is the parent's, because the kept folder,
+    the status match and the label look it up by id; the configuration's own key is `race_config.key`.
+  - `record.label` is `<race label>: <name>`. `probes` and `probe_raw` are this configuration's, with
+    `probe_raw.names` set to `[]` and `racer` removed.
+  - `record.probe_images` is the configuration's kept pictures. `clock` is its clock. `identity` and `sweeps` are
+    empty, and `maps` is dropped.
+  - `config_all` holds its settings. Without settings (an old record, or settings that cannot be made), `config`
+    keeps only the race's scoring fields (`probe_ema`, `body_score`, the scale spans, curves and face weight), so
+    `/compare/scale` rescores it as the race was scored.
+  - The record and the settings are made only when a route needs them: `/files` and `/kept` use the attribution
+    alone. A failure while making the settings leaves the configuration open with no settings.
+- **`/pictures`**: only its pictures, `racer` removed.
+- **`/files`**: only the files attributed to it: its pictures under `probes/` and `samples/`, and its top-level
+  `.safetensors` files. No log, status, config, maps or race.json.
+- **`/kept`**: only the files in its own `probe_images`.
+- **`/saved`**: only its LoRA files. `states` is `[]` and every ZIP is null.
+- **`/comfyui`**: a row is copied only when every one of its files is attributed to the configuration.
+- **`/config`** and **`/compare/settings`**: its settings, made the way `trainer._race_finish` makes the winner's
+  `<job>_winner.yaml`. The steps:
+  1. Take `race.variant_configs(TrainConfig(record config_all or the held config.yaml))`.
+  2. Find its row, then set `race=False`, `race_configs=[]`, `race_warmup_probes=0`, `race_patience_drop=False` and
+     `race_drop_lowest=True`.
+  3. A config without `race_configs` (an older race) takes the row from the race block's settings text.
+  4. Nothing else changes (the experiment fields stay, as in `<job>_winner.yaml`).
+  5. A record that keeps only a subset of the config and has no folder gives no settings (`/config` 404).
+
+### Network paths
+
+A record's `job_dir` (or, without one, its job name) is checked by its text before anything is resolved, stat'ed or
+read (`runs.network_path`, the 4d rule): on Windows only a drive path (`C:\...`) is looked up, never UNC (`\\host`,
+`//host`), device or NT forms (`\\?\`, `\\.\`, `\??\`), rooted (`\x`) or relative text. This holds for plain runs
+too (`Resolver.history_index`, `webui.history_job_dir`).
+
+### Attribution
+
+Attribution follows the names trainer.py writes:
+
+- **Pictures** are `<name>_stepNNNNNN_...` while the race runs, and `stepNNNNNN_...` after it.
+- **Adapter files** are named `<job>_<name>` plus an optional tail: `_dropped`, `_final`, `_NNNNNN[_rK]` or
+  `_best[_face|_body][_<key>]`. After the race they are `<job>`, `<job>_NNNNNN` or `<job>_best...`. An expert file has
+  `_high_noise` or `_low_noise` at the end.
+- **A file that can be read more than one way belongs to nobody.** Examples: names `a` and `a_000300`; a name `000300`
+  next to the run's step 300; a name `dropped` or `final`.
+
+The after-race files and pictures **join the winner** (`after_race: "joined:<name>"`) only when all of these hold in
+the persisted race state (status.json `race`, or race.json):
+
+- `winner` is a known name;
+- `follow` is present and false;
+- `drop_lowest` is true and `patience` is present and the integer 0;
+- `alive` is `[winner]`;
+- `last` is the winner when given;
+- the record, if any, has per-configuration series.
+
+Anything else is `"unattributed"`: a relay, keep-all (no-drop or patience), a race stopped before its decision, a
+record whose folder is gone, or an old import. A shared relay best file is nobody's.
+
+### New routes
+
+- **`GET /runs/{id}/race-configs`** answers
+  `{"configs": [{"id", "name", "state", "dropped_at", "winner"}], "after_race": "joined:<name>" | "unattributed",
+  "note"}`. For a run that is not a race it answers 404 `not_race`. `state` is one of:
+  - `winner`;
+  - `finished` (a relay's or a no-drop race's configuration that trained all its steps);
+  - `dropped` (`dropped_at` is its own step);
+  - `alive` (live);
+  - `stopped`;
+  - `unknown` (no race state kept: a record without its folder).
+
+  `note` is "After the race: not split per configuration" when the after-race data exists but is unattributed.
+- **`GET /compare/race-parts?run=<id>`** answers `{"group", "split", "ids", "missing": [{"part", "why": "not
+  downloaded"}]}`. The run may be a part, or a configuration of a part. For a run that is not a part of a Fleet split
+  it answers 404 `not_split`.
+  - In `ids`, a part with two or more configurations gives its configuration ids, and a one-row part gives its plain
+    id.
+  - Parts are joined on the split id. `rulz_fleet.plan(split=N)` writes `split: {"id": "<job>-<12 hex>", "parts":
+    [...]}` on each entry and its pending record. `history.import_fleet_runs` copies it as `fleet_group` and
+    `fleet_split`.
+  - `VAST_IMPORT_VERSION` is unchanged, so a record imported before this release has no split id. It is joined only
+    through its Fleet record (`source.key`), with the Fleet records of the same group that have no split id either.
+
+### Demo
+
+`demo.json` `races` has three entries:
+
+- `lowdrop`: a finished lowest-drop race. `lr_high` is dropped at 100 and `lr_mid` at 200. `lr_low` wins and trains
+  on to 400 with the run's own names.
+- `relay`: a finished relay. `a_fast` finishes, `b_slow` wins, and there is no after-race data.
+- `split`: group `split-race` with two downloaded vast.ai parts. `split-race_hi` is a plain run. `split-race_part2`
+  is a race of `lo` (dropped) and `mid` (the winner).
+
+All three come with pictures, probes, clocks and LoRA files in the trainer's names.
+
+### Slice 2: the Compare tools
+
+Tests: `tests/test_race_tools.py`. Each tool below takes a configuration id and uses only what is attributed to the
+configuration, both in its listing and again when it runs (a key, file or picture of another configuration, of the
+race's unattributed data, or of the after-race data of a configuration that did not join it answers as a file that
+is not there). A dropped configuration's `_dropped` file is its own. The joined winner also owns the after-race files.
+
+Routes that take a configuration id: `GET /compare/blind/options`, `POST /compare/blind`, `GET /compare/votes`,
+`GET /compare/average/options`, `POST /compare/soup`, `POST /runs/{id}/ema`, `POST /compare/soup-run/check`,
+`POST /compare/soup-run`, `POST /compare/score-folders/check`, `POST /compare/score-folders`, `GET`/`POST
+/runs/{id}/card`, `GET /runs/{id}/card/files/...`, `POST /runs/{id}/card/upload/plan`, `POST /runs/{id}/card/upload`,
+`GET /runs/{id}/card/upload/jobs/{jid}`, `GET /tests/options`, `POST /tests/check` and `POST /tests`. A bad name
+(`..`, `CON`, an unknown name) answers 404 `run`, as in slice 1.
+
+- **Blind compare and votes.** A configuration's pairs are made from its own kept pictures. Its vote key, the `run` of
+  `votes.probe_item`, is `<race record id>~<name>` (e.g. `race-lowdrop-20261129-210000~lr_low`): a namespace of its
+  own, so the race's old votes (its record id) stay the race's and two configurations of one race at one step are two
+  sides. `GET /compare/votes?runs=<configuration id>` lists the votes under that key. A vote row of such a key is named
+  `<race label>: <name> step N` (on the classic panel too). No vote is ever pruned for having no record of its own:
+  the only way votes go is `POST /compare/votes/clear`.
+- **Average now.** `GET /compare/average/options` lists the configuration's own files and, under `checkpoints`, its
+  own step saves (`<job>_<name>_NNNNNN`, plus the run's `<job>_NNNNNN` for the joined winner). Keys are
+  `<configuration id>::<file>`. Where the soup goes:
+  - All files of ONE configuration: the race's folder as `<job>_<name>_soup_plain.safetensors` (the next free name,
+    `-2`, `-3`, ...), with the configuration ids in its provenance. It is then the configuration's own file (its result
+    URL is under the configuration id).
+  - Files mixing configurations of one race (or a configuration and the race's own files): the race's own soup,
+    `<job>_soup_plain[-N].safetensors`, in no column (its URL and `rulztrainer_soup_owner` are the race's). The 202
+    answer has `"note": "This soup mixes configurations, so it is in the race's own files, not in a column."`, and the
+    finished job's `result.note` is the same text, also first in `result.text`.
+  - A configuration's file first with files of other runs: the 4d rule (the first file's run folder: the race's), under
+    the race's own name, never a configuration's (`note` says it is in the race's own files). Any other first file:
+    the 4d rule as before (`note` null).
+  - The race's own `<job>_soup_plain` and `<job>_posthoc_ema_...` files are nobody's.
+  - **Names read one way.** In a race's folder an output takes only a name that `subruns.adapter_owner` reads one way,
+    as its configuration's (or, for the race's own output, as nobody's): with configurations `a` and `a_soup_plain`,
+    `<job>_a_soup_plain` reads as both, so `a`'s soup is `<job>_a_soup_plain-2`. When none of the names (up to `-1000`)
+    reads one way the request answers 409 `refused` with the reason, and nothing is written. The same holds for
+    post-hoc EMA names and for the race's own soup and EMA.
+- **Post-hoc EMA** (`POST /runs/{configuration id}/ema`) averages only the configuration's step saves, written as
+  `<job>_<name>_posthoc_ema_<tag>.safetensors` (the next free name read one way; nothing is replaced). A picked file of
+  another configuration answers 409 `refused`; one step save is too few (409).
+- **The soup run.** Built from the first file's run's settings (the 4d rule): for a configuration its settings (slice
+  1's `/config`: a plain run, race keys off), with the job name `<job>_<name>-soup` unless a name is given when every
+  file is that configuration's. When the files are not all the first configuration's (other configurations, the
+  race's own files, other runs), the settings are still the first configuration's but the job name is the race's
+  `<job>-soup`, and the check answer's `notes` say whose settings are used ("These files are not all <label>'s: the
+  soup run uses its settings (the first file's), under the race's name."). Refused with a reason in the answer's
+  `refusal` when any file is a relay race's configuration ("A relay race's configuration shares one line of training
+  ..."), or when the configuration's settings cannot be made. The race's `config.yaml` is never used for a
+  configuration.
+- **A race that is running now.** Its configurations are refused by Average now, post-hoc EMA, the soup run (409
+  `state`, as for any running run), the model card (409) and Score sample folders (the row's reason "This run is
+  running now."; the start is refused). Test LoRAs is the exception, as it is for an ordinary run: it takes the saved
+  files of a run training now (below).
+- **Score sample folders.** A configuration's row counts and scores only its own pictures of the race's `probes/`.
+  The spec gets `"racers": {"<row name>": {"racer": "<name>", "names": [every known name], "after": <joined winner>}}`
+  (only when a configuration is scored), and the scorer is called with `--racer=<row name>=<name>|<names>|<0 or 1>`.
+  The scorer itself keeps the pictures of that name by slice 1's rule (a name read two ways is nobody's) and takes the
+  `<name>_` prefix off before it reads the kind and the step. Its settings and references come from the
+  configuration's settings; `refs.from` may be a configuration id. References are still looked up only as plain drive
+  paths (`C:\...`) on Windows.
+- **The model card.** A configuration's card is `card/_configs/<name>/` in the race's folder (a namespace of its own:
+  no name, `images` or `IMAGES` or `README.md` included, can land on the race card's own entries), with a lock of its
+  own per (job folder, name); on Windows the name part of the lock ignores case, as the folder does. Its files,
+  pictures, scores (its own `likeness.jsonl` rows) and starting values (the trigger word from its settings) are its
+  own. The race's own card never deletes, lists, serves or uploads `card/_configs/` (only its own files and
+  `images/`). An upload job of a configuration is found only under its id.
+- **Test LoRAs.** A configuration's row offers its own files with keys `cfg:<name>|run:<race record id>::<file>` (on
+  an instance `cfg:<name>|job:<job>::<file>`). On this PC its config is its settings, written once per content to
+  `<tests folder>/_race_configs/<name>-<hash>.yaml` (presets and the LoRA's layout follow it). The file is written
+  only when a test is checked or started; `GET /tests/options` names it and writes nothing (its presets come from the
+  settings in memory). Pick this file labels the race's record for a `<race record id>~<name>` contestant, with the
+  configuration's label (`<race label>: <name>`) when the contestant has none. The contestant also gets `scale_dir`,
+  the race's folder: its settings file is not in it, and `loratest` reads the likeness scale (`likeness.jsonl`) from
+  `scale_dir` when given, else from the config's folder. On an instance the test reads the race's settings (the job's
+  `config.yaml` there), so a configuration that differs from the race in anything a test may read is refused with a
+  reason ("test its files on this PC"): only the race's own `race*` keys and the race groups that shape training alone
+  (LR & optimizer, Timesteps & loss, LoRA start, Data & augmentation, LoRA Isolation, Self-training, Seed, plus
+  `lora_dropout`; never a field `remoterender.RECIPE_FIELDS` names as changing a render: `subruns.test_ignores`) may
+  differ; any other key (`int8_backward`, `nvfp4_backward`, `fused_lora`, one added later ...) refuses. The picked file is checked again when a test is checked or started. Its contestant `run_id`
+  is `<race record id>~<name>`. A race training now is offered as any run training now is (Test LoRAs has no running
+  check: it takes the saved files), and its configuration is found again at the check and the start by the race's
+  record, or by its job folder when the race has no record yet (`dir:<job>`).
+- **Experiments.** Configuration ids never enter the pooled history or `_experiments.json`: a race tagged as an
+  experiment arm is one run of it (`history:<id>`), never its configurations, and a configuration id is no
+  experiment name (404).

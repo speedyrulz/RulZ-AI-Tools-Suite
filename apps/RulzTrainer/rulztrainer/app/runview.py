@@ -228,7 +228,11 @@ def status_answer(run: Run, hooks: Hooks, cpu: bool = True) -> dict:
     status = clean_status(raw, folder) if raw is not None else None
     state, interrupted = run_state(run, raw, live)
     activity = None
-    if live and folder is not None and hooks.run_activity is not None and raw is not None:
+    sub = getattr(run, "subrun", False)  # a race configuration: the race's activity line is not its own
+    if sub:  # its own state (subruns.RaceConfigRun.run_state); live() stays the race's for the guards
+        state = run.run_state(state)
+        interrupted = interrupted and state not in ("finished", "stopped")
+    if live and not sub and folder is not None and hooks.run_activity is not None and raw is not None:
         try:
             cpu_pct = hooks.job_cpu_percent() if (cpu and hooks.job_cpu_percent is not None) else None
             act = hooks.run_activity(folder, raw, time.time(), cpu_pct)
@@ -240,7 +244,8 @@ def status_answer(run: Run, hooks: Hooks, cpu: bool = True) -> dict:
     return {"id": run.id, "canonical": run.canonical, "kind": run.kind, "state": state, "interrupted": interrupted,
             "where": where_of(run), "files": folder is not None and raw is not None, "status": status,
             "record": _record_view(run.record), "activity": activity,
-            "notes": notes_of(hooks, raw, live), **({"queued": True} if queue_config is not None else {})}
+            "notes": notes_of(hooks, raw, live), **({"queued": True} if queue_config is not None else {}),
+            **({"race_config": dict(run.info)} if sub else {})}
 
 
 def _holds(run: Run, raw: dict) -> bool:
@@ -360,8 +365,11 @@ def pictures_answer(run: Run, hooks: Hooks) -> dict:
                     img["score"] = score
                 images.append(img)
             out_samples.append({"step": int(step), "summary": summary, "images": images})
-    out = {"source": "folder", "probes": out_probes, "samples": out_samples,
-           "newest": _newest(run, folder, by_name, hooks)}
+    newest = _newest(run, folder, by_name, hooks)
+    own = getattr(run, "own_file", None)
+    if getattr(run, "subrun", False) and own is not None:  # a race configuration: its own sample pictures only
+        newest = [n for n in newest if own(f"samples/{n['name']}")]
+    out = {"source": "folder", "probes": out_probes, "samples": out_samples, "newest": newest}
     out["rev"] = _hash(out)
     return out
 
@@ -565,6 +573,9 @@ def saved_answer(run: Run, hooks: Hooks) -> dict:
     if raw is not None and run.record is not None and not _holds(run, raw):
         raw = None
     loras = hooks.job_loras(folder) if hooks.job_loras is not None else []
+    sub = getattr(run, "subrun", False)
+    if sub:  # a race configuration: only the files attributed to it (subruns.adapter_owner), no states, no ZIPs
+        loras = [(p, s) for p, s in loras if run.own_file(Path(p).name)]
     scores = _saved_probe_scores(raw)
     groups = []
     rows = hooks.group_job_loras(loras) if hooks.group_job_loras is not None else \
@@ -573,6 +584,8 @@ def saved_answer(run: Run, hooks: Hooks) -> dict:
         files = []
         for p in row["files"]:
             p = Path(p)
+            if sub and not run.own_file(p.name):
+                continue
             try:
                 st = p.stat()
             except OSError:
@@ -596,6 +609,9 @@ def saved_answer(run: Run, hooks: Hooks) -> dict:
             except OSError:
                 pass
             states.append({"name": rel, "size": size})
+    if sub:
+        return {"groups": groups, "states": [], "zips": dict(empty["zips"]),
+                "comfyui": bool(groups) and not hooks.instance()}
     has_logs = (Path(folder) / "status.json").is_file()
     zips = {"loras": _zip_url(run, "loras") if loras else None,
             "logs": _zip_url(run, "logs") if has_logs else None,
@@ -625,6 +641,8 @@ def config_answer(run: Run) -> dict | None:
     """{"config", "missing", "changed"}; None when the run has no settings here."""
     from rulztrainer import history as H
 
+    if getattr(run, "subrun", False):  # a race configuration: its own settings, never the parent's (subruns.py)
+        return run.settings_view()
     if run.kind == "queue":
         cfg = dict(run.entry().get("config") or {})
         missing: list[str] = []

@@ -286,6 +286,17 @@ describe('Average: Seed soup', () => {
     await click(button('Test LoRAs', q('[aria-label="Averaging job"]')))
     expect(spy.tested).toEqual(['history:a'])
   })
+  it('shows a mixed soup\'s note once (it is first in the result text and also in `note`)', async () => {
+    const NOTE = "This soup mixes configurations, so it is in the race's own files, not in a column."
+    const s = averageServer()
+    s.on('POST /api/v1/compare/soup', { job: 'j1', note: NOTE }, 202)
+    s.on('GET /api/v1/compare/average/jobs/j1', JOB('done', { result: { file: 'job_soup_plain.safetensors', url: '/x', saved: '/y', text: `${NOTE} Averaged 2 files at rank 32.`, report: {}, note: NOTE } }))
+    await mountAverage(s)
+    await click(goButton())
+    await click(button('Average now', dialog()))
+    await until(() => text('[aria-label="Averaging job"]').includes('job_soup_plain.safetensors'), 'the result')
+    expect(text('[aria-label="Averaging job"]').split('not in a column').length).toBe(2)
+  })
   it('needs two files, and shows another averaging job busy with its progress', async () => {
     const s = new Server()
     s.on('GET /api/v1/compare/average/options', () => ({ status: 200, body: OPTIONS(true) }))
@@ -339,6 +350,14 @@ describe('Average: probe-selected soup run', () => {
     expect(document.querySelector('.rz-dialog')).toBeNull()
     expect(text('[aria-label="Probe-selected soup run"]')).toContain('Started the soup run.')
     expect(q<HTMLAnchorElement>('[aria-label="Probe-selected soup run"] a').getAttribute('href')).toBe('/app/runs/history%3Anew')
+  })
+  it('shows the check\'s notes line (whose settings a mixed soup run uses)', async () => {
+    const s = averageServer()
+    s.on('POST /api/v1/compare/soup-run/check', { ...CHECK, notes: ['The soup run uses the settings of My race: fast.'] })
+    await mountAverage(s)
+    await click(button('Soup run'))
+    await until(() => text('[aria-label="Check"]').includes('uses the settings of My race: fast'), 'the notes')
+    expect(text('[aria-label="Check"]').split('uses the settings of').length).toBe(2)
   })
   it('disables Start now and Add to queue with the reasons the check gives, and shows a refusal', async () => {
     const s = averageServer()

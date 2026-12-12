@@ -126,6 +126,43 @@ describe('average', () => {
     expect(soupDestination(o, keys)).toMatchObject({ file: 'job-a_soup_plain.safetensors' })
     expect(soupDestination(o, [])).toBeNull()
   })
+  describe('where a seed soup goes in a race', () => {
+    const file = (id: string, name: string) => ({ key: `${id}::${name}`, name, kind: 'final', step: null, expert: null, size: 1, modified: 1, url: '' })
+    const run = (id: string, label: string, job: string, name = 'x.safetensors') => ({ id, label, job, ok: true, reason: null, live: false, checkpoints: [], files: [file(id, name)] })
+    const race = (): AvgOptions => ({
+      ...opts(),
+      runs: [
+        run('history:r', 'My race', 'job'),
+        run('history:r~fast', 'My race: fast', 'job_fast'),
+        run('history:r~slow', 'My race: slow', 'job_slow'),
+        run('history:b', 'Run B', 'job-b')
+      ]
+    })
+    const key = (id: string) => `${id}::x.safetensors`
+    it('puts files of one configuration in its own folder name, in its column', () => {
+      expect(soupDestination(race(), [key('history:r~fast')])).toMatchObject({ file: 'job_fast_soup_plain.safetensors', column: true, race: false, note: null })
+    })
+    it('puts files that mix a race\'s configurations in the race\'s own files, in no column', () => {
+      const d = soupDestination(race(), [key('history:r~fast'), key('history:r~slow')])
+      expect(d).toMatchObject({ file: 'job_soup_plain.safetensors', column: false, race: true, label: 'My race' })
+      expect(d?.note).toContain('not in a column')
+    })
+    it('does the same for a configuration and the race\'s own file, in either order', () => {
+      const a = soupDestination(race(), [key('history:r'), key('history:r~fast')])
+      const b = soupDestination(race(), [key('history:r~fast'), key('history:r')])
+      expect(a).toMatchObject({ file: 'job_soup_plain.safetensors', column: false, race: true })
+      expect(b).toMatchObject({ file: 'job_soup_plain.safetensors', column: false, race: true })
+      expect(a?.note).toContain('mixes configurations')
+    })
+    it('never names a configuration when a configuration\'s file comes first and other runs follow', () => {
+      const d = soupDestination(race(), [key('history:r~fast'), key('history:b')])
+      expect(d).toMatchObject({ file: 'job_soup_plain.safetensors', column: false, race: true })
+      expect(d?.note).toContain('not in a column')
+    })
+    it('keeps the first file\'s run for ordinary runs', () => {
+      expect(soupDestination(race(), [key('history:b'), key('history:r~fast')])).toMatchObject({ file: 'job-b_soup_plain.safetensors', column: false, race: false, note: null })
+    })
+  })
   it('reads rank as typed: blank only where it means the inputs\' rank, 0 is exact, at most 4096', () => {
     expect(parseRank('', true)).toEqual({ ok: true, value: null })
     expect(parseRank('', false).ok).toBe(false)

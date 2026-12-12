@@ -116,13 +116,74 @@ def picture_files(folder: str | Path, limit: int | None = None) -> list[Path]:
     return out
 
 
-def collect(run: str, folder: str | Path, pattern: re.Pattern | None = None) -> list[Picture]:
-    """The pictures in a run folder (sub-folders included: picture_files), in step and then name order."""
+# ------------------------------------------------------------ one configuration of a race (--racer)
+# A race's probes/ folder holds every configuration's pictures, named <name>_stepNNNNNN_... while it races and
+# stepNNNNNN_... after it (trainer._image_prefix). --racer NAME=<configuration>|<every known name>|<1: the after-race
+# pictures are this one's> scores only that configuration's pictures (the rule of rulztrainer/app/subruns.image_owner:
+# a name read two ways is nobody's), with the <name>_ prefix taken off before the kind and the step are read (a
+# configuration named face_hi or step5 is not a face picture or step 5).
+_RACER_STEP = re.compile(r"step\d{6}_")
+_RACER_NAME = re.compile(r"[A-Za-z0-9_.+-]{1,40}")
+
+
+def racer_of(filename: str, names) -> str | None:
+    """The configuration a probe picture's file name says it is of: a known name, "" for an unprefixed one, None for
+    anything else or a name read two ways (subruns.image_owner's rule)."""
+    base = Path(str(filename)).name
+    hits = [n for n in names if base.startswith(n + "_") and _RACER_STEP.match(base, len(n) + 1)]
+    if len(hits) == 1:
+        return hits[0]
+    if hits:
+        return None
+    return "" if _RACER_STEP.match(base) else None
+
+
+def parse_racer(text: str) -> tuple[str, dict]:
+    """"NAME=racer|a,b,c|1" -> (NAME, {"racer", "names", "after"}); ValueError for anything else."""
+    name, sep, rest = text.partition("=")
+    parts = rest.split("|")
+    if not sep or len(parts) != 3 or parts[2] not in ("0", "1"):
+        raise ValueError(f"--racer {text!r}: NAME=configuration|name,name,...|0 or 1")
+    names = [n for n in parts[1].split(",") if n]
+    good = lambda n: bool(_RACER_NAME.fullmatch(n)) and n.strip(".") != ""  # noqa: E731 (no dot-only name)
+    if not good(parts[0]) or parts[0] not in names or not all(good(n) for n in names):
+        raise ValueError(f"--racer {text!r}: a configuration among its known names")
+    return name.strip(), {"racer": parts[0], "names": names, "after": parts[2] == "1"}
+
+
+def racer_arg(name: str, racer: dict) -> str:
+    """The --racer value of a run (sf_command): NAME=racer|names|after."""
+    return f"{name}={racer['racer']}|{','.join(racer['names'])}|{1 if racer.get('after') else 0}"
+
+
+def racer_keeps(path: Path, racer: dict | None) -> bool:
+    if racer is None:
+        return True
+    owner = racer_of(path.name, racer["names"])
+    return owner is not None and (owner == racer["racer"] or (owner == "" and bool(racer.get("after"))))
+
+
+def racer_unprefixed(path: Path, racer: dict | None) -> Path:
+    if racer is not None and path.name.startswith(racer["racer"] + "_") and \
+            _RACER_STEP.match(path.name, len(racer["racer"]) + 1):
+        return path.with_name(path.name[len(racer["racer"]) + 1:])
+    return path
+
+
+def racer_files(folder: str | Path, racer: dict | None, limit: int | None = None) -> list[Path]:
+    """picture_files of a folder, only one configuration's when `racer` is given (the check counts the same)."""
+    return [p for p in picture_files(folder, limit) if racer_keeps(p, racer)]
+
+
+def collect(run: str, folder: str | Path, pattern: re.Pattern | None = None, racer: dict | None = None) -> list[Picture]:
+    """The pictures in a run folder (sub-folders included: picture_files), in step and then name order; racer: only
+    that race configuration's (the prefix taken off for the kind and the step)."""
     root = Path(folder)
     if not root.is_dir():
         raise FileNotFoundError(f"{run}: no folder {root}")
-    files = picture_files(root)
-    out = [Picture(run, str(p), p.relative_to(root).as_posix(), kind_of(p, root), step_of(p, pattern)) for p in files]
+    files = racer_files(root, racer)
+    out = [Picture(run, str(p), p.relative_to(root).as_posix(), kind_of(racer_unprefixed(p, racer), root),
+                   step_of(racer_unprefixed(p, racer), pattern)) for p in files]
     out.sort(key=lambda q: (q.step is None, q.step or 0, q.rel))
     if not out:
         raise FileNotFoundError(f"{run}: no pictures in {root}")
@@ -143,9 +204,11 @@ def parse_run(text: str) -> tuple[str, str]:
 
 def score(face_refs: list[str], body_refs: list[str], baseline: str | Path | None, runs: list[tuple[str, str]],
           models_dir: str | Path = "models", device: str = "cuda:0", face_provider: str = "cpu",
-          gold: bool | str = True, step_pattern: str = "", progress=None) -> dict:
+          gold: bool | str = True, step_pattern: str = "", progress=None, racers: dict | None = None) -> dict:
     """Score every picture: {"pictures": [Picture as dict], "refs": {...}, "runs": [names]}; progress(text,
-    fraction). gold: the gold face recognizer, "adaface" (True) or "facenet"; False / "" for none."""
+    fraction). gold: the gold face recognizer, "adaface" (True) or "facenet"; False / "" for none. racers: {run name:
+    parse_racer's dict} for a run that is one configuration of a race."""
+    racers = racers or {}
     gold = "adaface" if gold is True else (str(gold).lower() if gold else "")
     from . import bodyanchor, bodysim, facesim
     from .bodysim import WINDOW_MIN_SCORE_COVER
@@ -166,7 +229,7 @@ def score(face_refs: list[str], body_refs: list[str], baseline: str | Path | Non
         if name in names or name == BASELINE:
             raise ValueError(f"Two runs are named {name!r}: give each its own name (name=folder)")
         names.append(name)
-        pics += collect(name, folder, pattern)
+        pics += collect(name, folder, pattern, racers.get(name))
     faces = [p for p in pics if p.kind != "body"]
     bodies = [p for p in pics if p.kind != "face"]
     refs: dict = {"face": [], "body": []}
@@ -672,9 +735,16 @@ def main(argv=None) -> int:
     ap.add_argument("--status", default="", help="a status.json to keep current (the WebUI's Score sample folders "
                                                  "run: state, progress, the summary at the end)")
     ap.add_argument("--stop-file", default="", help="stop when this file appears (between two pictures)")
+    ap.add_argument("--racer", action="append", default=[], metavar="NAME=CONFIG|NAMES|AFTER",
+                    help="score only one race configuration's pictures of run NAME (its known names comma-separated; "
+                         "AFTER 1: the unprefixed after-race pictures are its own)")
     a = ap.parse_args(argv)
     if not a.run:
         ap.error("give at least one --run NAME=FOLDER")
+    try:
+        racers = dict(parse_racer(r) for r in a.racer)
+    except ValueError as e:
+        ap.error(str(e))
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     status = StatusFile(a.status, a.stop_file) if a.status else None
     try:
@@ -682,7 +752,8 @@ def main(argv=None) -> int:
             status.check_stop()  # (a stop asked before the models load: nothing is loaded)
         result = score(a.face_refs, a.body_refs, a.baseline or None, [parse_run(r) for r in a.run], a.models_dir,
                        a.device, a.face_provider, "" if a.no_gold else a.gold, a.step_pattern,
-                       progress=status.progress if status else None)
+                       progress=status.progress if status else None,
+                       **({"racers": racers} if racers else {}))  # (only for a race configuration's run)
         if status:
             status.write("saving", "Writing the spreadsheet...", None)
         out = export(result, a.out, a.face_weight)

@@ -1698,8 +1698,13 @@ class Fleet:
             mine = {"base"} | {names.index(n) for n in rows if n in names}
             return [f for f in files if owners.get(f["dest"], {"base"}) & mine]
 
+        # a split's own id (release 4e): the group is the job name and can be used again by a later split, so its
+        # parts are joined on this id, kept on every part's entry, Fleet record and imported history record, with the
+        # names of all its parts (the ones never downloaded are listed as missing)
+        split_tag = {"id": f"{job}-{uuid.uuid4().hex[:12]}", "parts": [name for name, _ in plans]} if split else None
         return [dict(base, id=entry_id or uuid.uuid4().hex[:10], job=name, race_rows=rows,
-                     group=job if split else None, **({"files": own(rows)} if files else {}))
+                     group=job if split else None, **({"split": dict(split_tag)} if split_tag else {}),
+                     **({"files": own(rows)} if files else {}))
                 for name, rows in plans]
 
     def enqueue(self, job: str = "", config: dict | None = None, entries: list[dict] | None = None, **options):
@@ -1798,6 +1803,7 @@ class Fleet:
             if live is not None:  # observe() makes the run's record from it in this tick, an ended one's too
                 live.setdefault("pending", {})[entry["job"]] = {
                     k: v for k, v in (("entry", entry["id"]), ("group", entry.get("group")),
+                                      ("split", entry.get("split")),
                                       ("download", entry.get("download")), ("label", entry.get("label")),
                                       ("send", entry.get("send")), ("continued_from", entry.get("continued_from")),
                                       ("continues", entry.get("continues")),
@@ -2046,6 +2052,7 @@ class Fleet:
                 if live is not None:
                     live.setdefault("pending", {})[entry["job"]] = {
                         k: v for k, v in (("entry", entry["id"]), ("group", entry.get("group")),
+                                          ("split", entry.get("split")),
                                           ("download", entry.get("download")), ("label", entry.get("label")),
                                           ("send", entry.get("send")), ("continued_from", entry.get("continued_from")),
                                           ("continues", entry.get("continues")),

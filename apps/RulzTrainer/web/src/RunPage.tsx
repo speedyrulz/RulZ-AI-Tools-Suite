@@ -15,6 +15,7 @@ import * as I from './icons'
 import { ApiError, runPath, sendJson } from './api'
 import { COMPARE_READY, compareHref, replaceRunAddress, RUNS_HREF, runHref, View, VIEWS, VIEW_LABEL } from './route'
 import { navigate } from './nav'
+import { isRaceAnswer } from './compareModel'
 import { useSnapshot } from './store'
 import { useGpus, useRunPictures, useRunRoute, useRunsList, useRunStatus } from './useRuns'
 import { toast } from './toast'
@@ -81,6 +82,8 @@ export function RunPage({ id, view }: { id: string; view: View }) {
   const isLive = state === 'running'
   const row = list.data?.runs.find((r) => r.id === canonical || r.id === id)
   const queueRow = list.data?.queue.waiting.find((w) => w.id === canonical || w.id === id)
+  // a race: the list's flag, its live race state, or its kept settings
+  const isRace = !!row?.race || !!answer?.status?.race || isRaceAnswer(answer ?? null)
   const pictures = useRunPictures(canonical ?? id, (view === 'overview' || view === 'pictures') && !!answer && state !== 'queued')
   const maps = useRunRoute<MapsAnswer>(canonical ?? id, '/maps', view === 'maps' && !!answer && state !== 'queued')
   const savedForMenu = useRunRoute<SavedAnswer>(canonical ?? id, '/saved', !!answer?.files && state !== 'queued', false)
@@ -209,6 +212,11 @@ export function RunPage({ id, view }: { id: string; view: View }) {
                   <I.X className="rz-icon" aria-hidden />Kill
                 </button>
               </>
+            )}
+            {isRace && COMPARE_READY && answer && (
+              <button type="button" className="rz-btn rz-btn--secondary" title="Put every configuration of this race side by side in Compare" onClick={() => navigate(compareHref([answer.canonical]))}>
+                <I.GitCompare className="rz-icon" aria-hidden />Compare configurations
+              </button>
             )}
             {moreItems.length > 0 && <PopMenu label="More actions" icon="More" items={moreItems} />}
           </div>

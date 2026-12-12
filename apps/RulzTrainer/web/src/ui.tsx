@@ -40,7 +40,7 @@ export interface MenuItem {
 }
 
 /** A button that opens a menu (ARIA menu pattern: arrows, Home/End, Escape returns focus to the button). */
-export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string; /** A button with this text instead of the icon button. */ text?: string; /** The menu opens above its button. */ up?: boolean }) {
+export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string; /** A button with this text instead of the icon button. */ text?: string; /** The menu opens above its button. */ up?: boolean; /** Called when the menu is opened. */ onOpen?: () => void }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const btn = useRef<HTMLButtonElement>(null)
@@ -87,11 +87,11 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
       }}
     >
       {props.text ? (
-        <button ref={btn} type="button" className="rz-btn rz-btn--secondary" aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={(e) => { e.stopPropagation(); setOpen(!open) }}>
+        <button ref={btn} type="button" className="rz-btn rz-btn--secondary" aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={(e) => { e.stopPropagation(); if (!open) props.onOpen?.(); setOpen(!open) }}>
           <Icon className="rz-icon" aria-hidden />{props.text}
         </button>
       ) : (
-        <button ref={btn} type="button" className={`rz-iconbtn${props.small ? ' rz-iconbtn--sm' : ''}`} aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={(e) => { e.stopPropagation(); setOpen(!open) }}>
+        <button ref={btn} type="button" className={`rz-iconbtn${props.small ? ' rz-iconbtn--sm' : ''}`} aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={(e) => { e.stopPropagation(); if (!open) props.onOpen?.(); setOpen(!open) }}>
           <Icon className="rz-icon" aria-hidden />
         </button>
       )}
