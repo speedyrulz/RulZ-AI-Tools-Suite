@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Chart } from './Chart'
+import { useKept } from './kept'
 import { buildOption } from './chartOptions'
 import {
   bleedRows, Column, configLabel, gradSpecs, gradSummary, identityChips, identitySpecs, Left, likenessSpecs, LOSS_WATCH_COLUMNS, lossSpecs, lossWatchLine, Metric,
@@ -73,9 +74,10 @@ function Section(props: { title: string; sub?: string; right?: React.ReactNode; 
   )
 }
 
-export function DataTable(props: { label: string; columns: Column[]; rows: TableRow[]; pageSize?: boolean }) {
-  const [sort, setSort] = useState<{ key: string; desc: boolean } | null>(null)
-  const [page, setPage] = useState(0)
+export function DataTable(props: { label: string; columns: Column[]; rows: TableRow[]; pageSize?: boolean; /** Where the sort and page are kept for the next visit (a run's id and the table). */ keep?: string }) {
+  const kk = props.keep ?? `table:${props.label}`
+  const [sort, setSort] = useKept<{ key: string; desc: boolean } | null>(`${kk}:sort`, null)
+  const [page, setPage] = useKept(`${kk}:page`, 0)
   const sorted = useMemo(() => sortRows(props.rows, sort?.key ?? null, sort?.desc ?? false), [props.rows, sort])
   const p = props.pageSize === false ? { rows: sorted, pages: 1, page: 0 } : pageOf(sorted, page)
   return (
@@ -149,13 +151,16 @@ function raceRows(st: NonNullable<StatusAnswer['status']>): TableRow[] {
   })
 }
 
+const ALL_METRICS: Set<Metric> = new Set<Metric>(['combined', 'face', 'body'])
+
 export function ChartsView({ answer, job }: { answer: StatusAnswer; job: string }) {
   const st = answer.status
   const record = answer.record
   const mode = useXMode()
   const [smooth, setSmooth] = useState(readSmooth)
-  const [metrics, setMetrics] = useState<Set<Metric>>(new Set<Metric>(['combined', 'face', 'body']))
-  const [cfg, setCfg] = useState(0)
+  const kept = `run:${answer.canonical}:charts`
+  const [metrics, setMetrics] = useKept<Set<Metric>>(`${kept}:metrics`, ALL_METRICS)
+  const [cfg, setCfg] = useKept(`${kept}:cfg`, 0)
   const src = (st ?? record ?? {}) as Record<string, unknown>
   const kind = raceKindOf(st, record)
   const raceNames = (st?.race?.names ?? []).join(', ')
@@ -297,7 +302,7 @@ export function ChartsView({ answer, job }: { answer: StatusAnswer; job: string 
       {st && lw && (
         <Section title="Per-image loss watch" sub="Verdict per training image">
           <p className="cv-sum rz-tnum">{lossWatchLine(lw as Parameters<typeof lossWatchLine>[0])}</p>
-          {(lw.rows ?? []).length > 0 && <DataTable label="Per-image loss watch" columns={LOSS_WATCH_COLUMNS} rows={lw.rows ?? []} />}
+          {(lw.rows ?? []).length > 0 && <DataTable keep={`run:${answer.canonical}:loss`} label="Per-image loss watch" columns={LOSS_WATCH_COLUMNS} rows={lw.rows ?? []} />}
         </Section>
       )}
 
@@ -336,7 +341,7 @@ export function ChartsView({ answer, job }: { answer: StatusAnswer; job: string 
               )}
             </>
           )}
-          {rw && (rw.rows ?? []).length > 0 && <DataTable label="Region watch" columns={REGION_WATCH_COLUMNS} rows={rw.rows ?? []} />}
+          {rw && (rw.rows ?? []).length > 0 && <DataTable keep={`run:${answer.canonical}:region`} label="Region watch" columns={REGION_WATCH_COLUMNS} rows={rw.rows ?? []} />}
         </Section>
       )}
 

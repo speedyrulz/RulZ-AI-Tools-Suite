@@ -2,11 +2,24 @@
 // one test read again while it changes, and the Pick download followed to its end.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, getJson, sendJson } from './api'
+import { KeptCache } from './kept'
 import {
   CHECK_MS, CheckAnswer, Debounce, Draft, DownloadState, ListedTest, TestOptions, TestView, draftSig, pollDelay, testPath, waitingForCopy
 } from './testsModel'
 
 const msg = (e: unknown): string => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'The request failed')
+
+/** The last answer of each test page read, by test (and the list of earlier tests, and the options of a target): back on the page it is drawn at once and read again. */
+const viewKeep = new KeptCache<TestView>()
+const listKeep = new KeptCache<ListedTest[]>()
+const optsKeep = new KeptCache<TestOptions>()
+
+/** Tests: forget what the Test pages keep for their next visit. */
+export function forgetTestKeep(): void {
+  viewKeep.clear()
+  listKeep.clear()
+  optsKeep.clear()
+}
 
 export function optionsUrl(runs: string[], steps: Record<string, number>, target: string): string {
   const q = [`runs=${runs.map(encodeURIComponent).join(',')}`]
@@ -18,15 +31,22 @@ export function optionsUrl(runs: string[], steps: Record<string, number>, target
 
 /** The options of a target (runs, files, presets, GPUs). A new target or run list clears the answer first, so nothing of the old target stays on screen. */
 export function useTestOptions(runs: string[], steps: Record<string, number>, target: string): { data: TestOptions | null; error: string | null; loading: boolean; reload: () => void } {
-  const [st, setSt] = useState<{ key: string; data: TestOptions | null; error: string | null }>({ key: '', data: null, error: null })
+  const ok = optionsUrl(runs, steps, target)
+  const [st, setSt] = useState<{ key: string; data: TestOptions | null; error: string | null }>(() => {
+    // the kept options of this target and these runs (back from another tab) are drawn at once and read again
+    const k = optsKeep.get(ok)
+    return { key: k ? `${target}|${runs.join(',')}|0` : '', data: k ?? null, error: null }
+  })
   const [again, setAgain] = useState(0)
   const key = `${target}|${runs.join(',')}|${again}`
   const stepsRef = useRef(steps)
   stepsRef.current = steps
   useEffect(() => {
     let dead = false
-    getJson<TestOptions>(optionsUrl(runs, stepsRef.current, target))
-      .then((d) => { if (!dead) setSt({ key, data: d, error: null }) })
+    const url = optionsUrl(runs, stepsRef.current, target)
+    const g = optsKeep.begin(url)
+    getJson<TestOptions>(url)
+      .then((d) => { optsKeep.put(url, g, d); if (!dead) setSt({ key, data: d, error: null }) })
       .catch((e: unknown) => { if (!dead) setSt({ key, data: null, error: msg(e) }) })
     return () => { dead = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -80,12 +100,16 @@ export function useCheck(draft: Draft | null): CheckState {
 }
 
 export function useTestsList(limit = 40): { tests: ListedTest[]; error: string | null; loaded: boolean; reload: () => void } {
-  const [st, setSt] = useState<{ tests: ListedTest[]; error: string | null; loaded: boolean }>({ tests: [], error: null, loaded: false })
+  const [st, setSt] = useState<{ tests: ListedTest[]; error: string | null; loaded: boolean }>(() => {
+    const k = listKeep.get(String(limit))
+    return { tests: k ?? [], error: null, loaded: k != null }
+  })
   const [again, setAgain] = useState(0)
   useEffect(() => {
     let dead = false
+    const g = listKeep.begin(String(limit))
     getJson<{ tests: ListedTest[] }>(`/api/v1/tests?limit=${limit}`)
-      .then((d) => { if (!dead) setSt({ tests: d.tests, error: null, loaded: true }) })
+      .then((d) => { listKeep.put(String(limit), g, d.tests); if (!dead) setSt({ tests: d.tests, error: null, loaded: true }) })
       .catch((e: unknown) => { if (!dead) setSt((o) => ({ ...o, error: msg(e), loaded: true })) })
     return () => { dead = true }
   }, [limit, again])
@@ -116,8 +140,11 @@ export const backoffMs = (fails: number): number => Math.min(60000, 5000 * 2 ** 
 
 /** One test, read again as pollDelay says (2 s while one of This PC runs, 5 s for an instance's, fewer and slower once it ended and only its copy is awaited) while the page is visible. A failed read keeps the last good view, says so, and tries again after a growing wait; a 404 after a good read says the test is gone. */
 export function useTestView(where: string, id: string): TestState {
-  const [st, setSt] = useState<Omit<TestState, 'reload'>>({ view: null, error: null, notFound: false, loaded: false, refreshError: null, gone: false, polling: false, gaveUp: false })
-  const viewRef = useRef<TestView | null>(null)
+  const [st, setSt] = useState<Omit<TestState, 'reload'>>(() => {
+    const k = viewKeep.get(`${where}/${id}`)
+    return { view: k ?? null, error: null, notFound: false, loaded: k != null, refreshError: null, gone: false, polling: false, gaveUp: false }
+  })
+  const viewRef = useRef<TestView | null>(st.view)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const seq = useRef(0)
   const fails = useRef(0)
@@ -134,8 +161,11 @@ export function useTestView(where: string, id: string): TestState {
       wait(5000)
       return
     }
+    const ck = `${where}/${id}`
+    const g = viewKeep.begin(ck)
     getJson<TestView>(testPath(where, id))
       .then((v) => {
+        viewKeep.put(ck, g, v)
         if (seq.current !== n) return
         viewRef.current = v
         fails.current = 0
@@ -149,6 +179,7 @@ export function useTestView(where: string, id: string): TestState {
         if (seq.current !== n) return
         const had = viewRef.current
         if (e instanceof ApiError && e.status === 404) {
+          viewKeep.dropIf(ck, g)
           setSt((o) => ({ ...o, view: o.view, error: had ? null : msg(e), notFound: !had, gone: !!had, refreshError: null, loaded: true, polling: false, gaveUp: false }))
           return
         }
@@ -161,10 +192,12 @@ export function useTestView(where: string, id: string): TestState {
   }
 
   useEffect(() => {
-    viewRef.current = null
+    // the kept view of this test (back from another tab) is drawn at once and read again; another test's never is
+    const k = viewKeep.get(`${where}/${id}`)
+    viewRef.current = k ?? null
     fails.current = 0
     tries.current = 0
-    setSt({ view: null, error: null, notFound: false, loaded: false, refreshError: null, gone: false, polling: false, gaveUp: false })
+    setSt({ view: k ?? null, error: null, notFound: false, loaded: k != null, refreshError: null, gone: false, polling: false, gaveUp: false })
     read.current()
     const vis = () => { if (document.visibilityState === 'visible') read.current() }
     document.addEventListener('visibilitychange', vis)

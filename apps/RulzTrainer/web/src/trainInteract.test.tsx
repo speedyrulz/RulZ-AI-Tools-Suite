@@ -247,6 +247,30 @@ describe('the race rows editor', () => {
     expect(text().value).toBe('')
     expect(draftStore.getSnapshot().unsent).toEqual({})
   })
+  it('fills a grid of racers with the base values, and asks before it touches the rows already there (slice L)', async () => {
+    const s = new Server(raceDraft('t3grid'))
+    install(s)
+    await mount(RACE)
+    const btn = (sel: string) => q<HTMLButtonElement>(sel)
+    await click(btn('[data-act="grid"]'))
+    await click(q('.rg__group summary'))
+    await click(q('[data-grid-key="learning_rate"] [role="checkbox"]'))
+    await click(btn('[data-act="grid-create"]'))
+    // one row is there already: nothing is sent until the person chooses
+    expect(s.patches).toHaveLength(0)
+    expect(document.querySelectorAll('[aria-label^="Name of configuration"]')).toHaveLength(1)
+    await click(btn('[data-act="grid-add"]'))
+    await until(() => document.querySelectorAll('[aria-label^="Name of configuration"]').length === 4, 'the three new racers after the old one')
+    expect((byLabel('Name of configuration 1') as HTMLInputElement).value).toBe('c1')
+    expect(byLabel('Name of configuration 2')).toBeTruthy()
+    await advance(400)
+    await until(() => s.patches.length >= 1, 'the PATCH of the rows')
+    const rows = s.patches.at(-1)!.set!.race_configs as { name: string; learning_rate?: number }[]
+    expect(rows).toHaveLength(4)
+    expect(rows[0].name).toBe('c1')
+    expect(rows.slice(1).map((r) => r.name)).toEqual(['r2', 'r3', 'r4'])
+    expect(rows.slice(1).every((r) => r.learning_rate === s.draft.values.learning_rate)).toBe(true)
+  })
   it('ends on the draft rows after blur when the server skipped the rows', async () => {
     const s = new Server(raceDraft('t3b'))
     s.onPatch = () => {

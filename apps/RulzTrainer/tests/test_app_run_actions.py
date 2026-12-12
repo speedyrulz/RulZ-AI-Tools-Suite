@@ -455,4 +455,5 @@ def test_without_the_lock_two_queue_agains_both_add(world, machine, monkeypatch)
 
 
 def test_none_of_the_new_routes_is_local_only():
-    assert not any("to-draft" in p or "queue-again" in p for _, p in security.LOCAL_ONLY_ROUTES)
+    assert not any("to-draft" in p or p.endswith("/runs/queue-again") for _, p in security.LOCAL_ONLY_ROUTES)
+    # (the Fleet's plan and commit, release 4.105.0, may upload files of this PC: those two are, test_parity_runs.py)

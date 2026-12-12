@@ -229,6 +229,18 @@ sends the run to an instance you have or one you rent, with a preview of every s
 instance appear in the Runs list and on the run page with live status and log through the Fleet's connection, with
 **Stop run** and **Download now**. Stop instance and Stop run also work from a phone (with a confirm); rent, start,
 destroy and adding an ssh key work only from a browser on this PC, and a destroy asks you to type the instance id.
+Since 4.105.0 the new UI has everything the classic UI has. Compare's **Test LoRAs** gains **Intruder
+reduction** (its results go straight into a test); Send's bucket box signs in to Hugging Face, lists your buckets,
+makes a private one and saves your default; **Queue again** can queue on the Fleet (a plan of the uploads first,
+nothing sent before you confirm); the Runs list has **Import old runs**; and the Train page's helper buttons sit
+beside the settings they check: Scan dataset (also in Guided), Analyse faces & preview crops, Preview reference
+faces, Check body references, Preview region maps, Download / verify model, Download now and the probe prompt
+presets. Instance cards have **Open the instance's WebUI**.
+Every file and folder box has **Browse**, the block setting has one tick box per block with presets, the
+Training settings show the classic readouts and shortcuts (epochs, alpha, clean-end presets, sample size), Guided
+has **Suggest prompts** and the race editor has **Fill a grid** and the race-length line. A bar under the top bar
+shows the GPUs and memory on every page, and switching tabs keeps what each page showed (an open run or dataset,
+filters, the list) instead of loading it again.
 For everything else, use the classic UI at `/`, which works
 exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`

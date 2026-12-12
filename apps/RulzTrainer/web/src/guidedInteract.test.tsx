@@ -9,7 +9,7 @@ import { forgetRecipes } from './guideCalls'
 import { VIEW_KEY } from './guideModel'
 import { TrainPage } from './TrainPage'
 import { draftStore, forgetFetched } from './trainData'
-import { guidedDraftFixture, guidedSchemaFixture, optionsFixture, recipesFixture, summaryFixture } from './trainFixtures'
+import { guidedDraftFixture, guidedSchemaFixture, optionsFixture, recipesFixture, setting, summaryFixture } from './trainFixtures'
 import type { Draft, RecipeList, Summary } from './trainTypes'
 
 const held = vi.hoisted(() => ({ state: null as unknown }))
@@ -25,6 +25,8 @@ class Server {
   recipes: RecipeList = JSON.parse(JSON.stringify(recipesFixture))
   summary: Summary
   gets: string[] = []
+  /** The sample prompts setting on the page (slice L): off unless a test asks. */
+  withPrompts = false
   constructor(public draft: Draft) {
     this.summary = summaryFixture({ id: draft.id, rev: draft.rev, start: { can: true, why: '' }, queue: { can: true, why: '' }, issues: [], changes: [] })
   }
@@ -44,7 +46,7 @@ class Server {
     if (method === 'GET') {
       this.gets.push(path)
       if (path === '/api/v1/draft') return { status: 200, body: this.draft }
-      if (path === '/api/v1/schema') return { status: 200, body: guidedSchemaFixture() }
+      if (path === '/api/v1/schema') return { status: 200, body: this.schema() }
       if (path === '/api/v1/train/options') return { status: 200, body: optionsFixture }
       if (path === '/api/v1/draft/summary') return { status: 200, body: this.summary }
       if (path === '/api/v1/recipes') return { status: 200, body: this.recipes }
@@ -54,6 +56,18 @@ class Server {
     const h = this.routes[`${method} ${path}`]
     if (h) return h(body, method)
     return { status: 200, body: { draft: this.bump(path.split('/').pop() ?? 'change') } }
+  }
+
+  schema() {
+    const s = guidedSchemaFixture()
+    if (!this.withPrompts) return s
+    return {
+      ...s,
+      settings: [...s.settings,
+        setting({ key: 'sample_prompts', type: 'list[str]', section: 'Previews and saving', section_order: 6, subgroup: 'Samples', label: 'Sample prompts', level: 'guided', form_keys: ['sample_prompts'] }),
+        setting({ key: 'trigger_word', type: 'str', section: 'Dataset', section_order: 2, subgroup: 'Captions', label: 'Trigger word', level: 'guided', form_keys: ['trigger_word'] })],
+      controls: { ...s.controls, sample_prompts: { kind: 'textarea', label: 'Sample prompts' }, trigger_word: { kind: 'text', label: 'Trigger word' } }
+    }
   }
 
   posted(path: string) {
@@ -543,5 +557,42 @@ describe('the probe noise check', () => {
     await click(sumBtn())
     expect(s.posted('/api/v1/draft/start')[1].body).toMatchObject({ noise_check: true })
     expect(q('.sp-refusal').textContent).toContain('Not started: no LoRA file is listed.')
+  })
+})
+
+describe('Suggest prompts (slice L)', () => {
+  const prompts = () => q<HTMLTextAreaElement>('[data-step] textarea')
+  const suggestAnswer = { status: 200, body: { prompts: ['p1', 'p2', 'p3'], text: 'p1\np2\np3' } }
+
+  it('is in the step with the sample prompts, sends the goal, focus and trigger word, and writes the answer into the box', async () => {
+    const s = fresh({ set_up: true, goal: 'character', focus: 'face_only' })
+    s.withPrompts = true
+    s.draft.values.trigger_word = 'ohwx'
+    s.draft.values.sample_prompts = ''
+    s.routes['POST /api/v1/suggested-prompts'] = () => suggestAnswer
+    s.routes['PATCH /api/v1/draft'] = (body) => ({ status: 200, body: s.bump('Set', (d) => { Object.assign(d.values, body.set as object) }) })
+    await mount(s)
+    await click(q('[data-act="suggest-prompts"]'))
+    expect(s.posted('/api/v1/suggested-prompts')[0].body).toEqual({ goal: 'character', focus: 'face_only', trigger: 'ohwx' })
+    await until(() => prompts().value === 'p1\np2\np3', 'the prompts in the box')
+    await advance(500)
+    await until(() => s.draft.values.sample_prompts === 'p1\np2\np3', 'the draft holding them')
+  })
+
+  it('asks before it replaces prompts the person typed, and keeps them on Keep mine', async () => {
+    const s = fresh({ set_up: true, goal: 'style', focus: 'face_focus' })
+    s.withPrompts = true
+    s.draft.values.sample_prompts = 'my own'
+    s.routes['POST /api/v1/suggested-prompts'] = () => suggestAnswer
+    s.routes['PATCH /api/v1/draft'] = (body) => ({ status: 200, body: s.bump('Set', (d) => { Object.assign(d.values, body.set as object) }) })
+    await mount(s)
+    await click(q('[data-act="suggest-prompts"]'))
+    expect(q('[role="dialog"]').textContent).toContain('Replace your sample prompts?')
+    expect(prompts().value).toBe('my own')
+    await click(byText('[role="dialog"] button', 'Keep mine'))
+    expect(prompts().value).toBe('my own')
+    await click(q('[data-act="suggest-prompts"]'))
+    await click(q('[data-act="suggest-replace"]'))
+    await until(() => prompts().value === 'p1\np2\np3', 'the replaced prompts')
   })
 })

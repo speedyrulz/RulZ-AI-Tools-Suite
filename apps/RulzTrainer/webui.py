@@ -27498,7 +27498,11 @@ def new_ui_hooks():
 
         return comfycopy.detect(JobFiles.launcher_config_path(), JobFiles.wsl_user)
 
-    return Hooks(version=__version__, instance=lambda: VAST_INSTANCE,
+    def classic(name: str):
+        """The parity release's routes reach this file's own names through here (fixed names in their code)."""
+        return globals().get(name)
+
+    return Hooks(version=__version__, instance=lambda: VAST_INSTANCE, classic=classic,
                  run_activity=lambda *a, **k: run_activity(*a, **k), job_cpu_percent=lambda: job_cpu_percent(),
                  queue_snapshot=lambda: QUEUE.snapshot(), autostop=lambda: AUTOSTOP, disk_rows=disk_rows,
                  vast_account=vast_account, history_job_dir=lambda rec, runs: history_job_dir(rec, runs),
@@ -27634,5 +27638,8 @@ if __name__ in {"__main__", "__mp_main__"}:
     from rulztrainer.app.api import mount as mount_new_ui
 
     mount_new_ui(app, new_ui_hooks(), tailscale_url=url if a.tailscale else None)
+    # the runs from before the history existed: the classic Previous Runs page starts this when it is built, so a
+    # WebUI used only through the new UI would never import them; once per process, in its own thread (a no-op later)
+    start_history_import()
     ui.run(host=a.host, port=port, title="RulZ AI Trainer", show=a.open, reload=False, dark=True,
            favicon=ASSETS / "icon.png")

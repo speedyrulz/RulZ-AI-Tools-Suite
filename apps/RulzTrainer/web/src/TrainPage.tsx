@@ -1,7 +1,7 @@
 // /app/train: the outline of the eight sections on the left, the open section in the middle (its sub-groups as
 // cards), the summary on the right. On a phone: the sections as a list, one section per screen, the summary as a bar
 // above the bottom bar that opens as a sheet. The open section and cards are in the address.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import * as I from './icons'
 import { navigate } from './nav'
 import { useMedia, PHONE_QUERY } from './useMedia'
@@ -13,6 +13,7 @@ import { ItemView } from './TrainControls'
 import { PhoneSummary, SummaryPanel, useActions } from './TrainSummary'
 import { NoteBar } from './TrainConfigMenu'
 import { GuidedView } from './GuidedView'
+import { HelpersAfter } from './TrainHelpers'
 import { effectiveView, hasGuide, readView, writeView, type TrainView } from './guideModel'
 import {
   changedKeys, groupSummary, groupYoursCount, parseTrainRoute, sectionCounts, shownItems, trainHref,
@@ -119,6 +120,7 @@ function Outline({ sections, current, counts, onPick }: { sections: SectionModel
 function Card({ group, open, onToggle, ctx }: { group: Group; open: boolean; onToggle: () => void; ctx: TrainCtx }) {
   const items = shownItems(group, ctx.draft, ctx.layout)
   if (!items.length) return null
+  const shownIds = items.map((it) => it.id)
   const yours = groupYoursCount(group, ctx.changed)
   const sum = open ? '' : groupSummary(group, ctx.draft, ctx.layout, ctx.schema)
   // a setting of this card holds text that was never sent: the head says so, open or closed
@@ -137,7 +139,14 @@ function Card({ group, open, onToggle, ctx }: { group: Group; open: boolean; onT
       </h3>
       {open && (
         <div className="tc__body">
-          <div className="tf-grid">{items.map((it) => <ItemView key={it.id} item={it} />)}</div>
+          <div className="tf-grid">
+            {items.map((it) => (
+              <Fragment key={it.id}>
+                <ItemView item={it} />
+                <HelpersAfter itemId={it.id} shown={shownIds} />
+              </Fragment>
+            ))}
+          </div>
         </div>
       )}
     </section>

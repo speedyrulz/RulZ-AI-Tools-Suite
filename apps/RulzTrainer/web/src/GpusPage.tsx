@@ -8,12 +8,15 @@ import { gpuLines } from './statusModel'
 import { oneDecimal } from './format'
 import { diskLines, errorText, hoursText, perHour, usd } from './gpusModel'
 import type { AccountAnswer } from './gpusModel'
+import { AppLink } from './components'
+import { SETTINGS_HREF } from './route'
 import { InstancesPanel } from './GpusInstances'
 import { IntentsBar, RentPanel } from './GpusRent'
 import { AutomationPanel, SpendPanel } from './GpusMore'
 import { refreshAccount, useAccount, useCreditTopic } from './useGpus'
 import type { Route } from './useGpus'
 import { toast } from './toast'
+import { useKept } from './kept'
 
 type Tab = 'instances' | 'rent' | 'spend' | 'auto'
 const TABS: { id: Tab; label: string }[] = [
@@ -114,7 +117,7 @@ export function GpusPage() {
   const snap = useSnapshot()
   const onInstance = !!snap.state?.instance
   const acct = useAccount(!onInstance)
-  const [tab, setTab] = useState<Tab>('instances')
+  const [tab, setTab] = useKept<Tab>('gpus:tab', 'instances')
   useEffect(() => {
     document.title = 'GPUs - RulZ AI Tools'
   }, [])
@@ -133,7 +136,13 @@ export function GpusPage() {
       )}
       {vast && (
         <>
-          {a && a.key === false && <p className="gp-note gp-note--warn"><I.Warn className="rz-icon" aria-hidden />This PC has no vast.ai key yet. Add it in the classic UI first: the new UI never takes or shows keys.</p>}
+          {a && a.key === false && (
+            <p className="gp-note gp-note--warn" data-testid="no-vast-key"><I.Warn className="rz-icon" aria-hidden />
+              <span>This PC has no vast.ai key yet. {local
+                ? <>Add it under <AppLink href={SETTINGS_HREF}>Settings, Keys</AppLink>.</>
+                : <>Adding it needs a browser on this PC: open <AppLink href={SETTINGS_HREF}>Settings, Keys</AppLink> there.</>}</span>
+            </p>
+          )}
           <AccountBar acct={acct} />
           {tab !== 'rent' && <IntentsBar intents={intents} onChanged={acct.reload} />}
           <div className="gp-tabs rp-seg" role="group" aria-label="GPUs parts">

@@ -143,7 +143,36 @@ export const sendCalls = {
   keep: (sid: string) => sendJson<{ send: Send }>('POST', `${API}/${encodeURIComponent(sid)}/keep`),
   setAfter: (sid: string, after: 'stop' | 'leave') => sendJson<{ send: Send }>('POST', `${API}/${encodeURIComponent(sid)}/after`, { after }),
   destroy: (sid: string) => sendJson<{ send: Send }>('POST', `${API}/${encodeURIComponent(sid)}/after/destroy`, { confirm: true }),
-  dismiss: (sid: string) => sendJson<{ ok: boolean; id: string }>('POST', `${API}/${encodeURIComponent(sid)}/dismiss`)
+  dismiss: (sid: string) => sendJson<{ ok: boolean; id: string }>('POST', `${API}/${encodeURIComponent(sid)}/dismiss`),
+  hfState: (withBuckets: boolean): Promise<HfState> => getJson<HfState>(`${API}/hf/state${withBuckets ? '?buckets=1' : ''}`),
+  hfLogin: (token: string) => sendJson<{ signed_in: boolean; user: string | null }>('POST', `${API}/hf/login`, { token }),
+  hfCheck: (bucket: string, saveDefault: boolean): Promise<HfBucketCheck> => sendJson<HfBucketCheck>('POST', `${API}/hf/bucket`, { bucket, save_default: saveDefault }),
+  hfCreate: (bucket: string) => sendJson<{ bucket: string; created: boolean; private: boolean; message: string }>('POST', `${API}/hf/buckets`, { bucket, confirm: true })
+}
+
+// ---------------------------------------------------------------- the Hugging Face bucket
+
+export interface HfState { signed_in: boolean | null; default: string | null; buckets: { id: string; private: boolean | null }[]; local: boolean; error: string | null }
+export interface HfBucketCheck { bucket: string; exists: boolean; private: boolean | null; saved_default: boolean; error: string | null; warning: string | null }
+
+/** owner/name as the server reads it (sendroutes.BUCKET_RE). */
+export const BUCKET_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/
+export const bucketValid = (s: string): boolean => BUCKET_RE.test(s.trim())
+
+export const HF_SIGN_IN_LOCAL = 'Signing in to Hugging Face needs a browser on this PC.'
+
+/** What the bucket check came to, in words, and whether the bucket can be created (it does not exist). */
+export function bucketCheckText(c: HfBucketCheck): { text: string; tone: 'ok' | 'warn' | 'err'; canCreate: boolean } {
+  if (c.error) return { text: c.error, tone: 'err', canCreate: false }
+  if (!c.exists) return { text: `${c.bucket} does not exist yet.`, tone: 'warn', canCreate: true }
+  if (c.private === false) return { text: `Using ${c.bucket}. ${c.warning || 'It is a public bucket: anyone with the link can download your model files.'}`, tone: 'warn', canCreate: false }
+  return { text: `Using ${c.bucket}.${c.saved_default ? ' Saved as your default bucket.' : ''}`, tone: 'ok', canCreate: false }
+}
+
+/** The words above the bucket box for the sign-in state: none while it is unknown. */
+export function hfSignInNote(signed: boolean | null, local: boolean): string {
+  if (signed !== false) return ''
+  return local ? 'Not signed in to Hugging Face. Paste an access token with write access: it is used once and not kept by this page.' : `Not signed in to Hugging Face. ${HF_SIGN_IN_LOCAL}`
 }
 
 // ---------------------------------------------------------------- what the person picked
@@ -197,9 +226,10 @@ export function sendBlocked(p: SendPreview, c: SendChoice, local: boolean, rentL
   if (missing) return `Choose how ${missing.name} gets to the instance.`
   if (p.files.some((f) => c.choices[f.key] === 'bucket')) {
     if (!c.bucket.trim()) return 'Name the Hugging Face bucket.'
+    if (!bucketValid(c.bucket)) return 'A bucket is named owner/name.'
     if (!c.bucketConfirmed) return 'Confirm the Hugging Face bucket.'
   }
-  if (p.needs_confirm && !c.confirmUploads) return 'Confirm the uploads.'
+  if (p.needs_confirm && !c.confirmUploads) return 'Confirm the uploads: tick "Upload these files" under Uploads.'
   const after = p.after.options.find((o) => o.key === c.after)
   if (after && !after.available) return after.why || 'That after-run choice is not available.'
   return ''

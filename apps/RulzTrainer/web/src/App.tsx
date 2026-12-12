@@ -24,6 +24,7 @@ import { DatasetsRoute } from './DatasetsPage'
 import { parseRoute, SETTINGS_HREF } from './route'
 import { ModelCleanupHost } from './ModelsPanel'
 import * as I from './icons'
+import { GpuBar } from './GpuBar'
 
 export function App() {
   const path = usePath()
@@ -65,6 +66,7 @@ export function App() {
 
   return (
     <>
+      <div className="rz-head">
       <header className="rz-top" role="banner">
         <Brand theme={theme} />
         <Tabs place={shownPlace} />
@@ -91,6 +93,9 @@ export function App() {
           <SettingsMenu />
         </div>
       </header>
+      {/* the GPUs and memory on every page, under the top bar (the header and the bar share the grid's first row) */}
+      <GpuBar />
+      </div>
       <main id="rz-main" className={route.page === 'runs' || route.page === 'run' || route.page === 'compare' || onTrain ? 'rz-main--work' : undefined}>
         {snap.fatal && (
           <div className="rz-lost" role="alert">

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as I from './icons'
+import { useKept } from './kept'
 import {
   captureLabel, colorize, Field, LEARNED_AS, LEARNED_AS_HINTS, LearnedAs, mapScale, MapsAnswer, mapSeries, MAP_HINTS, MAP_KINDS, MapKind, noMapNote, sigmaLabel
 } from './mapsModel'
@@ -54,17 +55,19 @@ function Overlay(props: { url: string; field: Field | null; kind: MapKind; top: 
   return <canvas ref={canvas} className="mv-canvas" role="img" aria-label="Training map over its picture" />
 }
 
-export function MapsView({ maps, state }: { maps: Loaded<MapsAnswer>; state: string }) {
+export function MapsView({ maps, state, id }: { maps: Loaded<MapsAnswer>; state: string; id?: string }) {
   const d = maps.data
-  const [probe, setProbe] = useState('')
-  const [kindSel, setKindSel] = useState('learned')
-  const [level, setLevel] = useState('all')
-  const [how, setHow] = useState<LearnedAs>('amount')
+  // what was chosen (the probe, the kind, the level, the look) comes back with the page; where in the series it stands does not
+  const kk = `run:${id ?? ''}:maps`
+  const [probe, setProbe] = useKept(`${kk}:probe`, '')
+  const [kindSel, setKindSel] = useKept(`${kk}:kind`, 'learned')
+  const [level, setLevel] = useKept(`${kk}:level`, 'all')
+  const [how, setHow] = useKept<LearnedAs>(`${kk}:how`, 'amount')
   const [at, setAt] = useState<number | null>(null)
   const [playing, setPlaying] = useState(false)
-  const [smooth, setSmooth] = useState(true)
-  const [colour, setColour] = useState(false)
-  const [opacity, setOpacity] = useState(1)
+  const [smooth, setSmooth] = useKept(`${kk}:smooth`, true)
+  const [colour, setColour] = useKept(`${kk}:colour`, false)
+  const [opacity, setOpacity] = useKept(`${kk}:opacity`, 1)
   const caps = d?.captures ?? []
   const probes = d?.probes ?? []
   const words = d?.words ?? []
