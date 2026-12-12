@@ -6,6 +6,7 @@ import { checkpointOfFile, checkpoints, FILES_GONE, preselect, SlotLook } from '
 import { groupInt } from './format'
 import { sizeText } from './FilesView'
 import type { SavedAnswer, StatusAnswer } from './runTypes'
+import { CardSection } from './PickCard'
 import { useComfyCopy } from './useComfyCopy'
 import { useRunRoute } from './useRuns'
 import { useModal } from './ui'
@@ -82,6 +83,7 @@ export function PickPanel({ id, name, look, answer, step, exact, onClose }: { id
                   </button>
                 )}
               </div>
+              {current && <CardSection id={id} file={current.files[0].name} />}
             </>
           )}
         </div>

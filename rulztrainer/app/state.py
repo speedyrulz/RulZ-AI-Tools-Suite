@@ -122,6 +122,23 @@ class Hooks:
     # folder, the Fleet downloads folder, the instances, the launch). The classic tab calls the same lt_* functions.
     # None: the /api/v1/tests routes answer 503. scripts/demo_runs.py sets one rooted in its own folder.
     tester: Any = None
+    # ---- Phase 4, release 4d (Compare extras): the classic functions the Compare page's routes call
+    # (compareroutes.py). None: those routes answer 503.
+    record_config: Callable[[dict, list], tuple] | None = None  # webui.record_config(record, records)
+    compare_table: Callable[[list], tuple] | None = None  # webui.compare_table([(name, config, not recorded)])
+    # webui.experiment_report(name, records, choices, job_dir_of=None): the classic Experiments section's numbers
+    experiment_report: Callable[..., dict] | None = None
+    # webui.soup_run_config(record, records, files, rank, strengths, name="") -> {"config", "label", "job", "notes"}:
+    # the probe-selected soup run built from a record (raises RunRefused)
+    soup_run_config: Callable[..., dict] | None = None
+    # ---- release 4d, slice 2: model card upload (cardroutes.py) and Score sample folders (scoreroutes.py)
+    # hf_api_factory(token or None) -> a huggingface_hub.HfApi-like client (repo_info, create_repo, create_commit).
+    # None: the upload routes answer 503 (there is never a default client).
+    hf_api_factory: Callable[[str | None], Any] | None = None
+    hf_saved_login: Callable[[], bool] | None = None  # whether huggingface_hub has a saved login (a bool, never the token)
+    # Score sample folders (webui's sf_* functions): an object with root(), gpus(), check(spec), start(spec),
+    # stop(id) (webui.sf_api; the demo gives its own, rooted in its folder, whose launch runs nothing)
+    scorer: Any = None
 
 
 IDLE_RUN = {"id": None, "job": "", "state": "idle", "stage": None, "step": None, "total": None, "frac": None,

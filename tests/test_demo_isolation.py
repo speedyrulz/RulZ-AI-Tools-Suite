@@ -38,6 +38,7 @@ SECRET = "Zq9DemoSentinelTok3n_ABCDEFG"
 REAL_ROOT = Path(webui.__file__).resolve().parent
 REAL_TOKEN = Path.home() / ".rulztrainer" / "civitai_token.json"
 REAL_PULLS = webui.lt_pulls_root()  # the real Fleet downloads folder (None when rulz_remote cannot load)
+REAL_HISTORY = webui.history.history_dir()  # the real history folder (release 4d: the experiment choices file)
 
 
 PICTURES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm"}
@@ -127,6 +128,10 @@ def snapshot(tmp: Path, demo: Path, app: Path = REAL_ROOT, token: Path = REAL_TO
     out["token folder"] = stamp(token.parent)
     out["token folder/**"] = walk(token.parent)
     out["tmp"] = entries(tmp, skip={demo.name})
+    if app == REAL_ROOT:  # the real history folder's shared files (never their content)
+        for rel in ("_experiments.json", "_experiments.lock", "_votes.json"):
+            out[f"history:{rel}"] = stamp(REAL_HISTORY / rel)
+        out["history:_experiments.unreadable-*"] = sorted(p.name for p in REAL_HISTORY.glob("_experiments.unreadable-*"))
     return out
 
 
@@ -546,5 +551,153 @@ def test_test_loras_routes_stay_inside_the_demo_folder(tmp_path, monkeypatch, no
                                                       "y": {"contestant": "c2", "strength": 1.0}}).json()
     call("POST", f"/compare/blind/{s['session']}/vote", {"pair": s["pair"]["id"], "choice": "x"})
     assert (demo / "history" / "_votes.json").is_file()
+    assert no_processes == []
+    assert snapshot(tmp_path, demo) == before
+
+
+def test_compare_extras_routes_stay_inside_the_demo_folder(tmp_path, monkeypatch, no_processes):
+    """Release 4d slice 1 on the demo: the settings that differ, the experiment (two arms x three seeds), its saved
+    choices (DIR/history/_experiments.json), Average now and post-hoc EMA (files in the demo runs' folders) and the
+    probe-selected soup run (the fake start, the demo queue). Every 4d route is called once with webui.ROOT replaced by
+    a raiser; nothing outside DIR changes and no process starts."""
+    import time as _time
+
+    before = snapshot(tmp_path, (tmp_path / "demo").resolve())
+    demo, info, hooks, ui, call = demo_server(tmp_path, monkeypatch)
+
+    class NoRealRoot:
+        def __truediv__(self, other):
+            raise AssertionError(f"the real app folder was used for {other!r}")
+
+        __rtruediv__ = __truediv__
+
+        def __fspath__(self):
+            raise AssertionError("the real app folder was used")
+
+    monkeypatch.setattr(webui, "ROOT", NoRealRoot())
+    arms = info["experiment"]["arms"]
+    a16, a32 = arms["rank 16"], arms["rank 32"]
+    name = info["experiment"]["name"]
+
+    def folder(rid):
+        return ui.resolver.resolve(rid).disk_folder()
+
+    def wait(jid):
+        for _ in range(600):
+            job = call("GET", f"/compare/average/jobs/{jid}").json()["job"]
+            if job["state"] != "running":
+                return job
+            _time.sleep(0.02)
+        raise AssertionError("the averaging job did not end")
+
+    assert call("GET", f"/compare/settings?runs={a16[0]},{a32[0]}").json()["rows"]
+    exps = call("GET", "/experiments").json()["experiments"]
+    assert any(e["name"] == name for e in exps)
+    assert call("GET", f"/experiments/report?name={name}").json()["rows"]
+    call("PUT", "/experiments/choices", {"name": name, "metric": "face", "start": "half", "how": "mean",
+                                         "baseline_arm": "rank 16"})
+    assert (demo / "history" / "_experiments.json").is_file()
+    opts = call("GET", f"/compare/average/options?runs={a16[0]},{a32[0]}").json()["runs"]
+    keys = [f"{a16[0]}::{folder(a16[0]).name}.safetensors", f"{a32[0]}::{folder(a32[0]).name}.safetensors"]
+    assert all(k in {f["key"] for r in opts for f in r["files"]} for k in keys)
+    job = call("POST", "/compare/soup", {"files": keys, "rank": 4, "confirm": True}, ok=(202,)).json()["job"]
+    assert wait(job["id"])["state"] == "done"
+    assert (folder(a16[0]) / f"{folder(a16[0]).name}_soup_plain.safetensors").is_file()
+    job = call("POST", f"/runs/{a16[1]}/ema", {"files": "checkpoints", "confirm": True}, ok=(202,)).json()["job"]
+    assert wait(job["id"])["state"] == "done"
+    call("GET", "/compare/average/jobs")
+    soup_keys = [f"{rid}::{folder(rid).name}.safetensors" for rid in a16]
+    # (the demo's queued LoRA test would count as live for 120 s: aged, so Start's checks let the soup run through)
+    old = _time.time() - 3600
+    os.utime(demo / "output" / "_tests" / info["tests"]["queued"] / "status.json", (old, old))
+    check = call("POST", "/compare/soup-run/check", {"files": soup_keys, "rank": 16}).json()
+    assert check["refusal"] is None and check["start"] == [] and check["queue"] == [], check
+    out = call("POST", "/compare/soup-run", {"files": soup_keys, "rank": 16, "start": "now",
+                                             "start_key": "iso-soup-1", "confirm": True}).json()
+    assert out["started"] and (demo / "output" / out["job"] / "config.yaml").is_file()
+    out = call("POST", "/compare/soup-run", {"files": soup_keys, "rank": 16, "start": "queue",
+                                             "start_key": "iso-soup-2", "confirm": True}).json()
+    assert out["entry"].startswith("queue:")
+    assert no_processes == []
+    assert snapshot(tmp_path, demo) == before
+
+
+def test_card_upload_and_score_folders_stay_inside_the_demo_and_off_the_network(tmp_path, monkeypatch, no_processes):
+    """Release 4d slice 2 on the demo: the model card (written into a demo run's card/ folder), the upload's plan and
+    upload (the demo's fake hub: calls recorded, nothing sent), Score sample folders (check, start through the demo's
+    launch, list, one run, its workbook, stop). The network is closed (socket connect and name lookups raise), the
+    real hub client and saved token are raisers, huggingface_hub's offline switch is on, webui.ROOT is a raiser;
+    nothing outside DIR changes and no process starts."""
+    import socket
+
+    from huggingface_hub import constants as hf_constants
+
+    from rulztrainer import modelcard
+
+    def no_net(*a, **k):
+        raise AssertionError("the demo reached for the network")
+
+    real_connect = socket.socket.connect
+
+    def loopback_only(self, address):  # (asyncio's own socketpair on Windows connects to 127.0.0.1)
+        if not (isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1")):
+            no_net()
+        return real_connect(self, address)
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_net)
+    monkeypatch.setattr(socket.socket, "connect", loopback_only)
+    monkeypatch.setattr(socket, "create_connection", no_net)
+    before = snapshot(tmp_path, (tmp_path / "demo").resolve())
+    demo, info, hooks, ui, call = demo_server(tmp_path, monkeypatch)
+    assert os.environ["HF_HUB_OFFLINE"] == "1" and hf_constants.HF_HUB_OFFLINE is True
+    for raiser in (modelcard.HfApi, modelcard.hub_token):
+        with pytest.raises(RuntimeError):
+            raiser()
+
+    class NoRealRoot:
+        def __truediv__(self, other):
+            raise AssertionError(f"the real app folder was used for {other!r}")
+
+        __rtruediv__ = __truediv__
+
+        def __fspath__(self):
+            raise AssertionError("the real app folder was used")
+
+    monkeypatch.setattr(webui, "ROOT", NoRealRoot())
+    rid = info["card_run"]
+    got = call("GET", f"/runs/{rid}/card").json()
+    assert got["saved_login"] is False
+    body = {"file": got["file"], "title": "Kiwi", "repo_file": "kiwi.safetensors", "trigger_word": "kiwitok",
+            "license_id": "apache-2.0", "images": [got["pictures"][0]["key"]], "confirm": True}
+    card = call("POST", f"/runs/{rid}/card", body).json()
+    assert (ui.resolver.resolve(rid).disk_folder() / "card" / "README.md").is_file()
+    call("GET", f"/runs/{rid}/card/files/README.md")
+    plan = call("POST", f"/runs/{rid}/card/upload/plan", {"repo_id": "kiwi/new", "private": True,
+                                                          "token": "typed-token-123"}).json()
+    job = call("POST", f"/runs/{rid}/card/upload", {"repo_id": "kiwi/new", "private": True, "token": "typed-token-123",
+                                                    "manifest_hash": plan["manifest_hash"], "upload_key": "iso-up-1",
+                                                    "confirm": True}, ok=(202,)).json()["job"]
+    import time as _time
+
+    for _ in range(500):
+        view = call("GET", f"/runs/{rid}/card/upload/jobs/{job['id']}").json()["job"]
+        if view["state"] != "uploading":
+            break
+        _time.sleep(0.02)
+    assert view["outcome"] == "done", view
+    # plan, the route's check, upload_card's check, create (exist_ok=False), the read-back of its visibility, commit
+    assert [c[0] for c in hooks.demo_hub.calls] == ["repo_info", "repo_info", "repo_info", "create_repo",
+                                                    "repo_info", "create_commit"]
+    assert card["manifest_hash"]
+    # Score sample folders
+    chk = call("POST", "/compare/score-folders/check", {"runs": [rid]}).json()
+    assert chk["ok"] is True, chk
+    sid = call("POST", "/compare/score-folders", {"runs": [rid], "start_key": "iso-score-1",
+                                                  "confirm": True}).json()["id"]
+    assert (demo / "output" / "_compare" / sid / "run.json").is_file()
+    assert sid in [r["id"] for r in call("GET", "/compare/score-folders").json()["runs"]]
+    done = call("GET", f"/compare/score-folders/{info['score_run']}").json()
+    assert done["state"] == "done" and call("GET", done["workbook"][len("/api/v1"):]).content[:2] == b"PK"
+    call("POST", f"/compare/score-folders/{sid}/stop", {"confirm": True}, ok=(409,))  # (the demo run has ended)
     assert no_processes == []
     assert snapshot(tmp_path, demo) == before

@@ -129,13 +129,15 @@ def cook(ingredients: list[dict], weights=None, rank: int = 32, strength: float 
     return stubs, report
 
 
-def save(stubs: dict, out, sources: list, report: dict, fmt: str = "comfy") -> Path:
+def save(stubs: dict, out, sources: list, report: dict, fmt: str = "comfy", meta: dict | None = None) -> Path:
+    """meta: extra metadata (averaging.py: the runs and file names an Average now took, no paths)."""
     from .lora import save_lora
 
     if not stubs:
         raise ValueError("the soup has no layers (every ingredient's changes cancelled out or were empty)")
     ranks = sorted({s.rank for s in stubs.values()})
-    meta = {"rulztrainer_soup": " + ".join(f"{Path(p).name} x{w:.3g}" for p, w in zip(sources, report["weights"])),
+    meta = {**(meta or {}),
+            "rulztrainer_soup": " + ".join(f"{Path(p).name} x{w:.3g}" for p, w in zip(sources, report["weights"])),
             "rulztrainer_soup_report": {k: (round(v, 4) if isinstance(v, float) else v) for k, v in report.items()},
             "ss_network_dim": str(ranks[-1]), "ss_network_alpha": str(ranks[-1]), **_merged_record(sources)}
     out = Path(out)
@@ -171,8 +173,8 @@ def describe(report: dict) -> str:
 
 
 def make_soup(paths: list, out, rank: int = 32, weights=None, strength: float = 1.0, device="cpu",
-              fmt: str | None = None) -> dict:
-    """Read the files, cook, save; returns the report (with "out")."""
+              fmt: str | None = None, meta: dict | None = None) -> dict:
+    """Read the files, cook, save; returns the report (with "out"). meta: extra metadata for the file."""
     if len(paths) < 2:
         raise ValueError("a soup needs 2 or more LoRA files")
     ingredients = [read_ingredient(p) for p in paths]
@@ -182,5 +184,5 @@ def make_soup(paths: list, out, rank: int = 32, weights=None, strength: float = 
         formats = [file_format(p) for p in paths]
         fmt = next((f for f in ("peft", "folded", "comfy_ab") if f in formats), "comfy")
     stubs, report = cook(ingredients, weights, rank, strength, device)
-    report["out"] = str(save(stubs, out, paths, report, fmt))
+    report["out"] = str(save(stubs, out, paths, report, fmt, meta))
     return report

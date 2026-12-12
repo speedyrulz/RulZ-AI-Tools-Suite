@@ -184,6 +184,16 @@ Start. The results open on Compare: a grid of prompt and seed by file and streng
 strength and the winner, Export (grid picture, spreadsheet, PDF), Blind compare of two columns, and **Pick this
 file**, which opens that run's exact file with the strength noted (a file on an instance is first downloaded to
 this PC). Tests started on the classic Test LoRAs tab show up here too.
+Since 4.100.0 Compare also has **Settings that differ** (a table of the settings that differ between the runs),
+**Experiment** statistics for seed repeats (per arm: runs, mean, spread, 95% interval, a chart, the difference to
+the baseline arm and how many runs would settle a gap; the choices are shared with the classic page), **Average**
+(a seed soup made now on the CPU, a probe-selected soup run started from Compare after a confirm, and post-hoc EMA
+of a run's step saves; a new file never replaces an existing one, it gets `-2`, `-3`, and the classic Average now
+and EMA buttons now do the same) and **Score folders** (score the pictures of runs and of typed folders on this PC
+against the references; folders are only read, results go to `output/_compare`, and while it runs on a GPU no
+training, queue or LoRA test starts on it). **Pick this file** gains **Model card** and **Upload to Hugging
+Face**: the upload first shows a plan (repo, visibility, files and sizes) and sends nothing until you confirm; a
+token typed there is used for that upload only and never saved.
 Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
 exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
