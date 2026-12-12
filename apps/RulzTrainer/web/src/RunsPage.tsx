@@ -3,7 +3,16 @@ import { AppLink } from './components'
 import { navigate } from './nav'
 import * as I from './icons'
 import { useSnapshot } from './store'
-import { useRunsList } from './useRuns'
+import { useFleetTopic, useRunsList } from './useRuns'
+import { useFleetQueue } from './useFleetQueue'
+import { FleetQueue } from './FleetQueue'
+import { SendStrip } from './SendProgress'
+import { DownloadKindsDialog } from './RemoteDialogs'
+import { ForgetRunDialog, RemoveFleetRunsDialog } from './FleetDialogs'
+import { fleetCalls } from './fleetQueueModel'
+import { watchReport } from './fleetJobs'
+import { ownCountLabel } from './statusModel'
+import { connectionLook, fleetKey, KeyHolder } from './remoteModel'
 import { useMedia, PHONE_QUERY } from './useMedia'
 import { CheckBox, MenuItem, PopMenu, StateBadge } from './ui'
 import { ApiError, getJson, sendJson } from './api'
@@ -23,6 +32,18 @@ const CHIPS: { id: ChipId; label: string }[] = [
   { id: 'all', label: 'All' }, { id: 'running', label: 'Running' }, { id: 'queued', label: 'Queued' },
   { id: 'finished', label: 'Finished' }, { id: 'problem', label: 'Stopped or failed' }
 ]
+
+/** What the Runs page does to a past or running run on a vast.ai instance (its menu). */
+type FleetAct = 'download' | 'report' | 'forget' | 'remove'
+
+/** The relay's connection of a vast.ai row, when it is not simply live. */
+function ConnBadge({ item }: { item: Item }) {
+  const r = item.remote
+  if (!r || r.connection === 'live' || (item.row?.state !== 'running' && r.connection !== 'instance_gone')) return null
+  const l = connectionLook(r.connection, { stale_since: r.stale_since, since: item.row?.started ?? null })
+  const Icon = { play: I.Play, clock: I.Clock, error: I.Error, stop: I.Stop }[l.icon]
+  return <span className={`rz-badge rz-badge--sm ${l.cls} rn-conn`}><Icon className="rz-icon" aria-hidden />{l.label}</span>
+}
 
 const PARTS_FRESH_MS = 15000
 
@@ -55,7 +76,7 @@ function Steps({ item }: { item: Item }) {
       <>
         <div className="rn-num">{stepsText(item)}{left && <span className="rz-faint"> {left} left</span>}</div>
         <div className="rz-progress" role="progressbar" aria-label="Progress" aria-valuenow={pct ?? undefined}>
-          {live?.setup && live.setupFrac == null
+          {(live?.setup && live.setupFrac == null) || ownCountLabel(live?.stage)
             ? <div className="rz-progress__fill rz-progress__fill--busy" />
             : <div className="rz-progress__fill" style={{ width: `${Math.max(2, live?.setup ? Math.round((live.setupFrac ?? 0) * 100) : pct ?? 0)}%` }} />}
         </div>
@@ -97,8 +118,9 @@ function QueueButtons({ item, ops, handle }: { item: Item; ops: QueueOps; handle
 }
 
 /** Run again, Continue and Queue again for a run, only the ones the server says it may. */
-function RunMenu({ item, onQueueAgain, ops }: { item: Item; onQueueAgain: (id: string) => void; ops: QueueOps }) {
+function RunMenu({ item, onQueueAgain, ops, onFleet }: { item: Item; onQueueAgain: (id: string) => void; ops: QueueOps; onFleet: (what: FleetAct, item: Item) => void }) {
   const act = item.row?.actions
+  const fleet = item.row?.kind === 'fleet'
   const race = !!item.row?.race
   // a part of a Fleet split can itself be a race: both actions then apply
   const split = ops.parts[item.id] ?? null
@@ -111,6 +133,18 @@ function RunMenu({ item, onQueueAgain, ops }: { item: Item; onQueueAgain: (id: s
     if (act.continue) items.push({ label: 'Continue', icon: 'RotateCcw', onClick: () => open('continue') })
     if (act.queue_again) items.push({ label: 'Queue again', icon: 'ListPlus', onClick: () => onQueueAgain(item.id) })
   }
+  if (fleet) {
+    const running = item.row?.state === 'running'
+    const gone = item.remote?.connection === 'instance_gone'
+    if (items.length) items.push({ sep: true, label: '' })
+    items.push(
+      { label: 'Download now', icon: 'Download', disabled: gone, note: gone ? 'The instance is gone' : undefined, onClick: () => onFleet('download', item) },
+      { label: 'Make report', icon: 'FileText', disabled: running, note: running ? 'Not while it is running' : undefined, onClick: () => onFleet('report', item) },
+      { sep: true, label: '' },
+      { label: 'Forget', icon: 'EyeOff', disabled: running, note: running ? 'Not while it is running' : undefined, onClick: () => onFleet('forget', item) },
+      { label: 'Remove with downloaded files', icon: 'Trash', danger: true, disabled: running, note: running ? 'Not while it is running' : undefined, onClick: () => onFleet('remove', item) }
+    )
+  }
   // last, so that it appears below what the pointer is already on when the answer arrives
   if (split) {
     if (items.length) items.push({ sep: true, label: '' })
@@ -122,10 +156,10 @@ function RunMenu({ item, onQueueAgain, ops }: { item: Item; onQueueAgain: (id: s
   // a finished saved run with no action of its own still has a menu: it may turn out to be a Fleet split part once it is opened
   const maybePart = item.row?.kind === 'history' && item.row.state !== 'running'
   if (!items.length && !maybePart) return null
-  return <PopMenu label={`Actions for ${item.name}`} icon="More" items={items.length ? items : [{ label: 'No actions for this run', disabled: true }]} small onOpen={() => ops.loadParts(item.id)} />
+  return <PopMenu label={`Actions for ${item.name}`} icon="More" items={items.length ? items : [{ label: 'No actions for this run', disabled: true }]} small onOpen={fleet ? undefined : () => ops.loadParts(item.id)} />
 }
 
-function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps; onQueueAgain: (id: string) => void }) {
+function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps; onQueueAgain: (id: string) => void; onFleet: (what: FleetAct, item: Item) => void }) {
   const { item, ops } = props
   const r = item.row
   const look = stateLook(item)
@@ -143,23 +177,23 @@ function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: Queu
       onDrop={q ? (e) => { e.preventDefault(); if (ops.dragging && ops.dragging !== q.entry) ops.move(ops.dragging, q.position); ops.setDragging(null) } : undefined}
       onClick={(e) => { if (!(e.target as HTMLElement).closest('a, button, input')) navigate(href) }}
     >
-      <td>{r ? <CheckBox checked={props.ticked} onChange={props.onTick} label={`Tick ${item.name}`} /> : null}</td>
+      <td>{r && r.kind !== 'fleet' ? <CheckBox checked={props.ticked} onChange={props.onTick} label={`Tick ${item.name}`} /> : null}</td>
       <td>
         <AppLink href={href} className="rn-name">{item.name}</AppLink>
         <SubLine item={item} />
       </td>
       <td className="rn-where"><b>{r ? placeText(r) : 'This PC'}</b><span>{r?.where.detail ?? ''}</span></td>
-      <td><StateBadge look={look} /></td>
+      <td><StateBadge look={look} /><ConnBadge item={item} /></td>
       <td className="rn-steps"><Steps item={item} /></td>
       <td className="rn-num">{r?.adapter ?? item.queue?.adapter ?? ''}</td>
       <td><Best item={item} /></td>
       <td className={`rn-num${r?.started ? '' : ' rz-faint'}`}>{r?.started ? whenText(r.started) : 'Not started'}</td>
-      <td className="rn-act">{q ? <QueueButtons item={item} ops={ops} handle /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} ops={ops} />}</td>
+      <td className="rn-act">{q ? <QueueButtons item={item} ops={ops} handle /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} ops={ops} onFleet={props.onFleet} />}</td>
     </tr>
   )
 }
 
-function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps; onQueueAgain: (id: string) => void }) {
+function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps; onQueueAgain: (id: string) => void; onFleet: (what: FleetAct, item: Item) => void }) {
   const { item, ops } = props
   const r = item.row
   const href = runHref(item.id)
@@ -169,21 +203,22 @@ function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: Que
   return (
     <div className="rn-card" data-id={item.id} data-ticked={props.ticked} onClick={(e) => { if (!(e.target as HTMLElement).closest('a, button, input')) navigate(href) }}>
       <div className="rn-card__top">
-        {r && <CheckBox checked={props.ticked} onChange={props.onTick} label={`Tick ${item.name}`} />}
+        {r && r.kind !== 'fleet' && <CheckBox checked={props.ticked} onChange={props.onTick} label={`Tick ${item.name}`} />}
         <div className="rn-card__name">
           <AppLink href={href}>{item.name}</AppLink>
           <SubLine item={item} />
         </div>
         <StateBadge look={stateLook(item)} />
+        <ConnBadge item={item} />
       </div>
       {running && (
         <>
           <div className="rz-progress" role="progressbar" aria-label="Progress" aria-valuenow={pct ?? undefined}>
-            {item.live?.setup && item.live.setupFrac == null
+            {(item.live?.setup && item.live.setupFrac == null) || (item.row?.state === 'running' && ownCountLabel(item.live?.stage))
               ? <div className="rz-progress__fill rz-progress__fill--busy" />
               : <div className="rz-progress__fill" style={{ width: `${Math.max(2, pct ?? 0)}%` }} />}
           </div>
-          <div className="rn-num rn-card__prog"><b>Step {stepsText(item)}</b>{item.live?.etaSeconds ? <span className="rz-faint"> {etaText(item.live.etaSeconds)} left</span> : null}</div>
+          <div className="rn-num rn-card__prog"><b>{ownCountLabel(item.live?.stage) ? '' : 'Step '}{stepsText(item)}</b>{item.live?.etaSeconds ? <span className="rz-faint"> {etaText(item.live.etaSeconds)} left</span> : null}</div>
         </>
       )}
       <dl className="rn-card__facts">
@@ -192,7 +227,7 @@ function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: Que
         <div><dt>Adapter</dt><dd>{r?.adapter ?? item.queue?.adapter ?? '-'}</dd></div>
         <div><dt>{item.group === 'queued' ? 'Steps' : 'Started'}</dt><dd>{item.group === 'queued' ? stepsText(item) : r?.started ? whenText(r.started) : 'Not started'}</dd></div>
       </dl>
-      {item.queue ? <QueueButtons item={item} ops={ops} /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} ops={ops} />}
+      {item.queue ? <QueueButtons item={item} ops={ops} /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} ops={ops} onFleet={props.onFleet} />}
     </div>
   )
 }
@@ -210,8 +245,12 @@ export function RunsPage() {
   const [busy, setBusy] = useState(false)
   const [dragging, setDragging] = useState<string | null>(null)
   const inFlight = useRef(false)
+  const fleet = useFleetTopic()
+  const fq = useFleetQueue(true)
+  /** A past or running run on a vast.ai instance and what its menu was asked to do (the dialog or call that follows). */
+  const [fleetDlg, setFleetDlg] = useState<{ what: 'download' | 'forget' | 'remove'; key: string; name: string } | null>(null)
 
-  const all = useMemo(() => (data ? buildItems(data.runs, data.queue, snap.state?.run ?? null) : []), [data, snap.state?.run])
+  const all = useMemo(() => (data ? buildItems(data.runs, data.queue, snap.state?.run ?? null, fleet) : []), [data, snap.state?.run, fleet])
   const shown = useMemo(() => applyFilter(all, filter), [all, filter])
   const counts = useMemo(() => chipCounts(all), [all])
   const groups = useMemo(() => groupItems(shown), [shown])
@@ -282,6 +321,22 @@ export function RunsPage() {
   const againTicked = tickedItems.filter((it) => it.row?.actions?.queue_again).map((it) => it.id)
   const queueAgainFor = (ids: string[]) => { setAgainIds(ids); setDialog('again') }
   const names = Object.fromEntries(all.map((it) => [it.id, it.name]))
+  /** One start key per press, kept over retries after a lost answer (a KeyHolder drops it once the server answered). */
+  const holders = useRef(new Map<string, KeyHolder>())
+  const holderFor = (k: string): KeyHolder => {
+    let h = holders.current.get(k)
+    if (!h) holders.current.set(k, (h = new KeyHolder()))
+    return h
+  }
+  const onFleet = (what: FleetAct, it: Item) => {
+    const key = fleetKey(it.id)
+    if (what !== 'report') return setFleetDlg({ what, key, name: it.name })
+    toast('Making the report. This can take a minute.')
+    fleetCalls.report(holderFor(`report:${key}`), key).then(
+      (r) => watchReport(r.job),
+      (e: unknown) => toast(e instanceof ApiError ? e.message : 'The request failed', 'error')
+    )
+  }
 
   return (
     <div className="rn">
@@ -322,6 +377,7 @@ export function RunsPage() {
         </div>
       )}
       <div className="rn-scroll">
+        <SendStrip />
         {!loaded && <div className="rn-empty">Loading the runs.</div>}
         {loaded && data && all.length === 0 && <div className="rn-empty">No runs yet. A run appears here as soon as it starts.</div>}
         {loaded && data && all.length > 0 && groups.length === 0 && (
@@ -338,7 +394,7 @@ export function RunsPage() {
             <tbody>
               {groups.map((g) => (
                 <GroupRows key={g.id} id={g.id} title={g.title} count={g.items.length} collapsed={!!collapsed[g.id]} onToggle={() => toggleGroup(g.id)} cols={9} queue={g.id === 'queued' ? { paused: !!queue?.paused, busy, onPause: togglePause, onClear: () => setDialog('clear') } : undefined}>
-                  {g.items.map((it) => <Row key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} onQueueAgain={(id) => queueAgainFor([id])} />)}
+                  {g.items.map((it) => <Row key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} onQueueAgain={(id) => queueAgainFor([id])} onFleet={onFleet} />)}
                 </GroupRows>
               ))}
             </tbody>
@@ -359,11 +415,12 @@ export function RunsPage() {
                     <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy} onClick={() => setDialog('clear')}><I.Trash className="rz-icon" aria-hidden />Clear</button>
                   </div>
                 )}
-                {!collapsed[g.id] && <div className="rn-cgrid">{g.items.map((it) => <Card key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} onQueueAgain={(id) => queueAgainFor([id])} />)}</div>}
+                {!collapsed[g.id] && <div className="rn-cgrid">{g.items.map((it) => <Card key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} onQueueAgain={(id) => queueAgainFor([id])} onFleet={onFleet} />)}</div>}
               </section>
             ))}
           </div>
         )}
+        <FleetQueue state={fq} reload={fq.reload} apply={fq.apply} />
       </div>
       {phone && n >= 1 && (
         <div className="rn-compare-bar">
@@ -379,6 +436,18 @@ export function RunsPage() {
       {dialog === 'remove' && <RemoveDialog ids={validTicked} hasVast={tickedItems.some((it) => /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
       {dialog === 'again' && <QueueAgainDialog ids={againIds} names={names} onClose={() => setDialog(null)} onDone={reload} />}
       {dialog === 'clear' && <ClearQueueDialog onClose={() => setDialog(null)} onDone={reload} />}
+      {fleetDlg?.what === 'download' && (
+        <DownloadKindsDialog
+          title={`Download ${fleetDlg.name}`}
+          onClose={() => setFleetDlg(null)}
+          send={async (kinds) => {
+            await fleetCalls.download(holderFor(`download:${fleetDlg.key}:${kinds.join(',')}`), fleetDlg.key, kinds)
+            return 'The download started. Open the run to see its progress.'
+          }}
+        />
+      )}
+      {fleetDlg?.what === 'forget' && <ForgetRunDialog keyName={fleetDlg.key} name={fleetDlg.name} onClose={() => setFleetDlg(null)} onDone={reload} />}
+      {fleetDlg?.what === 'remove' && <RemoveFleetRunsDialog runKeys={[fleetDlg.key]} onClose={() => setFleetDlg(null)} onDone={reload} />}
     </div>
   )
 }

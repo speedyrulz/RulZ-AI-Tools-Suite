@@ -219,17 +219,37 @@ export interface Numbers {
 }
 
 /** The Monitor's tiles: stage, step, loss, learning rate (time left sits in the progress row). */
+/**
+ * A stage that counts its own work (pictures cached, prompts encoded): the status's step and total are those counts, not
+ * training steps, so no page may call them "Step n of m" or move the training bar by them. Null for any other stage.
+ */
+export function ownCountLabel(stage: string | null | undefined): string | null {
+  const s = (stage ?? '').toLowerCase()
+  if (!s.startsWith('caching')) return null
+  if (s.includes('latent') || s.includes('picture') || s.includes('image')) return 'Caching pictures'
+  if (s.includes('text') || s.includes('prompt') || s.includes('embedding')) return 'Caching prompts'
+  return 'Caching'
+}
+
+/** "Caching pictures 3 of 62" for a counting stage (with the numbers when it has them), else null. */
+export function ownCountText(stage: string | null | undefined, step: number | null | undefined, total: number | null | undefined): string | null {
+  const label = ownCountLabel(stage)
+  if (!label) return null
+  return total ? `${label} ${groupInt(step ?? 0)} of ${groupInt(total)}` : label
+}
+
 export function keyNumbers(st: RunStatusData | null, activity: { since?: number | null; frac?: number | null } | null, working: string): Numbers {
   const step = st?.step ?? 0
   const total = st?.total ?? 0
-  const stageSub: string[] = []
+  const own = ownCountText(st?.stage, step, total)
+  const stageSub: string[] = own ? [own] : []
   if (activity && activity.since != null) stageSub.push(`for ${durationText(activity.since)}`)
   if (activity && activity.frac != null) stageSub.push(`${Math.round(activity.frac * 100)}% done`)
   if (st?.resolution) stageSub.push(`resolution ${st.resolution}`)
   return {
-    step: groupInt(step),
-    of: total ? `of ${groupInt(total)}` : '',
-    pct: total ? Math.round((100 * step) / total) : null,
+    step: own ? '-' : groupInt(step),
+    of: own ? '' : total ? `of ${groupInt(total)}` : '',
+    pct: own ? null : total ? Math.round((100 * step) / total) : null,
     loss: fourDecimals(st?.loss),
     lossSub: st?.loss != null ? `average ${fourDecimals(st.avg_loss ?? 0)}` : '',
     lr: sciText(st?.lr),

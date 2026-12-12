@@ -220,7 +220,16 @@ Remove from list; **Check** with each finding next to its pictures and near-dupl
 holds the GPU). Moved pictures go to `excluded_by_look` and leave the reference lists; **Move all back** returns
 them. Folders that come only from a loaded setting or run must be added to the list before anything in them is
 read.
-GPUs is still empty; for that, and for everything else, use the classic UI at `/`, which works
+Since 4.104.0 the new UI runs vast.ai rentals end to end. The **GPUs** page shows this PC, your vast.ai instances
+(state, price, run, disk, Trainer version), **Rent** (offers that fit the run, the shared favorite and ignored
+machine lists applied), **Spend** and **Automation** (the Fleet queue and its rules). **Send to vast.ai** on Train
+sends the run to an instance you have or one you rent, with a preview of every setting that changes on the instance
+(a run set to train on the CPU trains on the instance's GPU), the uploads, the cost and what happens after the run
+(stop, destroy or leave it; destroy only once every result is downloaded, with the newest resume state). Runs on an
+instance appear in the Runs list and on the run page with live status and log through the Fleet's connection, with
+**Stop run** and **Download now**. Stop instance and Stop run also work from a phone (with a confirm); rent, start,
+destroy and adding an ssh key work only from a browser on this PC, and a destroy asks you to type the instance id.
+For everything else, use the classic UI at `/`, which works
 exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
 (comma-separated). Its rules for developers are in [docs/new-ui-contract.md](docs/new-ui-contract.md).

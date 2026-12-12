@@ -27465,6 +27465,8 @@ def new_ui_hooks():
     """What the new UI's API (rulztrainer/app/api.py) reads from this file. Called once by the __main__ block, never
     at import. Each hook looks this module's names up when it is called, so a test that replaces one is seen."""
     from rulztrainer.app.api import Hooks
+    from rulztrainer.app import vastroutes as _vastroutes
+    from rulztrainer.app import sendroutes as _sendroutes
 
     def disk_rows() -> list[dict]:
         """The header machine chip's drives: the runs folder of the settings the classic page saved last, and the
@@ -27556,6 +27558,12 @@ def new_ui_hooks():
                  civitai_token_clear=lambda remote: clear_civitai_token_action(remote),
                  # ---- phase 4 release 4c (Test LoRAs: the same lt_* functions as the classic tab)
                  tester=lt_api(),
+                 # ---- phase 6 (vast.ai): Render on this PC and the account / instances / rent services
+                 render_helpers=(lambda: render_helpers()) if VAST_INSTANCE is None else None,
+                 vast=(_vastroutes.from_services(vastui.SERVICES, vastui.WATCH)
+                       if vastui is not None and VAST_INSTANCE is None else None),
+                 send=(_sendroutes.from_services(vastui.SERVICES, vastui.WATCH, __version__, warnings=start_warnings)
+                       if vastui is not None and VAST_INSTANCE is None else None),
                  # ---- phase 4 release 4d (Compare extras: the classic Compare settings, Experiments, seed soup)
                  record_config=lambda rec, runs: record_config(rec, runs),
                  compare_table=lambda runs: compare_table(runs),

@@ -392,3 +392,29 @@ def test_network_paths_are_taken_out_of_a_config_by_their_text():
         "sample_reference_images": ["C:/a.png;"], "face_refs": ["C:/a.png; " + share]}  # (not joined: one path)
     assert rulz_plan.network_text(" \\\\host\\x") and not rulz_plan.network_text("\\x")
     assert not rulz_plan.network_text(None) and not rulz_plan.network_text("C:/x")
+
+
+def test_a_cpu_training_device_trains_on_the_instances_gpu(tmp_path):
+    """A send from a PC whose GPUs were hidden carried device: cpu, and a rented GPU trained on its CPU. The plan now
+    moves the training device to cuda:0 (any case and spacing), in race rows too (their own path), and the sent config
+    gets it; the helper devices (text encoder, body scoring, probes) keep the CPU, and a GPU device is left alone."""
+    config = {"job_name": "cpu_send", "device": " CPU ", "text_encoder_device": "cpu", "body_device": "cpu",
+              "probe_device": "cpu", "race": True,
+              "race_configs": [{"name": "a", "device": "cpu"}, {"name": "b"}, {"name": "c", "device": "cuda:0"}]}
+    plan = plan_send(config, tmp_path)
+    assert not plan.blockers
+    moved = [c for c in plan.changes if c["key"] == "device"]
+    assert [(c["path"], c["old"], c["new"], c["reason"]) for c in moved] == [
+        (["device"], " CPU ", "cuda:0", "the instance trains on its GPU"),
+        (["race_configs", 0, "device"], "cpu", "cuda:0", "the instance trains on its GPU")]
+    out = apply(plan, {})
+    assert out["device"] == "cuda:0" and out["race_configs"][0]["device"] == "cuda:0"
+    assert "device" not in out["race_configs"][1] and out["race_configs"][2]["device"] == "cuda:0"
+    assert (out["text_encoder_device"], out["body_device"], out["probe_device"]) == ("cpu", "cpu", "cpu")
+    assert config["device"] == " CPU "  # (the person's own settings are not changed)
+
+
+@pytest.mark.parametrize("device", ["cuda:0", "cuda", "auto", "", "cpu_offload", 0, None])
+def test_a_gpu_or_other_training_device_is_not_moved_to_the_gpu(tmp_path, device):
+    plan = plan_send({"job_name": "gpu_send", "device": device}, tmp_path)
+    assert not [c for c in plan.changes if c["key"] == "device" and c["reason"] == "the instance trains on its GPU"]

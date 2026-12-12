@@ -453,7 +453,9 @@ class SendManager:
 
     # ---------------------------------------------------------------- the steps' bookkeeping
 
-    def _note(self, sid: str, text: str, frac=None, waiting: bool = False, step: str | None = None) -> None:
+    def _note(self, sid: str, text: str, frac=None, waiting: bool = False, step: str | None = None,
+              no_frac: bool = False) -> None:
+        """no_frac: the step has no fraction now (an earlier one is cleared; frac=None alone keeps it)."""
         def change(s):
             if s["state"] in FINAL:
                 return
@@ -461,6 +463,8 @@ class SendManager:
             row["text"] = clean(text)
             if frac is not None:
                 row["frac"] = round(max(0.0, min(1.0, frac)), 4)
+            elif no_frac:
+                row["frac"] = None
             if s["state"] in ("going", "waiting"):
                 s["state"] = "waiting" if waiting else "going"
         self._mut(sid, change)
@@ -743,11 +747,14 @@ class SendManager:
 
     def create(self, job: str, config: dict, root, *, instance=None, start: bool = False, rent: dict | None = None,
                choices: dict | None = None, after: str = "stop", idle_minutes: int = 60,
-               update: bool = False, shown=None) -> dict:
+               update: bool = False, shown=None, press: str | None = None, links: dict | None = None) -> dict:
         """Save a send and begin it. With `rent` the instance is rented here (after the send was saved), with
         start=True a stopped instance is started here: both only from a click (`shown`: the price per hour the dialog
         showed for that start; refused when the fresh price is more than 0.5% above it). Raises SendError / MarketError (kind
-        "pending": the send exists and waits for the rent's intent)."""
+        "pending": the send exists and waits for the rent's intent). `press`: the caller's id of the click, kept on the
+        send (and in its view) so a caller that lost the answer finds exactly this send; `links`: the model-link sources
+        the caller's confirm showed (rulz_plan.check_links' answer), used instead of asking Civitai / Hugging Face again,
+        so a link that moved since cannot be sent."""
         if bool(instance) == bool(rent):
             raise SendError("Say where to send it: one instance, or an offer to rent (not both).")
         if job_name_problem(job):
@@ -785,7 +792,7 @@ class SendManager:
         else:
             offer = rent.get("offer")
             gpus = int(getattr(offer, "num_gpus", None) or (offer or {}).get("num_gpus") or 1) if offer else 1
-        plan = self.preview(config, root, gpus)
+        plan = self.preview(config, root, gpus, links=links)
         if plan.blockers:
             raise SendError("It cannot be sent: " + "; ".join(f"{b['reason']}: {b['path'] or b['key']}"
                                                               for b in plan.blockers[:4]))
@@ -823,7 +830,8 @@ class SendManager:
                 "config_in": config, "choices": choices, "gpus": gpus, "sent": {}, "renames": {}, "fails": 0,
                 "countdown_at": None, "action": None, "result": "", "joined": None, "queue_idle": 0.0,
                 "queue_tick": None, "renting_since": now if rent else None, "watch": {}, "failed_step": None,
-                "started_event": False, "tree": None, "after_at": None, "links": dict(plan.links)}
+                "started_event": False, "tree": None, "after_at": None, "links": dict(plan.links),
+                "press": press if isinstance(press, str) and press else None}
         with self._edit() as data:  # the taken-name check and the save are one step: two dialogs cannot both pass
             if job.casefold() in queued | {x["job"].casefold() for x in data["sends"] if x["state"] in LIVE}:
                 raise SendError(f"A run called {job} is already being sent or queued.")
@@ -896,7 +904,7 @@ class SendManager:
                 "per_hour": s["per_hour"], "rented": bool(s["rented"]), "started": bool(s.get("started")),
                 "run": s["run"], "entry": s["entry"],
                 "countdown": None if not s.get("countdown_at") else max(0, round(s["countdown_at"] - now)),
-                "action": s.get("action"), "result": s.get("result") or ""}
+                "action": s.get("action"), "result": s.get("result") or "", "press": s.get("press")}
 
     def cancel(self, sid: str, instance_action: str = "keep") -> dict:
         """End a send that has not queued its run (its files stay). instance_action "stop": also stop the instance when
@@ -1727,9 +1735,15 @@ class SendManager:
             if shown:
                 state = "running"
         if state == "running":
-            text = f"step {rec.get('step') or 0} of {rec.get('total') or '?'}"
-            frac = (rec.get("step") or 0) / rec["total"] if rec.get("total") else None
-            self._note(sid, text, frac=frac)
+            stage = str(rec.get("stage") or "")
+            if stage.startswith("caching"):  # a caching stage counts its own pictures or prompts, not training steps
+                what = "prompts" if "text" in stage or "prompt" in stage else "pictures"
+                text = f"caching {what} {rec.get('step') or 0} of {rec.get('total') or '?'}"
+                frac = None
+            else:
+                text = f"step {rec.get('step') or 0} of {rec.get('total') or '?'}"
+                frac = (rec.get("step") or 0) / rec["total"] if rec.get("total") else None
+            self._note(sid, text, frac=frac, no_frac=frac is None)  # (caching: the training fraction is cleared)
             self._mut(sid, lambda x: x.update(state="running") if x["state"] in ("going", "waiting") else None)
             return
         word = {"done": "finished", "error": "failed", "ended": "ended early", "lost": "was lost"}.get(state, state)

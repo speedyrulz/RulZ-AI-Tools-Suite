@@ -10,7 +10,15 @@ the same calls.
   records name.
 - ``history:<id>``: a Previous Runs record (rulztrainer/history.py, its "id").
 - ``fleet:<key>``: a run on a vast.ai instance (scripts/vast/rulz_fleet.py, its "key"): the summary from the fleet's
-  record only; its files are not served in release 1 (the relay is phase 6).
+  record; phase 6's relay (remoterun.Relay, through FleetRun.relay()) answers its status, log, pictures and files for
+  the routes that opt in (api.REMOTE_ROUTES). Its disk_folder() is always None, and its Run file operations stay
+  empty: a route that does not ask the relay explicitly gets nothing from the instance.
+
+One id per run (canonical): a `local:` folder with a record goes by `history:`; a `fleet:` run goes by `fleet:<key>`
+while the Fleet's record says it runs (the live relay answers), and by the Previous Runs record imported from it
+(`history:<id>`, source {"kind": "vast", "key"}) once it has ended and such a record exists that says so too (imports
+happen in the classic History tab only, so a record imported while the run ran can still say "running": then the
+`fleet:` id stays canonical); that record's own id answers with `fleet:<key>` as canonical meanwhile.
 """
 from __future__ import annotations
 
@@ -341,16 +349,23 @@ FLEET_STATES = {"running": "running", "done": "finished", "finished": "finished"
 
 
 class FleetRun(Run):
-    """A run on a vast.ai instance, from the fleet's record (no files in release 1)."""
+    """A run on a vast.ai instance, from the fleet's record. Its Run operations stay empty (no disk folder, no files):
+    what comes from the instance comes only through relay(), which the routes that opt in ask explicitly."""
     kind = "fleet"
 
-    def __init__(self, run_id: str, record: dict):
+    def __init__(self, run_id: str, record: dict, relay=None):
         super().__init__(run_id)
         self._rec = record
+        self._relay = relay
+        self.history_id: str | None = None  # `history:<id>` of the record imported from this run, when there is one
 
     def fleet_record(self) -> dict:
         """The fleet's record of this run (scripts/vast/rulz_fleet.py: its config, states_pulled, ...)."""
         return self._rec
+
+    def relay(self):
+        """The relay (remoterun.Relay) of the UI that resolved this run, or None (no Fleet here)."""
+        return self._relay
 
     def summary(self) -> dict:
         rec = self._rec
@@ -388,14 +403,33 @@ class HistoryIndex:
     def __init__(self, records: list[dict], folders: dict[str, Path], by_token: dict[str, list[dict]]):
         self.records, self.folders, self.by_token = records, folders, by_token
         self.by_id = {r.get("id"): r for r in records}
+        self.by_vast_key = vast_keys(records)  # Fleet run key -> the Previous Runs record imported from it
+
+
+def fleet_settled(fleet_rec: dict, record: dict) -> bool:
+    """Does the Previous Runs record imported from a Fleet run stand for it (the canonical id rule, at the top of this
+    file)? Yes once the Fleet run has ended and the record no longer says running (it was imported after the end)."""
+    return fleet_rec.get("state") != "running" and record.get("state") != "running"
+
+
+def vast_keys(records: list[dict]) -> dict[str, dict]:
+    """{Fleet run key: record} of the records imported from vast.ai runs (source {"kind": "vast", "key"})."""
+    out: dict[str, dict] = {}
+    for r in records:
+        src = r.get("source") if isinstance(r, dict) else None
+        if isinstance(src, dict) and src.get("kind") == "vast" and src.get("key") and r.get("id"):
+            out.setdefault(str(src["key"]), r)
+    return out
 
 
 class Resolver:
     """Run id -> Run. history_root: a callable giving the Previous Runs folder (rulztrainer.history.history_dir);
     history_job_dir(record, records): the record's folder while it holds that run (webui.history_job_dir); fleet(): the
     Fleet (None on a vast.ai instance, which has none); runs_folders(): the folders whose sub-folders are job folders
-    (output and the saved output_dir); queue_waiting(): the waiting queue entries."""
+    (output and the saved output_dir); queue_waiting(): the waiting queue entries. `relay` (set by api.NewUI after
+    construction): the remoterun.Relay a `fleet:` run is handed."""
 
+    relay = None
     def __init__(self, job: JobState = JOB, history_root: Callable[[], Path] | None = None,
                  history_job_dir: Callable[[dict, list], Path | None] | None = None,
                  fleet: Callable[[], object] | None = None, where: str = "this PC",
@@ -624,7 +658,17 @@ class Resolver:
                 folder = self.history_job_dir(rec, index.records)
             except Exception:  # noqa: BLE001  (an odd record: no files, the summary still answers)
                 folder = None
-        return HistoryRun(run_id, rec, Path(folder) if folder else None, self.where, self.job, self.kept_of(rid))
+        run = HistoryRun(run_id, rec, Path(folder) if folder else None, self.where, self.job, self.kept_of(rid))
+        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+        key = str(src.get("key") or "")
+        if src.get("kind") == "vast" and key and self.fleet is not None and split_id(f"fleet:{key}") is not None:
+            try:
+                live = self.fleet().load_run(key)
+            except Exception:  # noqa: BLE001  (no fleet module, an unreadable record: the record stays canonical)
+                live = None
+            if isinstance(live, dict) and live.get("key") == key and not fleet_settled(live, rec):
+                run.canonical = f"fleet:{key}"  # (the canonical id rule, at the top of this file)
+        return run
 
     def _queue_run(self, run_id: str, entry_id: str) -> Run | None:
         if self.queue_waiting is None:
@@ -645,4 +689,10 @@ class Resolver:
             return None
         if not isinstance(rec, dict) or rec.get("key") != key:
             return None
-        return FleetRun(run_id, rec)
+        run = FleetRun(run_id, rec, self.relay)
+        held = self.history_index().by_vast_key.get(key)
+        if held is not None:
+            run.history_id = f"history:{held['id']}"
+            if fleet_settled(rec, held):
+                run.canonical = run.history_id  # (the canonical id rule, at the top of this file)
+        return run

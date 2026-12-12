@@ -12,6 +12,7 @@ import { FirstRun } from './FirstRun'
 import { openFirstRun, shouldShowFirstRun, useFirstRunOpen } from './firstRunModel'
 import { useTrainEpoch } from './settingJump'
 import { PlacePage } from './pages'
+import { GpusPage } from './GpusPage'
 import { RunsPage } from './RunsPage'
 import { RunPage } from './RunPage'
 import { ComparePage } from './ComparePage'
@@ -104,8 +105,9 @@ export function App() {
         {route.page === 'compare' && route.badTest && <NoSuchTest />}
         {route.page === 'compare' && route.test && <TestPage key={`${route.test.where}/${route.test.id}`} where={route.test.where} id={route.test.id} />}
         {onTrain && <TrainPage key={trainEpoch} />}
+        {route.page === 'place' && place === 'gpus' && <GpusPage />}
         {route.page === 'place' && place === 'datasets' && <DatasetsRoute path={path} />}
-        {route.page === 'place' && !onTrain && place !== 'datasets' && <PlacePage place={place} pill={pill} showRun={false} stale={stale} loading={loading} />}
+        {route.page === 'place' && !onTrain && place !== 'gpus' && place !== 'datasets' && <PlacePage place={place} pill={pill} showRun={false} stale={stale} loading={loading} />}
       </main>
       {help && <HelpPanel returnFocus={helpBtn} />}
       <SearchPalette />

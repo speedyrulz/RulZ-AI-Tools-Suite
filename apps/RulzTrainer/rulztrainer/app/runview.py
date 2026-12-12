@@ -61,16 +61,19 @@ def _relative(value: str, folder: Path, real: Path) -> str | None:
     return None
 
 
-def clean_status(status: dict, folder: Path | None) -> dict:
+def clean_status(status: dict, folder: Path | None, rel_of=None) -> dict:
     """status.json for the page: a number that is not finite becomes null; every path the trainer wrote (the known
     keys `samples`, `saved`, `states`, `images`, `image`, and any other absolute path) becomes relative to the run's
-    folder, and one outside it is dropped (null; out of a list)."""
+    folder, and one outside it is dropped (null; out of a list). rel_of(path) -> relative path | None: the mapping
+    for a run whose folder is not on this computer (remoterun.remote_rel_of; folder is None then)."""
     try:
         real = Path(folder).resolve() if folder is not None else None
     except (OSError, RuntimeError):
         real = None
 
     def path_of(v: str):
+        if rel_of is not None:
+            return rel_of(v)
         return _relative(v, Path(folder), real or Path(folder)) if folder is not None else None
 
     def walk(v, pathy: bool = False):
@@ -219,7 +222,11 @@ def notes_of(hooks: Hooks, status: dict | None, live: bool) -> dict:
 
 
 def status_answer(run: Run, hooks: Hooks, cpu: bool = True) -> dict:
-    """GET /api/v1/runs/{id}/status."""
+    """GET /api/v1/runs/{id}/status (a fleet run's: remoterun.status_answer)."""
+    if run.kind == "fleet":
+        from . import remoterun
+
+        return remoterun.status_answer(run, hooks)
     folder = run.disk_folder()
     live = run.live()
     raw = run.status() if folder is not None else None
@@ -309,6 +316,10 @@ def _kept_pictures(run: Run) -> list[dict]:
 
 
 def pictures_answer(run: Run, hooks: Hooks) -> dict:
+    if run.kind == "fleet":
+        from . import remoterun
+
+        return remoterun.pictures_answer(run, hooks)
     folder = run.disk_folder()
     raw = run.status() if folder is not None else None
     if raw is not None and run.record is not None and not _holds(run, raw):
@@ -420,6 +431,10 @@ def _hash(obj) -> str:
 def images_rev(run: Run, hooks: Hooks) -> str:
     """A cheap fingerprint of what the pictures, maps and saved files views show (the `run.images` topic): the
     folders' modification times, the maps files' sizes, the saved files' names and sizes. No pictures are listed."""
+    if run.kind == "fleet":
+        from . import remoterun
+
+        return remoterun.images_rev(run)
     parts: list = [run.canonical]
     folder = run.disk_folder()
     stamps = []
@@ -528,6 +543,10 @@ def maps_answer(run: Run, step: int | None = None) -> dict:
 
 def log_answer(run: Run, hooks: Hooks, lines: int = LOG_DEFAULT) -> dict:
     n = max(1, min(int(lines), LOG_MAX))
+    if run.kind == "fleet":
+        from . import remoterun
+
+        return remoterun.log_answer(run, n)
     folder = run.disk_folder()
     log = contained(folder, "train.log") if folder is not None else None
     out: dict[str, Any] = {"lines": tail_lines(log, n) if log is not None else [], "size": 0, "url": None,
@@ -564,6 +583,10 @@ def saved_answer(run: Run, hooks: Hooks) -> dict:
     """The Monitor's saved files: groups of LoRA files (an expert pair is one group), the training states, the ZIPs."""
     from rulztrainer import ckptnames
 
+    if run.kind == "fleet":
+        from . import remoterun
+
+        return remoterun.saved_answer(run)
     folder = run.disk_folder()
     empty = {"groups": [], "states": [], "zips": {"loras": None, "logs": None, "probes": None, "samples": None},
              "comfyui": False}
@@ -643,6 +666,10 @@ def config_answer(run: Run) -> dict | None:
 
     if getattr(run, "subrun", False):  # a race configuration: its own settings, never the parent's (subruns.py)
         return run.settings_view()
+    if run.kind == "fleet":
+        from . import remoterun
+
+        return remoterun.config_answer(run)
     if run.kind == "queue":
         cfg = dict(run.entry().get("config") or {})
         missing: list[str] = []

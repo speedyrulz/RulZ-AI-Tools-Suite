@@ -43,16 +43,20 @@ class Timing:
     run_images_every: float = 3.0
     gpus_every: float = 2.0
     draft_every: float = 1.0
+    fleet_every: float = 2.0  # phase 6: the Fleet's instances and running runs (files the Fleet's ticker writes)
+    credit_every: float = 10.0  # phase 6: the account watch's last look (no call to vast.ai)
 
     def every(self, topic: str) -> float:
         return {"current": self.current_every, "machine": self.machine_every, "runs": self.runs_every,
                 "queue": self.queue_every, "run.status": self.run_status_every, "run.log": self.run_log_every,
                 "run.images": self.run_images_every, "gpus": self.gpus_every,
-                "draft": self.draft_every}.get(topic, self.machine_every)
+                "draft": self.draft_every, "fleet": self.fleet_every,
+                "vast.credit": self.credit_every}.get(topic, self.machine_every)
 
 
 # (draft: the settings draft's {"id", "rev"}, from the draft's own numbers, never the disk)
-GLOBAL_TOPICS = ("current", "machine", "runs", "queue", "gpus", "draft")
+# (fleet, vast.credit: phase 6, remoterun.fleet_topic and state.credit_topic; {"available": false} on an instance)
+GLOBAL_TOPICS = ("current", "machine", "runs", "queue", "gpus", "draft", "fleet", "vast.credit")
 RUN_TOPICS = ("run.status", "run.log", "run.images")  # per run id (the subscribe message's "run")
 TOPICS = GLOBAL_TOPICS + RUN_TOPICS
 RUN_CACHE_KEEP = 8  # runs whose values are kept at once: the cache stays bounded however many runs are visited

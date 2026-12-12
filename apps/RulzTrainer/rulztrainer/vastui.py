@@ -759,7 +759,7 @@ def after_text(after: str, disk_per_hour=None, gpu_per_hour=None) -> str:
                 "the Rent GPUs tab.")
     if after == "destroy":
         return ("Deletes the instance and its disk for good, but only after every file of the run is downloaded here "
-                "(resume states are not downloaded). When anything is missing or unclear it stops instead and says "
+                "(with the newest resume state; older ones stay on the instance). When anything is missing or unclear it stops instead and says "
                 "why.")
     gpu = f" {per_hour(gpu_per_hour)}" if num(gpu_per_hour) else ""
     return f"The instance keeps billing{gpu} until you stop it."

@@ -1,0 +1,367 @@
+// Phase 6, slice S4: Send to vast.ai from Train (docs/new-ui-contract-p6-send.md) as plain functions and calls (tested).
+import { ApiError, getJson, sendJson } from './api'
+import { keyedPost, type Pressed } from './useGpus'
+import { LOCAL_REASON, type Gate, type Offer, type Outcome, pressOutcome } from './gpusModel'
+
+const API = '/api/v1/sends'
+
+// ---------------------------------------------------------------- types
+
+export interface SendTargetInstance {
+  id: number
+  gpu_name: string
+  num_gpus: number | null
+  gpu_ram_mb: number | null
+  per_hour: number | null
+  dph_total: number | null
+  storage_per_hour: number | null
+  status: string
+  label: string | null
+  ours: boolean
+  is_rulz: boolean
+  free_gb: number | null
+  version: string | null
+  job: string | null
+  waiting: number | null
+  sends: number | null
+  selectable: boolean
+  needs_start: boolean
+  why: string
+  route: string
+}
+
+export interface SendTargets {
+  local: boolean
+  key: boolean
+  instances: SendTargetInstance[]
+  rent: { available: boolean; why: string; offers_route: string; mode: string; route: string }
+  version_here: string | null
+}
+
+export type SendTarget = { kind: 'instance'; id: number } | { kind: 'rent'; offer_id: number; bid?: number }
+
+export interface PreviewFile {
+  key: string
+  name: string
+  path: string | null
+  keys: string[] | number | null
+  bytes: number | null
+  kind: 'file' | 'folder' | 'link'
+  standard: { file: string; repo: string } | null
+  source: Record<string, unknown> | null
+  options: { key: string; label: string }[]
+  default: string | null
+}
+
+export interface PreviewDataset {
+  name: string
+  path: string
+  files: number | null
+  bytes: number | null
+  kind: 'folder' | 'hf_zip'
+  source: { repo_type?: string; repo_id?: string; path?: string; commit?: string; size?: number } | null
+  uploads: boolean | number | null
+}
+
+export interface AfterOption { key: 'stop' | 'destroy' | 'leave' | string; label: string; available: boolean; why: string }
+
+export interface RentPreviewTarget { kind: 'rent'; offer: Record<string, unknown>; bid: number | null; price_per_hour: number | null; disk_gb: number | null; can_send: boolean; why: string; route: string; warnings?: string[] }
+export type InstancePreviewTarget = SendTargetInstance & { kind?: 'instance' }
+export type PreviewTarget = InstancePreviewTarget | RentPreviewTarget
+export const isRentTarget = (t: PreviewTarget): t is RentPreviewTarget => t.kind === 'rent'
+
+export interface SendPreview {
+  preview: string
+  expires_in: number
+  job: string
+  uploads_hash: string
+  needs_confirm: boolean
+  datasets: PreviewDataset[]
+  files: PreviewFile[]
+  changes: { key: string; old: unknown; new: unknown; reason: string }[]
+  blockers: { key: string; path: string; reason: string }[]
+  notes: string[]
+  datasets_upload_bytes: number
+  datasets_disk_bytes: number
+  files_bytes: number
+  link_bytes: number
+  warnings: string[]
+  zip_notes: string[]
+  gpus: unknown
+  target: PreviewTarget
+  upload_text: string
+  assumed_mbps: number | null
+  after: { options: AfterOption[]; default: string; idle_minutes: number; note: string }
+  cost: { per_hour: number | null; disk_per_hour: number | null; adds_per_hour: number | null; credit: number | null; burn_per_hour: number | null; hours_now: number | null; hours_after: number | null; run_hours: number | null; run_cost: number | null; note: string }
+  bucket: { default: string; signed_in: boolean }
+  update: { version_here: string | null }
+  can_send: boolean
+  local: boolean
+}
+
+export type StepState = 'waiting' | 'going' | 'done' | 'failed' | 'skipped'
+export interface SendStep { key: string; label: string; state: StepState; text: string | null; frac: number | null; started: number | null; ended: number | null }
+export type SendState = 'going' | 'waiting' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted'
+
+export interface Send {
+  id: string
+  job: string
+  created: number
+  instance: number | null
+  label: string | null
+  after: 'stop' | 'destroy' | 'leave'
+  idle_minutes: number | null
+  state: SendState
+  step: string | null
+  steps: SendStep[]
+  error: string | null
+  warnings: string[]
+  per_hour: number | null
+  rented: boolean
+  started: number | null
+  run_id: string | null
+  entry: unknown
+  countdown: number | null
+  action: 'stop' | 'destroy' | null
+  result: unknown
+  origin: 'this_pc' | 'other_device' | 'unknown'
+  actions: { cancel: boolean; retry: boolean; keep: boolean; dismiss: boolean; after: boolean; destroy: boolean }
+  destroy_why?: string
+}
+
+export interface SendsAnswer { available: boolean; why?: string; local: boolean; runs_here: boolean; sends: Send[] }
+
+// ---------------------------------------------------------------- reads
+
+export const sendCalls = {
+  targets: (): Promise<SendTargets> => getJson<SendTargets>(`${API}/targets`),
+  list: (active: boolean): Promise<SendsAnswer> => getJson<SendsAnswer>(`${API}?active=${active ? 1 : 0}`),
+  preview: (id: string, rev: number, target: SendTarget | null): Promise<SendPreview> =>
+    sendJson<SendPreview>('POST', `${API}/preview`, { id, rev, ...(target ? { target } : {}) }),
+  cancel: (sid: string, instance_action: 'keep' | 'stop') => sendJson<{ send: Send }>('POST', `${API}/${encodeURIComponent(sid)}/cancel`, { confirm: true, instance_action }),
+  retry: (sid: string) => sendJson<{ send: Send }>('POST', `${API}/${encodeURIComponent(sid)}/retry`),
+  keep: (sid: string) => sendJson<{ send: Send }>('POST', `${API}/${encodeURIComponent(sid)}/keep`),
+  setAfter: (sid: string, after: 'stop' | 'leave') => sendJson<{ send: Send }>('POST', `${API}/${encodeURIComponent(sid)}/after`, { after }),
+  destroy: (sid: string) => sendJson<{ send: Send }>('POST', `${API}/${encodeURIComponent(sid)}/after/destroy`, { confirm: true }),
+  dismiss: (sid: string) => sendJson<{ ok: boolean; id: string }>('POST', `${API}/${encodeURIComponent(sid)}/dismiss`)
+}
+
+// ---------------------------------------------------------------- what the person picked
+
+export interface SendChoice {
+  /** "f<n>": "upload" | "bucket" | "standard" */
+  choices: Record<string, string>
+  bucket: string
+  bucketConfirmed: boolean
+  confirmUploads: boolean
+  after: string
+  idleMinutes: number
+}
+
+/** The starting choices of a preview: each file's default (none when it has none: the person must pick), the after-run default. */
+export function initialChoice(p: SendPreview): SendChoice {
+  const choices: Record<string, string> = {}
+  for (const f of p.files) if (f.default) choices[f.key] = f.default
+  return { choices, bucket: p.bucket?.default ?? '', bucketConfirmed: false, confirmUploads: false, after: p.after?.default ?? 'stop', idleMinutes: p.after?.idle_minutes ?? 60 }
+}
+
+export const IDLE_MIN = 10
+export const IDLE_MAX = 1440
+export const clampIdle = (n: number): number => (Number.isFinite(n) ? Math.max(IDLE_MIN, Math.min(IDLE_MAX, Math.round(n))) : 60)
+
+/** The route a send goes to: a running instance (any device), a stopped one (this PC) or a rent (this PC). */
+export function sendRoute(p: SendPreview): { path: string; local: boolean; kind: 'send' | 'start' | 'rent' } {
+  if (isRentTarget(p.target)) return { path: `${API}/rent`, local: true, kind: 'rent' }
+  const t = p.target
+  return t.needs_start ? { path: `${API}/start`, local: true, kind: 'start' } : { path: API, local: false, kind: 'send' }
+}
+
+/** Why the Send button is off (empty: it can be pressed), in the order the person can fix them. */
+/** The planner's blocker reasons (shared with the classic page) in the new UI's words; others are shown as given. */
+export function blockerText(b: { key: string; path: string; reason: string }): string {
+  const r = b.reason || ''
+  if (r === 'empty path') return b.key === 'dataset_dir' ? 'No dataset is picked. Pick one on the Train page first.' : `${b.key} is empty.`
+  if (r === 'missing dataset folder') return `The dataset folder is not on this PC (${b.key}).`
+  if (r === 'missing file or folder') return `A file or folder in the settings is not on this PC (${b.key}).`
+  if (r === 'model link not checked yet') return 'The model link has not been checked yet. Check it on the Train page first.'
+  return r || 'Something in the settings blocks the send.'
+}
+
+export function sendBlocked(p: SendPreview, c: SendChoice, local: boolean, rentLock: string | null): string {
+  const route = sendRoute(p)
+  if (route.local && !local) return LOCAL_REASON
+  if (route.kind === 'rent' && rentLock) return rentLock
+  if (!p.can_send) return p.target.why || 'This cannot be sent now.'
+  if (p.blockers.length) return blockerText(p.blockers[0])
+  const missing = p.files.find((f) => !c.choices[f.key])
+  if (missing) return `Choose how ${missing.name} gets to the instance.`
+  if (p.files.some((f) => c.choices[f.key] === 'bucket')) {
+    if (!c.bucket.trim()) return 'Name the Hugging Face bucket.'
+    if (!c.bucketConfirmed) return 'Confirm the Hugging Face bucket.'
+  }
+  if (p.needs_confirm && !c.confirmUploads) return 'Confirm the uploads.'
+  const after = p.after.options.find((o) => o.key === c.after)
+  if (after && !after.available) return after.why || 'That after-run choice is not available.'
+  return ''
+}
+
+/** What identifies one send press: the same fingerprint after no answer keeps the key, any change takes a new one. */
+export function sendFingerprint(p: SendPreview, c: SendChoice): string {
+  return JSON.stringify([p.preview, p.uploads_hash, sendTargetOf(p), c.choices, c.bucket, c.bucketConfirmed, c.confirmUploads, c.after, c.idleMinutes])
+}
+
+export function sendTargetOf(p: SendPreview): SendTarget {
+  const t = p.target
+  if (isRentTarget(t)) {
+    const o = t.offer as { id?: number } | undefined
+    return { kind: 'rent', offer_id: Number(o?.id ?? 0), ...(t.bid != null ? { bid: t.bid } : {}) }
+  }
+  return { kind: 'instance', id: t.id }
+}
+
+/** The body of the send press (everything the contract names; `price` and `shown` only on their routes). */
+export function sendBody(p: SendPreview, c: SendChoice, key: string): Record<string, unknown> {
+  const route = sendRoute(p)
+  const usesBucket = p.files.some((f) => c.choices[f.key] === 'bucket')
+  const body: Record<string, unknown> = {
+    confirm: true, start_key: key, preview: p.preview, uploads_hash: p.uploads_hash, confirm_uploads: p.needs_confirm ? c.confirmUploads : false,
+    target: sendTargetOf(p), choices: c.choices, after: c.after, idle_minutes: clampIdle(c.idleMinutes),
+    ...(usesBucket ? { bucket: c.bucket.trim(), bucket_confirmed: c.bucketConfirmed } : {})
+  }
+  if (route.kind === 'start') {
+    const t = p.target as InstancePreviewTarget
+    body.shown = { status: t.status, dph_total: t.dph_total }
+  }
+  if (isRentTarget(p.target)) body.price = p.target.price_per_hour
+  return body
+}
+
+export interface SendAnswer { state: 'sent' | 'pending'; send?: Send; message?: string; repeat?: boolean }
+
+export function postSend(p: SendPreview, c: SendChoice): Promise<Pressed<SendAnswer>> {
+  const route = sendRoute(p)
+  return keyedPost<SendAnswer>('send', sendFingerprint(p, c), route.path, (key) => sendBody(p, c, key))
+}
+
+// ---------------------------------------------------------------- what a press came to
+
+export type SendResult =
+  | { kind: 'sent'; send: Send | null; text: string }
+  | { kind: 'pending'; send: Send | null; text: string }
+  | { kind: 'uncertain'; send: Send | null; text: string }
+  | { kind: 'unknown'; text: string }
+  | { kind: 'changed'; text: string }
+  | { kind: 'refused'; text: string }
+  | { kind: 'no_answer'; text: string }
+  | { kind: 'local_only'; text: string }
+
+/** Words and next step for a press. `uncertain` and `unknown` are final: the send is never sent again from this dialog. */
+export function sendResult(r: Pressed<SendAnswer>): SendResult {
+  if (!r.error) {
+    const a = r.answer
+    if (r.outcome === 'pending' || a?.state === 'pending') return { kind: 'pending', send: a?.send ?? null, text: a?.message || 'The send may have started. It is being looked for: see the sends list.' }
+    return { kind: 'sent', send: a?.send ?? null, text: a?.message || 'Sent. It moves on by itself; the steps show below.' }
+  }
+  const e = r.error as ApiError
+  const body = (e.body && typeof e.body === 'object' ? e.body : {}) as { state?: string; send?: Send }
+  if (e.status === 409 && body.state === 'uncertain') {
+    return { kind: 'uncertain', send: body.send ?? null, text: 'The send exists although the server could not say how it went (it may have rented or started). Look at it below. It is never sent again from here.' }
+  }
+  if (r.outcome === 'unknown') return { kind: 'unknown', text: 'No clear answer came after the send may have gone. Look at the sends list before doing anything else: it is not sent again.' }
+  if (r.outcome === 'local_only') return { kind: 'local_only', text: LOCAL_REASON }
+  if (r.outcome === 'no_answer') return { kind: 'no_answer', text: 'No answer came, so it may have gone through. Press Send again to ask the same press once more: it is not done twice.' }
+  if (r.outcome === 'busy') return { kind: 'no_answer', text: 'The first press is still on its way. Wait a moment, then press Send again.' }
+  if (e.status === 409 && (e.code === 'changed' || e.code === 'preview_gone' || e.code === 'price_changed' || e.code === 'search_again')) {
+    return { kind: 'changed', text: `${e.message} Look at the plan again before sending.` }
+  }
+  return { kind: 'refused', text: e.message || 'It was refused: nothing was sent.' }
+}
+
+/** A final result: the dialog shows the send and offers no second Send. */
+export const isFinalResult = (r: SendResult): boolean => r.kind === 'sent' || r.kind === 'uncertain' || r.kind === 'unknown' || r.kind === 'pending'
+
+export { pressOutcome }
+
+// ---------------------------------------------------------------- targets
+
+export interface TargetGate extends Gate { label: string }
+
+/** Whether an instance can be picked from this browser: a stopped one needs this PC. */
+export function instanceGate(i: SendTargetInstance, local: boolean): Gate {
+  if (!i.selectable) return { disabled: true, reason: i.why || 'This instance cannot take a send now.' }
+  if (i.needs_start && !local) return { disabled: true, reason: LOCAL_REASON }
+  return { disabled: false, reason: '' }
+}
+
+export function instanceTitle(i: SendTargetInstance): string {
+  return `${i.num_gpus && i.num_gpus > 1 ? `${i.num_gpus} x ` : ''}${i.gpu_name}${i.label ? `, ${i.label}` : ''}`
+}
+
+export function instanceNote(i: SendTargetInstance): string {
+  const bits = [`Instance ${i.id}`, i.status]
+  if (i.needs_start) bits.push('stopped: starting it costs money again')
+  if (i.free_gb != null) bits.push(`${Math.round(i.free_gb)} GB free`)
+  if (i.version) bits.push(`Trainer ${i.version}`)
+  if (i.job) bits.push(`running ${i.job}`)
+  if (i.waiting) bits.push(`${i.waiting} waiting`)
+  return bits.join(' · ')
+}
+
+/** The rent choice: whether "Rent one that fits" can be used from here, and why not. */
+export function rentGateForSend(t: SendTargets, local: boolean, lock: string | null): Gate {
+  if (!local) return { disabled: true, reason: LOCAL_REASON }
+  if (!t.rent.available) return { disabled: true, reason: t.rent.why || 'Renting is not available.' }
+  if (lock) return { disabled: true, reason: lock }
+  return { disabled: false, reason: '' }
+}
+
+export function chooseOfferGate(o: Offer, local: boolean, lock: string | null): Gate {
+  if (!local) return { disabled: true, reason: LOCAL_REASON }
+  if (lock) return { disabled: true, reason: lock }
+  if (!o.can_rent) return { disabled: true, reason: o.why_not || 'It cannot be rented now.' }
+  return { disabled: false, reason: '' }
+}
+
+// ---------------------------------------------------------------- progress
+
+export const ACTIVE_STATES: SendState[] = ['going', 'waiting', 'running']
+export const POLL_MS = 2000
+
+export const isActiveSend = (s: Send): boolean => ACTIVE_STATES.includes(s.state)
+
+/** Poll every 2 s while a send is active and the page is shown; null: stop (nothing active, or the page is hidden). */
+export function pollDelay(sends: Send[] | null, hidden: boolean): number | null {
+  if (hidden || !sends) return null
+  return sends.some(isActiveSend) ? POLL_MS : null
+}
+
+export const STEP_LABEL: Record<string, string> = {
+  rent: 'Rent', boot: 'Boot', reach: 'Reach', setup: 'Set up', update: 'Update the Trainer', files: 'Files', datasets: 'Datasets', check: 'Check', queue: 'Queue', run: 'Run', download: 'Download', after: 'After the run'
+}
+
+/** The step to show on one line: the one going, else the first waiting, else the last. */
+export function currentStep(s: Send): SendStep | null {
+  return s.steps.find((x) => x.state === 'going') ?? s.steps.find((x) => x.state === 'failed') ?? s.steps.find((x) => x.state === 'waiting') ?? s.steps[s.steps.length - 1] ?? null
+}
+
+export function countdownText(seconds: number | null, action: Send['action']): string {
+  if (seconds == null || seconds < 0 || !action) return ''
+  const m = Math.floor(seconds / 60)
+  const s = Math.round(seconds % 60)
+  return `${action === 'destroy' ? 'Destroys' : 'Stops'} the instance in ${m ? `${m} min ` : ''}${String(s).padStart(m ? 2 : 1, '0')} s unless you keep it`
+}
+
+export function stateWord(s: SendState): string {
+  return { going: 'Sending', waiting: 'Waiting', running: 'Running', done: 'Done', failed: 'Failed', cancelled: 'Cancelled', interrupted: 'Interrupted' }[s]
+}
+
+export const sendRunHref = (s: Send): string | null => (s.run_id ? `/app/runs/${encodeURIComponent(s.run_id)}` : null)
+
+export const fmtBytes = (n: number | null | undefined): string => {
+  if (n == null || !Number.isFinite(n) || n < 0) return ''
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`
+  return `${(n / 1024 ** 3).toFixed(2)} GB`
+}
+
+export type { Outcome }

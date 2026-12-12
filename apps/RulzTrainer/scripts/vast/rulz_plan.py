@@ -486,6 +486,11 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
             plan.changes.append({"key": "cache_dir", "path": list(prefix + ("cache_dir",)), "old": row["cache_dir"], "new": "", "reason": "local cache"})
         if gpus <= 1 and row.get("multi_gpu") not in (None, "off", False):
             plan.changes.append({"key": "multi_gpu", "path": list(prefix + ("multi_gpu",)), "old": row["multi_gpu"], "new": "off", "reason": "one GPU"})
+        # The training device set to the CPU (a PC with no GPU, or one hidden from the app) trains on the instance's
+        # GPU: a rented GPU is never meant to sit idle. The helper devices (text encoder, probes) may stay on the CPU.
+        if isinstance(row.get("device"), str) and row["device"].strip().lower() == "cpu":
+            plan.changes.append({"key": "device", "path": list(prefix + ("device",)), "old": row["device"], "new": "cuda:0",
+                                 "reason": "the instance trains on its GPU"})
         for key in ("device", "devices", "text_encoder_device", "body_device", "probe_device", "split_plan"):
             if isinstance(row.get(key), str):
                 new = re.sub(r"cuda:(\d+)", lambda m: "cuda:0" if int(m.group(1)) >= max(1, gpus) else m.group(0), row[key])
