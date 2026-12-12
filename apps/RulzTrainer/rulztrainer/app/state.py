@@ -139,6 +139,12 @@ class Hooks:
     # Score sample folders (webui's sf_* functions): an object with root(), gpus(), check(spec), start(spec),
     # stop(id) (webui.sf_api; the demo gives its own, rooted in its folder, whose launch runs nothing)
     scorer: Any = None
+    # ---- Phase 7 (Help and search; the keys on Settings)
+    help_dir: Any = None  # the help content's folder (helproutes.py; None: rulztrainer/app/help)
+    # {"hf" | "civitai" | "vast": a store with status(), save(value), clear()} (keystores.py): webui gives the real
+    # ones (keystores.real_stores), tests and scripts/demo_runs.py fakes or stores in a temporary home. None, or a name
+    # left out: that key's PUT / DELETE answer 503 and its status reads as not available.
+    key_stores: dict | None = None
 
 
 IDLE_RUN = {"id": None, "job": "", "state": "idle", "stage": None, "step": None, "total": None, "frac": None,

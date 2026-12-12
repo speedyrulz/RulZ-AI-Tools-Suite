@@ -8,6 +8,7 @@ import { CheckBox, Dialog } from './ui'
 import { sizeText } from './FilesView'
 import { ModelsCard } from './ModelsPanel'
 import { ComfyFolderForm, loadComfyFolder } from './ComfyFolder'
+import { KeysSection } from './KeysSection'
 import type { ComfyFolderState } from './ComfyFolder'
 import type { AfterInfo, HistoryInfo, QueueInfo } from './runTypes'
 
@@ -293,6 +294,7 @@ export function SettingsPage() {
           </Card>
         )}
         <ModelsCard />
+        <KeysSection />
         <Card title="Previous Runs folder" icon="Folder" note="Where the records of finished runs (and their kept pictures) are saved.">
           <p className="cv-sum st-path">{data.history.folder}{data.history.missing ? ' (not found)' : ''}</p>
           {data.history.moving && (

@@ -1,0 +1,104 @@
+---
+id: optimizers-keel
+title: Keel optimizers
+group: Train
+families:
+- all
+settings:
+- keel_gauge
+- keel_gauge_eps
+- keel_cautious
+- keel_pair_sigma
+- keel_bands
+- keel_band_weights
+- keel_consensus
+- keel_consensus_power
+- keel_consensus_mode
+- keel_lookahead
+- keel_lookahead_pullback
+- keel_lookahead_lr
+- keel_lookahead_lr_to
+- keel_lookahead_lock
+- keel_lookahead_grace
+- keel_face_gain
+- keel_face_gain_max
+- keel_face_gain_beta
+- keel_body_weight
+replaces:
+- Optimizers
+dropped:
+- item: Setting keys the pack attached to this section that are only named in passing (face_weight, body_weight, lora_targets, isolation_pair_weight)
+  reason: kept only as mentions of the probes' face and body weights
+summary: 'Keel is Automagic 4 with extra machinery for character LoRAs: gauge preconditioner, noise bands, consensus gate, lookahead and face gain. None of it is proven better than adamw8bit yet.'
+---
+`keel` is Automagic 4 for character LoRAs, with every [Automagic 4 setting](topic:optimizers-automagic) and extras of its own (details in `docs/keel-optimizer.md`). Use it for a person's likeness and race it against `adamw8bit`: measured on one set with two seeds against `adamw8bit`, it showed a repeated face gain (about 5 to 9 FaceNet points) and no repeated body gain, so race it on your own photos.
+
+## The family
+
+- `keel`: Automagic 4 plus the machinery below.
+- `keel_fb`: Keel for the face and the body alike, for a LoRA that should hold the build as firmly as the face. See below.
+- `keel3` and `keel3_fb`: the same on Automagic 3's learning-rate controller instead of Automagic 4's. The rate follows Automagic 3's extremes-only vote, with no cap on the most sensitive weights and no Vote, Sensitivity quantile or Max lr change setting. Automagic 3 is the version ostris advises where Automagic 4 is unstable; its step is slower. Never run on a real model: race them against `keel` before relying on them.
+
+LoKr, OFT and BOFT have no LoRA pairs, so there Keel is Automagic 4. The same holds for LoHa, GLoRA and HRA. In a combined adapter, the LoRA part gets the pair rules.
+
+## Gauge preconditioner and cautious mask
+
+**Gauge preconditioner** (`keel_gauge`, on) scales each LoRA pair's gradient by the other factor's r x r Gram (Riemannian preconditioned LoRA). The update then does not depend on how the delta is split between `lora_down` and `lora_up`, and neither factor takes it all.
+
+**Gauge eps** (`keel_gauge_eps`, 0.01) is its floor, as a fraction of the larger Gram's mean diagonal. The still-small factor (`lora_up` starts at zero) is scaled by about the identity until it has grown. Raise it if the kept share that the cautious mask logs falls well under 1.
+
+**Cautious mask** (`keel_cautious`, on) zeroes a preconditioned gradient element that points against the raw gradient (Cautious Optimizers, ICLR 2026), so the step never climbs the loss along a weight. The kept share is logged every 250 steps.
+
+## Noise bands
+
+**Paired sigma** (`keel_pair_sigma`, on) gives all micro-batches of a step (and the DOP pass) one noise level, so the step's gradient sits in one noise band. Bands need it, and it makes the micro-batches comparable.
+
+**Noise bands** (`keel_bands`, default 8, range 1 to 64; 1 = off) splits the noise level (logit sigma -4 to 4) into this many bands. Each weight tensor keeps the gradient power it sees per band, so a step's gradient enters at the tensor's overall scale whatever its band. The quiet bands, where the face forms, take steps as large as the loud ones. Needs paired sigma or one micro-batch per step.
+
+**Band weights** (`keel_band_weights`, empty) then emphasise bands on purpose, as a multiplier on the step's update per band:
+
+- empty: 1 everywhere.
+- `identity`: a hump over the face bands, sigma 0.12 to 0.5.
+- `subject`: a plateau over the face's and the body's bands alike, sigma 0.18 to 0.82. For `keel_fb` and `keel3_fb`.
+- or one number per band, comma-separated.
+
+## Consensus gate
+
+**Consensus gate** (`keel_consensus`, default 0.5; 0 = off, 1 = only unanimous elements move) scales each weight's update by how many of the step's gradients agree on its sign. What every photo shares (the face) moves; what varies (outfit, background, light) moves less. It needs gradient accumulation of 2 or more.
+
+**Consensus power** (`keel_consensus_power`, default 2.0, range 0.1 to 8) is the exponent on the agreement share. Higher is stricter on partial agreement: at 2, a 3-of-4 split counts as 0.25 agreement before the floor.
+
+**Consensus vote** (`keel_consensus_mode`, default `auto`):
+
+- `sign`: one vote per micro-batch. Stores 1 byte per weight for the step.
+- `magnitude`: votes weighted by gradient size, so a photo that says little about a weight barely votes. Stores 4 bytes per weight for the step.
+- `auto`: sign for `keel` and `keel3`, magnitude for the `_fb` names.
+
+## Lookahead
+
+**Lookahead** (`keel_lookahead`, off) needs likeness probes with face references. The weights that score a new best likeness become an anchor. After the grace probes without a gain, the weights are pulled part of the way back toward the anchor and the learning rate is cut.
+
+- **Grace probes** (`keel_lookahead_grace`, 2, range 0 to 20): probes without a gain before a pull. The count starts over after a pull or an accept.
+- **Pull-back** (`keel_lookahead_pullback`, 0.5, range 0.05 to 1): how far a pull moves the weights toward the anchor (1 = all the way).
+- **Pull lr factor** (`keel_lookahead_lr`, 0.7, range 0.1 to 1): the learning-rate multiplier at each pull, within the Automagic limits.
+- **Pull to lr** (`keel_lookahead_lr_to`, 0): sets the rate to this value at each pull instead of multiplying. 0 uses the factor. Can be below the start rate; below Min lr lands on Min lr; must be below Max lr.
+- **Pull lowers Max lr** (`keel_lookahead_lock`, off): after a pull, Max lr becomes the pulled rate for the rest of the run, so the rate can only drop or hold: start high, then finish low once likeness stops improving. Kept across a resume.
+
+## Face gain and keel_fb
+
+**Face gain** (`keel_face_gain`, default 0 = off; try 0.5) scales each LoRA pair's step by how much of its gradient comes from the face's tokens, against the median pair. The weights that serve the face move more and the background's less. It needs region maps with faces.
+
+- **Face gain limit** (`keel_face_gain_max`, 2.0, range 1 to 10): the gain stays within 1 / limit and the limit.
+- **Face gain EMA** (`keel_face_gain_beta`, 0.9, range 0 to 0.99): how much of the previous gain each step keeps. At 0.9, one batch without a face barely moves it.
+
+In `keel_fb` and `keel3_fb`, the token gain measures the body's tokens too: the person outside the face box, from the person masks. **Body weight** (`keel_body_weight`, default 1.0, range 0 to 4; 0 = face only) sets their weight against the face's, each region against its own median pair. The consensus gate votes by magnitude, because under the sign vote a face crop's tiny, random-signed gradient for a body-serving weight counts as a full vote against it. The `subject` band weights are its plateau over the face's and the body's noise levels.
+
+The gain is off by default in both, so with the defaults `keel_fb` differs from `keel` by the vote alone. Set Face gain (0.5 or 1) to bring the body share in. Set the probes' face and body weights ([Face weight and Body weight](setting:face_weight), `face_weight` and `body_weight`, 0.7 / 0.3 by default) equal with it, since the lookahead and the best and stop decisions follow their combined score. Race it against `keel` with gradient accumulation of 2 or more: not measured yet.
+
+## What has been tested
+
+On one small body-only set, 8 seeds (`docs/keel-test-results.md`): one rate for every layer beat `by_type` groups by 4.4 body points. **Max lr** at 1e-3, 5e-4 and 3e-4 tied at 1000 steps, and every run was still rising at the end. Use one rate and plan on more than 1000 steps. Keel climbs to the default 1e-3 by about step 200; keep that default or use 3e-4 for the gentlest setting at the same score.
+
+## Limits
+
+Face gain is 0 only on SDXL, LTX-2.3, LTX-2.5 and Wan 2.2 A14B, with any Keel optimizer: those models have no face-token layout for it. `keel_fb` and `keel3_fb` are refused there too. See [Optimizers](topic:optimizers).

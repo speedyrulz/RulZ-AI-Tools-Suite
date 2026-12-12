@@ -201,6 +201,14 @@ columns), and a Fleet split race gets **Compare all parts**, joined from the Fle
 that parts downloaded from now on carry. A configuration's own files work in Pick this file, Model card and
 upload, Test LoRAs, Average and Score folders; a soup that mixes configurations goes in the race's own files,
 not in a column, and blind votes are kept per configuration.
+Since 4.102.0 the new UI has **Help**: the manual, rewritten into 67 topics (grouped, with a filter), and a full
+explanation for every setting behind its (i) button (also Guided's **What is this?**). **Ctrl+K** (or the search
+button) finds settings, runs, places and help topics; it only takes you there and never starts or changes anything
+(a setting the current draft hides says where it is and why). A short **first-run guide** shows once per browser
+and reopens from Help > Getting started. **Settings > Keys** shows whether the Hugging Face token, the Civitai
+token and the vast.ai API key are set and where from, with **Set** and **Remove** from a browser on this PC only
+(never on a rented instance); a key's value is never shown, and one that comes from an environment variable cannot
+be removed there. On a phone, Help and search open full screen.
 Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
 exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
