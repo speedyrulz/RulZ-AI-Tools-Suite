@@ -686,6 +686,32 @@ def test_references_default_from_the_first_scorable_run_and_are_bounded(demo, tm
     assert any("references" in r and "one folder" in r for r in out["refusals"]) and out["ok"] is False
 
 
+def test_a_records_network_references_are_never_looked_up(demo, monkeypatch):
+    """References a run's record names (it may come from an instance) that are network paths are not touched: on
+    Windows a lookup can reach the host over SMB and hand it the person's credentials."""
+    from rulztrainer.app import scoreroutes
+
+    run = demo.ui.resolver.resolve(demo.run)
+    unc = "\\\\evil-host\\share\\face.png"
+    rec = run.record
+    key = "config_all" if isinstance(rec.get("config_all"), dict) else "config"
+    monkeypatch.setitem(rec, key, {**(rec.get(key) or {}), "face_refs": [unc, "//evil-host/share/b.png"],
+                                   "body_refs": []})
+    real_exists = Path.exists
+
+    def guarded(self, *a, **k):
+        assert "evil-host" not in str(self), "a network path from a record was looked up"
+        return real_exists(self, *a, **k)
+
+    monkeypatch.setattr(Path, "exists", guarded)
+    monkeypatch.setattr(demo.ui.resolver, "resolve", lambda rid, _r=demo.ui.resolver.resolve: (
+        run if rid == demo.run else _r(rid)))
+    out = demo.call("POST", "/compare/score-folders/check", {"runs": [demo.run], "refs": {"from": demo.run}}).json()
+    assert any("network paths, not looked up" in m for m in out["refs"]["missing"])
+    assert "evil-host" not in json.dumps(out)
+    assert scoreroutes.record_network_path(unc) and not scoreroutes.record_network_path("C:\\x\\face.png")
+
+
 def link_dir(target: Path, link: Path) -> None:
     """A link to a folder: a symlink, else (Windows without the right to make one) a junction; skips the test when
     neither can be made."""

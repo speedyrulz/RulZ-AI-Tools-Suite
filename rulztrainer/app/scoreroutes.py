@@ -26,6 +26,13 @@ from .runs import contained
 from .security import ApiError
 from .testroutes import ANSWERS_KEPT_FOR, START_KEY_RE, StartKeys, fingerprint, redact
 
+
+def record_network_path(value) -> bool:
+    """webui.network_path_text's rule (a Windows network or device path, told by its text alone), for paths a run's
+    record names: those are never looked up here."""
+    text = value.strip() if isinstance(value, str) else ""
+    return len(text) >= 2 and text[0] in "\\/" and text[1] in "\\/"
+
 RUNS_MAX = 8  # runs (picked and typed together) one scoring compares
 REFS_MAX = 64  # typed references of one kind
 REFS_TOTAL_MAX = 200  # references of both kinds together (a run's own included); more is refused
@@ -239,12 +246,21 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
             if run is not None:
                 cfg = run_config(run)
                 ref_answer["from"] = rid or run.canonical
+                network = 0
                 for key, dest in (("face_refs", face), ("body_refs", body)):
                     for v in cfg.get(key) or []:
-                        if isinstance(v, str) and v.strip():
-                            (dest if Path(v).exists() else ref_answer["missing"]).append(v)
+                        if not (isinstance(v, str) and v.strip()):
+                            continue
+                        if record_network_path(v):
+                            # A record (maybe from an instance) names it, not the person: never looked up (on Windows
+                            # that can reach the host over SMB and hand it the person's credentials).
+                            network += 1
+                            continue
+                        (dest if Path(v).exists() else ref_answer["missing"]).append(v)
                 ref_answer["missing"] = [f"{len(ref_answer['missing'])} reference(s) of that run are not on this PC"] \
                     if ref_answer["missing"] else []
+                if network:
+                    ref_answer["missing"].append(f"{network} reference(s) of that run are network paths, not looked up")
         elif isinstance(refs, dict):
             only(refs, {"face", "body"})
             typed = {"face": [], "body": []}
