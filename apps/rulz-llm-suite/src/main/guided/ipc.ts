@@ -79,6 +79,7 @@ import { GuidedSceneRuns, type SceneJobNovel, type SceneRunsDeps } from './scene
 import { GuidedScenes, type ApprovePoint } from './scenes'
 import { bibleFileTexts, checkSetupPatch, GuidedStaleError, guidedWorkOf, NOT_GUIDED_MESSAGE, readReplyFile, readVersionFile, type GuidedStore } from './store'
 import type { GuidedRecorder } from './trainingEntries'
+import type { LastGuidedModels } from './lastModels'
 import { GuidedTraining } from './training'
 import { bookPreview, bookText, exportBook, type BookDeps } from './book'
 import type { BookFilesHooks } from './bookFiles'
@@ -97,7 +98,7 @@ export interface GuidedNovel {
   projectState(folder: string): Promise<NovelProjectState>
   readFile(folder: string, rel: string): Promise<NovelTextFile>
   saveFile(req: NovelSaveRequest): Promise<NovelSaveResult>
-  projectPatch(folder: string, patch: ProjectPatch, expect?: Partial<Record<'title' | 'povTense', string>>): Promise<NovelProject>
+  projectPatch(folder: string, patch: ProjectPatch, expect?: Partial<{ title: string; povTense: string; modelId: string | null }>): Promise<NovelProject>
   /** S2 Accept: the outline ops with their compare-and-set expectations, and Replace's trash (without them, Accept is refused). */
   outlinePatch?(folder: string, ops: OutlineOp[], expect?: OutlineExpect[]): Promise<NovelProjectState>
   /** With `guard`: `expect` checked and (ifUnwritten) words or a journal refused, under the store's lock with the trash. */
@@ -133,6 +134,11 @@ export interface GuidedHandlerDeps {
    * DISABLED_RECORDER; a recorder that is not enabled also turns off the request lines and outcomes).
    */
   recorder?: GuidedRecorder
+  /**
+   * 0.61.0 (two models): the last Planning and Writing model pair (lastModels.ts). guided:start fills a new story from it and
+   * guided:setSetup remembers a changed Planning model. Missing = no default (a story starts with no Planning model).
+   */
+  lastModels?: LastGuidedModels
   /** Tests only: the book export's file hooks (bookFiles.ts). */
   bookFileHooks?: BookFilesHooks
   /**
@@ -264,6 +270,7 @@ export function checkSaveDocRequest(raw: unknown): GuidedSaveDocRequest {
     if (!isOverview) throw new Error('Only the story overview sets the story length and planning style.')
     const s = checkSetupPatch(raw.setupPatch)
     if (s.continuityModelId !== undefined) throw new Error('The continuity model is set in the story settings, not in the overview.')
+    if (s.planModelId !== undefined) throw new Error('The planning model is set in the story settings, not in the overview.')
     const patch: NonNullable<GuidedSaveDocRequest['setupPatch']> = {}
     if (s.length !== undefined) patch.length = s.length
     if (s.planning !== undefined) patch.planning = s.planning
@@ -535,6 +542,7 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
   if (sj) {
     sceneRuns = new GuidedSceneRuns({
       ...sj,
+      ...(d.lastModels ? { lastModels: d.lastModels } : {}),
       // Bound one by one: sj.novel may be a class instance, whose methods a spread would drop.
       novel: {
         hold: (folder, owner) => sj.novel.hold(folder, owner),
@@ -623,7 +631,8 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
     }
     // sceneRanges (0.58.0, 13): this computer knows scene ranges; a phone checks it before showing them.
     // actsCanon (0.59.0, 14): this computer knows the act guide and canon rules.
-    return { story: g.story, damaged: g.damaged, docs, plan, planDamaged, sceneRanges: true, actsCanon: true }
+    // twoModels (0.61.0): this computer knows the story's Planning model (setup key planModelId).
+    return { story: g.story, damaged: g.damaged, docs, plan, planDamaged, sceneRanges: true, actsCanon: true, twoModels: true }
   }
 
   /**
@@ -1095,16 +1104,63 @@ export function guidedHandlers(d: GuidedHandlerDeps): Record<keyof GuidedIpcInvo
     'guided:start': async (owner, folder, setup) =>
       serial(folderArg(folder), async () => {
         const st = await writable(folderArg(folder))
-        return runAs(origin(owner), () => store.start(st.folder, (setup ?? {}) as Partial<GuidedSetup>))
+        const given = (setup ?? {}) as Partial<GuidedSetup>
+        // 0.61.0: a story starts from the last Planning and Writing pair (a request that gives no Planning model, or none;
+        // a project that has a Writing model keeps it). Phone-started stories get it too.
+        const last = d.lastModels
+        let startSetup = given
+        // The request is checked first, as store.start checks it, so an invalid one changes nothing.
+        checkSetupPatch(given)
+        let filledWriting: string | null = null
+        if (last) {
+          // One snapshot of the remembered pair: both halves of the new story come from the same pair.
+          const snap = last.pair()
+          // Nothing is filled into a project that is already a story (the start below refuses it).
+          const existing = await store.read(st.folder)
+          if (!existing.story && !existing.damaged) {
+            // The Writing model first, as a compare-and-set: the patch applies only while the project still has no model, so a
+            // model chosen meanwhile is never overwritten (a conflict is not a failure: the project has a model then).
+            let filled = true
+            const writing = last.writingToFill(snap, st.project.modelId)
+            if (writing !== null) {
+              try {
+                await runAs(origin(owner), () => novel.projectPatch(st.folder, { modelId: writing }, { modelId: null }))
+                filledWriting = writing
+              } catch (e) {
+                if (!(e instanceof ProjectConflictError)) {
+                  filled = false
+                  console.warn('Guided: the remembered Writing model could not be applied, so the story starts without the remembered Planning model:', errText(e))
+                }
+              }
+            }
+            // Only now, from a fresh read, the remembered Planning model.
+            if (filled) {
+              const now = await novel.projectState(st.folder)
+              const plan = last.planToFill(snap, given.planModelId, now.project.modelId)
+              if (plan !== null) startSetup = { ...given, planModelId: plan }
+            }
+          }
+        }
+        try {
+          return await runAs(origin(owner), () => store.start(st.folder, startSetup))
+        } catch (e) {
+          // No story was made: undo the fill, only while the project still has the model this start set.
+          if (filledWriting !== null) {
+            const was = filledWriting
+            await runAs(origin(owner), () => novel.projectPatch(st.folder, { modelId: null }, { modelId: was })).catch(() => undefined)
+          }
+          throw e
+        }
       }),
     'guided:setSetup': async (owner, folder, rev, patch) =>
       serial(folderArg(folder), async () => {
         const st = await writable(folderArg(folder))
-        return runAs(origin(owner), () =>
+        const next = await runAs(origin(owner), () =>
           store.setSetup(st.folder, rev, patch, (now, p) => {
             if (p.planning !== undefined && p.planning !== now.setup.planning && sceneWritten(st)) throw new Error(PLANNING_FIXED)
           })
         )
+        return next
       }),
     'guided:saveDoc': async (owner, req) => saveDoc(owner, req),
     'guided:assist': async (_owner, req) => {

@@ -40,6 +40,8 @@ interface GuidedPlanStore {
    * controls are hidden and `canonRules`, `planActs`, `kind: 'acts'` and `guided:saveActGuide` are never sent to it.
    */
   actsCanon: boolean
+  /** 0.61.0: the computer knows the story's Planning model (guided:get `twoModels`). False = an older computer: no picker, `planModelId` is never sent. */
+  twoModels: boolean
   plan: GuidedPlanFile | null
   /** plan.json does not parse: planning, Accept and Reject are off; the outline still works. */
   damaged: string | null
@@ -92,6 +94,7 @@ const FRESH = {
   supported: true,
   sceneRanges: false,
   actsCanon: false,
+  twoModels: false,
   plan: null,
   damaged: null,
   jobs: {},
@@ -157,6 +160,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
         sceneRanges: got.sceneRanges === true,
         // Read again on every load, so a reconnect to an older computer turns the new controls off.
         actsCanon: got.actsCanon === true,
+        twoModels: got.twoModels === true,
         plan,
         damaged: got.planDamaged ?? null,
         edits: keepKnown(same ? s.edits : {}, plan),

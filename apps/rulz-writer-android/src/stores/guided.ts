@@ -168,6 +168,8 @@ interface GuidedStore {
   settingsSaving: boolean
   /** Saves the story settings with the story's rev; a stale rev reloads the story. */
   saveSettings: (patch: Partial<GuidedSetup>) => Promise<boolean>
+  /** 0.61.0: saves the story's Planning model (null = the Writing model) through the setup path, with `planModelId` only. */
+  savePlanModel: (modelId: string | null) => Promise<boolean>
 }
 
 const FRESH = {
@@ -702,6 +704,18 @@ export const useGuided = create<GuidedStore>((set, get) => {
       } finally {
         set({ settingsSaving: false })
       }
+    },
+
+    savePlanModel: async (modelId) => {
+      // Checked when it is sent: an older computer refuses the unknown key.
+      if (!useGuidedPlan.getState().twoModels) return false
+      const story = get().story
+      if (!story || (story.setup.planModelId ?? null) === modelId) return false
+      const ok = await get().saveSettings({ planModelId: modelId })
+      // The key is not part of the overview form, but the story's rev moved: an open overview form saves against the new one.
+      const now = get().story
+      if (ok && now) patchForm((f) => (f.rev === story.rev && now.rev > story.rev ? { ...f, rev: now.rev } : f))
+      return ok
     },
 
     change: (change) => {

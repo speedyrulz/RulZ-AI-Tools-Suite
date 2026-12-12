@@ -15,6 +15,7 @@ import {
   type GuidedJob,
   type GuidedJobStatus,
   type GuidedPlanJob,
+  type GuidedSetup,
   type GuidedTemplateId,
   type GuidedValues
 } from '@shared/guided'
@@ -25,6 +26,7 @@ import type { WireMessage } from '@shared/types'
 import type { NovelProject } from '@shared/novel'
 import type { ModelGateLike } from '../modelGate'
 import type { WritingChat, WritingModels, WritingStore } from '../writing/runs'
+import { loadSlotModel, pickSlot, type GuidedModelSlot } from './twoModels'
 import { JobStopped, preparePlanJob, runPlanJob, type PlanCounters, type PlanCtx, type PlanGuidedStore, type PlanStart } from './planRuns'
 
 export interface GuidedRunsDeps {
@@ -41,6 +43,8 @@ export interface GuidedRunsDeps {
    * sent to `emit`, so an S1 listener never receives one. Without `guided`, planning is refused.
    */
   guided?: PlanGuidedStore
+  /** 0.61.0: every job notes the pair it runs with as the last pair used (lastModels.ts). */
+  lastModels?: { note(pair: { planModelId: string | null; writingModelId: string | null }): void }
   emitPlan?: (job: GuidedPlanJob) => void
   /** Why something else holds the model right now, or null (asked before the gate, as Adventure does). */
   busyReason?: () => string | null
@@ -471,20 +475,36 @@ export class GuidedRuns {
     }
   }
 
-  /** The project's model: the ready instance, or loaded as phone Writing jobs do. */
-  private async loadModel(rec: JobRec, project: NovelProject): Promise<{ modelId: string; contextLength: number }> {
-    const { models } = this.deps
-    let inst = models.ready(project.modelId)
-    if (!inst) {
-      if (project.modelId === null) throw new Error("No model is loaded. Load one in LLM Suite, or choose the project's model.")
-      try {
-        inst = await models.ensure(project.modelId, 'writing')
-      } catch (e) {
-        throw new Error(`The project's model could not be loaded: ${errorMessage(e)} Load it in LLM Suite first.`)
-      }
+  /** The story's setup (null without a guided store or story; never throws). */
+  private async setupOf(folder: string): Promise<GuidedSetup | null> {
+    const guided = this.deps.guided
+    if (!guided) return null
+    try {
+      return (await guided.read(resolve(folder))).story?.setup ?? null
+    } catch {
+      return null
     }
+  }
+
+  /**
+   * The model of a job's slot (0.61.0, twoModels.ts): the ready instance, or loaded as phone Writing jobs do. Bible
+   * wizards and plan jobs use the story's Planning model (the project's model when the story has one model); only the
+   * style wizard's writing sample, which is prose in the story's voice, uses the Writing model.
+   * `ownAdapters`: the model is not the project's (Planning model of a two-model story), so the project's adapters are not sent.
+   */
+  private async loadModel(rec: JobRec, project: NovelProject, slot: GuidedModelSlot = 'planning'): Promise<{ modelId: string; contextLength: number; ownAdapters?: true }> {
+    const pick = pickSlot(slot, await this.setupOf(rec.job.folder), project)
     this.checkStop(rec)
-    return { modelId: inst.modelId, contextLength: inst.contextLength ?? 8192 }
+    const inst = await loadSlotModel(this.deps.models, pick, {
+      warn: (text) => this.warn(rec, text),
+      checkStop: () => this.checkStop(rec),
+      none: () => new Error("No model is loaded. Load one in LLM Suite, or choose the project's model."),
+      loadFailed: (reason) => new Error(`${pick.two ? (slot === 'writing' ? "The story's writing model" : "The story's planning model") : "The project's model"} could not be loaded: ${reason} Load it in LLM Suite first.`)
+    })
+    this.checkStop(rec)
+    // Noted only now: the model was obtained and the job was not stopped.
+    this.deps.lastModels?.note(pick.pair)
+    return { modelId: inst.modelId, contextLength: inst.contextLength ?? 8192, ...(pick.ownAdapters ? { ownAdapters: true as const } : {}) }
   }
 
   /** Token counters for a model; when the model cannot count, a rough estimate (and `estimated()` turns true). */
@@ -568,7 +588,8 @@ export class GuidedRuns {
 
     // ---- the model: the project's, loaded if needed (as phone Writing jobs)
     const project = st.project
-    const { modelId, contextLength } = await this.loadModel(rec, project)
+    // The writing sample is prose in the story's voice: the Writing model. Every other kind is planning help.
+    const { modelId, contextLength, ownAdapters } = await this.loadModel(rec, project, req.kind === 'sample' ? 'writing' : 'planning')
 
     // ---- the prompt without story notes, to see how much room the notes have
     const counting = this.counters(modelId)
@@ -615,7 +636,7 @@ export class GuidedRuns {
         { role: 'user', content: prompt.user }
       ] as GenInput['messages'],
       sampling,
-      adapters: project.adapters,
+      adapters: ownAdapters ? null : project.adapters,
       action: 'interview',
       prose: true,
       seed: seedsFor(base.seed, 1)[0],
