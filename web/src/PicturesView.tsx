@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import * as I from './icons'
 import { Viewer, ViewerItem } from './Viewer'
+import { RemoteImg } from './RemoteFile'
 import { groupInt, whenText } from './format'
 import type { PictureImage, PictureStep, Pictures } from './runTypes'
 import type { Loaded } from './useRuns'
@@ -94,7 +95,7 @@ function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: Pictur
                 {g.images.map(({ image, n }) => (
                   <figure key={image.url} className="pv-fig">
                     <button type="button" className="rp-pic" aria-label={`${label(image, n, kind)}, step ${cur.step}`} onClick={() => setAt(n)}>
-                      <img src={image.poster ?? image.url} alt="" loading="lazy" />
+                      <RemoteImg url={image.poster ?? image.url} />
                       {(image.media === 'video' || image.media === 'clip') && <span className="rp-pic__cap">{image.media}</span>}
                     </button>
                     <figcaption className="pv-cap">
@@ -152,7 +153,7 @@ export function PicturesView({ pictures, state, sampleEvery }: { pictures: Loade
             {newest.map((n, i) => (
               <figure key={n.url} className="pv-fig">
                 <button type="button" className="rp-pic" aria-label={n.name} onClick={() => setAt(i)}>
-                  <img src={n.poster ?? n.url} alt="" loading="lazy" />
+                  <RemoteImg url={n.poster ?? n.url} />
                   {(n.media === 'video' || n.media === 'clip') && <span className="rp-pic__cap">{n.media}</span>}
                 </button>
                 <figcaption className="pv-cap"><span>{n.name}</span><span className="rz-faint">{whenText(n.modified)}{n.score != null ? ` | ${n.score.toFixed(1)}%` : ''}</span></figcaption>

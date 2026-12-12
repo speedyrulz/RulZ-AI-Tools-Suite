@@ -67,7 +67,7 @@ Every write is atomic (`storage.write_json_atomic`, or the Fleet's way) under it
      as "done", that no other run exists in its snapshot's job list, and that `files --what tree` of each run is
      fully present here (path and size, `pull_plan` empty). Anything missing, failed or unclear -> stop instead, with
      the reason. `tree` = every file below the job folder except `state_*` folders, `remote_render/`, hidden files and
-     `*.part`; the dialog says resume states are not downloaded.
+     `*.part`; the newest resume state is downloaded by the Fleet's own rule (`states_mode`), older ones are not.
 7. Backstop for a closed PC: with stop or destroy chosen, a watchdog runs on the instance (section 6). It only stops.
 8. Every API key, HF token, signed URL, template environment value and Jupyter token stays out of logs, events,
    exceptions shown in the UI, state files and command lines. Templates' and instances' `env` / `extra_env` are used

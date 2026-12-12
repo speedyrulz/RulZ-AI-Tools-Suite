@@ -888,7 +888,7 @@ class Fleet:
                 return True
         return any(e.get("run") == key and e.get("state") == "going" for e in self.downloads())
 
-    def delete_run(self, key: str) -> dict:
+    def delete_run(self, key: str, expect_folder=...) -> dict:
         """Drop a run from the history and move its downloaded folder to the Recycle Bin (not on the instance).
 
         Refused while the run goes or a download of it goes, and when the bin move fails (the record stays then).
@@ -902,6 +902,13 @@ class Fleet:
         if self.downloading(rec["key"]):
             raise Refused(f"{rec.get('job')}: a download of this run is going; wait for it to finish.")
         folder = self.run_folder(rec)
+        if expect_folder is not ...:  # the folder the person confirmed (None: none): re-read under the lock, briefly
+            with self.lock:
+                again = self.load_run(rec["key"])
+                now = self.run_folder(again) if again is not None else None
+            now = str(now) if now is not None and now.is_dir() else None
+            if again is None or now != expect_folder or (folder is not None) != (now is not None):
+                raise Refused(f"{rec.get('job')}: its folder changed since you looked; nothing was removed.")
         result: dict = {"job": rec.get("job"), "mb": 0.0, "folder": None, "binned": False}
         if folder is not None and folder.exists():
             result["folder"] = str(folder)

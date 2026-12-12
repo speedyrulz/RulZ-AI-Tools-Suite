@@ -17,6 +17,7 @@ import {
 import type { GpusData, PictureImage, PictureStep, Pictures, RunActivity, StatusAnswer } from './runTypes'
 import type { Machine, Run } from './types'
 import type { Loaded } from './useRuns'
+import { RemoteImg } from './RemoteFile'
 
 const SMOOTHING = 0.8
 
@@ -209,7 +210,7 @@ function Newest({ pictures, answer, job, isLive, state }: { pictures: Loaded<Pic
               <div className="rp-pics rp-samples">
                 {sample.images.map((i, n) => (
                   <button key={i.url} type="button" className="rp-pic" aria-label={`Sample ${n + 1}, step ${sample.step}`} onClick={() => setAt(n)}>
-                    <img src={i.poster ?? i.url} alt="" loading="lazy" />
+                    <RemoteImg url={i.poster ?? i.url} />
                     {(i.media === 'video' || i.media === 'clip') && <span className="rp-pic__cap">{i.media}</span>}
                   </button>
                 ))}
@@ -224,7 +225,7 @@ function Newest({ pictures, answer, job, isLive, state }: { pictures: Loaded<Pic
                   const s = scoreOf(i)
                   return (
                     <button key={i.url} type="button" className="rp-pic" aria-label={`${pictureCaption(i, n, 'probe')}, step ${probe.step}`} onClick={() => setAt((sample?.images.length ?? 0) + n)}>
-                      <img src={i.url} alt="" loading="lazy" />
+                      <RemoteImg url={i.url} />
                       {s != null && <span className="rp-pic__score">{s.toFixed(1)}</span>}
                     </button>
                   )

@@ -14,8 +14,17 @@ What DIR holds (all of it lives under DIR; nothing is written anywhere else):
                 the Train page's Start makes (no trainer runs: see make_hooks)
                 output/_tests/ holds LoRA tests (queued, running, done, stopped, failed; the queued and running ones
                 are made live while serving, so Start test is refused there; a Start elsewhere only writes a status)
-    fleet/      the Fleet downloads folder of the Test LoRAs routes: 4242/_tests/ holds a finished test of the demo's
-                instance 4242 (answered by DemoRemote; nothing is contacted), 4242/<job>/ what Pick downloads
+    vast/       RULZ_VAST_HOME: vast/fleet/ the demo's Fleet (state.json with instances 4242 and 5150 and a queued entry
+                pinned to 4242, snapshots.json, runs/: a live run on 4242 and 5150, an ended run of 7070 not downloaded,
+                an ended run of 5150 downloaded; relay_cache/ what the run page fetched), vast/instances/4242/ the job
+                folder the demo's instance 4242 answers from (the relay; nothing is contacted). Phase 6 (scripts/
+                demo_vast.py): demo_vast.json (the made-up vast.ai: credit, instances 4242/5150/7070 and rented ones,
+                ssh keys), vast-machines.json (RULZ_VAST_MACHINES_FILE: two favorites, one ignored machine),
+                rentals.json / market.json (the Market's), ledger.jsonl (30 days of spend), sends.json (the sends),
+                ssh/ (a made-up public key)
+    fleet/      the Fleet downloads folder: 4242/_tests/ holds a finished test of the demo's instance 4242 (answered
+                by DemoRemote; nothing is contacted), 4242/<job>/ what Pick downloads, 5150/old-done/ the downloaded
+                ended run (Remove with files deletes it; the real Recycle Bin is never used)
     configs/    the config files the Train page lists, loads and saves (example.yaml and demo.yaml, seeded)
     datasets/   the dataset list's folder (its .rulz_datasets.json)
     draft.json, classic_form.json, job.json   the new UI's draft, the classic page's saved settings, the live job
@@ -35,7 +44,7 @@ at DIR (make_hooks lists them). So every changing route stays inside DIR: the dr
 Undo, Send to and Bring from the classic page, Start (a fake that starts no trainer), Add to queue, Run again, Queue
 again, the model link's Check (no network), the Civitai token, adding a dataset folder, Stop and Kill (the demo's
 live stand-in only, adopted only at its recorded create time), the notifications' test message (sent nowhere). A Load
-or Save of a file outside DIR (an absolute path elsewhere, a `..` out of it) is refused. The variables `env` prints (RULZ_TRAINER_HOME, RULZ_VAST_HOME) keep any other trainer code
+or Save of a file outside DIR (an absolute path elsewhere, a `..` out of it) is refused. The variables `env` prints (RULZ_TRAINER_HOME, RULZ_VAST_HOME, RULZ_VAST_MACHINES_FILE) keep any other trainer code
 (history, storage) inside DIR as well."""
 from __future__ import annotations
 
@@ -69,7 +78,8 @@ KEY_VARIABLES = ("CIVITAI_TOKEN", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "VAST_AP
 
 def env_for(root: Path) -> dict:
     root = Path(root).resolve()
-    return {"RULZ_TRAINER_HOME": str(root / "home"), "RULZ_VAST_HOME": str(root / "vast"), "PYTHONUTF8": "1",
+    return {"RULZ_TRAINER_HOME": str(root / "home"), "RULZ_VAST_HOME": str(root / "vast"),
+            "RULZ_VAST_MACHINES_FILE": str(root / "vast" / "vast-machines.json"), "PYTHONUTF8": "1",
             "CUDA_VISIBLE_DEVICES": "-1", "HF_HUB_OFFLINE": "1",  # (4d: a backstop; the hub client is a fake anyway)
             **{name: "" for name in KEY_VARIABLES}}
 
@@ -729,6 +739,10 @@ def build(root: Path, live: bool = False) -> dict:
                   ["[live-run] start training"])
         info["live"] = {"folder": str(job), "run_id": "live-run-20261130-100000"}
     info["tests"] = seed_tests(root)
+    info["fleet"] = seed_fleet(root)  # phase 6: the demo's Fleet (make_hooks(..., fleet=True) reads it)
+    import demo_vast
+
+    info["vast"] = demo_vast.seed_vast(root)  # phase 6: vast.ai's fakes (account, offers, machine lists, spend)
     write_json(root / "demo.json", info)
     return info
 
@@ -1207,7 +1221,204 @@ def demo_check_link(cfg) -> tuple[bool, str, str]:
     return True, f"(demo, no network) {webui.link_source_text(source)}", pinned
 
 
-def make_hooks(root: Path, info: dict | None = None, patch=None):
+# ---------------------------------------------------------------- phase 6: the demo's Fleet (two instances, no network)
+
+DEMO_FLEET_LIVE = "4242"  # an instance with a current Trainer: the relay answers from DIR/vast/instances/4242
+DEMO_FLEET_OLD = "5150"  # an instance with an old Trainer: the Fleet's summary only
+DEMO_REMOTE_JOB = "remote-live"
+DEMO_REMOTE_RUN_ID = "remote-live-20261130-110000"
+DEMO_OLD_JOB = "old-run"
+DEMO_NO_STOP = "Demo: nothing is stopped here (no instance is contacted)."
+DEMO_SPEND = [  # spend history for the money pages (S2): one row per day, made up
+    {"day": NOW - d * 86400, "dollars": round(1.1 + 0.37 * ((d * 7) % 5), 2), "instances": {"4242": 0.62 * 8,
+                                                                                         "5150": 0.35 * 3}}
+    for d in range(30)]
+
+
+def demo_instance_dir(root: Path, iid: str) -> Path:
+    return Path(root) / "vast" / "instances" / str(iid)
+
+
+def demo_account(now: float | None = None) -> dict:
+    """A vastui.WATCH.snapshot() as the account watch keeps it (made up; nothing is asked of vast.ai)."""
+    at = time.time() if now is None else now
+    return {"account": {"credit": 23.47, "instances": [], "hours_left": 24.2, "empty_at": at + 24.2 * 3600,
+                        "burn": {"per_hour": 0.97, "running": 2, "stopped": 0, "gpus": 2, "disks": 180,
+                                 "running_per_hour": 0.97, "stopped_per_hour": 0.0}},
+            "error": "", "at": at, "key": True, "alerts": [], "stopping": {}}
+
+
+def seed_fleet(root: Path) -> dict:
+    """The demo Fleet's files under DIR/vast: its state (instances 4242 and 5150, one queued entry), the snapshots
+    (4242 runs Trainer 4.100.0, 5150 an old 3.9.2), the run records (a live run on each) and, for 4242, the job
+    folder the relay reads (status.json, train.log, sample and probe pictures, a saved LoRA)."""
+    home = Path(root) / "vast" / "fleet"
+    out = demo_instance_dir(root, DEMO_FLEET_LIVE) / "output"
+    job = out / DEMO_REMOTE_JOB
+    cfg = config(DEMO_REMOTE_JOB, Path("output"), 400)
+    st = status_for(job, 150, 400, run_id=DEMO_REMOTE_RUN_ID, seed=41)
+    fake_safetensors(job / f"{DEMO_REMOTE_JOB}_000100.safetensors", 100)
+    st["saved"] = [f"output/{DEMO_REMOTE_JOB}/{DEMO_REMOTE_JOB}_000100.safetensors"]
+    # the instance's paths, as the trainer there writes them (relative to its app folder)
+    st["samples"] = [f"output/{DEMO_REMOTE_JOB}/samples/{Path(p).name}" for p in st["samples"]]
+    for p in st["probes"]:
+        p["images"] = [f"output/{DEMO_REMOTE_JOB}/probes/{Path(i).name}" for i in p["images"]]
+    for sc in st["face_scores"]:
+        sc["image"] = f"output/{DEMO_REMOTE_JOB}/samples/{Path(sc['image']).name}"
+    job_files(job, cfg, st, log_lines(DEMO_REMOTE_JOB, 150))
+    started = NOW - 3600
+    live_key = f"{DEMO_FLEET_LIVE}-{DEMO_REMOTE_RUN_ID}"
+    old_id = "old-run-20261130-090000"
+    old_key = f"{DEMO_FLEET_OLD}-{old_id}"
+    losses = [[s, round(0.4 - 0.25 * s / 400, 4)] for s in range(10, 151, 10)]
+    probes = [{"step": s, "face": 30 + s / 8, "body": 25 + s / 9, "combined": 27 + s / 8.5} for s in (0, 50, 100, 150)]
+    runs = {live_key: {"key": live_key, "instance": int(DEMO_FLEET_LIVE), "job": DEMO_REMOTE_JOB,
+                       "run_id": DEMO_REMOTE_RUN_ID, "gpu": "RTX 5090 (demo)", "dph": 0.62, "first_seen": started,
+                       "started": started, "state": "running", "step": 150, "total": 400, "loss": 0.31,
+                       "avg_loss": 0.3, "eta": 350.0, "stage": "training", "elapsed": 1800.0, "cost": 0.31,
+                       "losses": losses, "probes": probes, "last_probe": probes[-1], "config": cfg, "fill": False},
+            old_key: {"key": old_key, "instance": int(DEMO_FLEET_OLD), "job": DEMO_OLD_JOB, "run_id": old_id,
+                      "gpu": "RTX 4090 (demo)", "dph": 0.35, "first_seen": started - 1800, "started": started - 1800,
+                      "state": "running", "step": 620, "total": 1000, "loss": 0.22, "avg_loss": 0.23, "eta": 900.0,
+                      "stage": "training", "elapsed": 3600.0, "cost": 0.35, "losses": losses, "probes": probes,
+                      "last_probe": probes[-1], "config": config(DEMO_OLD_JOB, Path("output"), 1000), "fill": False}}
+    for rec in runs.values():
+        write_json(home / "runs" / f"{rec['key']}.json", rec)
+    queued = config("remote-queued", Path("output"), 300)
+    write_json(home / "state.json", {
+        "instances": {DEMO_FLEET_LIVE: {"id": int(DEMO_FLEET_LIVE), "enabled": True, "added": started,
+                                        "gpu": "RTX 5090 (demo)", "dph": 0.62, "status": "running",
+                                        "label": "demo-current", "last_seen": NOW},
+                      DEMO_FLEET_OLD: {"id": int(DEMO_FLEET_OLD), "enabled": True, "added": started,
+                                       "gpu": "RTX 4090 (demo)", "dph": 0.35, "status": "running",
+                                       "label": "demo-old", "last_seen": NOW}},
+        "ignored": [], "watches": [], "seq": 0, "readers": {}, "ticked": NOW,
+        "queue": {"paused": False, "active": [], "recent": [],
+                  "waiting": [{"id": "fq-demo-1", "job": "remote-queued", "config": queued,
+                               "instance": int(DEMO_FLEET_LIVE),  # (pinned to the busy one: it stays waiting)
+                               "added": NOW - 120, "label": "Waiting for a free instance"}]}})
+
+    def snap(iid, version, job_name, step, total):
+        return {"ok": True, "instance": int(iid), "polled": NOW, "webui_running": True, "trainer": {"version": version},
+                "gpus": [{"name": "demo GPU", "memory_used_mb": 9000, "memory_total_mb": 32000, "utilization": 97,
+                          "temperature": 61}],
+                "disk_free_gb": 80.0, "disk_total_gb": 200.0, "datasets": ["elena"], "job_running": True,
+                "queue": {"paused": False, "waiting": [], "recent": []},
+                "job": {"job": job_name, "step": step, "total": total, "stage": "training", "loss": 0.3, "running": True},
+                "jobs": [{"job": job_name, "running": True, "state": "running", "step": step, "total": total}]}
+
+    write_json(home / "snapshots.json", {DEMO_FLEET_LIVE: snap(DEMO_FLEET_LIVE, "4.100.0", DEMO_REMOTE_JOB, 150, 400),
+                                         DEMO_FLEET_OLD: snap(DEMO_FLEET_OLD, "3.9.2", DEMO_OLD_JOB, 620, 1000)})
+    return {"live": f"fleet:{live_key}", "old": f"fleet:{old_key}", "home": str(home),
+            "instance_dir": str(demo_instance_dir(root, DEMO_FLEET_LIVE))}
+
+
+class DemoFleetRemote:
+    """A demo instance as Fleet.remote_for gives it: rulz_agent's read commands answered from
+    DIR/vast/instances/<id>/output (nothing is contacted); stop is refused."""
+
+    conn = None  # (no route to remember: Fleet.remote_for writes nothing back)
+
+    def __init__(self, root: Path, iid: str):
+        self.root, self.iid = Path(root), str(iid)
+        self.out = demo_instance_dir(root, iid) / "output"
+        self.calls: list = []
+
+    def job_dir(self, name: str) -> Path | None:
+        d = self.out / str(name)
+        return d if Path(str(name)).name == str(name) and (d / "status.json").is_file() else None
+
+    def agent(self, *args, config=None, retry=True, timeout="auto"):
+        self.calls.append(args)
+        cmd = args[0] if args else ""
+        d = self.job_dir(args[1]) if len(args) > 1 else None
+        if cmd == "job" and d is not None:
+            status = json.loads((d / "status.json").read_text(encoding="utf-8"))
+            if "--full" not in args:
+                status = {k: v for k, v in status.items() if not isinstance(v, list)}
+            return DemoDone(out=json.dumps(dict(status, job=d.name, folder=str(d), files=[])))
+        if cmd == "log" and d is not None:
+            n = int(args[args.index("-n") + 1]) if "-n" in args else 50
+            lines = (d / "train.log").read_text(encoding="utf-8").splitlines()
+            return DemoDone(out="\n".join(lines[-n:]))
+        if cmd == "files" and d is not None:
+            kinds = [args[i + 1] for i, a in enumerate(args) if a == "--what"] or ["logs"]
+            picked = []
+            for kind in kinds:
+                if kind in ("samples", "probes"):
+                    picked += sorted((d / kind).glob("*.png"))
+                elif kind in ("loras", "best"):
+                    picked += sorted(d.glob("*.safetensors"))
+                elif kind == "logs":
+                    picked += sorted(p for p in d.iterdir() if p.suffix in (".json", ".log", ".yaml"))
+            files = [{"path": p.relative_to(self.out).as_posix(), "size": p.stat().st_size,
+                      "mtime": int(p.stat().st_mtime)} for p in dict.fromkeys(picked)]
+            return DemoDone(out=json.dumps({"base": "/workspace/RulzTrainer/output", "files": files}))
+        if cmd == "stop":
+            return DemoDone(err=f"[refused] {DEMO_NO_STOP}", code=1)
+        return DemoDone(err=f"[refused] Demo: {cmd} is not answered here", code=1)
+
+    def agent_json(self, *args):
+        done = self.agent(*args)
+        if done.returncode != 0:
+            raise SystemExit(done.stderr.decode("utf-8", "replace"))
+        return json.loads(done.stdout)
+
+
+def demo_fleet_fetch(target, base, files, dest, *, progress=None):
+    """Fleet.fetch for the demo: copies the listed files out of the demo instance's folder (no ssh, no tar)."""
+    import shutil
+
+    for rel in files:
+        src = target.out.joinpath(*str(rel).split("/"))
+        if not src.is_file() or not src.resolve().is_relative_to(target.out.resolve()):
+            continue
+        dst = Path(dest).joinpath(*str(rel).split("/"))
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+        if progress is not None:
+            progress(src.stat().st_size, 0)
+            progress(0, 1)
+
+
+def demo_fleet(root: Path, world=None):
+    """The demo's rulz_fleet.Fleet: its home DIR/vast/fleet, its downloads DIR/fleet, its instances DemoFleetRemote,
+    its copies demo_fleet_fetch; vast.ai is never asked (no CLI). With `world` (demo_vast.DemoWorld) the instances
+    answer through world's Machines (the relay's reads still from DIR) and the listing is the demo vast.ai's. Its snapshots read as just taken (a
+    ticker always on time) and nobody else looks; no ticker runs (make_hooks starts none)."""
+    vast = str(APP / "scripts" / "vast")
+    if vast not in sys.path:
+        sys.path.insert(0, vast)
+    import rulz_fleet
+
+    def refuse(*a, **k):
+        raise rulz_fleet.Refused("Demo: vast.ai is not contacted.")
+
+    class DemoFleet(rulz_fleet.Fleet):
+        def snapshots(self):
+            snaps = super().snapshots()
+            for s in snaps.values():
+                if isinstance(s, dict) and s.get("ok"):
+                    s["polled"] = self.now()
+            return snaps
+
+        def someone_looks(self):
+            return True
+
+    root = Path(root)
+    if world is not None:
+        import demo_vast
+
+        return DemoFleet(home=root / "vast" / "fleet", pulls=root / "fleet",
+                         connect=lambda inst: demo_vast.instance_remote(world, inst),
+                         list_instances=world.list_instances, fetch=demo_fleet_fetch, send=demo_vast.demo_send,
+                         vast=refuse)
+    return DemoFleet(home=root / "vast" / "fleet", pulls=root / "fleet",
+                     connect=lambda inst: DemoFleetRemote(root, str(inst["id"])), list_instances=lambda: [],
+                     fetch=demo_fleet_fetch, send=refuse, vast=refuse)
+
+
+def make_hooks(root: Path, info: dict | None = None, patch=None, fleet: bool = False):
     """Hooks that read and write the demo folder only. Besides the hooks, the release 2 routes reach webui's own
     globals and the working folder, so these are pointed at DIR as well (through `patch`, see Patcher; a test passes
     its monkeypatch):
@@ -1298,6 +1509,31 @@ def make_hooks(root: Path, info: dict | None = None, patch=None):
     h.instance = lambda: None
     h.vast_account = None
     h.fleet = None
+    h.vast = h.send = h.render_helpers = None  # (never webui's real vast.ai services, nor this PC's GPUs)
+    h.demo_world = None
+    if fleet:  # ---- phase 6 (serve; a test passes fleet=True): vast.ai's pages over demo_vast's fakes, nothing contacted
+        import demo_vast
+
+        world = demo_vast.DemoWorld(root)
+        h.demo_world = world
+        h.fleet = lambda: world.fleet
+        h.vast_account = world.watch.snapshot
+        h.demo_spend = DEMO_SPEND
+        h.vast = world.vast_hooks()
+        h.send = world.send_hooks()
+        h.render_helpers = lambda: world.helpers
+        import rulz_fleet
+
+        def demo_bin(path):  # (Remove with files: the demo's folders only, deleted; never the real Recycle Bin)
+            p = Path(path).resolve()
+            if not p.is_relative_to(root):
+                raise OSError(f"{DEMO_OUTSIDE} ({p.name})")
+            import shutil
+
+            shutil.rmtree(p)
+            return True
+
+        patch.setattr(rulz_fleet, "move_to_recycle_bin", demo_bin)
     h.disk_rows = lambda: machine.disks({"runs": root / "output", "models": root})
     h.history_root = lambda: root / "history"
     h.draft_file = root / "draft.json"
@@ -1382,7 +1618,8 @@ def serve(root: Path, port: int, live: bool) -> None:
         start_live(root, info)
     if info.get("tests"):
         freshen_tests(root)
-    hooks = make_hooks(root, info)
+    hooks = make_hooks(root, info, fleet=True)
+    hooks.demo_world.start_ticker()  # (the Fleet, the sends and the live remote run move on every few seconds)
     import uvicorn
     from fastapi import FastAPI
 

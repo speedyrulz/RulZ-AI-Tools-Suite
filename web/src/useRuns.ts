@@ -7,6 +7,7 @@ import { useLiveTopics, useSnapshot } from './store'
 import { applyStatusEvent } from './statusModel'
 import { applyLogEvent, LOG_KEEP } from './logModel'
 import type { GpusData, LogAnswer, Pictures, QueueInfo, RunsList, StatusAnswer } from './runTypes'
+import type { FleetTopic } from './remoteModel'
 
 export interface Loaded<T> {
   data: T | null
@@ -189,19 +190,23 @@ export function useRunLog(id: string, enabled: boolean, live: boolean): Loaded<L
   const [st, setSt] = useState<Loaded<LogAnswer>>({ data: null, error: null, loaded: false })
   const [lines, setLines] = useState<string[]>([])
   const seq = useRef(0)
+  const asked = useRef(0) // the last GET: an older one (another run, an earlier reload) is dropped whole
   const load = useCallback(() => {
     const n = ++seq.current
+    const a = ++asked.current
     getJson<LogAnswer>(runPath(id, `/log?lines=${LOG_KEEP}`))
       .then((d) => {
-        if (n !== seq.current) return
+        if (a !== asked.current) return
+        // live lines that came meanwhile are newer than this answer's: keep them, but the answer still ends the loading
         setSt({ data: d, error: null, loaded: true })
-        setLines(d.lines)
+        if (n === seq.current) setLines(d.lines)
       })
       .catch((e: unknown) => {
-        if (n === seq.current) setSt((s) => ({ ...s, error: msg(e), loaded: true }))
+        if (a === asked.current) setSt((s) => ({ ...s, error: msg(e), loaded: true }))
       })
   }, [id])
   useEffect(() => {
+    asked.current += 1 // a GET for the run before this one is never shown
     setSt({ data: null, error: null, loaded: false })
     setLines([])
     if (!enabled) return
@@ -215,4 +220,17 @@ export function useRunLog(id: string, enabled: boolean, live: boolean): Loaded<L
     })
   }, [id, enabled, live, load])
   return { ...st, lines, reload: load }
+}
+
+/** The Fleet's instances and running runs (the `fleet` topic, every 2 s): the progress of the list's vast.ai rows. */
+export function useFleetTopic(enabled = true): FleetTopic | null {
+  const [f, setF] = useState<FleetTopic | null>(null)
+  useLiveTopics(enabled ? ['fleet'] : [])
+  useEffect(() => {
+    if (!enabled) return
+    return onTopic('fleet', (d) => {
+      if (d && typeof d === 'object') setF(d as FleetTopic)
+    })
+  }, [enabled])
+  return enabled ? f : null
 }

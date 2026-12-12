@@ -489,6 +489,25 @@ def test_delete_run_bins_the_folder_and_drops_the_record(world, bin_calls):
     assert world.fleet.pulls.is_dir() or not world.fleet.pulls.exists()
 
 
+def test_delete_run_with_expect_folder_removes_only_the_confirmed_folder(world, bin_calls):
+    key, folder = _finished_run_with_files(world)
+    other = folder.parent / "elsewhere"
+    other.mkdir()
+    (other / "x.bin").write_bytes(b"1")
+    with pytest.raises(Refused, match="folder changed"):
+        world.fleet.delete_run(key, expect_folder=str(other.resolve()))  # (not the one that was confirmed)
+    with pytest.raises(Refused, match="folder changed"):
+        world.fleet.delete_run(key, expect_folder=None)  # (confirmed as having no files, but it has)
+    assert bin_calls == [] and folder.is_dir() and world.fleet.load_run(key) is not None
+    world.fleet.update_run(key, lambda r: r.update(folder=str(other)))  # (the record moved to another folder)
+    with pytest.raises(Refused, match="folder changed"):
+        world.fleet.delete_run(key, expect_folder=str(folder.resolve()))
+    assert bin_calls == [] and other.is_dir()
+    world.fleet.update_run(key, lambda r: r.update(folder=str(folder)))
+    result = world.fleet.delete_run(key, expect_folder=str(folder.resolve()))
+    assert bin_calls == [folder.resolve()] and result["binned"] and world.fleet.load_run(key) is None
+
+
 def test_delete_run_keeps_an_instance_folder_that_still_holds_other_runs(world, bin_calls):
     key, folder = _finished_run_with_files(world)
     (folder.parent / "other").mkdir()

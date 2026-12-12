@@ -3,9 +3,69 @@ import type { RunActions } from './trainTypes'
 
 export type RowState = 'running' | 'finished' | 'failed' | 'stopped'
 
+/** Phase 6: how the relay sees a run on a vast.ai instance (docs/new-ui-contract-p6-relay.md). */
+export type Connection = 'live' | 'stale' | 'unreachable' | 'instance_gone'
+export type Capability = 'full' | 'old' | 'unknown'
+
+/** The `remote` of a fleet row in the Runs list and of an entry of the `fleet` topic's runs. */
+export interface RowRemote {
+  instance: number | null
+  label: string | null
+  connection: Connection
+  capability: Capability
+  stale_since: number | null
+}
+
+export interface RemoteDownload {
+  state: 'running' | 'done' | 'failed' | 'refused' | 'starting'
+  files_done: number | null
+  files_total: number | null
+  bytes_done: number | null
+  bytes_total: number | null
+  kinds: string[] | null
+  error: string | null
+  manual: boolean | null
+}
+
+export interface RemoteSummary {
+  step: number | null
+  total: number | null
+  loss: number | null
+  avg_loss: number | null
+  lr: number | null
+  eta: number | null
+  elapsed: number | null
+  stage: string | null
+  cost: number | null
+  best: number | null
+  best_step: number | null
+  last_probe: Record<string, number | null> | null
+  losses: [number, number][]
+  probes: { step?: number; face?: number | null; body?: number | null; combined?: number | null; [k: string]: unknown }[]
+  error: string | null
+}
+
+/** The `remote` block of a fleet run's /status answer. */
+export interface RemoteBlock extends RowRemote {
+  gpu: string | null
+  trainer: string | null
+  checked_at: number | null
+  error: string | null
+  identity: 'ok' | 'pending' | 'mismatch' | 'unknown'
+  note: string | null
+  queued: boolean
+  waiting_for_download: boolean
+  summary: RemoteSummary
+  history: string | null
+  /** The last Stop run from this PC (it goes in the background after the 202). */
+  stop: { state: 'sending' | 'sent' | 'refused'; error: string | null; reply: string | null; at: number | null } | null
+  download: RemoteDownload | null
+  actions: { stop: boolean; download: boolean }
+}
+
 export interface RunRow {
   id: string
-  kind: 'history' | 'local'
+  kind: 'history' | 'local' | 'fleet'
   job: string
   label: string
   name: string
@@ -28,6 +88,8 @@ export interface RunRow {
   race?: boolean
   /** What may be done with the run in the Train page and the queue (the server's rules). */
   actions?: RunActions
+  /** A run on a vast.ai instance (kind "fleet"): the relay's look at it. */
+  remote?: RowRemote | null
 }
 
 export interface QueueRow {
@@ -211,6 +273,8 @@ export interface StatusAnswer {
   record: RunRecord | null
   activity: RunActivity | null
   notes: StatusNotes
+  /** Only for a run on a vast.ai instance (kind "fleet"). */
+  remote?: RemoteBlock
 }
 
 export interface StatusDiff {
@@ -220,10 +284,12 @@ export interface StatusDiff {
 }
 
 /** The changed members of the answer other than status, sent whole with a diff. */
-export type StatusRest = Partial<Pick<StatusAnswer, 'state' | 'interrupted' | 'activity' | 'notes'>>
+export type StatusRest = Partial<Pick<StatusAnswer, 'state' | 'interrupted' | 'activity' | 'notes' | 'remote'>>
 
 export interface PictureImage {
   url: string
+  /** A fleet run's picture already on this PC (else it is fetched when asked for). */
+  cached?: boolean
   kind?: string
   media?: 'image' | 'video' | 'clip'
   poster?: string
@@ -246,7 +312,7 @@ export interface PictureStep {
 
 export interface Pictures {
   rev: string
-  source: 'folder' | 'kept' | 'none'
+  source: 'folder' | 'kept' | 'none' | 'remote'
   probes: PictureStep[]
   samples: PictureStep[]
   newest: { url: string; media: string; poster?: string; name: string; modified: number; score?: number | null }[]
@@ -272,6 +338,8 @@ export interface LogAnswer {
   size: number
   url: string | null
   console?: string[] | null
+  /** A fleet run's log: how the relay stands. */
+  remote?: { connection: Connection; stale_since: number | null; note: string | null; log_error?: string | null }
 }
 
 export interface SavedFile {
@@ -283,6 +351,7 @@ export interface SavedFile {
   kind: string
   likeness: number | null
   best: boolean
+  cached?: boolean
 }
 
 export interface SavedAnswer {
@@ -290,6 +359,8 @@ export interface SavedAnswer {
   states: { name: string; size: number }[]
   zips: { loras: string | null; logs: string | null; probes: string | null; samples: string | null }
   comfyui: boolean
+  /** The files are on a vast.ai instance (a fleet run). */
+  remote?: boolean
 }
 
 export interface ConfigAnswer {

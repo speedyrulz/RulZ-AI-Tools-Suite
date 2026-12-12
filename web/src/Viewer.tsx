@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import * as I from './icons'
+import { RemoteWait } from './RemoteFile'
 
 export interface ViewerItem {
   url: string
@@ -30,6 +31,11 @@ export function Viewer({ items, index, onIndex, onClose }: { items: ViewerItem[]
     return () => document.removeEventListener('keydown', on)
   }, [index, items.length, onIndex, onClose])
   if (!it) return null
+  const media = it.media === 'video'
+    ? (failed === it.url
+      ? <div className="rp-view__novideo" role="alert"><I.Info className="rz-icon" aria-hidden /><span>This video does not play in the browser.</span><a className="rz-btn rz-btn--secondary" href={it.url} download><I.Download className="rz-icon" aria-hidden />Download the video</a></div>
+      : <video key={it.url} src={it.url} controls autoPlay loop onError={() => setFailed(it.url)} />)
+    : <img key={it.url} src={it.url} alt={it.caption} />
   return (
     <div className="rp-view" role="dialog" aria-modal="true" aria-label="Picture viewer">
       <div className="rp-view__bar">
@@ -42,11 +48,7 @@ export function Viewer({ items, index, onIndex, onClose }: { items: ViewerItem[]
       <div className="rp-view__stage" onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
         {index > 0 && <button type="button" className="rz-iconbtn rp-view__nav rp-view__nav--l" aria-label="Previous picture" onClick={() => onIndex(index - 1)}><I.ChevronLeft className="rz-icon" aria-hidden /></button>}
         {/* A clip is an animated WebP: a picture, as on the classic Samples tab; only a video (an mp4 with sound) needs the player. */}
-        {it.media === 'video'
-          ? (failed === it.url
-            ? <div className="rp-view__novideo" role="alert"><I.Info className="rz-icon" aria-hidden /><span>This video does not play in the browser.</span><a className="rz-btn rz-btn--secondary" href={it.url} download><I.Download className="rz-icon" aria-hidden />Download the video</a></div>
-            : <video key={it.url} src={it.url} controls autoPlay loop onError={() => setFailed(it.url)} />)
-          : <img key={it.url} src={it.url} alt={it.caption} />}
+        <RemoteWait url={it.url}>{media}</RemoteWait>
         {index < items.length - 1 && <button type="button" className="rz-iconbtn rp-view__nav rp-view__nav--r" aria-label="Next picture" onClick={() => onIndex(index + 1)}><I.ChevronRight className="rz-icon" aria-hidden /></button>}
       </div>
     </div>

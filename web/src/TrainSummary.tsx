@@ -13,6 +13,7 @@ import { showNoiseCheck } from './guideModel'
 import { holdText, sortIssues, valueText } from './trainModel'
 import { useModal } from './ui'
 import { ConfigMenu } from './TrainConfigMenu'
+import { SendDialog } from './SendDialog'
 import type { Summary, SummaryIssue } from './trainTypes'
 
 export interface Actions {
@@ -176,8 +177,17 @@ function Estimates({ st }: { st: EstimatesState | undefined }) {
   )
 }
 
-export function Buttons({ g, a, later, noise, runs = 0 }: { g: Gate; a: Actions; later?: string; noise?: boolean; runs?: number }) {
+/** Send to vast.ai does not depend on Start's gate (busy GPUs, a run on this PC, this PC's VRAM): it needs a loaded draft that is not a seeds run set; the preview shows the server's own blockers. */
+export function sendGate(draft: { id?: string; run_as?: { mode?: string } | null } | null | undefined, hold: string | null = null): { can: boolean; why: string } {
+  if (!draft || !draft.id) return { can: false, why: 'The settings are still loading.' }
+  if (hold) return { can: false, why: hold } // an edit not saved yet: the preview would read older rows
+  if (draft.run_as?.mode === 'seeds') return { can: false, why: 'A set of several seeds cannot be sent yet. Switch Run as to one run.' }
+  return { can: true, why: '' }
+}
+
+export function Buttons({ g, a, later, noise, runs = 0, send = { can: true, why: '' } }: { g: Gate; a: Actions; later?: string; noise?: boolean; runs?: number; send?: { can: boolean; why: string } }) {
   const sameWhy = g.startWhy === g.queueWhy
+  const [sending, setSending] = useState(false)
   return (
     <div className="sp-btns">
       {a.refusal && <p className="sp-refusal" role="alert"><I.Error className="rz-icon" aria-hidden />{a.refusal}</p>}
@@ -192,6 +202,10 @@ export function Buttons({ g, a, later, noise, runs = 0 }: { g: Gate; a: Actions;
         <ConfigMenu />
       </div>
       {!g.queueCan && g.queueWhy && !sameWhy && <p className="sp-why">{g.queueWhy}</p>}
+      <button type="button" className="rz-btn rz-btn--secondary sp-send" disabled={!send.can || a.busy != null} title={!send.can ? send.why || undefined : 'Run these settings on a vast.ai instance'} onClick={() => setSending(true)}>
+        <I.Send className="rz-icon" aria-hidden />Send to vast.ai
+      </button>
+      {sending && <SendDialog onClose={() => setSending(false)} />}
       {/* its own rule: LoRA files listed (the caller's `noise`) and nothing running; it needs no datasets and no steps, so the
           normal Start's gate does not apply, and the server's 409 `refused` text explains anything else */}
       {noise && a.noise && (
@@ -246,7 +260,7 @@ export function SummaryPanel({ st, a }: { st: SummaryState; a: Actions }) {
         {s && <Changes s={s} />}
         {!s && st.unsupported && <p className="sp-note">This server has no summary yet; only the settings' own problems are listed.</p>}
       </div>
-      <div className="sp-foot"><Buttons g={g} a={a} later={s?.later} noise={showNoiseCheck(ctx.draft)} runs={setCount(ctx.draft, ctx.shown)} /></div>
+      <div className="sp-foot"><Buttons g={g} a={a} later={s?.later} noise={showNoiseCheck(ctx.draft)} runs={setCount(ctx.draft, ctx.shown)} send={sendGate(ctx.draft, holdText(ctx.unsent))} /></div>
     </div>
   )
 }

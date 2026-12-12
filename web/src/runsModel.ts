@@ -1,7 +1,9 @@
 // Everything the Runs list derives from /api/v1/runs and the live topics, as plain functions (tested).
-import type { QueueInfo, QueueRow, RowState, RunRow } from './runTypes'
+import type { QueueInfo, QueueRow, RowRemote, RowState, RunRow } from './runTypes'
 import type { Run } from './types'
 import { etaText, groupInt, percentOf } from './format'
+import { ownCountLabel, ownCountText } from './statusModel'
+import { rowRemoteLine, type FleetTopic } from './remoteModel'
 
 export type GroupId = 'running' | 'queued' | 'finished' | 'problem'
 export type ChipId = 'all' | GroupId
@@ -39,6 +41,8 @@ export interface Item {
   live: LiveBit | null
   /** What a queued run waits for, in words. */
   startsText: string
+  /** A run on a vast.ai instance: how the relay stands (the `fleet` topic's, else the list's). */
+  remote: RowRemote | null
 }
 
 export function placeKind(row: RunRow): 'pc' | 'vast' {
@@ -68,6 +72,25 @@ export function overlayLive(rows: RunRow[], current: Run | null): { row: RunRow;
   })
 }
 
+/**
+ * A running vast.ai row with the `fleet` topic's numbers laid over it (the list's rev leaves those out). Other rows,
+ * and a fleet row the topic does not know, stay as they are.
+ */
+export function overlayFleet(rows: RunRow[], fleet: FleetTopic | null | undefined): { row: RunRow; live: LiveBit | null; remote: RowRemote | null }[] {
+  return rows.map((row) => {
+    if (row.kind !== 'fleet') return { row, live: null, remote: null }
+    const f = row.state === 'running' ? fleet?.runs?.[row.id] : undefined
+    if (!f) return { row, live: null, remote: row.remote ?? null }
+    const total = f.total ?? row.total
+    const step = f.step ?? row.step
+    return {
+      row: { ...row, step, total },
+      live: { frac: step != null && total ? Math.min(1, step / total) : null, etaSeconds: f.eta, setup: false, setupFrac: null, stage: f.stage },
+      remote: { instance: f.instance, label: f.label, connection: f.connection, capability: f.capability, stale_since: f.stale_since }
+    }
+  })
+}
+
 /** "Starts when elena_v3 ends, in about 3 h 05 min", "Starts after the one above", "Queue paused". */
 export function startsText(q: QueueRow, queue: QueueInfo, current: Run | null): string {
   if (queue.paused) return 'The queue is paused'
@@ -83,16 +106,17 @@ export function startsText(q: QueueRow, queue: QueueInfo, current: Run | null): 
   return 'Starts as soon as the GPU is free'
 }
 
-export function buildItems(rows: RunRow[], queue: QueueInfo | null, current: Run | null): Item[] {
-  const out: Item[] = overlayLive(rows, current).map(({ row, live }) => ({
+export function buildItems(rows: RunRow[], queue: QueueInfo | null, current: Run | null, fleet?: FleetTopic | null): Item[] {
+  const fleeted = overlayFleet(rows, fleet)
+  const out: Item[] = overlayLive(fleeted.map((f) => f.row), current).map(({ row, live }, i) => ({
     id: row.id, group: groupOf(row.state), name: row.name || row.job, place: placeKind(row), row, queue: null,
-    step: row.step, total: row.total, live, startsText: ''
+    step: row.step, total: row.total, live: live ?? fleeted[i].live, startsText: '', remote: fleeted[i].remote
   }))
   if (queue) {
     for (const q of [...queue.waiting].sort((a, b) => a.position - b.position)) {
       out.push({
         id: q.id, group: 'queued', name: q.label || q.job, place: 'pc', row: null, queue: q, step: null, total: q.steps,
-        live: null, startsText: startsText(q, queue, current)
+        live: null, startsText: startsText(q, queue, current), remote: null
       })
     }
   }
@@ -153,6 +177,8 @@ export function stateLook(item: Item): StateLook {
 }
 
 export function stepsText(it: Item): string {
+  const own = it.group !== 'queued' && it.row?.state === 'running' ? ownCountText(it.live?.stage, it.step, it.total) : null
+  if (own) return own
   if (it.step == null && it.total == null) return '-'
   if (it.group === 'queued') return it.total != null ? `${groupInt(it.total)} steps` : '-'
   const s = groupInt(it.step ?? 0)
@@ -161,18 +187,23 @@ export function stepsText(it: Item): string {
 
 /** Percent for the row's bar: the live fraction, else step over total. */
 export function percentText(it: Item): number | null {
+  if (it.row?.state === 'running' && ownCountLabel(it.live?.stage)) return null
   if (it.live && it.live.frac != null && !it.live.setup) return Math.round(it.live.frac * 100)
   return percentOf(it.step, it.total)
 }
 
 /** One line under the name: what the row is, in words. */
-export function subLine(it: Item): { icon: 'clock' | 'stop' | 'error' | 'layers' | 'none'; text: string; tone: 'next' | 'err' | '' }[] {
+export function subLine(it: Item, now: number = Date.now() / 1000): { icon: 'clock' | 'stop' | 'error' | 'layers' | 'none'; text: string; tone: 'next' | 'err' | '' }[] {
   const out: { icon: 'clock' | 'stop' | 'error' | 'layers' | 'none'; text: string; tone: 'next' | 'err' | '' }[] = []
   if (it.group === 'queued') {
     out.push({ icon: 'clock', text: it.startsText, tone: 'next' })
     return out
   }
   const r = it.row!
+  if (it.remote && (r.state === 'running' || it.remote.connection === 'instance_gone')) {
+    const l = rowRemoteLine(it.remote, now)
+    out.push({ icon: l.tone === 'ok' ? 'none' : l.tone === 'warn' ? 'clock' : 'error', text: l.text, tone: l.tone === 'err' ? 'err' : '' })
+  }
   if (r.state === 'failed') out.push({ icon: 'error', text: r.error || 'Ended by an error', tone: 'err' })
   else if (r.state === 'stopped') {
     out.push({
@@ -202,5 +233,5 @@ export function moveTarget(position: number, delta: number, count: number): numb
 
 /** Ids of the shown items that can be ticked (records and job folders; queued runs are not records). */
 export function tickable(items: Item[]): Item[] {
-  return items.filter((it) => it.row != null)
+  return items.filter((it) => it.row != null && it.row.kind !== 'fleet') // (a run on a vast.ai instance has its own menu)
 }

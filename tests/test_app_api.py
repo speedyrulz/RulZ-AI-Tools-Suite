@@ -352,9 +352,9 @@ def test_a_running_fleet_run_is_on_vast_and_cannot_be_stopped_here(world):
     assert world.client.get("/api/v1/runs/fleet:7-elena-1/status").json()["where"] == {"place": "vast.ai",
                                                                                         "detail": ""}
     token = token_of(world.client.get("/app/").text)
-    for what in ("stop", "kill"):
+    for what in ("stop", "kill"):  # (phase 6: refused by the fail-closed gate; a fleet run has fleet/stop instead)
         r = world.client.post(f"/api/v1/runs/fleet:7-elena-1/{what}", headers={security.TOKEN_HEADER: token})
-        assert r.status_code == 409, (what, r.status_code, r.text)
+        assert r.status_code == 404 and r.json()["error"] == "run", (what, r.status_code, r.text)
 
 
 def test_mount_twice_is_refused(world):
