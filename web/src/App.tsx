@@ -4,7 +4,13 @@ import { placeFromPath, PLACES } from './router'
 import { useSnapshot } from './store'
 import { chipModel, isStale, pillModel } from './pill'
 import { applyTheme, otherTheme, readTheme, writeTheme, Theme } from './theme'
-import { AppLink, BottomBar, Brand, HelpPanel, MachineChip, Pill, SearchBox, SettingsMenu, Tabs } from './components'
+import { AppLink, BottomBar, Brand, MachineChip, Pill, SettingsMenu, Tabs } from './components'
+import { HelpPanel } from './HelpPanel'
+import { installHelpAddress, toggleHelp, useHelp } from './helpStore'
+import { SearchLauncher, SearchPalette, SearchPhoneButton, useSearchKey } from './Search'
+import { FirstRun } from './FirstRun'
+import { openFirstRun, shouldShowFirstRun, useFirstRunOpen } from './firstRunModel'
+import { useTrainEpoch } from './settingJump'
 import { PlacePage } from './pages'
 import { RunsPage } from './RunsPage'
 import { RunPage } from './RunPage'
@@ -24,9 +30,16 @@ export function App() {
   const route = parseRoute(path)
   const snap = useSnapshot()
   const [theme, setTheme] = useState<Theme>(() => readTheme())
-  const [help, setHelp] = useState(false)
-  const closeHelp = useCallback(() => setHelp(false), [])
+  const help = useHelp().open
+  const firstRun = useFirstRunOpen()
+  const trainEpoch = useTrainEpoch()
   const helpBtn = useRef<HTMLButtonElement>(null)
+  useSearchKey()
+  // the Help panel's place in the address (#help=...), and the first-run guide once per browser
+  useEffect(() => installHelpAddress(), [])
+  useEffect(() => {
+    if (shouldShowFirstRun()) openFirstRun()
+  }, [])
 
   const onSettings = route.page === 'settings'
   const onTrain = route.page === 'place' && place === 'train'
@@ -36,12 +49,12 @@ export function App() {
     document.title = `${onSettings ? 'Settings' : PLACES.find((p) => p.id === place)?.label ?? 'Train'} - RulZ AI Trainer`
   }, [place, onSettings])
 
-  const toggleTheme = () => {
-    const next = otherTheme(theme)
+  const pickTheme = useCallback((next: Theme) => {
     setTheme(next)
     applyTheme(next)
     writeTheme(next)
-  }
+  }, [])
+  const toggleTheme = () => pickTheme(otherTheme(theme))
 
   const stale = isStale(snap.state != null, snap.dropped)
   const loading = snap.state == null
@@ -55,7 +68,7 @@ export function App() {
         <Brand theme={theme} />
         <Tabs place={shownPlace} />
         <span className="grow" />
-        <SearchBox />
+        <SearchLauncher />
         <Pill m={pill} stale={stale} loading={loading} />
         <div className="rz-top__right">
           {chip && <MachineChip c={chip} rows={rows} stale={stale} />}
@@ -64,7 +77,11 @@ export function App() {
               <I.HardDrive className="rz-icon" aria-hidden />
             </AppLink>
           )}
-          <button ref={helpBtn} className="rz-iconbtn rz-help" aria-label="Help" aria-expanded={help} onClick={() => setHelp(!help)}>
+          <SearchPhoneButton />
+          <button ref={helpBtn} className="rz-iconbtn rz-help" aria-label="Help" aria-expanded={help} onClick={toggleHelp}>
+            <I.Help className="rz-icon" aria-hidden />
+          </button>
+          <button className="rz-iconbtn rz-phone-only" aria-label="Help topics" aria-expanded={help} onClick={toggleHelp}>
             <I.Help className="rz-icon" aria-hidden />
           </button>
           <button className="rz-iconbtn" aria-label={theme === 'dark' ? 'Switch to the light theme' : 'Switch to the dark theme'} onClick={toggleTheme}>
@@ -86,11 +103,13 @@ export function App() {
         {route.page === 'compare' && !route.test && !route.badTest && <ComparePage />}
         {route.page === 'compare' && route.badTest && <NoSuchTest />}
         {route.page === 'compare' && route.test && <TestPage key={`${route.test.where}/${route.test.id}`} where={route.test.where} id={route.test.id} />}
-        {onTrain && <TrainPage />}
+        {onTrain && <TrainPage key={trainEpoch} />}
         {route.page === 'place' && place === 'datasets' && <DatasetsRoute path={path} />}
         {route.page === 'place' && !onTrain && place !== 'datasets' && <PlacePage place={place} pill={pill} showRun={false} stale={stale} loading={loading} />}
       </main>
-      {help && <HelpPanel onClose={closeHelp} returnFocus={helpBtn} />}
+      {help && <HelpPanel returnFocus={helpBtn} />}
+      <SearchPalette />
+      {firstRun && <FirstRun theme={theme} onTheme={pickTheme} />}
       <BottomBar place={shownPlace} />
       <Toasts />
       <ModelCleanupHost />

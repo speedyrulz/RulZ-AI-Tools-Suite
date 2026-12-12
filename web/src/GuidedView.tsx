@@ -16,6 +16,7 @@ import { draftStore } from './trainData'
 import { showNote, type Call } from './trainActions'
 import type { Draft, GuideCatalog, GuideExtra, Offer, RecipeInfo } from './trainTypes'
 import { Dialog, useModal } from './ui'
+import { fetchSetting, openSetting } from './helpStore'
 
 type Confirm =
   | { kind: 'goal'; id: string; title: string }
@@ -79,6 +80,19 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
   const [err, setErr] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<Confirm | null>(null)
   const [what, setWhat] = useState<GuideExtra | null>(null)
+  // "What is this?" opens the setting's full text in the Help panel (the one copy); a server with no text for it keeps the old sheet
+  // The latest click wins; an answer that comes late (after another click, or after the view is gone) is dropped.
+  const whatSeq = useRef(0)
+  useEffect(() => () => { whatSeq.current = -1 }, [])
+  const openWhat = (ex: GuideExtra) => {
+    const mine = ++whatSeq.current
+    const live = () => whatSeq.current === mine
+    const from = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    fetchSetting(ex.key).then(
+      (h) => { if (live()) (h ? openSetting(ex.key, from) : setWhat(ex)) },
+      () => { if (live()) setWhat(ex) }
+    )
+  }
   const [recipe, setRecipe] = useState('')
   const lock = useRef(false)
 
@@ -377,7 +391,7 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
                           <ControlView k={ex.key} label={ex.title} />
                           {kind === 'switch' && <span className="gv-extra__state">{on ? 'On' : 'Off'}</span>}
                         </div>
-                        <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm gv-extra__what" aria-haspopup="dialog" onClick={() => setWhat(ex)}>
+                        <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm gv-extra__what" aria-haspopup="dialog" onClick={() => openWhat(ex)}>
                           <I.Help className="rz-icon" aria-hidden />What is this?
                         </button>
                         {subs.length > 0 && <div className="tf-grid gv-extra__sub">{subs.map((it) => <ItemView key={it.id} item={it} />)}</div>}

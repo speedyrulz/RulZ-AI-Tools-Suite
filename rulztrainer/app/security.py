@@ -34,7 +34,8 @@ def is_local_viewer(request) -> bool:
     Tailscale-User-Login / X-Forwarded-For headers."""
     host = request.client.host if request.client else ""
     proxied = any(h in request.headers for h in PROXY_HEADERS)
-    return host in ("127.0.0.1", "::1", "localhost") and not proxied
+    # (::ffff:127.0.0.1: the IPv4 loopback as a dual-stack socket reports it)
+    return host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1") and not proxied
 
 
 class ApiError(Exception):
