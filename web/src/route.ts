@@ -54,8 +54,11 @@ export const SETTINGS_HREF = '/app/settings'
 export const COMPARE_READY: boolean = true
 
 /** "/app/compare?runs=a,b": plain ids get slots 1, 2 ... in order (compareModel.parseRuns; a slot is written `id:slot`). */
-export function compareHref(ids: string[]): string {
-  return `/app/compare?runs=${ids.map(encodeURIComponent).join(',')}`
+export function compareHref(ids: string[], partsOf: string | null = null): string {
+  const parts: string[] = []
+  if (ids.length || !partsOf) parts.push(`runs=${ids.map(encodeURIComponent).join(',')}`)
+  if (partsOf) parts.push(`partsof=${encodeURIComponent(partsOf)}`)
+  return `/app/compare?${parts.join('&')}`
 }
 
 /** Replace the address without a new history entry (a canonical id differing from the page's). */

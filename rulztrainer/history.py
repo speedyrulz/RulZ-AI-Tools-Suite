@@ -909,6 +909,28 @@ def _mtime(path: Path) -> int:
         return 0
 
 
+_SPLIT_TEXT = re.compile(r"[A-Za-z0-9._+-]{1,200}")
+
+
+def fleet_split_fields(fr: dict) -> dict:
+    """What a Fleet record says about the split race it is a part of (release 4e), for its imported history record:
+    "fleet_group" (the split's name: the job name, which a later split can use again) and "fleet_split" ({"id", "parts"}:
+    the split's own id and the job names of all its parts, from rulz_fleet's plan). Only well-formed text is kept; a
+    record from before 4.101.0 has neither, and an older imported record keeps lacking them until its Fleet data changes
+    (VAST_IMPORT_VERSION is unchanged, so nothing is imported again for this)."""
+    out: dict = {}
+    group = fr.get("group")
+    if isinstance(group, str) and _SPLIT_TEXT.fullmatch(group):
+        out["fleet_group"] = group
+    split = fr.get("split")
+    if out and isinstance(split, dict) and isinstance(split.get("id"), str) and _SPLIT_TEXT.fullmatch(split["id"]):
+        parts = split.get("parts")
+        parts = [p for p in parts if isinstance(p, str) and _SPLIT_TEXT.fullmatch(p)][:64] \
+            if isinstance(parts, list) else []
+        out["fleet_split"] = {"id": split["id"], "parts": list(dict.fromkeys(parts))}
+    return out
+
+
 def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None) -> int:
     """History for the training runs the Fleet tracked on vast.ai instances (one JSON per run in the Fleet's runs
     folder): id "vast-<key>", the likeness data from the run's downloaded status.json where there is one, else from
@@ -988,6 +1010,7 @@ def import_fleet_runs(fleet_dir: Path = FLEET_RUNS_DIR, root: Path | None = None
         record["job_dir"] = str(folder) if folder else ""
         record["source"] = {"kind": "vast", "instance": fr.get("instance"), "gpu": fr.get("gpu"), "key": fr["key"],
                             "stamp": stamp}
+        record.update(fleet_split_fields(fr))
         record["probe_images"] = keep_probe_images(run_id, status, root, folder) if folder else []
         if folder and keep_maps(run_id, folder, root):
             record["maps"] = True

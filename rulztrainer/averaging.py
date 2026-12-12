@@ -54,13 +54,22 @@ def busy() -> bool:
     return JOB_LOCK.locked()
 
 
-def free_output(path, after: Path | None = None) -> Path:
-    """`path` when no file or folder has that name, else <stem>-2<suffix>, <stem>-3<suffix> ... (the first free one;
-    after: a name already found taken, the search starts past it). Partial files do not count: each write has its own
-    (_write_new), and the final name is claimed without ever replacing a file."""
+def output_names(path, accept=None) -> list[Path]:
+    """`path`, then <stem>-2<suffix>, <stem>-3<suffix> ...: the names an output may take, in order. accept(name):
+    only the names it says yes to (a race's folder: a name some other configuration's name would also read as is
+    skipped, subruns.output_name_ok)."""
     p = Path(path)
     stem, suffix = (p.name[: -len(SUFFIX)], SUFFIX) if p.name.endswith(SUFFIX) else (p.stem, p.suffix)
     names = [p] + [p.with_name(f"{stem}-{n}{suffix}") for n in range(2, FREE_TRIES + 2)]
+    return [n for n in names if accept(n.name)] if accept is not None else names
+
+
+def free_output(path, after: Path | None = None, accept=None) -> Path:
+    """`path` when no file or folder has that name, else <stem>-2<suffix>, <stem>-3<suffix> ... (the first free one;
+    after: a name already found taken, the search starts past it; accept: as output_names). Partial files do not count:
+    each write has its own (_write_new), and the final name is claimed without ever replacing a file."""
+    p = Path(path)
+    names = output_names(p, accept)
     if after is not None and after in names:
         names = names[names.index(after) + 1:]
     for cand in names:
@@ -214,10 +223,11 @@ def _check_inputs(paths, least: int, what: str) -> list[Path]:
     return files
 
 
-def _write_new(out: Path, write) -> Path:
+def _write_new(out: Path, write, accept=None) -> Path:
     """write(partial path) into a partial file of its own (<name>.<pid>-<random>.partial: a crashed write's leftover
-    never blocks a name), then claim the first free name (free_output) without replacing a file (_publish: a name
-    another process took meanwhile moves it on to the next). The partial file is removed when anything fails."""
+    never blocks a name), then claim the first free name (free_output, only names `accept` says yes to) without
+    replacing a file (_publish: a name another process took meanwhile moves it on to the next). The partial file is
+    removed when anything fails."""
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     base = out.name[: -len(SUFFIX)] if out.name.endswith(SUFFIX) else out.stem
@@ -225,13 +235,14 @@ def _write_new(out: Path, write) -> Path:
     partial = out.with_name(f"{out.name}.{os.getpid()}-{uuid.uuid4().hex[:8]}{PARTIAL}")
     try:
         write(partial)
-        final = free_output(out)
+        more = {"accept": accept} if accept is not None else {}  # (only when given: free_output's plain call as before)
+        final = free_output(out, **more)
         for _ in range(FREE_TRIES):
             try:
                 _publish(partial, final)
                 return final
             except FileExistsError:
-                final = free_output(out, after=final)
+                final = free_output(out, after=final, **more)
         raise FileExistsError(f"{out.name}: no free name left beside it")
     finally:
         with contextlib.suppress(OSError):
@@ -239,19 +250,19 @@ def _write_new(out: Path, write) -> Path:
 
 
 def make_plain_soup(paths, folder, job: str, rank: int = 32, provenance: dict | None = None,
-                    held: bool = False) -> dict:
+                    held: bool = False, accept=None) -> dict:
     """Average now: soup.make_soup of `paths` at strength 1 into <folder>/<job>_soup_plain.safetensors (or the next
-    free name). provenance: extra metadata (the runs and file names, no paths). held: the caller holds JOB_LOCK
-    (the new UI's background job), else it is taken here (Busy when another job runs). Returns soup.make_soup's
-    report with "out" the file written."""
+    free name `accept` takes, as output_names). provenance: extra metadata (the runs and file names, no paths). held:
+    the caller holds JOB_LOCK (the new UI's background job), else it is taken here (Busy when another job runs).
+    Returns soup.make_soup's report with "out" the file written."""
     files = _check_inputs(paths, 2, "a soup")
     if held:
-        return _plain(files, folder, job, rank, provenance)
+        return _plain(files, folder, job, rank, provenance, accept)
     with hold():
-        return _plain(files, folder, job, rank, provenance)
+        return _plain(files, folder, job, rank, provenance, accept)
 
 
-def _plain(files, folder, job, rank, provenance) -> dict:
+def _plain(files, folder, job, rank, provenance, accept=None) -> dict:
     from .soup import make_soup
 
     got: dict = {}
@@ -259,25 +270,25 @@ def _plain(files, folder, job, rank, provenance) -> dict:
     def write(partial: Path) -> None:
         got.update(make_soup(files, partial, int(rank), meta=provenance))
 
-    final = _write_new(soup_output(folder, job), write)
+    final = _write_new(soup_output(folder, job), write, accept)
     got["out"] = str(final)
     return got
 
 
 def make_posthoc(paths, folder, job: str, *, power: bool = True, sigma: float | None = 0.15, beta: float = 0.5,
-                 beta2: float | None = None, rank: int | None = None, held: bool = False) -> dict:
+                 beta2: float | None = None, rank: int | None = None, held: bool = False, accept=None) -> dict:
     """Post-hoc EMA (posthoc_ema.make_ema) of one run's checkpoints into <folder>/<job>_posthoc_ema_<tag>.safetensors
-    (or the next free name): power True uses sigma_rel (Power, EDM2), else the decay beta (and end decay beta2).
-    rank None: the inputs' rank, 0 exact. held: as make_plain_soup. Returns make_ema's report with "out" the file
-    written."""
+    (or the next free name `accept` takes): power True uses sigma_rel (Power, EDM2), else the decay beta (and end
+    decay beta2). rank None: the inputs' rank, 0 exact. held: as make_plain_soup. Returns make_ema's report with "out"
+    the file written."""
     files = _check_inputs(paths, 2, "post-hoc EMA")
     if held:
-        return _ema(files, folder, job, power, sigma, beta, beta2, rank)
+        return _ema(files, folder, job, power, sigma, beta, beta2, rank, accept)
     with hold():
-        return _ema(files, folder, job, power, sigma, beta, beta2, rank)
+        return _ema(files, folder, job, power, sigma, beta, beta2, rank, accept)
 
 
-def _ema(files, folder, job, power, sigma, beta, beta2, rank) -> dict:
+def _ema(files, folder, job, power, sigma, beta, beta2, rank, accept=None) -> dict:
     from .posthoc_ema import make_ema
 
     got: dict = {}
@@ -286,6 +297,6 @@ def _ema(files, folder, job, power, sigma, beta, beta2, rank) -> dict:
         got.update(make_ema(files, partial, float(beta or 0), None if power or beta2 in (None, "") else float(beta2),
                             float(sigma) if power else None, None if rank in (None, "") else int(rank)))
 
-    final = _write_new(ema_output(folder, job, ema_tag(power, sigma, beta, beta2)), write)
+    final = _write_new(ema_output(folder, job, ema_tag(power, sigma, beta, beta2)), write, accept)
     got["out"] = str(final)
     return got
