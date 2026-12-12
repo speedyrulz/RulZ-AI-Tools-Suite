@@ -194,6 +194,13 @@ against the references; folders are only read, results go to `output/_compare`, 
 training, queue or LoRA test starts on it). **Pick this file** gains **Model card** and **Upload to Hugging
 Face**: the upload first shows a plan (repo, visibility, files and sizes) and sends nothing until you confirm; a
 token typed there is used for that upload only and never saved.
+Since 4.101.0 Compare reviews races: a race's **Compare configurations** (Runs menu or Add run) gives one
+column per configuration, dropped ones too, each with its own charts, pictures, settings and files; the
+winner's column carries on past the race. Configurations mix with ordinary runs and other races (up to 12
+columns), and a Fleet split race gets **Compare all parts**, joined from the Fleet records and from a split id
+that parts downloaded from now on carry. A configuration's own files work in Pick this file, Model card and
+upload, Test LoRAs, Average and Score folders; a soup that mixes configurations goes in the race's own files,
+not in a column, and blind votes are kept per configuration.
 Since 4.103.0 the new UI has **Datasets**: a list of your dataset folders (create one, add a folder by typing its
 path, add a Hugging Face zip with its password) and a page per dataset, also opened as a side panel from Train's
 Dataset section. The page has the pictures with their captions, which save as you type but never over a caption

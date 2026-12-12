@@ -5793,6 +5793,11 @@ def sf_command(folder: Path, spec: dict) -> list[str]:
         cmd += ["--baseline", spec["baseline"]]
     for name, path in spec["runs"]:
         cmd.append(f"--run={name}={path}")  # (one word: a name starting with "-" is not read as an option)
+    if spec.get("racers"):  # (a race configuration: the scorer keeps only its pictures, release 4e)
+        from rulztrainer import score_folders as SF
+
+        for name, racer in spec["racers"].items():
+            cmd.append(f"--racer={SF.racer_arg(name, racer)}")
     # the classic button's SF.score call: models_dir "models" (from the app folder, the cwd), the face on the CPU,
     # gold True (adaface), no step pattern
     cmd += ["--out", str(Path(folder) / "likeness_runs.xlsx"), "--face-weight", f"{float(spec['face_weight']):g}",
@@ -6473,6 +6478,10 @@ def history_job_dir(rec: dict, runs: list[dict], root: Path | None = None) -> Pa
     vast = (rec.get("source") or {}).get("kind") == "vast"
     if vast and not rec.get("job_dir"):
         return None  # a vast.ai run that was not downloaded has no folder here
+    from rulztrainer.app.runs import record_folder_unsafe
+
+    if record_folder_unsafe(rec):
+        return None  # a network job_dir (or a job name that is a path) is never looked up (UNC, \\?\, rooted ...)
     d = Path(rec.get("job_dir") or Path(root if root is not None else ROOT) / "output" / (rec.get("job") or ""))
     try:
         status = json.loads((d / "status.json").read_text(encoding="utf-8"))
@@ -14710,6 +14719,9 @@ def lt_build_spec(name: str, picks: list[dict], prompts: list[dict], seeds: list
     contestants = [{"id": f"c{i + 1}", "label": p["label"], "lora": p.get("spec_lora") or lt_path_text(p["path"], base),
                     "config": p.get("spec_config") or lt_path_text(p["config"], base), "run_id": p.get("run_id")}
                    for i, p in enumerate(picks)]
+    for c, p in zip(contestants, picks):  # a race configuration's settings sit apart from its run's likeness.jsonl
+        if p.get("scale_dir") is not None and not p.get("spec_config"):
+            c["scale_dir"] = lt_path_text(p["scale_dir"], base)
     soup_specs = [{"id": f"s{i + 1}", "label": "soup " + "+".join(f"c{j + 1}" for j in of),
                    "of": [f"c{j + 1}" for j in of], "weights": None} for i, of in enumerate(soups)]
     return {"version": loratest.SPEC_VERSION, "name": " ".join(str(name or "").split()) or "LoRA test",
@@ -14856,9 +14868,27 @@ def lt_pick_label(spec: dict, cid: str, strength: float, set_label=None, run_ids
     rid = None if c is None else (run_ids.get(cid) if run_ids is not None else c.get("run_id"))
     if c is None or not rid:
         return False, "Only a LoRA from a saved run can be picked (a soup or a loose folder has no run to label)."
+    name = None
+    if isinstance(rid, str) and "~" in rid:  # a race configuration (release 4e): the race's record is labelled
+        from rulztrainer.app.subruns import name_ok
+
+        rid, _, name = rid.rpartition("~")
+        if not name_ok(name):
+            return False, "That run is not in Previous Runs (any more), so it cannot be labelled."
     if not lt_valid_run_id(rid, root):
         return False, "That run is not in Previous Runs (any more), so it cannot be labelled."
-    label = f"{c.get('label') or cid} @ {strength:.2f}"
+    base = c.get("label") or cid
+    if name is not None:
+        if not c.get("label"):  # the configuration's own label: "<race label>: <name>"
+            try:  # (lt_valid_run_id checked the name and that the record file is there)
+                path = (Path(root) if root is not None else history.history_dir()) / f"{rid}.json"
+                rec = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                rec = None
+            base = f"{history_label(rec)}: {name}" if isinstance(rec, dict) else f"{rid}: {name}"
+        elif name not in str(base):
+            base = f"{base} ({name})"
+    label = f"{base} @ {strength:.2f}"
     if (set_label or history.set_label)(rid, label):
         return True, f"Labelled the run in Previous Runs: {label}"
     return False, "The run's record in Previous Runs could not be changed."

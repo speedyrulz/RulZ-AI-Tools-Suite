@@ -295,6 +295,183 @@ def make_maps(job: Path, steps=(100, 200, 300)) -> None:
             f.write(json.dumps({"step": s, "epoch": s // 100, "maps": maps, "bleed": 0.12}) + "\n")
 
 
+# ---------------------------------------------------------------- release 4e: races in the trainer's own names
+
+
+def demo_clock(upto: int, start: int = 0) -> dict:
+    """A trainclock.Clock dict (to_dict's shape) from `start` to `upto`, 1.2 s a step."""
+    from rulztrainer import trainclock
+
+    rows = [[s, round(1.2 * (s - start), 1), round(1.5 * (s - start), 1)] for s in range(start, upto + 1, 50)]
+    return {"v": trainclock.VERSION, "rows": rows or [[start, 0.0, 0.0]], "every": 1, "partial": False,
+            "shared": False}
+
+
+def race_status(job: Path, *, run_id: str, total: int, done: bool, turns: list[tuple[str, int, float]],
+                race: dict, clocks: dict, seed: int) -> dict:
+    """A race's status.json from its turns: (name, step, lift) for each probe in the order the trainer made them;
+    name "" is the configuration that trains on after the race (trainer._image_prefix: no prefix then). Each turn makes
+    the probe pictures and two sample pictures with that prefix, as trainer.py names them."""
+    probes, samples, scores = [], [], []
+    for name, s, lift in turns:
+        prefix = f"{name}_" if name else ""
+        imgs = [str(picture(job / "probes" / f"{prefix}step{s:06d}_{k}_1.png", seed + s + int(lift * 7)))
+                for k in ("face", "body")]
+        f_, b_ = round(30 + lift + 50 * s / total, 1), round(25 + lift + 40 * s / total, 1)
+        c = round((f_ + b_) / 2, 1)
+        probes.append({"step": s, "face": f_, "body": b_, "combined": c, "face_ema": f_, "body_ema": b_,
+                       "combined_ema": c, "images": imgs})
+        for i in range(2):
+            p = picture(job / "samples" / f"{prefix}step{s:06d}_{i}.png", seed + 3 * s + i + int(lift * 11))
+            samples.append(str(p))
+            scores.append({"step": s, "image": str(p), "percent": 50 + lift + 30 * s / total, "body_percent": 45 + i,
+                           "face_norm": c + 2, "body_norm": c - 3, "combined_norm": c})
+    last = max(s for _, s, _ in turns)
+    losses = curve(last, 0.4, 0.12, 0.03, seed)
+    st = {"stage": "done" if done else "training", "step": last, "total": total, "loss": losses[-1],
+          "avg_loss": losses[-1], "samples": list(reversed(samples)), "saved": [], "error": None, "done": done,
+          "losses": losses, "states": [], "run_id": run_id, "lr": 1e-4, "probes": probes, "face_scores": scores,
+          "race": race, "clock": None, "clock_racers": clocks, "clock_of": race.get("active"), "race_step": last}
+    return st
+
+
+def race_state(names: list[str], *, alive: list[str], dropped: dict, finished: list[str], winner: str | None,
+               follow: bool, steps: dict, active: str | None, settings: dict, history: list[dict]) -> dict:
+    """status["race"] as trainer._race_status writes it (RaceSchedule.state() and the per-configuration fields)."""
+    return {"names": names, "warmup": 0, "round": len(history) + 1, "alive": alive, "dropped": dropped,
+            "manual": [], "stale": [], "finished": finished, "drifted": [], "drift": 0.0, "drift_probes": 2,
+            "drift_last": {}, "drift_run": {}, "drop_lowest": not follow, "patience": 0, "rising": False,
+            "follow": follow, "confidence": 0.0, "margin": 0.0 if follow else 7.5, "max_close": 3, "close": 0,
+            "leader": winner if follow else None, "pick": False, "awaiting": None, "best": {}, "best_step": {},
+            "last": alive[0] if len(alive) == 1 else None, "history": history, "winner": winner, "active": active,
+            "lanes": [], "parallel": False, "steps": steps, "scores": {}, "score_steps": {}, "face": {}, "body": {},
+            "prompt_drift": {}, "settings": settings, "estimate": {}}
+
+
+def build_races(root: Path, out: Path, hist: Path, add, t0: float) -> dict:
+    """Release 4e's race data, in the names trainer.py writes (_image_prefix, _file_tag, _best_tag, _race_drop,
+    _race_finish): a finished lowest-drop race of three configurations (two dropped, the winner trains on to the end
+    with the run's own names), a finished relay race, and a Fleet split race of two parts (one plain run, one race of
+    two configurations), both parts downloaded vast.ai records of one split (fleet_group, fleet_split)."""
+    import yaml
+
+    races: dict = {}
+
+    def rows_of(lrs: dict) -> list[dict]:
+        return [{"name": n, "learning_rate": lr} for n, lr in lrs.items()]
+
+    def texts(lrs: dict) -> dict:
+        return {n: f"learning_rate={lr:g}" for n, lr in lrs.items()}
+
+    # ---- a finished lowest-drop race: lr_high dropped after round 1 (its step 100), lr_mid after round 2 (200);
+    # lr_low wins and trains on to 400 as the run
+    job = out / "race-lowdrop"
+    rid = "race-lowdrop-20261129-210000"
+    lrs = {"lr_low": 1e-4, "lr_mid": 2e-4, "lr_high": 4e-4}
+    names = list(lrs)
+    cfg = config("race-lowdrop", out, 400, race=True, race_configs=rows_of(lrs), probe_every=100,
+                 race_drop_lowest=True, race_warmup_probes=0, face_refs=[str(root / "refs" / "face_1.png")])
+    history = [{"round": 1, "scores": {"lr_low": 55.0, "lr_mid": 52.0, "lr_high": 40.0},
+                "steps": {n: 100 for n in names}, "dropped": "lr_high", "left": {}},
+               {"round": 2, "scores": {"lr_low": 62.0, "lr_mid": 51.0}, "steps": {"lr_low": 200, "lr_mid": 200},
+                "dropped": "lr_mid", "left": {}}]
+    race = race_state(names, alive=["lr_low"], dropped={"lr_high": 1, "lr_mid": 2}, finished=[], winner="lr_low",
+                      follow=False, steps={"lr_low": None, "lr_mid": 200, "lr_high": 100}, active="lr_low",
+                      settings=texts(lrs), history=history)
+    turns = [("lr_low", 100, 5.0), ("lr_mid", 100, 2.0), ("lr_high", 100, -6.0), ("lr_low", 200, 6.0),
+             ("lr_mid", 200, 1.0), ("", 300, 7.0), ("", 400, 8.0)]
+    st = race_status(job, run_id=rid, total=400, done=True, turns=turns, race=race, seed=61,
+                     clocks={"lr_low": demo_clock(400), "lr_mid": demo_clock(200), "lr_high": demo_clock(100)})
+    files = [f"race-lowdrop_{n}_000100" for n in names] + ["race-lowdrop_lr_low_000200", "race-lowdrop_lr_mid_000200",
+                                                          "race-lowdrop_lr_high_dropped", "race-lowdrop_lr_mid_dropped",
+                                                          "race-lowdrop_lr_low_best", "race-lowdrop_best",
+                                                          "race-lowdrop_000300", "race-lowdrop"]
+    for i, f in enumerate(files):
+        demo_lora(job / f"{f}.safetensors", 600 + i)
+    st["saved"] = [str(p) for p in sorted(job.glob("*.safetensors"))]
+    job_files(job, cfg, st, log_lines("race-lowdrop", 400))
+    (job / "race-lowdrop_winner.yaml").write_text(yaml.safe_dump({"job_name": "race-lowdrop", "learning_rate": 1e-4}),
+                                                 encoding="utf-8")
+    write_json(job / "race.json", {k: v for k, v in race.items() if k not in ("active", "lanes", "parallel", "steps",
+                                                                              "scores", "score_steps")})
+    keep_record(hist, cfg, rid, t0, st, "finished", label="Race: lowest drop")
+    add("race_lowdrop", "history", id=f"history:{rid}", folder=job, record=rid)
+    races["lowdrop"] = {"id": f"history:{rid}", "names": names, "winner": "lr_low"}
+
+    # ---- a finished relay race: both train every step, a_fast leaves at the last round (finished), b_slow wins
+    job = out / "race-relay"
+    rid = "race-relay-20261129-213000"
+    lrs = {"a_fast": 3e-4, "b_slow": 1e-4}
+    names = list(lrs)
+    cfg = config("race-relay", out, 200, race=True, race_configs=rows_of(lrs), probe_every=100, race_follow=True,
+                 face_refs=[str(root / "refs" / "face_1.png")])
+    history = [{"round": 1, "scores": {"a_fast": 50.0, "b_slow": 53.0}, "steps": {n: 100 for n in names},
+                "dropped": None, "left": {}, "leader": "b_slow"},
+               {"round": 2, "scores": {"a_fast": 57.0, "b_slow": 60.0}, "steps": {n: 200 for n in names},
+                "dropped": None, "left": {}, "leader": "b_slow", "final": True}]
+    race = race_state(names, alive=["b_slow"], dropped={"a_fast": 2}, finished=["a_fast"], winner="b_slow",
+                      follow=True, steps={"a_fast": 200, "b_slow": None}, active="b_slow", settings=texts(lrs),
+                      history=history)
+    turns = [("a_fast", 100, 1.0), ("b_slow", 100, 3.0), ("a_fast", 200, 4.0), ("b_slow", 200, 6.0)]
+    st = race_status(job, run_id=rid, total=200, done=True, turns=turns, race=race, seed=71,
+                     clocks={n: demo_clock(200) for n in names})
+    for i, f in enumerate(["race-relay_a_fast_000100", "race-relay_b_slow_000100", "race-relay_a_fast_final",
+                           "race-relay_best", "race-relay"]):
+        demo_lora(job / f"{f}.safetensors", 700 + i)
+    st["saved"] = [str(p) for p in sorted(job.glob("*.safetensors"))]
+    job_files(job, cfg, st, log_lines("race-relay", 200))
+    keep_record(hist, cfg, rid, t0 + 600, st, "finished", label="Race: relay")
+    add("race_relay", "history", id=f"history:{rid}", folder=job, record=rid)
+    races["relay"] = {"id": f"history:{rid}", "names": names, "winner": "b_slow"}
+
+    # ---- a Fleet split race of two parts (rulz_fleet.plan with split=2): split-race_hi is a plain run (one row),
+    # split-race_part2 a race of two (lo dropped after round 1, mid wins and trains on); both downloaded and imported
+    group, sid = "split-race", "split-race-demo00000001"
+    parts = ["split-race_hi", "split-race_part2"]
+    split = {"fleet_group": group, "fleet_split": {"id": sid, "parts": parts}}
+    downloads = root / "vast_downloads" / "4242"
+    races["split"] = {"group": group, "split": sid, "parts": {}}
+
+    job = downloads / "split-race_hi"
+    rid = "vast-4242-split-race_hi-20261129-220000"
+    cfg = config("split-race_hi", out, 300, learning_rate=4e-4, probe_every=100)
+    # (the instance's status.json carries its own run id, not the imported record's "vast-..." one)
+    st = status_for(job, 300, 300, run_id="split-race_hi-20261129-220000", done=True, seed=81)
+    for s in (100, 200, 300):
+        demo_lora(job / f"split-race_hi_{s:06d}.safetensors", 800 + s)
+    demo_lora(job / "split-race_hi.safetensors", 899)
+    job_files(job, cfg, st, log_lines("split-race_hi", 300))
+    keep_record(hist, cfg, rid, t0 + 1200, st, "finished", folder=job, label="Split race: hi",
+                extra={"source": {"kind": "vast", "gpu": "RTX 5090", "key": "4242-split-race_hi", "instance": 4242},
+                       "job_dir": str(job), **split})
+    add("split_hi", "history", id=f"history:{rid}", folder=job, record=rid)
+    races["split"]["parts"]["split-race_hi"] = {"id": f"history:{rid}", "names": []}
+
+    job = downloads / "split-race_part2"
+    rid = "vast-4242-split-race_part2-20261129-223000"
+    lrs = {"lo": 5e-5, "mid": 2e-4}
+    names = list(lrs)
+    cfg = config("split-race_part2", out, 300, race=True, race_configs=rows_of(lrs), probe_every=100,
+                 race_drop_lowest=True, race_warmup_probes=0)
+    history = [{"round": 1, "scores": {"lo": 41.0, "mid": 55.0}, "steps": {n: 100 for n in names}, "dropped": "lo",
+                "left": {}}]
+    race = race_state(names, alive=["mid"], dropped={"lo": 1}, finished=[], winner="mid", follow=False,
+                      steps={"lo": 100, "mid": None}, active="mid", settings=texts(lrs), history=history)
+    turns = [("lo", 100, -4.0), ("mid", 100, 3.0), ("", 200, 5.0), ("", 300, 6.0)]
+    st = race_status(job, run_id="split-race_part2-20261129-223000", total=300, done=True, turns=turns, race=race, seed=91,
+                     clocks={"lo": demo_clock(100), "mid": demo_clock(300)})
+    for i, f in enumerate(["split-race_part2_lo_000100", "split-race_part2_mid_000100", "split-race_part2_lo_dropped",
+                           "split-race_part2_000200", "split-race_part2"]):
+        demo_lora(job / f"{f}.safetensors", 900 + i)
+    job_files(job, cfg, st, log_lines("split-race_part2", 300))
+    keep_record(hist, cfg, rid, t0 + 1800, st, "finished", folder=job, label="Split race: part 2",
+                extra={"source": {"kind": "vast", "gpu": "RTX 5090", "key": "4242-split-race_part2", "instance": 4242},
+                       "job_dir": str(job), **split})
+    add("split_part2", "history", id=f"history:{rid}", folder=job, record=rid)
+    races["split"]["parts"]["split-race_part2"] = {"id": f"history:{rid}", "names": names}
+    return races
+
+
 # ---------------------------------------------------------------- the whole demo
 
 
@@ -302,7 +479,6 @@ def build(root: Path, live: bool = False) -> dict:
     """Make the demo under `root`; returns what demo.json holds."""
     root = Path(root).resolve()
     use_env(root)
-    from rulztrainer import history as H
     from rulztrainer import storage
     from rulztrainer.train_queue import TrainQueue
 
@@ -525,6 +701,9 @@ def build(root: Path, live: bool = False) -> dict:
     # one finished Score sample folders run (its workbook and numbers made from made-up scores, nothing scored)
     info["card_run"] = info["experiment"]["arms"]["rank 16"][0]
     info["score_run"] = seed_score_run(root, out)
+
+    # release 4e: races as Compare columns (a finished lowest-drop race, a relay race, a two-part Fleet split)
+    info["races"] = build_races(root, out, hist, add, t0 + 43200)
 
     # two waiting queue entries
     q = TrainQueue(out / "_queue.json")

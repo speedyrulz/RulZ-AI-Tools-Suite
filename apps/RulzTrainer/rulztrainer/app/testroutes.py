@@ -919,7 +919,103 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         ids = list(dict.fromkeys(p.strip() for p in str(runs or "").split(",") if p.strip()))
         if len(ids) > COMPARE_MAX:
             raise ApiError(400, "bad_request", f"At most {COMPARE_MAX} runs.")
-        return [(rid, ui.resolver.resolve(rid)) for rid in ids]
+        # (release 4e: a race configuration column offers its own LoRA files only: config_option)
+        return [(rid, ui.resolver.resolve_any(rid)) for rid in ids]
+
+    # ---- a race configuration's files (release 4e)
+    # The option of a race configuration is the race's option (run:<id>, or job:<job> on an instance) with "cfg:<name>|"
+    # in front: its files are only those subruns attributes to it (own_file), checked again when a test starts, and
+    # its config is the configuration's own settings written beside the tests (RaceConfigRun.write_settings), since a
+    # race row may change the LoRA's rank, layers or network type. The test's contestant run is <race id>~<name>.
+
+    CFG_PREFIX = "cfg:"
+
+    def split_cfg(key: str) -> tuple[str | None, str]:
+        """("<name>", the race's option key) of a configuration's option key, else (None, key)."""
+        if key.startswith(CFG_PREFIX) and "|" in key:
+            name, _, rest = key[len(CFG_PREFIX):].partition("|")
+            return name, rest
+        return None, key
+
+    def config_run(parent_id, name: str, canonical: str | None = None):
+        """The race configuration <race record id>~<name> (or <canonical>~<name>: a race's job folder without a
+        record yet, the race training now) as a view, re-resolved (fails closed: None)."""
+        from .subruns import name_ok
+
+        if isinstance(parent_id, str) and parent_id:
+            canonical = f"history:{parent_id}"
+        if not isinstance(canonical, str) or not canonical or not name_ok(name):
+            return None
+        run = ui.resolver.resolve_any(f"{canonical}~{name}")
+        return run if getattr(run, "subrun", False) else None
+
+    def option_canonical(opt: dict) -> str | None:
+        """The id a local option's run goes by: history:<record id>, else its job folder's id (local:<token>, or the
+        record that holds it). A run training now is offered by its job folder (dir:<job>), with no record yet: Test
+        LoRAs takes its saved files as it does any ordinary run's, so a configuration of a race training now is
+        re-resolved by its job folder too (release 4e, fix s2-2)."""
+        if opt.get("run_id"):
+            return f"history:{opt['run_id']}"
+        try:
+            return ui.resolver.local_id(opt.get("job_dir")) if opt.get("job_dir") is not None else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def config_settings_file(T, run, write: bool = True) -> Path | None:
+        """The configuration's settings file beside the tests (content-named); written only when `write` (a check or
+        start), a listing only names it (a GET writes nothing)."""
+        root = T.tests_root(None)
+        if root is None:
+            return None
+        dest = Path(root) / "_race_configs"
+        if write:
+            return run.write_settings(dest)
+        got = run.settings_path(dest)
+        return got[0] if got is not None else None
+
+    def config_option(T, run, opt: dict, write: bool = False) -> dict:
+        """The race's local option narrowed to one configuration: its own files, its own settings file."""
+        out = {**opt, "key": f"{CFG_PREFIX}{run.name}|{opt['key']}", "label": run_label(run, ""),
+               "run_id": f"{opt.get('run_id')}~{run.name}" if opt.get("run_id") else None,
+               "files": [f for f in opt.get("files") or [] if run.own_file(f["name"])]}
+        if opt.get("problem"):
+            return out
+        if not out["files"]:
+            out["problem"] = "This race configuration has no LoRA files of its own on this PC."
+            return out
+        try:
+            cfg = config_settings_file(T, run, write)
+        except Exception as e:  # noqa: BLE001
+            cfg, out["problem"] = None, f"Its settings file could not be written: {e}"
+        if cfg is None and not out.get("problem"):
+            out["problem"] = "This race configuration's settings cannot be made, so its files cannot be loaded."
+        out["config"] = cfg
+        # (its likeness scale is the race's likeness.jsonl, in the race's folder, not beside the settings: fix s2-6)
+        out["scale_dir"] = opt.get("job_dir")
+        return out
+
+    def remote_config_problem(run) -> str | None:
+        """Why a race configuration's files cannot be tested on its instance: the instance's test reads the race's job
+        config (config.yaml there), never the configuration's own settings, so the configuration may differ from the
+        race only in what a test never reads (TRAINING_ONLY: its rates, loss, data, seed ...). Any other difference,
+        known or not, refuses (fails closed): its files are tested on this PC (fix s2-3)."""
+        got = run.settings_view()
+        if not got:
+            return "This race configuration's settings cannot be made, so its files cannot be loaded."
+        from .subruns import _train_config, test_ignores
+
+        mine = got["config"]
+        rec = run.facts.record if isinstance(run.facts.record, dict) else {}
+        try:  # (the race's settings read the same way: every field filled in)
+            race = _train_config(rec["config_all"]).to_dict()
+        except Exception:  # noqa: BLE001
+            race = None
+        if race is None or any(mine.get(k) != race.get(k) for k in set(mine) | set(race)
+                               if not test_ignores(k)):
+            return ("This race configuration changes settings a test reads (the model, the LoRA's layout or how it "
+                    "loads), and the instance's settings are the race's: test its files on this PC (Fleet downloads "
+                    "them).")
+        return None
 
     def run_label(run, rid: str) -> str:
         try:
@@ -948,7 +1044,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         found = False
         if cfg_path is not None:
             try:
-                cfg = T.read_config(cfg_path)
+                cfg = cfg_path if isinstance(cfg_path, dict) else T.read_config(cfg_path)  # (a dict: settings in memory)
                 trigger, subject = str(cfg.get("trigger_word") or ""), str(cfg.get("probe_subject") or "")
                 found = True
             except Exception:  # noqa: BLE001
@@ -995,6 +1091,11 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                 row = {"id": rid, "run_id": run.record.get("id") if run is not None and isinstance(run.record, dict)
                        else None, "label": run_label(run, rid), "ok": False, "reason": None, "files": [],
                        "default": None}
+                sub = getattr(run, "subrun", False)
+                if sub:  # (a race configuration: the race's option narrowed to its own files and settings)
+                    row["run_id"] = f"{row['run_id']}~{run.name}" if row["run_id"] else None
+                    if opt is not None:
+                        opt = config_option(T, run, opt)
                 if run is None:
                     row["reason"] = "No such run."
                 elif opt is None:
@@ -1038,10 +1139,15 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                 job = (rec or {}).get("job") or fleet_rec.get("job")
                 row = {"id": rid, "run_id": rec.get("id") if rec else None, "label": run_label(run, rid), "ok": False,
                        "reason": None, "files": [], "default": None}
+                sub = getattr(run, "subrun", False)
+                if sub and row["run_id"]:
+                    row["run_id"] = f"{row['run_id']}~{run.name}"
                 if run is None:
                     row["reason"] = "No such run."
                 elif str(inst) != iid or not job or job not in jobs:
                     row["reason"] = f"Not on instance {iid}."
+                elif sub and remote_config_problem(run):
+                    row["reason"] = remote_config_problem(run)
                 else:
                     try:
                         info = job_files(T, iid, job, deadline=deadline)
@@ -1053,6 +1159,14 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                     row["job"] = job
                     if info.get("problem"):
                         row["reason"] = redact(info["problem"])
+                    elif sub:  # (its own files only, keyed cfg:<name>|job:<job>::<file>)
+                        files = [{**f, "key": f"{CFG_PREFIX}{run.name}|{f['key']}"}
+                                 for f in remote_files(iid, job, info) if run.own_file(f["name"])]
+                        if not files:
+                            row["reason"] = "This race configuration has no LoRA files of its own on the instance."
+                        else:
+                            row.update(ok=True, files=files)
+                            row["default"] = default_file(files, want.get(rid), final_step(run))
                     else:
                         row.update(ok=True, files=remote_files(iid, job, info))
                         row["default"] = default_file(row["files"], want.get(rid), final_step(run))
@@ -1066,6 +1180,13 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
             for rid, run in compared:  # trigger and subject for the presets: the first local config there is
                 if first_cfg is not None:
                     break
+                if getattr(run, "subrun", False):  # (a configuration's own settings, in memory: a GET writes nothing)
+                    try:
+                        got = run.settings_view()
+                    except Exception:  # noqa: BLE001
+                        got = None
+                    first_cfg = dict(got["config"]) if got else None
+                    continue
                 folder = run.disk_folder() if run is not None else None
                 if folder is not None and (Path(folder) / "config.yaml").is_file():
                     first_cfg = Path(folder) / "config.yaml"
@@ -1106,18 +1227,26 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
             options = {o["key"]: o for o in T.run_options()}
             for k in keys_:
                 okey, _, name = k.rpartition("::")
+                cname, okey = split_cfg(okey)
                 o = options.get(okey)
+                if cname is not None and o is not None:  # (a race configuration's: re-resolved, its file checked again)
+                    run = config_run(o.get("run_id"), cname, option_canonical(o))
+                    if run is None:
+                        raise ApiError(400, "bad_request", "A picked race configuration is not there any more.")
+                    o = config_option(T, run, o, write=True)  # (check / start: the settings file is written now)
                 f = next((x for x in (o or {}).get("files") or [] if x["name"] == name), None)
                 if o is None or f is None or o.get("problem"):
                     raise ApiError(400, "bad_request", "A picked file is no longer there: open the options again.")
                 label = f"{o['label']} · {f['label']}"
-                picks.append({"path": f["path"], "config": o["config"], "run_id": o["run_id"], "label": label})
+                picks.append({"path": f["path"], "config": o["config"], "run_id": o["run_id"], "label": label,
+                              **({"scale_dir": o["scale_dir"]} if o.get("scale_dir") is not None else {})})
                 rows.append({"key": k, "label": _text(label), "reason": None})
         else:
             run_ids = None
             deadline = Deadline()
             for k in keys_:
                 jkey, _, name = k.rpartition("::")
+                cname, jkey = split_cfg(jkey)
                 if not jkey.startswith("job:"):
                     raise ApiError(400, "bad_request", "A picked file is not one of this instance's.")
                 job = jkey[4:]
@@ -1139,9 +1268,19 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                                 run_ids[rec["job"]] = rec["id"]
                     except Exception:  # noqa: BLE001
                         run_ids = {}
+                rid = run_ids.get(job)
                 label = f"{job} · {f['label']}"
+                if cname is not None:  # (a race configuration's: re-resolved, its file and layout checked again)
+                    run = config_run(rid, cname)
+                    why = None if run is None else (None if run.own_file(name) else
+                                                    "That file is not one of that race configuration's.")
+                    why = why or (remote_config_problem(run) if run is not None else
+                                  "A picked race configuration is not there any more.")
+                    if why:
+                        raise ApiError(400, "bad_request", why)
+                    rid, label = f"{rid}~{cname}", f"{job} · {cname} · {f['label']}"
                 picks.append({"path": f["spec"], "config": info["config"], "spec_lora": f["spec"],
-                              "spec_config": info["config"], "run_id": run_ids.get(job), "label": label})
+                              "spec_config": info["config"], "run_id": rid, "label": label})
                 rows.append({"key": k, "label": _text(label), "reason": None})
         return picks, rows
 

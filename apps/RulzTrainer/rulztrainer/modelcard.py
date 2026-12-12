@@ -100,30 +100,76 @@ _card_locks: dict[str, threading.Lock] = {}
 _card_locks_guard = threading.Lock()
 
 
-def _lock_key(job_dir) -> str:
+def _lock_key(job_dir, name: str | None = None) -> str:
     try:
         p = Path(job_dir).resolve()
     except OSError:
         p = Path(job_dir).absolute()
-    return os.path.normcase(str(p))
+    # (the name normcased too: `A` and `a` are one folder on Windows, so one lock)
+    return os.path.normcase(str(p)) + (f"\0{os.path.normcase(name)}" if name else "")
 
 
-def card_lock(job_dir) -> threading.Lock:
+def card_lock(job_dir, name: str | None = None) -> threading.Lock:
     """The one lock of a run's card (keyed by its job folder): write_card and upload_card hold it, on both pages, so a
-    card is never rebuilt while it is uploaded and two writes never mix."""
-    key = _lock_key(job_dir)
+    card is never rebuilt while it is uploaded and two writes never mix. name: a race configuration's card
+    (card/_configs/<name>/, the new UI's release 4e), with a lock of its own per (job folder, name)."""
+    key = _lock_key(job_dir, name)
     with _card_locks_guard:
         return _card_locks.setdefault(key, threading.Lock())
 
 
+CONFIGS_DIR = "_configs"  # card/_configs/<name>/: the race configurations' cards, a namespace of their own
+
+
+def card_dir(job_dir, name: str | None = None) -> Path:
+    """<job_dir>/card, or a race configuration's <job_dir>/card/_configs/<name> (the caller checks the name first).
+    The configurations' cards live under card/_configs/, never beside the run's own entries (README.md, images/ ...),
+    so no name (`images`, `IMAGES`, `README.md`) can land on them; the run's own card never reads, lists, serves,
+    clears or uploads card/_configs/ (only its files and images/)."""
+    return Path(job_dir) / CARD_DIR / CONFIGS_DIR / name if name else Path(job_dir) / CARD_DIR
+
+
+def card_exists(job_dir, name: str | None = None) -> bool:
+    """Is there a card (or what is left of one) of the run, or of a race configuration (name)? The run's own card is
+    its files in card/ and card/images/; a configuration's card/_configs/<name>/ folder beside them is not the run's."""
+    card = card_dir(job_dir, name)
+    if name or not card.is_dir():
+        return card.exists()
+    try:
+        return any(p.is_file() or p.name == "images" for p in card.iterdir())
+    except OSError:
+        return True
+
+
+def _clear_run_card(card: Path) -> None:
+    """The run's own card files taken away before a new one is written: the files in card/ and card/images/, never
+    a race configuration's card/_configs/<name>/ folder beside them (each has a lock and an upload of its own)."""
+    if not card.is_dir():
+        if card.exists():
+            card.unlink()
+        return
+    for p in list(card.iterdir()):
+        if p.is_symlink():
+            try:
+                p.unlink()
+            except OSError:  # (a directory link on Windows)
+                os.rmdir(p)
+        elif p.is_dir():
+            if p.name == "images":
+                shutil.rmtree(p)
+        else:
+            p.unlink()
+
+
 @contextlib.contextmanager
-def holding_card(job_dir, held: bool = False):
-    """The card lock of job_dir for one write or upload, taken without waiting (CardBusy when it is held). held: the
-    caller holds it already (the new UI's background upload) and releases it itself."""
+def holding_card(job_dir, held: bool = False, name: str | None = None):
+    """The card lock of job_dir (and name: a race configuration's) for one write or upload, taken without waiting
+    (CardBusy when it is held). held: the caller holds it already (the new UI's background upload) and releases it
+    itself."""
     if held:
         yield
         return
-    lock = card_lock(job_dir)
+    lock = card_lock(job_dir, name)
     if not lock.acquire(blocking=False):
         raise CardBusy()
     try:
@@ -258,13 +304,14 @@ def _run_config(job_dir: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def default_options(job_dir, source_lora: str) -> CardOptions:
+def default_options(job_dir, source_lora: str, cfg: dict | None = None) -> CardOptions:
     """The options a dialog starts from for one LoRA: a neutral title (never the job name), the repo file name made
-    from it, the trigger word from config.yaml, the licence from an LTX header."""
+    from it, the trigger word from config.yaml, the licence from an LTX header. cfg: the settings to read instead of
+    config.yaml (a race configuration's own, release 4e)."""
     job_dir = Path(job_dir)
     path = _lora_path(job_dir, source_lora)
     header = read_header(path)
-    cfg = _run_config(job_dir)
+    cfg = _run_config(job_dir) if cfg is None else cfg
     arch = _arch_info(header, _config_json(header) or cfg)
     title = f"{arch['label']} LoRA" if arch.get("label") else "LoRA"
     opts = CardOptions(source_lora=source_lora, title=title, repo_file=_slug(title) + ".safetensors",
@@ -284,13 +331,14 @@ def _lora_path(job_dir: Path, name: str) -> Path:
     return p
 
 
-def matching_scores(job_dir, step) -> dict | None:
+def matching_scores(job_dir, step, keep=None) -> dict | None:
     """The likeness.jsonl record whose step is `step` (the last one when a race wrote several), reduced to its score
-    fields; None when no record has that step. Another step's scores are never used."""
+    fields; None when no record has that step. Another step's scores are never used. keep(row): only the rows it
+    keeps (a race configuration's own probes, by their images: release 4e)."""
     if step is None:
         return None
     rows = [r for r in runreport._jsonl(Path(job_dir) / "likeness.jsonl") if isinstance(r, dict)]
-    rows = [r for r in rows if r.get("step") == step]
+    rows = [r for r in rows if r.get("step") == step and (keep is None or keep(r))]
     if not rows:
         return None
     rec = rows[-1]
@@ -298,13 +346,16 @@ def matching_scores(job_dir, step) -> dict | None:
     return {k: rec[k] for k in keep if isinstance(rec.get(k), (int, float))} or None
 
 
-def sample_images(job_dir, step) -> dict:
+def sample_images(job_dir, step, keep=None) -> dict:
     """The probe renders of a run for the picker: {"step": [paths of that step], "all": {step: [paths]}}. Per-person
-    renders (they carry a person's name) are not offered."""
+    renders (they carry a person's name) are not offered. keep(path): only the pictures it keeps (a race
+    configuration's own, release 4e)."""
     run = runreport.probe_images(Path(job_dir) / "probes")
     by_step: dict = {}
     for (_racer, s, _kind), seeds in sorted(run.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][0])):
-        by_step.setdefault(s, []).extend(seeds[k] for k in sorted(seeds))
+        got = [seeds[k] for k in sorted(seeds) if keep is None or keep(seeds[k])]
+        if got:
+            by_step.setdefault(s, []).extend(got)
     return {"step": by_step.get(step, []), "all": by_step}
 
 
@@ -808,8 +859,11 @@ def privacy_scan(card_dir, job_dir, allow_job_name: bool = False) -> list[Proble
     except CardError as e:
         if (card_dir / "card.json").exists():
             problems.append(Problem("block", "card.json", str(e)))
-        names = [p.relative_to(card_dir).as_posix() for p in card_dir.rglob("*")
-                 if p.is_file() and p.name not in ("card.json", "civitai.txt")] if card_dir.is_dir() else []
+        # (a race configuration's card/_configs/<name>/ folder beside the run's own card files is a card of its own, never
+        # uploaded with this one: release 4e)
+        names = [rel for rel in (p.relative_to(card_dir).as_posix() for p in card_dir.rglob("*")
+                                 if p.is_file() and p.name not in ("card.json", "civitai.txt"))
+                 if "/" not in rel or rel.startswith("images/")] if card_dir.is_dir() else []
         if sum(1 for x in names if "/" not in x and x.lower().endswith(".safetensors")) > 1:
             problems.append(Problem("block", "card folder", "more than one .safetensors file"))
     for name in names:
@@ -856,24 +910,29 @@ def _valid_repo_file(name: str) -> str:
     return name
 
 
-def write_card(job_dir, opts: CardOptions, *, replace: bool = True, held: bool = False) -> Path:
-    """Write <job_dir>/card/ from scratch (the old folder is deleted first) and return it. Raises CardError when the
-    LoRA or options are not usable, or when the privacy scan finds problems (the exception's .problems; the folder is
-    then left in place without card.json, so it cannot be uploaded, for the user to read and fix). Holds the run's
+def write_card(job_dir, opts: CardOptions, *, replace: bool = True, held: bool = False, name: str | None = None,
+               cfg: dict | None = None, keep_row=None) -> Path:
+    """Write <job_dir>/card/ from scratch (the old card files are deleted first) and return it. Raises CardError when
+    the LoRA or options are not usable, or when the privacy scan finds problems (the exception's .problems; the folder
+    is then left in place without card.json, so it cannot be uploaded, for the user to read and fix). Holds the run's
     card lock (CardBusy while a write or an upload of this card goes on, either page). replace False: an existing card
-    folder is refused (CardExists; the new UI asks first), checked under the lock; the classic dialog replaces."""
-    with holding_card(job_dir, held):
-        if not replace and (Path(job_dir) / CARD_DIR).exists():
+    is refused (CardExists; the new UI asks first), checked under the lock; the classic dialog replaces.
+    name, cfg, keep_row (the new UI's release 4e): a race configuration's card in card/_configs/<name>/ under its own lock, from
+    its settings (cfg, instead of config.yaml) and its own likeness.jsonl rows (keep_row). The run's own card never
+    deletes a configuration's card/_configs/<name>/ folder."""
+    with holding_card(job_dir, held, name):
+        if not replace and card_exists(job_dir, name):
             raise CardExists()
-        return _write_card(job_dir, opts)
+        return _write_card(job_dir, opts, name, cfg, keep_row)
 
 
-def _write_card(job_dir, opts: CardOptions) -> Path:
+def _write_card(job_dir, opts: CardOptions, name: str | None = None, run_cfg: dict | None = None,
+                keep_row=None) -> Path:
     job_dir = Path(job_dir)
     src = _lora_path(job_dir, opts.source_lora)
     repo_file = _valid_repo_file(opts.repo_file)
     header = read_header(src)
-    cfg = _run_config(job_dir)
+    cfg = _run_config(job_dir) if run_cfg is None else run_cfg
     cfg_json = _config_json(header)
     arch = _arch_info(header, cfg_json or cfg)
     images = []
@@ -886,10 +945,14 @@ def _write_card(job_dir, opts: CardOptions) -> Path:
         if not p.is_file():
             raise CardError(f"The sample image {p.name} is gone.")
         images.append(p)
-    card = job_dir / CARD_DIR
-    if card.exists():
-        shutil.rmtree(card)
-    card.mkdir()
+    card = card_dir(job_dir, name)
+    if name:
+        if card.exists():
+            shutil.rmtree(card)
+        card.mkdir(parents=True)
+    else:
+        _clear_run_card(card)
+        card.mkdir(exist_ok=True)
     scanner = _Scanner(job_dir)
     write_cleaned_lora(src, card / repo_file, clean_header(header, job_dir, scanner))
     upload = ["README.md", repo_file]
@@ -899,7 +962,7 @@ def _write_card(job_dir, opts: CardOptions) -> Path:
             dest = f"images/sample_{i:02d}.png"
             write_clean_image(p, card / dest)
             upload.append(dest)
-    scores = matching_scores(job_dir, _step_of(src, header)) if opts.include_scores else None
+    scores = matching_scores(job_dir, _step_of(src, header), keep_row) if opts.include_scores else None
     cfg_for_text = {**{k: cfg[k] for k in ("network_type", "dora") if k in cfg}, **cfg_json}
     header = effective_header(header, cfg_json, cfg)
     (card / "README.md").write_text(build_readme(header, cfg_for_text, opts, arch, scores, len(images)),
@@ -1062,7 +1125,7 @@ def _hub_rejected(e: BaseException) -> bool:
 
 def upload_card(card_dir, repo_id: str, token: str | None, private: bool, message: str = "",
                 allow_job_name: bool = False, *, confirmed: dict | None = None, api_factory=None,
-                held: bool = False) -> str:
+                held: bool = False, job_dir=None, name: str | None = None) -> str:
     """Upload exactly the manifest's files to a model repo in one commit; returns the repo URL. `confirmed` is the
     confirm_info() the user said yes to: the upload refuses unless the files and sizes (and, when it has one, the
     card's fingerprint), the repo's existence and visibility (and a new repo's visibility) are still exactly what was
@@ -1076,10 +1139,13 @@ def upload_card(card_dir, repo_id: str, token: str | None, private: bool, messag
     if not isinstance(confirmed, dict):
         raise CardError("Not uploaded: there is no confirmation of what would be sent.")
     card_dir = Path(card_dir)
-    with holding_card(card_dir.parent, held):
+    # job_dir, name (release 4e): a race configuration's card/_configs/<name>/ is scanned against the run's job folder and held
+    # by its own lock; without them the card folder's parent is the job folder, as before
+    job_dir = Path(job_dir) if job_dir is not None else card_dir.parent
+    with holding_card(job_dir, held, name):
         repo_id = _valid_repo_id(repo_id)
         manifest = read_manifest(card_dir)
-        problems = privacy_scan(card_dir, card_dir.parent, allow_job_name=allow_job_name)
+        problems = privacy_scan(card_dir, job_dir, allow_job_name=allow_job_name)
         if problems:
             raise CardError("Not uploaded, the card has problems: " + "; ".join(str(p) for p in problems), problems)
         now = confirm_info(card_dir, repo_id, token, private, api_factory)

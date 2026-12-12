@@ -286,7 +286,8 @@ class Plan:
     """A validated spec with its paths resolved: what the run works from."""
     spec: dict
     base: Path
-    files: list[dict]  # contestants: {id, label, lora, config (text as in the spec), lora_path, config_path, cfg}
+    files: list[dict]  # contestants: {id, label, lora, config (text as in the spec), lora_path, config_path, cfg,
+    #                                  scale_dir (the run folder whose likeness.jsonl is the scale)}
     soups: list[dict]  # {id, label, of, weights (normalized), out}
     prompts: list[str]
     kinds: list[str]
@@ -400,9 +401,16 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
         cpath = resolve_path(base, c.get("config"), f"contestants[{i}].config ({cid})")
         if not cpath.is_file():
             raise SpecError(f"contestants[{i}].config: the config file {c.get('config')} of {cid} does not exist")
+        # scale_dir (optional): the run folder whose likeness.jsonl is the scale, when the config file is not in it (a
+        # race configuration's settings, written beside the tests); else the config's own folder
+        scale_dir = cpath.parent
+        if c.get("scale_dir") is not None:
+            scale_dir = resolve_path(base, c.get("scale_dir"), f"contestants[{i}].scale_dir ({cid})")
+            if not scale_dir.is_dir():
+                raise SpecError(f"contestants[{i}].scale_dir: the run folder {c.get('scale_dir')} of {cid} does not exist")
         files.append({"id": cid, "label": str(c.get("label") or cid), "lora": c["lora"], "config": c["config"],
                       "lora_path": lora, "config_path": cpath, "cfg": config_reader(cpath),
-                      "run_id": c.get("run_id")})
+                      "run_id": c.get("run_id"), "scale_dir": scale_dir})
 
     soups: list[dict] = []
     by_id = {f["id"]: f for f in files}
@@ -566,13 +574,14 @@ def _per_person_run(job_dir) -> bool | None:
 def recorded_scale_problems(plan: Plan, first: dict) -> list[str]:
     """Why from_contestant's likeness.jsonl cannot be this test's scale (empty: it can). Never raises: a scale that
     cannot be read only means the references' own scale, never a failed test after the rendering."""
+    run_dir = first.get("scale_dir") or first["config_path"].parent
     try:
-        job = _load_core(plan.base).job_scale(first["config_path"].parent)
+        job = _load_core(plan.base).job_scale(run_dir)
     except Exception as e:  # noqa: BLE001 - missing file, no scale, no scoring code
         return [f"{first['id']}'s run has no usable likeness.jsonl ({str(e).splitlines()[0][:120] if str(e) else type(e).__name__})"]
     out = []
     cfg = first["cfg"]
-    per_person = _per_person_run(first["config_path"].parent)
+    per_person = _per_person_run(run_dir)
     if per_person:
         # the flat scale of a per-person row is the weakest person's at that probe, and the config's references mix
         # every person's: no single scale of the run fits a picture of one person scored against all of them
@@ -1027,7 +1036,8 @@ class LikenessScorer:
         gold = str(_cfg_get(cfg, "face_gold") or "auto")
         job = None
         if scale == "run":  # decide_scale read it already; "auto" gold is the recognizer the run recorded
-            job = core.job_scale(next(f["config_path"] for f in plan.files if f["id"] == plan.from_id).parent)
+            first = next(f for f in plan.files if f["id"] == plan.from_id)
+            job = core.job_scale(first.get("scale_dir") or first["config_path"].parent)
         if gold == "auto":
             gold = str(job.get("gold_name") or "facenet") if job else "adaface"
         elif gold in ("off", "none", ""):

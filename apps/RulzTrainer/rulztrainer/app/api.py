@@ -187,6 +187,8 @@ class NewUI:
         self._draft: Draft | None = None
         self._draft_lock = threading.Lock()
 
+    # (the live run topics take no race configuration: resolve() gives None for one, so it is "missing" here; the
+    # Compare page reads a configuration over HTTP)
     def run_status_topic(self, run_id: str) -> dict:
         run = self.resolver.resolve(run_id)
         return runview.status_answer(run, self.hooks) if run is not None else {"missing": True}
@@ -303,7 +305,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
 
     @api.get("/runs/{run_id}/files/{path:path}")
     def api_run_file(run_id: str, path: str, request: Request) -> Response:
-        run = ui.resolver.resolve(run_id)
+        run = ui.resolver.resolve_any(run_id)  # (a race configuration serves only its own files)
         f = run.open_file(path) if run is not None else None
         if f is None:
             return error(404, "run", "No such file in this run.")

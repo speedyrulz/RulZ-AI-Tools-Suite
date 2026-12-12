@@ -28,7 +28,6 @@ function Pics({ id, a, chosen, onToggle }: { id: string; a: CardAnswer; chosen: 
     const out = new Map<string, Candidate>()
     for (const s of every.data?.probes ?? []) {
       for (const im of s.images) {
-        if (im.racer) continue
         const key = probeKeyOfUrl(im.url)
         if (key && !out.has(key)) out.set(key, { key, step: s.step, url: im.url })
       }
