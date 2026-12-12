@@ -373,6 +373,11 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         "upload_text"}], "refused": [{"id", "message"}], "upload_bytes", "upload_text", "needs_confirm": uploads
         to confirm}. 400 for a body or Seeds text that is not one; 503 with no Fleet."""
         ids, seeds, experiment = again_body(body)
+        picked, before, of = pick_records(ids)  # (first: a race configuration or a gone run is refused with its words)
+        refused = [{"id": key, "message": text} for key, text in before]
+        if not picked:  # nothing left to plan: say why, with or without a Fleet here
+            return reply({"plan": None, "uploads_hash": None, "runs": [], "refused": refused, "upload_bytes": 0,
+                          "upload_text": "", "needs_confirm": False})
         fl = fleet_()
         parse = classic_fn("parse_again_seeds", "Queue again")
         again_runs = classic_fn("again_runs", "Queue again")
@@ -385,8 +390,6 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
         from .fleetroutes import rf
 
         mod = rf()
-        picked, before, of = pick_records(ids)
-        refused = [{"id": key, "message": text} for key, text in before]
         busy = set(busy_names())
         queue = fl.read()["queue"]
         busy |= {e["job"] for e in queue["waiting"] + queue["active"]}

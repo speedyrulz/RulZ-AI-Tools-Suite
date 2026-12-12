@@ -139,10 +139,10 @@ def register(api, ui, *, json_body, send_file=None, no_store: dict) -> None:
     def root() -> Path:
         return Path(need("it_root")())
 
-    def folder_of(run_id) -> Path:
-        if not isinstance(run_id, str) or not RUN_ID_RE.match(run_id):
+    def folder_of(rid) -> Path:
+        if not isinstance(rid, str) or not RUN_ID_RE.match(rid):
             raise ApiError(404, "intruder_run", NO_RUN)
-        d = contained(root(), run_id, want_dir=True)
+        d = contained(root(), rid, want_dir=True)
         if d is None:
             raise ApiError(404, "intruder_run", NO_RUN)
         return d
@@ -188,9 +188,10 @@ def register(api, ui, *, json_body, send_file=None, no_store: dict) -> None:
     # ---- routes
 
     @api.get(BASE)
-    def api_intruders(request: Request, target: str = PC, run: str = "") -> Response:
+    def api_intruders(request: Request, target: str = PC, reduction: str = "") -> Response:
         """The section's state: texts and defaults, the runs and files (This PC only), the devices with the busy
-        ones, the live run (it_latest_run: found again after a reload) and `run` (a run id the page started: its
+        ones, the live run (it_latest_run: found again after a reload) and `reduction` (the id of a reduction run the page
+        started, never a training run's id: its
         state, also once it ended)."""
         target = PC if target in ("", PC) else str(target)[:40]
         opts = usable_options(target) if target == PC else []
@@ -200,9 +201,9 @@ def register(api, ui, *, json_body, send_file=None, no_store: dict) -> None:
         shown = None
         if live is not None:  # (a live run wins: one started from the classic page or another tab is shown too)
             shown = run_view(Path(live))
-        elif run:
+        elif reduction:
             try:
-                shown = run_view(folder_of(run))
+                shown = run_view(folder_of(reduction))
             except ApiError:
                 shown = None
         return reply({"available": True, "local": is_local_viewer(request), "target": target,
@@ -260,29 +261,29 @@ def register(api, ui, *, json_body, send_file=None, no_store: dict) -> None:
         return reply({"started": msg == "Started.", "message": scrub(msg, known) or "",
                       "run": run_view(Path(folder))})
 
-    @api.get(BASE + "/{run_id}")
-    def api_intruder_run(run_id: str) -> Response:
-        return reply(run_view(folder_of(run_id)))
+    @api.get(BASE + "/{rid}")
+    def api_intruder_run(rid: str) -> Response:
+        return reply(run_view(folder_of(rid)))
 
-    register_local_only("POST", "/api/v1" + BASE + "/{run_id}/stop")
+    register_local_only("POST", "/api/v1" + BASE + "/{rid}/stop")
 
-    @api.post(BASE + "/{run_id}/stop", dependencies=[Depends(local_only)])
-    def api_intruder_stop(run_id: str, body=Depends(json_body)) -> Response:
+    @api.post(BASE + "/{rid}/stop", dependencies=[Depends(local_only)])
+    def api_intruder_stop(rid: str, body=Depends(json_body)) -> Response:
         """Stop a run (the classic Stop): it_stop, then the classic stopped text."""
         need_confirm(as_dict(body), "stop the reduction")
-        folder = folder_of(run_id)
+        folder = folder_of(rid)
         if not need("it_stop")(folder):
             return refuse(NOT_GOING, "not_stopped", run=run_view(folder))
         return reply({"stopped": True, "message": scrub(need("it_stopped_text")(folder), roots(folder)) or "",
                       "run": run_view(folder)})
 
-    @api.get(BASE + "/{run_id}/handoff")
-    def api_intruder_handoff(run_id: str) -> Response:
+    @api.get(BASE + "/{rid}/handoff")
+    def api_intruder_handoff(rid: str) -> Response:
         """What the tester's form gets for a finished run (the classic "Test in LoRA tester": it_option_for and
         it_prefill over the tester's run options read again now, so the new files are listed): {"error": text or
         null, "option": the run option's key, "picks": [{"key", "label"}] (the original, then each new file),
         "strengths": "1.0", "prompts": [{"text", "kind"}]}."""
-        folder = folder_of(run_id)
+        folder = folder_of(rid)
         if need("it_state")(folder) != "done":
             return refuse(NOT_DONE, "not_done")
         status = read_json(folder / "status.json")

@@ -187,7 +187,7 @@ describe('Intruder reduction on Test LoRAs', () => {
     await advance(2100)
     await flush()
     expect(s.count('GET', '/api/v1/intruders')).toBeGreaterThan(before)
-    expect(s.calls.filter((c) => c.path.startsWith('/api/v1/intruders?')).at(-1)!.path).toContain('run=20261212-101010-a_000500')
+    expect(s.calls.filter((c) => c.path.startsWith('/api/v1/intruders?')).at(-1)!.path).toContain('reduction=20261212-101010-a_000500')
     await click(button(/^Stop/)!)
     expect(s.count('POST', '/api/v1/intruders/20261212-101010-a_000500/stop')).toBe(1)
     await until(() => text().includes('Stopped. Nothing was saved.'), 'the stopped text')

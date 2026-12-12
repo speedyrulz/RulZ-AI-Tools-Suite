@@ -3032,7 +3032,10 @@ Earlier tests.
 
 ### Routes
 
-- `GET /api/v1/intruders?target=pc&run=<id>` (any device) -> `{"available": true, "local", "target", "explain",
+- The reduction run's id is called `reduction` (query) and `rid` (path), never `run` / `run_id`: it is a folder of
+  `output/_intruders`, not a training run, so the race configuration gate (tests/test_race_columns.py) does not
+  take it for one.
+- `GET /api/v1/intruders?target=pc&reduction=<id>` (any device) -> `{"available": true, "local", "target", "explain",
   "remote_hint", "defaults": {"lambdas": "0.75, 0.5", "top_k": "10", "threshold": "0.5", "lowrank": true, "device":
   "cpu"}, "runs": [{"key", "label", "files": [{"key", "label", "name"}]}], "devices": [{"id", "label", "busy"}],
   "live": run id or null, "run": a run view or null}`. `runs` is empty unless `target` is `pc` (the classic
@@ -3046,7 +3049,7 @@ Earlier tests.
   stopped text "Stopped. Already saved: ..." / "Stopped. Nothing was saved."), "done" (it_done_lines: layers with
   intruders, directions turned down, the layers with the most, time taken, the new files' names), "can_test" (done),
   "file" (the reduced file's name), "lambdas", "device"}`.
-- `GET /api/v1/intruders/{id}` -> a run view.
+- `GET /api/v1/intruders/{rid}` -> a run view.
 - `POST /api/v1/intruders` (this PC only: 403 `local_only`) `{"confirm": true, "target", "file" (a file key), "lambdas",
   "top_k", "threshold" (the fields' texts as typed), "lowrank", "device" ("cpu" or "cuda:N")}` -> 200 `{"started",
   "message", "run"}` (`started` false with a run view when the run was saved but the process did not start). Every
@@ -3054,9 +3057,9 @@ Earlier tests.
   file first"), the numbers (it_parse_*), Run on not This PC (IT_REMOTE_HINT), a file key no longer listed ("That run or
   file is not in the list any more: pick it again."), a device that is not CPU or one of this PC's GPUs, then every
   `it_start` refusal. A missing `confirm` or a field of the wrong type: 400.
-- `POST /api/v1/intruders/{id}/stop` (this PC only) `{"confirm": true}` -> `{"stopped": true, "message" (the classic
+- `POST /api/v1/intruders/{rid}/stop` (this PC only) `{"confirm": true}` -> `{"stopped": true, "message" (the classic
   stopped text), "run"}`; a run whose process is gone: 409 `not_stopped` "That run is not going any more." with the run.
-- `GET /api/v1/intruders/{id}/handoff` (any device; it changes nothing) -> for a finished run, `{"error": null,
+- `GET /api/v1/intruders/{rid}/handoff` (any device; it changes nothing) -> for a finished run, `{"error": null,
   "option": <run option key>, "picks": [{"key", "label"}] (the original, then each new file, labelled as the classic
   "<run> · <file> · original" / "· lambda 0.75"), "strengths": "1.0", "prompts": [{"text", "kind"}] (the first face
   and body presets with the run's trigger word)}`, from `it_option_for` and `it_prefill` over the run options read

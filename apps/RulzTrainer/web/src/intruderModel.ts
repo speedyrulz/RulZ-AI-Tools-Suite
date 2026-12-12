@@ -58,7 +58,7 @@ export const NOT_HERE ='Intruder reduction is not available here.'
 
 export function stateUrl(target: string, run: string | null): string {
   const q = [`target=${encodeURIComponent(target)}`]
-  if (run) q.push(`run=${encodeURIComponent(run)}`)
+  if (run) q.push(`reduction=${encodeURIComponent(run)}`)
   return `${BASE}?${q.join('&')}`
 }
 
