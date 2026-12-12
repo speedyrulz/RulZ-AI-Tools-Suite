@@ -48,6 +48,9 @@ export function runHref(id: string, view: View = 'overview'): string {
 }
 
 export const RUNS_HREF = '/app/runs'
+
+/** One dataset's page (phase 5): "/app/datasets/<id>". An id never carries a path. */
+export const datasetHref = (id: string): string => `/app/datasets/${encodeURIComponent(id)}`
 export const SETTINGS_HREF = '/app/settings'
 
 /** Compare (phase 4, release 4a) exists: the Compare buttons show. */

@@ -543,6 +543,9 @@ def build(root: Path, live: bool = False) -> dict:
                   ["[live-run] start training"])
         info["live"] = {"folder": str(job), "run_id": "live-run-20261130-100000"}
     info["tests"] = seed_tests(root)
+    import demo_datasets  # phase 5 (Datasets): a few small datasets under DIR/datasets
+
+    info["datasets"] = demo_datasets.seed(root)
     write_json(root / "demo.json", info)
     return info
 
@@ -1161,6 +1164,10 @@ def make_hooks(root: Path, info: dict | None = None, patch=None):
     h.demo_hub = hub
     patch.setattr(webui, "sf_root", lambda: root / "output" / "_compare")
     h.scorer = webui.sf_api(root=root / "output" / "_compare", launch=demo_score_launch, gpus=[])
+    # ---- phase 5 (Datasets): every Datasets route inside DIR/datasets, no network, no Recycle Bin
+    import demo_datasets
+
+    demo_datasets.use(h, root, patch)
     return h
 
 

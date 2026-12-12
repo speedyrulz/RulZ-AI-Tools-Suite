@@ -6,6 +6,7 @@
 @import "./compare.css";
 @import "./tests.css";
 @import "./extras.css";
+@import "./datasets.css";
 
 /* RulZ AI Trainer, new UI: the frame (top bar, places, run pill, machine chip, side panel, phone bar).
    Colours, radii, spacing and type come from the design guide's tokens only: no raw colour values in this file

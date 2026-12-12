@@ -9,6 +9,7 @@ import {
 } from './trainModel'
 import { BufferedBox, KeyText, Switch, TickBox, useHold, useKeepRows, useReset, useTrain, valueOf } from './trainCtx'
 import type { DatasetInfo, MergeRow } from './trainTypes'
+import { DatasetSidePanel } from './DatasetPage'
 
 const FALLBACK_MP = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]
 const FALLBACK_KINDS = ['auto', 'person', 'thing', 'style']
@@ -150,6 +151,8 @@ export function DatasetsBody({ enabled }: { enabled: boolean }) {
   const [path, setPath] = useState('')
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  /** The dataset whose page is open as a side panel (phase 5). */
+  const [opened, setOpened] = useState<string | null>(null)
   const list = useRef<HTMLUListElement>(null)
   const addBox = useRef<HTMLDivElement>(null)
   /** The place in the list of an extra dataset that was just unticked: its row leaves, the next tick box gets the focus. */
@@ -211,6 +214,7 @@ export function DatasetsBody({ enabled }: { enabled: boolean }) {
                   {hasCounts && <span>{plural(d.images, 'picture')}, {d.captioned.toLocaleString('en-US')} captioned</span>}
                   {d.mark && <span className="rz-badge rz-badge--sm">{d.mark}</span>}
                   <CheckBadge d={d} />
+                  <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-label={`Open ${d.name}`} onClick={() => setOpened(d.path)}><I.FolderOpen className="rz-icon" aria-hidden />Open</button>
                 </div>
               </div>
               {row && <DatasetFields row={row} name={d.name} enabled={enabled} />}
@@ -223,6 +227,7 @@ export function DatasetsBody({ enabled }: { enabled: boolean }) {
         <button type="button" className="rz-btn rz-btn--secondary" disabled={!enabled || busy || !path.trim()} onClick={() => void add()}><I.Plus className="rz-icon" aria-hidden />Add folder</button>
       </div>
       {err && <p id={`${id}-e`} className="tf__mark tf__mark--skipped"><I.Warn className="rz-icon" aria-hidden />{err}</p>}
+      {opened && <DatasetSidePanel key={opened} path={opened} onClose={() => setOpened(null)} />}
     </div>
   )
 }

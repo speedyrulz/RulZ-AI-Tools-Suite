@@ -1,0 +1,1355 @@
+"""The Datasets place of the new UI, slice 1 (docs/new-ui-contract.md, "Phase 5: Datasets"): dataset ids, resolving
+an id on every request, the names inside a dataset, the locks and "in use", the list, the pictures and captions, the
+bulk caption change and its undo, uploads, and the wrappers of the classic delete and copy.
+
+Never imports webui: the classic Dataset tab's functions come through Hooks.datasets (webui.ds_api), bound to one
+datasets folder. Every rule the classic tab has (which folder may be deleted, the name rules of a new dataset, what an
+upload takes, which caption file a picture has) is the classic function's; this module adds only what the new UI
+needs on top: ids, the trust rules of section A and the conflict checks of section B.
+
+Ids: the first 16 hex digits of the SHA-256 of the folder's path made absolute (a relative path is the app folder's,
+webui.ROOT), its links and junctions resolved when it is a plain drive path (so a junction and its target are one
+dataset with one lock), and case-folded where the file system is (os.path.normcase). A network path (a UNC share, a
+device path) is never resolved: a draft row on a network share is never opened."""
+from __future__ import annotations
+
+import base64
+import contextlib
+import hashlib
+import json
+import os
+import re
+import shutil
+import threading
+import time
+from pathlib import Path
+
+from rulztrainer import caption_text
+
+from .security import ApiError
+
+IS_WINDOWS = os.name == "nt"  # (tests set it to try the network-path rule on any system)
+ID_RE = re.compile(r"^[0-9a-f]{16}$")
+DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+SHORT_RE = re.compile(r"~\d")
+DEVICE_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+EXCLUDED_DIR = "excluded_by_look"  # lookfilter.EXCLUDED_DIR
+CACHE_DIR = ".rulz_cache"
+UNDO_FILE = "caption_undo.json"
+PAGE_MAX = 96
+THUMBS = 4
+PREVIEW_ROWS = 20
+KNOWN_SECONDS = 2.0  # known()'s owned part is kept this long (and while the datasets folder's change time holds)
+UPLOADS_KEPT = 512
+NETWORK_NOTE = "Network folder: add it to use it."
+NOT_ADDED = "Add this folder to the list first."
+NO_DATASET = "No such dataset."
+NOT_HERE = "This dataset's folder is not on this PC."
+BAD_NAME = "Not a file name in this dataset."
+WHAT = {"copy": "A copy", "hf": "A Hugging Face download", "delete": "Deleting", "check": "A check",
+        "look": "A look scan", "bulk": "A bulk caption change", "move": "A move out of the dataset",
+        "marks": "Saving the look marks"}
+# What may run on one dataset together (section B): an exclusive kind runs alone; two of one kind never run together;
+# a copy and a check never run together (the check reads the pictures the copy adds); a look scan runs beside a copy
+# or a check, never beside a write of the look marks (a scan starts its marks afresh).
+EXCLUSIVE = frozenset({"delete", "hf", "move", "bulk"})
+PAIRS = frozenset({("copy", "check"), ("check", "copy"), ("look", "marks"), ("marks", "look")})
+SHARED = frozenset({"marks"})  # (two marks writes may overlap: the write guard puts them one after the other)
+LINK_OUT = "The caption file is a link out of the dataset: it is not read or written."
+
+
+def clash(kind: str, other: str) -> bool:
+    return (kind == other and kind not in SHARED) or kind in EXCLUSIVE or other in EXCLUSIVE or (kind, other) in PAIRS
+
+
+def busy(what: str) -> ApiError:
+    return ApiError(409, "busy", f"{what} is running on this dataset.")
+
+
+# ---------------------------------------------------------------- ids and paths
+
+
+def abs_path(path: str, base) -> str:
+    """The path as one spelling: absolute (a relative one read from `base`), never resolved through links (so a
+    network share is not opened)."""
+    p = str(path)
+    if not os.path.isabs(p) and base is not None:
+        p = os.path.join(str(base), p)
+    return os.path.abspath(p)
+
+
+def path_key(path: str, base) -> str:
+    """The one spelling of a folder: absolute, its links resolved when it is a plain drive path (never a network
+    path), case-folded where the file system is."""
+    p = abs_path(path, base)
+    if plain_drive(path, base):
+        try:
+            p = os.path.realpath(p)
+        except (OSError, ValueError):
+            pass
+    return os.path.normcase(p).rstrip("\\/")
+
+
+def dataset_id(path: str, base) -> str:
+    return hashlib.sha256(path_key(path, base).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def plain_drive(path: str, base) -> bool:
+    """False for a path a Windows draft row may not open: anything that is not a plain drive path (a UNC share, a
+    device path, \\\\?\\...). Always True off Windows."""
+    if not IS_WINDOWS:
+        return True
+    return bool(DRIVE_RE.match(abs_path(path, base))) and not str(path).startswith(("\\\\", "//"))
+
+
+def stamp_of(raw: bytes | None) -> str:
+    return "none" if raw is None else hashlib.sha256(raw).hexdigest()[:16]
+
+
+def read_raw(path: Path) -> bytes | None:
+    """A caption file's bytes; None when there is none. Any other OSError (locked, no right) goes to the caller, so a
+    caption that cannot be read is never taken for a missing one (and overwritten)."""
+    try:
+        return Path(path).read_bytes()
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+        return None
+
+
+def inside(path, folder) -> bool:
+    """True when `path`, its links and junctions resolved, is inside `folder` (resolved the same way)."""
+    try:
+        real, root = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(folder))
+    except (OSError, ValueError):
+        return False
+    return real.startswith(root.rstrip("\\/") + os.sep)
+
+
+def write_bytes(path: Path, data: bytes) -> None:
+    """Write a caption atomically: the bytes go to a temporary file in the same folder (flushed and synced to disk),
+    which then replaces the caption in one step; a failed write leaves the old file as it was and no temporary file.
+    A caption that is a link (inside the dataset: callers check) has the file it points to replaced, not the link."""
+    target = Path(os.path.realpath(path))
+    tmp = target.with_name(f".{target.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            shutil.copymode(target, tmp)  # (the old file's permissions kept)
+        except OSError:
+            pass
+        os.replace(tmp, target)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def folder_digest(folder) -> tuple[str, int]:
+    """(a digest of every file's relative name, size and change time in nanoseconds, the bytes of all of them): any
+    edit, add or remove changes it. .rulz_cache is left out (thumbnails and saved scans come and go); a link or a
+    junction counts as one entry and is never followed."""
+    h = hashlib.sha256()
+    total = 0
+    stack = [""]
+    root = str(folder)
+    rows = []
+    while stack:
+        rel = stack.pop()
+        try:
+            with os.scandir(os.path.join(root, rel)) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for en in entries:
+            name = f"{rel}/{en.name}" if rel else en.name
+            try:
+                st = en.stat(follow_symlinks=False)
+                link = en.is_symlink() or bool(getattr(en, "is_junction", lambda: False)())
+                is_dir = en.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir and not link:
+                if en.name.casefold() != CACHE_DIR:
+                    stack.append(name)
+                continue
+            rows.append((name, st.st_size, st.st_mtime_ns))
+            total += st.st_size
+    for row in sorted(rows):
+        h.update(json.dumps(row).encode("utf-8", "surrogatepass"))
+    return h.hexdigest()[:32], total
+
+
+def safe_control_dir(raw) -> tuple[str, str]:
+    """(the control folder a draft row names, a note): an absolute path, a drive, anything with ":" or one that
+    starts with a separator is ignored with a note, before the classic resolver ever looks at it (a UNC one would
+    open a network share)."""
+    name = str(raw or "").strip()
+    if not name:
+        return "", ""
+    if os.path.isabs(name) or ":" in name or name.startswith(("/", "\\")) or DRIVE_RE.match(name):
+        return "", (f"The control folder '{name}' on this dataset's row is not a folder inside the dataset: it is "
+                    "ignored here.")
+    return name, ""
+
+
+def check_name(folder: str, name, allow_excluded: bool = False) -> Path:
+    """A file inside the dataset folder from a name the page sent (section A): relative, "/"-separated, no "..", no
+    absolute path or drive, no dot-prefixed part, no Windows device name, not inside .rulz_cache, not in
+    excluded_by_look unless allowed; and the resolved file stays inside the folder (no link or junction out).
+    400 `name` otherwise."""
+    bad = ApiError(400, "name", BAD_NAME)
+    if not isinstance(name, str) or not name or len(name) > 1024 or "\\" in name or "\x00" in name:
+        raise bad
+    if name.startswith("/") or ":" in name:
+        raise bad
+    parts = name.split("/")
+    for part in parts:
+        if part in ("", ".", "..") or part.startswith(".") or part.rstrip(" .") != part:
+            raise bad
+        if part.split(".")[0].rstrip(" ").lower() in DEVICE_NAMES or part.casefold() == CACHE_DIR:
+            raise bad
+        if SHORT_RE.search(part):  # (an 8.3 short name, EXCLUD~1, could name excluded_by_look or .rulz_cache)
+            raise bad
+    if parts[0].casefold() == EXCLUDED_DIR and not allow_excluded:
+        raise bad
+    p = Path(folder, *parts)
+    if not inside(p, folder):
+        raise bad
+    return p
+
+
+def rel_name(path: Path, folder: str) -> str:
+    return Path(path).relative_to(folder).as_posix()
+
+
+# ---------------------------------------------------------------- locks and "in use"
+
+
+class Locks:
+    """One short write lock per dataset (held for one write or move) and the new UI's long work on each dataset
+    ("in use"). Order: the classic big lock (webui._upload_slots_lock, taken by Hooks.datasets.write_guard) -> this
+    dict's lock -> a dataset's write lock; never the other way."""
+
+    def __init__(self):
+        self._dict = threading.Lock()
+        self._write: dict[str, threading.Lock] = {}
+        self._using: dict[str, list[str]] = {}
+
+    def write(self, ident: str) -> threading.Lock:
+        with self._dict:
+            return self._write.setdefault(ident, threading.Lock())
+
+    def using(self, ident: str) -> list[str]:
+        with self._dict:
+            return list(self._using.get(ident) or [])
+
+    def take(self, ident: str, kind: str, others=(), refuse: set[str] | None = None) -> None:
+        """Mark `kind` as running on the dataset, under this dict's lock, so two takes can never both pass. `others`:
+        what else runs on it now that is not a mark (the classic copies, its delete, a Hugging Face download), read by
+        the caller outside any lock. Refused (409 `busy`) when one of those or of the marks clashes with `kind`
+        (clash(); `refuse` given: the same kind, or one of `refuse`)."""
+        with self._dict:
+            now = list(self._using.get(ident) or []) + list(others)
+            bad = [k for k in now if (clash(kind, k) if refuse is None else (k == kind or k in refuse))]
+            if bad:
+                raise busy(WHAT.get(bad[0], bad[0]))
+            self._using.setdefault(ident, []).append(kind)
+
+    def drop(self, ident: str, kind: str) -> None:
+        with self._dict:
+            held = self._using.get(ident) or []
+            if kind in held:
+                held.remove(kind)
+            if not held:
+                self._using.pop(ident, None)
+
+    @contextlib.contextmanager
+    def claim(self, ident: str, kind: str, others=(), refuse: set[str] | None = None):
+        """take() for the block, drop() after it."""
+        self.take(ident, kind, others, refuse)
+        try:
+            yield
+        finally:
+            self.drop(ident, kind)
+
+
+# ---------------------------------------------------------------- the draft's side
+
+
+def draft_side(ui) -> dict:
+    """What the Datasets routes read from the settings draft: its dataset rows (ticked: the run trains on them), the
+    Face / Body references and the effective model family. Empty when there is no draft here."""
+    out = {"rows": [], "row_index": [], "face_refs": [], "body_refs": [], "family": ""}
+    try:
+        d = ui.draft()
+    except ApiError:
+        return out
+    form = d.whole_state().get("form") or {}
+    kept = [(i, r) for i, r in enumerate(form.get("datasets") or [])
+            if isinstance(r, dict) and str(r.get("path") or "").strip()]
+    out["rows"] = [r for _, r in kept]
+    out["row_index"] = [i for i, _ in kept]  # (each kept row's index in the draft's own datasets list)
+    for key in ("face_refs", "body_refs"):
+        value = form.get(key)
+        items = value.splitlines() if isinstance(value, str) else list(value or [])
+        out[key] = [str(x).strip() for x in items if str(x).strip()]
+    try:
+        with d._request():  # (the family as the form shows it, read under the draft's lock)
+            out["family"] = str(d.form.rules.effective_family() or "")
+    except Exception:  # noqa: BLE001 - no family known: the .txt captions (the classic default)
+        out["family"] = ""
+    return out
+
+
+def untick(ui, keys: set[str], base) -> int | None:
+    """Take the dataset rows whose folder is one of `keys` (path_key) out of the draft through its own PATCH (rev + 1,
+    as a person's untick), retried when the draft changed meanwhile. The draft's rev afterwards (None: no draft)."""
+    try:
+        d = ui.draft()
+    except ApiError:
+        return None
+    for _ in range(5):
+        ident, rev = d.ident
+        if not ident:
+            d.whole_state()
+            ident, rev = d.ident
+        rows = (d.whole_state().get("form") or {}).get("datasets") or []
+        keep = [r for r in rows if not (isinstance(r, dict) and path_key(str(r.get("path") or ""), base) in keys)]
+        if len(keep) == len(rows):
+            return d.ident[1]
+        status, out = d.patch({"id": ident, "rev": rev, "set": {"datasets": keep}})
+        if status == 200:
+            return int(out.get("rev", d.ident[1]))
+        if status != 409:
+            return d.ident[1]
+    return d.ident[1]
+
+
+def untick_refs(ui, moved: set[str], base) -> int | None:
+    """Take the Face / Body reference lines that name one of the `moved` pictures (absolute paths; compared as
+    path_key) out of the draft through its own PATCH (rev + 1), retried when the draft changed meanwhile. The draft's
+    rev afterwards (None: no draft)."""
+    try:
+        d = ui.draft()
+    except ApiError:
+        return None
+    gone = {path_key(str(p), base) for p in moved}
+    for _ in range(5):
+        ident, rev = d.ident
+        if not ident:
+            d.whole_state()
+            ident, rev = d.ident
+        form = d.whole_state().get("form") or {}
+        changes = {}
+        for key in ("face_refs", "body_refs"):
+            value = form.get(key)
+            lines = value.splitlines() if isinstance(value, str) else [str(x) for x in value or []]
+            keep = [ln for ln in lines if not (ln.strip() and path_key(ln.strip(), base) in gone)]
+            if len(keep) != len(lines):
+                changes[key] = "\n".join(keep) if isinstance(value, str) else keep
+        if not changes:
+            return d.ident[1]
+        status, out = d.patch({"id": ident, "rev": rev, "set": changes})
+        if status == 200:
+            return int(out.get("rev", d.ident[1]))
+        if status != 409:
+            return d.ident[1]
+    return d.ident[1]
+
+
+# ---------------------------------------------------------------- the service
+
+
+class Datasets:
+    """The Datasets routes' work over Hooks.datasets (`api`) and the settings draft (`ui`)."""
+
+    def __init__(self, ui, api, jobs):
+        self.ui, self.api, self.jobs = ui, api, jobs
+        self.locks = Locks()
+        self._extras: dict = {}  # (key, control folder) -> (folder stamp, thumbnails, videos)
+        self._extras_lock = threading.Lock()
+        self._known: tuple | None = None  # (monotonic time, the datasets folder's change time, owned entries)
+        self._known_lock = threading.Lock()
+        self._uploads: dict = {}  # (dataset id, upload id) -> the target was there before the first piece
+        self._uploads_lock = threading.Lock()
+
+    @property
+    def base(self):
+        return self.api.base()
+
+    # ---- what is known
+    def invalidate(self) -> None:
+        """Forget known()'s owned part (a dataset was added, made, unlisted, deleted or forgotten here)."""
+        with self._known_lock:
+            self._known = None
+
+    def _root_stamp(self):
+        try:
+            return os.stat(self.api.root()).st_mtime_ns
+        except OSError:
+            return None
+
+    def _owned(self) -> list[dict]:
+        """The datasets folder's sub-folders, the registry's folders, the Hugging Face zips (here or not)."""
+        base, api = self.base, self.api
+        out: list[dict] = []
+        seen: set[str] = set()
+
+        def add(path: str, source: str, **extra) -> None:
+            key = path_key(path, base)
+            if key in seen:
+                return
+            seen.add(key)
+            out.append(_entry(path, source, True, base, key, **extra))
+
+        hf = {path_key(api.hf_path(s["name"]), base): s for s in api.hf_list(digests=False)}
+        root = Path(api.root())
+        try:
+            children = sorted((p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")),
+                              key=lambda p: p.name.lower()) if root.is_dir() else []
+        except OSError:
+            children = []
+        for p in children:
+            key = path_key(str(p), base)
+            if key in hf:
+                src = hf[key]
+                add(api.hf_path(src["name"]), "hf", hf=src)
+            else:
+                add(_rel(str(p), base), "folder")
+        for p in api.registered():
+            add(p, "registry")
+        for key, src in hf.items():
+            add(api.hf_path(src["name"]), "hf", hf=src)
+        return out
+
+    def known(self, side: dict | None = None, fresh: bool = False) -> list[dict]:
+        """Every dataset today, without counts: the owned ones (kept KNOWN_SECONDS while the datasets folder's change
+        time holds; `fresh` reads them again), then the draft's rows that are none of those (draft-only, read on every
+        call). A draft-only row that is not a plain drive path (Windows) is never looked at on disk."""
+        side = side if side is not None else draft_side(self.ui)
+        now, stamp = time.monotonic(), self._root_stamp()
+        with self._known_lock:
+            held = self._known
+        if fresh or held is None or now - held[0] > KNOWN_SECONDS or held[1] != stamp:
+            owned = self._owned()
+            with self._known_lock:
+                self._known = (now, stamp, owned)
+        else:
+            owned = held[2]
+        out = [dict(e) for e in owned]
+        seen = {e["key"] for e in out}
+        for r in side["rows"]:
+            path = str(r["path"]).strip()
+            key = path_key(path, self.base)
+            if key not in seen:
+                seen.add(key)
+                out.append(_entry(path, "draft", False, self.base, key))
+        return out
+
+    def resolve(self, ident: str, owned: bool = True, here: bool = True, side: dict | None = None,
+                fresh: bool = False) -> dict:
+        """The dataset an id names today (section A): 404 `dataset` when no known dataset has it; 409 `not_added` for a
+        draft-only row when `owned`; 404 `missing` when `here` and its folder is not on this PC. A miss in the kept
+        list is looked up again fresh (a dataset made a moment ago on the classic tab)."""
+        if not isinstance(ident, str) or not ID_RE.match(ident):
+            raise ApiError(404, "dataset", NO_DATASET)
+        side = side if side is not None else draft_side(self.ui)
+        for again in ((True,) if fresh else (False, True)):
+            for e in self.known(side, fresh=again):
+                if e["id"] == ident:
+                    if owned and not e["owned"]:
+                        raise ApiError(409, "not_added", NOT_ADDED)
+                    if here and not Path(e["abs"]).is_dir():
+                        raise ApiError(404, "missing", NOT_HERE)
+                    return e
+        raise ApiError(404, "dataset", NO_DATASET)
+
+    def control(self, entry: dict, side: dict) -> tuple[str, str]:
+        """(the control folder the draft's row for this dataset names, a note when it was ignored): safe_control_dir."""
+        for r in side["rows"]:
+            if path_key(str(r["path"]), self.base) == entry["key"]:
+                return safe_control_dir(r.get("control_dir"))
+        return "", ""
+
+    def control_dir(self, entry: dict, side: dict) -> str:
+        return self.control(entry, side)[0]
+
+    def classic_use(self, entry: dict) -> list[str]:
+        """What the classic side runs on the dataset now: a copy into it, its delete, a Hugging Face download of it.
+        Takes the classic big lock briefly: never call it under write_guard or this service's dict lock."""
+        api, kinds = self.api, []
+        if entry["owned"]:
+            try:
+                if api.copying(entry["abs"]):
+                    kinds.append("copy")
+                if api.deleting(entry["abs"]):
+                    kinds.append("delete")
+            except Exception:  # noqa: BLE001
+                pass
+            name = Path(entry["abs"]).name.casefold()
+            if entry["source"] == "hf" and name in api.hf_fetching():
+                kinds.append("hf")
+        return kinds
+
+    def in_use(self, entry: dict, mine: str | None = None) -> list[str]:
+        """What runs on the dataset now (kinds of WHAT): the new UI's marks (one `mine` left out: the caller's own),
+        its jobs and the classic side (classic_use). Never call it under write_guard."""
+        marks = self.locks.using(entry["id"])
+        if mine is not None and mine in marks:
+            marks.remove(mine)
+        kinds = marks + [j["kind"] for j in self.jobs.running(entry["id"])] + self.classic_use(entry)
+        return list(dict.fromkeys(kinds))
+
+    def recheck(self, entry: dict, kind: str) -> None:
+        """Under the caller's own `kind` mark: refused (409 `busy`) when anything else that clashes runs."""
+        for k in self.in_use(entry, mine=kind):
+            if clash(kind, k):
+                raise busy(WHAT.get(k, k))
+
+    def drain(self, entry: dict) -> None:
+        """Wait for a write into the dataset that started before the caller's mark (the write guard taken once and let
+        go); every later write sees the mark under the guard and is refused."""
+        try:
+            with self.api.write_guard(entry["abs"], inside=self.locks.write(entry["id"])):
+                pass
+        except self.api.slot_gone:
+            raise busy(WHAT["delete"]) from None
+
+    def start_job(self, entry: dict, kind: str, work, text: str = "", before=None) -> dict:
+        """Start `work` as a job of `kind` on the dataset: its mark is taken first (atomic against every other mark and
+        job of this service), the classic side is checked after it, `before()` runs (a GPU claim), then the job
+        starts; the mark is let go when the work ends, before the job's state leaves "running"."""
+        from .dsjobs import Busy
+
+        self.locks.take(entry["id"], kind)
+        try:
+            for k in self.classic_use(entry):
+                if clash(kind, k):
+                    raise busy(WHAT.get(k, k))
+            if before is not None:
+                before()
+
+            def run(ctx):
+                try:
+                    return work(ctx)
+                finally:
+                    self.locks.drop(entry["id"], kind)
+
+            try:
+                return self.jobs.start(entry["id"], kind, run, text=text)
+            except Busy:
+                raise busy(WHAT.get(kind, kind)) from None
+        except BaseException:
+            self.locks.drop(entry["id"], kind)
+            raise
+
+    # ---- the list
+    def _extras_of(self, entry: dict, cdir: str) -> tuple[list[str], int]:
+        """(up to 4 picture names spread over the dataset, video clips), kept while the folder's stamp holds."""
+        api = self.api
+        stamp = api.folder_stamp(entry["abs"])
+        slot = (entry["key"], cdir)
+        with self._extras_lock:
+            held = self._extras.get(slot)
+        if stamp is not None and held is not None and held[0] == stamp:
+            return held[1], held[2]
+        imgs, vids = api.media(entry["abs"], cdir)
+        pick = imgs[::max(1, len(imgs) // THUMBS)][:THUMBS]
+        thumbs = [rel_name(p, entry["abs"]) for p in pick]
+        videos = len(vids)
+        if stamp is not None:
+            with self._extras_lock:
+                self._extras[slot] = (stamp, thumbs, videos)
+        return thumbs, videos
+
+    def listing(self) -> list[dict]:
+        side = draft_side(self.ui)
+        base, api = self.base, self.api
+        entries = self.known(side)
+        row_keys = [path_key(str(r["path"]), base) for r in side["rows"]]
+        ticked = set(row_keys)
+        safe = [e for e in entries if e["owned"] or plain_drive(e["raw"], base)]
+        cdirs: dict[str, str] = {}  # the row's path as written -> its control folder (the classic list keys it so)
+        by_key: dict[str, str] = {}  # path_key -> its control folder (this list's own look-up)
+        for r in side["rows"]:
+            cdir = safe_control_dir(r.get("control_dir"))[0]
+            if cdir and plain_drive(str(r["path"]), base):
+                cdirs[str(r["path"])] = cdir
+                by_key[path_key(str(r["path"]), base)] = cdir
+        extra = [e["raw"] for e in safe if not e["owned"]]
+        rows = {path_key(r["path"], base): r for r in api.listing(extra, cdirs)}
+        out = []
+        for e in entries:
+            network = not plain_drive(e["raw"], base)
+            row = rows.get(e["key"]) if (e["owned"] or not network) else None
+            exists = (e["owned"] or not network) and Path(e["abs"]).is_dir()
+            cdir = by_key.get(e["key"], "")
+            thumbs, videos = ([], None)
+            if e["owned"] and exists:
+                try:
+                    thumbs, videos = self._extras_of(e, cdir)
+                except OSError:
+                    thumbs, videos = [], None
+            src = e.get("hf")
+            item = {"id": e["id"], "name": Path(e["abs"]).name or e["path"], "path": e["path"],
+                    "source": e["source"], "owned": e["owned"],
+                    "deletable": bool(e["owned"] and e["source"] == "folder" and exists and api.can_delete(e["raw"])),
+                    "network": network, "exists": bool(exists),
+                    "images": row.get("images") if row else None, "captions": row.get("captioned") if row else None,
+                    "videos": videos, "thumbs": thumbs, "training": e["key"] in ticked,
+                    "draft_rows": [i for i, k in zip(side.get("row_index") or range(len(row_keys)), row_keys)
+                                   if k == e["key"]],
+                    "check": row.get("check") if row else None,
+                    "hf": {"name": src["name"], "has_password": bool(src.get("has_password")),
+                           "downloaded": bool(exists), "link": str(src.get("link") or "")} if src else None,
+                    "in_use": None, "note": NETWORK_NOTE if (network and not e["owned"]) else ""}
+            using = self.in_use(e)
+            item["in_use"] = WHAT.get(using[0], using[0]) if using else None
+            out.append(item)
+        return out
+
+    # ---- pictures and captions
+    def caption_of(self, img: Path, json_wins: bool, folder: str) -> dict:
+        """The picture's caption for the page; a caption that is a link out of the dataset, or cannot be read, is
+        that picture's "error" (its text is not read)."""
+        cap, is_json = self.api.caption_target(img, json_wins)
+        try:
+            file = rel_name(cap, folder)
+        except ValueError:
+            file = Path(cap).name
+        out = {"file": file, "kind": "json" if is_json else "txt", "text": "", "stamp": "none"}
+        if not inside(cap, folder):
+            out["error"] = LINK_OUT
+            return out
+        try:
+            raw = read_raw(cap)
+        except OSError as err:
+            out["error"] = f"The caption file could not be read: {err.strerror or type(err).__name__}."
+            return out
+        out.update(text=caption_text.decode_caption(raw) if raw is not None else "", stamp=stamp_of(raw))
+        return out
+
+    def json_wins(self, side: dict) -> bool:
+        return side["family"] in self.api.json_archs
+
+    def pictures(self, ident: str, offset: int, limit: int) -> dict:
+        side = draft_side(self.ui)
+        e = self.resolve(ident, side=side)
+        api, folder = self.api, e["abs"]
+        cdir, note = self.control(e, side)
+        if offset == 0:
+            try:
+                api.clean_parts(folder)  # (an upload left unfinished more than 6 h ago, as the classic tab opens it)
+            except OSError:
+                pass
+        imgs, vids = api.media(folder, cdir)  # (one walk for the pictures, the clips and the edit pairs)
+        page = imgs[offset:offset + limit]
+        wins = self.json_wins(side)
+        refs = {k: {path_key(p, self.base) for p in side[k]} for k in ("face_refs", "body_refs")}
+        from .dsscan import look_map
+
+        looks = look_map(folder, [rel_name(p, folder) for p in page])
+        pics = []
+        for img in page:
+            try:
+                size = img.stat().st_size
+            except OSError:
+                size = None
+            key = path_key(str(img), self.base)
+            pics.append({"name": rel_name(img, folder), "bytes": size, "caption": self.caption_of(img, wins, folder),
+                         "refs": {"face": key in refs["face_refs"], "body": key in refs["body_refs"]},
+                         "look": looks.get(rel_name(img, folder))})
+        pairs = api.edit_pairs(folder, cdir, imgs)
+        out = {"total": len(imgs), "offset": offset, "pictures": pics,
+               "pairs": {k: pairs[k] for k in ("control_dir", "missing", "duplicates")} if pairs else None,
+               "videos": len(vids), "json_captions": wins, "family": side["family"]}
+        if note:
+            out["control_note"] = note
+        return out
+
+    def picture(self, ident: str, name, fresh: bool = False) -> tuple[dict, Path]:
+        e = self.resolve(ident, fresh=fresh)
+        p = check_name(e["abs"], name)
+        if p.suffix.lower() not in self.api.image_exts or not p.is_file():
+            raise ApiError(404, "name", "No such picture in this dataset.")
+        return e, p
+
+    def thumb(self, ident: str, name) -> Path:
+        e, p = self.picture(ident, name)
+        return Path(self.api.thumb(p, e["abs"]))
+
+    @contextlib.contextmanager
+    def writing(self, e: dict):
+        """One short write into the dataset: refused while it is being deleted or a Hugging Face download swaps its
+        folder (409 `busy`), looked at before the guard and again under it (a delete or a download that took its mark
+        meanwhile); the classic big lock, then this dataset's write lock, held for the block."""
+        using = self.in_use(e)
+        for kind in ("delete", "hf"):
+            if kind in using:
+                raise busy(WHAT[kind])
+        try:
+            with self.api.write_guard(e["abs"], inside=self.locks.write(e["id"])):
+                marks = self.locks.using(e["id"])  # (this dict's lock under the big one: the documented order)
+                for kind in ("delete", "hf"):
+                    if kind in marks:
+                        raise busy(WHAT[kind])
+                if not Path(e["abs"]).is_dir():
+                    raise ApiError(404, "missing", NOT_HERE)
+                if Path(e["abs"]).name.casefold() in self.api.hf_fetching() and e["source"] == "hf":
+                    raise busy(WHAT["hf"])
+                yield
+        except self.api.slot_gone:
+            raise busy(WHAT["delete"]) from None
+
+    def save_caption(self, ident: str, name, body) -> dict:
+        if not isinstance(body, dict) or set(body) - {"text", "stamp", "file", "force"}:
+            raise ApiError(400, "bad_request", 'The body is {"text", "stamp", "file", "force"?}.')
+        text, stamp, file, force = body.get("text"), body.get("stamp"), body.get("file"), body.get("force", False)
+        if not isinstance(text, str) or not isinstance(stamp, str) or not isinstance(file, str) \
+                or not isinstance(force, bool):
+            raise ApiError(400, "bad_request", "text, stamp and file are texts; force is true or false.")
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ApiError(400, "bad_request", "text is not valid text.") from None
+        side = draft_side(self.ui)
+        e, img = self.picture(ident, name, fresh=True)
+        with self.writing(e):
+            cap, is_json = self.api.caption_target(img, self.json_wins(side))
+            if not inside(cap, e["abs"]):
+                raise ApiError(400, "name", LINK_OUT)
+            if rel_name(cap, e["abs"]) != file:
+                raise ApiError(409, "target", "The caption file for this picture changed. Reload the dataset.")
+            try:
+                raw = read_raw(cap)
+            except OSError as err:
+                raise ApiError(409, "unreadable", f"{cap.name} cannot be read now ({err.strerror or err}): it was "
+                                                  "not saved.") from None
+            if stamp_of(raw) != stamp and not force:
+                theirs = caption_text.decode_caption(raw) if raw is not None else ""
+                return {"_status": 409, "error": "changed", "message": "The caption changed on disk since this page "
+                        "read it.", "theirs": theirs, "stamp": stamp_of(raw)}
+            try:
+                status, warn = self.api.write_caption(cap, is_json, text, writer=write_bytes)
+                after = read_raw(cap)
+            except OSError as err:
+                raise ApiError(500, "write", f"Could not save {cap.name}: {err.strerror or err}") from None
+            out = {"stamp": stamp_of(after)}
+            if warn:
+                out["warning"] = status
+            return out
+
+    # ---- bulk caption change
+    @staticmethod
+    def bulk_params(body) -> dict:
+        keys = {"find", "replace", "match_case", "whole_word", "trigger", "where", "apply", "token"}
+        if not isinstance(body, dict) or set(body) - keys:
+            raise ApiError(400, "bad_request", "The body takes: " + ", ".join(sorted(keys)) + ".")
+        p = {"find": body.get("find", ""), "replace": body.get("replace", ""),
+             "match_case": body.get("match_case", False), "whole_word": body.get("whole_word", False),
+             "trigger": body.get("trigger", ""), "where": body.get("where", "start")}
+        if not all(isinstance(p[k], str) for k in ("find", "replace", "trigger", "where")) \
+                or not all(isinstance(p[k], bool) for k in ("match_case", "whole_word")):
+            raise ApiError(400, "bad_request", "find, replace, trigger and where are texts; match_case and whole_word "
+                                               "are true or false.")
+        if p["where"] not in ("start", "end"):
+            raise ApiError(400, "bad_request", 'where is "start" or "end".')
+        p["trigger"] = p["trigger"].strip()
+        if not p["find"] and not p["trigger"]:
+            raise ApiError(400, "empty", "Give a text to find or a trigger word to add.")
+        if "\n" in p["trigger"] or "\r" in p["trigger"]:
+            raise ApiError(400, "bad_request", "The trigger word is one line.")
+        return p
+
+    @staticmethod
+    def changed_text(text: str, p: dict) -> str:
+        out = text
+        if p["find"]:
+            pattern = re.escape(p["find"])
+            if p["whole_word"]:
+                pattern = rf"(?<!\w){pattern}(?!\w)"
+            out = re.sub(pattern, lambda _m: p["replace"], out, flags=0 if p["match_case"] else re.IGNORECASE)
+        trig = p["trigger"]
+        if trig and not re.search(rf"(?<!\w){re.escape(trig)}(?!\w)", out, flags=re.IGNORECASE):
+            body = out.strip()
+            out = trig if not body else (f"{trig}, {out.lstrip()}" if p["where"] == "start"
+                                         else f"{out.rstrip()}, {trig}")
+        return out
+
+    def _bulk_plan(self, e: dict, side: dict, p: dict) -> dict:
+        """Every .txt caption the change would alter, as the bytes it would write: each caption keeps its own form
+        (its mark, its codec, its line endings). A caption that is a link out of the dataset, cannot be read, does not
+        read back to the same bytes or cannot hold the new text in its codec is left alone and counted (unreadable)."""
+        api, folder = self.api, e["abs"]
+        cdir = self.control_dir(e, side)
+        wins = self.json_wins(side)
+        changes, json_skipped, no_caption, unreadable = [], 0, 0, 0
+        for img in api.images(folder, cdir):
+            cap, is_json = api.caption_target(img, wins)
+            if is_json:
+                json_skipped += 1
+                continue
+            if not inside(cap, folder):
+                unreadable += 1
+                continue
+            try:
+                raw = read_raw(cap)
+            except OSError:
+                unreadable += 1
+                continue
+            if raw is None:
+                no_caption += 1
+                continue
+            before = caption_text.decode_caption(raw)
+            if caption_text.encode_like(before, raw) != raw:
+                unreadable += 1
+                continue
+            after = self.changed_text(before, p)
+            if after == before:
+                continue
+            new = caption_text.encode_like(after, raw)
+            if new is None:
+                unreadable += 1
+                continue
+            changes.append({"name": rel_name(img, folder), "file": rel_name(cap, folder), "path": cap,
+                            "before": before, "after": after, "stamp": stamp_of(raw), "raw": raw, "new": new})
+        token = hashlib.sha256(json.dumps([p, [(c["file"], c["stamp"]) for c in changes]], sort_keys=True)
+                               .encode("utf-8", "surrogatepass")).hexdigest()[:32]
+        plan = {"count": len(changes), "changes": [{k: c[k] for k in ("name", "before", "after")}
+                                                    for c in changes[:PREVIEW_ROWS]],
+                "json_skipped": json_skipped, "no_caption": no_caption, "unreadable": unreadable, "token": token,
+                "_all": changes}
+        trig = p["trigger"]
+        for r in side["rows"]:
+            if trig and path_key(str(r["path"]), self.base) == e["key"] \
+                    and str(r.get("trigger") or "").strip().casefold() == trig.casefold():
+                plan["note"] = f"This dataset already adds '{trig}' at training time."
+        return plan
+
+    def bulk(self, ident: str, body) -> dict:
+        p = self.bulk_params(body)
+        apply, token = body.get("apply", False), body.get("token")
+        if not isinstance(apply, bool) or (apply and not isinstance(token, str)):
+            raise ApiError(400, "bad_request", "apply is true or false; apply needs the preview's token.")
+        side = draft_side(self.ui)
+        e = self.resolve(ident, side=side, fresh=True)
+        if not apply:
+            plan = self._bulk_plan(e, side, p)
+            plan.pop("_all")
+            return plan
+        # The bulk mark is taken first and everything else is checked under it; the undo copy (every caption's
+        # bytes before, and the stamp each will have after) is on disk before the first caption is written; the
+        # write guard is taken for one caption at a time, so uploads and the list are not held up, and a classic
+        # delete that starts meanwhile stops the pass (409 busy).
+        with self.locks.claim(e["id"], "bulk"):
+            self.recheck(e, "bulk")
+            plan = self._bulk_plan(e, side, p)
+            if plan["token"] != token:
+                raise ApiError(409, "changed", "The captions changed since the preview: preview again.")
+            todo = [{"name": c["file"], "before_b64": base64.b64encode(c["raw"]).decode("ascii"),
+                     "after_stamp": stamp_of(c["new"])} for c in plan["_all"]]
+            with self.writing(e):
+                try:
+                    self._save_undo(e["abs"], {"state": "pending", "files": todo})
+                except OSError as err:
+                    raise ApiError(500, "undo", f"The undo copy could not be saved ({err.strerror or err}): no "
+                                                "caption was changed.") from None
+            written: list[dict] = []
+            changed: list[str] = []
+            failed: list[str] = []
+            try:
+                for c, snap in zip(plan["_all"], todo):
+                    with self.writing(e):
+                        try:
+                            now = read_raw(c["path"]) if inside(c["path"], e["abs"]) else b"\0link"
+                        except OSError:
+                            now = b"\0unreadable"
+                        if stamp_of(now) != c["stamp"]:  # (another program wrote it just now)
+                            changed.append(c["file"])
+                            continue
+                        try:
+                            write_bytes(c["path"], c["new"])
+                        except OSError:  # (atomic: the caption is as it was)
+                            failed.append(c["file"])
+                            continue
+                        written.append(snap)
+            finally:
+                try:
+                    with self.writing(e):
+                        if written:
+                            self._save_undo(e["abs"], {"state": "done", "files": written})
+                        else:
+                            self._undo_path(e["abs"]).unlink(missing_ok=True)
+                except (OSError, ApiError):
+                    pass  # (the pending copy stays: undo restores what it lists that still has its after stamp)
+        out = {"count": len(written), "undo": {"available": bool(written), "count": len(written)}}
+        if changed:
+            out["skipped"] = changed
+        if failed:
+            out["failed"] = failed
+        return out
+
+    @staticmethod
+    def _undo_path(folder: str) -> Path:
+        return Path(folder) / CACHE_DIR / UNDO_FILE
+
+    def _save_undo(self, folder: str, data) -> None:
+        """Write the undo copy atomically. Never makes the dataset folder (a deleted one stays deleted): only its
+        .rulz_cache, and OSError when that cannot be made or written."""
+        if isinstance(data, list):
+            data = {"files": data}
+        path = self._undo_path(folder)
+        path.parent.mkdir(exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(json.dumps({"time": time.time(), **data}, indent=1), encoding="utf-8")
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def _read_undo(self, folder: str) -> dict | None:
+        try:
+            data = json.loads(self._undo_path(folder).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("files"), list):
+            return None
+        return data
+
+    def undo_state(self, ident: str) -> dict:
+        e = self.resolve(ident)
+        data = self._read_undo(e["abs"])
+        if data is None:
+            return {"available": False, "count": 0, "time": None}
+        return {"available": True, "count": len(data["files"]), "time": data.get("time")}
+
+    def undo(self, ident: str) -> dict:
+        e = self.resolve(ident, fresh=True)
+        restored, skipped, failed, left = 0, [], [], []
+        with self.locks.claim(e["id"], "bulk"):  # (the guard per file, as bulk)
+            self.recheck(e, "bulk")
+            data = self._read_undo(e["abs"])
+            if data is None:
+                raise ApiError(409, "no_undo", "There is no bulk caption change to undo.")
+            for f in data["files"]:
+                name = f.get("name") if isinstance(f, dict) else None
+                try:
+                    cap = check_name(e["abs"], name)
+                except ApiError:
+                    skipped.append(str(name))
+                    continue
+                before = None
+                if isinstance(f.get("before_b64"), str):
+                    try:
+                        before = base64.b64decode(f["before_b64"], validate=True)
+                    except ValueError:
+                        before = None
+                elif isinstance(f.get("before"), str):  # (an undo copy from before the bytes were kept)
+                    before = f["before"].encode("utf-8")
+                with self.writing(e):
+                    try:
+                        now = read_raw(cap)
+                    except OSError:
+                        now = b"\0unreadable"
+                    if cap.suffix.lower() != ".txt" or before is None:
+                        skipped.append(name)
+                    elif stamp_of(now) == f.get("after_stamp"):
+                        try:
+                            write_bytes(cap, before)
+                            restored += 1
+                        except OSError:  # (atomic: the caption is as it was; the copy keeps it for the next undo)
+                            failed.append(name)
+                            left.append(f)
+                    elif not (data.get("state") == "pending" and now == before):
+                        skipped.append(name)  # (changed since; a pending copy's caption the pass never reached is not)
+            with self.writing(e):
+                if left:
+                    try:
+                        self._save_undo(e["abs"], {**{k: v for k, v in data.items() if k not in ("files", "time")},
+                                                   "files": left})
+                    except OSError:
+                        pass  # (the whole copy stays: what was restored no longer has its after stamp)
+                else:
+                    self._undo_path(e["abs"]).unlink(missing_ok=True)
+        out = {"restored": restored, "skipped": skipped}
+        if failed:
+            out["failed"] = failed
+        return out
+
+    # ---- upload
+    def upload(self, ident: str, name, offset: int, total: int, data: bytes, uid: str | None) -> dict:
+        e = self.resolve(ident, fresh=True)
+        api = self.api
+        if not isinstance(name, str) or not name:
+            raise ApiError(400, "upload", "name is the file's name.")
+        fname = Path(name.replace("\\", "/")).name  # (the classic rule: the name only, never a folder)
+        if fname and fname.split(".")[0].rstrip(" ").lower() in DEVICE_NAMES:
+            raise ApiError(400, "name", f"{fname}: a name Windows keeps for a device; rename it and upload it again.")
+        target = Path(e["abs"]) / fname if fname else None
+        if uid is not None and uid != "":
+            tag = uid
+        else:  # one id per file and per state of the file it replaces: the same file sent again later is a new upload
+            try:
+                st = target.stat() if target is not None else None
+                was = f"{st.st_size}:{st.st_mtime_ns}" if st else "none"
+            except OSError:
+                was = "none"
+            tag = hashlib.sha1(f"{e['id']}|{fname}|{total}|{was}".encode("utf-8", "surrogatepass")).hexdigest()[:20]
+        last = offset + len(data) == total
+        slot = (e["id"], tag, fname)
+        try:
+            with self.writing(e):
+                there = bool(target is not None and target.exists())
+                if offset == 0:  # ("replaced" is decided before this upload's first piece)
+                    with self._uploads_lock:
+                        self._uploads[slot] = there
+                        while len(self._uploads) > UPLOADS_KEPT:
+                            del self._uploads[next(iter(self._uploads))]
+                _, done = api.upload_piece(e["abs"], name, offset, total, data, tag)
+        except api.offset_error as err:
+            return {"_status": 409, "error": "offset", "message": str(err), "have": err.have}
+        except ValueError as err:
+            raise ApiError(400, "upload", str(err)) from None
+        except OSError as err:
+            return {"_status": 500, "error": "write", "message": f"{type(err).__name__}: {err.strerror or err}",
+                    "fatal": bool(api.lasting(err))}
+        out = {"done": bool(done), "have": offset + len(data)}
+        if done:
+            with self._uploads_lock:
+                held = self._uploads.get(slot)
+            out["replaced"] = bool(there if held is None else held) and bool(last)
+        return out
+
+    # ---- create, add, unlist
+    def create(self, name) -> str:
+        if not isinstance(name, str):
+            raise ApiError(400, "bad_request", 'The body is {"name": <the new dataset\'s name>}.')
+        try:
+            rel = self.api.create(name)
+        except (ValueError, OSError) as err:
+            raise ApiError(400, "name", str(err)) from None
+        finally:
+            self.invalidate()
+        return dataset_id(rel, self.base)
+
+    def unlist(self, ident: str) -> int | None:
+        e = self.resolve(ident, here=False, fresh=True)
+        if e["source"] != "registry":
+            raise ApiError(409, "not_registered", "Only a folder added with Add a folder can leave the list.")
+        try:
+            self.api.unregister(e["raw"])
+        except ValueError as err:
+            raise ApiError(409, "registry", str(err)) from None
+        finally:
+            self.invalidate()
+        return untick(self.ui, {e["key"]}, self.base)
+
+    # ---- delete
+    def _delete_plan(self, e: dict) -> dict:
+        api = self.api
+        why = api.delete_refusal(e["raw"])
+        if why:
+            raise ApiError(409, "refused", why)
+        info = api.delete_info(e["abs"])
+        recycle = bool(info.get("recycle"))
+        if recycle:
+            words = (f"Its folder {e['path']} goes to the Recycle Bin on the machine running RulZ AI Trainer: restore "
+                     "it from there. Windows deletes a folder for good, past the Recycle Bin, when it is bigger than "
+                     "the Recycle Bin's size limit (videos can be).")
+        elif IS_WINDOWS:
+            words = f"Its folder {e['path']} is on a network drive: Windows deletes it for good (no Recycle Bin)."
+        else:
+            words = (f"This machine has no Recycle Bin (Linux, Docker, vast.ai): the folder {e['path']} is deleted "
+                     "for good.")
+        plan = {"images": int(info.get("images") or 0), "captions": int(info.get("captioned") or 0),
+                "bytes": int(info.get("bytes") or 0), "disposal": "recycle" if recycle else "permanent", "why": words}
+        digest, _ = folder_digest(e["abs"])
+        plan["token"] = hashlib.sha256(json.dumps([e["id"], plan, digest]).encode()).hexdigest()[:32]
+        return plan
+
+    def delete(self, ident: str, body) -> dict:
+        if not isinstance(body, dict) or set(body) - {"apply", "token"}:
+            raise ApiError(400, "bad_request", 'The body is {"apply": false} or {"apply": true, "token"}.')
+        apply, token = body.get("apply", False), body.get("token")
+        if not isinstance(apply, bool) or (apply and not isinstance(token, str)):
+            raise ApiError(400, "bad_request", "apply is true or false; apply needs the plan's token.")
+        e = self.resolve(ident, fresh=True)
+        if e["source"] != "folder":
+            raise ApiError(409, "refused", "Only a dataset made in the datasets folder can be deleted; a folder added "
+                                           "with Add a folder only leaves the list, a Hugging Face zip has Forget.")
+        if not apply:
+            using = self.in_use(e)
+            if using:
+                raise busy(WHAT.get(using[0], using[0]))
+            return self._delete_plan(e)
+        # The mark first (every new write and job is refused from here), then the writes already under way are let
+        # finish, then everything is checked and the plan's token compared under the mark, then the classic delete.
+        with self.locks.claim(e["id"], "delete"):
+            self.drain(e)
+            self.recheck(e, "delete")
+            if self._delete_plan(e)["token"] != token:
+                raise ApiError(409, "changed", "The dataset changed since the plan: look at it again.")
+            try:
+                binned = self.api.delete(e["raw"])
+            except ValueError as err:
+                raise ApiError(409, "refused", str(err)) from None
+            except OSError as err:
+                gone = not Path(e["abs"]).exists()
+                if not gone:
+                    raise ApiError(500, "delete", f"Could not delete {Path(e['abs']).name}: {err}. Some files may "
+                                                  "already be gone.") from None
+                binned = False
+            finally:
+                self.invalidate()
+        rev = untick(self.ui, {e["key"]}, self.base)
+        return {"deleted": True, "disposal": "recycle" if binned else "permanent", "draft_rev": rev}
+
+    # ---- copy from a folder
+    def copy_from(self, ident: str, body) -> dict:
+        if not isinstance(body, dict) or set(body) != {"path"} or not isinstance(body.get("path"), str) \
+                or not body["path"].strip():
+            raise ApiError(400, "bad_request", 'The body is {"path": <a folder on this machine>}.')
+        src = body["path"].strip()
+        if "\x00" in src:
+            raise ApiError(400, "bad_request", "path is not a path a folder can have.")
+        e = self.resolve(ident, fresh=True)
+        api = self.api
+
+        def work(ctx):
+            def progress(i, n):
+                ctx.progress(i / n if n else None, f"{i} of {n} files looked at")
+
+            res = api.copy(src, e["abs"], progress=progress, cancel=ctx.cancelled)
+            out = {"copied": int(res.get("copied") or 0), "kept": int(res.get("kept") or 0),
+                   "skipped": int(res.get("ignored") or 0)}
+            if res.get("control_copied"):
+                out["control_copied"] = int(res["control_copied"])
+            if res.get("cancelled"):
+                out["cancelled"] = True
+            return out
+
+        return self.start_job(e, "copy", work, text="Copying...")
+
+    # ---- Hugging Face zips (a password is never in an answer, a job, a log line or an error)
+    def hf_text(self, text, *secrets_) -> str:
+        """Text safe to answer: hfzip.scrub's (no token, no address), every given secret taken out."""
+        out = str(self.api.hf_scrub(text))
+        for s in secrets_:
+            if isinstance(s, str) and s:
+                out = out.replace(s, "<password>")
+        return out
+
+    def hf_view(self, s: dict) -> dict:
+        path = self.api.hf_path(s["name"])
+        return {"name": s["name"], "id": dataset_id(path, self.base), "path": path.replace("\\", "/"),
+                "link": str(s.get("link") or ""), "repo_id": str(s.get("repo_id") or ""),
+                "file": str(s.get("path") or ""), "size": int(s.get("size") or 0),
+                "has_password": bool(s.get("has_password")), "here": bool(s.get("here")),
+                "changed_here": bool(s.get("changed_here")), "downloaded": Path(abs_path(path, self.base)).is_dir()}
+
+    def hf_source(self, name: str, digests: bool = False) -> dict:
+        for s in self.api.hf_list(digests=digests):
+            if s["name"] == name:
+                return s
+        raise ApiError(404, "hf", "There is no Hugging Face zip by that name.")
+
+    def hf_entry(self, name: str, fresh: bool = False) -> dict:
+        path = self.api.hf_path(name)
+        ident = dataset_id(path, self.base)
+        for e in self.known(fresh=fresh):
+            if e["id"] == ident:
+                return e
+        return _entry(path, "hf", True, self.base, path_key(path, self.base))
+
+    def hf_sources(self) -> list[dict]:
+        return [self.hf_view(s) for s in self.api.hf_list(digests=True)]
+
+    def hf_job(self, name: str, overwrite: bool, check=None) -> dict:
+        """The download job, after the checks every way of starting one goes through: not while the run going on
+        this PC trains on the zip's folder, not while anything else runs on it (the job's own mark). `check(e)` runs
+        under that mark, after the writes already under way are let finish (a plan's token compared there)."""
+        api = self.api
+        path = api.hf_path(name)
+        if api.hf_run_uses(path):
+            raise ApiError(409, "busy", f"{name} is being trained on by the run going on this PC; downloading it "
+                                        "again would replace its files under the run. Wait for the run to end.")
+        e = self.hf_entry(name, fresh=True)
+
+        def work(ctx):
+            try:
+                api.hf_fetch(name, progress=lambda text, frac=None: ctx.progress(frac, self.hf_text(text)),
+                             cancel=ctx.cancelled, overwrite_changes=overwrite)
+            except Exception as err:  # noqa: BLE001 - the classic texts, scrubbed
+                changed = api.hf_changed_error()
+                if changed and isinstance(err, changed):
+                    raise RuntimeError(api.hf_kept) from None
+                if ctx.cancelled():
+                    from .dsjobs import Cancelled
+
+                    raise Cancelled("Cancelled: nothing was changed.") from None
+                raise RuntimeError(self.hf_text(err if isinstance(err, ValueError)
+                                                else f"{type(err).__name__}: {err}")) from None
+            finally:
+                self.invalidate()
+            return {"name": name, "downloaded": True}
+
+        def before():
+            if check is not None:
+                if Path(e["abs"]).is_dir():  # (a zip never unzipped has no folder: nothing to wait for, and the
+                    self.drain(e)            # classic guard refuses a missing folder of the datasets folder)
+                check(e)
+
+        return self.start_job(e, "hf", work, text=f"Downloading {name}...", before=before)
+
+    def hf_add(self, body) -> dict:
+        if not isinstance(body, dict) or set(body) - {"rows", "download"} or not isinstance(body.get("rows"), list) \
+                or not isinstance(body.get("download", False), bool) or not body["rows"] or len(body["rows"]) > 50:
+            raise ApiError(400, "bad_request", 'The body is {"rows": [{"link", "name", "password"}, ...], '
+                                               '"download": true | false}.')
+        rows = body["rows"]
+        for r in rows:
+            if not isinstance(r, dict) or set(r) - {"link", "name", "password"} \
+                    or not all(isinstance(r.get(k, ""), str) for k in ("link", "name", "password")):
+                raise ApiError(400, "bad_request", 'Each row is {"link", "name", "password"} (texts).')
+        added, failed, jobs = [], [], []
+        try:
+            for i, r in enumerate(rows):
+                link, name, pw = r.get("link", "").strip(), r.get("name", "").strip(), r.get("password", "")
+                try:
+                    src = self.api.hf_add(link, name, pw)
+                except Exception as err:  # noqa: BLE001 - its readable reason on the row, never the password
+                    text = err if isinstance(err, ValueError) else f"Could not add it: {type(err).__name__}: {err}"
+                    failed.append({"row": i, "name": name, "message": self.hf_text(text, pw)})
+                    continue
+                added.append({"name": src["name"], "id": dataset_id(self.api.hf_path(src["name"]), self.base)})
+        finally:
+            self.invalidate()
+        if body.get("download"):
+            for a in added:
+                try:
+                    jobs.append(self.hf_job(a["name"], overwrite=False))
+                except ApiError as err:
+                    failed.append({"row": None, "name": a["name"], "message": err.message})
+        return {"added": added, "failed": failed, "jobs": jobs}
+
+    def hf_download(self, name: str, body) -> dict:
+        if not isinstance(body, dict) or set(body) - {"apply", "token"}:
+            raise ApiError(400, "bad_request", 'The body is {"apply": false} or {"apply": true, "token"}.')
+        apply, token = body.get("apply", False), body.get("token")
+        if not isinstance(apply, bool) or (apply and not isinstance(token, str)):
+            raise ApiError(400, "bad_request", "apply is true or false; apply needs the plan's token.")
+        s = self.hf_source(name, digests=True)
+        e = self.hf_entry(name, fresh=True)
+        path = self.api.hf_path(name)
+        if self.api.hf_run_uses(path):
+            raise ApiError(409, "busy", f"{name} is being trained on by the run going on this PC; downloading it "
+                                        "again would replace its files under the run. Wait for the run to end.")
+        using = self.in_use(e)
+        if using:
+            raise busy(WHAT.get(using[0], using[0]))
+        plan = self._hf_plan(name, s, e)
+        if not apply:
+            return plan
+
+        def check(entry):  # (under the hf mark: nothing writes into the folder from here until the download ends)
+            if self._hf_plan(name, self.hf_source(name, digests=True), entry)["token"] != token:
+                raise ApiError(409, "changed", "The dataset changed since the plan: look at it again.")
+
+        return {"job": self.hf_job(name, overwrite=plan["changed"], check=check)}
+
+    def _hf_plan(self, name: str, s: dict, e: dict) -> dict:
+        changed = bool(s.get("changed_here"))
+        digest = folder_digest(e["abs"])[0] if Path(e["abs"]).is_dir() else "none"
+        return {"name": name, "id": e["id"], "changed": changed,
+                "message": (f"{name} has files changed on this PC since it was unzipped. Downloading again replaces "
+                            "your changes (edited captions, added or removed images) with what is in the zip."
+                            if changed else f"Download {name} and unzip it into {self.api.hf_path(name)}."),
+                "token": hashlib.sha256(f"{name}|{changed}|{digest}".encode("utf-8", "surrogatepass"))
+                .hexdigest()[:32]}
+
+    def hf_password(self, name: str, body) -> dict:
+        if not isinstance(body, dict) or set(body) != {"password"} or not isinstance(body.get("password"), str):
+            raise ApiError(400, "bad_request", 'The body is {"password": <text; empty removes it>}.')
+        pw = body["password"]
+        self.hf_source(name)
+        why = self.api.hf_password(name, pw)
+        if why:
+            raise ApiError(400, "hf", self.hf_text(why, pw))
+        return {"name": name, "has_password": bool(pw)}
+
+    def _forget_plan(self, name: str, drop: bool, s: dict, e: dict) -> dict:
+        folder = Path(e["abs"])
+        here = folder.is_dir()
+        can_drop = here and bool(s.get("here") or s.get("changed_here"))
+        if drop and not can_drop:
+            raise ApiError(400, "bad_request", "Only a folder this zip unzipped can be deleted with it.")
+        counts = {"images": 0, "captions": 0}
+        digest, size = folder_digest(folder) if here else ("none", 0)
+        if here:
+            imgs = self.api.images(e["abs"], "")
+            counts = {"images": len(imgs), "captions": sum(1 for i in imgs if i.with_suffix(".txt").is_file()
+                                                            or i.with_suffix(".json").is_file())}
+        plan = {"name": name, "id": e["id"], "folder": here, "can_delete_folder": can_drop, **counts,
+                "bytes": size, "disposal": "permanent",
+                "message": "It leaves the list and its saved password is deleted from this PC. The zip stays on "
+                           "Hugging Face." + (" With Delete the folder too, its folder is deleted for good: no "
+                                              "Recycle Bin." if can_drop else "")}
+        if can_drop and s.get("changed_here"):
+            plan["warning"] = (f"{name} has files changed on this PC since it was unzipped (edited captions, added "
+                               "or removed images): deleting the folder deletes those changes for good.")
+        plan["token"] = hashlib.sha256(json.dumps([name, plan, drop, digest if drop else ""])
+                                       .encode("utf-8", "surrogatepass")).hexdigest()[:32]
+        return plan
+
+    def hf_forget(self, name: str, body) -> dict:
+        if not isinstance(body, dict) or set(body) - {"delete_folder", "apply", "token"}:
+            raise ApiError(400, "bad_request", 'The body is {"delete_folder", "apply", "token"?}.')
+        drop, apply, token = body.get("delete_folder", False), body.get("apply", False), body.get("token")
+        if not isinstance(drop, bool) or not isinstance(apply, bool) or (apply and not isinstance(token, str)):
+            raise ApiError(400, "bad_request", "delete_folder and apply are true or false; apply needs the plan's "
+                                               "token.")
+        s = self.hf_source(name, digests=True)
+        e = self.hf_entry(name, fresh=True)
+        if not apply:
+            return self._forget_plan(name, drop, s, e)
+        # With the folder: the delete mark first, the writes under way let finish, then every check and the token
+        # under the mark (as Delete). Without it: only a download running on it refuses.
+        claim = self.locks.claim(e["id"], "delete") if drop else contextlib.nullcontext()
+        with claim:
+            if drop:
+                self.drain(e)
+                self.recheck(e, "delete")
+                if self.api.hf_run_uses(self.api.hf_path(name)):
+                    raise ApiError(409, "busy", f"{name} is being trained on by the run going on this PC: its folder "
+                                                "is not deleted. Stop the run first.")
+            elif "hf" in self.in_use(e):
+                raise busy(WHAT["hf"])
+            if self._forget_plan(name, drop, self.hf_source(name, digests=True), e)["token"] != token:
+                raise ApiError(409, "changed", "The dataset changed since the plan: look at it again.")
+            try:
+                deleted = bool(self.api.hf_remove(name, delete_folder=drop))
+            except (OSError, ValueError) as err:
+                raise ApiError(409, "hf", f"Could not forget {name}: {self.hf_text(err)}") from None
+            finally:
+                self.invalidate()
+        rev = untick(self.ui, {e["key"]}, self.base) if deleted else None
+        return {"name": name, "deleted_folder": deleted, "draft_rev": rev}
+
+
+def _entry(path: str, source: str, owned: bool, base, key: str, **extra) -> dict:
+    """A known dataset: its id (of `key`, path_key's spelling), its path as the page shows it, as written ("raw"),
+    absolute ("abs")."""
+    shown = str(path) if str(path).startswith(("\\\\", "//")) else str(path).replace("\\", "/")
+    return {"id": hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:16], "path": shown,
+            "raw": str(path), "abs": abs_path(path, base), "key": key, "source": source, "owned": owned, **extra}
+
+
+def _rel(path: str, base) -> str:
+    """A path inside the app folder relative to it, forward slashes (webui._relative's spelling of a dataset)."""
+    try:
+        return Path(path).resolve().relative_to(Path(base).resolve()).as_posix() if base is not None else path
+    except (ValueError, OSError):
+        return path

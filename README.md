@@ -194,7 +194,18 @@ against the references; folders are only read, results go to `output/_compare`, 
 training, queue or LoRA test starts on it). **Pick this file** gains **Model card** and **Upload to Hugging
 Face**: the upload first shows a plan (repo, visibility, files and sizes) and sends nothing until you confirm; a
 token typed there is used for that upload only and never saved.
-Datasets and GPUs are still empty; for those, and for everything else, use the classic UI at `/`, which works
+Since 4.103.0 the new UI has **Datasets**: a list of your dataset folders (create one, add a folder by typing its
+path, add a Hugging Face zip with its password) and a page per dataset, also opened as a side panel from Train's
+Dataset section. The page has the pictures with their captions, which save as you type but never over a caption
+that changed on disk since the page read it (**Use mine** or **Load theirs**); Face ref, Body ref and **Train on
+this dataset**; **Captions in bulk** (find and replace, or add a trigger word, with a preview first and one
+undo); upload in pieces that resume; Copy from a folder; Delete (Recycle Bin where it can, and it says so) and
+Remove from list; **Check** with each finding next to its pictures and near-duplicates you can move out; and the
+**Look filter** (Face on the CPU, Body on the device set in Train, which waits while training, a test or scoring
+holds the GPU). Moved pictures go to `excluded_by_look` and leave the reference lists; **Move all back** returns
+them. Folders that come only from a loaded setting or run must be added to the list before anything in them is
+read.
+GPUs is still empty; for that, and for everything else, use the classic UI at `/`, which works
 exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
 (comma-separated). Its rules for developers are in [docs/new-ui-contract.md](docs/new-ui-contract.md).

@@ -13,6 +13,7 @@ import { NoSuchTest, TestPage } from './TestPage'
 import { Toasts } from './Toasts'
 import { SettingsPage } from './SettingsPage'
 import { TrainPage } from './TrainPage'
+import { DatasetsRoute } from './DatasetsPage'
 import { parseRoute, SETTINGS_HREF } from './route'
 import { ModelCleanupHost } from './ModelsPanel'
 import * as I from './icons'
@@ -86,7 +87,8 @@ export function App() {
         {route.page === 'compare' && route.badTest && <NoSuchTest />}
         {route.page === 'compare' && route.test && <TestPage key={`${route.test.where}/${route.test.id}`} where={route.test.where} id={route.test.id} />}
         {onTrain && <TrainPage />}
-        {route.page === 'place' && !onTrain && <PlacePage place={place} pill={pill} showRun={false} stale={stale} loading={loading} />}
+        {route.page === 'place' && place === 'datasets' && <DatasetsRoute path={path} />}
+        {route.page === 'place' && !onTrain && place !== 'datasets' && <PlacePage place={place} pill={pill} showRun={false} stale={stale} loading={loading} />}
       </main>
       {help && <HelpPanel onClose={closeHelp} returnFocus={helpBtn} />}
       <BottomBar place={shownPlace} />
